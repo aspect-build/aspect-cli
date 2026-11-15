@@ -40,7 +40,7 @@ load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL", "no_change_set_message")
 load("./private/lib/environment.axl", "detail", "error", "info", "warn")
-load("./private/lib/format_results.axl", fmt_init_data = "init_data", format_conclusion = "conclusion")
+load("./private/lib/format_results.axl", "DEFAULT_SCOPE", fmt_init_data = "init_data", format_conclusion = "conclusion")
 load("./private/lib/format_spawn.axl", "run_batches")
 load("./private/lib/git_diff.axl", "git_diff_names", "run_git_diff")
 load("./private/lib/git_files.axl", "git_files")
@@ -714,7 +714,7 @@ format = task(
     category = "code",
     args = {
         "scope": args.string(
-            default = "changed",
+            default = DEFAULT_SCOPE,
             values = ["changed", "git", "all"],
             description = "Which files to format. 'changed' (default) formats only files that differ from the merge base, from a local `git diff` against it, or from the GitHub PR Files API in a pull request when no local diff works; when neither can say which files changed, the task fails rather than format more than was asked. 'git' formats every file under the current directory that git tracks and is on disk, or that is untracked and not ignored, skipping submodules, symlinks and files marked generated in `.gitattributes` (`aspect-format-ignored`, `rules-lint-ignored`, `linguist-generated`, `gitlab-generated`); outside a git work tree it fails. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). 'git' and 'all' suit a nightly job and introducing a new formatter to a repo.",
         ),
