@@ -27,6 +27,9 @@
 //! (`reset` fixes it). The replay writes stdout's capture, then stderr's, so
 //! the order between the two is lost.
 //!
+//! With no screen held, `ctx.std.term.key()` reads a key on the main
+//! screen, the terminal's modes set for keys only while it waits.
+//!
 //! The `std.term` namespace holds what needs no terminal, for a module's
 //! top level as much as a task: `dump_lines`, the dump's size, and `width`
 //! and `fit`, which measure text in cells ([`register_globals`]).
@@ -315,6 +318,52 @@ fn take() -> anyhow::Result<u64> {
         },
     });
     Ok(generation)
+}
+
+/// [`Term::key`]: the next key typed within `timeout` with no screen held.
+fn unscreened_key(timeout: Duration) -> anyhow::Result<Option<String>> {
+    if HELD.lock().unwrap().is_some() {
+        anyhow::bail!("a screen holds the terminal: its own key() reads the keys");
+    }
+    let mut tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|e| anyhow::anyhow!("no terminal to read a key from: {e}"))?;
+    let fd = tty.as_raw_fd();
+    if !in_foreground(fd) {
+        anyhow::bail!("the terminal belongs to another job: this one runs in the background");
+    }
+    let saved = termios::tcgetattr(&tty)?;
+    let mut keys_mode = saved.clone();
+    keys_mode.input_flags.remove(InputFlags::IXON);
+    keys_mode
+        .local_flags
+        .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::IEXTEN | LocalFlags::ISIG);
+    keys_mode.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+    keys_mode.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+    termios::tcsetattr(&tty, SetArg::TCSANOW, &keys_mode)?;
+    let deadline = Instant::now() + timeout;
+    let mut keys = Keys::default();
+    let got = loop {
+        match keys.take(&mut tty) {
+            Ok(None) => {}
+            done => break done,
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Ok(None);
+        }
+        // A terminal gone reads as ready at once: the wait is slept out
+        // rather than spun.
+        if keys.gone {
+            std::thread::sleep(left);
+            break Ok(None);
+        }
+        tty_readable(fd, left.min(KEY_SLICE));
+    };
+    let _ = termios::tcsetattr(&tty, SetArg::TCSANOW, &saved);
+    Ok(got?)
 }
 
 /// How long a forced release waits for the output order's locks and the
@@ -833,6 +882,22 @@ fn term_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn taken<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
         Ok(HELD.lock().unwrap().is_some())
+    }
+
+    /// A key typed with no screen held, named as a screen's `key()` names
+    /// it, or None if none comes within `timeout_ms`: a wait on the main
+    /// screen, what is on it left as it is. For the wait, keys are read as
+    /// typed and unechoed, Ctrl+C one of them rather than an interrupt; the
+    /// terminal's modes are put back before it returns. Fails when a screen
+    /// is held, there is no terminal, or this process runs in the
+    /// background.
+    fn key<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = 0)] timeout_ms: u32,
+    ) -> anyhow::Result<NoneOr<String>> {
+        Ok(NoneOr::from_option(unscreened_key(Duration::from_millis(
+            timeout_ms as u64,
+        ))?))
     }
 
     /// Take the terminal for a screen of your own, drawn on the terminal's
