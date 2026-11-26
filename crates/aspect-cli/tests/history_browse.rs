@@ -1540,8 +1540,9 @@ t = task(implementation = _impl, summary = "x")
 /// A run the History screen starts again (`ASPECT_RERUN`, naming its
 /// parent) records which run it runs again and keeps the flags the screen
 /// added out of its command line, those alone: any other argument named
-/// stays. One naming another process, or a run by no task ID's form, is not
-/// one; and nothing it starts sees the variable.
+/// stays. A command the `aspect` shell starts names no run, and only its
+/// flags are kept out. One naming another process, or a run by no task ID's
+/// form, is not one; and nothing it starts sees the variable.
 #[test]
 fn a_run_started_again_says_so_in_its_record() {
     let dir = with_task(
@@ -1553,9 +1554,12 @@ t = task(implementation = _impl, summary = "x", args = {"what": args.positional(
 "#,
     );
     let of = "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    let run = |by: u32, of: &str, id: &str| {
+    let run = |by: u32, of: Option<&str>, id: &str| {
+        let of = of
+            .map(|of| format!(r#""of": "{of}", "#))
+            .unwrap_or_default();
         let marks = format!(
-            r#"{{"by": {by}, "of": "{of}", "added": ["--bridge:enabled=true", "--task:id={id}", "hidden"]}}"#
+            r#"{{"by": {by}, {of}"added": ["--bridge:enabled=true", "--task:id={id}", "hidden"]}}"#
         );
         let out = Command::new(aspect_cli())
             .args([
@@ -1578,14 +1582,19 @@ t = task(implementation = _impl, summary = "x", args = {"what": args.positional(
     };
     run(
         std::process::id(),
-        of,
+        Some(of),
         "22222222-2222-4222-8222-222222222222",
     );
-    run(1, of, "33333333-3333-4333-8333-333333333333");
+    run(1, Some(of), "33333333-3333-4333-8333-333333333333");
     run(
         std::process::id(),
-        "11111111-aaaa",
+        Some("11111111-aaaa"),
         "44444444-4444-4444-8444-444444444444",
+    );
+    run(
+        std::process::id(),
+        None,
+        "55555555-5555-4555-8555-555555555555",
     );
     let listed = history_in(dir.path(), &["list", "--output=json"]);
     let records: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("json");
@@ -1611,6 +1620,13 @@ t = task(implementation = _impl, summary = "x", args = {"what": args.positional(
             "--bridge:enabled=true",
             "--task:id=22222222-2222-4222-8222-222222222222"
         ])
+    );
+    let typed = by_id("55555555-5555-4555-8555-555555555555");
+    assert!(typed.get("rerun_of").is_none(), "{typed}");
+    assert_eq!(
+        typed["argv"].as_array().map(|a| a[1..].to_vec()),
+        Some(vec![serde_json::json!("t"), serde_json::json!("hidden")]),
+        "{typed}"
     );
     for other in [
         "33333333-3333-4333-8333-333333333333",

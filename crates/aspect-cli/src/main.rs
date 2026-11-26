@@ -249,8 +249,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // finished surface, so it is one of the raise paths that has to
             // report what did not load on its way out.
             let cli_step = StepTimer::start("cli");
+            let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+            let typed_internal = typed_internal_command(&argv);
+            let opening = unloadable.is_empty() && opens_shell(&argv);
             let mut root_cmd = cmd
-                .build(&cli_version)
+                .build_with(&cli_version, opening)
                 .map_err(|err| unloadable.reporting(err.into()))?;
             // Finalize the surface (this is what injects `--help`) so routing
             // sees every flag Clap knows, then let the selected task collect the
@@ -259,7 +262,19 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // forwards nothing still gets Clap's parse error.
             root_cmd.build();
             let mut cmd_for_help = root_cmd.clone();
-            let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
+            let mut argv = argv;
+            if opening {
+                argv.push(SHELL_COMMAND.into());
+            }
+            if let Some(name) = typed_internal {
+                // The internal tasks are the CLI's to run, not a user's to
+                // name.
+                errln!(
+                    "error: unrecognized subcommand '{name}'\n\nFor more information, try '--help'."
+                );
+                return Ok(ExitCode::from(2));
+            }
+            let argv = cmd.route_unrecognized_flags(&root_cmd, argv);
 
             let parsed = root_cmd.try_get_matches_from_mut(argv);
             cli_step.finish();
@@ -394,18 +409,27 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             )
             .map_err(anyhow::Error::from)?;
 
-            // Phase 3: run enabled feature impls.
-            time("features", || {
-                mpe.execute_features_with_args(|f, h| dispatch.feature_args(f, h))
-            })
-            .map_err(anyhow::Error::from)?;
+            let internal_task = cmd.tasks[dispatch.task_id].internal();
+            // Phase 3: run enabled feature impls; none around an internal
+            // task (the shell), whose screen is all it shows.
+            if !internal_task {
+                time("features", || {
+                    mpe.execute_features_with_args(|f, h| dispatch.feature_args(f, h))
+                })
+                .map_err(anyhow::Error::from)?;
+            }
 
             // Phase 3.5: install exporters from any registered via
             // `ctx.telemetry.exporters.add(...)`. Replays buffered spans
             // and logs to them before phase 4 starts emitting task traces.
             // No-op (and disables further OTel work for the rest of the run)
             // if no exporter was registered.
+            // None for an internal task: the shell's runs are its children's
+            // to report.
             let mut exporters = mpe.drain_exporters();
+            if internal_task {
+                exporters.clear();
+            }
             // These tasks' stdout carries a protocol payload another program
             // parses, so a configured stdout telemetry sink would interleave
             // with it and corrupt it. Redirect such sinks to stderr for them;
@@ -707,6 +731,51 @@ fn cost_of_losing(role: AxlFileRole) -> &'static str {
 /// AXL defines, and so may run against a workspace that did not fully load.
 fn runs_without_tasks(subcommand: Option<&str>) -> bool {
     subcommand.is_some_and(|name| cmd::IDENTITY_COMMANDS.contains(&name))
+}
+
+/// The internal task a bare `aspect` on a terminal opens ([`opens_shell`]):
+/// the `aspect` shell (`@aspect//private/task/shell.axl`).
+const SHELL_COMMAND: &str = "__shell";
+
+/// The internal command (`cmd::INTERNAL_COMMAND_PREFIX`) `argv` names as
+/// its command (its first word that is no flag), if any: refused, as only
+/// the CLI runs one.
+fn typed_internal_command(argv: &[std::ffi::OsString]) -> Option<String> {
+    argv.iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy())
+        .find(|a| !a.starts_with('-'))
+        .filter(|a| a.starts_with(cmd::INTERNAL_COMMAND_PREFIX))
+        .map(|a| a.into_owned())
+}
+
+/// The smallest terminal the full screen draws in: `feature/dashboard.axl`'s
+/// `_MIN_COLS` and `_MIN_ROWS`, which `refusal()` there refuses under.
+const SCREEN_MIN: (i32, i32) = (40, 12);
+
+/// Whether `argv` opens the shell: a bare `aspect` (the only way in), on a
+/// terminal the full screen takes, which is just what the shell's own
+/// `refusal()` check (`feature/dashboard.axl`) and its stdin check accept,
+/// so a bare `aspect` prints the help wherever the shell would refuse:
+/// stdin, stdout and stderr a terminal, `TERM` set and not `dumb`, the
+/// controlling terminal's size read in its foreground (none for a
+/// background job, or on a pty `script` or `ssh -tt` gave no size) and at
+/// least [`SCREEN_MIN`], neither `CI` nor a coding agent's marker
+/// ([`axl_runtime::agent`]) set (a CI step or an agent may run on a
+/// terminal with nobody at it); and the user's `~/.aspect/config.json` not
+/// saying `"shell": false` ([`axl_runtime::config_json::shell_opens`]).
+fn opens_shell(argv: &[std::ffi::OsString]) -> bool {
+    use std::io::IsTerminal;
+    argv.len() == 1
+        && !std::env::var_os("CI").is_some_and(|v| !v.is_empty())
+        && !axl_runtime::agent::detected(|name| std::env::var_os(name))
+        && std::env::var("TERM").is_ok_and(|t| !t.is_empty() && t != "dumb")
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::io::stderr().is_terminal()
+        && axl_runtime::engine::terminal_size()
+            .is_some_and(|(cols, rows)| cols >= SCREEN_MIN.0 && rows >= SCREEN_MIN.1)
+        && axl_runtime::config_json::shell_opens()
 }
 
 /// Whether Clap stopped to render help or the version rather than to reject
@@ -1034,9 +1103,11 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
     Some((kind, origin, hangup))
 }
 
-/// The run this process runs again and the flags the History screen added
-/// to its command line, from `ASPECT_RERUN` ([`read_rerun`]).
-static RERUN: std::sync::OnceLock<Option<(String, Vec<String>)>> = std::sync::OnceLock::new();
+/// The run this process runs again (none for a command typed at the `aspect`
+/// shell) and the flags the History screen or the shell added to its command
+/// line, from `ASPECT_RERUN` ([`read_rerun`]).
+static RERUN: std::sync::OnceLock<Option<(Option<String>, Vec<String>)>> =
+    std::sync::OnceLock::new();
 
 /// The flags the History screen adds to a run it starts again with `r`,
 /// which its record keeps out of its command line ([`RERUN`]); with `R`, a
@@ -1047,11 +1118,12 @@ const RERUN_FLAGS: &[&str] = &["--bridge:enabled=true", "--dashboard:enabled=fal
 /// environment, so nothing it starts sees it: `{"by": <pid>, "of": <task
 /// ID>, "added": [<flag>, ...], "terminal": <bool>}`, set by the History
 /// screen (`aspect history browse`, `r` and `R`) on a run it starts again,
-/// which it is the parent of. Heeded only when `by` is this process's
+/// which it is the parent of, and by the `aspect` shell on a command typed
+/// there, with no `of`. Heeded only when `by` is this process's
 /// parent, or a browser already gone by the time this process starts
 /// (`browser_gone`, as [`bridged_child`] tells it: its run is then recorded
-/// as stopped, not run, and is still the run again it was), and `of` has a
-/// task ID's form (`task_id_form`): the record then
+/// as stopped, not run, and is still the run again it was), and `of`, where
+/// given, has a task ID's form (`task_id_form`): the record then
 /// says which run this one runs again (`rerun_of`), and keeps the flags the
 /// screen added out of its command line (`added_flags`), those alone it
 /// adds (`RERUN_FLAGS`, and a `--task:id=` naming this run's own ID), so no
@@ -1084,7 +1156,10 @@ fn read_rerun() {
     #[cfg(not(unix))]
     let by_gone = false;
     let rerun = value.filter(|_| by_parent || by_gone).and_then(|v| {
-        let of = v["of"].as_str().filter(|of| task_id_form(of))?.to_owned();
+        let of = match &v["of"] {
+            serde_json::Value::Null => None,
+            of => Some(of.as_str().filter(|of| task_id_form(of))?.to_owned()),
+        };
         let added = v["added"]
             .as_array()?
             .iter()

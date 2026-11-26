@@ -307,10 +307,11 @@ impl History {
         *self.command_line.lock().unwrap() = (argv, secret_flags, value_shorts);
     }
 
-    /// The run this one runs again (`of`, its task ID) and the flags the
-    /// History screen added to it, out of its command line, for its record.
-    pub fn set_rerun(&self, of: String, added: Vec<String>) {
-        *self.rerun.lock().unwrap() = (Some(of), added);
+    /// The run this one runs again (`of`, its task ID, if any) and the
+    /// flags the History screen added to it, out of its command line, for
+    /// its record.
+    pub fn set_rerun(&self, of: Option<String>, added: Vec<String>) {
+        *self.rerun.lock().unwrap() = (of, added);
     }
 
     /// [`begin`](Self::begin) the task invocation `task_id`, and make its

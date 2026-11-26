@@ -174,7 +174,7 @@ const FALLBACK_SIZE: (i32, i32) = (80, 24);
 
 /// The controlling terminal's size, held or not; None without one, or,
 /// unheld, while this process is in the background.
-fn terminal_size() -> Option<(i32, i32)> {
+pub fn terminal_size() -> Option<(i32, i32)> {
     if let Some(h) = HELD.lock().unwrap().as_ref() {
         return size_of(h.tty.as_raw_fd());
     }
@@ -1049,23 +1049,23 @@ fn screen_methods(registry: &mut MethodsBuilder) {
 
     /// The next key typed, by name, waiting up to `timeout_ms` (default 0,
     /// not at all); None when none was, or the terminal is gone (closed, a
-    /// hangup, which the task's cancellation says). A printable character is itself;
-    /// otherwise `up`, `down`, `left`, `right`, `shift-up`, `shift-down`,
-    /// `shift-left`, `shift-right`, `alt-up`, `alt-down`, `alt-left`,
-    /// `alt-right` (xterm's Alt, or Option as Meta), `pageup`, `pagedown`,
-    /// `home`, `end`, `enter`, `tab`, `shift-tab`, `backspace`, `esc`,
-    /// `ctrl-<letter>`,
-    /// `alt-<key>` (where the terminal sends Alt as Meta, and for an Esc
-    /// typed just before a key), `alt-backspace`, `paste:<text>` (pasted text: bracketed
-    /// paste is on while the screen is held; a long paste comes as several,
-    /// the last maybe empty), `wheel-up` and
-    /// `wheel-down` (the mouse's wheel, once `mouse(True)`), and its left
-    /// button's `mouse-press:<col>:<row>`, `mouse-move:<col>:<row>` (the
-    /// pointer moved, no button held), `mouse-drag:<col>:<row>` (moved
-    /// while held) and `mouse-release:<col>:<row>`, from 0 at the top left
-    /// (its other buttons are skipped), or `ctrl-@`,
-    /// `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_`. A key it does not
-    /// know (a function key) is skipped. With `reading`, the wait is the
+    /// hangup, which the task's cancellation says). A printable character
+    /// is itself; otherwise `up`, `down`, `left`, `right`, `shift-up`,
+    /// `shift-down`, `shift-left`, `shift-right`, `alt-up`, `alt-down`,
+    /// `alt-left`, `alt-right` (xterm's Alt, or Option as Meta),
+    /// `ctrl-left`, `ctrl-right` (Ctrl with ↑ or ↓ is skipped), `pageup`,
+    /// `pagedown`, `home`, `end`, `enter`, `tab`, `shift-tab`, `backspace`,
+    /// `delete`, `esc`, `ctrl-<letter>`, `alt-<key>` (where the terminal
+    /// sends Alt as Meta, and for an Esc typed just before a key),
+    /// `alt-backspace`, `paste:<text>` (pasted text: bracketed paste is on
+    /// while the screen is held; a long paste comes as several, the last
+    /// maybe empty), `wheel-up` and `wheel-down` (the mouse's wheel, once
+    /// `mouse(True)`), and its left button's `mouse-press:<col>:<row>`,
+    /// `mouse-move:<col>:<row>` (the pointer moved, no button held),
+    /// `mouse-drag:<col>:<row>` (moved while held) and
+    /// `mouse-release:<col>:<row>`, from 0 at the top left (its other
+    /// buttons are skipped), or `ctrl-@`, `ctrl-\`, `ctrl-]`, `ctrl-^`,
+    /// `ctrl-_`. A key it does not know (a function key) is skipped. With `reading`, the wait is the
     /// screen held up for its reader (a finished screen, nothing left to
     /// do but read it): the task's recorded duration and its closing line
     /// leave it out ([`reader_wait`]). Any other wait, a screen polling keys
@@ -1265,6 +1265,19 @@ fn screen_methods(registry: &mut MethodsBuilder) {
             let set = if enabled { MOUSE_ON } else { MOUSE_OFF };
             gone_is_fine(h.tty.write_all(set).and_then(|()| h.tty.flush()))
         })
+    }
+
+    /// Whether a paste is still coming: its start read, its end not yet, so
+    /// more `paste:` keys follow; False once it has ended, or the screen no
+    /// longer holds the terminal.
+    #[starlark(attribute)]
+    fn pasting<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
+        let generation = generation_of(this)?;
+        Ok(HELD
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| h.generation == generation && h.keys.in_paste))
     }
 
     /// Whether this screen still holds the terminal.
