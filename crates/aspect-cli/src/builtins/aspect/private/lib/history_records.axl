@@ -124,22 +124,34 @@ def took(record) -> str:
 BRIDGE_ADDED = ["--bridge:enabled=true", "--dashboard:enabled=false"]
 
 def command(record) -> str:
-    """A run's command line, redacted, without the program, the flags the
-    History screen adds to run it again (`BRIDGE_ADDED`), or a
-    `--task:id=<id>` naming the run's own ID: the one the screen gives a
-    run handed the terminal, or one typed, which says nothing the record's
-    ID does not."""
+    """A run's command line, redacted, without the program (`_shown_args`)."""
+    return " ".join(["aspect"] + _shown_args(record)) if record.get("argv", []) else ""
+
+def _shown_args(record) -> list:
+    """A run's arguments as shown: without the program, the flags the
+    History screen adds to run it again (`BRIDGE_ADDED`), or a `--task:id`
+    naming the run's own ID (`--task:id=<id>` or `--task:id <id>`): the
+    one the screen gives a run handed the terminal, or one typed, which
+    says nothing the record's ID does not."""
     argv = record.get("argv", [])
     if not argv:
-        return ""
+        return []
     args = argv[1:]
     end = args.index("--") if "--" in args else len(args)
     added = list(BRIDGE_ADDED) if BRIDGE_ADDED[0] in args[:end] else []
     own = record.get("task", {}).get("id", "")
     if own:
         added.append("--task:id=" + own)
-    args = [a for a in args[:end] if a not in added] + args[end:]
-    return " ".join(["aspect"] + args)
+    kept = []
+    skip = False
+    for i, arg in enumerate(args[:end]):
+        if skip:
+            skip = False
+        elif own and arg == "--task:id" and i + 1 < end and args[i + 1] == own:
+            skip = True
+        elif arg not in added:
+            kept.append(arg)
+    return kept + args[end:]
 
 def task_name(record) -> str:
     """`<group> <kind>`, as typed."""
@@ -151,8 +163,8 @@ def command_parts(record) -> tuple:
     redacted, in two: the task as typed and the patterns its builds were
     given (`bazel[].patterns`), each once, in order; then every other word,
     in order (its flags and their values). A run that started no build is
-    all label."""
-    words = record.get("argv", [])[1:]
+    all label. As `command` shows it (`_shown_args`)."""
+    words = _shown_args(record)
     if not record.get("bazel"):
         return (" ".join(words), [])
     path = len([w for w in task_name(record).split(" ") if w])

@@ -27,7 +27,7 @@ load("../../private/lib/console_settings.axl", "console_settings")
 load("../../private/lib/history_child.axl", "child_args", "needs_terminal", "new_task_id", "pump_child", "shown_command", "start_child")
 load("../../private/lib/results_pages.axl", "ASPECT_PAGE")
 load("../../private/lib/failure_records.axl", "failure_records")
-load("../../private/lib/history_records.axl", "civil", "command", "kept_reader", "show_lines", "stamp_ms", "unlinked_under")
+load("../../private/lib/history_records.axl", "civil", "command", "command_parts", "kept_reader", "show_lines", "stamp_ms", "unlinked_under")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/worktree_layout.axl", "slot_name")
 
@@ -37,6 +37,7 @@ _visible = dashboard_testing.visible
 ANSI = term_text.ANSI
 CONTROLS = term_text.CONTROLS
 text_width = term_text.text_width
+_command_parts = command_parts
 log_paths = failure_records.log_paths
 ago = dashboard_history.ago
 command_cell = dashboard_history.command_cell
@@ -1322,6 +1323,12 @@ def _test_child(ctx):
     ids = [new_task_id(70123, 1795365737634 + n * 1000, n) for n in range(1, 5)]
     _eq("a run handed the terminal has an ID of its own, a UUID's form", ([len(p) for p in ids[0].split("-")], ids[0][14], ids[0][19]), ([8, 4, 4, 4, 12], "4", "8"))
     _eq("one after another differ in their short form", len({i[:8]: True for i in ids}), 4)
+    _eq("and not by a step", len({i[0]: True for i in [new_task_id(70123, 1795365737634, n) for n in range(16)]}) > 6, True)
+    _eq("the run's own ID not shown, either form", (
+        command(_record("01a218e4-d7f1-4e78-8001-000001e78001", argv = ["/bin/aspect", "hi", "--task:id", "01a218e4-d7f1-4e78-8001-000001e78001", "//a"])),
+        command(_record("x", argv = ["/bin/aspect", "hi", "--task:id", "other", "//a"])),
+    ), ("aspect hi //a", "aspect hi --task:id other //a"))
+    _eq("nor in a row's command, nor what the screen added", command_cell(*(list(_command_parts(_record("x", argv = ["/bin/aspect", "build", "//...", "--bridge:enabled=true", "--dashboard:enabled=false", "--task:id=x"]))) + [80])), "build //...")
     _eq("an ID the run was given is not shown, as it gets a new one", (
         shown_command(_record("x", argv = ["/bin/aspect", "hi", "--task:id=01a218e4-d7f1-4e78-8001-000001e78001"]), bridged = False),
         shown_command(_record("x", argv = ["/bin/aspect", "hi", "--task:id", "01a218e4-d7f1-4e78-8001-000001e78001", "//a"])),
