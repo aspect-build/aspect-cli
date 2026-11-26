@@ -1366,15 +1366,6 @@ def _test_child(ctx):
     _eq("its pinned row ok", "✔ ok" in _visible(render(dict(state, mode = "history"), 140, 20)), True)
     state.update(ended = False)
 
-    # In the list, a run the user stopped here reads cancelled unless its
-    # record says it passed or ended in an error.
-    marked = _history_state(ctx, [_record("pass0000", "ok"), _record("fail0000", "failed"), _record("errr0000", "error")], standalone = True)
-    marked["browser"]["stopped"] = {"pass0000": True, "fail0000": True, "errr0000": True}
-    history_records(marked)
-    rows = [_visible(r) for r in table_rows(marked, history_rows(marked), 140, -1)]
-    said = lambda id: [w for w in ("✔ ok", "■ cancelled", "✗ error") if [r for r in rows if id in r and w in r]]
-    _eq("stopped here: passed, failed, errored", (said("pass0000"), said("fail0000"), said("errr0000")), (["✔ ok"], ["■ cancelled"], ["✗ error"]))
-
     # Done once it exited and both streams ended.
     done, _ = _fake_child(record, out = [_bridged({"t": "end", "log": "/h/c/bazel/1/console.log"})], code = 3)
     done["events"] = followed
@@ -1393,7 +1384,7 @@ def _test_child(ctx):
     _eq("they fit at 80 columns", _visible(render(state, 80, 20)).rstrip().endswith("? keys"), True)
     _eq("the list's keys, q quits once it ended", ("r run again · R in terminal" in listed, "q quit" in listed, "Esc live" in listed), (True, True, False))
     _eq("the run pinned first, how it ended first", [l for l in listed.split("\n") if "build //..." in l][0].strip("│ ").startswith("✗ exit 3"), True)
-    _eq("the title counts it, + re-run the first to go where it does not fit", ("(1 + re-run)" in listed, box_title(state, 40)), (True, "Runs · builds · this workspace (1)"))
+    _eq("ended, the title counts it as one of the runs", ("(2)" in listed, "re-run" in listed, box_title(state, 40)), (True, False, "Runs · builds · this workspace (2)"))
     state["child"]["after"] = dict(record, duration_ms = 61000)
     _eq("its time its record's once it ended", "1m01s" in [l for l in _visible(render(state, 140, 20)).split("\n") if "build //..." in l][0], True)
     state["child"]["after"] = None

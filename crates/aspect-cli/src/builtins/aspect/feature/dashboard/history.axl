@@ -20,7 +20,7 @@ load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "monotonic", "now_ms")
 load("../../private/lib/failure_records.axl", "failure_records")
-load("../../private/lib/history_records.axl", "civil", "command_parts", "duration", "local_parts", "outcome", "show_lines", "stamp_ms", "task_name", "took", "unlinked_under")
+load("../../private/lib/history_records.axl", "civil", "command_parts", "duration", "local_parts", "outcome", "own_record", "show_lines", "stamp_ms", "task_name", "took", "unlinked_under")
 load("../../private/lib/results_pages.axl", "results_pages")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/text.axl", "printable")
@@ -66,16 +66,19 @@ _FILTERS = ["builds", "failed builds", "all runs"]
 # How long a first Ctrl+C while browsing waits for a second.
 _CTRL_C_MS = 2000
 
-def new_browser(history, exclude: str = "", standalone: bool = False, workspace: str = "") -> dict:
+def new_browser(history, exclude: str = "", standalone: bool = False, workspace: str = "", back: str = "quit") -> dict:
     """What the History screen keeps: `history` (`ctx.std.history`), the
     run it leaves out (`exclude`, the live task's ID, listed first as the
     live build), whether it is the whole screen (`standalone`, no live run
-    to go back to), and the workspace it was opened in (`workspace`, its
-    root, "" outside one), whose runs it lists first."""
+    to go back to), the workspace it was opened in (`workspace`, its
+    root, "" outside one), whose runs it lists first, and where its leave
+    key goes when standalone (`back`, as its keys row says it: `quit`, or
+    the `aspect` shell's `prompt`)."""
     return {
         "history": history,
         "exclude": exclude,
         "standalone": standalone,
+        "back": back,
         "workspace": workspace,
         "here": workspace != "",
         "filter": _FILTERS[0],
@@ -90,15 +93,16 @@ def new_browser(history, exclude: str = "", standalone: bool = False, workspace:
         "now_ms": 0,
     }
 
-def standalone_state(ctx, screen) -> dict:
-    """The state of `aspect history browse` on `screen`, from its task's
-    `ctx`: a run of its own that never builds, the task's context taken
-    (`use_context`), the screen's own clock for its notes, and a History
-    screen of its own, the whole screen (`standalone`), opened in the
-    workspace the task runs in."""
-    state = _new_state(task = "history browse", screen = screen, mouse = True, excerpt = ctx.std.excerpt, clock = lambda: int(monotonic() * 1000))
+def standalone_state(ctx, screen, task: str = "history browse", back: str = "quit") -> dict:
+    """The state of `aspect history browse` (or the `aspect` shell, `task`)
+    on `screen`, from its task's `ctx`: a run of its own that never builds,
+    the task's context taken (`use_context`), the screen's own clock for
+    its notes, and a History screen of its own, the whole screen
+    (`standalone`, left to `back`), opened in the workspace the task runs
+    in."""
+    state = _new_state(task = task, screen = screen, mouse = True, excerpt = ctx.std.excerpt, clock = lambda: int(monotonic() * 1000))
     _use_context(state, ctx)
-    state["browser"] = new_browser(ctx.std.history, exclude = ctx.task.id, standalone = True, workspace = workspace_of(ctx.std))
+    state["browser"] = new_browser(ctx.std.history, exclude = ctx.task.id, standalone = True, workspace = workspace_of(ctx.std), back = back)
     return state
 
 def history_records(state: dict) -> list:
@@ -127,8 +131,8 @@ def history_records(state: dict) -> list:
 
         # Not the live run, which has a row of its own, nor a run started
         # again here while it is pinned (its row the live one).
-        pinned = state["child"].get("task_id") if state.get("child") != None else None
-        b["records"] = [r for r in listed if r.get("task", {}).get("id") not in (b["exclude"], pinned)][:_LIMIT]
+        own = state["child"].get("task_id") if state.get("child") != None and pinned(state) else None
+        b["records"] = [r for r in listed if r.get("task", {}).get("id") not in (b["exclude"], own)][:_LIMIT]
         ids = [row_id(r) for r in history_rows(state)]
         b["selected"] = ids.index(b["chosen"]) if b["chosen"] in ids else min(b["selected"], max(0, len(ids) - 1))
     rows = history_rows(state)
@@ -137,10 +141,30 @@ def history_records(state: dict) -> list:
 
 def history_rows(state: dict) -> list:
     """The History screen's rows: the live run first (None) when there is
-    one to go back to (the task's build, or a run `r` started), then the
-    runs listed."""
+    one to go back to (`pinned`), then the runs listed."""
+    return ([None] if pinned(state) else []) + (state["browser"]["records"] or [])
+
+def pinned(state: dict) -> bool:
+    """Whether the live run has a row of its own, first in the list: the
+    task's build, or a run started here (`r`, a command typed at the
+    `aspect` shell), but not, once it ended, a command typed that left no
+    record of its own (`version`, which is no task, or one the CLI refused,
+    its `--task:id` an earlier run's: `own_record`, looked up once, as
+    `child["own"]`)."""
     b = state["browser"]
-    return ([None] if not b["standalone"] or state.get("child") != None else []) + (b["records"] or [])
+    if not b["standalone"]:
+        return True
+    child = state.get("child")
+    if child == None:
+        return False
+    record = child["record"]
+    if not child["done"] or record.get("typed") == None:
+        return True
+    if not record.get("bridged", True):
+        return False
+    if "own" not in child:
+        child["own"] = bool(child.get("task_id")) and own_record(b["history"], child["task_id"], child.get("started_ms", 0)) != None
+    return child["own"]
 
 def row_id(row: dict | None) -> str:
     """A row's ID: `live` for the live build's, else its run's task ID."""
@@ -244,17 +268,19 @@ def keys_labels(state: dict) -> list:
     """The History screen's keys row's labels in reading order, each with
     how likely it is wanted (`(label, rank)`, 0 the most), for the row to
     drop the least likely first (`fit_ranked`); with no runs at all, only
-    how to leave, `q quit` where it quits (`can_quit`), else `Esc live`.
-    `r` and `R` only while no run started again here is going. The box
+    how to leave, `q quit` where it quits (`can_quit`; `q prompt` under the
+    `aspect` shell), else `Esc live`.
+    `r` and `R` only while no run started again here is going, but under
+    the `aspect` shell, which queues them. The box
     title says what is shown, so `f` and `w` say only what they do."""
     b = state["browser"]
-    leave = ("q quit", 1) if _can_quit(state) else ("Esc live", 1)
+    leave = ("q " + b["back"], 1) if _can_quit(state) else ("Esc live", 1)
     if not b["records"] and not (b["census"] or {}).get("runs"):
         return [leave]
     parts = [("↑↓ choose", 6), ("Enter open", 0), ("f show", 3)]
     if b["workspace"]:
         parts.append(("w where", 5))
-    if b["standalone"] and not _child_running(state):
+    if b["standalone"] and (not _child_running(state) or state.get("shell") != None):
         parts += [("r run again", 2), ("R in terminal", 4)]
     return parts + [leave]
 
@@ -277,20 +303,27 @@ def header_text(state: dict, cols: int = 1 << 30) -> str:
 def box_title(state: dict, width: int = 1 << 30) -> str:
     """The list's box title in `width` cells: what it shows, where, and how
     many (`(500 newest)` at the limit, `(23 + live)` with the live build's
-    row, `(23 + re-run)` with a run started again here pinned); where it
-    does not fit, ` + re-run` the first to go, then `Runs · `."""
+    row, `(23 + re-run)` while a run started again here goes, pinned,
+    `(23 + running)` while a command typed at the `aspect` shell does; once
+    it ended, one more of the runs, `(24)`); where it does not fit, the
+    pinned run's words the first to go, then `Runs · `."""
     b = state["browser"]
     n = len(b["records"] or [])
+    own = b["standalone"] and pinned(state)
+    going = own and _child_running(state)
+    if own and not going:
+        n += 1
     where = (" · this workspace" if b["here"] else " · every workspace") if b["workspace"] else ""
     count = ("%s newest" % _thousands(n)) if n >= _LIMIT else _thousands(n)
     if not b["standalone"]:
         count += " + live"
     reading = (" · reading " + b["reading"] + "…") if b["reading"] else ""
     title = "%s%s (%s)%s" % (b["filter"], where, count, reading)
-    if b["standalone"] and state.get("child") != None:
-        pinned = "%s%s (%s + re-run)%s" % (b["filter"], where, count, reading)
-        if _text_width("Runs · " + pinned) <= width:
-            return "Runs · " + pinned
+    if going:
+        what = "running" if state["child"]["record"].get("typed") != None else "re-run"
+        shown = "%s%s (%s + %s)%s" % (b["filter"], where, count, what, reading)
+        if _text_width("Runs · " + shown) <= width:
+            return "Runs · " + shown
     return title if _text_width("Runs · " + title) > width else "Runs · " + title
 
 def empty_text(state: dict) -> str:
@@ -439,14 +472,10 @@ def _pinned_took(state: dict, live: dict) -> str:
         return took(after)
     return duration(max(0, live["now_ms"] - live.get("task_start_ms", live["start_ms"])))
 
-def _status_text(record: dict, stopped: bool = False) -> tuple:
-    """A run's status column and its role: `✔ ok`, `✗ exit 1`, `✗ error`,
-    `■ cancelled`, `◌ running`; `■ cancelled` too for one the user stopped
-    on this screen (`stopped`) unless its record says it passed or ended
-    in an error, as every surface reads a cancelled run."""
+def _status_text(record: dict) -> tuple:
+    """A run's status column and its role, as its record says it ended:
+    `✔ ok`, `✗ exit 1`, `✗ error`, `■ cancelled`, `◌ running`."""
     ended = outcome(record)
-    if stopped and ended not in ("ok", "error"):
-        return "■ cancelled", "warning"
     if ended == "ok":
         return "✔ ok", "success"
     if ended in ("cancelled", "abandoned"):
@@ -746,7 +775,7 @@ def _row_cells(state: dict, row, now: int) -> dict:
             rerun = printable(state["child"]["record"].get("task", {}).get("id", "")[:8], keep = "") if state.get("child") != None else "",
             dim = False,
         )
-    status, role = _status_text(row, row_id(row) in state["browser"].get("stopped", {}))
+    status, role = _status_text(row)
     label, flags = command_parts(row)
     took_text = took(row)
     start = stamp_ms(row.get("started", ""))

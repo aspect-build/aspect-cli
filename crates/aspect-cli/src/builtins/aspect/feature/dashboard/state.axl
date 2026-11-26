@@ -297,6 +297,7 @@ _UI_KEYS = {k: True for k in list(new_ui().keys()) + [
     "child",
     "request",
     "confirm",
+    "shell",
     "leave_on_return",
 ]}
 
@@ -394,6 +395,17 @@ def use_context(state: dict, ctx) -> None:
         cancellation = ctx.cancellation,
     )
 
+def prompt_has_keys(state: dict) -> bool:
+    """Whether the `aspect` shell's prompt (`private/lib/shell_prompt.axl`)
+    has the keys, so this screen's own are not live."""
+    shell = state.get("shell")
+    return shell != None and shell["focus"] == "prompt"
+
+def screen_has_keys(state: dict) -> bool:
+    """Whether the `aspect` shell's screen above its prompt has the keys."""
+    shell = state.get("shell")
+    return shell != None and shell["focus"] == "view"
+
 dashboard_state = namespace(
     attempt_state = attempt_state,
     end_build = end_build,
@@ -405,7 +417,9 @@ dashboard_state = namespace(
     new_ui = new_ui,
     on_live = on_live,
     on_run = on_run,
+    prompt_has_keys = prompt_has_keys,
     run_of = run_of,
+    screen_has_keys = screen_has_keys,
     show_run = show_run,
     take_event = take_event,
     take_live_event = take_live_event,

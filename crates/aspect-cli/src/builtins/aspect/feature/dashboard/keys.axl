@@ -95,6 +95,7 @@ _interrupt_child = dashboard_rerun.interrupt_child
 _ladder_press = dashboard_rerun.ladder_press
 _refusal_showing = dashboard_rerun.refusal_showing
 _live_of = dashboard_state.live_of
+_prompt_has_keys = dashboard_state.prompt_has_keys
 
 # How long a first `q` during a build waits for a second, which cancels it.
 _Q_MS = 2000
@@ -114,7 +115,8 @@ def keys_row(state: dict, cols: int) -> str:
     what has focus, the likeliest first, as many as fit before `? keys`; a
     past run's, the way back to the History list; asked whether to run a
     run again, the question (`confirm_row`); a run started again here, how
-    to stop it harder."""
+    to stop it harder; while the `aspect` shell's prompt has the keys,
+    that."""
     if state["ended"] and state["cancelling"] and state.get("child") == None:
         return _fit(" Cancelled", cols)
     if state.get("confirm") != None:
@@ -131,6 +133,8 @@ def keys_row(state: dict, cols: int) -> str:
         return _fit(" Done ✔ · leaving in %ds · q, Enter or Esc leave now · any other key stays" % ((state["countdown_ms"] + 999) // 1000), cols)
     if state.get("help"):
         return _fit(" ↑↓ PgUp PgDn scroll · any other key closes", cols)
+    if _prompt_has_keys(state):
+        return _fit(" keys: prompt", cols)
     if _ctrl_c_note(state):
         return _warned(_fit(" " + _ctrl_c_note(state), cols))
     if _q_armed(state):
@@ -651,9 +655,11 @@ _HISTORY_MOVES = {
     "wheel-down": (_WHEEL, "row"),
     "u": (-1, "half"),
     "shift-up": (-1, "half"),
+    "alt-up": (-1, "half"),
     "ctrl-u": (-1, "half"),
     "d": (1, "half"),
     "shift-down": (1, "half"),
+    "alt-down": (1, "half"),
     "ctrl-d": (1, "half"),
     "b": (-1, "page"),
     " ": (1, "page"),
@@ -793,10 +799,12 @@ KEYS = [
     _documented("Enter", "open it; on the live build's row, back to it", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
     _documented("K J  Home End", "the newest; the oldest", "History", shown = _history_open),
     _documented("u d  PgUp PgDn", "half a page; a page (b and Space too)", "History", shown = _history_open),
+    _documented("⇧↑↓  ⌥↑↓", "half a page", "History", shown = _history_open),
     _documented("f", "show builds, failed builds or all runs", "History", shown = _history_open),
     _documented("e", "failed builds only, and back", "History", shown = _history_open),
     _documented("w", "this workspace's runs, or every workspace's", "History", shown = lambda s: _history_open(s) and bool(s["browser"]["workspace"])),
-    _documented("q  Esc", "quit; while a run started again here goes, back to it", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
+    _documented("q  Esc", "quit; while a run started again here goes, back to it", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"] and s.get("shell") == None),
+    _documented("q  Esc", "the prompt; while a run goes, back to it", "History", shown = lambda s: _history_open(s) and s.get("shell") != None),
     _documented("r", "run it again on this screen, shown live", "History", shown = lambda s: _history_open(s) and _again(s)),
     _documented("R", "run it again with the terminal (prompts, aspect run)", "History", shown = lambda s: _history_open(s) and _again(s)),
     _documented("q  Esc  h", "back to the live build", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
@@ -853,8 +861,13 @@ _ROW_CONSOLE = ["esc", "o", "q", "h", "]", "ctrl-f", "n", "e", "pageup", "K", "a
 def help_rows(state: dict, width: int = 0) -> list:
     """The `?` overlay's rows, grouped (`_KEY_GROUPS`), the keys that do not
     apply now left out, then what the actions' glyphs are (`_actions_key`,
-    in rows of `width` cells); on the History screen, its own group alone."""
+    in rows of `width` cells); on the History screen, its own group alone.
+    Under the `aspect` shell, its prompt's keys first (`shell["help"]`)."""
     rows = []
+    shell = state.get("shell")
+    if shell != None:
+        rows.append("Prompt")
+        rows += ["  " + _fit(k, 20) + " " + what for k, what in shell["help"]]
     for group in (["History"] if _history_open(state) else _KEY_GROUPS):
         entries = [k for k in KEYS if k.group == group and k.help != None and k.shown(state)]
         if not entries:

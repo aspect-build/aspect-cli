@@ -1,0 +1,116 @@
+"""The History screen as a task of its own, with no build of its own:
+`aspect history browse`, and the `aspect` shell (a bare `aspect`,
+`private/task/shell.axl`), its prompt (`shell_prompt.axl`) under the
+screen. `run_screen` takes the terminal, shows the History screen
+(`feature/dashboard/history.axl`) and runs the screen's loop: a frame
+drawn, then the keys typed since, the first waited for, a child run's
+output taken in between (`history_child.axl`).
+"""
+
+load("@aspect//feature/dashboard/history.axl", "dashboard_history")
+load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
+load("@aspect//feature/dashboard/render.axl", "dashboard_render")
+load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
+load("@std//time.axl", "monotonic", "sleep")
+load("./history_child.axl", "pump_child", "run_again", "stopping_child")
+load("./shell_prompt.axl", "close_shell", "draw_shell", "new_shell", "shell_frame", "shell_key", "shell_page")
+
+_open_history = dashboard_history.open_history
+_standalone_state = dashboard_history.standalone_state
+_on_key = dashboard_keys.on_key
+_draw_now = dashboard_render.draw_now
+_page_of = dashboard_render.page_of
+_render = dashboard_render.render
+_child_running = dashboard_rerun.child_running
+
+def run_screen(ctx, task: str, shell: bool = False) -> int:
+    """Show the History screen until it is left, as the task `task` (`history
+    browse`, the run its screen shows), with the `aspect` shell's prompt
+    under it when `shell`; the caller has made sure the terminal is one the
+    screen takes. Left, 0, but `aspect history browse` with Ctrl+C, 130;
+    asked to stop (SIGINT, SIGTERM, SIGHUP), the screen is given back,
+    nothing more queued, a child run going asked to stop once and waited
+    for, and the shell's code for the signal. Its exit code."""
+    screen = ctx.std.term.take()
+    screen.interrupts(False)
+    state = _standalone_state(ctx, screen, task = task, back = "prompt" if shell else "quit")
+    screen.wheel_keys(True)
+    screen.mouse(True)
+    if shell:
+        state["shell"] = new_shell(ctx)
+        state["draw"] = lambda: _draw_shell_now(state)
+    else:
+        state["draw"] = lambda: _draw_now(state)
+    _open_history(state)
+    code = 0
+    drawn = None
+    for _ in range(1 << 30):
+        if ctx.cancellation.root.cancelled:
+            # Nothing drawn on a terminal that may be gone.
+            if shell:
+                state["shell"]["queue"] = []
+                close_shell(state)
+            stopping_child(state)
+            if state["screen"].held:
+                state["screen"].release()
+            for _ in range(1 << 30):
+                if not _child_running(state):
+                    break
+                pump_child(state, int(monotonic() * 1000))
+                sleep(50)
+            return ctx.cancellation.exit_code or 130
+        if not state["screen"].held:
+            break
+        now = int(monotonic() * 1000)
+        pump_child(state, now)
+        if shell:
+            shell_frame(state, ctx, now)
+
+            # A command handed the terminal and stopped meanwhile: the
+            # screen given back, for the top of the loop to end on.
+            if not state["screen"].held:
+                continue
+        cols, rows = state["screen"].size()
+        frame = draw_shell(state, cols, rows) if shell else _render(state, cols, rows)
+        if frame != drawn or state.get("drawn") == None:
+            state["screen"].write(frame)
+            drawn = frame
+            state["drawn"] = frame
+        page = shell_page(state, cols, rows) if shell else _page_of(state, cols, rows)
+
+        # The keys typed since the last frame, the first waited for. Ctrl+C
+        # leaves (130), but for a run started again here, which it stops.
+        leave = False
+        for i in range(16):
+            key = state["screen"].key(timeout_ms = 100 if i == 0 else 0)
+            if key == None:
+                break
+            leave = shell_key(state, key, page) if shell else _on_key(state, key, page)
+            if leave:
+                # The shell is left on purpose (Ctrl+D, `exit`, Ctrl+C twice
+                # at an idle prompt), so with 0; `aspect history browse`'s
+                # Ctrl+C is the shell's code for it.
+                code = 130 if key == "ctrl-c" and not shell else 0
+                break
+            request = state.pop("request", None)
+            if request != None:
+                run_again(state, ctx, request, now)
+                drawn = None
+                break
+            if shell and state["shell"]["queue"] and not _child_running(state):
+                # A command to start: drawn at once.
+                break
+        if leave:
+            break
+    close_shell(state)
+    state["screen"].release()
+    return code
+
+def _draw_shell_now(state: dict) -> None:
+    """`draw_now` for the `aspect` shell: the screen with its prompt."""
+    screen = state.get("screen")
+    if screen == None:
+        return
+    cols, rows = screen.size()
+    screen.write(draw_shell(state, cols, rows))
+    state["drawn"] = None

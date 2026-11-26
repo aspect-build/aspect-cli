@@ -28,34 +28,19 @@ There `r` runs a run's command again, as typed, once Enter confirms it: as a chi
 reporting over the bridge (`private/feature/bridge.axl`,
 `private/lib/history_child.axl`), shown live on the same screen, the
 screen staying this process's; `R`, or a task that needs the terminal
-(`aspect run`), with the terminal the child's until it exits.
+(`aspect run`), with the terminal the child's until it exits. The screen's
+loop is `private/lib/history_screen.axl`'s, which the `aspect` shell
+(`private/task/shell.axl`) shares.
 
 `aspect history`'s own runs are not kept in the history.
 """
 
 load("@aspect//feature/dashboard/history.axl", "dashboard_history")
-load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
-load("@aspect//feature/dashboard/log.axl", "dashboard_log")
-load("@aspect//feature/dashboard/render.axl", "dashboard_render")
-load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
-load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@aspect//feature/dashboard.axl", "refusal_reason")
-load("@std//time.axl", "monotonic", "sleep")
-load("./private/lib/history_child.axl", "child_running", "hand_over", "needs_terminal", "pump_child", "start_child", "stopping_child")
 load("./private/lib/history_records.axl", "kept_reader", "list_lines", "show_lines")
+load("./private/lib/history_screen.axl", "run_screen")
 
-_open_history = dashboard_history.open_history
-_standalone_state = dashboard_history.standalone_state
 _workspace_of = dashboard_history.workspace_of
-_on_key = dashboard_keys.on_key
-_draw_now = dashboard_render.draw_now
-_page_of = dashboard_render.page_of
-_render = dashboard_render.render
-_fresh_view = dashboard_history.fresh_view
-_show_run = dashboard_state.show_run
-_ONE_AT_A_TIME = dashboard_rerun.ONE_AT_A_TIME
-_NOTE_MS = dashboard_log.NOTE_MS
-_say_note = dashboard_log.say_note
 
 def _workspace_arg(ctx: TaskContext) -> str | None:
     """`--workspace`'s root: `.` this workspace's ("" outside one), a path
@@ -167,103 +152,7 @@ def _browse_impl(ctx: TaskContext) -> int:
     if why:
         ctx.std.io.stderr.write("error: " + why + "\n")
         return 1
-    screen = ctx.std.term.take()
-    screen.interrupts(False)
-    state = _standalone_state(ctx, screen)
-    screen.wheel_keys(True)
-    screen.mouse(True)
-    state["draw"] = lambda: _draw_now(state)
-    _open_history(state)
-    code = 0
-    drawn = None
-    for _ in range(1 << 30):
-        if ctx.cancellation.root.cancelled:
-            # Asked to stop (SIGINT, SIGTERM, SIGHUP): the screen given back,
-            # nothing drawn on a terminal that may be gone, a run started
-            # again here asked to stop once and waited for, and the shell's
-            # code for the signal.
-            stopping_child(state)
-            if state["screen"].held:
-                state["screen"].release()
-            for _ in range(1 << 30):
-                if not child_running(state):
-                    break
-                pump_child(state, int(monotonic() * 1000))
-                sleep(50)
-            return ctx.cancellation.exit_code or 130
-        if not state["screen"].held:
-            break
-        now = int(monotonic() * 1000)
-        pump_child(state, now)
-        cols, rows = state["screen"].size()
-        frame = _render(state, cols, rows)
-        if frame != drawn or state.get("drawn") == None:
-            state["screen"].write(frame)
-            drawn = frame
-            state["drawn"] = frame
-
-        # The keys typed since the last frame, the first waited for. Ctrl+C
-        # leaves (130), but for a run started again here, which it stops.
-        leave = False
-        for i in range(16):
-            key = state["screen"].key(timeout_ms = 100 if i == 0 else 0)
-            if key == None:
-                break
-            if _on_key(state, key, _page_of(state, cols, rows)):
-                code = 130 if key == "ctrl-c" else 0
-                leave = True
-                break
-            request = state.pop("request", None)
-            if request != None:
-                _run_again(state, ctx, request, now)
-                drawn = None
-                break
-        if leave:
-            break
-    state["screen"].release()
-    return code
-
-def _run_again(state, ctx, request, now):
-    """Run a record's command again, as `request` asks (`r`, `R`): on this
-    screen as a child run, its run the live one shown, or, with `R` or for
-    a task that needs the terminal (`needs_terminal`), with the terminal its
-    own. Not while a child run is going."""
-    what, record = request
-    if child_running(state):
-        _say_note(state, _ONE_AT_A_TIME, _NOTE_MS)
-        _open_history(state, back = True)
-        return
-    id = record.get("task", {}).get("id", "")[:8]
-    if what == "run_in_terminal" or needs_terminal(record):
-        ended = hand_over(state, ctx, record)
-        if type(ended) == "string":
-            _open_history(state, back = True)
-            state["refused"] = "Can't run %s again: %s" % (id, ended)
-            _say_note(state, state["refused"], _NOTE_MS)
-            return
-
-        # A run started again here before is no longer the one to go back
-        # to, nor its run the live one; one the user stopped reads so in
-        # the list.
-        state.pop("child", None)
-        state["live"] = None
-        if ended != None and ended["stopped"] and ended["record"] != None:
-            state["browser"].setdefault("stopped", {})[ended["record"]["task"]["id"]] = True
-        _open_history(state, back = True)
-        return
-    run = start_child(state, ctx, record, now)
-    if type(run) == "string":
-        _open_history(state, back = True)
-        state["refused"] = "Can't run %s again: %s" % (id, run)
-        _say_note(state, state["refused"], _NOTE_MS)
-        return
-
-    # The child's run is the live one; whatever was shown, and any run
-    # before it, let go.
-    state["live"] = None
-    _show_run(state, run)
-    _fresh_view(state)
-    state["mode"] = "run"
+    return run_screen(ctx, "history browse")
 
 _OUTPUT = args.string(
     default = "text",

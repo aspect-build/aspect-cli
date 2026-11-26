@@ -9,12 +9,14 @@ load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
 load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
+load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@aspect//feature/dashboard/view.axl", "dashboard_view")
 load("../../private/lib/agent.axl", "shell_quote")
 load("../../private/lib/bazel_results.axl", "bes_get")
 load("../../private/lib/failure_records.axl", "failure_records")
 load("../../private/lib/failures.axl", "failures")
 load("../../private/lib/term_text.axl", "term_text")
+load("../../private/lib/text.axl", "printable")
 load("../../private/lib/timestamp.axl", "rfc3339_utc")
 
 _c = term_text.c
@@ -119,6 +121,9 @@ _past_note = dashboard_history.past_note
 _past_running = dashboard_history.past_running
 _table_rows = dashboard_history.table_rows
 _warned = dashboard_history.warned
+_prompt_has_keys = dashboard_state.prompt_has_keys
+_screen_has_keys = dashboard_state.screen_has_keys
+_queued_text = dashboard_rerun.queued_text
 
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
@@ -314,9 +319,9 @@ def links_row(pages: list, cols: int) -> str:
         parts.append(_c("link") + _link(url, shown) + _RESET)
     return lead + " · ".join(parts)
 
-def _box_top(title: str, width: int) -> str:
+def _box_top(title: str, width: int, edge: str = "border") -> str:
     title = _fit(title, width - 5).rstrip(" ")
-    return _c("border") + "┌─ " + _RESET + _c("strong") + title + _RESET + _c("border") + " " + "─" * max(0, width - _text_width(title) - 5) + "┐" + _RESET
+    return _c(edge) + "┌─ " + _RESET + _c("strong") + title + _RESET + _c(edge) + " " + "─" * max(0, width - _text_width(title) - 5) + "┐" + _RESET
 
 def _box_row(text: str, width: int, coloured = None, mark = False, edge = None, links = None) -> str:
     """A row of a box `width` wide, `coloured` (a function of its text) when
@@ -954,7 +959,11 @@ def render_history(state: dict, cols: int, rows: int) -> str:
     (`box_title`), in columns (`table_rows`), the chosen one in reverse
     video, what of the history it leaves out under it (`damaged_text`), and
     the keys (`keys_labels`, as many as fit, `? keys` and the version kept),
-    or what the last one did; the `?` overlay over the box."""
+    or what the last one did; the `?` overlay over the box. Runs queued at
+    the `aspect` shell are rows of their own under the live one, or first
+    while none goes and the first of them waits for the task list, while
+    the chosen run still shows; the box's top is in the accent while the
+    shell's screen has the keys."""
     b = state["browser"]
     records = _history_records(state)
     rows_shown = _history_rows(state)
@@ -964,8 +973,22 @@ def render_history(state: dict, cols: int, rows: int) -> str:
         top = b["selected"] - height + 1
     top = max(0, min(top, max(0, len(rows_shown) - height)))
     b["top"] = top
+
+    # The runs queued at the `aspect` shell, under the live run's row (the
+    # first, while one runs), or first while the first of them waits for
+    # the task list, and only while the chosen row still shows.
+    queue = (state.get("shell") or {}).get("queue", [])
+    under = 1 if rows_shown[:1] == [None] else 0
+    queued = []
+    if top == 0 and queue and (under or queue[0][1].get("awaiting")):
+        queued = [
+            _c("muted") + _fit(printable("◌ queued · " + _queued_text(state, request), keep = "\t"), cols - 4) + _RESET
+            for request in queue
+        ][:max(0, height - 2)]
+        if b["selected"] >= height - len(queued):
+            queued = []
     out = [_history_bar() + _fit(_history_header(state, cols), cols) + _RESET]
-    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols))
+    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent" if _screen_has_keys(state) else "border"))
     w = cols - 4
     body = []
     if state.get("help"):
@@ -974,12 +997,13 @@ def render_history(state: dict, cols: int, rows: int) -> str:
         state["help_top"] = help_top
         body = [_fit(l, w) for l in lines[help_top:help_top + height]]
     elif not records and not (b["census"] or {}).get("runs"):
-        body = [
+        body = queued + [
             _fit("No runs yet. Builds and tests you run appear here.", w),
             _c("muted") + _fit("History folder: " + b["history"].root(), w) + _RESET,
         ]
     else:
-        body = _table_rows(state, rows_shown[top:top + height], w, b["selected"] - top)
+        body = _table_rows(state, rows_shown[top:top + height - len(queued)], w, b["selected"] - top)
+        body = body[:under] + queued + body[under:] if queued else body
         if not records:
             body.append(_c("muted") + _fit(_empty_text(state), w) + _RESET)
     edge = None if state.get("help") else scrollbar(len(rows_shown), height, max(0, len(rows_shown) - top - height))
@@ -1004,7 +1028,8 @@ def render_history(state: dict, cols: int, rows: int) -> str:
 def _history_keys_row(state: dict, cols: int) -> str:
     """The History screen's keys row, `cols` wide: what a first Ctrl+C or
     the last key said, or the overlay's own keys, else its labels as many
-    as fit, the least wanted dropped first (`fit_ranked`)."""
+    as fit, the least wanted dropped first (`fit_ranked`); while the
+    `aspect` shell's prompt has the keys, that."""
     said = state.get("note") if state.get("note") and (state.get("note_until") == None or _clock(state) < state["note_until"]) else ""
     if _ctrl_c_note(state):
         return _warned(_fit(" " + _ctrl_c_note(state), cols))
@@ -1012,6 +1037,8 @@ def _history_keys_row(state: dict, cols: int) -> str:
         return _fit(" ↑↓ scroll · any other key closes", cols)
     if state.get("confirm") != None:
         return dashboard_history.confirm_row(state, cols)
+    if _prompt_has_keys(state):
+        return _fit(" keys: prompt", cols)
     if said:
         return _fit(" " + said, cols)
     return _fit_ranked(_history_keys_labels(state), cols)
@@ -1044,7 +1071,9 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     crumb is drawn is kept (`tab_spans`, on row `row`) for a click to take
     it, or go back to it, and the pointer to light it. Too narrow, the
     status is cut, then goes, then the other tabs, then the shown one's
-    middle crumbs."""
+    middle crumbs. Its border is in the accent while the `aspect` shell's
+    screen has the keys (`screen_has_keys`); a command that is no task
+    (`console_only`) has the console's tab alone."""
     failed, blocked = _failure_counts(state)
     shown = state.get("tab", "console")
     names = {}
@@ -1060,8 +1089,9 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
 
     # Every tab where the shown one keeps the room it is drawn in: `room`
     # below leaves it the row but its own two cells and the others'.
-    tabs = [t for t, _ in _TABS] if whole < cols else [shown]
-    text = _c("border") + "┌─" + _RESET
+    tabs = [t for t, _ in _TABS] if whole < cols and not state.get("console_only") else [shown]
+    edge = "accent" if _screen_has_keys(state) else "border"
+    text = _c(edge) + "┌─" + _RESET
     at = 2
     spans = []
     for tab in tabs:
@@ -1100,7 +1130,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     rest = max(0, cols - at - 1)
     info = (" " + _fit(status, rest - 4).rstrip(" ") + " ") if status and rest > 7 else ""
     lead = rest - _text_width(info) - (1 if info else 0)
-    return text + _c("border") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("border") + "─" if info else _c("border")) + "┐" + _RESET
+    return text + _c(edge) + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c(edge) + "─" if info else _c(edge)) + "┐" + _RESET
 
 def metrics_lines(state: dict, width: int = 0) -> list:
     """The Metrics tab, `width` cells wide where given: the build's

@@ -38,6 +38,16 @@ def stamp_ms(stamp: str) -> int | None:
     ms = int((fraction + "000")[:3]) if fraction.isdigit() else 0
     return ((days * 24 + int(hms[0])) * 60 + int(hms[1])) * 60000 + int(hms[2]) * 1000 + ms
 
+def own_record(history, task_id: str, since_ms: int):
+    """The record of the run `task_id` names that began at or after
+    `since_ms` (when it was started), or None: a run the CLI refused, its
+    ID an earlier run's, has none of its own."""
+    record = history.get(task_id)
+    started = stamp_ms(record.get("started", "")) if record != None else None
+    if started == None or started < since_ms:
+        return None
+    return record
+
 def civil(day: int) -> tuple:
     """The `(year, month, day)` of a day counted from 1970-01-01 (Howard
     Hinnant's civil_from_days)."""

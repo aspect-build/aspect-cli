@@ -22,7 +22,10 @@ history kept. The live task goes on out of sight: every hook changes the
 live run where it waits (`on_live`, `take_live_event`, or `_live_of` for a
 hook that writes the run's keys alone). While browsing, Ctrl+C is a key, and
 a task that ends keeps the screen up until the user is back on the live
-one, whatever `stay` says.
+one, whatever `stay` says. `aspect history browse` is the History screen
+with no task to go back to, and the `aspect` shell (a bare `aspect`) the
+same over a prompt (`private/lib/shell_prompt.axl`), which has the keys
+until Esc gives them to the screen (`prompt_has_keys`, dashboard/state.axl).
 
 `KEYS` is the one table of key bindings: `on_key`, the keys row and the `?`
 overlay read it. The screen stays off a terminal, on CI, under a coding
@@ -96,7 +99,8 @@ _IDLE_MS = 1000
 _TIPS_EVERY_FRAMES = 10
 _BUSY_MS = 100
 
-# The smallest terminal the screen draws in.
+# The smallest terminal the screen draws in; `main.rs`'s `SCREEN_MIN`, by
+# which a bare `aspect` opens the `aspect` shell, says the same.
 _MIN_COLS = 40
 
 _MIN_ROWS = 12

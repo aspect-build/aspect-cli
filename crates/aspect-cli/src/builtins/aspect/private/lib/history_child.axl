@@ -1,5 +1,6 @@
-"""The History screen's child runs (`aspect history browse`, `r` and `R`): a
-history record's command run again as a child `aspect-cli`.
+"""The History screen's child runs (`aspect history browse`, `r` and `R`,
+and the `aspect` shell's commands): a history record's command run again,
+or a command typed at the shell, as a child `aspect-cli`.
 
 `start_child` runs it with the bridge on (`private/feature/bridge.axl`) and
 the dashboard off, its stdout and stderr read on threads of their own
@@ -28,7 +29,9 @@ is shown of it is the same arguments from the redacted line
 (`ctx.std.history.command_line`, `shown_command`). The child is told which
 run it runs again and the flags the screen added (`ASPECT_RERUN`), so its
 record says so (`rerun_of`) and keeps them out of its command line
-(`added_flags`).
+(`added_flags`). A command typed at the shell is a record of its own
+(`typed_record`), its words as typed. `run_again` picks between the two
+for a request.
 
 Both run this process's own binary (`std.env.current_exe()`), not the one
 that ran the record.
@@ -39,7 +42,7 @@ load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "now_ms", "sleep")
-load("./history_records.axl", "BRIDGE_ADDED", "command_parts", "outcome", "task_name", "unlinked_under")
+load("./history_records.axl", "BRIDGE_ADDED", "command_parts", "outcome", "own_record", "task_name", "unlinked_under")
 load("./results_pages.axl", "results_pages")
 load("./term_text.axl", "term_text")
 load("./text.axl", "printable")
@@ -52,6 +55,15 @@ command_cell = dashboard_history.command_cell
 shown_args = dashboard_rerun.shown_args
 needs_terminal = dashboard_rerun.needs_terminal
 shown_command = dashboard_rerun.shown_command
+terminal_task_of = dashboard_rerun.terminal_task_of
+typed_args = dashboard_rerun.typed_args
+typed_task_id = dashboard_rerun.typed_task_id
+ONE_AT_A_TIME = dashboard_rerun.ONE_AT_A_TIME
+fresh_view = dashboard_history.fresh_view
+open_history = dashboard_history.open_history
+say_note = dashboard_log.say_note
+NOTE_MS = dashboard_log.NOTE_MS
+show_run = dashboard_state.show_run
 _DROP = dashboard_rerun.DROP
 _DROP_WITH_VALUE = dashboard_rerun.DROP_WITH_VALUE
 _DROP_IN_TERMINAL = dashboard_rerun.DROP_IN_TERMINAL
@@ -77,6 +89,15 @@ _POLL_LINES = 10000
 _DRAIN_MAX_MS = 15000
 _STOP_DRAIN_MS = 5000
 
+def typed_record(argv: list, cwd: str, group = [], kind = "", task = True) -> dict:
+    """A record of a command typed at the shell (`argv`, the program first,
+    run in `cwd`), as `start_child` and `hand_over` take a history record:
+    the task it names as `group` and `kind`, when known. Not a `task` (`aspect
+    version`, `help`, a name no task has), it runs without the bridge, whose
+    flags only a task takes: its output is the console, and it ends with its
+    exit code."""
+    return {"typed": argv, "argv": argv, "cwd": cwd, "task": {"id": "", "group": group, "kind": kind}, "bridged": task}
+
 def redacted(record: dict) -> bool:
     """Whether the command line the history shows of `record` is not as
     typed: it has a secret the run again keeps."""
@@ -90,7 +111,21 @@ def again_command(state: dict, record: dict, bridged: bool, task_id = "", pid = 
     this process's `pid`, the child is told which run it runs again and
     the flags added to it (`ASPECT_RERUN`), for its record, and, with the
     terminal its own (not `bridged`), to undo its children's terminal
-    stops, as this process waits on it without job control."""
+    stops, as this process waits on it without job control. A command
+    typed at the shell (`typed_record`) is its words, the flags the screen
+    drops left out and its own added when it names a task (`typed_args`;
+    with `pid`, the child told the flags added, and no run it runs again);
+    as typed when it does not."""
+    typed = record.get("typed")
+    if typed != None:
+        cmd = state["process"].command(state["env"].current_exe())
+        if not record.get("bridged", True):
+            return cmd.args(typed[1:])
+        args, added = typed_args(typed, bridged, task_id)
+        cmd = cmd.args(args)
+        if pid:
+            cmd.env("ASPECT_RERUN", json.encode({"by": pid, "added": added, "terminal": not bridged}))
+        return cmd
     history = state["browser"]["history"]
     id = record.get("task", {}).get("id", "")
     if bridged:
@@ -202,7 +237,12 @@ def start_child(state: dict, ctx, record: dict, now_ms: int):
         task_start_ms = now_ms,
         now_ms = now_ms,
         rerun_of = record.get("task", {}).get("id", "")[:8],
-        note = "Running again: %s · q stops it" % shown_command(state, record),
+        note = "%s: %s%s · q stops it" % (
+            "Running" if record.get("typed") != None else "Running again",
+            shown_command(state, record),
+            # A run recalled at the shell runs where the shell is.
+            (" · in " + record["cwd"]) if record.get("ran_in") and record["ran_in"] != record["cwd"] else "",
+        ),
         note_until = now_ms + 2000,
     )
     return run
@@ -229,12 +269,6 @@ def pump_child(state: dict, now_ms: int):
         change(state)
     if child["done"]:
         child["ended_ms"] = clock(state)
-
-    # One the user stopped that then failed reads so in the list, once it
-    # is no longer pinned.
-    run = state["live"] if state.get("live") != None else state
-    if child["done"] and run.get("stopped") and child.get("task_id"):
-        state["browser"].setdefault("stopped", {})[child["task_id"]] = True
 
 def _take_events(s: dict, child: dict) -> bool:
     """The child's build events since the last call (`take_event`, which
@@ -517,13 +551,14 @@ def hand_over(state: dict, ctx, record: dict):
     """Run `record`'s command again with the terminal its own: the screen
     released, the child run in the foreground, then Enter (or Ctrl+C)
     waited for before the screen is taken again (`state["screen"]`); a stop
-    meanwhile leaves it released, for the caller's loop to end on. Returns
-    the reason it could not run, as a string, or how it ended: a dict of
-    `stopped` (the user's Ctrl+C ended it) and `record` (its record in the
-    history, or None)."""
+    meanwhile leaves it released, for the caller's loop to end on. The
+    reason it could not run, as a string, or None. Its run's record is found
+    by the task ID it is given, or, typed at the shell with one of its own,
+    that one."""
     b = state["browser"]
     b["started"] = b.get("started", 0) + 1
-    task_id = new_task_id(ctx.std.process.id(), now_ms(), b["started"])
+    typed = record.get("typed")
+    task_id = (typed_task_id(typed) if typed != None else "") or new_task_id(ctx.std.process.id(), now_ms(), b["started"])
     cmd = again_command(state, record, False, task_id = task_id, pid = ctx.std.process.id())
     why = _cannot_run(ctx, record, cmd)
     if why != None:
@@ -539,6 +574,7 @@ def hand_over(state: dict, ctx, record: dict):
     # a token of its own, as a bridged child is, so the task's stop does not
     # run its ladder on it: told to stop, this task asks it once (SIGTERM)
     # and waits for it, inside the task's own grace.
+    spawned_ms = now_ms()
     proc = (
         cmd
             .current_dir(record["cwd"])
@@ -566,9 +602,9 @@ def hand_over(state: dict, ctx, record: dict):
         return None
 
     # The terminal's Ctrl+C reaches the child alone: an interrupt's exit,
-    # or its record saying it was cancelled, is the user's stop.
+    # or its own record saying it was cancelled, is the user's stop.
     code = status.code
-    mine = b["history"].get(task_id)
+    mine = own_record(b["history"], task_id, spawned_ms)
     stopped = code == 130 or status.signal == 2 or (mine != None and outcome(mine) == "cancelled")
     if stopped:
         # As every surface says a cancelled run.
@@ -577,7 +613,7 @@ def hand_over(state: dict, ctx, record: dict):
         ended = "✔ done"
     else:
         ended = "✗ exit %d" % code if code != None else "✗ ended by a signal"
-    err.write("\n" + _banner(ended) + " · Enter returns to History\n")
+    err.write("\n" + _banner(ended) + " · Enter returns to " + ("the prompt" if state.get("shell") != None else "History") + "\n")
 
     # Waited for on the main screen, the child's output still on it, with
     # Ctrl+C a key that goes back too, rather than a signal ending the
@@ -597,4 +633,50 @@ def hand_over(state: dict, ctx, record: dict):
     if state.get("mouse"):
         screen.mouse(True)
     state["screen"] = screen
-    return {"stopped": stopped, "record": mine}
+    return None
+
+def run_again(state: dict, ctx, request, now_ms: int):
+    """Run a record's command again (or a command typed at the shell), as
+    `request` (`(what, record)`: `r` and `R` confirmed, or the shell) asks:
+    on this screen as a child run, its run the live one shown, or, with
+    `run_in_terminal` or for a task that needs the terminal
+    (`needs_terminal`), with the terminal its own, the History screen
+    shown after. Not while a child run is going. Why it could not run, as a
+    string, said in the keys row too, or None."""
+    what, record = request
+    if child_running(state):
+        say_note(state, ONE_AT_A_TIME, NOTE_MS)
+        open_history(state, back = True)
+        return ONE_AT_A_TIME
+    id = record.get("task", {}).get("id", "")[:8]
+    head = ("Can't run %s again: " % id) if id else "Can't run it: "
+    if what == "run_in_terminal" or needs_terminal(record):
+        ended = hand_over(state, ctx, record)
+        if type(ended) == "string":
+            open_history(state, back = True)
+            state["refused"] = head + ended
+            say_note(state, state["refused"], NOTE_MS)
+            return ended
+
+        # A run started again here before is no longer the one to go back
+        # to, nor its run the live one.
+        state.pop("child", None)
+        state["live"] = None
+        open_history(state, back = True)
+        return None
+    run = start_child(state, ctx, record, now_ms)
+    if type(run) == "string":
+        open_history(state, back = True)
+        state["refused"] = head + run
+        say_note(state, state["refused"], NOTE_MS)
+        return run
+
+    # The child's run is the live one; whatever was shown, and any run
+    # before it, let go. A command that is no task has no build to show:
+    # its console alone.
+    run["console_only"] = not record.get("bridged", True)
+    state["live"] = None
+    show_run(state, run)
+    fresh_view(state)
+    state["mode"] = "run"
+    return None

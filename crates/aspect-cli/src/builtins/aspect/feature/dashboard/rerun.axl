@@ -1,19 +1,21 @@
 """A run started again from `aspect history browse` (`r`, `R`), as the
 screen sees it: what it runs, shown redacted (`shown_args`, from the
 runtime's own filter), whether it can run again at all (`refusal`, said
-up front), whether a task needs the terminal (`needs_terminal`), the
-question Enter answers before it runs (`ask_again`, drawn by history.axl's
-`confirm_row`), whether one is going (`child_running`), stopping it,
-harder each time (`interrupt_child`), a `q` still meant for that
-(`ladder_press`), whether the list's leave key quits (`can_quit`), and
-what `r` says while one runs (`ONE_AT_A_TIME`). The child itself, its
-bridge messages and build events taken into the live run, is
-private/lib/history_child.axl's; the browse loop that starts it is
-history.axl's.
+up front), whether a task needs the terminal (`needs_terminal`,
+`terminal_task_of`), a command typed at the `aspect` shell as it runs
+(`typed_args`), the question Enter answers before it runs (`ask_again`,
+drawn by history.axl's `confirm_row`), whether one is going
+(`child_running`), stopping it, harder each time (`interrupt_child`), a
+`q` still meant for that (`ladder_press`), whether the list's leave key
+quits (`can_quit`), and what `r` says while one runs (`ONE_AT_A_TIME`).
+The child itself, its bridge messages and build events taken into the
+live run, is private/lib/history_child.axl's; the browse loop that starts
+it is private/lib/history_screen.axl's.
 """
 
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
+load("../../private/lib/history_records.axl", "BRIDGE_ADDED", "command")
 load("../../private/lib/text.axl", "printable")
 
 _NOTE_MS = dashboard_log.NOTE_MS
@@ -40,14 +42,95 @@ DROP_BARE = ["--dashboard:stay"]
 DROP_IN_TERMINAL = ["--bridge", "--task:id"]
 DROP_WITH_VALUE_IN_TERMINAL = ["--task:id"]
 
-# The tasks that need the terminal to themselves, as their group and kind.
-_TERMINAL_TASKS = [([], "run"), (["history"], "browse")]
+# The tasks that need the terminal to themselves, as their group and kind:
+# full screens of their own, and ones that ask their user (`init`'s
+# questions, `gc`'s, the wrapper's and `axl add`'s confirmations, a
+# login's pasted code), which, given no terminal, would take their
+# answer as given.
+_TERMINAL_TASKS = [([], "run"), (["history"], "browse"), ([], "init"), ([], "gc"), (["auth"], "login"), (["auth"], "configure"), (["setup"], "tools-bazel-wrapper"), (["setup"], "tools_bazel_wrapper"), (["axl"], "add")]
 
 def needs_terminal(record: dict) -> bool:
     """Whether `record`'s task needs the terminal to itself (`aspect run`,
-    this screen), so runs again only with it (`R`)."""
+    this screen, a task that asks its user), so runs again only with it
+    (`R`)."""
     task = record.get("task", {})
     return (task.get("group", []), task.get("kind", "")) in _TERMINAL_TASKS
+
+def terminal_task_of(named: list):
+    """The task among those that need the terminal (`needs_terminal`) that a
+    command line's task words `named` start with, as `(group, kind)`, or
+    None: for when the CLI's task list is not known."""
+    for group, kind in _TERMINAL_TASKS:
+        if named[:len(group) + 1] == group + [kind]:
+            return (group, kind)
+    return None
+
+def typed_task_id(argv: list) -> str:
+    """The `--task:id` a command typed at the `aspect` shell (`argv`, the
+    program first) gives itself, before any `--`; "" for none."""
+    args = argv[1:]
+    args = args[:args.index("--")] if "--" in args else args
+    for i, arg in enumerate(args):
+        if arg.startswith("--task:id="):
+            return arg[len("--task:id="):]
+        if arg == "--task:id" and i + 1 < len(args):
+            return args[i + 1]
+    return ""
+
+# The flags of a command typed at the `aspect` shell that the shell sets
+# itself, so ignores (`typed_ignored`): with the bridge, the bridge's and
+# the dashboard's; with the terminal, the bridge's, which nothing would read.
+_SHELL_OWNS = ["--bridge", "--dashboard"]
+_SHELL_OWNS_IN_TERMINAL = ["--bridge"]
+
+def _owned(arg: str, owned: list) -> bool:
+    """Whether `arg` is one of the `owned` features' flags, `--x`, `--x:y`
+    or `--x=y`."""
+    return [o for o in owned if arg == o or arg.startswith(o + ":") or arg.startswith(o + "=")] != []
+
+def _split_typed(argv: list, bridged: bool) -> tuple:
+    """A typed command's arguments (`argv`, the program first) before any
+    `--` as `(kept, ignored)`, the shell's own flags (`_SHELL_OWNS`) the
+    ignored, and what follows the `--`."""
+    args = argv[1:]
+    end = args.index("--") if "--" in args else len(args)
+    owned = _SHELL_OWNS if bridged else _SHELL_OWNS_IN_TERMINAL
+    kept = []
+    ignored = []
+    skip = False
+    for arg in args[:end]:
+        if skip:
+            ignored.append(arg)
+            skip = False
+        elif _owned(arg, owned):
+            ignored.append(arg)
+            skip = arg in DROP_WITH_VALUE
+        else:
+            kept.append(arg)
+    return kept, ignored, args[end:]
+
+def typed_ignored(argv: list, bridged = True) -> list:
+    """The flags of a command typed at the `aspect` shell that the shell
+    sets itself, so ignores (`_SHELL_OWNS`), with any value given apart."""
+    return _split_typed(argv, bridged)[1]
+
+def typed_args(argv: list, bridged = True, task_id = "") -> tuple:
+    """A command typed at the `aspect` shell (`argv`, the program first) as
+    it runs, and the flags that adds: its words as typed, the user's flags
+    kept, `--task:id` too, but the shell's own (`typed_ignored`), with the
+    bridge's flags added (`bridged`, as `r`) or, with the terminal (as
+    `R`), a `--task:id` for `task_id` where given and the user gave none
+    (`typed_task_id`), either before any `--`. The flags a run started
+    again goes without (`DROP`, ...) are a re-run's alone. As `(args,
+    added)`."""
+    kept, _, rest = _split_typed(argv, bridged)
+    if bridged:
+        added = BRIDGE_ADDED
+    elif task_id and not typed_task_id(argv):
+        added = ["--task:id=" + task_id]
+    else:
+        added = []
+    return kept + added + rest, added
 
 def shown_args(state: dict, record: dict, bridged = True):
     """A run's arguments as it runs again, with `r` (`bridged`) or `R`:
@@ -55,7 +138,15 @@ def shown_args(state: dict, record: dict, bridged = True):
     gets a new one; with `r`, the dashboard's flags), but for the flags the
     History screen adds, from the run's redacted command line
     (`ctx.std.history.command_line`). None when its command line was not
-    kept as typed, so it cannot run again."""
+    kept as typed, so it cannot run again. A command typed at the `aspect`
+    shell (`typed`) is its words as `typed_args` runs them, but what that
+    adds; all of them when it names no task."""
+    typed = record.get("typed")
+    if typed != None:
+        if not record.get("bridged", True):
+            return typed[1:]
+        args, added = typed_args(typed, bridged)
+        return [a for a in args if a not in added]
     history = state["browser"]["history"]
     id = record.get("task", {}).get("id", "")
     if bridged:
@@ -66,6 +157,28 @@ def shown_command(state: dict, record: dict, bridged = True):
     """`shown_args` as a line after `aspect`, or None."""
     args = shown_args(state, record, bridged)
     return " ".join(["aspect"] + args) if args != None else None
+
+def run_text(state: dict, record: dict) -> str:
+    """What a run going or queued is called: `shown_command`, else, its
+    command line no longer kept as typed, as the history shows it
+    (`command`)."""
+    return shown_command(state, record) or command(record)
+
+def queued_text(state: dict, request) -> str:
+    """A request queued at the `aspect` shell (`(what, record)`) as its row
+    and the status row say it: its command without `aspect`, `!` before
+    one that gets the terminal, as typed."""
+    what, record = request
+    return ("!" if what == "run_in_terminal" else "") + run_text(state, record).removeprefix("aspect ")
+
+def bare_given_a_word(argv: list, ignored: list) -> bool:
+    """Whether a command typed (`argv`, the program first) gives a flag it
+    goes without (`ignored`) that has a bare form (`DROP_BARE`) a word
+    after it, before any `--`: that word is no value of it, which needs
+    `=`."""
+    args = argv[1:]
+    args = args[:args.index("--")] if "--" in args else args
+    return [i for i, a in enumerate(args) if a in DROP_BARE and a in ignored and i + 1 < len(args) and not args[i + 1].startswith("-")] != []
 
 def home_short(state: dict, path: str) -> str:
     """`path`, safe to draw, the home folder as `~`."""
@@ -164,8 +277,9 @@ def ask_again(state: dict, what: str, record: dict) -> None:
     history browse` runs), `R`'s question for a task that needs the
     terminal (`needs_terminal`); or, said in the keys row instead, that only
     one runs at a time while a run started again here is going, or why it
-    cannot run again (`refusal`)."""
-    if child_running(state):
+    cannot run again (`refusal`). Under the `aspect` shell, which queues
+    it, not one at a time."""
+    if child_running(state) and state.get("shell") == None:
         # On the running run's own screen, `q` is right there.
         here = state.get("mode") == "run" and state.get("past") == None
         _say_note(state, ONE_HERE if here else ONE_AT_A_TIME, _NOTE_MS)
@@ -222,7 +336,14 @@ dashboard_rerun = namespace(
     DROP_BARE = DROP_BARE,
     DROP_WITH_VALUE_IN_TERMINAL = DROP_WITH_VALUE_IN_TERMINAL,
     needs_terminal = needs_terminal,
+    terminal_task_of = terminal_task_of,
+    typed_args = typed_args,
+    typed_ignored = typed_ignored,
+    typed_task_id = typed_task_id,
     shown_command = shown_command,
+    run_text = run_text,
+    queued_text = queued_text,
+    bare_given_a_word = bare_given_a_word,
     again = again,
     answer = answer,
     ask_again = ask_again,
