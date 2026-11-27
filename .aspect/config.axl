@@ -644,6 +644,11 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-failure-replay
     ctx.tasks.add(failure_replay_tests)
 
+    # failure_records.axl, failure_ties.axl and failures.axl: one synthetic
+    # case per rule.
+    # Run with: aspect dev test-failures
+    ctx.tasks.add(failures_tests)
+
     # aspect_endpoint_auth.axl: host parsing, suffix matching, credential gate.
     # Run with: aspect dev test-aspect-endpoint-auth
     ctx.tasks.add(aspect_endpoint_auth_tests)
