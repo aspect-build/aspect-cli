@@ -633,16 +633,15 @@ fn read_git(root: &Path, tx: &mpsc::Sender<GitPart>) {
     read_git_with(root, tx, || Command::new("git"));
 }
 
-/// The variables that name a repository's parts or its config, which git
-/// itself clears to enter another repository (a submodule), as
-/// `git rev-parse --local-env-vars` lists them. Inherited from whatever ran
-/// the CLI (a git hook sets `GIT_DIR`), they would point the calls at that
-/// repository instead of `root`.
+/// The variables that locate a repository or its parts (its git directory,
+/// work tree, index, objects), which git itself clears to enter another
+/// repository (a submodule): those `git rev-parse --local-env-vars` lists,
+/// less its config ones, which carry settings a caller passes on purpose
+/// (`safe.directory`). Inherited from whatever ran the CLI (a git hook sets
+/// `GIT_DIR`), they would point the calls at that repository instead of
+/// `root`.
 const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -679,8 +678,7 @@ fn read_git_with(root: &Path, tx: &mpsc::Sender<GitPart>, git: impl Fn() -> Comm
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    // The commit, then `HEAD`'s ref (`HEAD` itself when detached). Not
-    // `--verify`, which takes a single revision.
+    // The commit, then `HEAD`'s ref (`HEAD` itself when detached).
     let Some(head) = git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]) else {
         return;
     };
@@ -1345,7 +1343,7 @@ mod tests {
 
         /// [`read`](Self::read) with `env` set on each git command as an
         /// inherited environment would be.
-        fn read_with(&self, dir: &str, env: &[(&str, PathBuf)]) -> Vec<GitPart> {
+        fn read_with(&self, dir: &str, env: &[(&str, std::ffi::OsString)]) -> Vec<GitPart> {
             let (tx, rx) = mpsc::channel();
             read_git_with(&self.path(dir), &tx, || {
                 let mut cmd = self.git();
@@ -1438,13 +1436,34 @@ mod tests {
         scratch.run("theirs", &["commit", "-q", "-am", "two"]);
         fs::write(scratch.path("theirs/file"), "three\n").unwrap();
         let clean = [head(&ours, Some("main")), GitPart::Dirty(false)];
-        let theirs = ("GIT_DIR", scratch.path("theirs/.git"));
+        let theirs = ("GIT_DIR", scratch.path("theirs/.git").into());
         assert_eq!(scratch.read_with("ours", &[theirs]), clean);
         let split = [
-            ("GIT_DIR", scratch.path("ours/.git")),
-            ("GIT_WORK_TREE", scratch.path("theirs")),
+            ("GIT_DIR", scratch.path("ours/.git").into()),
+            ("GIT_WORK_TREE", scratch.path("theirs").into()),
         ];
         assert_eq!(scratch.read_with("ours", &split), clean);
+    }
+
+    /// Config the caller passes in the environment still applies: a
+    /// repository git takes for another user's is read once `safe.directory`
+    /// comes through `GIT_CONFIG_COUNT`.
+    #[test]
+    fn config_from_the_environment_still_applies() {
+        let scratch = Scratch::new();
+        let commit = scratch.repo("repo");
+        let other_owner = ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into());
+        assert_eq!(scratch.read_with("repo", &[other_owner.clone()]), []);
+        let safe = [
+            other_owner,
+            ("GIT_CONFIG_COUNT", "1".into()),
+            ("GIT_CONFIG_KEY_0", "safe.directory".into()),
+            ("GIT_CONFIG_VALUE_0", "*".into()),
+        ];
+        assert_eq!(
+            scratch.read_with("repo", &safe),
+            [head(&commit, Some("main")), GitPart::Dirty(false)]
+        );
     }
 
     /// The task's end takes the commit and branch, and whether the tree was
