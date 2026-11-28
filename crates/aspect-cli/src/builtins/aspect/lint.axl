@@ -1112,7 +1112,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if scoped_patches and not build_failed:
         _upload_patches_artifact(ctx, scoped_patches)
 
-    # 9. Apply patches — gated on `not build_failed` AND a non-empty scoped
+    # 9. Apply patches, gated on `not build_failed` AND a non-empty scoped
     # subset. Applying auto-fixes against a broken build risks compounding the
     # breakage. Skipping the phase emit also keeps current_phase() on `lint` so
     # the breakdown tags the right phase and no zero-work `Apply` row appears.

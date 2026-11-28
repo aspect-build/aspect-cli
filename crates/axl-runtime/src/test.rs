@@ -570,7 +570,7 @@ pub fn install_basil() {
 /// `timeout`, `None` if it didn't. Used to fail-fast on regression tests that
 /// exercise potential hangs.
 ///
-/// On timeout the worker thread keeps running — Rust cannot cancel one — so a
+/// On timeout the worker thread keeps running (Rust cannot cancel one), so a
 /// `None` leaves whatever `f` was doing in flight. A caller whose `f` depends on
 /// process-wide state (an env var, a helper process) must leave that state in
 /// place on timeout rather than tear it down: the still-running worker is now

@@ -3059,7 +3059,7 @@ def test_lint_per_linter_strategy(tc: int) -> int:
     return tc
 
 def test_parse_patch_hunks(tc: int) -> int:
-    """Coverage for lint.parse_patch_hunks — hunk spans and the count clamp."""
+    """Coverage for lint.parse_patch_hunks: hunk spans, and no hunk for a count past its body."""
     patch = "\n".join([
         "--- a/src/x.ts",
         "+++ b/src/x.ts",

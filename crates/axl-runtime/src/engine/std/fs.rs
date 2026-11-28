@@ -909,7 +909,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     /// authoritative length is the only reliable completeness test: a `stat`
     /// taken before the read can be stale by the time the read runs, and one
     /// taken after can have caught up with a writer that finished mid-read, so
-    /// either would accept a prefix. `None` means "not complete yet" — poll
+    /// either would accept a prefix. `None` means "not complete yet": poll
     /// again. A negative `expected_len` disables the check and accepts
     /// whatever the read returns. Non-UTF-8 bytes are replaced, never a reason
     /// for `None`.
@@ -935,7 +935,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     ///
     /// Built for polling files on network-backed filesystems (e.g. a
     /// bb_clientd FUSE mount materializing remote-cache blobs), where a read
-    /// can block indefinitely — a plain `read_to_string` would wedge the
+    /// can block indefinitely, and a plain `read_to_string` would wedge the
     /// task. The read runs on a background thread; the first call for a path
     /// waits up to `timeout_ms` for it, and while that read is still in
     /// flight, subsequent calls for the same path return `None` immediately
@@ -949,7 +949,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     /// readable file returns `""`).
     ///
     /// Pass `expected_len` (bytes) when the caller knows the file's
-    /// authoritative size — e.g. `File.length` from a build event. A read
+    /// authoritative size, e.g. `File.length` from a build event. A read
     /// returning fewer bytes means the blob is still materializing, and is
     /// reported as `None` so the caller retries instead of consuming a
     /// truncated file. Omit it (or pass a negative value) to accept whatever
@@ -1018,7 +1018,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
 
     /// Creates (or truncates) a file for writing and returns it as a writable stream.
     ///
-    /// Mirrors `std::fs::File::create` — the file is opened write-only and
+    /// Mirrors `std::fs::File::create`: the file is opened write-only and
     /// truncated to zero length, or created if it does not exist.
     fn create<'v>(
         #[allow(unused)] this: values::Value<'v>,

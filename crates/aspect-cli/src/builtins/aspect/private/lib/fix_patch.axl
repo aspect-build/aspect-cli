@@ -4,8 +4,8 @@
 it names into a directory of its own, and runs `patch` once per file section,
 on that section's bytes alone, naming the copy to change: patch never takes a
 file name from the diff. Each copy patch changed or made is then renamed
-onto the workspace file its path resolves to, keeping its mode but setuid
-and setgid, and one patch emptied for a removal is removed there: nothing
+onto the workspace file its path resolves to, keeping its mode except
+setuid and setgid, and one patch emptied for a removal is removed there: nothing
 else reaches the workspace. Everything is read, compared and kept before
 the first of those writes; a write or removal that fails is named in a
 WARNING, and the rest still happen.
@@ -17,8 +17,9 @@ where:
 - a hunk's range isn't numbers or its body ends short;
 - a line outside its file sections is part of no plain unified diff: a lone
   `--- ` or `+++ `, a context diff's `*** `, an `Index:`, a hunk with no
-  header of its own, or a hunk line right after a hunk's last counted one
-  (a change this would drop, not apply);
+  header of its own, or a hunk line right after a file section (a count
+  that falls short, or the header pair such extra lines can make): a
+  change this would drop, not apply;
 - it has a binary patch, a git mode, rename or copy line, or a file mode
   other than a regular file's (a change the copy-back doesn't make);
 - a header's name is quoted, empty, or not UTF-8;
