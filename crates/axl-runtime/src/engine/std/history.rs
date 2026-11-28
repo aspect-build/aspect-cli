@@ -50,16 +50,48 @@ starlark_simple_value!(History);
 /// A workspace's root as a record names it (`std.env.bazel_root_dir()`, as
 /// the CLI resolves it): absolute, from the current directory, its symbolic
 /// links resolved, without a trailing `/`; one that does not resolve (since
-/// removed) only absolute.
+/// removed) as far as it does (`resolved_in_part`).
 fn workspace_root(workspace: &str) -> String {
     let path = std::path::absolute(workspace).unwrap_or_else(|_| workspace.into());
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let path = std::fs::canonicalize(&path).unwrap_or_else(|_| resolved_in_part(&path));
     let text = path.to_string_lossy();
     let trimmed = text.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
         text.into_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+/// `path`, which does not resolve whole, with its `.` and `..` taken by
+/// name, then its deepest folder that is there resolved (its links), the
+/// rest after it as given: a workspace since removed, under a folder
+/// reached through a link (`/tmp` for `/private/tmp`).
+fn resolved_in_part(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut named = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                named.pop();
+            }
+            other => named.push(other),
+        }
+    }
+    let mut base = named.clone();
+    let mut rest = vec![];
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&base) {
+            return rest.iter().rev().fold(real, |at, name| at.join(name));
+        }
+        match (base.file_name().map(|n| n.to_owned()), base.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                base = parent.to_path_buf();
+            }
+            _ => return named,
+        }
     }
 }
 
@@ -489,6 +521,10 @@ mod tests {
         assert_eq!(super::workspace_root(&want), want);
         assert_eq!(super::workspace_root(&format!("{want}/")), want);
         assert_eq!(super::workspace_root("/gone/ws/"), "/gone/ws");
+        let gone = format!("{}/nope/../gone/", root.path().display());
+        let want_gone = std::fs::canonicalize(root.path()).unwrap().join("gone");
+        assert_eq!(super::workspace_root(&gone), want_gone.to_string_lossy());
+        assert_eq!(super::workspace_root("/gone/x/../ws"), "/gone/ws");
         assert_eq!(super::workspace_root("/"), "/");
         let here = std::fs::canonicalize(".").unwrap();
         assert_eq!(super::workspace_root("."), here.to_string_lossy());
