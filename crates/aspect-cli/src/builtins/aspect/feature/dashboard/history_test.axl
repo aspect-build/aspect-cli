@@ -484,6 +484,15 @@ def _test_layout(ctx):
     _eq("a worktree slot named by its repository and id, as the pool lays it out", ("aspect-cli·e943aed2" in rows_at(100)[0], "aspect-cli·9c1239a4" in rows_at(100)[1]), (True, True))
     local = "/Users/u/.aspect/worktrees/local/users-u-src-my-repo-git/aspect-worktree-abcd1234ef56"
     gitfile = lambda text: lambda path, limit: (text, 0) if path == local + "/.git" else None
+    reads = []
+    counted = lambda path, limit: reads.append(path) or ("gitdir: /src/r/.git/worktrees/x", 0)
+    locals = _history_state(ctx, [_record("llll000%d" % i, workspace = "/Users/u/.aspect/worktrees/local/src-r-git/aspect-worktree-%d0000000000" % i) for i in range(3)], standalone = True)
+    locals["browser"]["here"] = False
+    locals["read"] = counted
+    history_records(locals)
+    for _ in range(3):
+        table_rows(locals, history_rows(locals), 100, -1)
+    _eq("a slot's .git read once a list read, not each frame", (len(reads), _visible(table_rows(locals, history_rows(locals), 100, -1)[0]).count("r·00000000")), (3, 1))
     _eq("a pool with no origin: the folder its clone is in", (slot_name(local, gitfile("gitdir: /Users/u/src/my-repo/.git/worktrees/aspect-worktree-abcd1234ef56\n")), slot_name(local, gitfile("gitdir: /srv/my-repo.git/worktrees/aspect-worktree-abcd1234ef56")), slot_name(local, lambda path, limit: None)), ("my-repo·abcd1234", "my-repo·abcd1234", "users-u-src-my-repo-git·abcd1234"))
     flagged = _history_state(ctx, [_record("ssss0001", workspace = pool + "aspect-worktree-e943aed214d5", argv = demo + ["--keep_going", "--jobs=4"], bazel = [{"patterns": ["//examples/dashboard:demo"]}]), _record("ssss0002", workspace = pool + "aspect-worktree-9c1239a4beb3", argv = demo, bazel = [{"patterns": ["//examples/dashboard:demo"]}])], standalone = True)
     flagged["browser"]["here"] = False
@@ -703,6 +712,15 @@ def _test_files(ctx):
     via_state["view"] = {"path": tmp + "/output.log", "line": 1}
     _eq("nor a view's own file, o", view_file(via_state), ("", 1))
     _eq("nor peeked", dashboard_pointer.testonly_open_peek(via_state, tmp + "/output.log", 1), False)
+    open_link = dashboard_pointer.testonly_open_link
+    refused = [open_link(via_state, url) for url in ["file://" + tmp + "/bazel/1/console.log", "cursor://file" + tmp + "/output.log:3:1", "vscode://file" + tmp + "/output%2Elog"]]
+    _eq("nor opened by a click on a link, however the link spells it", [r.startswith("not opened: ") for r in refused], [True, True, True])
+    _eq("a file there not through a link still opens", open_link(via_state, "file://" + tmp + "/task.json").startswith("not opened"), False)
+    editing = dict(via_state, io = struct(editor = lambda: ("cursor", "Cursor"), editors = lambda: [("cursor", "Cursor")], editor_url = lambda path, line = 1, format = "": "cursor://file%s:%d:1" % (path, line)))
+    _eq("nor linked to an editor", (dashboard_pointer.editor_link(editing, tmp + "/output.log"), dashboard_pointer.editor_link(editing, tmp + "/task.json") != None), (None, True))
+    on_key(via_state, "2", 10)
+    on_key(via_state, "enter", 10)
+    _eq("Bazel's exit with its raw log refused says it was not kept", (via_state["view"] or {}).get("lines"), ["(Bazel's raw log was not kept in the history)"])
 
     # The reader every dashboard takes from its task's context is that one.
     wired = new_ui()

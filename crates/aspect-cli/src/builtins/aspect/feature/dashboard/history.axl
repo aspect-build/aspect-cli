@@ -79,6 +79,7 @@ def new_browser(history, exclude: str = "", standalone: bool = False, workspace:
         "top": 0,
         "reading": "",
         "census": None,
+        "slots": {},
         "live_record": None,
         "now_ms": 0,
     }
@@ -105,6 +106,7 @@ def history_records(state: dict) -> list:
     if b["records"] == None:
         b["now_ms"] = now_ms()
         b["census"] = b["history"].census()
+        b["slots"] = {}
         if not b["standalone"] and b["exclude"]:
             live = b["history"].get(b["exclude"])
 
@@ -467,17 +469,22 @@ def _cut_apart(names: list, width: int) -> dict:
             return shown
     return {n: n if _text_width(n) <= width else cuts[0](n) for n in distinct}
 
-def workspace_names(paths: list, read = None) -> dict:
+def workspace_names(paths: list, read = None, slots = None) -> dict:
     """Each workspace path's name for the list: a worktree slot's as the
     pool's layout names it (`aspect-cli·9c1239a4`, `slot_name`) where no
     other listed has the same, else the shortest ending of it that tells it
     apart from the others (`_ending`); `read` reads a slot's `.git` file
-    for a pool with no `origin` (`slot_name`)."""
+    for a pool with no `origin` (`slot_name`), once a path while `slots`
+    (a dict kept with the list read) keeps its names."""
     distinct = [p for i, p in enumerate(paths) if p and p not in paths[:i]]
+    slots = {} if slots == None else slots
+    for p in distinct:
+        if p not in slots:
+            slots[p] = slot_name(p, read)
     names = {}
     for p in distinct:
-        slot = slot_name(p, read)
-        names[p] = slot if slot != None and [q for q in distinct if slot_name(q, read) == slot] == [p] else _ending(p, distinct)
+        slot = slots[p]
+        names[p] = slot if slot != None and [q for q in distinct if slots[q] == slot] == [p] else _ending(p, distinct)
     return names
 
 # The columns' least widths: the widest each comes to hold as its rows age
@@ -567,7 +574,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     if not cells:
         return []
     b = state["browser"]
-    names = workspace_names([c["workspace"] for c in cells], state.get("read")) if not (b["here"] and b["workspace"]) else {}
+    names = workspace_names([c["workspace"] for c in cells], state.get("read"), b.setdefault("slots", {})) if not (b["here"] and b["workspace"]) else {}
     for c in cells:
         c["workspace"] = names.get(c["workspace"], "")
     widest = lambda key: max([_text_width(c[key]) for c in cells])

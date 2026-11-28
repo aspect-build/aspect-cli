@@ -381,10 +381,11 @@ _KEEP_EDITOR = "to keep it, set ctx.features[Console].args.file_hyperlink_format
 
 def editor_link(state: dict, path: str, line: int = 1) -> str | None:
     """The link opening `path` at `line` in `_editor`'s editor; None with no
-    editor, or one whose link is `file://`, which would have the system run
-    the file."""
+    editor, one whose link is `file://`, which would have the system run
+    the file, or for a history file reached through a symbolic link
+    (`unlinked_under`)."""
     io = state.get("io")
-    if io == None or not path:
+    if io == None or not path or _linked_out(state, path):
         return None
     alias = _editor(state)[0]
     url = io.editor_url(path, line = line, format = "" if alias in ("none", "template") else alias) if alias != "none" else None
@@ -439,13 +440,49 @@ def _view_target(state: dict) -> tuple:
         return (output, 1)
     return (console, 1)
 
+def _linked_out(state: dict, path: str) -> bool:
+    """Whether `path` is a file in the task history reached through a
+    symbolic link (`unlinked_under`), which nothing opens."""
+    fs = state.get("fs")
+    return fs != None and not unlinked_under(fs, state.get("history_root", ""), path)
+
+def _unescaped(text: str) -> str:
+    """`text` with its `%XX` escapes of ASCII decoded, as a link's path."""
+    parts = text.split("%")
+    out = parts[0]
+    for part in parts[1:]:
+        code = part[:2]
+        if len(code) == 2 and not [c for c in code.elems() if c not in "0123456789abcdefABCDEF"] and int(code, 16) < 128:
+            out += chr(int(code, 16)) + part[2:]
+        else:
+            out += "%" + part
+    return out
+
+def _url_linked_out(state: dict, url: str) -> bool:
+    """Whether `url` (a `file://` link, or an editor's naming a path) opens
+    a file in the task history reached through a symbolic link: the path
+    from where the history's folder starts in it, to a line's `:`, a query
+    or a fragment."""
+    root = state.get("history_root", "").rstrip("/")
+    text = _unescaped(url)
+    at = text.find(root + "/") if root else -1
+    if at < 0:
+        return False
+    path = text[at:]
+    for end in (":", "?", "&", "#"):
+        path = path.partition(end)[0]
+    return _linked_out(state, path)
+
 def open_link(state: dict, url: str, trusted: bool = False) -> str:
     """Open `url` as this machine does (`open`, `xdg-open`) when a click
     opens it (`opens`); copy it instead in a remote session, which would
-    open it there, and for any other link. The opener is waited on for
-    `_OPEN_WAIT_MS` at most: one that fails by then (no app for a
-    `cursor://` link) has the link copied instead; one still running (a
-    browser taking it) has opened it. What happened, for the keys row."""
+    open it there, and for any other link; never one opening a history
+    file reached through a symbolic link (`_url_linked_out`). The opener is
+    waited on for `_OPEN_WAIT_MS` at most: one that fails by then (no app
+    for a `cursor://` link) has the link copied instead; one still running
+    (a browser taking it) has opened it. What happened, for the keys row."""
+    if _url_linked_out(state, url):
+        return "not opened: it links out of its history entry"
     process = state.get("process")
     if process == None or _remote(state.get("env")) or not (trusted or opens(url)):
         copy_text(state, url)
