@@ -111,9 +111,50 @@ fn linked_path(url: &str) -> Option<String> {
 }
 
 /// Where the file `link` names is in the history (`root`): `within`'s
-/// answer.
+/// answer. A path with a `.` or `..` in it may be read two ways, by name
+/// (as an editor takes it) and on disk (as the system does, a link before
+/// a `..` followed first, `through_history`), and is refused when either
+/// reaches the history: that form with a `..` after it, which no name
+/// check passes. The CLI writes no such segment in its links.
 fn located(root: &std::path::Path, link: &str) -> Option<std::path::PathBuf> {
-    within_root(root, &by_name(std::path::Path::new(&linked_path(link)?)))
+    let raw = linked_path(link)?;
+    let path = std::path::Path::new(&raw);
+    if !raw.split('/').any(|name| name == "." || name == "..") {
+        return within_root(root, path);
+    }
+    within_root(root, &by_name(path))
+        .or_else(|| through_history(root, path))
+        .map(|inside| inside.join(".."))
+}
+
+/// Where `path`, followed as the system follows it, a name at a time (a
+/// link resolved where it is met, a `..` taken from where that leads),
+/// first reaches the history (`root`), as `root` plus the rest of that
+/// step; None when no step does. A step past a name that is not there
+/// goes on by name.
+fn through_history(root: &std::path::Path, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let real_root = std::fs::canonicalize(root).ok()?;
+    let mut at = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                at = std::fs::canonicalize(&at).unwrap_or(at);
+                at.pop();
+            }
+            other => {
+                at.push(other);
+                if let Ok(real) = std::fs::canonicalize(&at) {
+                    at = real;
+                }
+            }
+        }
+        if let Ok(rest) = at.strip_prefix(&real_root) {
+            return Some(root.join(rest));
+        }
+    }
+    None
 }
 
 /// `path` with its `.` and `..` taken by name, as an editor reads a link.
@@ -483,8 +524,10 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// Where a file a link opens is in the history, when it is in it: a link
     /// (`file://`, an editor's) or a path, as `root()` plus the rest of it,
     /// however the link spells the history's folder (a letter's case on a
-    /// volume blind to it, `//`, a link above it, `%XX`), its `.` and `..`
-    /// taken by name as an editor reads them; None outside it. Nothing below
+    /// volume blind to it, `//`, a link above it, `%XX`); a path with a `.`
+    /// or `..` in it that reaches the history either by name or on disk,
+    /// with a `..` after it, for no check to pass (`located`); None outside
+    /// it. Nothing below
     /// the history's folder is resolved: a symbolic link there is for the
     /// caller to refuse, as is a name with U+FFFD in it, which is what an
     /// escape that is not UTF-8 decodes to and names no file there.
@@ -670,12 +713,47 @@ mod tests {
             assert_eq!(shown(&format!("{upper}/历史/e/out.log")), want);
         }
         let parent = root.parent().unwrap().display().to_string();
+        // A `.` or `..`: refused where it reaches the history by name or on
+        // disk (a `..` after it), else as any other.
+        let refused = |link: &str| shown(link).is_some_and(|p| p.ends_with(".."));
         let missing = format!("cursor://file{parent}/nope/../历史/e/out.log:1");
-        assert_eq!(shown(&missing), want, "a missing folder and `..`");
+        assert!(refused(&missing), "a missing folder and `..`");
         std::os::unix::fs::symlink(top.path().join("loop2"), top.path().join("loop1")).unwrap();
         std::os::unix::fs::symlink(top.path().join("loop1"), top.path().join("loop2")).unwrap();
         let looping = format!("file://{parent}/loop1/../历史/./e/out.log");
-        assert_eq!(shown(&looping), want, "a loop and `..`");
+        assert!(refused(&looping), "a loop and `..`");
+        let far = top.path().join("far/a/b");
+        std::fs::create_dir_all(&far).unwrap();
+        std::fs::write(top.path().join("far/secret2.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&far, entry.join("evil")).unwrap();
+        let planted = format!("file://{}/e/evil/../../secret2.txt", root.display());
+        assert!(refused(&planted), "a link planted in an entry, then `..`");
+        std::fs::create_dir_all(entry.join("sub")).unwrap();
+        std::fs::create_dir_all(top.path().join("out")).unwrap();
+        std::os::unix::fs::symlink(entry.join("sub"), top.path().join("out/x")).unwrap();
+        std::os::unix::fs::symlink(top.path().join("far/secret2.txt"), entry.join("linked.log"))
+            .unwrap();
+        let mirror = format!("file://{}/out/x/../linked.log", top.path().display());
+        assert!(
+            refused(&mirror),
+            "a link outside into an entry, then `..`, to a planted link"
+        );
+        std::os::unix::fs::symlink(top.path().join("far"), entry.join("away")).unwrap();
+        let back_out = format!("file://{}/out/x/../away/secret2.txt", top.path().display());
+        assert!(
+            refused(&back_out),
+            "into an entry, then out through a link there"
+        );
+        std::fs::create_dir_all(top.path().join("elsewhere/deep")).unwrap();
+        std::os::unix::fs::symlink(top.path().join("elsewhere/deep"), top.path().join("L"))
+            .unwrap();
+        let editor_only = format!("file://{}/L/../历史/e/out.log", top.path().display());
+        assert!(
+            refused(&editor_only),
+            "a `..` that reaches the history by name alone"
+        );
+        let outside = format!("file://{}/far/a/../secret2.txt", top.path().display());
+        assert_eq!(shown(&outside), None, "a `..` outside the history");
         let bad = format!("file://{encoded}").replace("out.log", "%FF%FEout.log");
         let named = shown(&bad).unwrap();
         assert!(named.to_string_lossy().contains('\u{FFFD}'), "{named:?}");

@@ -86,10 +86,11 @@ def unlinked_under(fs, root: str, path: str) -> bool:
     root = root.rstrip("/")
     if not root or not path.startswith(root + "/"):
         return True
+    names = path[len(root) + 1:].split("/")
+    if [name for name in names if name in ("", ".", "..")]:
+        return False
     at = root
-    for name in path[len(root) + 1:].split("/"):
-        if name in ("", ".", ".."):
-            return False
+    for name in names:
         at += "/" + name
         found = fs.try_metadata(at)
         if found == None or found.is_symlink:
