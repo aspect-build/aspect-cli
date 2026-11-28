@@ -119,7 +119,7 @@ def open_peek(state: dict, path: str, line: int) -> bool:
     read (a directory, a binary file past reading, cannot)."""
     fs = state.get("fs")
     syntax = state.get("syntax")
-    if fs == None or not unlinked_under(fs, state.get("history_root", ""), path):
+    if fs == None or _linked_out(state, path):
         return False
     span = _PEEK_LINES
     first = max(1, line - span // 4)
@@ -420,8 +420,7 @@ def _view_file(state: dict) -> tuple | None:
     else Bazel's console log; none (`""`) for a history file reached
     through a symbolic link (`unlinked_under`)."""
     path, line = _view_target(state)
-    fs = state.get("fs")
-    if path and fs != None and not unlinked_under(fs, state.get("history_root", ""), path):
+    if path and _linked_out(state, path):
         return ("", 1)
     return (path, line)
 
@@ -440,48 +439,33 @@ def _view_target(state: dict) -> tuple:
         return (output, 1)
     return (console, 1)
 
-def _linked_out(state: dict, path: str) -> bool:
-    """Whether `path` is a file in the task history reached through a
-    symbolic link (`unlinked_under`), which nothing opens."""
+def _linked_out(state: dict, link: str) -> bool:
+    """Whether `link`, a path or a link naming one (`file://`, an
+    editor's), opens a file in the task history reached through a symbolic
+    link: where it is in the history found from the filesystem
+    (`std.history.within`, however it spells the history's folder), then
+    refused by `unlinked_under`. With no `within` to ask (a test's state),
+    a path in the history's own spelling."""
     fs = state.get("fs")
-    return fs != None and not unlinked_under(fs, state.get("history_root", ""), path)
-
-def _unescaped(text: str) -> str:
-    """`text` with its `%XX` escapes of ASCII decoded, as a link's path."""
-    parts = text.split("%")
-    out = parts[0]
-    for part in parts[1:]:
-        code = part[:2]
-        if len(code) == 2 and not [c for c in code.elems() if c not in "0123456789abcdefABCDEF"] and int(code, 16) < 128:
-            out += chr(int(code, 16)) + part[2:]
-        else:
-            out += "%" + part
-    return out
-
-def _url_linked_out(state: dict, url: str) -> bool:
-    """Whether `url` (a `file://` link, or an editor's naming a path) opens
-    a file in the task history reached through a symbolic link: the path
-    from where the history's folder starts in it, to a line's `:`, a query
-    or a fragment."""
-    root = state.get("history_root", "").rstrip("/")
-    text = _unescaped(url)
-    at = text.find(root + "/") if root else -1
-    if at < 0:
+    root = state.get("history_root", "")
+    if fs == None or not root:
         return False
-    path = text[at:]
-    for end in (":", "?", "&", "#"):
-        path = path.partition(end)[0]
-    return _linked_out(state, path)
+    within = state.get("history_within")
+    if within != None:
+        inside = within(link)
+    else:
+        inside = link if link.startswith(root.rstrip("/") + "/") else None
+    return inside != None and not unlinked_under(fs, root, inside)
 
 def open_link(state: dict, url: str, trusted: bool = False) -> str:
     """Open `url` as this machine does (`open`, `xdg-open`) when a click
     opens it (`opens`); copy it instead in a remote session, which would
     open it there, and for any other link; never one opening a history
-    file reached through a symbolic link (`_url_linked_out`). The opener is
+    file reached through a symbolic link (`_linked_out`). The opener is
     waited on for `_OPEN_WAIT_MS` at most: one that fails by then (no app
     for a `cursor://` link) has the link copied instead; one still running
     (a browser taking it) has opened it. What happened, for the keys row."""
-    if _url_linked_out(state, url):
+    if _linked_out(state, url):
         return "not opened: it links out of its history entry"
     process = state.get("process")
     if process == None or _remote(state.get("env")) or not (trusted or opens(url)):

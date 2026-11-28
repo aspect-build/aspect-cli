@@ -216,6 +216,7 @@ def new_ui(**fields) -> dict:
         re = None,
         read = None,
         history_root = "",
+        history_within = None,
         ansi = None,
         bb_root = None,
         controls = None,
@@ -366,8 +367,9 @@ def use_context(state: dict, ctx) -> None:
     """What reading a log, opening a link or a file and cancelling take,
     from a task's `ctx`: its `std` modules (`re`, and `ANSI` and `CONTROLS`
     compiled; `read`, `std.fs.try_read_tail` refusing a history file reached
-    through a symbolic link (`kept_reader`), and the history's folder,
-    `history_root`; `env`, `process`, `io`, `fs`,
+    through a symbolic link (`kept_reader`), the history's folder,
+    `history_root`, and where a link's file is in it, `history_within`;
+    `env`, `process`, `io`, `fs`,
     `syntax`), the runner's bb_clientd mount (`bb_root`), the CLI's version
     and the task's `cancellation`."""
     std = ctx.std
@@ -376,6 +378,7 @@ def use_context(state: dict, ctx) -> None:
         cli_version = std.env.aspect_cli_version() or "",
         read = kept_reader(std.fs, std.history.root()),
         history_root = std.history.root(),
+        history_within = std.history.within,
         ansi = std.re.compile(_ANSI),
         controls = std.re.compile(_CONTROLS),
         env = std.env,

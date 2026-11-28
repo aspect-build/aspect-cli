@@ -713,9 +713,27 @@ def _test_files(ctx):
     _eq("nor a view's own file, o", view_file(via_state), ("", 1))
     _eq("nor peeked", dashboard_pointer.testonly_open_peek(via_state, tmp + "/output.log", 1), False)
     open_link = dashboard_pointer.testonly_open_link
-    refused = [open_link(via_state, url) for url in ["file://" + tmp + "/bazel/1/console.log", "cursor://file" + tmp + "/output.log:3:1", "vscode://file" + tmp + "/output%2Elog"]]
-    _eq("nor opened by a click on a link, however the link spells it", [r.startswith("not opened: ") for r in refused], [True, True, True])
+
+    # Where a link's file is in the history is the filesystem's to say
+    # (`std.history.within`, its spellings tested in the runtime): here as
+    # it would for each spelling, the file in the history's own spelling.
+    spelled = {
+        "file://" + tmp + "/bazel/1/console.log": tmp + "/bazel/1/console.log",
+        "cursor://file" + tmp + "/output.log:3:1": tmp + "/output.log",
+        "file://" + tmp.replace("/", "//") + "/output.log": tmp + "/output.log",
+        "file://" + tmp.upper() + "/OUTPUT.LOG": tmp + "/output.log",
+        "file:///tmp/r1699/%E5%8E%86%E5%8F%B2/e/output.log": tmp + "/output.log",
+        "file:///tmp/r1699/历史/e/output.log": tmp + "/output.log",
+        "file://localhost" + tmp + "/output.log": tmp + "/output.log",
+        "vscode://file" + tmp + "%2Foutput.log:1:1": tmp + "/output.log",
+        "idea://open?file=" + tmp + "/output.log": tmp + "/output.log",
+        "file://" + tmp + "/task.json": tmp + "/task.json",
+    }
+    via_state["history_within"] = lambda link: spelled.get(link, link if link.startswith(root + "/") else None)
+    refused = [url for url in spelled if open_link(via_state, url).startswith("not opened: ")]
+    _eq("nor opened by a click on a link, however the link spells it", sorted(refused), sorted([url for url in spelled if not url.endswith("task.json")]))
     _eq("a file there not through a link still opens", open_link(via_state, "file://" + tmp + "/task.json").startswith("not opened"), False)
+    _eq("a file outside the history opens", open_link(via_state, "file:///elsewhere/output.log").startswith("not opened"), False)
     editing = dict(via_state, io = struct(editor = lambda: ("cursor", "Cursor"), editors = lambda: [("cursor", "Cursor")], editor_url = lambda path, line = 1, format = "": "cursor://file%s:%d:1" % (path, line)))
     _eq("nor linked to an editor", (dashboard_pointer.editor_link(editing, tmp + "/output.log"), dashboard_pointer.editor_link(editing, tmp + "/task.json") != None), (None, True))
     on_key(via_state, "2", 10)
@@ -725,8 +743,9 @@ def _test_files(ctx):
     # The reader every dashboard takes from its task's context is that one.
     wired = new_ui()
     std = ctx.std
-    fake_ctx = struct(std = struct(re = std.re, env = std.env, fs = fake, history = struct(root = lambda: root), process = std.process, io = std.io, syntax = std.syntax), cancellation = None)
+    fake_ctx = struct(std = struct(re = std.re, env = std.env, fs = fake, history = struct(root = lambda: root, within = lambda link: "found by the filesystem"), process = std.process, io = std.io, syntax = std.syntax), cancellation = None)
     dashboard_state.use_context(wired, fake_ctx)
+    _eq("and where a link's file is in it", wired["history_within"]("x"), "found by the filesystem")
     _eq("from its task's context, the history's reader", (wired["history_root"], [wired["read"](p, 0) for p in links], wired["read"](tmp + "/task.json", 0) != None), (root, [None, None, None], True))
 
 def _test_restart(ctx):

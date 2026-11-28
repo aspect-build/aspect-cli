@@ -63,6 +63,76 @@ fn workspace_root(workspace: &str) -> String {
     }
 }
 
+/// The file a link opens, decoded (`%XX` as UTF-8): a plain path as it is;
+/// a `file://` link's path, its host (`localhost`) left out; an editor
+/// link's, as `std.io.editor_target` reads one; else a `file=` or
+/// `url=file://` query value's, or the path after `<scheme>://file`, a
+/// line and column after it left out.
+fn linked_path(url: &str) -> Option<String> {
+    use bazel::bes::percent_decode;
+    if url.starts_with('/') {
+        return Some(url.to_owned());
+    }
+    let local = |rest: &str| -> Option<String> {
+        let path = &rest[rest.find('/')?..];
+        Some(percent_decode(
+            path.split(['?', '#']).next().unwrap_or(path),
+        ))
+    };
+    if let Some(rest) = url.strip_prefix("file://") {
+        return local(rest);
+    }
+    if let Some((path, _)) = super::io::target_of(url, &crate::out::link_format()) {
+        return Some(path);
+    }
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    for pair in query.split(['&', '#']) {
+        if let Some((key, value)) = pair.split_once('=')
+            && (key == "file" || key == "url")
+        {
+            let value = percent_decode(value);
+            return match value.strip_prefix("file://") {
+                Some(rest) => local(rest),
+                None => Some(value),
+            };
+        }
+    }
+    let (_, after) = url.split_once("://file")?;
+    let mut path = percent_decode(after.split(['?', '#']).next().unwrap_or(after));
+    for _ in 0..2 {
+        if let Some((head, tail)) = path.rsplit_once(':')
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+        {
+            path = head.to_owned();
+        }
+    }
+    path.starts_with('/').then_some(path)
+}
+
+/// `path` inside the history (`root`), however it is spelled (a letter's
+/// case on a volume blind to it, `//`, a link above the root), spelled
+/// from `root` itself with the rest of it as given: its first prefix that
+/// is the same folder as `root` found by resolving each; None outside it.
+/// Nothing below the root is resolved, so a link there stays for the
+/// caller to find.
+fn within_root(root: &std::path::Path, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let real_root = std::fs::canonicalize(root).ok()?;
+    let parts: Vec<_> = path.components().collect();
+    let mut prefix = std::path::PathBuf::new();
+    for (i, part) in parts.iter().enumerate() {
+        prefix.push(part);
+        if std::fs::canonicalize(&prefix).is_ok_and(|real| real == real_root) {
+            return Some(
+                parts[i + 1..]
+                    .iter()
+                    .fold(root.to_path_buf(), |at, p| at.join(p)),
+            );
+        }
+    }
+    None
+}
+
 /// `path`, which does not resolve whole, with its `.` and `..` taken by
 /// name, then its deepest folder that is there resolved (its links), the
 /// rest after it as given: a workspace since removed, under a folder
@@ -398,6 +468,25 @@ fn history_methods(registry: &mut MethodsBuilder) {
         )))
     }
 
+    /// Where a file a link opens is in the history, when it is in it: a link
+    /// (`file://`, an editor's) or a path, as `root()` plus the rest of it,
+    /// however the link spells the history's folder (a letter's case on a
+    /// volume blind to it, `//`, a link above it, `%XX`); None outside it.
+    /// Nothing below the history's folder is resolved: a symbolic link there
+    /// is for the caller to refuse.
+    fn within<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] link: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<String>> {
+        let root = RuntimeEnv::from_eval(eval)?.history.root().to_path_buf();
+        Ok(NoneOr::from_option(
+            linked_path(link)
+                .and_then(|path| within_root(&root, std::path::Path::new(&path)))
+                .map(|p| p.to_string_lossy().into_owned()),
+        ))
+    }
+
     /// Add a link to this run's record: a results page, say, which a history
     /// list then shows. A link already there is not added twice.
     fn link<'v>(
@@ -528,6 +617,52 @@ mod tests {
         assert_eq!(super::workspace_root("/"), "/");
         let here = std::fs::canonicalize(".").unwrap();
         assert_eq!(super::workspace_root("."), here.to_string_lossy());
+    }
+
+    /// A link's file is found in the history however the link spells the
+    /// history's folder: `//`, another case where the volume is blind to
+    /// it, a non-ASCII name raw or `%XX`-encoded, `file://localhost`, a
+    /// `%2F`, an editor's query; a file outside it is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_links_file_is_found_in_the_history_however_spelled() {
+        let top = tempfile::tempdir().unwrap();
+        let root = top.path().join("历史");
+        let entry = root.join("e");
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("out.log"), "x").unwrap();
+        let shown = |link: &str| {
+            super::linked_path(link)
+                .and_then(|p| super::within_root(&root, std::path::Path::new(&p)))
+        };
+        let want = Some(root.join("e/out.log"));
+        let raw = format!("{}/e/out.log", root.display());
+        let encoded = raw.replace("历史", "%E5%8E%86%E5%8F%B2");
+        let doubled = raw.replacen('/', "//", 2);
+        for link in [
+            raw.clone(),
+            doubled.clone(),
+            format!("file://{encoded}"),
+            format!("file://localhost{raw}"),
+            format!("cursor://file{encoded}:3:1"),
+            format!("vscode://file{}", encoded.replace("/e/", "%2Fe%2F")),
+            format!("idea://open?file={encoded}"),
+            format!("idea://open?file={encoded}&line=3"),
+            format!("mvim://open?url=file://{encoded}&line=3"),
+        ] {
+            assert_eq!(shown(&link), want, "{link}");
+        }
+        let link = top.path().join("x");
+        assert_eq!(shown(&link.to_string_lossy()), None);
+        assert_eq!(shown("/elsewhere/out.log"), None);
+        let upper = top.path().to_string_lossy().to_uppercase();
+        if std::fs::metadata(&upper).is_ok() {
+            // A volume blind to case (APFS, by default).
+            assert_eq!(shown(&format!("{upper}/历史/e/out.log")), want);
+        }
+        let above = top.path().join("above");
+        std::os::unix::fs::symlink(&root, &above).unwrap();
+        assert_eq!(shown(&format!("{}/e/out.log", above.display())), want);
     }
 
     /// A long output is read from its first whole line in the limit, a line
