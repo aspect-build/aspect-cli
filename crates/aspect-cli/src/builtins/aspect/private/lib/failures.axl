@@ -404,11 +404,16 @@ def failure_entries(state: dict) -> dict:
 
     # A failed build always says why: with nothing else to list, an entry of
     # Bazel's exit code (`entry_text`: its raw log's last lines); one Bazel
-    # was interrupted in says so, whatever else it lists.
+    # was interrupted in says so, whatever else it lists. The code is the
+    # one Bazel's client exited with, as the task's closing line says, which
+    # can differ from `BuildFinished`'s (a Ctrl+C that ended in the server
+    # being killed exits 1); `BuildFinished`'s is only for when that is
+    # not known.
     code = state.get("bazel_exit")
     inv = state.get("inv") or {}
     if not state.get("building") and _build_outcome(inv) == "interrupted":
-        code = bes_get(bes_get(inv.get("build_finished"), "exit_code"), "code", None) or code
+        if code == None:
+            code = bes_get(bes_get(inv.get("build_finished"), "exit_code"), "code", None)
         entries.append({"index": None, "group": "target", "label": "", "exited": code, "interrupted": True, "flaky": False, "pattern": False, "blocked": []})
     elif not entries and code not in (None, 0) and not state.get("building") and not _console_ties(state)["others"]:
         entries.append({"index": None, "group": "target", "label": "", "exited": code, "interrupted": False, "flaky": False, "pattern": False, "blocked": []})

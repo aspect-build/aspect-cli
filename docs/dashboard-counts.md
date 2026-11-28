@@ -262,7 +262,7 @@ Entries come from build events alone, never from guessing at text:
 | `TestResult` not `PASSED` (one of the failed statuses above) | The test: the last attempt of its first failed shard or run stands for it (`test_group`) | test |
 | A failed target none of those is about and no root cause blocks | `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
 | None of those, no other errors, and Bazel exited non-zero | `✗ Bazel exited N`, quoting the raw log's last `ERROR:` lines, else a crashed server's `FATAL:` lines, else its last lines but progress (`_last_words`) | target |
-| `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C) | `■ Bazel was interrupted (exit 8)`, its code `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
+| `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C) | `■ Bazel was interrupted (exit 8)`, its code the one Bazel's client exited with (a Ctrl+C that ended in the server being killed exits 1), else `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
 
 Each label has one target entry. A test attempt Bazel posts twice is one. A
 failed `TestRunner` action (a test Bazel failed itself) is an action entry
@@ -484,9 +484,10 @@ aspect dev test-failure-replay --update
 `record.sh` runs Bazelisk under `env -i` with a throwaway HOME and
 `--nosystem_rc` (`env.sh`), its stderr on a 120-column pty. A case with an
 `interrupt` file (`int`, `int_test`) is a Ctrl+C: its actions and tests get
-`FX_INTERRUPT_MARKER`, a path in the recording's own scratch folder, and once an
-unsandboxed one has made it, and a second more has gone by, the Bazel client is
-sent SIGINT, which makes the recording deterministic. `fxpost.py` replaces
+`FX_INTERRUPT_MARKER`, a path in the scratch folder of the case and Bazel
+version, cleared before each recording, and once an unsandboxed one has made
+it, and a second more has gone by, the Bazel client is sent SIGINT, which makes
+the recording deterministic. `fxpost.py` replaces
 machine paths with placeholders (`${OUTPUT_BASE}`, `${WORKSPACE}`, `${HOME}`, …)
 and drops the events the summary never reads. Its leak guard (`guard`) refuses a
 recording that still names this machine's host (short or full), user or home as

@@ -352,6 +352,17 @@ def _test_interrupted(ctx):
     _eq("interrupted: a mark, no rule nor ✗", ([l for l in got if "Bazel" in l and "raw log" not in l], [l for l in got if "Failures" in l or "✗" in l]), (["■ Bazel was interrupted (exit 8)"], []))
     _eq("interrupted: the counts say so", got[-2].startswith("interrupted · "), True)
 
+    # A Ctrl+C that ended in the server being killed: `BuildFinished` says
+    # `INTERRUPTED` and 8, Bazel's client exits 1. The mark says the code
+    # the client exited with, as the task's closing line does.
+    got = failures.failure_summary(ended(interrupted), "t-1", False, log_path = "/log", bazel_exit = 1)
+    _eq("interrupted, the client exiting 1: its code", [l for l in got if l.startswith("■ ")], ["■ Bazel was interrupted (exit 1)"])
+
+    # With no client exit known, `BuildFinished`'s code.
+    state = ended(interrupted)
+    state["bazel_exit"] = None
+    _eq("interrupted, no client exit: BuildFinished's code", [(e["exited"], e["interrupted"]) for e in failures.failure_entries(state)["entries"]], [(8, True)])
+
     # The same number with another name is a failure, as is a crash's.
     for name in ("BUILD_FAILURE", None):
         state = ended(struct(exit_code = struct(name = name, code = 8)) if name else None)

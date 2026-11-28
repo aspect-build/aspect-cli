@@ -15,9 +15,9 @@
 # console_only (no BEP; capped at CONSOLE_ONLY_CAP_S, then the server is killed - for the OOM
 # case). A case's optional `reset` script runs before each recording, to clear what its tests
 # keep between runs. A case with an `interrupt` file is a Ctrl+C: its actions and tests get
-# `FX_INTERRUPT_MARKER`, a path in this recording's own scratch folder; once one creates it (an
-# unsandboxed one, as a sandbox's /tmp may be its own), and a second more has gone by, the Bazel
-# client is sent SIGINT.
+# `FX_INTERRUPT_MARKER`, a path in the scratch folder of the case and Bazel version, which each
+# recording clears first; once one creates it (an unsandboxed one, as a sandbox's /tmp may be its
+# own), and a second more has gone by, the Bazel client is sent SIGINT.
 # The server is left running for the next case; `refresh_all.sh` shuts it down per version.
 set -u
 # The longest a recording's Bazel runs, and a console_only one's, before it is ended.
@@ -53,8 +53,9 @@ one() { # <prefix> <extra flags> <strip publish_all: 0|1> [merged]
     [ -n "$merged" ] && tostdout=
     args=$(cat "$FX/cmd")
     [ "$strip" = 1 ] && args=${args//--build_event_publish_all_actions/}
-    # An interrupted case's marker: this recording's own, so no other can
-    # make it; given to the warm-up too, which then keeps its analysis.
+    # An interrupted case's marker, per case and Bazel version (cleared with
+    # `$RAW` before each recording), so no other case can make it; given to
+    # the warm-up too, which then keeps its analysis.
     local marker="$RAW/interrupt.marker"
     if [ -f "$FX/interrupt" ]; then
         args="$args --action_env=FX_INTERRUPT_MARKER=$marker --test_env=FX_INTERRUPT_MARKER=$marker"

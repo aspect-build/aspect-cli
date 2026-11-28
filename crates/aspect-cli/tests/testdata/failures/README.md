@@ -41,10 +41,10 @@ folder with `src/` (Bazel files suffixed `.in`), `cmd` and `variants`; record it
   reset                     optional: a shell script record.sh runs before each recording, to
                             clear what the case's tests keep between runs
   interrupt                 optional: makes the case a Ctrl+C (`int`, `int_test`). Its actions and
-                            tests get `FX_INTERRUPT_MARKER`, a path in the recording's own scratch
-                            folder; once one creates it (unsandboxed: a sandbox's /tmp may be its
-                            own) and a second more has gone by, record.sh sends the Bazel client
-                            SIGINT
+                            tests get `FX_INTERRUPT_MARKER`, a path in the scratch folder of the
+                            case and Bazel version, cleared before each recording; once one
+                            creates it (unsandboxed: a sandbox's /tmp may be its own) and a
+                            second more has gone by, record.sh sends the Bazel client SIGINT
   <ver>.bep.json            --build_event_json_file output (cmd includes --build_event_publish_all_actions)
   <ver>.console             Bazel's stderr, written to a pty, --color=yes --curses=yes
   <ver>.stdout              Bazel's stdout, a file of its own, only when non-empty: Bazel relays an
@@ -85,7 +85,7 @@ Machine-specific strings in `*.bep.json`, `*.console`, `*.stdout` and `*.files/*
 | `${INSTALL_BASE}` | `bazel info install_base` |
 | `${OUTPUT_USER_ROOT}` | parent of the output base (an output base under it that `bazel info` did not name, Bazel 8's `--failure_detail_out` default, is `${OUTPUT_BASE}` too) |
 | `${WORKSPACE}` | the scratch workspace, in its `/private/tmp`, `/tmp` and realpath spellings |
-| `${RAW}` | the recorder's temporary directory (appears in `--build_event_json_file=`) |
+| `${RAW}` | the recorder's temporary directory (appears in `--build_event_json_file=` and an interrupted case's `FX_INTERRUPT_MARKER`) |
 | `${HOME}` | the throwaway HOME and the real one |
 | `${DARWIN_USER_DIR}` | macOS `/var/folders/<x>/<y>` |
 | `${USER}`, `${HOST}` | the fields that carry them, by name: `BuildStarted.user` and `.host`, `TestResult.executionInfo.hostname`, `BUILD_USER` and `BUILD_HOST`; `USER=`/`LOGNAME=` env values. Never in text or a path; the recorder refuses a recording that still names this machine's host (short or full), user or home as a whole word or path component or in Bazel's output user root (`_bazel_<user>`); `FIXTURE_GUARD_ALLOW=<name>` lets a name that is an ordinary word stand in text, and a fixture's own package names stand as path components |
