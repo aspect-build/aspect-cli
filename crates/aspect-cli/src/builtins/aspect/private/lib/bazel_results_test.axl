@@ -9,7 +9,7 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "redact_flags", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "strip_url_creds", "testlog_path", "testlogs_dir", "truncate_label")
+load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "redact_flags", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "strip_url_creds", "summary_title_state", "testlog_path", "testlogs_dir", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -1881,6 +1881,22 @@ def _test_a_stream_without_build_finished_reads_disconnected(ctx):
     finished = _data_after([_started_event(), _finished_event(exit_codes.BUILD_FAILURE)])
     _eq("the stream finished", finished["bazel"]["stream"], "finished")
     _eq("a finished failure", compute_invocation_state(finished, "failed"), "Failed to build")
+
+    # A target that failed before the server was lost: the composed title,
+    # which prefers the count-complete clause, still names the disconnect.
+    data["bazel"]["targets_total"] = 1
+    data["bazel"]["failed_targets"] = [{"label": "//a:b", "kind": "cc_library"}]
+    _eq("no counts", invocation_state_counts(data, "failed"), "")
+    title = compose_title(
+        ctx,
+        "",
+        "failed",
+        summary_title_state(data, "failed"),
+        target_pattern = "//...",
+        task_kind = "build",
+        state_detail = invocation_state_counts(data, "failed"),
+    )
+    _eq("the composed title", title, "❌ build //... · Invocation disconnected")
 
 def _test_abort_reason_never_decides_the_verdict(ctx):
     """No `Aborted.AbortReason` sets the build-level flag by itself. Bazel

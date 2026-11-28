@@ -3912,11 +3912,14 @@ def invocation_state_counts(data, status):
     counts have to be in the title to be seen at all.
 
     A failure lists only failure buckets; everything else omits them. Returns ""
-    while running or aborted, where partial counts would mislead — callers fall
-    back to `compute_invocation_state`.
+    while running, aborted, or failed with a stream that never reached its
+    BuildFinished, where partial counts would mislead: callers fall back to
+    `compute_invocation_state`.
     """
     bz = data["bazel"]
     if bz.get("aborted", False) or status in ("running", "failing"):
+        return ""
+    if status == "failed" and bz.get("stream") == "started":
         return ""
     counts = _compute_bucket_counts(data)
 
@@ -5121,7 +5124,9 @@ def _pick_status(command, data, had_failure, terminal):
     consequence of the interrupt and "the build never finished" is the
     actionable fact. It also keeps the status consistent with
     `compute_invocation_state`, which returns the Aborted title label
-    regardless of which other buckets are populated.
+    regardless of which other buckets are populated. A failed build whose
+    stream never reached its BuildFinished stays `failed`, though its title
+    reads "Invocation disconnected" too.
     """
     if data.get("bazel", {}).get("aborted"):
         return "aborted"

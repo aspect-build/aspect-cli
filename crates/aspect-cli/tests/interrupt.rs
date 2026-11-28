@@ -13,9 +13,10 @@
 //! a shell reports for it, 128 + the signal, and never retry a Bazel client
 //! that way. (Ctrl-C itself the Bazel client handles: it exits 8.)
 //!
-//! The task history records a build Ctrl+C stops as interrupted, and one
-//! whose Bazel server is lost mid-build, its event stream ending without a
-//! BuildFinished, as a disconnect.
+//! The task history records a build Ctrl+C stops as interrupted, as it does
+//! one whose Bazel client a SIGINT reached on its own (exit 8, with no build
+//! event to say so), and one whose Bazel server is lost mid-build, its event
+//! stream ending without a BuildFinished, as a disconnect.
 
 #![cfg(unix)]
 
@@ -714,8 +715,13 @@ fn the_record(root: &Path) -> task_record::TaskRecord {
 /// once signalled.
 const BUILD_DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long the CLI's stderr may stay open once it has exited: a child that
+/// outlived it can hold the pipe.
+const STDERR_DRAIN: Duration = Duration::from_secs(5);
+
 /// A CLI whose stderr a thread of its own reads, so every wait on it has a
-/// deadline; one that misses it is killed.
+/// deadline. It leads a process group of its own, which a missed deadline
+/// kills whole, basil with it.
 struct Watched {
     child: Child,
     lines: std::sync::mpsc::Receiver<String>,
@@ -724,7 +730,9 @@ struct Watched {
 
 impl Watched {
     fn spawn(mut cmd: Command) -> Self {
+        use std::os::unix::process::CommandExt;
         let mut child = cmd
+            .process_group(0)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -759,7 +767,7 @@ impl Watched {
                     }
                 }
                 Err(e) => {
-                    let _ = self.child.kill();
+                    self.kill();
                     panic!("no {text:?} line ({e}):\n{}", self.seen);
                 }
             }
@@ -774,24 +782,38 @@ impl Watched {
         );
     }
 
-    /// Its exit within [`BUILD_DEADLINE`], and all it printed.
+    /// Kill its whole process group, and reap it.
+    fn kill(&mut self) {
+        // SAFETY: signalling the group this test's child leads.
+        unsafe {
+            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = self.child.wait();
+    }
+
+    /// Its exit within [`BUILD_DEADLINE`], and all it printed: its stderr
+    /// read until it closes, for at most [`STDERR_DRAIN`] more.
     fn finish(mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + BUILD_DEADLINE;
-        loop {
+        let status = loop {
             if let Some(status) = self.child.try_wait().expect("waiting for aspect-cli") {
-                for line in self.lines.try_iter() {
-                    self.seen.push_str(&line);
-                    self.seen.push('\n');
-                }
-                return (status, self.seen);
+                break status;
             }
             if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                self.kill();
                 panic!("aspect-cli did not end:\n{}", self.seen);
             }
             std::thread::sleep(Duration::from_millis(20));
+        };
+        let drained = Instant::now() + STDERR_DRAIN;
+        while let Ok(line) = self
+            .lines
+            .recv_timeout(drained.saturating_duration_since(Instant::now()))
+        {
+            self.seen.push_str(&line);
+            self.seen.push('\n');
         }
+        (status, self.seen)
     }
 }
 
