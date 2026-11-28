@@ -3,12 +3,12 @@
 `apply_fix_patch` walks the diff with `patch.axl`'s `scan`, copies each file
 it names into a directory of its own, and runs `patch` once per file section,
 on that section's bytes alone, naming the copy to change: patch never takes a
-file name from the diff. Each copy patch changed or made is then renamed
-onto the workspace file its path resolves to, keeping its mode except
-setuid and setgid, and one patch emptied for a removal is removed there: nothing
-else reaches the workspace. Everything is read, compared and kept before
-the first of those writes; a write or removal that fails is named in a
-WARNING, and the rest still happen.
+file name from the diff. Each copy patch changed or made is then renamed onto
+the workspace file its path resolves to, keeping its mode except setuid and
+setgid, and one patch emptied for a removal is removed there: nothing else
+reaches the workspace. Everything is read, compared and kept before the first
+of those writes; a write or removal that fails is named in a WARNING, and the
+rest still happen.
 
 A patch is refused whole, every file as it was, with a warning saying why,
 where:
