@@ -536,8 +536,8 @@ impl std::fmt::Display for ConfigError {
 /// * Nothing recorded is ever dropped silently. Both ways out of here report
 ///   first: [`Self::reporting`] for an error of its own and
 ///   [`Self::into_error`] for one of the recorded failures raised as the run's
-///   error, so a typo does not vanish behind whatever ended the run. A run that carries on
-///   names every failed file too: [`Self::warn`] in full, and
+///   error, so a typo does not vanish behind whatever ended the run. A run
+///   that carries on names every failed file too: [`Self::warn`] in full, and
 ///   [`Self::warn_degraded`] one line each.
 /// * Scripts come before configs. In the full report a config that failed
 ///   alongside a script is summarised as derived from it rather than given a
