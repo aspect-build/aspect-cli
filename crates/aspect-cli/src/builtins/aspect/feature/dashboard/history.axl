@@ -19,7 +19,7 @@ load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "monotonic", "now_ms")
 load("../../private/lib/failure_records.axl", "failure_records")
-load("../../private/lib/history_records.axl", "civil", "command_parts", "duration", "local_parts", "outcome", "show_lines", "stamp_ms", "task_name", "took")
+load("../../private/lib/history_records.axl", "civil", "command_parts", "duration", "local_parts", "outcome", "show_lines", "stamp_ms", "task_name", "took", "unlinked_under")
 load("../../private/lib/results_pages.axl", "results_pages")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/text.axl", "printable")
@@ -467,16 +467,17 @@ def _cut_apart(names: list, width: int) -> dict:
             return shown
     return {n: n if _text_width(n) <= width else cuts[0](n) for n in distinct}
 
-def workspace_names(paths: list) -> dict:
+def workspace_names(paths: list, read = None) -> dict:
     """Each workspace path's name for the list: a worktree slot's as the
     pool's layout names it (`aspect-cli·9c1239a4`, `slot_name`) where no
     other listed has the same, else the shortest ending of it that tells it
-    apart from the others (`_ending`)."""
+    apart from the others (`_ending`); `read` reads a slot's `.git` file
+    for a pool with no `origin` (`slot_name`)."""
     distinct = [p for i, p in enumerate(paths) if p and p not in paths[:i]]
     names = {}
     for p in distinct:
-        slot = slot_name(p)
-        names[p] = slot if slot != None and [q for q in distinct if slot_name(q) == slot] == [p] else _ending(p, distinct)
+        slot = slot_name(p, read)
+        names[p] = slot if slot != None and [q for q in distinct if slot_name(q, read) == slot] == [p] else _ending(p, distinct)
     return names
 
 # The columns' least widths: the widest each comes to hold as its rows age
@@ -566,7 +567,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     if not cells:
         return []
     b = state["browser"]
-    names = workspace_names([c["workspace"] for c in cells]) if not (b["here"] and b["workspace"]) else {}
+    names = workspace_names([c["workspace"] for c in cells], state.get("read")) if not (b["here"] and b["workspace"]) else {}
     for c in cells:
         c["workspace"] = names.get(c["workspace"], "")
     widest = lambda key: max([_text_width(c[key]) for c in cells])
@@ -607,9 +608,10 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
         if room(p) >= label_w:
             plan = p
             break
-    if plan["ws"] and plan["ws"] < ws_full and room(plan) > full_w:
-        # Room to spare: the workspace's name longer.
-        plan = dict(plan, ws = min(ws_full, plan["ws"] + room(plan) - full_w))
+    if plan["ws"] and plan["ws"] < ws_full and room(plan) > label_w:
+        # Room past what the labels need: the workspace's name longer,
+        # before a label's folders or flags come back.
+        plan = dict(plan, ws = min(ws_full, plan["ws"] + room(plan) - label_w))
     status_w, when_w = others(plan)[0], others(plan)[1]
     command_w = max(1, min(room(plan), full_w))
     shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
@@ -736,16 +738,8 @@ def _within(dir: str, rel, fs = None) -> str | None:
     its run's."""
     if type(rel) != "string" or [name for name in rel.split("/") if name in ("", ".", "..")]:
         return None
-    at = dir
-    for name in (rel.split("/") if fs != None else []):
-        at += "/" + name
-        found = fs.try_metadata(at)
-        if found == None:
-            break
-        if found.is_symlink:
-            return None
-        if not found.is_dir:
-            break
+    if fs != None and not unlinked_under(fs, dir, dir + "/" + rel):
+        return None
     return dir + "/" + rel
 
 def _is_test_log(name: str) -> bool:

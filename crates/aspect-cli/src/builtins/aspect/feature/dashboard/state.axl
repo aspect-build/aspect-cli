@@ -19,6 +19,7 @@ load("@aspect//feature/dashboard/view.axl", "dashboard_view")
 load("../../private/lib/bazel_results.axl", "bb_clientd_root", "bes_get")
 load("../../private/lib/failure_records.axl", "failure_records")
 load("../../private/lib/failures.axl", "failures")
+load("../../private/lib/history_records.axl", "kept_reader")
 load("../../private/lib/results_pages.axl", "bes_results_url")
 load("../../private/lib/term_text.axl", "term_text")
 
@@ -214,6 +215,7 @@ def new_ui(**fields) -> dict:
         search = _new_search(),
         re = None,
         read = None,
+        history_root = "",
         ansi = None,
         bb_root = None,
         controls = None,
@@ -363,14 +365,17 @@ def on_live(state: dict, change: typing.Callable) -> None:
 def use_context(state: dict, ctx) -> None:
     """What reading a log, opening a link or a file and cancelling take,
     from a task's `ctx`: its `std` modules (`re`, and `ANSI` and `CONTROLS`
-    compiled; `read`, `std.fs.try_read_tail`; `env`, `process`, `io`, `fs`,
+    compiled; `read`, `std.fs.try_read_tail` refusing a history file reached
+    through a symbolic link (`kept_reader`), and the history's folder,
+    `history_root`; `env`, `process`, `io`, `fs`,
     `syntax`), the runner's bb_clientd mount (`bb_root`), the CLI's version
     and the task's `cancellation`."""
     std = ctx.std
     state.update(
         re = std.re,
         cli_version = std.env.aspect_cli_version() or "",
-        read = std.fs.try_read_tail,
+        read = kept_reader(std.fs, std.history.root()),
+        history_root = std.history.root(),
         ansi = std.re.compile(_ANSI),
         controls = std.re.compile(_CONTROLS),
         env = std.env,

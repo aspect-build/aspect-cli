@@ -77,6 +77,33 @@ def when(stamp: str, offset: int | None = None) -> str:
     off = abs(offset) // 60
     return "%d-%s-%s %s:%s %s%s:%s" % (y, _two(m), _two(d), clock, _two(seconds), sign, _two(off // 60), _two(off % 60))
 
+def unlinked_under(fs, root: str, path: str) -> bool:
+    """Whether `path`, where it is inside the task history (`root`), names
+    a file there through plain names and no symbolic link below `root`
+    (one planted in an entry could name a file outside it), looked at with
+    `fs` (`std.fs`), which does not follow them; a path outside the history
+    is not this one's to judge."""
+    root = root.rstrip("/")
+    if not root or not path.startswith(root + "/"):
+        return True
+    at = root
+    for name in path[len(root) + 1:].split("/"):
+        if name in ("", ".", ".."):
+            return False
+        at += "/" + name
+        found = fs.try_metadata(at)
+        if found == None or found.is_symlink:
+            return found == None
+        if not found.is_dir:
+            break
+    return True
+
+def kept_reader(fs, root: str):
+    """The one reader of a run's files in the task history (`root`):
+    `fs.try_read_tail(path, limit)`, None for a path there reached through
+    a symbolic link (`unlinked_under`), as for one that does not read."""
+    return lambda path, limit: fs.try_read_tail(path, limit) if unlinked_under(fs, root, path) else None
+
 def duration(ms: int) -> str:
     """A duration, `850ms`, `12.3s` or `4m05s`."""
     if ms < 1000:

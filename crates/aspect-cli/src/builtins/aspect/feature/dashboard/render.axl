@@ -549,10 +549,10 @@ def _top(state: dict, cols: int, rows: int) -> list:
         summary.append(_c("warning") + _CUT_STREAM + _RESET)
 
     # The build's actions, one unit with the bar's, its glyphs their keys;
-    # the critical path.
+    # the critical path, of a run still going none yet.
     lead = "Actions  " if wide else "Actions "
     split = _action_split(view)
-    critical = (("Critical path %s" if wide else "Crit %s") % view["critical"]) if view.get("critical") else None
+    critical = (("Critical path %s" if wide else "Crit %s") % view["critical"]) if view.get("critical") and not running_note else None
 
     # The actions get every row the pane has free; too many for it (a short
     # terminal): the critical path goes first, then the actions fold to

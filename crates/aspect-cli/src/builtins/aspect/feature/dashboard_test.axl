@@ -822,6 +822,10 @@ def _impl(ctx: TaskContext) -> int:
     _eq("the question goes after two seconds", "q again" in keys_row(kept, 120), False)
     on_key(kept, "q", 10)
     _eq("a q after it asks again", (len(asked), kept["cancelling"]), (1, False))
+    ending = _screen(ctx, ["x"], cancellation = struct(root = struct(cancel = lambda: asked.append(1))))
+    on_key(ending, "q", 10)
+    ending["ended"] = True
+    _eq("a build that ends after a first q asks no more", ("q again" in keys_row(ending, 120), on_key(ending, "esc", 10), len(asked)), (False, True, 1))
     done = _screen(ctx, ["x"], ended = True, building = False, cancellation = struct(root = struct(cancel = lambda: asked.append(1))))
     _eq("the finished screen: q leaves at once", (on_key(done, "q", 10), len(asked), "q again" in keys_row(done, 120)), (True, 1, False))
 

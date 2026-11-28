@@ -373,6 +373,9 @@ def _hold(state: dict, task_ctx, screen, countdown_ms):
     state["holding"] = True
     screen.interrupts(False)
 
+    # A first `q` that asked to cancel the build asks no more: it ended.
+    state["q_ms"] = None
+
     # While browsing the countdown waits, and starts afresh once the user is
     # back on the live screen.
     pending = countdown_ms if countdown_ms and _browsing(state) else 0

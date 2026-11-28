@@ -22,8 +22,9 @@ load("@aspect//history.axl", "testonly_browse_refusal")
 load("@std//time.axl", "sleep")
 load("../../private/lib/console_settings.axl", "console_settings")
 load("../../private/lib/failure_records.axl", "failure_records")
-load("../../private/lib/history_records.axl", "show_lines", "stamp_ms")
+load("../../private/lib/history_records.axl", "kept_reader", "show_lines", "stamp_ms", "unlinked_under")
 load("../../private/lib/term_text.axl", "term_text")
+load("../../private/lib/worktree_layout.axl", "slot_name")
 
 _eq = dashboard_testing.eq
 _role = dashboard_testing.role
@@ -481,11 +482,20 @@ def _test_layout(ctx):
     slots["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
     rows_at = lambda width: [_visible(r) for r in table_rows(slots, history_rows(slots), width, -1)]
     _eq("a worktree slot named by its repository and id, as the pool lays it out", ("aspect-cli·e943aed2" in rows_at(100)[0], "aspect-cli·9c1239a4" in rows_at(100)[1]), (True, True))
+    local = "/Users/u/.aspect/worktrees/local/users-u-src-my-repo-git/aspect-worktree-abcd1234ef56"
+    gitfile = lambda text: lambda path, limit: (text, 0) if path == local + "/.git" else None
+    _eq("a pool with no origin: the folder its clone is in", (slot_name(local, gitfile("gitdir: /Users/u/src/my-repo/.git/worktrees/aspect-worktree-abcd1234ef56\n")), slot_name(local, gitfile("gitdir: /srv/my-repo.git/worktrees/aspect-worktree-abcd1234ef56")), slot_name(local, lambda path, limit: None)), ("my-repo·abcd1234", "my-repo·abcd1234", "users-u-src-my-repo-git·abcd1234"))
+    flagged = _history_state(ctx, [_record("ssss0001", workspace = pool + "aspect-worktree-e943aed214d5", argv = demo + ["--keep_going", "--jobs=4"], bazel = [{"patterns": ["//examples/dashboard:demo"]}]), _record("ssss0002", workspace = pool + "aspect-worktree-9c1239a4beb3", argv = demo, bazel = [{"patterns": ["//examples/dashboard:demo"]}])], standalone = True)
+    flagged["browser"]["here"] = False
+    history_records(flagged)
+    flagged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    spare = lambda w: _visible(table_rows(flagged, history_rows(flagged), w, -1)[0])
+    _eq("room past what the labels need goes to the workspace's name first", (spare(56).startswith("✔ ok  2m ago    …-cli·e943aed2  build //…/dashboard:demo"), spare(62).startswith("✔ ok  2m ago    aspect-cli·e943aed2  build //…/dashboard:demo")), (True, True))
     _eq("every workspace's runs at 80: every column, the label's last folder and name whole", ("ssss0001" in rows_at(80)[0], "6.3s" in rows_at(80)[0], "aspect-cli·e943aed2" in rows_at(80)[0], "build //…/dashboard:demo" in rows_at(80)[0]), (True, True, True, True))
     _eq("then the ID first to go", ("ssss0001" in rows_at(70)[0], "6.3s" in rows_at(70)[0]), (False, True))
     _eq("then the duration", ("6.3s" in rows_at(64)[0], "aspect-cli·e943aed2" in rows_at(64)[0]), (False, True))
-    _eq("then the workspace shortened, its end kept", rows_at(56)[0].startswith("✔ ok  2m ago    …·e943aed2  build //…/dashboard:demo"), True)
-    _eq("then status and age short to keep it", rows_at(50)[0].startswith("✔  2m   …·e943aed2  build //…/dashboard:demo"), True)
+    _eq("then the workspace shortened, its end kept", (rows_at(56)[0].startswith("✔ ok  2m ago    …"), "·e943aed2  build //…/dashboard:demo" in rows_at(56)[0]), (True, True))
+    _eq("then status and age short to keep it", (rows_at(50)[0].startswith("✔  2m   …"), "·e943aed2  build //…/dashboard:demo" in rows_at(50)[0]), (True, True))
     _eq("only then gone", rows_at(40)[0].startswith("✔ ok  2m ago    build //…/dashboard:demo"), True)
     _eq("names cut apart: from the left where that keeps them apart", cut_apart(["aspect-cli·e943aed2", "aspect-cli·9c1239a4", "ws2"], 10), {"aspect-cli·e943aed2": "…·e943aed2", "aspect-cli·9c1239a4": "…·9c1239a4", "ws2": "ws2"})
     _eq("else in the middle", cut_apart(["a/longname/x/repo", "b/longname/x/repo"], 10), {"a/longname/x/repo": "a/long…epo", "b/longname/x/repo": "b/long…epo"})
@@ -513,6 +523,8 @@ def _test_broken_runs(ctx):
     use_kept_logs(kept, "/h/e", {"summary": {"failures": [{"kind": "action", "label": "//a:a", "detail": "Genrule", "logs": ["../outside/secret.txt"]}]}}, actions = [{"label": "//o:o", "mnemonic": "Genrule", "success": True, "stderr": "../../other/stderr"}], folder = "/h/e/bazel/1")
     _eq("a summary's log outside the entry is not taken", kept["fails"][0]["files"], [("stderr", "file:///out/a")])
     _eq("nor an index's", kept["outputs"][0]["files"], [])
+    look = struct(try_metadata = lambda p: {"/h/e": struct(is_symlink = False, is_dir = True), "/h/e/out.log": struct(is_symlink = True, is_dir = False), "/h/e/real.log": struct(is_symlink = False, is_dir = False)}.get(p))
+    _eq("inside the history: a link refused, a file or one not there taken; outside it not judged", [unlinked_under(look, "/h", p) for p in ["/h/e/out.log", "/h/e/real.log", "/h/e/gone.log", "/h/e/../x", "/other/out.log"]], [False, True, True, False, True])
     tree = {"/h/e/bazel": "dir", "/h/e/bazel/1": "dir", "/h/e/bazel/1/x.log": "file", "/h/e/bazel/1/sym.txt": "link", "/h/e/out": "link", "/h/e/bazel/1/actions": "dir", "/h/e/bazel/1/actions/up": "link"}
     fs = struct(try_metadata = lambda p: struct(is_symlink = tree[p] == "link", is_dir = tree[p] == "dir") if p in tree else None)
     _eq("looking, a file inside the entry, or one not there", (within("/h/e", "bazel/1/x.log", fs), within("/h/e", "bazel/1/gone.log", fs)), ("/h/e/bazel/1/x.log", "/h/e/bazel/1/gone.log"))
@@ -652,7 +664,9 @@ def _test_files(ctx):
     going = dict(files, search = new_search())
     show_run(going, running)
     going["panes"] = True
+    going["critical"] = "1.04s"
     going_screen = _visible(render(going, 160, 40))
+    _eq("and no critical path yet", "Critical path" in going_screen, False)
     _eq("its Results and timings both say it is still running, no counts or profile yet", (going_screen.count("Still running (as of ") >= 2, "0 configured" in going_screen, "Bazel's profile" in going_screen), (True, False, False))
     earlier = past_run(files, _record("rrrr0002", "running", dir = tmp, bazel = [
         {"command": "build", "ended": "2026-11-21T15:40:00.000Z", "build_events": tmp + "/bazel/1/build_events.binpb", "summary": {"failures": [{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": []}]}},
@@ -663,6 +677,39 @@ def _test_files(ctx):
     ctx.std.fs.remove_dir_all(tmp)
     pruned = past_run(files, _record("gggg0000", dir = tmp))
     _eq("a run whose files went since the list says so", pruned["log"][0], "This run's files were removed since the list was read · aspect history show gggg0000")
+
+    # Every file of an entry is read through one reader (`kept_reader`),
+    # which refuses one reached through a symbolic link: Bazel's raw log
+    # (the failure `✗ Bazel exited 1` shows), the profile and `o`'s output.
+    ctx.std.fs.create_dir_all(tmp + "/bazel/1")
+    for name, text in [("task.json", "{}"), ("output.ansi", "x\n"), ("output.log", "x\n"), ("bazel/1/build_events.binpb", "\x05ab"), ("bazel/1/console.log", "SECRET\n"), ("bazel/1/command.profile.gz", "x")]:
+        ctx.std.fs.write(tmp + "/" + name, text)
+    links = [tmp + "/bazel/1/console.log", tmp + "/bazel/1/command.profile.gz", tmp + "/output.log"]
+    fake = struct(
+        try_metadata = lambda p: struct(is_symlink = True, is_dir = False) if p in links else ctx.std.fs.try_metadata(p),
+        try_read_tail = ctx.std.fs.try_read_tail,
+        try_read_lines = ctx.std.fs.try_read_lines,
+    )
+    root = tmp.rpartition("/")[0]
+    linked = _history_state(ctx, [])
+    linked.update(read = kept_reader(fake, root), fs = fake, history_root = root)
+    linked["browser"]["history"] = struct(read_output = ctx.std.history.read_output)
+    via = past_run(linked, _record("cccc0002", "failed", dir = tmp, bazel = [{"command": "build", "exit_code": 1, "build_events": tmp + "/bazel/1/build_events.binpb"}]))
+    _eq("Bazel's raw log and the profile through a link are not read", (via["log_path"], via["profile_path"]), ("", ""))
+    via_state = dict(linked, search = new_search())
+    show_run(via_state, via)
+    _eq("nor the output o opens", view_file(via_state), ("", 1))
+    _eq("nor any of them read by name", [linked["read"](p, 0) for p in links], [None, None, None])
+    via_state["view"] = {"path": tmp + "/output.log", "line": 1}
+    _eq("nor a view's own file, o", view_file(via_state), ("", 1))
+    _eq("nor peeked", dashboard_pointer.testonly_open_peek(via_state, tmp + "/output.log", 1), False)
+
+    # The reader every dashboard takes from its task's context is that one.
+    wired = new_ui()
+    std = ctx.std
+    fake_ctx = struct(std = struct(re = std.re, env = std.env, fs = fake, history = struct(root = lambda: root), process = std.process, io = std.io, syntax = std.syntax), cancellation = None)
+    dashboard_state.use_context(wired, fake_ctx)
+    _eq("from its task's context, the history's reader", (wired["history_root"], [wired["read"](p, 0) for p in links], wired["read"](tmp + "/task.json", 0) != None), (root, [None, None, None], True))
 
 def _test_restart(ctx):
     """Bazel restarting a build in place starts its events over, live and
@@ -790,6 +837,17 @@ def _test_routing(ctx):
         seen = state["screen"].seen
         testonly_hooks.hold(state, _ctx_of(), state["screen"], 0)
         _eq("Ctrl+C after %d keys still goes back to the live run" % burst, (seen["keys"], state.get("past")), ([], None))
+
+    # A first q that asked to cancel asks no more once the build ended: the
+    # finished screen's Esc leaves.
+    state = _browsing_state(ctx, _fake_screen([None, "esc", "esc", "esc"]))
+    state["live"]["ended"] = True
+    on_key(state, "esc", 10)
+    on_key(state, "esc", 10)
+    state["q_ms"] = state["clock"]() if state.get("clock") != None else 0
+    seen = state["screen"].seen
+    testonly_hooks.hold(state, _ctx_of(), state["screen"], 0)
+    _eq("an armed q ends with the build: Esc leaves, nothing said", (state.get("q_ms"), seen["keys"]), (None, ["esc", "esc"]))
 
     # The scrollback is the live run's, a past run shown or not.
     state = _browsing_state(ctx, _fake_screen())

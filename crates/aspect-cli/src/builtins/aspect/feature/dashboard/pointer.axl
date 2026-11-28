@@ -7,6 +7,7 @@ load("@std//base64.axl", "base64")
 load("@std//theme.axl", "theme")
 load("@std//time.axl", "monotonic")
 load("../../private/lib/failure_records.axl", "failure_records")
+load("../../private/lib/history_records.axl", "unlinked_under")
 load("../../private/lib/term_text.axl", "term_text")
 
 _c = term_text.c
@@ -118,7 +119,7 @@ def open_peek(state: dict, path: str, line: int) -> bool:
     read (a directory, a binary file past reading, cannot)."""
     fs = state.get("fs")
     syntax = state.get("syntax")
-    if fs == None:
+    if fs == None or not unlinked_under(fs, state.get("history_root", ""), path):
         return False
     span = _PEEK_LINES
     first = max(1, line - span // 4)
@@ -415,7 +416,16 @@ def _view_file(state: dict) -> tuple | None:
     """The file `o` opens, `(path, line)`: the peek's, the log shown's, or
     for the console the task's whole output (`output.log` in its history
     folder, beside its builds' `bazel/<n>/`, or a past run's own folder),
-    else Bazel's console log."""
+    else Bazel's console log; none (`""`) for a history file reached
+    through a symbolic link (`unlinked_under`)."""
+    path, line = _view_target(state)
+    fs = state.get("fs")
+    if path and fs != None and not unlinked_under(fs, state.get("history_root", ""), path):
+        return ("", 1)
+    return (path, line)
+
+def _view_target(state: dict) -> tuple:
+    """`_view_file`'s file before it is checked."""
     view = state["view"]
     if view != None and view.get("path"):
         return (view["path"], view.get("line", 1))
