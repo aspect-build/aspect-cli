@@ -262,7 +262,7 @@ Entries come from build events alone, never from guessing at text:
 | `TestResult` not `PASSED` (one of the failed statuses above) | The test: the last attempt of its first failed shard or run stands for it (`test_group`) | test |
 | A failed target none of those is about and no root cause blocks | `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
 | None of those, no other errors, and Bazel exited non-zero | `✗ Bazel exited N`, quoting the raw log's last `ERROR:` lines, else a crashed server's `FATAL:` lines, else its last lines but progress (`_last_words`) | target |
-| `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C) | `■ Bazel was interrupted (exit 8)`, its code the one Bazel's client exited with (a Ctrl+C that ended in the server being killed exits 1), else `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
+| `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C), or none, the task cancelled and Bazel's client exiting 8, `INTERRUPTED`'s code (a Ctrl+C before Bazel published one, computing the main repo mapping) | `■ Bazel was interrupted (exit 8)`, its code the one Bazel's client exited with (a Ctrl+C that ended in the server being killed exits 1), else `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
 
 Each label has one target entry. A test attempt Bazel posts twice is one. A
 failed `TestRunner` action (a test Bazel failed itself) is an action entry
@@ -436,6 +436,15 @@ Bazel's coloured `ERROR:`, and is listed under Other errors. That is every build
 of the plain console unless your own flags or `ArtifactUpload` ask for every
 action, and a Dashboard build with `--dashboard:actions=failed`, a
 `--bes_backend` or a remote cache Bazel uploads events to.
+
+**What follows from an interrupt is listed.** An interrupted `test` stopped
+during analysis ends with `ERROR: No test targets were found, yet testing was
+requested`, Bazel's consequence of the interrupt rather than a failure of its
+own, and it is listed under Other errors, the mark after it. Only Bazel
+restating the outcome is claimed; claiming each line an interrupt can lead to
+would be one more text rule for each. So is a Ctrl+C before Bazel published a
+`BuildFinished`: its `ERROR: command interrupted while computing main repo
+mapping` is listed, the mark after it.
 
 ## How it's verified
 

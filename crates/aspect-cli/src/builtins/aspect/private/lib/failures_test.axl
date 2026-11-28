@@ -358,6 +358,17 @@ def _test_interrupted(ctx):
     got = failures.failure_summary(ended(interrupted), "t-1", False, log_path = "/log", bazel_exit = 1)
     _eq("interrupted, the client exiting 1: its code", [l for l in got if l.startswith("■ ")], ["■ Bazel was interrupted (exit 1)"])
 
+    # Interrupted before Bazel published a `BuildFinished` (computing the
+    # main repo mapping): the task cancelled, the client exiting 8. Marked,
+    # Bazel's own line for it still listed; not cancelled, or another code,
+    # no mark.
+    early = _error("command interrupted while computing main repo mapping")
+    for name, cancelling, exit, marked in [("cancelled, exit 8", True, 8, True), ("not cancelled", False, 8, False), ("cancelled, exit 1", True, 1, False)]:
+        state = _ended(ctx, [], early)
+        state["cancelling"] = cancelling
+        got = failures.failure_summary(state, "t-1", False, bazel_exit = exit)
+        _eq("no BuildFinished, %s: the mark" % name, ([l for l in got if l.startswith("■ ")], [l for l in got if l.startswith("ERROR: ")]), (["■ Bazel was interrupted (exit 8)"] if marked else [], ["ERROR: command interrupted while computing main repo mapping"]))
+
     # With no client exit known, `BuildFinished`'s code.
     state = ended(interrupted)
     state["bazel_exit"] = None
