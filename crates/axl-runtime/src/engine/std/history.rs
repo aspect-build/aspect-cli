@@ -111,47 +111,118 @@ fn linked_path(url: &str) -> Option<String> {
 }
 
 /// Where the file `link` names is in the history (`root`): `within`'s
-/// answer. A path with a `.` or `..` in it may be read two ways, by name
-/// (as an editor takes it) and on disk (as the system does, a link before
-/// a `..` followed first, `through_history`), and is refused when either
-/// reaches the history: that form with a `..` after it, which no name
-/// check passes. The CLI writes no such segment in its links.
+/// answer, from following its path as the system does (`through_history`).
+/// A path with a `.` or `..` in it is followed by name too (as an editor
+/// takes it), and refused when either way reaches the history: that form
+/// with a `..` after it, which no name check passes. The CLI writes no
+/// such segment in its links.
 fn located(root: &std::path::Path, link: &str) -> Option<std::path::PathBuf> {
     let raw = linked_path(link)?;
     let path = std::path::Path::new(&raw);
+    let walked = through_history(root, path);
     if !raw.split('/').any(|name| name == "." || name == "..") {
-        return within_root(root, path);
+        return walked;
     }
-    within_root(root, &by_name(path))
-        .or_else(|| through_history(root, path))
+    through_history(root, &by_name(path))
+        .or(walked)
         .map(|inside| inside.join(".."))
 }
 
-/// Where `path`, followed as the system follows it, a name at a time (a
-/// link resolved where it is met, a `..` taken from where that leads),
-/// first reaches the history (`root`), as `root` plus the rest of that
-/// step; None when no step does. A step past a name that is not there
-/// goes on by name.
-fn through_history(root: &std::path::Path, path: &std::path::Path) -> Option<std::path::PathBuf> {
+/// The most symbolic links one path is followed through: the system's own
+/// limit, at most (32 on macOS, 40 on Linux).
+const MAX_HOPS: usize = 40;
+
+/// A part of a path, owned, as `through_history` takes them.
+enum Part {
+    Root,
+    Up,
+    Name(std::ffi::OsString),
+}
+
+/// `path`'s parts, its `.` left out.
+fn parts_of(path: &std::path::Path) -> Vec<Part> {
     use std::path::Component;
-    let real_root = std::fs::canonicalize(root).ok()?;
-    let mut at = std::path::PathBuf::new();
-    for part in path.components() {
+    path.components()
+        .filter_map(|c| match c {
+            Component::RootDir | Component::Prefix(_) => Some(Part::Root),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Part::Up),
+            Component::Normal(name) => Some(Part::Name(name.to_owned())),
+        })
+        .collect()
+}
+
+/// A folder's identity: its device and inode where there are such, else
+/// its resolved path.
+fn identity(path: &std::path::Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        Some(format!("{}:{}", m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(
+            std::fs::canonicalize(path)
+                .ok()?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+/// Where `path`, followed as the system follows it, first reaches the
+/// history (`root`): `root` plus the rest of the path from there, the
+/// links in that rest left for the caller's check below the history; None
+/// when it never does, or when its links go past `MAX_HOPS`, which the
+/// system would not open either. A path that starts with `root` as it is
+/// spelled is in it at once. Else a name at a time from the top: a
+/// symbolic link is replaced by its target one hop at a time (`read_link`),
+/// so a link in the history met between two outside it is seen; a `..`
+/// goes up from where the walk is; a name that is not there is taken as it
+/// is. The history is told by its folder's identity (`identity`) after
+/// every step, however the path spells it: a letter's case on a volume
+/// blind to it, a link above it.
+fn through_history(root: &std::path::Path, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Ok(rest) = path.strip_prefix(root) {
+        return Some(root.join(rest));
+    }
+    let home = identity(root)?;
+    let mut pending: std::collections::VecDeque<Part> = parts_of(path).into();
+    let mut at = std::path::PathBuf::from("/");
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
         match part {
-            Component::CurDir => continue,
-            Component::ParentDir => {
-                at = std::fs::canonicalize(&at).unwrap_or(at);
+            Part::Root => at = std::path::PathBuf::from("/"),
+            Part::Up => {
                 at.pop();
             }
-            other => {
-                at.push(other);
-                if let Ok(real) = std::fs::canonicalize(&at) {
-                    at = real;
+            Part::Name(name) => {
+                let next = at.join(&name);
+                if let Ok(target) = std::fs::read_link(&next) {
+                    hops += 1;
+                    if hops > MAX_HOPS {
+                        return None;
+                    }
+                    for p in parts_of(&target).into_iter().rev() {
+                        pending.push_front(p);
+                    }
+                    continue;
                 }
+                at = next;
             }
         }
-        if let Ok(rest) = at.strip_prefix(&real_root) {
-            return Some(root.join(rest));
+        if identity(&at).is_some_and(|id| id == home) {
+            return Some(
+                pending
+                    .iter()
+                    .fold(root.to_path_buf(), |inside, p| match p {
+                        Part::Name(name) => inside.join(name),
+                        Part::Up => inside.join(".."),
+                        Part::Root => inside,
+                    }),
+            );
         }
     }
     None
@@ -171,29 +242,6 @@ fn by_name(path: &std::path::Path) -> std::path::PathBuf {
         }
     }
     named
-}
-
-/// `path` inside the history (`root`), however it is spelled (a letter's
-/// case on a volume blind to it, `//`, a link above the root), spelled
-/// from `root` itself with the rest of it as given: its first prefix that
-/// is the same folder as `root` found by resolving each; None outside it.
-/// Nothing below the root is resolved, so a link there stays for the
-/// caller to find.
-fn within_root(root: &std::path::Path, path: &std::path::Path) -> Option<std::path::PathBuf> {
-    let real_root = std::fs::canonicalize(root).ok()?;
-    let parts: Vec<_> = path.components().collect();
-    let mut prefix = std::path::PathBuf::new();
-    for (i, part) in parts.iter().enumerate() {
-        prefix.push(part);
-        if std::fs::canonicalize(&prefix).is_ok_and(|real| real == real_root) {
-            return Some(
-                parts[i + 1..]
-                    .iter()
-                    .fold(root.to_path_buf(), |at, p| at.join(p)),
-            );
-        }
-    }
-    None
 }
 
 /// `path`, which does not resolve whole, with its `.` and `..` taken by
@@ -524,10 +572,11 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// Where a file a link opens is in the history, when it is in it: a link
     /// (`file://`, an editor's) or a path, as `root()` plus the rest of it,
     /// however the link spells the history's folder (a letter's case on a
-    /// volume blind to it, `//`, a link above it, `%XX`); a path with a `.`
-    /// or `..` in it that reaches the history either by name or on disk,
-    /// with a `..` after it, for no check to pass (`located`); None outside
-    /// it. Nothing below
+    /// volume blind to it, `//`, a link above it or one met on the way in,
+    /// `%XX`), its path followed a link at a time as the system follows it;
+    /// a path with a `.` or `..` in it that reaches the history either so or
+    /// by name, with a `..` after it, for no check to pass (`located`); None
+    /// outside it. Nothing below
     /// the history's folder is resolved: a symbolic link there is for the
     /// caller to refuse, as is a name with U+FFFD in it, which is what an
     /// escape that is not UTF-8 decodes to and names no file there.
@@ -752,6 +801,23 @@ mod tests {
             refused(&editor_only),
             "a `..` that reaches the history by name alone"
         );
+        std::os::unix::fs::symlink(&entry, top.path().join("out/y")).unwrap();
+        let no_dots = format!("file://{}/out/y/linked.log", top.path().display());
+        assert_eq!(
+            shown(&no_dots),
+            Some(entry.join("linked.log")),
+            "a link outside into an entry"
+        );
+        std::os::unix::fs::symlink(top.path().join("far"), entry.join("hop")).unwrap();
+        std::os::unix::fs::symlink(entry.join("hop"), top.path().join("alt1")).unwrap();
+        let alt = |rest: &str| format!("file://{}/alt1/{rest}", top.path().display());
+        assert_eq!(
+            shown(&alt("secret2.txt")),
+            Some(entry.join("hop/secret2.txt")),
+            "out, in, out"
+        );
+        assert!(refused(&alt("./secret2.txt")), "out, in, out, a `.`");
+        assert!(refused(&alt("../far/secret2.txt")), "out, in, out, a `..`");
         let outside = format!("file://{}/far/a/../secret2.txt", top.path().display());
         assert_eq!(shown(&outside), None, "a `..` outside the history");
         let bad = format!("file://{encoded}").replace("out.log", "%FF%FEout.log");

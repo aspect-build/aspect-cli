@@ -695,7 +695,7 @@ def _test_files(ctx):
         ctx.std.fs.write(tmp + "/" + name, text)
     links = [tmp + "/bazel/1/console.log", tmp + "/bazel/1/command.profile.gz", tmp + "/output.log"]
     fake = struct(
-        try_metadata = lambda p: struct(is_symlink = True, is_dir = False) if p in links else ctx.std.fs.try_metadata(p),
+        try_metadata = lambda p: struct(is_symlink = True, is_dir = False) if p in links or p.endswith("/bazel/1/hop") else ctx.std.fs.try_metadata(p),
         try_read_tail = ctx.std.fs.try_read_tail,
         try_read_lines = ctx.std.fs.try_read_lines,
     )
@@ -730,6 +730,10 @@ def _test_files(ctx):
         "file://" + tmp + "/%FF%FEtask.json": tmp + "/\ufffd\ufffdtask.json",
         "file://" + tmp + "/bazel/1/evil/../../secret2.txt": tmp + "/secret2.txt/..",
         "file:///elsewhere/out/x/../console.log": tmp + "/bazel/1/console.log/..",
+        "file:///elsewhere/out/y/console.log": tmp + "/bazel/1/console.log",
+        "file:///elsewhere/alt1/secret2.txt": tmp + "/bazel/1/hop/secret2.txt",
+        "file:///elsewhere/alt1/./secret2.txt": tmp + "/bazel/1/hop/secret2.txt/..",
+        "file:///elsewhere/alt1/../far/secret2.txt": tmp + "/bazel/1/hop/../far/secret2.txt/..",
         "cursor://file/tmp/nope/../" + tmp + "/task.json:1": tmp + "/task.json/..",
         "file://" + tmp + "/task.json": tmp + "/task.json",
     }
