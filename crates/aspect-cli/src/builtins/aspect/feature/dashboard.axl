@@ -547,11 +547,16 @@ def _dashboard_impl(ctx: FeatureContext):
 # The feature's hooks, for the tests that drive them with a fake screen and
 # task context while a past run is shown.
 testonly_hooks = namespace(
+    attempt_end = _attempt_end,
+    end = _end,
     event = _event,
+    frame = frame,
     hold = _hold,
     post = _post,
     report = _report,
     spawn = _spawn,
+    tick = _tick,
+    update = _update,
 )
 
 Dashboard = feature(
