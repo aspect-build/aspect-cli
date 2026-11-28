@@ -727,11 +727,12 @@ def _test_files(ctx):
         "file://localhost" + tmp + "/output.log": tmp + "/output.log",
         "vscode://file" + tmp + "%2Foutput.log:1:1": tmp + "/output.log",
         "idea://open?file=" + tmp + "/output.log": tmp + "/output.log",
+        "file://" + tmp + "/%FF%FEtask.json": tmp + "/\ufffd\ufffdtask.json",
         "file://" + tmp + "/task.json": tmp + "/task.json",
     }
     via_state["history_within"] = lambda link: spelled.get(link, link if link.startswith(root + "/") else None)
     refused = [url for url in spelled if open_link(via_state, url).startswith("not opened: ")]
-    _eq("nor opened by a click on a link, however the link spells it", sorted(refused), sorted([url for url in spelled if not url.endswith("task.json")]))
+    _eq("nor opened by a click on a link, however the link spells it", sorted(refused), sorted([url for url in spelled if not url.endswith("/task.json")]))
     _eq("a file there not through a link still opens", open_link(via_state, "file://" + tmp + "/task.json").startswith("not opened"), False)
     _eq("a file outside the history opens", open_link(via_state, "file:///elsewhere/output.log").startswith("not opened"), False)
     editing = dict(via_state, io = struct(editor = lambda: ("cursor", "Cursor"), editors = lambda: [("cursor", "Cursor")], editor_url = lambda path, line = 1, format = "": "cursor://file%s:%d:1" % (path, line)))

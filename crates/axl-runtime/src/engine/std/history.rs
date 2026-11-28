@@ -110,6 +110,28 @@ fn linked_path(url: &str) -> Option<String> {
     path.starts_with('/').then_some(path)
 }
 
+/// Where the file `link` names is in the history (`root`): `within`'s
+/// answer.
+fn located(root: &std::path::Path, link: &str) -> Option<std::path::PathBuf> {
+    within_root(root, &by_name(std::path::Path::new(&linked_path(link)?)))
+}
+
+/// `path` with its `.` and `..` taken by name, as an editor reads a link.
+fn by_name(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut named = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                named.pop();
+            }
+            other => named.push(other),
+        }
+    }
+    named
+}
+
 /// `path` inside the history (`root`), however it is spelled (a letter's
 /// case on a volume blind to it, `//`, a link above the root), spelled
 /// from `root` itself with the rest of it as given: its first prefix that
@@ -138,17 +160,7 @@ fn within_root(root: &std::path::Path, path: &std::path::Path) -> Option<std::pa
 /// rest after it as given: a workspace since removed, under a folder
 /// reached through a link (`/tmp` for `/private/tmp`).
 fn resolved_in_part(path: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut named = std::path::PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                named.pop();
-            }
-            other => named.push(other),
-        }
-    }
+    let named = by_name(path);
     let mut base = named.clone();
     let mut rest = vec![];
     loop {
@@ -471,9 +483,11 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// Where a file a link opens is in the history, when it is in it: a link
     /// (`file://`, an editor's) or a path, as `root()` plus the rest of it,
     /// however the link spells the history's folder (a letter's case on a
-    /// volume blind to it, `//`, a link above it, `%XX`); None outside it.
-    /// Nothing below the history's folder is resolved: a symbolic link there
-    /// is for the caller to refuse.
+    /// volume blind to it, `//`, a link above it, `%XX`), its `.` and `..`
+    /// taken by name as an editor reads them; None outside it. Nothing below
+    /// the history's folder is resolved: a symbolic link there is for the
+    /// caller to refuse, as is a name with U+FFFD in it, which is what an
+    /// escape that is not UTF-8 decodes to and names no file there.
     fn within<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] link: &str,
@@ -481,9 +495,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<NoneOr<String>> {
         let root = RuntimeEnv::from_eval(eval)?.history.root().to_path_buf();
         Ok(NoneOr::from_option(
-            linked_path(link)
-                .and_then(|path| within_root(&root, std::path::Path::new(&path)))
-                .map(|p| p.to_string_lossy().into_owned()),
+            located(&root, link).map(|p| p.to_string_lossy().into_owned()),
         ))
     }
 
@@ -631,10 +643,7 @@ mod tests {
         let entry = root.join("e");
         std::fs::create_dir_all(&entry).unwrap();
         std::fs::write(entry.join("out.log"), "x").unwrap();
-        let shown = |link: &str| {
-            super::linked_path(link)
-                .and_then(|p| super::within_root(&root, std::path::Path::new(&p)))
-        };
+        let shown = |link: &str| super::located(&root, link);
         let want = Some(root.join("e/out.log"));
         let raw = format!("{}/e/out.log", root.display());
         let encoded = raw.replace("历史", "%E5%8E%86%E5%8F%B2");
@@ -660,6 +669,16 @@ mod tests {
             // A volume blind to case (APFS, by default).
             assert_eq!(shown(&format!("{upper}/历史/e/out.log")), want);
         }
+        let parent = root.parent().unwrap().display().to_string();
+        let missing = format!("cursor://file{parent}/nope/../历史/e/out.log:1");
+        assert_eq!(shown(&missing), want, "a missing folder and `..`");
+        std::os::unix::fs::symlink(top.path().join("loop2"), top.path().join("loop1")).unwrap();
+        std::os::unix::fs::symlink(top.path().join("loop1"), top.path().join("loop2")).unwrap();
+        let looping = format!("file://{parent}/loop1/../历史/./e/out.log");
+        assert_eq!(shown(&looping), want, "a loop and `..`");
+        let bad = format!("file://{encoded}").replace("out.log", "%FF%FEout.log");
+        let named = shown(&bad).unwrap();
+        assert!(named.to_string_lossy().contains('\u{FFFD}'), "{named:?}");
         let above = top.path().join("above");
         std::os::unix::fs::symlink(&root, &above).unwrap();
         assert_eq!(shown(&format!("{}/e/out.log", above.display())), want);

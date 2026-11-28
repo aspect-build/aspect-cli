@@ -444,8 +444,9 @@ def _linked_out(state: dict, link: str) -> bool:
     editor's), opens a file in the task history reached through a symbolic
     link: where it is in the history found from the filesystem
     (`std.history.within`, however it spells the history's folder), then
-    refused by `unlinked_under`. With no `within` to ask (a test's state),
-    a path in the history's own spelling."""
+    refused by `unlinked_under`, as is one whose name an escape that is not
+    UTF-8 left as U+FFFD, which names no file there. With no `within` to
+    ask (a test's state), a path in the history's own spelling."""
     fs = state.get("fs")
     root = state.get("history_root", "")
     if fs == None or not root:
@@ -455,7 +456,7 @@ def _linked_out(state: dict, link: str) -> bool:
         inside = within(link)
     else:
         inside = link if link.startswith(root.rstrip("/") + "/") else None
-    return inside != None and not unlinked_under(fs, root, inside)
+    return inside != None and ("\ufffd" in inside or not unlinked_under(fs, root, inside))
 
 def open_link(state: dict, url: str, trusted: bool = False) -> str:
     """Open `url` as this machine does (`open`, `xdg-open`) when a click
