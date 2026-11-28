@@ -1447,11 +1447,24 @@ mod tests {
 
     /// Config the caller passes in the environment still applies: a
     /// repository git takes for another user's is read once `safe.directory`
-    /// comes through `GIT_CONFIG_COUNT`.
+    /// comes through `GIT_CONFIG_COUNT`. A git older than 2.36 ignores
+    /// `GIT_TEST_ASSUME_DIFFERENT_OWNER`, so there the test has nothing to show.
     #[test]
     fn config_from_the_environment_still_applies() {
         let scratch = Scratch::new();
         let commit = scratch.repo("repo");
+        let ignored = scratch
+            .git()
+            .current_dir(scratch.path("repo"))
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if ignored {
+            return;
+        }
         let other_owner = ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into());
         assert_eq!(scratch.read_with("repo", &[other_owner.clone()]), []);
         let safe = [
