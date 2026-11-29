@@ -50,8 +50,9 @@ _has_tests = dashboard_actions.has_tests
 _NOTHING_RAN = dashboard_actions.NOTHING_RAN
 
 # The finished pane's row for a build stopped before any action it saw
-# finished, muted.
+# finished, muted; its short form where the pane is narrower.
 _NOTHING_BEFORE_STOP = "nothing finished before the stop"
+_NOTHING_FINISHED = "nothing finished"
 _SPINNER = dashboard_actions.SPINNER
 _tests_words = dashboard_actions.tests_words
 _action_counts = dashboard_actions.action_counts
@@ -492,7 +493,8 @@ def _top(state: dict, cols: int, rows: int) -> list:
     if finished:
         actions = _slowest_rows(view)
         if not actions and (state.get("stopped") or state.get("cancelled")):
-            actions = [_NOTHING_BEFORE_STOP]
+            wide = cols - _results_width(cols) - 4 >= _text_width(_NOTHING_BEFORE_STOP)
+            actions = [_NOTHING_BEFORE_STOP if wide else _NOTHING_FINISHED]
     past = state.get("past") != None
     past_links = {}
     running_note = _past_running(state) if past else ""
@@ -622,7 +624,7 @@ def _top(state: dict, cols: int, rows: int) -> list:
         if past:
             out.append(_box_row(a, left_w, lambda text: _c("muted") + text + _RESET, edge = edge[i] if edge else None, links = past_links.get(i)) + s_cell)
             continue
-        colour = (lambda text: _c("muted") + text + _RESET) if a in (_NOTHING_RAN, _NOTHING_BEFORE_STOP) else _aged(a)
+        colour = (lambda text: _c("muted") + text + _RESET) if a in (_NOTHING_RAN, _NOTHING_BEFORE_STOP, _NOTHING_FINISHED) else _aged(a)
         out.append(_box_row(_action_row(a, left_w - 4), left_w, colour, edge = edge[i] if edge else None) + s_cell)
     out.append(_box_bottom(left_w) + _box_bottom(right_w))
 

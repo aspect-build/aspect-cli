@@ -93,6 +93,7 @@ _can_quit = dashboard_rerun.can_quit
 _confirm_row = dashboard_history.confirm_row
 _interrupt_child = dashboard_rerun.interrupt_child
 _ladder_press = dashboard_rerun.ladder_press
+_refusal_showing = dashboard_rerun.refusal_showing
 _live_of = dashboard_state.live_of
 
 # How long a first `q` during a build waits for a second, which cancels it.
@@ -145,9 +146,9 @@ def keys_row(state: dict, cols: int) -> str:
     if state.get("past") != None or (state.get("child") != None and state["ended"]):
         # A past run's only way on is back to the list, or, on `aspect
         # history browse`'s own screen, to run it again.
-        back = ["Esc back"] if state["view"] != None or state.get("tab", "console") != "console" else []
-        again = ["r run again", "R in terminal"] if _again(state) and not back else []
-        return _fit(" " + " · ".join(back + ["q history"] + again + ["? keys"]), cols)
+        back = [("Esc back", 0)] if state["view"] != None or state.get("tab", "console") != "console" else []
+        again = [("r run again", 1), ("R in terminal", 2)] if _again(state) and not back else []
+        return fit_ranked(back + [("q history", 0)] + again, cols)
     if state.get("tab") in _PICKED_TABS:
         return _fit(" ↑↓ scroll · Tab next tab · Esc back · q " + ("leave" if state["ended"] else "cancel") + " · ? keys", cols)
     if state.get("tab") == "tips" and state["view"] == None:
@@ -203,6 +204,10 @@ def on_key(state: dict, key: str, page: int) -> bool:
         return False
 
     if _mouse_key(state, key):
+        return False
+    if key == "esc" and _refusal_showing(state):
+        # Esc right after `Can't run … again` clears it, and only that.
+        _say_note(state, "")
         return False
     _say_note(state, "")
     if state.get("q_ms") != None and key != "q":
@@ -689,7 +694,7 @@ def _history_key(state: dict, key: str, page: int) -> str | None:
             _say_note(state, _history_workspace_note(state), _NOTE_MS)
     elif key == "enter" and n:
         return "open"
-    elif key in ("r", "R") and b["standalone"] and n and _history_rows(state)[b["selected"]] != None:
+    elif key in ("r", "R") and b["standalone"] and n and (_history_rows(state)[b["selected"]] != None or _child_running(state)):
         return "run" if key == "r" else "run_in_terminal"
     elif key in ("esc", "q", "h"):
         return "close"
@@ -714,7 +719,8 @@ def _k_history(state: dict, key: str, page: int) -> bool:
         else:
             _show_past(state, row)
     elif what in ("run", "run_in_terminal"):
-        _ask_again(state, what, _history_rows(state)[b["selected"]])
+        # The pinned row is the run started again here, still going.
+        _ask_again(state, what, _history_rows(state)[b["selected"]] or state["child"]["record"])
     elif what == "close":
         if _can_quit(state):
             return True
@@ -780,7 +786,7 @@ KEYS = [
     _key(["ctrl-c"], lambda s: s.get("browser") != None and (_browsing(s) or _child_running(s) or s["browser"]["standalone"]), _k_ctrl_c, early = True),
     _key(["esc"], lambda s: s.get("browser") != None and s["browser"]["standalone"] and _child_running(s) and _ctrl_c_note(s) != "", _k_to_child, early = True),
     _key(["r"], lambda s: _again(s) and not _history_open(s) and (s["ended"] or _child_running(s)) and s["focus"] == "console" and (s.get("past") != None or s.get("child") != None), _k_again, help = ("r", "run it again on this screen, shown live"), group = "Leave"),
-    _key(["R"], lambda s: _again(s) and not _history_open(s) and (s["ended"] or _child_running(s)) and s["focus"] == "console" and (s.get("past") != None or s.get("child") != None), _k_again, help = ("R", "run it again with the terminal: for prompts and programs that read the keyboard (aspect run always does)"), group = "Leave"),
+    _key(["R"], lambda s: _again(s) and not _history_open(s) and (s["ended"] or _child_running(s)) and s["focus"] == "console" and (s.get("past") != None or s.get("child") != None), _k_again, help = ("R", "run it again with the terminal (prompts, aspect run)"), group = "Leave"),
     _key(_HISTORY_KEYS, lambda s: _history_open(s) and not s.get("help"), _k_history, early = True),
     _documented("↑ ↓  k j", "choose a run", "History", shown = _history_open),
     _documented("Enter", "open it", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
@@ -792,7 +798,7 @@ KEYS = [
     _documented("w", "this workspace's runs, or every workspace's", "History", shown = lambda s: _history_open(s) and bool(s["browser"]["workspace"])),
     _documented("q  Esc", "quit; while a run started again here goes, back to it", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
     _documented("r", "run it again on this screen, shown live", "History", shown = lambda s: _history_open(s) and _again(s)),
-    _documented("R", "run it again with the terminal: for prompts and programs that read the keyboard (aspect run always does)", "History", shown = lambda s: _history_open(s) and _again(s)),
+    _documented("R", "run it again with the terminal (prompts, aspect run)", "History", shown = lambda s: _history_open(s) and _again(s)),
     _documented("q  Esc  h", "back to the live build", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
     _documented("^C", "twice: cancel the live build", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
     _documented("m", "the mouse to the terminal and back", "History", shown = _history_open),

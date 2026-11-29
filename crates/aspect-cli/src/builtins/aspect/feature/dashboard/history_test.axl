@@ -80,6 +80,7 @@ log_view = dashboard_view.testonly_log_view
 child_running = dashboard_rerun.child_running
 ask_again = dashboard_rerun.ask_again
 show_live = dashboard_history.show_live
+box_title = dashboard_history.box_title
 phase_status = dashboard_actions.phase_status
 confirm_row = dashboard_history.confirm_row
 interrupt_child = dashboard_rerun.interrupt_child
@@ -1104,9 +1105,16 @@ def _fake_stream(lines, ended = True):
 
     return struct(poll = poll, ended = ended, close = close)
 
-def _fs(dirs, files):
-    """A `std.fs` that has only `dirs` and `files`, no symbolic link."""
-    return struct(try_metadata = lambda p: struct(is_dir = p in dirs, is_symlink = False) if p in dirs or p in files else None)
+def _fs(dirs, files, links = {}):
+    """A `std.fs` that has only `dirs` and `files`, and `links` (each to its
+    target), which `exists` and `is_dir` follow and `try_metadata` does
+    not."""
+    follow = lambda p: links.get(p, p)
+    return struct(
+        try_metadata = lambda p: struct(is_dir = False, is_symlink = True) if p in links else (struct(is_dir = p in dirs, is_symlink = False) if p in dirs or p in files else None),
+        exists = lambda p: follow(p) in dirs or follow(p) in files,
+        is_dir = lambda p: follow(p) in dirs,
+    )
 
 def _fake_child(record, out = [], err = [], code = None):
     """A child run as `start_child` keeps it, its streams handing out `out`
@@ -1289,6 +1297,8 @@ def _test_child(ctx):
     _eq("stopped, nothing left to cancel", (state["cancelling"], "cancelling" in keys_row(state, 140), "Ctrl+C" in keys_row(state, 140)), (False, False, False))
     _eq("its pinned row in the list's words", "■ cancelled" in _visible(render(dict(state, mode = "history"), 140, 20)), True)
     _eq("a pane with nothing finished says so", "nothing finished before the stop" in _visible(render(dict(state, critical = "0.03s", panes = True), 140, 30)), True)
+    narrow_pane = _visible(render(dict(state, critical = "0.03s", panes = True), 40, 30))
+    _eq("shorter where the pane is narrow", ("nothing finished" in narrow_pane, "nothing finished before" in narrow_pane), (True, False))
     state.update(ended = False, stopped = False)
 
     # Done once it exited and both streams ended.
@@ -1299,6 +1309,7 @@ def _test_child(ctx):
     _eq("ended with its exit code", (state["ended"], state["phase"], state["log_path"], child_running(state), state["verdict"]), (True, "Exit 3", "/h/c/bazel/1/console.log", False, False))
     shown = _visible(render(state, 140, 30))
     _eq("its keys: the list, or run it again", "q history · r run again · R in terminal" in shown, True)
+    _eq("narrow, whole labels go, ? keys stays", keys_row(state, 40).strip(), "q history · r run again · ? keys")
 
     # Its finished screen's leave keys go back to the list, the run pinned
     # first, said how it ended in the list's words; `r` asks first, Enter
@@ -1308,7 +1319,7 @@ def _test_child(ctx):
     _eq("they fit at 80 columns", _visible(render(state, 80, 20)).rstrip().endswith("? keys"), True)
     _eq("the list's keys, q quits once it ended", ("r run again · R in terminal" in listed, "q quit" in listed, "Esc live" in listed), (True, True, False))
     _eq("the run pinned first, how it ended first", [l for l in listed.split("\n") if "build //..." in l][0].strip("│ ").startswith("✗ exit 3"), True)
-    _eq("the title counts it", "(1 + re-run)" in listed, True)
+    _eq("the title counts it, + re-run the first to go where it does not fit", ("(1 + re-run)" in listed, box_title(state, 40)), (True, "Runs · builds · this workspace (1)"))
     state["child"]["after"] = dict(record, duration_ms = 61000)
     _eq("its time its record's once it ended", "1m01s" in [l for l in _visible(render(state, 140, 20)).split("\n") if "build //..." in l][0], True)
     state["child"]["after"] = None
@@ -1371,7 +1382,14 @@ def _test_child(ctx):
     ]:
         ask_again(state, "run", rec)
         _eq("refused up front: " + name, (state.get("confirm"), said in _visible(render(state, 140, 20))), (None, True))
+        _eq("Esc then clears the note alone", (on_key(state, "esc", 10), said in _visible(render(state, 140, 20)), state["mode"]), (False, False, "history"))
         state["note"] = ""
+    linked = _record("llll0001", cwd = "/link")
+    kept.append(linked)
+    state["fs"] = _fs(["/repo"], ["/repo/MODULE.bazel"], links = {"/link": "/repo", "/link/MODULE.bazel": "/repo/MODULE.bazel"})
+    ask_again(state, "run", linked)
+    _eq("a folder reached through a link is there", state.get("confirm") != None, True)
+    state.pop("confirm")
     state["fs"] = held_fs
 
     # Another workspace by the list's name for it, and the folder under it;
@@ -1411,12 +1429,16 @@ def _test_child(ctx):
     open_history(state)
     _eq("Esc goes back to a child still going", (on_key(state, "esc", 10), state["mode"]), (False, "run"))
     on_key(state, "r", 10)
-    _eq("r on its own screen says one at a time", ("One run at a time" in _visible(render(state, 140, 20)), state.get("confirm"), "q stop" in keys_row(state, 140)), (True, None, True))
+    _eq("r on its own screen says one at a time, and that q stops it", ("One run at a time · q stops this one" in _visible(render(state, 140, 20)), state.get("confirm"), "q stop" in keys_row(state, 140)), (True, None, True))
     state["note"] = ""
     open_history(state)
+    state["browser"]["selected"] = 0
+    on_key(state, "r", 10)
+    _eq("r on its pinned row says so too", ("One run at a time · Esc to it, then q stops it" in _visible(render(state, 140, 20)), state.get("confirm")), (True, None))
+    state["note"] = ""
     on_key(state, "?", 10)
     overlay = _visible(render(state, 160, 40))
-    _eq("? tells r from R", ("run it again on this screen, shown live" in overlay, "aspect run always does" in overlay, "quit; while a run started again here goes, back to it" in overlay), (True, True, True))
+    _eq("? tells r from R", ("run it again on this screen, shown live" in overlay, "run it again with the terminal (prompts, aspect run)" in overlay, "quit; while a run started again here goes, back to it" in overlay), (True, True, True))
     on_key(state, "x", 10)
     _eq("r and R not offered while it goes", " r run again" in _visible(render(state, 140, 20)), False)
     on_key(state, "j", 10)
@@ -1435,11 +1457,16 @@ def _test_child(ctx):
     going["done"] = True
     state["ended"] = True
 
-    # A `q` typed while it was stopping, read once it ended, is the ladder's.
-    going["ended_unseen"] = True
+    # A `q` within a moment of a stop's end is the ladder's.
+    now = [50000]
+    held_clock = state.get("clock")
+    state["clock"] = lambda: now[0]
+    going["ended_ms"] = 50000
+    now[0] = 50900
     _eq("a q the stop ladder had in flight stays on its run", (on_key(state, "q", 10), state["mode"]), (False, "run"))
-    going["ended_unseen"] = False
-    _eq("the next goes to the list", (on_key(state, "q", 10), state["mode"]), (False, "history"))
+    now[0] = 51000
+    _eq("one a second after the end goes to the list", (on_key(state, "q", 10), state["mode"]), (False, "history"))
+    state["clock"] = held_clock
     show_live(state)
     _eq("with none going, Ctrl+C leaves", on_key(state, "ctrl-c", 10), True)
 

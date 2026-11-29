@@ -19,6 +19,11 @@ load("../../private/lib/text.axl", "printable")
 _NOTE_MS = dashboard_log.NOTE_MS
 _say_note = dashboard_log.say_note
 _live_of = dashboard_state.live_of
+_clock = dashboard_log.clock
+
+# How long after a run the user asked to stop ended a `q` is still taken as
+# the stop ladder's (`ladder_press`).
+_LADDER_MS = 1000
 
 # The flags a run's own command line goes without when run again: with
 # `r`, the dashboard's and the bridge's (a flag may be given once), the one
@@ -72,12 +77,13 @@ _BAZEL_ROOT_FILES = ["MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPA
 
 def _in_bazel_workspace(fs, path: str) -> bool:
     """Whether `path` is in a Bazel workspace: it or a folder above it holds
-    one of `_BAZEL_ROOT_FILES`, looked at with `fs` (`std.fs`)."""
+    one of `_BAZEL_ROOT_FILES`, looked at with `fs` (`std.fs`), links
+    followed as Bazel's client follows them."""
     at = path.rstrip("/")
     for _ in range(at.count("/") + 1):
         for name in _BAZEL_ROOT_FILES:
-            found = fs.try_metadata((at or "") + "/" + name)
-            if found != None and not found.is_dir:
+            file = (at or "") + "/" + name
+            if fs.exists(file) and not fs.is_dir(file):
                 return True
         if not at:
             break
@@ -89,7 +95,8 @@ def refusal(state: dict, record: dict) -> str:
     (`Can't run <id> again: …`): its command line not kept as typed
     (redacted when a prune removed its files), the folder it ran in gone, or
     no longer in a Bazel workspace for a run that started Bazel; else "".
-    The folder is looked at only where the screen has `fs`."""
+    The folder is looked at only where the screen has `fs`, links followed,
+    as running it again follows them."""
     id = printable(record.get("task", {}).get("id", "")[:8], keep = "")
     head = "Can't run %s again: " % id
     if shown_args(state, record) == None:
@@ -100,15 +107,16 @@ def refusal(state: dict, record: dict) -> str:
     fs = state.get("fs")
     if fs == None:
         return ""
-    found = fs.try_metadata(cwd) if cwd else None
-    if found == None or not found.is_dir:
+    if not cwd or not fs.is_dir(cwd):
         return head + "%s is gone" % home_short(state, cwd)
     if record.get("bazel") and not _in_bazel_workspace(fs, cwd):
         return head + "%s isn't a Bazel workspace" % home_short(state, cwd)
     return ""
 
-# What `r` says while a run started again here is going.
+# What `r` says while a run started again here is going: from the list or
+# a past run, and on that run's own screen.
 ONE_AT_A_TIME = "One run at a time · Esc to it, then q stops it"
+ONE_HERE = "One run at a time · q stops this one"
 
 def child_running(state: dict) -> bool:
     """Whether a run the History screen started again (`r`, a child
@@ -149,13 +157,23 @@ def ask_again(state: dict, what: str, record: dict) -> None:
     one runs at a time while a run started again here is going, or why it
     cannot run again (`refusal`)."""
     if child_running(state):
-        _say_note(state, ONE_AT_A_TIME, _NOTE_MS)
+        # On the running run's own screen, `q` is right there.
+        here = state.get("mode") == "run" and state.get("past") == None
+        _say_note(state, ONE_HERE if here else ONE_AT_A_TIME, _NOTE_MS)
         return
     why = refusal(state, record)
     if why:
         _say_note(state, why, _NOTE_MS)
+        state["refused"] = why
         return
     state["confirm"] = ("run_in_terminal" if needs_terminal(record) else what, record)
+
+def refusal_showing(state: dict) -> bool:
+    """Whether the keys row says now why a run cannot run again (`refused`,
+    the note `ask_again` left), for an Esc to clear it rather than leave."""
+    note = state.get("note")
+    until = state.get("note_until")
+    return bool(note) and note == state.get("refused") and (until == None or _clock(state) < until)
 
 def can_quit(state: dict) -> bool:
     """Whether a leave key on the History list leaves `aspect history
@@ -166,12 +184,14 @@ def can_quit(state: dict) -> bool:
 
 def ladder_press(state: dict) -> bool:
     """Whether a `q` belongs to stopping a run started again here rather
-    than to the screen: the run was stopped (`asked`) and ended since the
-    last keys were read (`ended_unseen`, which the browse loop clears once
-    it has read them), so the press was typed while the keys row still said
+    than to the screen: the user asked it to stop (`asked`) and it ended
+    within `_LADDER_MS` (`ended_ms`, by the screen's clock), so the press
+    was most likely one more of the stop ladder's, typed as it said
     `stopping…`."""
     child = state.get("child")
-    return child != None and child["done"] and child["asked"] > 0 and bool(child.get("ended_unseen"))
+    if child == None or not child["done"] or child["asked"] == 0 or child.get("ended_ms") == None:
+        return False
+    return _clock(state) - child["ended_ms"] < _LADDER_MS
 
 def answer(state: dict, key: str) -> bool:
     """A key while asked whether to run a run again (`confirm`): Enter runs
@@ -200,8 +220,10 @@ dashboard_rerun = namespace(
     can_quit = can_quit,
     home_short = home_short,
     ladder_press = ladder_press,
+    refusal_showing = refusal_showing,
     refusal = refusal,
     shown_args = shown_args,
     interrupt_child = interrupt_child,
     ONE_AT_A_TIME = ONE_AT_A_TIME,
+    ONE_HERE = ONE_HERE,
 )

@@ -220,10 +220,6 @@ def _browse_impl(ctx: TaskContext) -> int:
                 break
         if leave:
             break
-
-        # A stop's end now seen: a `q` from here on is the screen's.
-        if state.get("child") != None:
-            state["child"]["ended_unseen"] = False
     state["screen"].release()
     return code
 
@@ -242,7 +238,8 @@ def _run_again(state, ctx, request, now):
         ended = hand_over(state, ctx, record)
         if type(ended) == "string":
             _open_history(state, back = True)
-            _say_note(state, "Can't run %s again: %s" % (id, ended), _NOTE_MS)
+            state["refused"] = "Can't run %s again: %s" % (id, ended)
+            _say_note(state, state["refused"], _NOTE_MS)
             return
 
         # A run started again here before is no longer the one to go back
@@ -257,7 +254,8 @@ def _run_again(state, ctx, request, now):
     run = start_child(state, ctx, record, now)
     if type(run) == "string":
         _open_history(state, back = True)
-        _say_note(state, "Can't run %s again: %s" % (id, run), _NOTE_MS)
+        state["refused"] = "Can't run %s again: %s" % (id, run)
+        _say_note(state, state["refused"], _NOTE_MS)
         return
 
     # The child's run is the live one; whatever was shown, and any run

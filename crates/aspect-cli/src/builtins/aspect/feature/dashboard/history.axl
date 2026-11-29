@@ -277,19 +277,20 @@ def header_text(state: dict, cols: int = 1 << 30) -> str:
 def box_title(state: dict, width: int = 1 << 30) -> str:
     """The list's box title in `width` cells: what it shows, where, and how
     many (`(500 newest)` at the limit, `(23 + live)` with the live build's
-    row, `(23 + re-run)` with a run started again here pinned); `Runs · `
-    the first to go where it does not fit."""
+    row, `(23 + re-run)` with a run started again here pinned); where it
+    does not fit, ` + re-run` the first to go, then `Runs · `."""
     b = state["browser"]
     n = len(b["records"] or [])
     where = (" · this workspace" if b["here"] else " · every workspace") if b["workspace"] else ""
     count = ("%s newest" % _thousands(n)) if n >= _LIMIT else _thousands(n)
     if not b["standalone"]:
         count += " + live"
-    elif state.get("child") != None:
-        count += " + re-run"
-    title = "%s%s (%s)" % (b["filter"], where, count)
-    if b["reading"]:
-        title += " · reading " + b["reading"] + "…"
+    reading = (" · reading " + b["reading"] + "…") if b["reading"] else ""
+    title = "%s%s (%s)%s" % (b["filter"], where, count, reading)
+    if b["standalone"] and state.get("child") != None:
+        pinned = "%s%s (%s + re-run)%s" % (b["filter"], where, count, reading)
+        if _text_width("Runs · " + pinned) <= width:
+            return "Runs · " + pinned
     return title if _text_width("Runs · " + title) > width else "Runs · " + title
 
 def empty_text(state: dict) -> str:
