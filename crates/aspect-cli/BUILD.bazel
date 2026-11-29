@@ -125,6 +125,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
+        "@crates//:serde_json",
         "@crates//:tempfile",
     ],
 )
@@ -219,6 +220,20 @@ rust_test(
     name = "worktree_color_test",
     srcs = ["tests/worktree_color.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/worktree_color.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "history_git_test",
+    srcs = ["tests/history_git.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/history_git.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
