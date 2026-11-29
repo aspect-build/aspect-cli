@@ -74,6 +74,7 @@ new_ui = dashboard_state.new_ui
 on_live = dashboard_state.on_live
 on_run = dashboard_state.on_run
 show_run = dashboard_state.show_run
+run_of = dashboard_state.run_of
 take_event = dashboard_state.take_event
 log_view = dashboard_view.testonly_log_view
 child_running = dashboard_rerun.child_running
@@ -1265,6 +1266,10 @@ def _test_child(ctx):
     state["home"] = "/Users/someone/"
     state["confirm"] = ("run", far)
     _eq("a home with a trailing slash still reads ~", _visible(confirm_row(state, 200)).startswith(" Run again in ~/src/"), True)
+    shown = run_of(state)
+    show_run(state, new_run(task = "build"))
+    _eq("the home folder is the UI's, kept as a run is shown", state.get("home"), "/Users/someone/")
+    show_run(state, shown)
     state.pop("confirm")
     _eq("Esc leaves, the child done", on_key(state, "esc", 10), True)
 
