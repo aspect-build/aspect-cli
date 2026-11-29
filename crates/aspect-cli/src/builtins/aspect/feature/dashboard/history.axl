@@ -357,14 +357,17 @@ def ago(stamp: str, now: int, short: bool = False) -> str:
     """When a run started, `stamp` (UTC), as the local clock tells it from
     `now` (ms since 1970): `just now`, `8m ago`, `16:36` earlier today,
     `Fri 16:36` the six days before, `Nov 3 16:36` this year, else
-    `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few cells as say it, never more than
-    `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`, `2d` to `99d`, then months to
-    `23mo`, then years: `2y`)."""
+    `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few cells as
+    say it, never more than `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`, `2d` to
+    `99d`, then months to `23mo`, then years: `2y`). A stamp that does not
+    read is `?`; a start after `now` (a clock set back) reads `now` short."""
     ms = stamp_ms(stamp)
     if ms == None:
-        return stamp
+        return "?"
     since = now - ms
-    if short and since >= 0:
+    if short and since < 0:
+        return "now"
+    if short:
         days = since // 86400000
         if days >= 730:
             return "%dy" % (days // 365)
@@ -578,12 +581,15 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     when as short as they say it (a glyph, `5m`) to keep it, then it gone,
     until every label fits with its last folder and name whole; a longer
     package is shortened in its middle (`command_cell`), so one long label
-    takes no column from the others. The plan is chosen with "when" as wide
-    as it comes to be as rows age (`_WHEN_MOST`, `_SHORT_WHEN_MOST`), so a
-    row's columns and target never come and go as the clock moves; with
-    the status and age short, a row shows no flags, the room going to the
-    workspace's name, then the labels whole. The command column is as wide
-    as its widest command, the ID beside it."""
+    takes no column from the others. The plan, and the room the command
+    and the workspace's name share, are measured with "when" as wide as it
+    comes to be as rows age (`_WHEN_MOST`, `_SHORT_WHEN_MOST`), a few cells
+    idle meanwhile, so a row's columns and command as drawn never come and
+    go as the clock moves. With the status and age short, a row shows no
+    flags, only words that name targets (`_patterns_of`), ` …` for the rest
+    where it fits, the room going to the workspace's name, then the labels
+    whole. The command column is as wide as its widest command, the ID
+    beside it."""
     now = state["browser"]["now_ms"]
     cells = [_row_cells(state, r, now) for r in rows]
     if not cells:
@@ -638,17 +644,24 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
         if room(p, choosing = True) >= label_w:
             plan = p
             break
-    if plan["ws"] and plan["ws"] < ws_full and room(plan) > label_w:
+
+    # The room the command and the workspace share, as wide as it is once
+    # the ages are as wide as they come to be: up to a few cells idle now,
+    # so neither the room nor how a label is cut moves with the clock.
+    spare = room(plan, choosing = True)
+    if plan["ws"] and plan["ws"] < ws_full and spare > label_w:
         # Room past what the labels need: the workspace's name longer,
         # before a label's folders or flags come back.
-        plan = dict(plan, ws = min(ws_full, plan["ws"] + room(plan) - label_w))
+        plan = dict(plan, ws = min(ws_full, plan["ws"] + spare - label_w))
+        spare = room(plan, choosing = True)
     status_w, when_w = others(plan)[0], others(plan)[1]
 
-    # With the status and age short, no flags (a word that is no flag, as a
-    # target the record names no build's patterns for, stays): the room
-    # they leave goes to the workspace's name, then the labels whole.
-    kept = lambda c: [f for f in c["flags"] if not f.startswith("-")] if plan["short"] else c["flags"]
-    command_w = max(1, min(room(plan), max([_text_width(" ".join([c["label"]] + kept(c))) for c in cells])))
+    # With the status and age short, no flags: only a word that names
+    # targets (a pattern a record's builds do not name, `//:ansi_dir`) stays,
+    # and ` …` says the rest went, where it fits. The room they leave goes
+    # to the workspace's name, then the labels whole.
+    kept = lambda c: _patterns_of(c["flags"]) + (["…"] if len(_patterns_of(c["flags"])) < len(c["flags"]) else []) if plan["short"] else c["flags"]
+    command_w = max(1, min(spare, max([_text_width(" ".join([c["label"]] + kept(c))) for c in cells])))
     shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
     out = []
     for i, c in enumerate(cells):
@@ -674,6 +687,11 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             drawn = "  ".join([(_c(role) + p + _RESET) if role else p for p, role in pieces])
             out.append(drawn + " " * (width - _text_width(joined)))
     return out
+
+def _patterns_of(words: list) -> list:
+    """The words of `words` that read as target patterns: from `//`, `@` or
+    `:`, or with a `:` in them, never a flag (`-…`) nor a flag's value."""
+    return [w for w in words if not w.startswith("-") and (w.startswith("//") or w.startswith("@") or w.startswith(":") or ":" in w)]
 
 def workspace_of(std) -> str:
     """The Bazel workspace the task runs in (`std.env.bazel_root_dir()`, as
