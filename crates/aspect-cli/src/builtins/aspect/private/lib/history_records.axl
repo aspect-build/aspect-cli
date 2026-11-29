@@ -178,11 +178,13 @@ def list_lines(records: list, offset: int | None = None) -> list:
 def _flaky(failure: dict) -> bool:
     return bool(failure.get("flaky"))
 
-def show_lines(record, offset: int | None = None) -> list:
+def show_lines(record, offset: int | None = None, indexed = None) -> list:
     """One run, whole, its times local (`when`, `offset` as there), each
     line safe to draw (`_printable`). A flaky test's failed attempt is
-    marked `~`; a failed test attempt without a kept log says how to keep
-    one."""
+    marked `~`; a failed test attempt without a kept log says why, where
+    `indexed` (given a build, whether the history kept an index of its
+    test logs) tells: not on this machine to copy (a remote cache's), or
+    not kept by the setting, as the dashboard's log view says it."""
     task = record.get("task", {})
     lines = [
         "Task      %s (%s)" % (task_name(record), task.get("name", "")),
@@ -236,7 +238,13 @@ def show_lines(record, offset: int | None = None) -> list:
             for log in f.get("logs", []):
                 lines.append("              %s/%s" % (dir, log))
             if f.get("kind") == "test" and not f.get("logs"):
-                lines.append("              test log not kept (--history:test-logs=failed keeps them)")
+                kept = indexed(build) if indexed != None else None
+                if kept == False:
+                    lines.append("              test log not kept in the history (--history:test-logs=failed keeps a failure's)")
+                elif kept:
+                    lines.append("              test log not kept in the history (not on this machine: only in the remote cache)")
+                else:
+                    lines.append("              test log not kept in the history")
         more = len(failures) - _MAX_FAILURES_SHOWN + summary.get("failures_not_listed", 0)
         if more > 0:
             lines.append("          … %d more" % more)

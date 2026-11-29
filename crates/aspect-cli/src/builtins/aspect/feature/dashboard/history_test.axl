@@ -659,6 +659,36 @@ def _test_files(ctx):
     cut_state["panes"] = True
     cut_screen = _visible(render(cut_state, 160, 40))
     _eq("said in the header and the Results pane", (cut_screen.split("\n")[0].count("event stream ended early"), cut_screen.count("event stream ended early") >= 2), (1, True))
+
+    # A run cancelled before Bazel published BuildFinished, as its record
+    # says: interrupted, as the live run said it, not a failure; its keys
+    # row a past run's still.
+    stopped = past_run(files, _record("cccc0008", "cancelled", dir = tmp, cancelled = True, exit_code = 8, bazel = [{"command": "build", "exit_code": 8, "build_events": tmp + "/bazel/1/build_events.binpb"}]))
+    stopped_state = dict(files, search = new_search())
+    show_run(stopped_state, stopped)
+    stopped_state["panes"] = True
+    on_key(stopped_state, "2", 10)
+    stopped_screen = _visible(render(stopped_state, 160, 40))
+    _eq("a past run cancelled before BuildFinished is interrupted, not failed", ("was interrupted" in stopped_screen, "Bazel exited 8" in stopped_screen, "Failed   ✗" in stopped_screen), (True, False, False))
+    _eq("its keys row a past run's", stopped_screen.rstrip().split("\n")[-1].strip().startswith("Cancelled"), False)
+
+    # An older build picked shows its own profile, not the newest's.
+    ctx.std.fs.create_dir_all(tmp + "/bazel/2")
+    ctx.std.fs.write(tmp + "/bazel/2/build_events.binpb", "\x05ab")
+    ctx.std.fs.write(tmp + "/bazel/2/command.profile.gz", "y")
+    two = past_run(files, _record("cccc0009", "failed", dir = tmp, bazel = [
+        {"command": "build", "exit_code": 1, "build_events": tmp + "/bazel/1/build_events.binpb"},
+        {"command": "build", "exit_code": 1, "build_events": tmp + "/bazel/2/build_events.binpb"},
+    ]))
+    two_state = dict(files, search = new_search())
+    show_run(two_state, two)
+    two_state["panes"] = True
+    newest = [l for l in _visible(render(two_state, 160, 40)).split("\n") if "command.profile.gz" in l]
+    on_key(two_state, "3", 10)
+    on_key(two_state, "<", 10)
+    _eq("an older build picked on Metrics", "Metrics ▹ 1 of 2" in _visible(render(two_state, 160, 40)), True)
+    older = [l for l in _visible(render(two_state, 160, 40)).split("\n") if "command.profile.gz" in l]
+    _eq("the newest build's profile, then the older one's picked", ("/bazel/2/" in newest[0] if newest else None, "/bazel/1/" in older[0] if older else None), (True, True))
     panes = cut_screen.split("\n")
     at = [i for i, l in enumerate(panes) if "Bazel's profile:" in l]
     _eq("the profile it kept, named in the timings pane, its path's end kept on a row of its own", (len(at), "/bazel/1/command.profile.gz " in panes[at[0] + 1] if at else False), (1, True))

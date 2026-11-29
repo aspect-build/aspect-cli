@@ -420,8 +420,9 @@ def _hold(state: dict, task_ctx, screen, countdown_ms):
             deadline = None
             state["countdown_ms"] = None
         elif key != None:
-            # This key and every one waiting behind it, then one frame;
-            # while browsing, Ctrl+C is one of them.
+            # This key and every one waiting behind it, then one frame; a
+            # Ctrl+C ends the burst, leaving unless browsing, where it is the
+            # next turn's key.
             page = _page_of(state, cols, rows)
             for _ in range(_MAX_KEYS):
                 if _on_key(state, key, page):

@@ -910,6 +910,10 @@ def _replay_build(s: dict, record: dict, build: dict, events: str) -> None:
     s["log_path"] = console if s["read"](console, 0) != None else ""
     profile = folder + "/command.profile.gz"
     s["profile_path"] = profile if s["read"](profile, 0) != None else ""
+
+    # As the record says it ended, for the failure summary's interrupted
+    # mark; not `cancelling`, which the keys row reads as the live run's.
+    s["cancelled"] = bool(record.get("cancelled"))
     s["pages"] = results_pages(s["bes_base"], s["bazel_uuid"], {})
     span = _span_ms(build.get("started"), build.get("ended"))
     _end_build(s, span if span != None else 0)

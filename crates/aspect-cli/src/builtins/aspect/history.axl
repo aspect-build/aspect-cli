@@ -108,7 +108,11 @@ def _show_impl(ctx: TaskContext) -> int:
     if ctx.args.output == "json":
         out.write(json.encode(record, indent = 2) + "\n")
         return 0
-    for line in show_lines(record):
+
+    # Whether a build kept an index of its test logs, for why one is missing.
+    dir = record.get("dir", "")
+    indexed = lambda build: ctx.std.fs.exists(dir + "/" + build["folder"] + "/testlogs.json") if dir and build.get("folder") and ".." not in build["folder"].split("/") else None
+    for line in show_lines(record, indexed = indexed):
         out.write(line + "\n")
     return 0
 

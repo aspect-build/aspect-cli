@@ -97,7 +97,7 @@ def _test_show_lines(_ctx):
         "✗ //a:b  Genrule",
         "~ //t:flaky  attempt 1  flaky, passed on a later attempt",
         "✗ //t:fail  attempt 1",
-        "test log not kept (--history:test-logs=failed keeps them)",
+        "test log not kept in the history",
         "Started   2026-11-21 15:39:39 +00:00",
         "/h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr",
         "Bazel 2   test · ended by a signal",
@@ -107,6 +107,10 @@ def _test_show_lines(_ctx):
     ]:
         if want not in text:
             fail("show_lines: %r missing from:\n%s" % (want, text))
+    for kept, want in [(False, "test log not kept in the history (--history:test-logs=failed keeps a failure's)"), (True, "test log not kept in the history (not on this machine: only in the remote cache)")]:
+        said = "\n".join(show_lines(record, 0, indexed = lambda build: kept))
+        if want not in said:
+            fail("show_lines: with indexed %r, %r missing from:\n%s" % (kept, want, said))
     evicted = "\n".join(show_lines(_record(evicted = "2026-11-22T00:00:00.000Z"), 0))
     if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)

@@ -486,13 +486,14 @@ def _top(state: dict, cols: int, rows: int) -> list:
     past_links = {}
     running_note = _past_running(state) if past else ""
     if past:
-        # The history keeps the build's profile, not a replay of its
-        # timings: the note wrapped, the profile's path cut from its left so
+        # The history keeps the build's profile (the one picked, `view`), not
+        # a replay of its timings: the note wrapped, the profile's path cut
+        # from its left so
         # its file's name shows, linked whole. One still running elsewhere
         # has neither yet.
         inner = max(1, cols - _results_width(cols) - 4)
         actions = [running_note] if running_note else [piece for piece, _ in _wrap_line("Action timings aren't replayed for past runs", inner)]
-        profile = "" if running_note else state.get("profile_path", "")
+        profile = "" if running_note else view.get("profile_path", "")
         if profile:
             actions.append("Bazel's profile:")
             shown = profile if _text_width(profile) <= inner else "…" + _tail(profile, inner - 1)
