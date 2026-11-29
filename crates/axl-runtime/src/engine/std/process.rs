@@ -258,11 +258,45 @@ pub fn watch_terminal_stops() {
 
 /// The variable a process that undoes its children's terminal stops
 /// ([`watch_terminal_stops`]) sets on each child it spawns that runs this
-/// CLI's own binary (`current_exe()`), naming itself,
-/// so a child aspect-cli (`aspect run` nested under a run handed the
-/// terminal) does the same for its own: heeded only where it names the
-/// process's parent (see `main.rs`). Internal.
+/// CLI ([`runs_this_cli`]), naming itself, so a child aspect-cli (`aspect
+/// run` nested under a run handed the terminal) does the same for its own:
+/// heeded only where it names the process's parent (see `main.rs`).
+/// Internal.
 pub const WATCH_STOPS_VAR: &str = "ASPECT_WATCH_STOPS";
+
+/// The launcher's name: `aspect`, which execs this CLI in its own pid, so
+/// a child that runs it is this CLI's own process.
+const LAUNCHER_NAME: &str = "aspect";
+
+/// Whether `cmd` runs this CLI: its program, found as the spawn finds it
+/// (by the child's `PATH` where the command sets one, else this process's;
+/// a path with a separator from the child's directory), is this binary
+/// under any spelling (`current_exe()`, both canonicalized: a symbolic
+/// link, a relative path), or the launcher ([`LAUNCHER_NAME`]).
+fn runs_this_cli(cmd: &std::process::Command) -> bool {
+    let program = std::path::Path::new(cmd.get_program());
+    let found = if program.components().count() > 1 {
+        Some(match cmd.get_current_dir() {
+            Some(dir) if program.is_relative() => dir.join(program),
+            _ => program.to_path_buf(),
+        })
+    } else {
+        let path = match cmd.get_envs().find(|(k, _)| *k == "PATH") {
+            Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
+            None => std::env::var_os("PATH"),
+        };
+        find_executable(&program.to_string_lossy(), path.as_deref())
+    };
+    let Some(found) = found else {
+        return false;
+    };
+    if found.file_name() == Some(std::ffi::OsStr::new(LAUNCHER_NAME)) {
+        return true;
+    }
+    static THIS: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let this = THIS.get_or_init(|| std::env::current_exe().and_then(std::fs::canonicalize).ok());
+    this.is_some() && std::fs::canonicalize(&found).ok() == *this
+}
 
 /// A foreground child's terminal and its modes from before it ran.
 #[cfg(unix)]
@@ -478,9 +512,7 @@ impl Command {
         // command keeps no old one.
         {
             let mut cmd = self.inner.borrow_mut();
-            let this_cli = std::env::current_exe()
-                .is_ok_and(|exe| std::path::Path::new(cmd.get_program()) == exe);
-            if this_cli && WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) {
+            if WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) && runs_this_cli(&cmd) {
                 cmd.env(WATCH_STOPS_VAR, std::process::id().to_string());
             } else {
                 cmd.env_remove(WATCH_STOPS_VAR);
@@ -1155,17 +1187,22 @@ impl Child {
 
     /// A child the terminal stopped (Ctrl+Z, which a child that installs its
     /// own handler takes; a background read or write) is continued: a
-    /// foreground one with its group, the terminal its group's again; any
-    /// other alone. This task waits without job control and has no way to
-    /// resume it later, so the terminal would stay with a stopped program
-    /// that reads no key. A SIGSTOP, which someone sent on purpose, is left
-    /// as it is. Only a stop is looked for (`waitid` with `WSTOPPED` alone),
-    /// so an exit is never reaped here.
+    /// foreground one with its group, the terminal its group's again; one in
+    /// this process's group with that whole group, as Ctrl+Z stopped every
+    /// program in it that takes it (a nested CLI's Bazel client, spawned
+    /// once its screen handles Ctrl+Z) and this task waits on the child
+    /// alone (a member not stopped is unaffected, one stopped otherwise is
+    /// continued with it); any other alone. This task waits without job
+    /// control and has no way to resume them later, so the terminal would
+    /// stay with a stopped program that reads no key. The child's SIGSTOP,
+    /// which someone sent on purpose, is left as it is. Only a stop is
+    /// looked for (`waitid` with `WSTOPPED` alone), so an exit is never
+    /// reaped here.
     #[cfg(unix)]
     fn resume_if_stopped(&self, pid: u32) {
         use std::os::fd::AsRawFd;
-        // SAFETY: waitid fills the zeroed siginfo it is given; tcsetpgrp
-        // and kill take plain values.
+        // SAFETY: waitid fills the zeroed siginfo it is given; tcsetpgrp,
+        // getpgid, getpgrp and kill take plain values.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             let found = libc::waitid(
@@ -1185,6 +1222,9 @@ impl Child {
                 Some((tty, _)) => {
                     set_foreground(tty.as_raw_fd(), pid);
                     libc::kill(-pid, libc::SIGCONT);
+                }
+                None if libc::getpgid(pid) == libc::getpgrp() => {
+                    libc::kill(-libc::getpgrp(), libc::SIGCONT);
                 }
                 None => {
                     libc::kill(pid, libc::SIGCONT);
@@ -2041,5 +2081,36 @@ mod which_tests {
             find_executable(first.path().join("aspect").to_str().unwrap(), Some(&path)),
             None
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod runs_this_cli_tests {
+    use super::runs_this_cli;
+    use std::process::Command;
+
+    /// This binary under any spelling, and the launcher, are this CLI;
+    /// another program is not.
+    #[test]
+    fn this_cli_under_any_spelling_and_the_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        std::os::unix::fs::symlink(&exe, dir.path().join("alias")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("aspect")).unwrap();
+        let on_path = |name: &str| {
+            let mut cmd = Command::new(name);
+            cmd.env("PATH", dir.path());
+            runs_this_cli(&cmd)
+        };
+        let mut relative = Command::new("./alias");
+        relative.current_dir(dir.path());
+        assert!(runs_this_cli(&Command::new(&exe)));
+        assert!(runs_this_cli(&Command::new(dir.path().join("alias"))));
+        assert!(runs_this_cli(&relative));
+        assert!(on_path("alias"));
+        assert!(on_path("aspect"));
+        assert!(!runs_this_cli(&Command::new("/bin/sh")));
+        assert!(!on_path("sh"));
+        assert!(!on_path("missing"));
     }
 }

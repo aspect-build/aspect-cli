@@ -1178,16 +1178,48 @@ fn ctrl_z_on_a_nested_clis_screen_does_not_keep_the_terminal() {
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
 
+/// What that nested aspect-cli runs with the terminal once its screen took
+/// Ctrl+Z (as a nested dashboard's Bazel client: here a shell, and the
+/// program the shell started before it says so) is in the same group, and
+/// stops with it: it is continued with it, so it finishes and the screen
+/// goes on.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_on_a_nested_clis_screen_lets_what_it_runs_finish() {
+    let dir = with_task(&nested_task(
+        r#"    screen = ctx.std.term.take()
+    build = ctx.std.process.command("sh").arg("-c").arg("sleep 4 & echo BUILDING; wait").interactive(True).spawn().wait()
+    screen.write("BUILT")
+    for _ in range(600):
+        if screen.key(timeout_ms = 100) == "q":
+            break
+    screen.release()
+    print("built %r" % build.code)
+    return 0"#,
+    ));
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "BUILDING", 60);
+    type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "BUILT", 30);
+    type_keys(&mut keys, b"q");
+    see(&mut child, &got, &mut seen, "child 0", 30);
+    assert!(String::from_utf8_lossy(&seen).contains("built 0"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
 /// A CLI told to undo its children's terminal stops hands that only to a
 /// child that is this CLI (`ASPECT_WATCH_STOPS`), never to another program
-/// it runs.
+/// it runs; the launcher (`aspect`, found on `PATH`) is this CLI once it
+/// execs it.
 #[cfg(unix)]
 #[test]
 fn the_stop_watch_goes_only_to_this_cli() {
     let dir = with_task(
         r#"def _impl(ctx):
-    out = ctx.std.process.command("sh").arg("-c").arg("echo seen=$ASPECT_WATCH_STOPS.").stdout("piped").spawn().wait_with_output()
-    print(out.stdout.strip())
+    for program in ["sh", "aspect"]:
+        out = ctx.std.process.command(program).arg("-c").arg("echo $0 seen=$ASPECT_WATCH_STOPS.").stdout("piped").spawn().wait_with_output()
+        print(out.stdout.strip())
     return 0
 
 t = task(implementation = _impl, summary = "x")
@@ -1197,19 +1229,36 @@ t = task(implementation = _impl, summary = "x")
         r#"{{"by": {}, "of": "11111111-1111-4111-8111-111111111111", "added": [], "terminal": true}}"#,
         std::process::id()
     );
+    // A stand-in for the launcher: a shell, by the launcher's name.
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", bin.join("aspect")).unwrap();
+    let env = base_env();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        env.get("PATH").map_or("/usr/bin:/bin", String::as_str)
+    );
     let out = Command::new(aspect_cli())
         .arg("t")
         .current_dir(dir.path())
         .env_clear()
-        .envs(base_env())
+        .envs(env)
         .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
         .env("HOME", dir.path().join("home"))
         .env("ASPECT_RERUN", marks)
+        .env("PATH", path)
         .stdin(Stdio::null())
         .output()
         .expect("aspect");
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(stderr.contains("seen=."), "{stderr}");
+    assert!(stderr.contains("sh seen=."), "{stderr}");
+    let launcher = stderr.split("aspect seen=").nth(1).unwrap_or("");
+    let pid: String = launcher.chars().take_while(char::is_ascii_digit).collect();
+    assert!(
+        !pid.is_empty() && launcher[pid.len()..].starts_with('.'),
+        "{stderr}"
+    );
 }
 
 /// A foreground child killed outright, with the terminal in raw mode, gives
