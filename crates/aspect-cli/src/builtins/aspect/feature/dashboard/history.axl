@@ -739,8 +739,8 @@ def _row_cells(state: dict, row, now: int) -> dict:
             label = printable(label, keep = "\t"),
             flags = [printable(f, keep = "\t") for f in flags],
             # A run started again here by its own ID once it has one.
-            id = (state["child"].get("task_id") or "live")[:8] if state.get("child") != None else "live",
-            rerun = state["child"]["record"].get("task", {}).get("id", "")[:8] if state.get("child") != None else "",
+            id = printable((state["child"].get("task_id") or "live")[:8], keep = "") if state.get("child") != None else "live",
+            rerun = printable(state["child"]["record"].get("task", {}).get("id", "")[:8], keep = "") if state.get("child") != None else "",
             dim = False,
         )
     status, role = _status_text(row, row_id(row) in state["browser"].get("stopped", {}))
@@ -759,7 +759,7 @@ def _row_cells(state: dict, row, now: int) -> dict:
         workspace = row.get("workspace", "") or "",
         label = printable(label, keep = "\t"),
         flags = [printable(f, keep = "\t") for f in flags],
-        id = "pruned" if row.get("evicted") else row.get("task", {}).get("id", "")[:8],
+        id = "pruned" if row.get("evicted") else printable(row.get("task", {}).get("id", "")[:8], keep = ""),
         rerun = printable(row["rerun_of"][:8], keep = "") if type(row.get("rerun_of")) == "string" else "",
         dim = bool(row.get("evicted")),
     )

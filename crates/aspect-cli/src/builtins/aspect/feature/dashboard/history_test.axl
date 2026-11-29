@@ -1215,6 +1215,37 @@ def _test_child(ctx):
     weird["log_path"] = ""
     pump_child(weird, 1000)
     _eq("malformed messages: only what is of its type taken", (weird["log"], weird.get("dropped", 0), weird["progress"], odd["task_id"], weird["update"], weird["pages"], odd["events"], weird["log_path"]), (["kept"], 0, [], None, {"sink_invocation_id": "s"}, [], None, ""))
+
+    # The child's own text, and a frame's, reach the screen plain: no window
+    # title, screen clear, clipboard or cursor move; their colour alone
+    # kept, where it reads as the line.
+    raw, _ = _fake_child(record, out = [
+        "plain \x1b]0;TITLE\x07 and \x1b[2J clear \x1b[31mred\x1b[0m \x1b]52;c;aGk=\x07\x1b[5A\x07",
+        _bridged({"t": "task", "id": "\x1b[2J" + "a" * 30}),
+        _bridged({"t": "frame", "lines": ["frame \x1b[2Jline\x07", "two", "three"], "colours": ["\x1b[1mframe line\x1b[0m\x1b]0;T\x07", "\x1b[32mnot two\x1b[0m", "\x1b[33mthree\x1b[0m"]}),
+    ], err = ["err \x1b[?1049h\x1b[2Kline"])
+    rawed = _history_state(ctx, [record], standalone = True)
+    rawed.update(child = raw)
+    pump_child(rawed, 1000)
+    coloured = rawed.get("colour_of", {})
+    _eq("no escape but colour reaches the screen from the child", (
+        rawed["log"],
+        coloured.get("plain  and  clear red "),
+        coloured.get("frame line"),
+        coloured.get("two"),
+        coloured.get("three"),
+        raw["task_id"],
+    ), (
+        ["plain  and  clear red ", "frame line", "two", "three", "err line"],
+        "plain  and  clear \x1b[31mred\x1b[0m ",
+        "\x1b[1mframe line\x1b[0m",
+        None,
+        "\x1b[33mthree\x1b[0m",
+        None,
+    ))
+    named, _ = _fake_child(record, out = [_bridged({"t": "task", "id": "01a218e4-d7f1-4e78-8001-000001e78001"})])
+    pump_child(dict(_history_state(ctx, [record], standalone = True), child = named), 1000)
+    _eq("a task ID of its form is taken", named["task_id"], "01a218e4-d7f1-4e78-8001-000001e78001")
     lone_frame, _ = _fake_child(record, out = [_bridged({"t": "frame", "lines": 5})])
     forged = _history_state(ctx, [record], standalone = True)
     forged.update(child = lone_frame)

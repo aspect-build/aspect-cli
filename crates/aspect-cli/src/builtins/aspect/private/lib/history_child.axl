@@ -218,7 +218,8 @@ def pump_child(state: dict, now_ms: int):
     if child == None or child["done"]:
         return
     history = state["browser"]["history"]
-    change = lambda s: _pump(s, child, now_ms, history)
+    clean = _cleaner(state)
+    change = lambda s: _pump(s, child, now_ms, history, clean)
     if state.get("live") != None:
         state["live"] = on_run(state, state["live"], change)
     else:
@@ -240,25 +241,66 @@ def _take_events(s: dict, child: dict) -> bool:
         take_event(s, event)
     return len(events) > 0
 
-def _take_output(s: dict, child: dict, now_ms: int) -> bool:
+def _take_output(s: dict, child: dict, now_ms: int, clean) -> bool:
     """What the child wrote to its stdout (the task's text and the bridge's
     messages) and stderr since the last call, at most `_POLL_LINES` of each;
-    whether either had that many, a backlog still being drained."""
+    whether either had that many, a backlog still being drained. Its own
+    text is the CLI's lines, drawn plain, their colour alone kept
+    (`_cli_lines`)."""
     out = child["out"].poll(limit = _POLL_LINES)
     err = child["err"].poll(limit = _POLL_LINES)
     for line in out:
         text, message = bridge_message(line)
         if message == None or text:
-            add_lines(s, [text], cli = True)
+            _add_cli(s, [text], clean)
         if message != None:
-            _take_message(s, child, message, now_ms)
+            _take_message(s, child, message, now_ms, clean)
     if err:
-        add_lines(s, err, cli = True)
+        _add_cli(s, err, clean)
     return len(out) >= _POLL_LINES or len(err) >= _POLL_LINES
 
-def _pump(s: dict, child: dict, now_ms: int, history):
+# What of the child's text may reach the screen: colour (SGR, `ESC [ … m`)
+# alone. Every other escape sequence (a window title, clearing the screen,
+# moving the cursor, the clipboard) is dropped, as are control characters.
+_NOT_SGR = "\\x1b\\[[0-9;:]*[<-?][0-?]*[ -/]*[@-~]|\\x1b\\[[0-?]*[ -/]+[@-~]|\\x1b\\[[0-?]*[@-ln-~]|\\x1b\\[[0-?]*[ -/]*$|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|\\x1b[ -/]+[0-~]|\\x1b[^\\[]|\\x1b$"
+_CONTROLS_BUT_ESC = "[\\x00-\\x08\\x0b-\\x1a\\x1c-\\x1f\\x7f-\\x9f]"
+
+def _cleaner(state: dict):
+    """The patterns `_cli_lines` and `_frame_lists` clean the child's text
+    with, compiled once a screen (`std.re`, the screen's own `ansi` and
+    `controls`); None without them, as in a state with no `re`."""
+    if state.get("cleaner") == None and state.get("re") != None and state.get("ansi") != None:
+        re = state["re"]
+        state["cleaner"] = struct(ansi = state["ansi"], controls = state["controls"], not_sgr = re.compile(_NOT_SGR), controls_but_esc = re.compile(_CONTROLS_BUT_ESC))
+    return state.get("cleaner")
+
+def _plain(clean, line: str) -> str:
+    """`line` with no escape sequence or control character left."""
+    return clean.controls.replace(clean.ansi.replace(line, ""), "")
+
+def _coloured(clean, line: str, plain: str):
+    """`line` with its colour (SGR) alone kept, where that reads as `plain`
+    once the colour is gone, else None: a colour that says other text than
+    its line is not drawn in its place."""
+    kept = clean.controls_but_esc.replace(clean.not_sgr.replace(line, ""), "")
+    return kept if _plain(clean, kept) == plain else None
+
+def _cli_lines(clean, lines: list) -> tuple:
+    """The child's own text as `add_lines` takes the CLI's: each line plain
+    (`_plain`), and its colour where it had one (`_coloured`)."""
+    if clean == None:
+        return lines, None
+    plain = [_plain(clean, l) for l in lines]
+    colours = [_coloured(clean, l, p) or "" for l, p in zip(lines, plain)]
+    return plain, colours
+
+def _add_cli(s: dict, lines: list, clean) -> None:
+    plain, colours = _cli_lines(clean, lines)
+    add_lines(s, plain, None, colours, cli = True)
+
+def _pump(s: dict, child: dict, now_ms: int, history, clean):
     _take_events(s, child)
-    if _take_output(s, child, now_ms):
+    if _take_output(s, child, now_ms, clean):
         child["draining_ms"] = now_ms
     s["pages"] = results_pages(s["bes_base"], s["bazel_uuid"], s["update"])
     s["now_ms"] = now_ms
@@ -277,7 +319,7 @@ def _pump(s: dict, child: dict, now_ms: int, history):
     if exited and (streams_ended or now_ms - quiet_since >= _EXIT_GRACE_MS or now_ms - child["exited_ms"] >= cap):
         # What reached its streams by now, its last messages among them,
         # and the rest of its events, however many are left.
-        _take_output(s, child, now_ms)
+        _take_output(s, child, now_ms, clean)
         for _ in range(1 << 20):
             if not _take_events(s, child):
                 break
@@ -307,6 +349,12 @@ def _pump(s: dict, child: dict, now_ms: int, history):
         else:
             s["phase"] = "Exit %d" % code if code != None else "Ended by a signal"
 
+def _task_id_form(id: str) -> bool:
+    """Whether `id` has a task ID's form: hex digits in groups of 8, 4, 4,
+    4 and 12 apart by `-`."""
+    groups = id.split("-")
+    return [len(g) for g in groups] == [8, 4, 4, 4, 12] and [c for c in id.elems() if c not in "0123456789abcdefABCDEF-"] == []
+
 def _field(message: dict, key: str, kind: str, default = None):
     """`message[key]` where it is of type `kind`, else `default`: a message
     is the child's stdout, which the task writes to too, so none of it is
@@ -323,12 +371,14 @@ def _link(link) -> bool:
     url]`."""
     return type(link) == "list" and len(link) == 3 and type(link[0]) == "int" and type(link[1]) == "int" and type(link[2]) == "string"
 
-def _frame_lists(message: dict):
+def _frame_lists(message: dict, clean = None):
     """A `frame`'s lines with their links, colours, kinds and whether each
     is Bazel's own, as `add_lines` takes them, or None when its `lines` are
-    not a list of strings. One of the others not of its shape (a list as long as the
-    lines, of strings, booleans, each line's links) is left out: `add_lines`
-    reads the kinds itself then, and draws the lines plain."""
+    not a list of strings. One of the others not of its shape (a list as
+    long as the lines, of strings, booleans, each line's links) is left out:
+    `add_lines` reads the kinds itself then, and draws the lines plain. With
+    `clean` (`_cleaner`), each line is made plain and each colour kept only
+    as SGR that reads as its line (`_coloured`)."""
     lines = _field(message, "lines", "list")
     if lines == None or not _all(lines, "string"):
         return None
@@ -340,6 +390,12 @@ def _frame_lists(message: dict):
 
     links = each("links", lambda l: type(l) == "list" and [k for k in l if not _link(k)] == [])
     colours = each("colours", lambda c: type(c) == "string")
+    if clean != None:
+        # No escape sequence or control character in a line, and in its
+        # colour SGR alone, reading as the line.
+        lines = [_plain(clean, l) for l in lines]
+        if colours != None:
+            colours = [_coloured(clean, c, l) or "" for c, l in zip(colours, lines)]
     kinds = each("kinds", lambda k: type(k) == "string")
     own = each("bazel", lambda b: type(b) == "bool")
     if kinds == None or own == None:
@@ -360,7 +416,7 @@ def _update_data(data: dict) -> dict:
         out["bes_streamed_by_bazel"] = data["bes_streamed_by_bazel"]
     return out
 
-def _take_message(s: dict, child: dict, message: dict, now_ms: int):
+def _take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None):
     """One bridge message (`private/feature/bridge.axl`) into the run `s`, as the
     dashboard's own hooks take a build in process: its first frame (or a
     retried attempt's) starts the build's own counts (`new_build`), its end
@@ -369,9 +425,10 @@ def _take_message(s: dict, child: dict, message: dict, now_ms: int):
     message names is followed only in the task history (`_kept_file`)."""
     kind = message["t"]
     if kind == "task":
-        child["task_id"] = _field(message, "id", "string")
+        id = _field(message, "id", "string")
+        child["task_id"] = id if id != None and _task_id_form(id) else None
         return
-    frame = _frame_lists(message) if kind == "frame" else None
+    frame = _frame_lists(message, clean) if kind == "frame" else None
     if kind == "frame" and frame == None:
         return
     if kind in ("events", "frame") and (not s.get("building") or s["fresh"]):
