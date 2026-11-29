@@ -2,8 +2,9 @@
 //! `task.json`; see `engine::task_record`), newest first (`list`, `get`),
 //! how many it keeps (`census`, which reads them all once for `list` to
 //! answer from), a run's kept output read back (`read_output`), a run as a
-//! command to run it again (`command`, its arguments never handed back),
-//! and the current run's links.
+//! command to run it again (`command`, its arguments never handed back)
+//! and those arguments as shown, redacted (`command_line`), and the
+//! current run's links.
 //!
 //! A record is handed out as a dict, its command line redacted, with keys of
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
@@ -381,14 +382,21 @@ fn output_tail(mut file: std::fs::File, max: u64) -> std::io::Result<(Vec<u8>, u
 /// run it again: without the program; before a `--`, without the flags
 /// `drop` names (`--x` takes `--x`, `--x=…` and `--x:…`; an entry with `=`
 /// only that flag exactly) and the argument after each `drop_with_value`
-/// names written without `=`, with `add` in their place.
+/// names written without `=`, with `add` in their place. Taken from
+/// `shown` where given (the same line redacted, argument for argument), so
+/// what is shown of a run again is what runs, but for its secrets.
 fn again_args(
     argv: &[String],
+    shown: Option<&[String]>,
     drop: &[String],
     drop_with_value: &[String],
     add: &[String],
 ) -> Vec<String> {
     let args = argv.get(1..).unwrap_or_default();
+    let from = shown
+        .filter(|s| s.len() == argv.len())
+        .and_then(|s| s.get(1..))
+        .unwrap_or(args);
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let dropped = |arg: &str| {
         drop.iter().any(|d| {
@@ -401,7 +409,7 @@ fn again_args(
     };
     let mut out = vec![];
     let mut skip = false;
-    for arg in &args[..end] {
+    for (i, arg) in args[..end].iter().enumerate() {
         if std::mem::take(&mut skip) {
             continue;
         }
@@ -409,10 +417,10 @@ fn again_args(
             skip = drop_with_value.iter().any(|d| d == arg);
             continue;
         }
-        out.push(arg.clone());
+        out.push(from[i].clone());
     }
     out.extend(add.iter().cloned());
-    out.extend(args[end..].iter().cloned());
+    out.extend(from[end..].iter().cloned());
     out
 }
 
@@ -663,6 +671,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
         };
         let args = again_args(
             &record.argv,
+            None,
             &drop.items,
             &drop_with_value.items,
             &add.items,
@@ -672,6 +681,33 @@ fn history_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::Other(
             crate::engine::std::process::Command::from_std(cmd, false),
         ))
+    }
+
+    /// What `command(id, drop=, drop_with_value=)` runs, as arguments to
+    /// show: the same ones, without the program, taken from the run's
+    /// redacted command line, so a secret reads `<REDACTED>`. None where
+    /// `command` gives None.
+    fn command_line<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] id: &str,
+        #[starlark(require = named, default = UnpackList::default())] drop: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] drop_with_value: UnpackList<
+            String,
+        >,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<Vec<String>>> {
+        let history = RuntimeEnv::from_eval(eval)?.history.clone();
+        let Some((_, record)) = history.record(id).filter(|(_, r)| !r.argv_redacted) else {
+            return Ok(NoneOr::None);
+        };
+        let shown = record.redacted().argv;
+        Ok(NoneOr::Other(again_args(
+            &record.argv,
+            Some(&shown),
+            &drop.items,
+            &drop_with_value.items,
+            &[],
+        )))
     }
 
     /// Add a link to this run's record: a results page, say, which a history
@@ -913,7 +949,7 @@ mod tests {
 
     /// A run's arguments to run it again: the program and the dropped
     /// flags left out before a `--`, the added ones in their place, Bazel's
-    /// arguments after it as they were.
+    /// arguments after it as they were; shown, the same ones redacted.
     #[test]
     fn a_runs_arguments_again() {
         let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -932,6 +968,7 @@ mod tests {
                     "--",
                     "--dashboard"
                 ]),
+                None,
                 &drop,
                 &with_value,
                 &add
@@ -955,6 +992,7 @@ mod tests {
                     "--dashboard:enabled=false",
                     "//a"
                 ]),
+                None,
                 &v(&["--bridge", "--dashboard:enabled=false"]),
                 &[],
                 &[]
@@ -963,8 +1001,31 @@ mod tests {
             "an exact entry drops that flag alone"
         );
         assert_eq!(
-            super::again_args(&[], &drop, &[], &[]),
+            super::again_args(&[], None, &drop, &[], &[]),
             Vec::<String>::new()
+        );
+        let typed = v(&[
+            "/bin/aspect",
+            "build",
+            "--dashboard:actions",
+            "all",
+            "--token",
+            "s3cret",
+            "//a",
+        ]);
+        let shown = v(&[
+            "/bin/aspect",
+            "build",
+            "--dashboard:actions",
+            "all",
+            "--token",
+            "<REDACTED>",
+            "//a",
+        ]);
+        assert_eq!(
+            super::again_args(&typed, Some(&shown), &drop, &with_value, &[]),
+            v(&["build", "--token", "<REDACTED>", "//a"]),
+            "shown as it runs, its secret redacted"
         );
     }
 

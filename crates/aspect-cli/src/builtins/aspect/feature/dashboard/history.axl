@@ -594,13 +594,18 @@ _WORKSPACE_CAP = 20
 
 _WORKSPACE_LEAST = 10
 
+# The least of the command cell left beside a re-run's `↻ <id>` (or all of
+# a shorter command), which is dropped before the command is cut below it.
+_RERUN_ROOM = 16
+
 def _row_cells(state: dict, row, now: int) -> dict:
     """A list row's cells, unpadded: the live build's (`row` None) or a
     run's: its status, its glyph alone and role, when it started (and in
     short, `when_short`), how long it took (so far, `8.1s…`, for one still
     going elsewhere), its workspace, its command's label and flags (each
     safe to draw), its ID (`pruned` for one whose files a prune removed,
-    `live`), whether it is dimmed (pruned)."""
+    `live`), the run it runs again (`rerun`, a short ID, for one the History
+    screen started), whether it is dimmed (pruned)."""
     if row == None:
         # The task's own run, or a run started again here.
         rec = state["child"]["record"] if state.get("child") != None else state["browser"].get("live_record")
@@ -622,6 +627,7 @@ def _row_cells(state: dict, row, now: int) -> dict:
             flags = [printable(f, keep = "\t") for f in flags],
             # A run started again here by its own ID once it has one.
             id = (state["child"].get("task_id") or "live")[:8] if state.get("child") != None else "live",
+            rerun = state["child"]["record"].get("task", {}).get("id", "")[:8] if state.get("child") != None else "",
             dim = False,
         )
     status, role = _status_text(row, row_id(row) in state["browser"].get("stopped", {}))
@@ -641,6 +647,7 @@ def _row_cells(state: dict, row, now: int) -> dict:
         label = printable(label, keep = "\t"),
         flags = [printable(f, keep = "\t") for f in flags],
         id = "pruned" if row.get("evicted") else row.get("task", {}).get("id", "")[:8],
+        rerun = printable(row["rerun_of"][:8], keep = "") if type(row.get("rerun_of")) == "string" else "",
         dim = bool(row.get("evicted")),
     )
 
@@ -648,8 +655,9 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     """`rows` (`history_rows`' visible ones) drawn in columns `width` wide,
     the `chosen`th in reverse video alone. Status and when always; the
     workspace (muted) while the list is not this workspace's alone; the
-    command; the duration and the ID (muted, `live` on the live build's
-    row). A column is as wide as the widest it comes to hold
+    command, and after it a re-run's `↻ <id>` (muted) where the command
+    keeps `_RERUN_ROOM`; the duration and the ID (muted, `live` on the live
+    build's row). A column is as wide as the widest it comes to hold
     (`_WHEN_MOST`...), so none comes and goes nor moves as rows age. The
     command's label is the last thing cut: a row's flags go first
     (`command_cell`), then the ID column, then the duration, then the
@@ -680,6 +688,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
 
     # Wide enough for every label with its last folder and name whole.
     label_w = max([_text_width(_shortened(c["label"], 1)) for c in cells])
+    marker_w = lambda c: _text_width("↻ " + c["rerun"]) + 2 if c.get("rerun") else 0
     ws_cap = min(ws_full, _WORKSPACE_CAP)
     plans = [
         dict(id = True, took = True, ws = ws_cap, short = False),
@@ -724,7 +733,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     # it fits. The room they leave goes to the workspace's name, then the
     # labels whole.
     kept = lambda c: (["…"] if c["flags"] else []) if plan["short"] else c["flags"]
-    command_w = max(1, min(spare, max([_text_width(" ".join([c["label"]] + kept(c))) for c in cells])))
+    command_w = max(1, min(spare, max([_text_width(" ".join([c["label"]] + kept(c))) + marker_w(c) for c in cells])))
     shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
     out = []
     for i, c in enumerate(cells):
@@ -735,7 +744,12 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             pieces.append((_fit(c["took"], took_w), ""))
         if plan["ws"]:
             pieces.append((_fit(shown[c["workspace"]], plan["ws"]), "muted"))
-        pieces.append((_fit(command_cell(c["label"], kept(c), command_w), command_w), ""))
+        flags = kept(c)
+        cut = command_w - marker_w(c)
+        if marker_w(c) and cut >= min(_RERUN_ROOM, _text_width(" ".join([c["label"]] + flags))):
+            pieces += [(_fit(command_cell(c["label"], flags, cut), cut), ""), ("↻ " + c["rerun"], "muted")]
+        else:
+            pieces.append((_fit(command_cell(c["label"], flags, command_w), command_w), ""))
         if plan["id"]:
             pieces.append((_fit(c["id"], _ID_WIDTH), "accent" if c["id"] == "live" else "muted"))
         joined = "  ".join([p for p, _ in pieces])

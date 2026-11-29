@@ -384,10 +384,20 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             report_startup(root_span, &dispatch.task_kind);
 
             // Phase 4: execute the selected task.
+            let argv: Vec<String> = std::env::args_os()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let argv = match RERUN.get().cloned().flatten() {
+                Some((of, added)) => {
+                    let (argv, added) =
+                        axl_runtime::engine::task_record::without_added(&argv, &added);
+                    mpe.set_task_rerun(of, added);
+                    argv
+                }
+                None => argv,
+            };
             mpe.set_task_command_line(
-                std::env::args_os()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect(),
+                argv,
                 cmd.secret_flags(dispatch.task_id),
                 cmd.value_short_flags(dispatch.task_id),
             );
@@ -709,6 +719,7 @@ fn wants_json_output(args: impl IntoIterator<Item = String>) -> bool {
 }
 
 fn main() -> ExitCode {
+    read_rerun();
     #[cfg(unix)]
     bridged_child();
     axl_runtime::startup::mark_process_start();
@@ -992,6 +1003,44 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
         )
     };
     Some((kind, origin, hangup))
+}
+
+/// The run this process runs again and the flags the History screen added
+/// to its command line, from `ASPECT_RERUN` ([`read_rerun`]).
+static RERUN: std::sync::OnceLock<Option<(String, Vec<String>)>> = std::sync::OnceLock::new();
+
+/// Reads `ASPECT_RERUN` once and takes it out of this process's
+/// environment, so nothing it starts sees it: `{"by": <pid>, "of": <task
+/// ID>, "added": [<flag>, ...]}`, set by the History screen (`aspect
+/// history browse`, `r` and `R`) on a run it starts again, which it is the
+/// parent of. Heeded only when `by` is this process's parent: the record
+/// then says which run this one runs again (`rerun_of`), and keeps the
+/// flags the screen added out of its command line (`added_flags`).
+/// Internal: no setting a user makes. Runs first in `main`, before any
+/// thread exists.
+fn read_rerun() {
+    let value = std::env::var("ASPECT_RERUN").ok();
+    // SAFETY: no other thread exists yet to read the environment.
+    unsafe {
+        std::env::remove_var("ASPECT_RERUN");
+    }
+    #[cfg(unix)]
+    let parent = Some(std::os::unix::process::parent_id());
+    #[cfg(not(unix))]
+    let parent: Option<u32> = None;
+    let rerun = value
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+        .filter(|v| parent.is_some() && v["by"].as_u64() == parent.map(u64::from))
+        .and_then(|v| {
+            let of = v["of"].as_str()?.to_owned();
+            let added = v["added"]
+                .as_array()?
+                .iter()
+                .filter_map(|f| f.as_str().map(str::to_owned))
+                .collect();
+            Some((of, added))
+        });
+    let _ = RERUN.set(rerun);
 }
 
 /// The browser (`aspect history browse`, its `r`) this process is the

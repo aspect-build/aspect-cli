@@ -25,6 +25,41 @@ _NOTE_MS = dashboard_log.NOTE_MS
 _say_note = dashboard_log.say_note
 _live_of = dashboard_state.live_of
 
+# The flags a run's own command line goes without when run again: with
+# `r`, the dashboard's and the bridge's (a flag may be given once), the one
+# that takes a value without `=` taking the next argument too (the
+# booleans, and `stay`, which has a bare form, never do), the bridge on and
+# the dashboard off added instead; with `R`, only a `--task:id`, as it gets
+# one of its own.
+DROP = ["--dashboard", "--bridge", "--task:id"]
+DROP_WITH_VALUE = ["--dashboard:actions", "--task:id"]
+DROP_IN_TERMINAL = ["--bridge", "--task:id"]
+DROP_WITH_VALUE_IN_TERMINAL = ["--task:id"]
+
+# The tasks that need the terminal to themselves, as their group and kind.
+_TERMINAL_TASKS = [([], "run"), (["history"], "browse")]
+
+def needs_terminal(record: dict) -> bool:
+    """Whether `record`'s task needs the terminal to itself (`aspect run`,
+    this screen), so runs again only with it (`R`)."""
+    task = record.get("task", {})
+    return (task.get("group", []), task.get("kind", "")) in _TERMINAL_TASKS
+
+def shown_command(state: dict, record: dict, bridged = True):
+    """How a run's command reads as it runs again, with `r` (`bridged`) or
+    `R`: what `ctx.std.history.command` runs (any `--task:id` left out, as
+    it gets a new one; with `r`, the dashboard's flags), but for the flags
+    the History screen adds, from the run's redacted command line
+    (`ctx.std.history.command_line`). None when its command line was not
+    kept as typed, so it cannot run again."""
+    history = state["browser"]["history"]
+    id = record.get("task", {}).get("id", "")
+    if bridged:
+        args = history.command_line(id, drop = DROP, drop_with_value = DROP_WITH_VALUE)
+    else:
+        args = history.command_line(id, drop = DROP_IN_TERMINAL, drop_with_value = DROP_WITH_VALUE_IN_TERMINAL)
+    return " ".join(["aspect"] + args) if args != None else None
+
 # What `r` says while a run started again here is going.
 ONE_AT_A_TIME = "One run at a time · Esc to it, then q stops it"
 
@@ -151,6 +186,12 @@ def _end_cut(text: str, width: int) -> str:
     return _cell_slice(text, 0, width - 1) + "…"
 
 dashboard_rerun = namespace(
+    DROP = DROP,
+    DROP_IN_TERMINAL = DROP_IN_TERMINAL,
+    DROP_WITH_VALUE = DROP_WITH_VALUE,
+    DROP_WITH_VALUE_IN_TERMINAL = DROP_WITH_VALUE_IN_TERMINAL,
+    needs_terminal = needs_terminal,
+    shown_command = shown_command,
     again = again,
     answer = answer,
     ask_again = ask_again,

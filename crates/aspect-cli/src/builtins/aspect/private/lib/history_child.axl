@@ -24,7 +24,11 @@ the screen released until it exits and Enter is pressed, as vim's `:!` does.
 
 Both take the run's command line as typed from the history as a command
 (`ctx.std.history.command`), whose arguments are never handed back; what
-is shown of it is the history's redacted line (`shown_command`).
+is shown of it is the same arguments from the redacted line
+(`ctx.std.history.command_line`, `shown_command`). The child is told which
+run it runs again and the flags the screen added (`ASPECT_RERUN`), so its
+record says so (`rerun_of`) and keeps them out of its command line
+(`added_flags`).
 
 Both run this process's own binary (`std.env.current_exe()`), not the one
 that ran the record.
@@ -40,22 +44,17 @@ load("../feature/bridge.axl", "bridge_message")
 
 add_lines = dashboard_log.add_lines
 child_running = dashboard_rerun.child_running
+needs_terminal = dashboard_rerun.needs_terminal
+shown_command = dashboard_rerun.shown_command
+_DROP = dashboard_rerun.DROP
+_DROP_WITH_VALUE = dashboard_rerun.DROP_WITH_VALUE
+_DROP_IN_TERMINAL = dashboard_rerun.DROP_IN_TERMINAL
+_DROP_WITH_VALUE_IN_TERMINAL = dashboard_rerun.DROP_WITH_VALUE_IN_TERMINAL
 end_build = dashboard_state.end_build
 new_build = dashboard_state.new_build
 new_run = dashboard_state.new_run
 on_run = dashboard_state.on_run
 take_event = dashboard_state.take_event
-
-# The flags a run's own command line goes without when run again: with
-# `r`, the dashboard's and the bridge's (a flag may be given once, and a run
-# `r` made has the bridge's), the one that takes a value without `=` taking
-# the next argument too (the booleans, and `stay`, which has a bare form,
-# never do), the bridge on and the dashboard off added instead; with `R`,
-# only what `r` added.
-_DROP = ["--dashboard", "--bridge", "--task:id"]
-_DROP_WITH_VALUE = ["--dashboard:actions", "--task:id"]
-_DROP_IN_TERMINAL = ["--bridge", "--task:id"] + BRIDGE_ADDED[1:]
-_DROP_WITH_VALUE_IN_TERMINAL = ["--task:id"]
 
 # How long after the child exits, or a backlog of its output is drained,
 # the rest is still waited for: a process it left behind may hold its
@@ -72,61 +71,29 @@ _POLL_LINES = 10000
 _DRAIN_MAX_MS = 15000
 _STOP_DRAIN_MS = 5000
 
-# The tasks that need the terminal to themselves, as their group and kind.
-_TERMINAL_TASKS = [([], "run"), (["history"], "browse")]
-
-def needs_terminal(record: dict) -> bool:
-    """Whether `record`'s task needs the terminal to itself (`aspect run`,
-    this screen), so runs again only with it (`hand_over`)."""
-    task = record.get("task", {})
-    return (task.get("group", []), task.get("kind", "")) in _TERMINAL_TASKS
-
-def _dropped(arg: str, drop: list) -> bool:
-    """Whether `drop` leaves `arg` out, as `ctx.std.history.command` does."""
-    return [d for d in drop if arg == d or ("=" not in d and (arg.startswith(d + ":") or arg.startswith(d + "=")))] != []
-
-def child_args(argv: list, bridged = True) -> list:
-    """A run's command line (`argv`, the program first; as the history
-    shows it, redacted) as it runs again, for showing it: what
-    `ctx.std.history.command` makes of the line as typed, with `r`
-    (`bridged`) or `R`."""
-    drop = _DROP if bridged else _DROP_IN_TERMINAL
-    with_value = _DROP_WITH_VALUE if bridged else _DROP_WITH_VALUE_IN_TERMINAL
-    args = argv[1:]
-    end = args.index("--") if "--" in args else len(args)
-    kept = []
-    skip = False
-    for arg in args[:end]:
-        if skip:
-            skip = False
-            continue
-        if _dropped(arg, drop):
-            skip = arg in with_value
-            continue
-        kept.append(arg)
-    return kept + (BRIDGE_ADDED if bridged else []) + args[end:]
-
-def shown_command(record: dict, bridged = True) -> str:
-    """How a run's command reads as it runs again: its redacted command
-    line as `child_args` has it (any `--task:id` left out, as it gets a new
-    one), without the flags the History screen adds."""
-    return " ".join(["aspect"] + [a for a in child_args(record.get("argv") or ["aspect"], bridged) if a not in BRIDGE_ADDED])
-
 def redacted(record: dict) -> bool:
     """Whether the command line the history shows of `record` is not as
     typed: it has a secret the run again keeps."""
     return bool(record.get("secret_flags")) or "<REDACTED>" in " ".join(record.get("argv") or [])
 
-def again_command(state: dict, record: dict, bridged: bool, task_id = ""):
+def again_command(state: dict, record: dict, bridged: bool, task_id = "", pid = 0):
     """`record`'s run as a command to run again (`ctx.std.history.command`,
     its arguments as typed, never handed back), or None when its command
     line was not kept so. Any `--task:id` the run was given is left out,
-    as an ID is a run's own: it gets a new one, `task_id` when given."""
+    as an ID is a run's own: it gets a new one, `task_id` when given. With
+    this process's `pid`, the child is told which run it runs again and
+    the flags added to it (`ASPECT_RERUN`), for its record."""
     history = state["browser"]["history"]
     id = record.get("task", {}).get("id", "")
     if bridged:
-        return history.command(id, drop = _DROP, drop_with_value = _DROP_WITH_VALUE, add = BRIDGE_ADDED)
-    return history.command(id, drop = _DROP_IN_TERMINAL, drop_with_value = _DROP_WITH_VALUE_IN_TERMINAL, add = ["--task:id=" + task_id] if task_id else [])
+        added = BRIDGE_ADDED
+        cmd = history.command(id, drop = _DROP, drop_with_value = _DROP_WITH_VALUE, add = added)
+    else:
+        added = ["--task:id=" + task_id] if task_id else []
+        cmd = history.command(id, drop = _DROP_IN_TERMINAL, drop_with_value = _DROP_WITH_VALUE_IN_TERMINAL, add = added)
+    if cmd != None and pid:
+        cmd.env("ASPECT_RERUN", json.encode({"by": pid, "of": id, "added": added}))
+    return cmd
 
 def _hex(n: int, digits: int) -> str:
     """`n`'s last `digits` hex digits, zero-padded."""
@@ -181,7 +148,7 @@ def _clock_ms() -> int:
 def start_child(state: dict, ctx, record: dict, now_ms: int):
     """Run `record`'s command again as a child reporting over the bridge,
     its run the live one, to show; or say why not, as a string."""
-    cmd = again_command(state, record, True)
+    cmd = again_command(state, record, True, pid = ctx.std.process.id())
     why = _cannot_run(ctx, record, cmd)
     if why != None:
         return why
@@ -227,7 +194,7 @@ def start_child(state: dict, ctx, record: dict, now_ms: int):
         task_start_ms = now_ms,
         now_ms = now_ms,
         rerun_of = record.get("task", {}).get("id", "")[:8],
-        note = "Running again: %s · q stops it" % shown_command(record),
+        note = "Running again: %s · q stops it" % shown_command(state, record),
         note_until = now_ms + 2000,
     )
     return run
@@ -468,13 +435,13 @@ def hand_over(state: dict, ctx, record: dict):
     b = state["browser"]
     b["started"] = b.get("started", 0) + 1
     task_id = new_task_id(ctx.std.process.id(), now_ms(), b["started"])
-    cmd = again_command(state, record, False, task_id = task_id)
+    cmd = again_command(state, record, False, task_id = task_id, pid = ctx.std.process.id())
     why = _cannot_run(ctx, record, cmd)
     if why != None:
         return why
     state["screen"].release()
     err = ctx.std.io.stderr
-    shown = shown_command(record, bridged = False)
+    shown = shown_command(state, record, bridged = False)
     err.write("\n» %s has the terminal · Ctrl+C goes to it · Enter returns when it ends\n" % shown)
 
     # In the terminal's foreground, so its Ctrl+C is the child's alone. On

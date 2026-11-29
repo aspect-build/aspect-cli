@@ -1165,6 +1165,12 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             .set_command_line(argv, secret_flags, value_shorts);
     }
 
+    /// The run this task runs again (`of`, its task ID) and the flags the
+    /// History screen added to its command line, for its history record.
+    pub fn set_task_rerun(&self, of: String, added: Vec<String>) {
+        self.loader.env.history.set_rerun(of, added);
+    }
+
     pub fn finish(self) -> FinishedEval {
         FinishedEval
     }

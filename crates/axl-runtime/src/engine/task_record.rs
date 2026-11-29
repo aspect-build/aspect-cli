@@ -71,6 +71,14 @@ pub struct TaskRecord {
     /// a cluster's value from a secret flag in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_shorts: Vec<String>,
+    /// The run this one runs again, by task ID, when the History screen
+    /// started it (`aspect history browse`, `r` or `R`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun_of: Option<String>,
+    /// The flags the History screen added to a run it started again, kept
+    /// out of `argv`, which is the line as it would have been typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_flags: Vec<String>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -199,6 +207,23 @@ impl TaskRecord {
         (self.error, self.conclusion) = (text[0].clone(), text[1].clone());
         self.argv_redacted = true;
     }
+}
+
+/// `argv` without `added`, the flags a run's starter added to it, and those
+/// it found: each the last of its spelling before a `--` (or anywhere,
+/// with none), as they go in last there.
+pub fn without_added(argv: &[String], added: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut out = argv.to_vec();
+    let mut found = vec![];
+    for flag in added {
+        let end = out.iter().position(|a| a == "--").unwrap_or(out.len());
+        // Never the program, the first.
+        if let Some(at) = out[..end].iter().skip(1).rposition(|a| a == flag) {
+            out.remove(at + 1);
+            found.push(flag.clone());
+        }
+    }
+    (out, found)
 }
 
 /// The shortest secret value scrubbed wherever it appears ([`scrub`]):
@@ -913,6 +938,44 @@ fn attach_logs(summary: &mut Summary, folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The flags a run's starter added come out of its command line, each
+    /// the last of its spelling before a `--`, the program never.
+    #[test]
+    fn the_added_flags_come_out_of_the_command_line() {
+        let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let added = v(&["--bridge:enabled=true", "--dashboard:enabled=false"]);
+        assert_eq!(
+            super::without_added(
+                &v(&[
+                    "aspect",
+                    "build",
+                    "--dashboard:enabled=false",
+                    "//a",
+                    "--bridge:enabled=true",
+                    "--dashboard:enabled=false",
+                    "--",
+                    "--bridge:enabled=true"
+                ]),
+                &added
+            ),
+            (
+                v(&[
+                    "aspect",
+                    "build",
+                    "--dashboard:enabled=false",
+                    "//a",
+                    "--",
+                    "--bridge:enabled=true"
+                ]),
+                added.clone()
+            )
+        );
+        assert_eq!(
+            super::without_added(&v(&["--task:id=x", "run"]), &v(&["--task:id=x"])),
+            (v(&["--task:id=x", "run"]), vec![])
+        );
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

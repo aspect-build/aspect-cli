@@ -1046,3 +1046,63 @@ t = task(implementation = _impl, summary = "x")
     assert!(!String::from_utf8_lossy(&seen).contains("xgot"), "echoed");
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
+
+/// A run the History screen starts again (`ASPECT_RERUN`, naming its
+/// parent) records which run it runs again and keeps the flags the screen
+/// added out of its command line; one naming another process is not one,
+/// and nothing it starts sees the variable.
+#[test]
+fn a_run_started_again_says_so_in_its_record() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    print("seen: %r" % ctx.std.env.var("ASPECT_RERUN"))
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let run = |by: u32, id: &str| {
+        let marks = format!(
+            r#"{{"by": {by}, "of": "11111111-aaaa", "added": ["--bridge:enabled=true", "--task:id={id}"]}}"#
+        );
+        let out = Command::new(aspect_cli())
+            .args(["t", "--bridge:enabled=true", &format!("--task:id={id}")])
+            .current_dir(dir.path())
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+            .env("HOME", dir.path().join("home"))
+            .env("ASPECT_RERUN", marks)
+            .stdin(Stdio::null())
+            .output()
+            .expect("aspect");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(stderr.contains("seen: None"), "{stderr}");
+    };
+    run(std::process::id(), "22222222-2222-4222-8222-222222222222");
+    run(1, "33333333-3333-4333-8333-333333333333");
+    let listed = history_in(dir.path(), &["list", "--output=json"]);
+    let records: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("json");
+    let by_id = |id: &str| {
+        records
+            .as_array()
+            .expect("records")
+            .iter()
+            .find(|r| r["task"]["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no record {id}: {records}"))
+    };
+    let mine = by_id("22222222-2222-4222-8222-222222222222");
+    assert_eq!(mine["rerun_of"], "11111111-aaaa");
+    assert_eq!(mine["argv"].as_array().map(Vec::len), Some(2), "{mine}");
+    assert_eq!(
+        mine["added_flags"],
+        serde_json::json!([
+            "--bridge:enabled=true",
+            "--task:id=22222222-2222-4222-8222-222222222222"
+        ])
+    );
+    let other = by_id("33333333-3333-4333-8333-333333333333");
+    assert!(other.get("rerun_of").is_none(), "{other}");
+    assert_eq!(other["argv"].as_array().map(Vec::len), Some(4), "{other}");
+}

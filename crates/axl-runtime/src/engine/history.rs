@@ -148,6 +148,9 @@ pub struct History {
     /// The command line the task was run with; see
     /// [`set_command_line`](Self::set_command_line).
     command_line: Mutex<(Vec<String>, Vec<String>, Vec<String>)>,
+    /// The run this one runs again and the flags its starter added
+    /// ([`set_rerun`](Self::set_rerun)), for its record.
+    rerun: Mutex<(Option<String>, Vec<String>)>,
     /// The task invocation's `task.json`, once [`begin_task`](Self::begin_task)
     /// has written it.
     task_record: Mutex<Option<Arc<RecordFile>>>,
@@ -283,6 +286,7 @@ impl History {
             failed: AtomicBool::new(false),
             pruning: Mutex::new(None),
             command_line: Mutex::new((vec![], vec![], vec![])),
+            rerun: Mutex::new((None, vec![])),
             task_record: Mutex::new(None),
             slots: Mutex::new(vec![]),
             scanned: Mutex::new(None),
@@ -303,6 +307,12 @@ impl History {
         *self.command_line.lock().unwrap() = (argv, secret_flags, value_shorts);
     }
 
+    /// The run this one runs again (`of`, its task ID) and the flags the
+    /// History screen added to it, out of its command line, for its record.
+    pub fn set_rerun(&self, of: String, added: Vec<String>) {
+        *self.rerun.lock().unwrap() = (Some(of), added);
+    }
+
     /// [`begin`](Self::begin) the task invocation `task_id`, and make its
     /// entry with its record, `task.json`, in it. An entry that cannot be made
     /// leaves the task without one, quietly: a history is a convenience, and
@@ -314,6 +324,7 @@ impl History {
             None => return,
         };
         let (argv, secret_flags, value_shorts) = self.command_line.lock().unwrap().clone();
+        let (rerun_of, added_flags) = self.rerun.lock().unwrap().clone();
         let record = TaskRecord {
             schema: task_record::SCHEMA,
             status: "running".into(),
@@ -328,6 +339,8 @@ impl History {
             argv,
             secret_flags,
             value_shorts,
+            rerun_of,
+            added_flags,
             cwd: std::env::current_dir()
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),

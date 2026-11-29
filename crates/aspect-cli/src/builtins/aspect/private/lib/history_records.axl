@@ -120,7 +120,8 @@ def took(record) -> str:
     return duration(ms) if ms != None else ""
 
 # What the History screen runs a task again with (`r`): the bridge on, the
-# dashboard off. Left out of a run's command as shown (`command`).
+# dashboard off. A run so started keeps them out of its command line, under
+# `added_flags`.
 BRIDGE_ADDED = ["--bridge:enabled=true", "--dashboard:enabled=false"]
 
 def command(record) -> str:
@@ -128,20 +129,15 @@ def command(record) -> str:
     return " ".join(["aspect"] + _shown_args(record)) if record.get("argv", []) else ""
 
 def _shown_args(record) -> list:
-    """A run's arguments as shown: without the program, the flags the
-    History screen adds to run it again (`BRIDGE_ADDED`), or a `--task:id`
-    naming the run's own ID (`--task:id=<id>` or `--task:id <id>`): the
-    one the screen gives a run handed the terminal, or one typed, which
+    """A run's arguments as shown: without the program, or a `--task:id`
+    naming the run's own ID (`--task:id=<id>` or `--task:id <id>`), which
     says nothing the record's ID does not."""
     argv = record.get("argv", [])
     if not argv:
         return []
     args = argv[1:]
     end = args.index("--") if "--" in args else len(args)
-    added = list(BRIDGE_ADDED) if BRIDGE_ADDED[0] in args[:end] else []
     own = record.get("task", {}).get("id", "")
-    if own:
-        added.append("--task:id=" + own)
     kept = []
     skip = False
     for i, arg in enumerate(args[:end]):
@@ -149,7 +145,7 @@ def _shown_args(record) -> list:
             skip = False
         elif own and arg == "--task:id" and i + 1 < end and args[i + 1] == own:
             skip = True
-        elif arg not in added:
+        elif not own or arg != "--task:id=" + own:
             kept.append(arg)
     return kept + args[end:]
 
@@ -244,8 +240,10 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
     lines = [
         "Task      %s (%s)" % (task_name(record), task.get("name", "")),
         "ID        %s" % task.get("id", ""),
-        "Command   %s" % command(record),
     ]
+    if type(record.get("rerun_of")) == "string" and record["rerun_of"]:
+        lines.append("Re-run of %s" % record["rerun_of"])
+    lines.append("Command   %s" % command(record))
     ended = [outcome(record)]
     if took(record):
         ended.append(took(record))
