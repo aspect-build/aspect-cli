@@ -120,6 +120,9 @@ def _show_impl(ctx: TaskContext) -> int:
         got = read(dir + "/" + folder + "/testlogs.json", 1 << 20)
         if got == None:
             return False
+        if got[1] != 0:
+            # Cut short: what it counts cannot be told.
+            return None
         index = json.try_decode(got[0], None)
         return index if type(index) == "dict" else {}
 

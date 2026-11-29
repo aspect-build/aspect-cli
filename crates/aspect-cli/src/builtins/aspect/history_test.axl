@@ -112,11 +112,18 @@ def _test_show_lines(_ctx):
         ({"not_kept": {"not_local": 1, "failed": 0}}, "test log not kept in the history (not on this machine: only in the remote cache)"),
         ({"not_kept": {"not_local": 0, "failed": 1}}, "test log not kept in the history (it could not be kept)"),
         ({"not_kept": {"not_local": 0, "failed": 0}}, "test log not kept in the history\n"),
+        ({"not_kept": {"not_local": 1, "failed": 1}}, "test log not kept in the history\n"),
+        (None, "test log not kept in the history\n"),
         ({}, "test log not kept in the history\n"),
     ]:
         said = "\n".join(show_lines(record, 0, indexed = lambda build: index)) + "\n"
         if want not in said:
             fail("show_lines: with the index %r, %r missing from:\n%s" % (index, want, said))
+    asked = []
+    twice = dict(record, bazel = [dict(record["bazel"][0], summary = dict(record["bazel"][0]["summary"], failures = record["bazel"][0]["summary"]["failures"] + [{"kind": "test", "label": "//t:other", "detail": "attempt 1"}]))])
+    show_lines(twice, 0, indexed = lambda build: asked.append(build) or False)
+    if len(asked) != 1:
+        fail("show_lines: the index read once a build, not %d times" % len(asked))
     evicted = "\n".join(show_lines(_record(evicted = "2026-11-22T00:00:00.000Z"), 0))
     if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)
