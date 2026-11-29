@@ -88,7 +88,9 @@ def again_command(state: dict, record: dict, bridged: bool, task_id = "", pid = 
     line was not kept so. Any `--task:id` the run was given is left out,
     as an ID is a run's own: it gets a new one, `task_id` when given. With
     this process's `pid`, the child is told which run it runs again and
-    the flags added to it (`ASPECT_RERUN`), for its record."""
+    the flags added to it (`ASPECT_RERUN`), for its record, and, with the
+    terminal its own (not `bridged`), to undo its children's terminal
+    stops, as this process waits on it without job control."""
     history = state["browser"]["history"]
     id = record.get("task", {}).get("id", "")
     if bridged:
@@ -98,7 +100,7 @@ def again_command(state: dict, record: dict, bridged: bool, task_id = "", pid = 
         added = ["--task:id=" + task_id] if task_id else []
         cmd = history.command(id, drop = _DROP_IN_TERMINAL, drop_with_value = _DROP_WITH_VALUE_IN_TERMINAL, add = added)
     if cmd != None and pid:
-        cmd.env("ASPECT_RERUN", json.encode({"by": pid, "of": id, "added": added}))
+        cmd.env("ASPECT_RERUN", json.encode({"by": pid, "of": id, "added": added, "terminal": not bridged}))
     return cmd
 
 def _hex(n: int, digits: int) -> str:

@@ -241,17 +241,17 @@ fn set_foreground(fd: std::os::fd::RawFd, pgrp: libc::pid_t) {
     }
 }
 
-/// Whether this process ignores Ctrl+Z (SIGTSTP), as a child run in the
-/// foreground of a task does ([`Command::foreground`]).
-#[cfg(unix)]
-fn ctrl_z_ignored() -> bool {
-    // SAFETY: sigaction with a null new action only reads the current one
-    // into the zeroed struct it is given.
-    unsafe {
-        let mut old: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut old) == 0
-            && old.sa_sigaction == libc::SIG_IGN
-    }
+/// Whether every child's terminal stop is undone while it is waited for
+/// ([`watch_terminal_stops`]).
+static WATCH_STOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Undo every child's terminal stop (Ctrl+Z, a background read or write)
+/// while it is waited for, as a foreground child's is: for a process run
+/// in the foreground of a task that waits without job control (a run the
+/// History screen hands the terminal, which says so), whose children's
+/// stops no shell would undo. A SIGSTOP is left as it is.
+pub fn watch_terminal_stops() {
+    WATCH_STOPS.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// A foreground child's terminal and its modes from before it ran.
@@ -904,12 +904,13 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// terminal's Ctrl+C reaches it and not this task. The terminal comes
     /// back to this process, in the modes it had, once the child is waited
     /// for (or the wait ends with the task's exit, or the child is let go).
-    /// Ctrl+Z is ignored in it, and a stop it takes anyway (a program that
-    /// installs its own handler for it, or a SIGSTOP) is undone while it is
-    /// waited for: its group continued, the terminal its group's again, as
-    /// this task waits without job control and could not resume it later.
-    /// A child aspect-cli in it does the same for a child of its own that
-    /// stops (`aspect run`'s program). A screen still held is given back
+    /// Ctrl+Z is ignored in it, and a terminal stop it takes anyway (a
+    /// program that installs its own handler for Ctrl+Z) is undone while it
+    /// is waited for: its group continued, the terminal its group's again,
+    /// as this task waits without job control and could not resume it
+    /// later; a SIGSTOP is left as it is. A child aspect-cli in it told so
+    /// (`ASPECT_RERUN`, from the History screen) does the same for a child
+    /// of its own (`aspect run`'s program). A screen still held is given back
     /// meanwhile, as for an interactive child, with no marker lines. Not
     /// with `interactive(True)` or `process_group(...)`: spawning so fails.
     /// Without a terminal, a child of a group of its own, piped and copied.
@@ -1105,14 +1106,13 @@ impl Child {
 
     /// Whether a stop of this child is watched for while it is waited for
     /// ([`Child::resume_if_stopped`]): a foreground child still holding the
-    /// terminal, or any child while this process ignores Ctrl+Z (it runs in
-    /// the foreground of a task that waits without job control, as a run
-    /// handed the terminal does), whose stop no shell would undo: one with
-    /// the terminal's streams, as `aspect run`'s program, takes the
+    /// terminal, or any child of a process told to ([`watch_terminal_stops`]):
+    /// one with the terminal's streams, as `aspect run`'s program, takes the
     /// terminal's Ctrl+Z with this process's group.
     fn watches_stops(&self) -> bool {
         #[cfg(unix)]
-        return self.tty.borrow().is_some() || ctrl_z_ignored();
+        return self.tty.borrow().is_some()
+            || WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(unix))]
         return false;
     }
@@ -1129,12 +1129,14 @@ impl Child {
         children::try_wait(child, &self.bound)
     }
 
-    /// A child stopped (Ctrl+Z, which a child that installs its own
-    /// handler takes, or a SIGSTOP) is continued: a foreground one with its
-    /// group, the terminal its group's again; any other alone. This task waits without job control and has
-    /// no way to resume it later, so the terminal would stay with a stopped
-    /// program that reads no key. Only a stop is looked for (`waitid` with
-    /// `WSTOPPED` alone), so an exit is never reaped here.
+    /// A child the terminal stopped (Ctrl+Z, which a child that installs its
+    /// own handler takes; a background read or write) is continued: a
+    /// foreground one with its group, the terminal its group's again; any
+    /// other alone. This task waits without job control and has no way to
+    /// resume it later, so the terminal would stay with a stopped program
+    /// that reads no key. A SIGSTOP, which someone sent on purpose, is left
+    /// as it is. Only a stop is looked for (`waitid` with `WSTOPPED` alone),
+    /// so an exit is never reaped here.
     #[cfg(unix)]
     fn resume_if_stopped(&self, pid: u32) {
         use std::os::fd::AsRawFd;
@@ -1149,6 +1151,9 @@ impl Child {
                 libc::WSTOPPED | libc::WNOHANG,
             );
             if found != 0 || info.si_pid() == 0 {
+                return;
+            }
+            if ![libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU].contains(&info.si_status()) {
                 return;
             }
             let pid = pid as libc::pid_t;

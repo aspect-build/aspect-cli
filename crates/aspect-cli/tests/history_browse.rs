@@ -8,9 +8,10 @@
 //! child keeps its output in order, stops once the browser is gone or no
 //! longer reads it (or was before it started), is never asked twice, and
 //! passes none of that on to what it starts. A child run in the terminal's
-//! foreground, as `R` runs one, is continued when it stops (Ctrl+Z, a
-//! SIGSTOP), and killed, gives the terminal back in the modes it had; with
-//! no screen held, a key is read unechoed, Ctrl+C one of them.
+//! foreground, as `R` runs one, is continued when Ctrl+Z stops it, or a
+//! program it runs, but not when stopped on purpose (SIGSTOP); killed, it
+//! gives the terminal back in the modes it had. With no screen held, a key
+//! is read unechoed, Ctrl+C one of them.
 
 mod common;
 
@@ -937,18 +938,63 @@ t = task(implementation = _impl, summary = "x")
     )
 }
 
-/// A child in the foreground that stops (a SIGSTOP, which nothing ignores)
-/// is continued, the terminal its group's again, rather than left stopped
-/// with the terminal for good while the task waits.
+/// A task that stops its child on purpose (SIGSTOP) and waits three
+/// seconds for it: `child still stopped` where nothing continued it.
+#[cfg(unix)]
+fn stopping_task(foreground: bool) -> String {
+    format!(
+        r#"def _impl(ctx):
+    cmd = ctx.std.process.command("sh").arg("-c").arg("kill -STOP $$; echo continued")
+    proc = (cmd.foreground() if {foreground} else cmd).spawn()
+    status = proc.try_wait(timeout_ms = 3000)
+    if status != None:
+        print("child ended %r" % status.code)
+        return 1
+    print("child still stopped")
+    proc.kill()
+    proc.wait()
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#,
+        foreground = if foreground { "True" } else { "False" }
+    )
+}
+
+/// A child stopped on purpose (SIGSTOP) stays stopped: in the terminal's
+/// foreground, and under a CLI that ignores Ctrl+Z as its parent left it
+/// (which, unlike a run the History screen hands the terminal, was not told
+/// to undo its children's terminal stops).
 #[cfg(unix)]
 #[test]
-fn a_stopped_foreground_child_is_continued() {
-    let dir = with_task(&foreground_task("kill -STOP $$; echo continued"));
+fn a_child_stopped_on_purpose_stays_stopped() {
+    let dir = with_task(&stopping_task(true));
     let (mut child, got, _keys) = pty_in(dir.path(), &["t"]);
     let mut seen = Vec::new();
-    see(&mut child, &got, &mut seen, "child 0", 60);
-    assert!(String::from_utf8_lossy(&seen).contains("continued"));
+    see(&mut child, &got, &mut seen, "child still stopped", 60);
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+
+    use std::os::unix::process::CommandExt;
+    let dir = with_task(&stopping_task(false));
+    let mut cmd = Command::new(aspect_cli());
+    cmd.arg("t")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .stdin(Stdio::null());
+    // SAFETY: signal is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGTSTP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let out = cmd.output().expect("aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains("child still stopped"), "{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
 }
 
 /// Ctrl+Z reaches a foreground child that takes it back from being ignored
@@ -973,14 +1019,16 @@ fn ctrl_z_in_a_foreground_child_does_not_keep_the_terminal() {
 /// Ctrl+Z reaching a program a foreground child runs with the terminal's
 /// streams, as `aspect run` runs one under a run handed the terminal: the
 /// program, in the child's own group, stops alone, and the child
-/// aspect-cli, which ignores Ctrl+Z, continues it rather than wait on it
-/// for good.
+/// aspect-cli, which the screen told to (`ASPECT_RERUN`'s `terminal`),
+/// continues it rather than wait on it for good.
 #[cfg(unix)]
 #[test]
 fn ctrl_z_in_a_foreground_childs_program_does_not_keep_the_terminal() {
     let dir = with_task(&format!(
         r#"def _outer(ctx):
-    proc = ctx.std.process.command(ctx.std.env.current_exe()).arg("inner").foreground().spawn()
+    # As the History screen marks a run it hands the terminal.
+    marks = json.encode({{"by": ctx.std.process.id(), "of": "11111111-1111-4111-8111-111111111111", "added": [], "terminal": True}})
+    proc = ctx.std.process.command(ctx.std.env.current_exe()).arg("inner").env("ASPECT_RERUN", marks).foreground().spawn()
     for _ in range(1200):
         status = proc.try_wait(timeout_ms = 50)
         if status != None:
@@ -1005,6 +1053,48 @@ inner = task(implementation = _inner, summary = "x")
     see(&mut child, &got, &mut seen, "program 0", 30);
     see(&mut child, &got, &mut seen, "child 0", 30);
     assert!(String::from_utf8_lossy(&seen).contains("finished"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// Ctrl+Z on a foreground child aspect-cli holding a screen of its own: it
+/// gives the screen back and stops by Ctrl+Z's signal, which the task
+/// waiting on it undoes, so the child takes its screen again and goes on to
+/// read the key that ends it.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_on_a_foreground_childs_screen_does_not_keep_the_terminal() {
+    let dir = with_task(
+        r#"def _outer(ctx):
+    proc = ctx.std.process.command(ctx.std.env.current_exe()).arg("inner").foreground().spawn()
+    for _ in range(1200):
+        status = proc.try_wait(timeout_ms = 50)
+        if status != None:
+            print("child %r" % status.code)
+            return 0
+    return 1
+
+def _inner(ctx):
+    screen = ctx.std.term.take()
+    screen.write("SCREEN UP")
+    for _ in range(600):
+        if screen.key(timeout_ms = 100) == "q":
+            break
+    screen.release()
+    return 0
+
+t = task(implementation = _outer, summary = "x")
+inner = task(implementation = _inner, summary = "x")
+"#,
+    );
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "SCREEN UP", 60);
+    seen.clear();
+    type_keys(&mut keys, b"\x1a");
+    // Given back, then taken again once continued.
+    see(&mut child, &got, &mut seen, "\x1b[?1049h", 30);
+    type_keys(&mut keys, b"q");
+    see(&mut child, &got, &mut seen, "child 0", 30);
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
 

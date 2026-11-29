@@ -13,7 +13,7 @@ mod template;
 mod wasm;
 
 pub use self::bazel::follow_build_events;
-pub use self::std::process::finish_forwarders;
+pub use self::std::process::{finish_forwarders, watch_terminal_stops};
 pub use self::std::term::{
     reader_wait, release_all as release_terminal, restore_terminal_after_crash, route_cli_output,
 };

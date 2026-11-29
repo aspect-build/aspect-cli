@@ -1024,14 +1024,16 @@ const RERUN_FLAGS: &[&str] = &["--bridge:enabled=true", "--dashboard:enabled=fal
 
 /// Reads `ASPECT_RERUN` once and takes it out of this process's
 /// environment, so nothing it starts sees it: `{"by": <pid>, "of": <task
-/// ID>, "added": [<flag>, ...]}`, set by the History screen (`aspect
-/// history browse`, `r` and `R`) on a run it starts again, which it is the
-/// parent of. Heeded only when `by` is this process's parent and `of` has a
-/// task ID's form (`task_id_form`): the record then says which run this
-/// one runs again (`rerun_of`), and keeps the flags the screen added out of
-/// its command line (`added_flags`), those alone it adds (`RERUN_FLAGS`,
-/// and a `--task:id=` naming this run's own ID), so no other argument can
-/// be hidden so. Internal: no setting a user makes. Runs first in `main`,
+/// ID>, "added": [<flag>, ...], "terminal": <bool>}`, set by the History
+/// screen (`aspect history browse`, `r` and `R`) on a run it starts again,
+/// which it is the parent of. Heeded only when `by` is this process's
+/// parent and `of` has a task ID's form (`task_id_form`): the record then
+/// says which run this one runs again (`rerun_of`), and keeps the flags the
+/// screen added out of its command line (`added_flags`), those alone it
+/// adds (`RERUN_FLAGS`, and a `--task:id=` naming this run's own ID), so no
+/// other argument can be hidden so. With `terminal` (`R`: the run has the
+/// terminal, its parent waiting without job control), its children's
+/// terminal stops are undone (`watch_terminal_stops`). Internal: no setting a user makes. Runs first in `main`,
 /// before any thread exists.
 fn read_rerun() {
     let value = std::env::var("ASPECT_RERUN").ok();
@@ -1053,6 +1055,9 @@ fn read_rerun() {
                 .iter()
                 .filter_map(|f| f.as_str().map(str::to_owned))
                 .collect();
+            if v["terminal"].as_bool() == Some(true) {
+                axl_runtime::engine::watch_terminal_stops();
+            }
             Some((of, added))
         });
     let _ = RERUN.set(rerun);

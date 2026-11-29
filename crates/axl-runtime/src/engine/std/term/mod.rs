@@ -482,7 +482,8 @@ fn relinked(bytes: &[u8]) -> Vec<u8> {
 
 /// Ctrl+Z (SIGTSTP) while a screen holds the terminal: the screen is given
 /// back first ([`suspend`]: the main screen, the shell's modes), then the
-/// process stops (SIGSTOP); once continued (`fg`) the screen is taken again,
+/// process stops ([`stop_for_ctrl_z`]); once continued (`fg`) the screen is
+/// taken again,
 /// redrawn ([`resume`]). With no screen held it just stops, as by default.
 /// Installed once, with the first screen; the signal handler only
 /// writes a byte to a pipe a thread reads.
@@ -511,8 +512,7 @@ fn stop_with_the_screen() {
                 let mut byte = [0u8; 1];
                 while std::io::Read::read(&mut read, &mut byte).is_ok_and(|n| n == 1) {
                     let suspended = suspend();
-                    // SAFETY: stopping this process, as Ctrl+Z asked.
-                    unsafe { libc::raise(libc::SIGSTOP) };
+                    stop_for_ctrl_z();
                     if suspended {
                         resume();
                     }
@@ -529,6 +529,32 @@ fn stop_with_the_screen() {
             }
         }
     });
+}
+
+/// Stop this process, as Ctrl+Z asked: by Ctrl+Z's own signal (SIGTSTP, its
+/// default action for the moment, this handler back after), so a parent
+/// that undoes terminal stops (`Child::resume_if_stopped`) sees one, where
+/// that stops the process at all: in a group a parent can resume (its
+/// parent in this session, in another group). In an orphaned group, as a
+/// session's leader is, the system discards SIGTSTP: SIGSTOP stops it.
+fn stop_for_ctrl_z() {
+    // SAFETY: plain queries of processes, and signal dispositions put back.
+    unsafe {
+        let parent = libc::getppid();
+        let resumable =
+            libc::getpgid(parent) != libc::getpgrp() && libc::getsid(parent) == libc::getsid(0);
+        if !resumable {
+            libc::raise(libc::SIGSTOP);
+            return;
+        }
+        let mut default: libc::sigaction = std::mem::zeroed();
+        default.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut default.sa_mask);
+        let mut ours: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGTSTP, &default, &mut ours);
+        libc::raise(libc::SIGTSTP);
+        libc::sigaction(libc::SIGTSTP, &ours, std::ptr::null_mut());
+    }
 }
 
 /// Whether a screen holds the terminal now, not given back: a child spawned
