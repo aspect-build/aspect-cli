@@ -7,7 +7,10 @@
 //! takes a root however it is spelled. A run it starts again as its bridged
 //! child keeps its output in order, stops once the browser is gone or no
 //! longer reads it (or was before it started), is never asked twice, and
-//! passes none of that on to what it starts.
+//! passes none of that on to what it starts. A child run in the terminal's
+//! foreground, as `R` runs one, is continued when it stops (Ctrl+Z, a
+//! SIGSTOP), and killed, gives the terminal back in the modes it had; with
+//! no screen held, a key is read unechoed, Ctrl+C one of them.
 
 mod common;
 
@@ -311,13 +314,27 @@ fn on_a_pty() -> (
     std::sync::mpsc::Receiver<Vec<u8>>,
     tempfile::TempDir,
 ) {
+    let dir = scratch(true, |_| {});
+    let (child, got, _keys) = pty_in(dir.path(), &["history", "browse"]);
+    (child, got, dir)
+}
+
+/// `aspect <args>` in `dir` ([`scratch`]) on a pseudo-terminal of its own,
+/// 100x30, its session's controlling terminal: the child, a channel of
+/// what it writes, and the terminal's side to type into.
+#[cfg(unix)]
+fn pty_in(
+    dir: &std::path::Path,
+    args: &[&str],
+) -> (
+    std::process::Child,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    std::fs::File,
+) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
 
-    let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
-    std::fs::create_dir(dir.path().join("history")).expect("history");
     let (mut master, mut slave) = (0, 0);
     // SAFETY: openpty fills the two descriptors it returns.
     let rc = unsafe {
@@ -342,12 +359,13 @@ fn on_a_pty() -> (
     // SAFETY: TIOCSWINSZ from a live winsize, on our pty.
     assert_eq!(unsafe { libc::ioctl(tty, libc::TIOCSWINSZ as _, &size) }, 0);
     let mut cmd = Command::new(aspect_cli());
-    cmd.args(["history", "browse"])
-        .current_dir(dir.path())
+    cmd.args(args)
+        .current_dir(dir)
         .env_clear()
         .envs(base_env())
-        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
-        .env("HOME", dir.path().join("home"))
+        .env("ASPECT_HISTORY_DIR", dir.join("history"))
+        .env("HOME", dir.join("home"))
+        .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave.try_clone().expect("dup")))
         .stdout(Stdio::from(slave.try_clone().expect("dup")))
         .stderr(Stdio::from(slave.try_clone().expect("dup")));
@@ -365,13 +383,60 @@ fn on_a_pty() -> (
     drop(slave);
     let (send, got) = std::sync::mpsc::channel();
     let mut screen = std::fs::File::from(master);
+    let keys = screen.try_clone().expect("dup");
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = screen.read(&mut buf) {
             let _ = send.send(buf[..n].to_vec());
         }
     });
-    (child, got, dir)
+    (child, got, keys)
+}
+
+/// Read `got` into `seen` until it holds `text`; past `secs`, `child` and
+/// all it started are killed and the test fails with what came.
+#[cfg(unix)]
+fn see(
+    child: &mut std::process::Child,
+    got: &std::sync::mpsc::Receiver<Vec<u8>>,
+    seen: &mut Vec<u8>,
+    text: &str,
+    secs: u64,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while !String::from_utf8_lossy(seen).contains(text) {
+        if std::time::Instant::now() >= deadline {
+            for pid in common::descendants(child.id()) {
+                // SAFETY: a signal to a process this test started.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "no {text:?} within {secs}s:\n{}",
+                String::from_utf8_lossy(seen)
+            );
+        }
+        if let Ok(chunk) = got.recv_timeout(std::time::Duration::from_millis(100)) {
+            seen.extend(chunk);
+        }
+    }
+}
+
+/// Type `bytes` on the terminal.
+#[cfg(unix)]
+fn type_keys(keys: &mut std::fs::File, bytes: &[u8]) {
+    use std::io::Write;
+    keys.write_all(bytes).expect("type");
+    keys.flush().expect("flush");
+}
+
+/// A scratch workspace whose `.aspect/t.axl` is `axl`, a task file.
+fn with_task(axl: &str) -> tempfile::TempDir {
+    let dir = scratch(true, |_| {});
+    std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
+    std::fs::write(dir.path().join(".aspect/t.axl"), axl).expect("t.axl");
+    dir
 }
 
 /// Wait at most `secs` for `child` to exit, killing it past them.
@@ -850,4 +915,134 @@ again = task(implementation = _again, summary = "x")
     cli(&["hi", "--task:id=11111111-1111-4111-8111-111111111111"]);
     cli(&["hi", "--task:id", "22222222-2222-4222-8222-222222222222"]);
     cli(&["again"]);
+}
+
+/// A task waiting on a child it runs in the terminal's foreground, as `R`
+/// does, for `secs` at most, then saying how it exited: `child <code>`.
+#[cfg(unix)]
+fn foreground_task(sh: &str) -> String {
+    format!(
+        r#"def _impl(ctx):
+    proc = ctx.std.process.command("sh").arg("-c").arg({sh:?}).foreground().spawn()
+    for _ in range(1200):
+        status = proc.try_wait(timeout_ms = 50)
+        if status != None:
+            print("child %r" % status.code)
+            return 0
+    print("child still waited for")
+    return 1
+
+t = task(implementation = _impl, summary = "x")
+"#
+    )
+}
+
+/// A child in the foreground that stops (a SIGSTOP, which nothing ignores)
+/// is continued, the terminal its group's again, rather than left stopped
+/// with the terminal for good while the task waits.
+#[cfg(unix)]
+#[test]
+fn a_stopped_foreground_child_is_continued() {
+    let dir = with_task(&foreground_task("kill -STOP $$; echo continued"));
+    let (mut child, got, _keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "child 0", 60);
+    assert!(String::from_utf8_lossy(&seen).contains("continued"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// Ctrl+Z reaches a foreground child that takes it back from being ignored
+/// (as a program installing its own handler does): it stops, and is
+/// continued, so it runs to its end and the task's wait ends with it.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_in_a_foreground_child_does_not_keep_the_terminal() {
+    let dir = with_task(&foreground_task(
+        r#"exec perl -e '$SIG{TSTP} = "DEFAULT"; $| = 1; print "ready\n"; sleep 2; print "finished\n"'"#,
+    ));
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "ready", 60);
+    type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "child 0", 30);
+    assert!(String::from_utf8_lossy(&seen).contains("finished"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// A foreground child killed outright, with the terminal in raw mode, gives
+/// the terminal back: to this process's group (a key can be read), in the
+/// cooked modes it had before the child ran.
+#[cfg(unix)]
+#[test]
+fn a_killed_foreground_child_gives_the_terminal_back() {
+    let dir = with_task(
+        r#"def _cooked(ctx):
+    out = ctx.std.process.command("stty").arg("-a").stdin("inherit").stdout("piped").spawn().wait_with_output()
+    words = out.stdout.replace(";", " ").split()
+    return [w for w in ["icanon", "echo", "isig", "ixon", "opost"] if w not in words] == []
+
+def _impl(ctx):
+    before = _cooked(ctx)
+    proc = ctx.std.process.command("sh").arg("-c").arg("stty raw -echo; kill -KILL $$").foreground().spawn()
+    status = proc.wait()
+    ctx.std.term.key(timeout_ms = 10)
+    print("killed %r · modes %s" % (status.signal, "kept" if before and _cooked(ctx) else "changed"))
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (mut child, got, _keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "killed 9 · modes kept", 60);
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// `ctx.std.term.key()` with no screen held reads keys as typed, Ctrl+C
+/// one of them rather than an interrupt, unechoed, and puts the terminal's
+/// modes back.
+#[cfg(unix)]
+#[test]
+fn a_key_is_read_without_a_screen() {
+    let dir = with_task(
+        r#"def _cooked(ctx):
+    out = ctx.std.process.command("stty").arg("-a").stdin("inherit").stdout("piped").spawn().wait_with_output()
+    words = out.stdout.replace(";", " ").split()
+    return [w for w in ["icanon", "echo", "isig", "ixon", "opost"] if w not in words] == []
+
+def _impl(ctx):
+    before = _cooked(ctx)
+    print("waiting")
+    got = []
+    for _ in range(300):
+        key = ctx.std.term.key(timeout_ms = 100)
+        if key != None:
+            got.append(key)
+        if key == "enter":
+            break
+    print("got %s · modes %s" % (" ".join(got), "kept" if before and _cooked(ctx) else "changed"))
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "waiting", 60);
+    // Inside a wait, not between two, whose moment the terminal echoes.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    type_keys(&mut keys, b"x");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    type_keys(&mut keys, b"\x03");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    type_keys(&mut keys, b"\r");
+    see(
+        &mut child,
+        &got,
+        &mut seen,
+        "got x ctrl-c enter · modes kept",
+        30,
+    );
+    assert!(!String::from_utf8_lossy(&seen).contains("xgot"), "echoed");
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }

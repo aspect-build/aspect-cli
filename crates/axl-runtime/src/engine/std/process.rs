@@ -359,9 +359,8 @@ impl Command {
                         }
                         // In the foreground (`foreground()`): its own group,
                         // spawned as one, takes the terminal before it runs.
-                        // Ctrl+Z would stop a group this task cannot resume
-                        // (it waits without job control): ignored, as by a
-                        // full-screen program.
+                        // Ctrl+Z ignored, as by a full-screen program: a stop
+                        // this task can only undo ([`Child::resume_if_stopped`]).
                         let fd = tty_fd.load(std::sync::atomic::Ordering::SeqCst);
                         if fd >= 0 {
                             libc::setpgid(0, 0);
@@ -892,8 +891,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// terminal's Ctrl+C reaches it and not this task. The terminal comes
     /// back to this process, in the modes it had, once the child is waited
     /// for (or the wait ends with the task's exit, or the child is let go).
-    /// Ctrl+Z is ignored in it, as this task waits without job control and
-    /// could not resume a stopped group. A screen still held is given back
+    /// Ctrl+Z is ignored in it, and a stop it takes anyway (a program that
+    /// installs its own handler for it, or a SIGSTOP) is undone while it is
+    /// waited for: its group continued, the terminal its group's again, as
+    /// this task waits without job control and could not resume it later. A screen still held is given back
     /// meanwhile, as for an interactive child, with no marker lines. Not
     /// with `interactive(True)` or `process_group(...)`: spawning so fails.
     /// Without a terminal, a child of a group of its own, piped and copied.
@@ -1067,7 +1068,17 @@ impl Child {
     /// first. Once it has exited, what it wrote is passed on in full, and an
     /// interactive one's screen taken again and its line written.
     fn wait(&self, timeout: Option<Duration>) -> std::io::Result<Option<process::ExitStatus>> {
-        let status = children::wait(&self.inner, &self.bound, timeout);
+        let status = if self.holds_terminal() {
+            {
+                let mut guard = self.inner.borrow_mut();
+                if let Some(child) = guard.as_mut() {
+                    drop(child.stdin.take());
+                }
+            }
+            children::wait_with(&self.bound, timeout, || self.poll_foreground())
+        } else {
+            children::wait(&self.inner, &self.bound, timeout)
+        };
         match &status {
             Ok(Some(status)) => self.ended(status),
             // The task's exit coming back needs the terminal as much.
@@ -1075,6 +1086,58 @@ impl Child {
             Ok(None) => {}
         }
         status
+    }
+
+    /// Whether this is a foreground child still holding the terminal.
+    fn holds_terminal(&self) -> bool {
+        #[cfg(unix)]
+        return self.tty.borrow().is_some();
+        #[cfg(not(unix))]
+        return false;
+    }
+
+    /// One look at a foreground child: its status once reaped, after
+    /// [`Child::resume_if_stopped`].
+    fn poll_foreground(&self) -> std::io::Result<Option<process::ExitStatus>> {
+        let mut guard = self.inner.borrow_mut();
+        let child = guard
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("child is no longer active"))?;
+        #[cfg(unix)]
+        self.resume_if_stopped(child.id());
+        children::try_wait(child, &self.bound)
+    }
+
+    /// A foreground child stopped (Ctrl+Z, which a child that installs its
+    /// own handler takes, or a SIGSTOP) is continued with its group, the
+    /// terminal its group's again: this task waits without job control and
+    /// has no way to resume it later, so the terminal would stay with a
+    /// stopped group that reads no key. Only a stop is looked for
+    /// (`waitid` with `WSTOPPED` alone), so an exit is never reaped here.
+    #[cfg(unix)]
+    fn resume_if_stopped(&self, pid: u32) {
+        use std::os::fd::AsRawFd;
+        let tty = self.tty.borrow();
+        let Some((tty, _)) = tty.as_ref() else {
+            return;
+        };
+        // SAFETY: waitid fills the zeroed siginfo it is given; tcsetpgrp
+        // and kill take plain values.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let found = libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WSTOPPED | libc::WNOHANG,
+            );
+            if found != 0 || info.si_pid() == 0 {
+                return;
+            }
+            let group = pid as libc::pid_t;
+            set_foreground(tty.as_raw_fd(), group);
+            libc::kill(-group, libc::SIGCONT);
+        }
     }
 
     /// A foreground child is gone, or this task is done waiting on it: the
@@ -1375,11 +1438,15 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
             anyhow::bail!("timeout_ms must not be negative: {timeout_ms}");
         }
         let status = if timeout_ms == 0 {
-            let mut inner = child.inner.borrow_mut();
-            let inner = inner
-                .as_mut()
-                .ok_or(anyhow::anyhow!("child is no longer active"))?;
-            let status = children::try_wait(inner, &child.bound)?;
+            let status = if child.holds_terminal() {
+                child.poll_foreground()?
+            } else {
+                let mut inner = child.inner.borrow_mut();
+                let inner = inner
+                    .as_mut()
+                    .ok_or(anyhow::anyhow!("child is no longer active"))?;
+                children::try_wait(inner, &child.bound)?
+            };
             if let Some(status) = &status {
                 child.ended(status);
             }
