@@ -15,8 +15,8 @@
 │   e                    every line, errors and warnings, errors only                              │
 │ Screen                                                                                           │
 │   ^L                   redraw the screen                                                         │
-│   1-5                  a tab: console, failures, metrics, invocation, tips                       │
-│   Tab  ⇧Tab            the next or previous tab: console, failures, metrics, invocation, tips (… │
+│   1-5                  a tab: console, failures, metrics, details, tips                          │
+│   Tab  ⇧Tab            the next or previous tab: console, failures, metrics, details, tips (or … │
 │   p                    the build panes open or folded, and back                                  │
 │   drag                 select, and copy on release                                               │
 │   click                a file's link shows the file here (o: in your editor); a web link opens;… │

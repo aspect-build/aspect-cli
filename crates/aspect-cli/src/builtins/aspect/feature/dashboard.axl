@@ -433,7 +433,38 @@ def _event(state: dict, task_ctx, event):
     elif kind == "options_parsed":
         state["bes_base"] = bes_results_url(event) or state["bes_base"]
     _collect_event(state, event)
+    if kind == "build_started":
+        state["inv"]["origins"] = _rc_origins(task_ctx, event.payload)
     _refresh_test_view(state, event)
+
+def _rc_origins(task_ctx, started) -> dict | None:
+    """Where the build's startup and command flags come from, as the rc its
+    Bazel call ran under resolved them (`Bazelrc.origins`, for the command
+    `started` names), for the Details tab: `{"startup": [(flag, place)],
+    "flags": [...]}`, in the order Bazel was given them, `place` the rc
+    file's line (`./.bazelrc:3` in the workspace, `~/.bazelrc:15` in the
+    home directory, else its whole path) or "" for a flag the CLI gave
+    itself; None with no rc in effect (Bazel read its own)."""
+    rc = task_ctx.bazel.active_rc()
+    if rc == None:
+        return None
+    workspace = str(bes_get(started, "workspace_directory", "") or "")
+    home = task_ctx.std.env.var("HOME") or ""
+
+    def place(path, line):
+        if not path:
+            return ""
+        for root, short in ((workspace, "."), (home, "~")):
+            if root and path.startswith(root + "/"):
+                path = short + path[len(root):]
+                break
+        return "%s:%d" % (path, line)
+
+    startup, flags = rc.origins(command = str(bes_get(started, "command", "") or "build"))
+    return {
+        "startup": [(flag, place(path, line)) for flag, path, line in startup],
+        "flags": [(flag, place(path, line)) for flag, path, line in flags],
+    }
 
 def _update(state: dict, task_ctx, update):
     if update.data:

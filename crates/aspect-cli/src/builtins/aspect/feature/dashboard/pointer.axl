@@ -20,6 +20,7 @@ _text_width = term_text.text_width
 _log_paths = failure_records.record_logs
 _say_note = dashboard_log.say_note
 _toggle_fold = dashboard_log.toggle_fold
+_rows_of = dashboard_log.rows_of
 _keep_view = dashboard_view.keep_view
 _back_to = dashboard_view.back_to
 _show_tab = dashboard_view.show_tab
@@ -127,13 +128,21 @@ def open_peek(state: dict, path: str, line: int) -> bool:
         plain, painted = ["(line %d is past the end of the file)" % line], ["(line %d is past the end of the file)" % line]
     name = path.rpartition("/")[2]
     _keep_view(state)
-    state["view"] = {"title": "%s:%d" % (name, line), "lines": plain, "hl": painted, "cut": more, "record": None, "path": path, "line": line, "peek": True}
+    state["view"] = {"title": "%s:%d" % (name, line), "lines": plain, "hl": painted, "cut": more, "record": None, "path": path, "line": line, "peek": True, "marked": line - first}
     state["search"]["back"] = -1
     state["focus"] = "console"
 
-    # The line in the middle of the pane.
-    target = line - first
-    state["scroll"] = max(0, len(plain) - 1 - target - state.get("page_h", 20) // 2)
+    # The line in the middle of the pane, the lines under it as many rows
+    # as they are drawn in (wrapped, unless `w` cut them), a row each before
+    # a frame has given the width.
+    end = line - first
+    rows = 0
+    for below in range(end + 1, len(plain)):
+        if rows >= state.get("page_h", 20) // 2:
+            break
+        end = below
+        rows += _rows_of(state, [plain[below]]) if state.get("cols") else 1
+    state["scroll"] = max(0, len(plain) - 1 - end)
     return True
 
 def link_spans(row: str, url: str) -> list:

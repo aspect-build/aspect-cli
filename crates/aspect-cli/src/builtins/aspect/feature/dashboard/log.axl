@@ -700,6 +700,7 @@ def report_lines(state: dict, task_id: str, tty: bool, replayed: bool = False, l
     return out + _failure_summary(state, task_id, tty, state.get("log_path", ""), linked, excerpt, state["cols"], state.get("bazel_exit"), max_entries = max_entries)
 
 dashboard_log = namespace(
+    rows_of = _rows_of,
     add_lines = add_lines,
     clock = _clock,
     testonly_console_lines = console_lines,

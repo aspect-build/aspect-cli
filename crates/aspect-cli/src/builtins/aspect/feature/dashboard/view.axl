@@ -273,11 +273,15 @@ def toggle_silence(state: dict, row):
     if state.get("tips_from") != None:
         state["tips"] = state["tips_from"]()
 
+# The tab of what Bazel was asked to do and how it was set up, named as the
+# Aspect Web UI names its tab of the same.
+_DETAILS = "details"
+
 # The main pane's tabs, by the number key that shows each.
-_TABS = [("console", "Console"), ("failures", "Failures"), ("metrics", "Metrics"), ("invocation", "Invocation"), ("tips", "Tips")]
+_TABS = [("console", "Console"), ("failures", "Failures"), ("metrics", "Metrics"), (_DETAILS, "Details"), ("tips", "Tips")]
 
 # The tabs about a build, muted before one starts.
-_BUILD_TABS = ["failures", "metrics", "invocation"]
+_BUILD_TABS = ["failures", "metrics", _DETAILS]
 
 def show_tab(state: dict, tab: str) -> None:
     """Show the main pane's `tab`, as it was left: each tab keeps what it
@@ -330,10 +334,10 @@ def crumbs(state: dict) -> list:
     return out
 
 # The tabs that show one build, picked with `<`/`>`.
-_PICKED_TABS = ["metrics", "invocation"]
+_PICKED_TABS = ["metrics", _DETAILS]
 
 def picked_build(state: dict) -> int:
-    """Which build the Metrics and Invocation tabs, the bar and the Results
+    """Which build the Metrics and Details tabs, the bar and the Results
     pane show, oldest 0: the one `<`/`>` picked, else the newest (the
     running one, while one runs)."""
     newest = len(state.get("builds", [])) - (0 if state.get("building") else 1)
@@ -370,6 +374,7 @@ dashboard_view = namespace(
     BUILD_TABS = _BUILD_TABS,
     build_view = build_view,
     crumbs = crumbs,
+    DETAILS = _DETAILS,
     failure_total = _failure_total,
     testonly_fit_logs = fit_logs,
     items = _items,

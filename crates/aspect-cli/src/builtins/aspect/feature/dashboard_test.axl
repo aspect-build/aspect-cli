@@ -114,7 +114,7 @@ build_row = dashboard_render.testonly_build_row
 console_height = dashboard_render.console_height
 failure_rows = dashboard_render.testonly_failure_rows
 headed_row = dashboard_render.testonly_headed_row
-invocation_lines = dashboard_render.testonly_invocation_lines
+details_lines = dashboard_render.testonly_details_lines
 links_row = dashboard_render.testonly_links_row
 metrics_lines = dashboard_render.testonly_metrics_lines
 render = dashboard_render.render
@@ -269,6 +269,96 @@ def _hold_burst(ctx):
         testonly_hold(st, struct(cancellation = struct(root = struct(cancelled = False))), screen, 0)
         _eq("%s: every key taken, the zoom" % name, (keys, bool(st.get("zoom"))), ([], zoomed))
         _eq("%s: each wait reading" % name, all(waits) and len(waits) > 0, True)
+
+def _details(ctx):
+    """The Details tab, laid out as the Web UI lays out an invocation's
+    details: the rows its events hold and no other, the explicit command
+    line, and the parsed options each with where it comes from: the rc line
+    the CLI resolved it from, `aspect` for the rest of Bazel's command line,
+    else what Bazel's canonical command line says but how the CLI passed it."""
+    started = struct(uuid = "u-1", start_time = struct(seconds = 1795982102, nanos = 541000000), build_tool_version = "9.3.3", command = "build", working_directory = "/ws/sub", workspace_directory = "/ws", server_pid = 60956)
+    finished = struct(exit_code = struct(name = "BUILD_FAILURE", code = 1), finish_time = struct(seconds = 1795982109, nanos = 741000000))
+    secret = "--remote_header=Authorization=Bearer abc"
+    options = struct(
+        startup_options = ["--max_idle_secs=1200", "--noshutdown_on_low_sys_mem", "--host_jvm_args=-Xmx1g", "--output_base=/ob"],
+        explicit_startup_options = ["--max_idle_secs=1200", "--host_jvm_args=-Xmx1g"],
+        cmd_line = ["--flag_alias=a=b", "--jobs=4", secret, "--keep_going", "--build_event_json_file=/b.json"],
+        explicit_cmd_line = ["--keep_going", "--build_event_json_file=/b.json"],
+    )
+    canonical = struct(command_line_label = "canonical", sections = [
+        struct(section_label = "startup options", section_type = struct(option = [struct(combined_form = "--max_idle_secs=1200", source = "command line"), struct(combined_form = "--noshutdown_on_low_sys_mem", source = "default"), struct(combined_form = "--host_jvm_args=-Xmx1g", source = "command line")])),
+        struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--flag_alias=a=b", source = "module resolution"), struct(combined_form = "--jobs=4", source = "client")])),
+    ])
+    origins = {
+        "startup": [("--host_jvm_args=-Xmx1g", ""), ("--max_idle_secs=1200", "./.bazelrc:2"), ("--max_idle_secs=1200", "~/.bazelrc:15"), ("--ignore_all_rc_files", "")],
+        "flags": [("--jobs=4", "./.bazelrc:3"), (secret, "./.bazelrc:9"), ("--keep_going", "")],
+    }
+    inv = {"build_started": started, "build_finished": finished, "options_parsed": options, "canonical_command_line": canonical, "origins": origins, "patterns": ["//a/...", "//b:c"], "workspace_status": struct(item = [struct(key = "BUILD_USER", value = "me")])}
+    st = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = inv)
+    lines = [" ".join(_visible(l).split()) for l in details_lines(st)]
+    _eq("the Details tab", lines, [
+        "Invocation details",
+        "Status Failed",
+        "Exit code BUILD_FAILURE (1)",
+        "Uuid u-1",
+        "Start time 2026-11-29T19:55:02Z",
+        "End time 2026-11-29T19:55:09Z",
+        "Elapsed time 7s",
+        "Bazel version 9.3.3",
+        "Pattern //a/... //b:c",
+        "Command build",
+        "Working directory /ws/sub",
+        "Workspace directory /ws",
+        "Server pid 60956",
+        "",
+        "Workspace Status",
+        "BUILD_USER me",
+        "",
+        "Explicit command line",
+        "startup options --max_idle_secs=1200",
+        "--host_jvm_args=-Xmx1g",
+        "build --keep_going",
+        "--build_event_json_file=/b.json",
+        "",
+        "Parsed options",
+        "Startup options",
+        "~/.bazelrc:15 --max_idle_secs=1200",
+        "default --noshutdown_on_low_sys_mem",
+        "aspect --host_jvm_args=-Xmx1g",
+        "--output_base=/ob",
+        "Command line",
+        "module resolution --flag_alias=a=b",
+        "./.bazelrc:3 --jobs=4",
+        "./.bazelrc:9 " + bazel.redact_flags([secret])[0],
+        "aspect --keep_going",
+        "aspect --build_event_json_file=/b.json",
+    ])
+    _eq("a secret redacted", "abc" in "\n".join(lines), False)
+    places = [_visible(l) for l in details_lines(st) if "--max_idle_secs" in _visible(l) or "--output_base" in _visible(l)]
+    _eq("a section's places in a column", [l.index("--") for l in places[-2:]], [4 + len("~/.bazelrc:15") + 2] * 2)
+
+    # The events kept for it: the target patterns, from their events' ids,
+    # and the canonical command line alone of the three.
+    kept = _screen(ctx, ["x"], building = False, ended = True, pages = [])
+    for event in [
+        struct(kind = "pattern_expanded", id = struct(pattern = ["//a/...", "//b:c"]), payload = struct()),
+        struct(kind = "structured_command_line", id = struct(command_line_label = "original"), payload = struct(command_line_label = "original", sections = [])),
+        struct(kind = "structured_command_line", id = struct(command_line_label = "canonical"), payload = canonical),
+        struct(kind = "structured_command_line", id = struct(command_line_label = "tool"), payload = struct(command_line_label = "tool", sections = [])),
+    ]:
+        failure_records.collect_event(kept, event)
+    _eq("the patterns and the canonical command line kept", (kept["inv"].get("patterns"), kept["inv"].get("canonical_command_line") == canonical), (["//a/...", "//b:c"], True))
+
+    # With no rc of the CLI's (Bazel read its own), Bazel's command line is
+    # the CLI's; a source Bazel names that says who set it is kept.
+    own = dict(inv, origins = None, canonical_command_line = struct(command_line_label = "canonical", sections = [struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--jobs=4", source = "/ws/.bazelrc")]))]))
+    lines = [" ".join(_visible(l).split()) for l in details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = own))]
+    _eq("no rc of the CLI's", [l for l in lines if "max_idle" in l or "--jobs" in l or "keep_going" in l], ["startup options --max_idle_secs=1200", "build --keep_going", "aspect --max_idle_secs=1200", "/ws/.bazelrc --jobs=4", "aspect --keep_going"])
+
+    # Only what the events hold: a running build's status, no times it has
+    # not got, no row for a field it does not name.
+    running = _screen(ctx, ["x"], building = True, pages = [], inv = {"build_started": struct(uuid = "u-2", start_time_millis = 1795982102541, command = "test")})
+    _eq("a running build", [" ".join(_visible(l).split()) for l in details_lines(running)], ["Invocation details", "Status In progress", "Uuid u-2", "Start time 2026-11-29T19:55:02Z", "Command test"])
 
 def _headed(block):
     """A kept block, its `ERROR:` header read as the collector reads one
@@ -1063,7 +1153,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a target with its result in is not running", test_progress(dict(t, counts = dict(t["counts"], tests_passed = 3, test_finished = {"//t:a": True}))), (2, 3))
     _eq("a scheduled one waits", test_progress(dict(t, progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:a; 0s darwin-sandbox", "    [Sched] Testing //t:b; 2s"])), (1, 5))
     metrics = "\n".join([_visible(l) for l in metrics_lines(kept)])
-    if "2 · 1 from a cache (50%) · 1 run" not in metrics or "remote cache hit" not in metrics:
+    if "2 · 1 from a cache (50%) · 1 run" not in metrics or "  ▓ remote                1\n" not in metrics or "remote cache hit" in metrics:
         fail("metrics: actions by the execution log:\n" + metrics)
     for line, want in [
         ("INFO: 1 process: 1 internal.", (0, 0)),
@@ -2233,6 +2323,31 @@ def _impl(ctx: TaskContext) -> int:
     peek["controls"] = ctx.std.re.compile(CONTROLS)
     open_peek(peek, raw, 2)
     _eq("a log's lines made drawable", [l[8:] for l in peek["view"]["lines"]], ["a  b", "red", "spin 99%"])
+
+    # A peek's long lines wrap, as the console's, and `w` cuts them: a kept
+    # action log (a click on its path in the Console), and a highlighted
+    # source line, each wrapped piece in its colours.
+    kept = tmp + "/Genrule-1.stderr"
+    ctx.std.fs.write(kept, "line 1: " + "x" * 120 + " THE_END\n")
+    open_peek(peek, kept, 1)
+    rows = [r for r in _visible(render(peek, 60, 24)).split("\n") if "x" * 10 in r]
+    _eq("a kept log's long line wrapped", (len(rows), "THE_END" in _visible(render(peek, 60, 24))), (3, True))
+    on_key(peek, "w", 10)
+    rows = [r for r in _visible(render(peek, 60, 24)).split("\n") if "x" * 10 in r]
+    _eq("w cuts it", (len(rows), rows[0].rstrip(" │\r").endswith("…"), "THE_END" in _visible(render(peek, 60, 24))), (1, True, False))
+    on_key(peek, "w", 10)
+    _eq("w wraps it again", "THE_END" in _visible(render(peek, 60, 24)), True)
+    many = tmp + "/Genrule-2.stderr"
+    ctx.std.fs.write(many, "".join(["line %d: " % i + "y" * 150 + "\n" for i in range(1, 9)]))
+    render(peek, 60, 16)
+    open_peek(peek, many, 1)
+    drawn = _visible(render(peek, 60, 16)).split("\n")
+    _eq("its marked line in sight at the size it opened at, though its wrapped rows overflow", (any(["▸    1  line 1:" in r for r in drawn]), len([r for r in drawn if "yyyy" in r]) >= peek["page_h"]), (True, True))
+    long_src = tmp + "/long.rs"
+    ctx.std.fs.write(long_src, "fn f() { let s = \"" + "y" * 100 + "\"; }\n")
+    open_peek(peek, long_src, 1)
+    painted = [r for r in render(peek, 60, 24).split("\n") if "yyyy" in r]
+    _eq("a highlighted line's pieces each coloured", (len(painted), len([r for r in painted if "\x1b[38;5;" in r])), (3, 3))
     open_peek(peek, src, 100)
     _eq("the whole file, at the line", (len(peek["view"]["lines"]), peek["view"]["cut"], peek["view"]["line"]), (300, False, 100))
     opened = []
@@ -2284,17 +2399,17 @@ def _impl(ctx: TaskContext) -> int:
     _eq("then the console", back["view"], None)
 
     # The tabs: 1 to 5 show each, Esc goes back to the console; the
-    # Invocation tab redacts what may be a secret.
+    # Details tab redacts what may be a secret.
     tabs = _screen(ctx, ["x"], inv = {"options_parsed": struct(explicit_cmd_line = ["--remote_header=Authorization=Bearer abc", "--action_env=TOKEN=zzz", "--remote_cache=grpcs://u:p@host", "--define=API_TOKEN=d1", "--test_arg=--password=t1", "--copt=-DKEY=c1", "--define=mode=fast", "--test_arg=--password", "--test_arg=hunter2", "--test_arg=--token x9", "--google_default_credentials", "//keep:me", "--test_arg=--token", "--copt=-Ikept", "--test_arg=after", "--bes_header=Cookie=sess1", "//..."], explicit_startup_options = [])})
     on_key(tabs, "4", 10)
     shown = _visible(render(tabs, 100, 40))
-    _eq("the invocation tab, its secrets hidden", ("Flags given" in shown, "abc" in shown, "zzz" in shown, "u:p@" in shown, "--action_env=TOKEN=<REDACTED>" in shown), (True, False, False, False, True))
+    _eq("the details tab, its secrets hidden", ("Explicit command line" in shown, "abc" in shown, "zzz" in shown, "u:p@" in shown, "--action_env=TOKEN=<REDACTED>" in shown), (True, False, False, False, True))
     _eq("a secret's setting inside a flag's value hidden", [w in shown for w in ("d1", "t1", "c1", "--define=API_TOKEN=<REDACTED>", "--define=mode=fast")], [False, False, False, True, True])
     _eq("a secret's value in the next argument hidden", [w in shown for w in ("hunter2", "x9", "sess1", "--test_arg=<REDACTED>", "//keep:me", "--copt=-Ikept", "--test_arg=after")], [False, False, False, True, True, True, True])
     on_key(tabs, "3", 10)
     _eq("metrics", "Actions" in _visible(render(tabs, 100, 40)), True)
-    for tab in ("metrics", "invocation", "failures"):
-        on_key(tabs, str(1 + ["console", "failures", "metrics", "invocation", "tips"].index(tab)), 10)
+    for tab in ("metrics", "details", "failures"):
+        on_key(tabs, str(1 + ["console", "failures", "metrics", "details", "tips"].index(tab)), 10)
         render(tabs, 100, 40)
         widths = [text_width(_visible(r)) for r in tabs["frame"]]
         _eq("every row of %s as wide as the screen" % tab, [_visible(r) for r in tabs["frame"][1:] if r and text_width(_visible(r)) != 100], [])
@@ -2307,15 +2422,15 @@ def _impl(ctx: TaskContext) -> int:
     _eq("Shift+Tab goes back", tabs["tab"], "failures")
     render(tabs, 100, 40)
     spans = tabs["tab_spans"]
-    _eq("the tabs stay in order", [t for _, _, t in spans], ["console", "failures", "metrics", "invocation", "tips"])
+    _eq("the tabs stay in order", [t for _, _, t in spans], ["console", "failures", "metrics", "details", "tips"])
     on_key(tabs, "mouse-move:%d:%d" % (spans[3][0] + 1, tabs["tab_row"]), 10)
     col, row = tabs["hover"]
-    _eq("the pointer over a tab", [t for a, b, t in spans if a <= col and col < b and row == tabs["tab_row"]], ["invocation"])
+    _eq("the pointer over a tab", [t for a, b, t in spans if a <= col and col < b and row == tabs["tab_row"]], ["details"])
     if _role("hover") not in render(tabs, 100, 40):
         fail("render: the tab under the pointer is lit")
     on_key(tabs, "mouse-press:%d:%d" % (spans[3][0] + 1, tabs["tab_row"]), 10)
     on_key(tabs, "mouse-release:%d:%d" % (spans[3][0] + 1, tabs["tab_row"]), 10)
-    _eq("a click takes a tab", tabs["tab"], "invocation")
+    _eq("a click takes a tab", tabs["tab"], "details")
 
     # A peek open as a test's summary arrives; a status
     # value under a secret's name; a pointer moving keeps nothing from
@@ -2325,7 +2440,7 @@ def _impl(ctx: TaskContext) -> int:
     note_event(peeked, "test_summary", struct(label = "//t:a", configuration = None), struct(run_count = 1, shard_count = 0), False)
     refresh_test_view(peeked, struct(kind = "test_summary", id = struct(label = "//t:a", configuration = None), payload = struct(run_count = 1, shard_count = 0)))
     status = _screen(ctx, ["x"], inv = {"workspace_status": struct(item = [struct(key = "STABLE_API_TOKEN", value = "tok-123")])})
-    _eq("a status value under a secret's name", "tok-123" in "\n".join([_visible(l) for l in invocation_lines(status)]), False)
+    _eq("a status value under a secret's name", "tok-123" in "\n".join([_visible(l) for l in details_lines(status)]), False)
     _eq("a minified line is left plain", highlightable(["x" * 5000]), False)
     _eq("ordinary lines are highlighted", highlightable(["x = 1"] * 100), True)
     _eq("never a file:// link", open_in_editor(dict(_screen(ctx, ["x"]), io = struct(editor_url = lambda p, line, format: "file://" + p, editors = lambda: [], editor = lambda: ("vscode", "VS Code"))), "/tmp/x.command").startswith("no editor"), True)
@@ -2472,7 +2587,7 @@ def _impl(ctx: TaskContext) -> int:
     add_lines(tall, ["INFO: " + "--flag " * 600] + ["line %d" % i for i in range(90)])
     on_key(tall, "K", 10)
     tall_rows = _visible(render(tall, 120, 40)).split("\n")
-    tab_row = [i for i, r in enumerate(tall_rows) if "Console" in r and "Invocation" in r][0]
+    tab_row = [i for i, r in enumerate(tall_rows) if "Console" in r and "Details" in r][0]
     _eq("the oldest line first at the top", tall_rows[tab_row + 1][:14], "│ the oldest  ")
 
     # Coloured rows as wide as the plain ones: a tab as two spaces, U+FE0F
@@ -2851,6 +2966,7 @@ def _impl(ctx: TaskContext) -> int:
     _narrow_failure_rows(ctx)
     _frame_order(ctx)
     _hold_burst(ctx)
+    _details(ctx)
     print("dashboard_test.axl: OK")
     return 0
 

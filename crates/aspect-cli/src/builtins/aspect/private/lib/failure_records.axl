@@ -287,15 +287,21 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
 def collect_event(state: dict, event) -> None:
     """Gather one build event into `state` as the failure summary and the
     Failures list read it, the same in the plain console, the Dashboard and
-    the replay test: the invocation's own events (`_INVOCATION_KINDS`), the
-    counts (`count_event`), the failures (`note_event`) and the root
-    causes (`note_blocked`). An event is Aborted when its payload is (the
-    fake events of the tests say so as `payload_kind`)."""
+    the replay test: the invocation's own events (`_INVOCATION_KINDS`; the
+    canonical command line, `canonical_command_line`, and the target
+    patterns, `patterns`, from their events' ids), the counts
+    (`count_event`), the failures (`note_event`) and the root causes
+    (`note_blocked`). An event is Aborted when its payload is (the fake
+    events of the tests say so as `payload_kind`)."""
     kind = event.kind
     event_id, payload = bes_get(event, "id"), bes_get(event, "payload")
     aborted = (bes_get(event, "payload_kind") or type(payload)) == "aborted"
     if kind in _INVOCATION_KINDS:
         state["inv"][kind] = payload
+    elif kind == "structured_command_line" and str(bes_get(payload, "command_line_label", "") or "") == "canonical":
+        state["inv"]["canonical_command_line"] = payload
+    elif kind == "pattern_expanded":
+        state["inv"]["patterns"] = state["inv"].get("patterns", []) + [str(p) for p in (bes_get(event_id, "pattern") or [])]
     count_event(state["counts"], kind, event_id, payload, aborted)
     note_event(state, kind, event_id, payload, aborted)
     note_blocked(state, event)
@@ -555,6 +561,7 @@ def new_counts() -> dict:
         "spawn_hits": 0,
         "runners": {},
         "log_actions": {},
+        "log_runners": {},
         "log_kinds": {"ran": 0, "disk": 0, "remote": 0},
     }
 
@@ -569,7 +576,9 @@ def count_spawn(counts: dict, spawn) -> None:
     where any of its spawns ran (a retried test's attempts are one
     action's spawns), and was a disk or remote hit only where every spawn
     was a hit (the first one's cache, where they differ). A spawn with no
-    output is an action of its own."""
+    output is an action of its own. An action named by a path (an output
+    not created, a test's log) keeps its spawns by runner (`log_runners`),
+    which a failed action's are told by (`failed_runners`)."""
     counts["spawns"] += 1
     hit = bool(bes_get(spawn, "cache_hit", False))
     if hit:
@@ -585,6 +594,9 @@ def count_spawn(counts: dict, spawn) -> None:
     elif type(key) != "string" or not key:
         kinds[kind] += 1
         return
+    if type(key) == "string":
+        runners = counts.setdefault("log_runners", {}).setdefault(key, {})
+        runners[runner] = runners.get(runner, 0) + 1
     was = counts["log_actions"].get(key)
     if was == None:
         counts["log_actions"][key] = kind
@@ -779,7 +791,7 @@ def build_succeeded(inv: dict) -> bool:
     finished = inv.get("build_finished")
     return finished != None and str(bes_get(bes_get(finished, "exit_code"), "name", "") or "") == "SUCCESS"
 
-# The build events the Invocation and Metrics tabs read.
+# The build events the Details and Metrics tabs read.
 _INVOCATION_KINDS = ["build_started", "options_parsed", "workspace_status", "build_metadata", "build_finished", "build_metrics"]
 
 def _log_paths(state: dict, record: dict) -> list:

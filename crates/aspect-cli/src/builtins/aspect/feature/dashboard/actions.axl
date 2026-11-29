@@ -658,12 +658,36 @@ def _logged_kinds(counts: dict, failures: list) -> dict:
     actions = counts.get("log_actions") or {}
     seen = {}
     for f in failures:
-        key = f.output.rpartition("/")[0] + "/test.xml" if f.mnemonic == "TestRunner" and f.output.endswith("/test.log") else f.output
+        key = _log_key(f)
         kind = actions.get(key)
         if kind and key not in seen:
             seen[key] = True
             kinds[kind] -= 1
     return kinds
+
+def _log_key(failure) -> str:
+    """The key a failed action's spawns have in the execution log
+    (`count_spawn`): its primary output, or, a test's, the `test.xml`
+    beside its `test.log`."""
+    if failure.mnemonic == "TestRunner" and failure.output.endswith("/test.log"):
+        return failure.output.rpartition("/")[0] + "/test.xml"
+    return failure.output
+
+def failed_runners(counts: dict) -> dict:
+    """The failed actions' spawns by runner, from the execution log
+    (`log_runners`), each action once; a failed action the log has no
+    spawn of under its key (`_log_key`) adds none."""
+    by_runner = {}
+    seen = {}
+    logged = counts.get("log_runners") or {}
+    for f in counts.get("action_failures") or []:
+        key = _log_key(f)
+        if key in seen:
+            continue
+        seen[key] = True
+        for runner, n in (logged.get(key) or {}).items():
+            by_runner[runner] = by_runner.get(runner, 0) + n
+    return by_runner
 
 def _published_split(state: dict, split: dict, done: int) -> dict:
     """`action_split` while a build runs with every action it executes
@@ -1309,9 +1333,12 @@ def action_lines(state: dict) -> list:
     and its cache hits, each kind under its glyph with what makes it up
     (the runners' spawns that ran or were cached, `BuildMetrics`' at the
     end and the execution log's while it runs; the internal actions'
-    mnemonics, said to be some where they do not sum), each in one column
-    and none of a kind there is none of; Bazel's action cache with why it
-    missed, and the execution log's spawns."""
+    mnemonics, and how many of them it does not name), each in one column
+    and none of a kind there is none of; the failed actions' spawns by
+    runner, from the execution log (`failed_runners`); a cache's hits on
+    their row, its spawns beside them where they differ; under the local
+    action cache, Bazel's action cache's misses by reason; then the
+    execution log's spawns."""
     c = state["counts"]
     inv = state.get("inv") or {}
     summary = bes_get(inv.get("build_metrics"), "action_summary")
@@ -1338,46 +1365,59 @@ def action_lines(state: dict) -> list:
         if mnemonic in _INTERNAL_MNEMONICS:
             kinds[mnemonic] = bes_get(data, "actions_executed", 0) or 0
     spawns = lambda n: _counts("%d spawn" + ("" if n == 1 else "s"), n)
+    by_cache = {
+        "disk": {k: n for k, n in runners.items() if k == "disk cache hit"},
+        "remote": {k: n for k, n in runners.items() if _cache_runner(k) and k != "disk cache hit"},
+    }
     under = {
         "ran": [(name, spawns(n)) for name, n in _by_count({k: n for k, n in runners.items() if not _cache_runner(k)})],
-        "disk": [(name, spawns(n)) for name, n in _by_count({k: n for k, n in runners.items() if k == "disk cache hit"})],
-        "remote": [(name, spawns(n)) for name, n in _by_count({k: n for k, n in runners.items() if _cache_runner(k) and k != "disk cache hit"})],
+        "failed": [(name, spawns(n)) for name, n in _by_count(failed_runners(c))],
         "local": [("", "Bazel's local action cache said the outputs on disk were still valid" + ("; estimated while it runs" if split.get("estimated") else ""))],
         "internal": [(name, _thousands(n)) for name, n in _by_count(kinds)],
         "other": [("", "what Bazel's counts leave out of every kind")],
     }
+
+    # A cache's hits on their row: by runner where there are several, else
+    # its spawns beside the count only where they are not the same number.
+    beside = {}
+    for key, cache in by_cache.items():
+        if len(cache) > 1:
+            under[key] = [(name, spawns(n)) for name, n in _by_count(cache)]
+        elif cache and split[key] and list(cache.values())[0] != split[key]:
+            beside[key] = "from " + spawns(list(cache.values())[0])
 
     # The internal kinds Bazel names are only some of them.
     listed = 0
     for n in kinds.values():
         listed += n
     if split["final"] and kinds and listed < split["internal"]:
-        under["internal"].append(("", _counts("and %d more of kinds this list does not name", split["internal"] - listed)))
+        under["internal"].append(("unreported", _thousands(split["internal"] - listed)))
 
-    # Names and counts in columns, however long a mnemonic; a kind there is
-    # none of left out, as in Results.
-    parts = [p for p in action_parts(split) if p.count]
-    names = [len(p.words) + 2 for p in parts] + [len(name) + 2 for p in parts for name, _ in under.get(p.key, []) if name]
-    column = max([_COUNT_COLUMN] + [w + 1 for w in names])
-    for p in parts:
-        out.append("  " + ((_c(p.role) + p.glyph + _RESET) if p.role and p.glyph else (p.glyph or " ")) + " " + p.words + " " * (column - len(p.words)) + ("~" if p.how == "estimate" else "") + _thousands(p.count))
-        for name, value in under.get(p.key, []):
-            out.append(("    " + name + " " * (column - len(name)) + value) if name else "      " + _c("muted") + value + _RESET)
-
-    # Bazel's own action cache, and why it missed.
+    # Bazel's own action cache: its hits are the local row's count, its
+    # misses by reason under it (a reason newer than the CLI's protos reads
+    # as its number), the row shown for them where it hit nothing.
     stats = bes_get(summary, "action_cache_statistics")
-    if stats != None:
-        out.append("  action cache" + " " * (column + 2 - len("action cache")) + _counts("%d hits · %d misses", (bes_get(stats, "hits", 0) or 0, bes_get(stats, "misses", 0) or 0)))
+    misses = (bes_get(stats, "misses", 0) or 0) if stats != None else 0
+    if misses:
+        under["local"].append(("misses", _thousands(misses)))
         reasons = {}
         for miss in bes_get(stats, "miss_details", None) or []:
             n = bes_get(miss, "count", 0) or 0
             if n:
                 reasons[str(bes_get(miss, "reason", "") or "")] = n
-
-        # A reason newer than the CLI's protos reads as its number.
         for reason, n in _by_count(reasons):
-            why = ("reason " + reason) if reason.isdigit() else reason.lower().replace("_", " ")
-            out.append("    " + why + " " * max(1, column - len(why)) + _thousands(n))
+            under["local"].append(("  " + (("reason " + reason) if reason.isdigit() else reason.lower().replace("_", " ")), _thousands(n)))
+
+    # Names and counts in columns, however long a mnemonic; a kind there is
+    # none of left out, as in Results.
+    parts = [p for p in action_parts(split) if p.count or (p.key == "local" and misses)]
+    names = [len(p.words) + 2 for p in parts] + [len(name) + 2 for p in parts for name, _ in under.get(p.key, []) if name]
+    column = max([_COUNT_COLUMN] + [w + 1 for w in names])
+    for p in parts:
+        count = ("~" if p.how == "estimate" else "") + _thousands(p.count)
+        out.append("  " + ((_c(p.role) + p.glyph + _RESET) if p.role and p.glyph else (p.glyph or " ")) + " " + p.words + " " * (column - len(p.words)) + count + ("   " + _c("muted") + beside[p.key] + _RESET if p.key in beside else ""))
+        for name, value in under.get(p.key, []):
+            out.append(("    " + name + " " * (column - len(name)) + value) if name else "      " + _c("muted") + value + _RESET)
     if c.get("spawns"):
         pct = c["spawn_hits"] * 100 // c["spawns"]
         out.append(_row_of("spawns", _counts("%d · %d from a cache (%d%%) · %d run", (c["spawns"], c["spawn_hits"], pct, c["spawns"] - c["spawn_hits"]))))

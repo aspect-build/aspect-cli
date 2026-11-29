@@ -773,13 +773,37 @@ def _actions_tests(ctx):
     _eq("one glyph a kind", len({g: 1 for g in ("█", "▓", "▒", "▌", "░", "╳", "○", "┈", "━", "─")}), 10)
 
     # Metrics: the done count and its cache hits, each kind with what
-    # makes it up, the action cache's misses by reason.
+    # makes it up, the action cache's misses by reason under the local
+    # action cache, its hits said once.
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(big)]
-    for want in ["done 9,301 actions · 611 cache hits (7%)", "█ ok 2,600", "darwin-sandbox 3,200 spawns", "▒ local action cache 611", "░ internal 2,390", "SourceSymlinkManifest 683", "╳ failed 2,000", "action cache 611 hits · 6,990 misses", "not cached 4,107", "digest mismatch 2,436", "actions created 9,500"]:
+    for want in ["done 9,301 actions · 611 cache hits (7%)", "█ ok 2,600", "darwin-sandbox 3,200 spawns", "▒ local action cache 611", "░ internal 2,390", "SourceSymlinkManifest 683", "╳ failed 2,000", "misses 6,990", "not cached 4,107", "digest mismatch 2,436", "actions created 9,500"]:
         _eq("Metrics has %r" % want, any([l.startswith(want) for l in lines]), True)
     _eq("Genrule is no internal kind", any(["Genrule" in l for l in lines]), False)
+    _eq("the misses under the local action cache, no block of their own", (lines.index("misses 6,990") - lines.index("▒ local action cache 611"), [l for l in lines if l.startswith("action cache")]), (2, []))
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(cached)]
-    _eq("remote and disk hits apart", ["remote cache hit 600 spawns" in lines, "disk cache hit 40 spawns" in lines], [True, True])
+    _eq("remote and disk hits apart, a row each", ["▓ disk 40" in lines, "remote 600" in lines, [l for l in lines if "cache hit " in l]], [True, True, []])
+
+    # A cache's hits on one row, its spawns beside them only where they
+    # are another number: the execution log's 2 actions from 4 spawns.
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(_real(ctx, "disk cache, one failing"))]
+    _eq("disk hits, as many spawns: one row", [l for l in lines if l.startswith("▓") or "cache hit " in l], ["▓ disk 6"])
+    multi = _screen(ctx, ["x"], building = False, done_total = (10, 10, False), exec_log_read = True, inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 10,
+        runner_count = [struct(name = "total", count = 12), struct(name = "disk cache hit", count = 4), struct(name = "darwin-sandbox", count = 8)],
+    ))})
+    multi["counts"]["log_kinds"] = {"ran": 8, "disk": 2, "remote": 0}
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(multi)]
+    _eq("disk hits and their spawns on one row", [l for l in lines if l.startswith("▓") or "cache hit " in l], ["▓ disk 2 from 4 spawns"])
+
+    # The failed actions' spawns by runner, from the execution log; one it
+    # has no spawn of adds none.
+    failing = _real(ctx, "keep_going")
+    count_spawn(failing["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/f0")]))
+    count_spawn(failing["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/f0")]))
+    count_spawn(failing["counts"], struct(cache_hit = False, runner = "linux-sandbox", outputs = [struct(type = "bazel-out/f1")]))
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(failing)]
+    at = lines.index("╳ failed 3")
+    _eq("the failed actions' runners under them", lines[at + 1:at + 3], ["darwin-sandbox 2 spawns", "linux-sandbox 1 spawn"])
     mid["counts"]["runners"] = {"darwin-sandbox": 200, "remote cache hit": 1100}
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(mid)]
     _eq("mid-build Metrics", ["done 3,830 of 8,563" in lines, "darwin-sandbox 200 spawns" in lines, "? unreported 2,530" in lines], [True, True, True])
@@ -796,8 +820,8 @@ def _actions_tests(ctx):
     _eq("one spawn", any(["a-remarkably-long-runner-name-here 1 spawn" == " ".join(l.split()) for l in lines]), True)
     counts_at = [l.rfind(" ") for l in lines if l.startswith("  █ ok") or "a-remarkably-long" in l]
     _eq("in one column", len(counts_at) == 2 and lines[[i for i, l in enumerate(lines) if "a-remarkably-long" in l][0]].index("1 spawn") == [l for l in lines if l.startswith("  █ ok")][0].rindex("1"), True)
-    _eq("no cache row", [l for l in lines if l.startswith("  ▓") or l.startswith("  ▒")], [])
-    _eq("internal kinds partial", any(["and 1 more of kinds this list does not name" in l for l in lines]), True)
+    _eq("no disk row; the local one for its misses alone", [" ".join(l.split()) for l in lines if l.startswith("  ▓") or l.startswith("  ▒") or "misses" in l], ["▒ local action cache 0", "misses 2"])
+    _eq("internal kinds partial: the rest unreported", [" ".join(l.split()) for l in lines if "unreported" in l], ["unreported 1"])
 
     # Results on a short terminal: the critical path goes before the
     # failures' row does; the tests' running and pending stay.

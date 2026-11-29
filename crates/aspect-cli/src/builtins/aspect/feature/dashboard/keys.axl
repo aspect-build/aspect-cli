@@ -82,7 +82,7 @@ def keys_row(state: dict, cols: int) -> str:
         return _fit(" ↑↓ PgUp PgDn scroll · any other key closes", cols)
     if state.get("note") and (state.get("note_until") == None or _clock(state) < state["note_until"]):
         return _fit(" " + state["note"], cols)
-    if state.get("tab") in ("metrics", "invocation"):
+    if state.get("tab") in _PICKED_TABS:
         return _fit(" ↑↓ scroll · Tab next tab · Esc back · q " + ("leave" if state["ended"] else "cancel") + " · ? keys", cols)
     if state.get("tab") == "tips" and state["view"] == None:
         tips = _shown_tips(state)
@@ -166,7 +166,7 @@ def _bar_closed(state: dict) -> bool:
     return not state["search"]["open"]
 
 def _in_list_tab(state: dict) -> bool:
-    return state.get("tab") in ("metrics", "invocation") and state["view"] == None
+    return state.get("tab") in _PICKED_TABS and state["view"] == None
 
 def _over_actions(state: dict) -> bool:
     at = state.get("actions_at")
@@ -538,12 +538,12 @@ def _documented(keys: str, text: str, group: str, shown = _always) -> _Key:
 
 KEYS = [
     _key(["ctrl-l"], _always, _k_redraw, help = ("^L", "redraw the screen"), group = "Screen", early = True),
-    _key(["1", "2", "3", "4", "5"], _bar_closed, _k_tab_number, help = ("1-5", "a tab: console, failures, metrics, invocation, tips"), group = "Screen"),
-    _key(["tab", "shift-tab"], _bar_closed, _k_tab_cycle, help = ("Tab  ⇧Tab", "the next or previous tab: console, failures, metrics, invocation, tips (or click one)"), group = "Screen"),
+    _key(["1", "2", "3", "4", "5"], _bar_closed, _k_tab_number, help = ("1-5", "a tab: console, failures, metrics, details, tips"), group = "Screen"),
+    _key(["tab", "shift-tab"], _bar_closed, _k_tab_cycle, help = ("Tab  ⇧Tab", "the next or previous tab: console, failures, metrics, details, tips (or click one)"), group = "Screen"),
     _key(["p"], _always, _k_panes, help = ("p", "the build panes open or folded, and back"), group = "Screen", note = lambda s: ("build panes open · p folds them" if _panes_shown(s) else "build panes folded · p opens them") if _built(s) else "no build panes yet: p opens them once a build runs"),
     _key(["up", "k", "down", "j", "s"], _tips_listed, _k_tips, help = ("s", "in Tips, ↑↓ choose a tip and s silences it on this machine, or undoes it"), group = "Failures", shown = lambda s: s.get("tab") == "tips" or _tips_count(s) > 0),
     _key(["wheel-up", "wheel-down"], _over_actions, _k_actions_wheel),
-    _key(["<", ">"], lambda s: s.get("tab") in _PICKED_TABS and s["view"] == None, _k_pick_build, help = ("<  >", "in Metrics and Invocation, the previous or next build"), group = "Screen", shown = lambda s: len(s.get("builds", [])) > 0),
+    _key(["<", ">"], lambda s: s.get("tab") in _PICKED_TABS and s["view"] == None, _k_pick_build, help = ("<  >", "in Metrics and Details, the previous or next build"), group = "Screen", shown = lambda s: len(s.get("builds", [])) > 0),
     _key(["K", "home", "J", "end", "up", "k", "wheel-up", "down", "j", "wheel-down", "pageup", "pagedown", "b", " ", "u", "d"], _in_list_tab, _k_tab_scroll),
     _key(["esc"], _always, _k_esc, help = ("Esc", "back a crumb: a file to the log it was opened from, a log to its tab; a tab to the console"), group = "Leave", row = lambda s: ["Esc back"] if s["view"] != None else []),
     _key(["a"], _has_other_list, _k_other_list, help = ("a", "the list: failures, or actions that wrote output"), group = "Failures", row = _row_other_list, note = lambda s: "actions that wrote output listed · a lists the failures" if s.get("list") == "actions" else "failures listed · a lists the actions that wrote output"),

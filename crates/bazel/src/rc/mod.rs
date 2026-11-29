@@ -56,6 +56,10 @@ use thiserror::Error;
 /// The synthetic `Bazelrc::sources` entry caller-supplied flags are attributed to.
 const COMMAND_LINE_SOURCE: &str = "<command line>";
 
+/// A flag and where it comes from, as [`Bazelrc::origins`] gives it: `(flag,
+/// rc file, line)`, the file `""` and the line 0 for a caller-supplied flag.
+pub type FlagOrigin = (String, String, usize);
+
 /// A single option value parsed from a bazelrc file.
 #[derive(Debug, Clone, Default)]
 pub struct RcOption {
@@ -73,6 +77,11 @@ pub struct RcOption {
     /// opaque string (e.g. `">=8.0.0"`, `"~8"`); version evaluation is left to
     /// the caller.
     pub version_condition: Option<String>,
+    /// The line that defined this option: the `Bazelrc::sources` index of its
+    /// rc file and its 1-based line there, kept through `expand_configs`,
+    /// which re-files `command` and `source_index`. `None` for a
+    /// caller-supplied flag.
+    pub origin: Option<(usize, usize)>,
 }
 
 /// Caller-supplied flags become synthetic rc entries under the section each
@@ -651,6 +660,7 @@ impl Bazelrc {
                 command: "always".to_owned(),
                 source_index,
                 version_condition: version_condition.map(|s| s.to_owned()),
+                origin: None,
             });
     }
 
@@ -670,6 +680,7 @@ impl Bazelrc {
             for opt in opts {
                 let mut opt = opt.clone();
                 opt.source_index += offset;
+                opt.origin = opt.origin.map(|(source, line)| (source + offset, line));
                 bucket.push(opt);
             }
         }
@@ -720,6 +731,61 @@ impl Bazelrc {
             .chain(regular.into_iter().map(|(v, _)| v))
             .collect();
         Ok((self.invocation_startup_flags(), command_flags))
+    }
+
+    /// Where each flag `command` runs with under this bazelrc comes from, in the
+    /// order [`resolve_for_command`](Self::resolve_for_command) gives them to
+    /// Bazel: `(startup, flags)`, each a list of `(flag, path, line)`, `path`
+    /// the rc file whose line `line` defined it, or `("", 0)` for a flag the
+    /// caller supplied (the `--ignore_all_rc_files` this bazelrc adds too). A
+    /// two-token rc entry is one flag, `--name=value`, as Bazel is given it.
+    pub fn origins(&self, command: &str) -> anyhow::Result<(Vec<FlagOrigin>, Vec<FlagOrigin>)> {
+        let origin_of = |opt: &RcOption, value: String| -> FlagOrigin {
+            match opt.origin {
+                Some((source, line)) => match self.sources.get(source) {
+                    Some(path) if path.as_path() != Path::new(COMMAND_LINE_SOURCE) => {
+                        (value, path.display().to_string(), line)
+                    }
+                    _ => (value, String::new(), 0),
+                },
+                None => (value, String::new(), 0),
+            }
+        };
+        let mut startup: Vec<FlagOrigin> = self
+            .startup_flags
+            .iter()
+            .map(|flag| (flag.clone(), String::new(), 0))
+            .collect();
+        startup.extend(
+            self.raw_options("startup")
+                .iter()
+                .filter(|o| self.version_condition_holds(&o.version_condition))
+                .map(|o| origin_of(o, o.value.clone())),
+        );
+        startup.push(("--ignore_all_rc_files".to_owned(), String::new(), 0));
+
+        // In `partition_expand_all`'s order: the default overrides, then the
+        // caller's literal flags.
+        let opts = self.applicable_options(command, None)?;
+        let mut overrides = Vec::new();
+        let mut literal = Vec::new();
+        let mut i = 0;
+        while i < opts.len() {
+            let opt = &opts[i];
+            if opt.section() == "common" || !self.is_command_line(opt) {
+                let mut value = opt.value.clone();
+                if let Some(next) = opts.get(i + 1).filter(|next| is_two_token_pair(opt, next)) {
+                    value = format!("{}={}", opt.value, next.value);
+                    i += 1;
+                }
+                overrides.push(origin_of(opt, value));
+            } else {
+                literal.push(origin_of(opt, opt.value.clone()));
+            }
+            i += 1;
+        }
+        overrides.extend(literal);
+        Ok((startup, overrides))
     }
 
     /// Whether `opt` is caller-supplied (synthetic source `"<command line>"`)
@@ -1447,6 +1513,25 @@ fn runcommand_methods(registry: &mut starlark::environment::MethodsBuilder) {
             .into_iter()
             .map(|v| eval.heap().alloc(v))
             .collect())
+    }
+
+    /// Where each flag `command` runs with comes from, in the order Bazel is
+    /// given them: `(startup, flags)`, each a list of `(flag, path, line)`,
+    /// `path` the rc file whose line `line` (from 1) defined the flag, or
+    /// `("", 0)` for one the caller supplied. A two-token rc entry is one
+    /// flag, `--name=value`.
+    fn origins<'v>(
+        this: &Bazelrc,
+        #[starlark(require = named)] command: String,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<(Vec<Value<'v>>, Vec<Value<'v>>)> {
+        let (startup, flags) = this.origins(&command)?;
+        let alloc = |eval: &mut Evaluator<'v, '_, '_>, list: Vec<FlagOrigin>| -> Vec<Value<'v>> {
+            list.into_iter()
+                .map(|(flag, path, line)| eval.heap().alloc((flag, path, line as i32)))
+                .collect()
+        };
+        Ok((alloc(eval, startup), alloc(eval, flags)))
     }
 
     /// Options applicable to `command` without expanding `--config=`. Each item
@@ -2415,6 +2500,91 @@ mod tests {
     }
 
     #[test]
+    fn origins_name_each_flags_rc_line_in_the_order_bazel_is_given_them() {
+        let ws = make_workspace();
+        fs::write(
+            ws.path().join(".bazelrc"),
+            "# a comment\nstartup --max_idle_secs=1200\nbuild --jobs 4 \\\n  --verbose_failures\nbuild:ci --keep_going\nimport %workspace%/user.bazelrc\n",
+        )
+        .unwrap();
+        fs::write(
+            ws.path().join("user.bazelrc"),
+            "\ncommon --announce_rc=false\n",
+        )
+        .unwrap();
+        let mut startup: Vec<&str> = ISOLATE.to_vec();
+        startup.push("--host_jvm_args=-Xmx1g");
+        let rc =
+            Bazelrc::new(ws.path(), &startup, &flags(&["--config=ci", "--color=yes"])).unwrap();
+        let main = ws
+            .path()
+            .join(".bazelrc")
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string();
+        let user = ws
+            .path()
+            .join("user.bazelrc")
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string();
+        let o = |flag: &str, path: &str, line: usize| (flag.to_owned(), path.to_owned(), line);
+
+        let (startup_origins, flag_origins) = rc.origins("build").unwrap();
+        assert_eq!(
+            startup_origins,
+            vec![
+                o("--nosystem_rc", "", 0),
+                o("--nohome_rc", "", 0),
+                o("--host_jvm_args=-Xmx1g", "", 0),
+                o("--max_idle_secs=1200", &main, 2),
+                o("--ignore_all_rc_files", "", 0),
+            ]
+        );
+        // A config's option keeps the line that defined it, though it is
+        // given as the caller's request was.
+        assert_eq!(
+            flag_origins,
+            vec![
+                o("--announce_rc=false", &user, 2),
+                o("--jobs=4", &main, 3),
+                o("--verbose_failures", &main, 3),
+                o("--keep_going", &main, 5),
+                o("--color=yes", "", 0),
+            ]
+        );
+
+        // The same flags, in the same order, as Bazel is given them.
+        let (resolved_startup, resolved) = rc.resolve_for_command("build").unwrap();
+        let unwrapped: Vec<String> = resolved
+            .iter()
+            .map(|f| match f.strip_prefix("--default_override=0:") {
+                Some(rest) => rest
+                    .split_once('=')
+                    .map(|(_, flag)| flag.to_owned())
+                    .unwrap(),
+                None => f.clone(),
+            })
+            .collect();
+        assert_eq!(
+            unwrapped,
+            flag_origins
+                .iter()
+                .map(|(f, _, _)| f.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            resolved_startup,
+            startup_origins
+                .iter()
+                .map(|(f, _, _)| f.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn take_flag_takes_every_form_of_one_value_and_nothing_else() {
         let strs = |s: &[&str]| s.iter().map(|f| f.to_string()).collect::<Vec<_>>();
         let (kept, found) = take_flag(
@@ -2538,6 +2708,7 @@ import {}
                 command: key.to_string(),
                 source_index: *source_index,
                 version_condition: None,
+                origin: None,
             });
         }
         Bazelrc {

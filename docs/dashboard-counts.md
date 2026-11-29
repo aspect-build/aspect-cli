@@ -33,7 +33,7 @@ AXL paths are under `crates/aspect-cli/src/builtins/aspect/`.
 | `BuildFinished` | the exit code's name | at the end |
 | `BuildMetrics` | `action_summary`: `actions_executed`, `runner_count`, `action_cache_statistics.hits`, `actions_created`; for Metrics also the misses, their reasons and `action_data` | at the end, after `BuildFinished` |
 | The console's progress area (`build.output_feed()`) | the `[n / m]` status line, the `Analyzing:` line, the running actions, `3 / 9 tests` | live, every frame (about 100 ms) |
-| The compact execution log (`ExecLogHook`) | each spawn's runner, `cache_hit` and first output; the path of each file under `/testlogs/` | live, as entries come, drained to its end before the build ends |
+| The compact execution log (`ExecLogHook`) | each spawn's runner, `cache_hit` and first output, and, for an action named by a path, its spawns by runner (`log_runners`); the path of each file under `/testlogs/` | live, as entries come, drained to its end before the build ends |
 | The collected errors (a `bazel.output.collect_errors()` stage, `build.output_collected_errors()`) | the `ErrorCollector`'s blocks (`error`, `from`, `tail`), each `ERROR:` header's `location`, `message`, `coloured`, `boilerplate` and `body`; `not_kept`, `froms_not_kept`, `stdout`, `color`, `relay_cap` | once the console has ended |
 | Logs on disk | a failed action's stderr and stdout (the task history's copy first, `kept_action_log`), a test's `test.log`, Bazel's raw console log (`build.output_log`) | read when an excerpt or a tie needs them |
 
@@ -63,7 +63,7 @@ test's first in the output tree, at the path its summary gives
 ## The Actions row
 
 The Results pane shows the actions of the build `<` and `>` pick in the
-Metrics and Invocation tabs, the newest unless one was picked (`build_view`).
+Metrics and Details tabs, the newest unless one was picked (`build_view`).
 The bar above the panes draws the same parts, and the Metrics tab lists them
 with what makes up each (`action_lines`). Every part is in one unit, Bazel's
 actions.
@@ -203,6 +203,45 @@ its count and every part given at least a cell while one can be spared. A
 failed build with no failed action and nothing left undone gets one `─` cell,
 never a full bar. With an execution log of your own, the done count is one `━`
 segment until the build ends.
+
+### Metrics' Actions table
+
+The Metrics tab lists the same parts, each with what makes it up
+(`action_lines`), the counts as above:
+
+```
+Actions
+  done                    8,555 actions · 8,467 cache hits (99%)
+  █ ok                    31
+    darwin-sandbox        31 spawns
+  ╳ failed                1
+    darwin-sandbox        1 spawn
+  ▒ local action cache    8,465
+      Bazel's local action cache said the outputs on disk were still valid
+    misses                90
+      digest mismatch     87
+      unconditional execution 2
+      not cached          1
+  ▓ disk                  2
+  ░ internal              56
+    RunfilesTree          29
+    unreported            1
+  spawns                  34 · 2 from a cache (5%) · 32 run
+  actions created         16,226
+```
+
+- **`ok`:** its runners' spawns, `runner_count`'s at the end (which counts no
+  failed spawn), the execution log's while it runs.
+- **`failed`:** the failed actions' spawns by runner, from the execution log,
+  each action found by the key `_logged_kinds` uses (`failed_runners`); one the
+  log has no spawn of adds none.
+- **`local`:** the action cache's misses, by `miss_details` reason, under it;
+  its hits are the row's count. The row shows at 0 where the cache hit nothing
+  but missed.
+- **`disk`, `remote`:** one row, the cache's spawns beside the count only where
+  they are another number (`from 4 spawns`); by runner where a cache has several.
+- **`internal`:** `action_data`'s internal mnemonics, then, where they sum to
+  less, the rest as `unreported`.
 
 ## The Tests row
 
@@ -386,6 +425,27 @@ Results pane's `Failed` row count the entries but a flaky test's and an
 interrupted build's mark, and the blocked targets. While the
 build runs the entries have no console ties, so no location: those come when it
 ends.
+
+## The Details tab
+
+Details lays the build out as the Aspect Web UI's Details tab does, from its
+events and nothing else (`details_lines`): `BuildFinished`'s status and exit
+code, `BuildStarted`'s uuid, start time, version, command, directories and
+server pid, the end time and the elapsed time between them, the target patterns
+(from the `pattern_expanded` events' ids), the workspace status and build
+metadata, `OptionsParsed`'s explicit command line, and its parsed startup and
+command options, each with where it comes from (`_sourced`):
+
+| Shown | When |
+|---|---|
+| `~/.bazelrc:15`, `./.bazelrc:3` | The CLI resolved the option from that rc file's line (`Bazelrc.origins`, the line kept through `--config` expansion) |
+| `aspect` | On the command line the CLI ran Bazel with: a flag given to the CLI, its config's or a feature's, or the CLI's own |
+| `default`, `module resolution`, an rc file | What Bazel's canonical command line names as its source, but for the words that say only how the CLI passed it (`command line`, `client`, …) |
+| nothing | None of those ties exactly: Bazel's text differs from what the CLI passed (`--noannounce_rc` for `--announce_rc=false`) |
+
+Each list is matched from its end, an option taking the last entry with its
+text still untaken, so an option set in two rc files that Bazel lists once
+names the later line, the one Bazel took.
 
 ## Known limits
 

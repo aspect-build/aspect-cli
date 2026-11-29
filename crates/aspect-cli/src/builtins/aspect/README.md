@@ -304,7 +304,7 @@ The session can then run `aspect worktree release` itself. Without the `SessionS
 | `GitlabLintComments`     | [feature/gitlab_lint_comments.axl](feature/gitlab_lint_comments.axl)       | `enabled = True` (default); fires on `aspect lint` task updates when a GitLab MR context is detected (`CI_MERGE_REQUEST_IID` on GitLab CI, or the `ASPECT_GITLAB_*` overrides on Aspect Workflows runners on other hosts) | Posts `aspect lint` findings as inline GitLab MR diff discussions, with one-click suggestion blocks where a fix patch is available — the GitLab counterpart to `GithubLintComments`. Auth via the Aspect GitLab App token (`api` scope), same flow as `GitlabStatusComments`. |
 | `BuildkiteAnnotations`   | [feature/buildkite_annotations.axl](feature/buildkite_annotations.axl)     | `enabled = True` (default); requires `BUILDKITE` env    | Posts `buildkite-agent annotate --scope=job` annotations with a leading task pill. |
 | `ArtifactUpload`         | [feature/artifacts.axl](feature/artifacts.axl)                             | `args.upload_*` flags per-task                          | Uploads testlogs / build-failure logs / profile / BEP / execlog to the host CI; registers each URL via `artifacts.append`. |
-| `Dashboard`              | [feature/dashboard.axl](feature/dashboard.axl)                             | `--dashboard` (off by default); a terminal only, never CI or a coding agent | `build`, `test`, `lint`, `gazelle` and `format` in a live dashboard from their start: the task's console, each build's running actions and results (folded to a row once it ends), tabs for failures (logs, attempts, a peek at the source), metrics and the invocation; on exit the console and a summary go to the scrollback. Its colours come from the theme. |
+| `Dashboard`              | [feature/dashboard.axl](feature/dashboard.axl)                             | `--dashboard` (off by default); a terminal only, never CI or a coding agent | `build`, `test`, `lint`, `gazelle` and `format` in a live dashboard from their start: the task's console, each build's running actions and results (folded to a row once it ends), tabs for failures (logs, attempts, a peek at the source), metrics and the invocation's details; on exit the console and a summary go to the scrollback. Its colours come from the theme. |
 | `History`                | [feature/history.axl](feature/history.axl)                                 | `args.action_logs` / `args.test_logs`                    | Keeps builds' action logs and test logs (hard-linked), failed ones' by default, in the task history, with an index beside each (`actions.json`, `testlogs.json`). |
 | `WorktreePool`           | [feature/worktree_pool.axl](feature/worktree_pool.axl)                     | `args.max_slots` / `args.abandoned_grace_hours` / `args.max_idle_days` | Sizes the `aspect worktree` pool: the advisory slot limit, how long a stopped session's slot is kept before another `add` takes it back, and how long a free slot may go unused before `add` or `prune` deletes it. |
 | `BuildEvents`            | [feature/build_events.axl](feature/build_events.axl)                       | Always on; `args.max_retries` / `retry_min_delay` / `retry_max_buffer_bytes` / `timeout` / `max_event_bytes` | Retries, replay buffer and upload deadline for every BES backend the CLI streams to, and the size every event of a build streamed to one is held to (a failed action's command line is cut to fit). |
@@ -332,7 +332,7 @@ What it shows:
   the task's phase; once the task has ended, only what its ✔/✗ can't say
   (`interrupted`, `ended without a result`).
 - **Build panes**, while a build runs (`p` folds and opens them; each ended
-  build folds to a row; in Metrics or Invocation, `<`/`>` picks the build the
+  build folds to a row; in Metrics or Details, `<`/`>` picks the build the
   bar, Results and those tabs show):
   - a bar of the build's actions, one glyph per kind, its label
     `3,830 of 8,563+ actions` while it runs and
@@ -351,8 +351,13 @@ What it shows:
   successful action's output folded to a count), Failures (one row per
   entry of the failure summary, its excerpt under it; Enter opens its log,
   `]`/`[` steps the rows, `}`/`{` the attempts, shards and runs; `a` lists
-  the actions that wrote output), Metrics, Invocation (secrets redacted),
-  and Tips (`s` silences one in `~/.aspect/config.json`).
+  the actions that wrote output), Metrics (each kind of action with what
+  makes it up: runners, the action cache's misses, internal mnemonics),
+  Details (the invocation as the Aspect Web UI's Details tab lays it out:
+  status, times, directories, workspace status, the explicit command line,
+  and each parsed startup and command option with where it comes from, an
+  rc file's line, `aspect`, or Bazel's `default`; secrets redacted), and
+  Tips (`s` silences one in `~/.aspect/config.json`).
 
 Keys (`?` lists those that apply now): `↑`/`↓` or `k`/`j` scroll, the wheel
 three lines, `u`/`d` and Ctrl+`u`/`d` half a page, Page Up/Down, `b` and Space
@@ -360,7 +365,7 @@ a page, Shift+`K`/Home the top and Shift+`J`/End back to following; Tab and
 Shift+Tab cycle the tabs; Esc goes back a step. Ctrl+F or `/` searches with a
 regular expression (smart case unless Ctrl+T, whole words with Ctrl+B; Tab
 filters to the matches; `n`/`N` step). `e` shows every line, errors and
-warnings, or errors only; `w` cuts long lines rather than wrap them; Ctrl+O
+warnings, or errors only; `w` cuts long lines rather than wrap them (a log's and a peeked file's too); Ctrl+O
 unfolds every fold; `z` gives the console the whole screen. A click on a
 path peeks at the file, `o` opens it in your editor (`editor` in
 `~/.aspect/config.json`, or `--console:file-hyperlink-format`) and `O` picks
