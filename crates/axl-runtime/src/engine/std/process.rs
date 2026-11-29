@@ -330,7 +330,10 @@ fn terminal_stop(pid: u32) -> bool {
 /// stops with it, and nothing there undoes that. So a nested CLI's build, which Ctrl+Z stopped with that
 /// CLI, goes on once the CLI does. Looking ends with the returned watch
 /// ([`ClientStopWatch::end`], or dropping it), once the client is reaped,
-/// so a reused pid is never looked at. None where stops are not undone.
+/// so a reused pid is not looked at past then. One look may still fall
+/// between the reap and `end()`: a child of this process given the pid in
+/// that window, and stopped by the terminal, is continued, as this watch
+/// would continue the client. None where stops are not undone.
 #[cfg(unix)]
 pub(crate) fn watch_client_stops(client: u32) -> Option<ClientStopWatch> {
     if !WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) {
