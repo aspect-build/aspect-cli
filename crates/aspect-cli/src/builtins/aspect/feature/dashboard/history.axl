@@ -709,7 +709,8 @@ _WORKSPACE_CAP = 20
 _WORKSPACE_LEAST = 10
 
 # The least of the command cell left beside a re-run's `↻ <id>` (or all of
-# a shorter command), which is dropped before the command is cut below it.
+# a shorter command), never less than its label's last folder and name:
+# the marker is dropped before the label is cut below them.
 _RERUN_ROOM = 16
 
 def _row_cells(state: dict, row, now: int) -> dict:
@@ -860,7 +861,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             pieces.append((_fit(shown[c["workspace"]], plan["ws"]), "muted"))
         flags = kept(c)
         cut = command_w - marker_w(c)
-        if marker_w(c) and cut >= min(_RERUN_ROOM, _text_width(" ".join([c["label"]] + flags))):
+        if marker_w(c) and cut >= max(_text_width(_shortened(c["label"], 1)), min(_RERUN_ROOM, _text_width(" ".join([c["label"]] + flags)))):
             pieces += [(_fit(command_cell(c["label"], flags, cut), cut), ""), ("↻ " + c["rerun"], "muted")]
         else:
             pieces.append((_fit(command_cell(c["label"], flags, command_w), command_w), ""))

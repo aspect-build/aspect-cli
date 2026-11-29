@@ -1530,6 +1530,12 @@ def _test_child(ctx):
     open_history(again_state)
     again_row = [l for l in _visible(render(again_state, 140, 20)).split("\n") if "rrrr2222" in l]
     _eq("a re-run says which run it ran again, in its row and in show", (len(again_row) == 1 and "↻ 11112222" in again_row[0], "Re-run of 11112222-3333-4444-5555-666677778888" in show_lines(again_rec)), (True, True))
+    served = _record("rrrr3333", rerun_of = "0ffc7b02-3333-4444-5555-666677778888", argv = ["/bin/aspect", "build", "//services/api:serve"], bazel = [{"command": "build", "patterns": ["//services/api:serve"]}])
+    serve_state = _history_state(ctx, [served], standalone = True)
+    history_records(serve_state)
+    serve_state["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    cut = [w for w in range(40, 81) if "/api:serve" not in _visible(table_rows(serve_state, history_rows(serve_state), w, -1)[0])]
+    _eq("the marker goes before the label falls below its last folder and name", cut, [])
     _eq("nor in a row's command", command_cell(*(list(_command_parts(_record("x", argv = ["/bin/aspect", "build", "//...", "--task:id=x"]))) + [80])), "build //...")
     asked = _history_state(ctx, [_record("cmd11111", argv = ["/bin/aspect", "build", "//a", "--token", "<REDACTED>"])], standalone = True)
     _eq("shown as it runs again, from the runtime's redacted line, or None", (
