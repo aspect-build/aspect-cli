@@ -3,6 +3,8 @@
 //! points at; tests point it at this one.
 //!
 //! Verbs:
+//!   - `__stops_on_ctrl_z` — a job-control program's stand-in: SIGTSTP back
+//!     to its default, `ready`, two seconds, `finished`.
 //!   - `info <key>...`  — prints `key: value` lines; supports `server_pid`,
 //!     `release`, `output_base`. The pid printed defaults to the basil
 //!     process's own pid; tests can override via `BASIL_SERVER_PID` so a
@@ -102,6 +104,7 @@ fn main() {
         "info" => run_info(&args),
         "build" | "test" => run_build(&args, verb),
         "__async_bep_tail_writer" => run_async_bep_tail_writer(&args),
+        "__stops_on_ctrl_z" => run_stops_on_ctrl_z(),
         "" => {
             eprintln!("basil: no verb given");
             process::exit(2);
@@ -111,6 +114,22 @@ fn main() {
             process::exit(2);
         }
     }
+}
+
+/// `__stops_on_ctrl_z`: a program that takes Ctrl+Z back from being
+/// ignored, as a job-control program does: SIGTSTP to its default, then
+/// `ready`, two seconds, and `finished`, so a test can stop it in between
+/// and see whether it runs to its end.
+fn run_stops_on_ctrl_z() {
+    #[cfg(unix)]
+    // SAFETY: signal takes plain values; no other thread exists.
+    unsafe {
+        libc::signal(libc::SIGTSTP, libc::SIG_DFL);
+    }
+    println!("ready");
+    let _ = std::io::stdout().flush();
+    thread::sleep(Duration::from_secs(2));
+    println!("finished");
 }
 
 /// The Bazel release basil reports: `BASIL_RELEASE`, else 9.0.0.

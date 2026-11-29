@@ -179,9 +179,13 @@ rust_test(
     name = "history_browse_test",
     srcs = ["tests/history_browse.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/history_browse.rs",
-    data = [":aspect-cli"],
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
     },
     deps = [
         "//crates/axl-runtime",

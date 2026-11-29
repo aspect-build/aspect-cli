@@ -16,5 +16,6 @@ path = "src/main.rs"
 [dependencies]
 axl-proto = { path = "../axl-proto" }
 bazel = { path = "../bazel" }
+libc = "0.2"
 prost = "0.14.1"
 zstd = "0.13.3"

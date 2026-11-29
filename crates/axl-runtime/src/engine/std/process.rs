@@ -241,6 +241,19 @@ fn set_foreground(fd: std::os::fd::RawFd, pgrp: libc::pid_t) {
     }
 }
 
+/// Whether this process ignores Ctrl+Z (SIGTSTP), as a child run in the
+/// foreground of a task does ([`Command::foreground`]).
+#[cfg(unix)]
+fn ctrl_z_ignored() -> bool {
+    // SAFETY: sigaction with a null new action only reads the current one
+    // into the zeroed struct it is given.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut old) == 0
+            && old.sa_sigaction == libc::SIG_IGN
+    }
+}
+
 /// A foreground child's terminal and its modes from before it ran.
 #[cfg(unix)]
 type TakenTty = (std::os::fd::OwnedFd, Option<nix::sys::termios::Termios>);
@@ -894,7 +907,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// Ctrl+Z is ignored in it, and a stop it takes anyway (a program that
     /// installs its own handler for it, or a SIGSTOP) is undone while it is
     /// waited for: its group continued, the terminal its group's again, as
-    /// this task waits without job control and could not resume it later. A screen still held is given back
+    /// this task waits without job control and could not resume it later.
+    /// A child aspect-cli in it does the same for a child of its own that
+    /// stops (`aspect run`'s program). A screen still held is given back
     /// meanwhile, as for an interactive child, with no marker lines. Not
     /// with `interactive(True)` or `process_group(...)`: spawning so fails.
     /// Without a terminal, a child of a group of its own, piped and copied.
@@ -1068,14 +1083,14 @@ impl Child {
     /// first. Once it has exited, what it wrote is passed on in full, and an
     /// interactive one's screen taken again and its line written.
     fn wait(&self, timeout: Option<Duration>) -> std::io::Result<Option<process::ExitStatus>> {
-        let status = if self.holds_terminal() {
+        let status = if self.watches_stops() {
             {
                 let mut guard = self.inner.borrow_mut();
                 if let Some(child) = guard.as_mut() {
                     drop(child.stdin.take());
                 }
             }
-            children::wait_with(&self.bound, timeout, || self.poll_foreground())
+            children::wait_with(&self.bound, timeout, || self.poll_watched())
         } else {
             children::wait(&self.inner, &self.bound, timeout)
         };
@@ -1088,17 +1103,23 @@ impl Child {
         status
     }
 
-    /// Whether this is a foreground child still holding the terminal.
-    fn holds_terminal(&self) -> bool {
+    /// Whether a stop of this child is watched for while it is waited for
+    /// ([`Child::resume_if_stopped`]): a foreground child still holding the
+    /// terminal, or any child while this process ignores Ctrl+Z (it runs in
+    /// the foreground of a task that waits without job control, as a run
+    /// handed the terminal does), whose stop no shell would undo: one with
+    /// the terminal's streams, as `aspect run`'s program, takes the
+    /// terminal's Ctrl+Z with this process's group.
+    fn watches_stops(&self) -> bool {
         #[cfg(unix)]
-        return self.tty.borrow().is_some();
+        return self.tty.borrow().is_some() || ctrl_z_ignored();
         #[cfg(not(unix))]
         return false;
     }
 
-    /// One look at a foreground child: its status once reaped, after
-    /// [`Child::resume_if_stopped`].
-    fn poll_foreground(&self) -> std::io::Result<Option<process::ExitStatus>> {
+    /// One look at a child whose stops are watched: its status once reaped,
+    /// after [`Child::resume_if_stopped`].
+    fn poll_watched(&self) -> std::io::Result<Option<process::ExitStatus>> {
         let mut guard = self.inner.borrow_mut();
         let child = guard
             .as_mut()
@@ -1108,19 +1129,15 @@ impl Child {
         children::try_wait(child, &self.bound)
     }
 
-    /// A foreground child stopped (Ctrl+Z, which a child that installs its
-    /// own handler takes, or a SIGSTOP) is continued with its group, the
-    /// terminal its group's again: this task waits without job control and
-    /// has no way to resume it later, so the terminal would stay with a
-    /// stopped group that reads no key. Only a stop is looked for
-    /// (`waitid` with `WSTOPPED` alone), so an exit is never reaped here.
+    /// A child stopped (Ctrl+Z, which a child that installs its own
+    /// handler takes, or a SIGSTOP) is continued: a foreground one with its
+    /// group, the terminal its group's again; any other alone. This task waits without job control and has
+    /// no way to resume it later, so the terminal would stay with a stopped
+    /// program that reads no key. Only a stop is looked for (`waitid` with
+    /// `WSTOPPED` alone), so an exit is never reaped here.
     #[cfg(unix)]
     fn resume_if_stopped(&self, pid: u32) {
         use std::os::fd::AsRawFd;
-        let tty = self.tty.borrow();
-        let Some((tty, _)) = tty.as_ref() else {
-            return;
-        };
         // SAFETY: waitid fills the zeroed siginfo it is given; tcsetpgrp
         // and kill take plain values.
         unsafe {
@@ -1134,9 +1151,16 @@ impl Child {
             if found != 0 || info.si_pid() == 0 {
                 return;
             }
-            let group = pid as libc::pid_t;
-            set_foreground(tty.as_raw_fd(), group);
-            libc::kill(-group, libc::SIGCONT);
+            let pid = pid as libc::pid_t;
+            match self.tty.borrow().as_ref() {
+                Some((tty, _)) => {
+                    set_foreground(tty.as_raw_fd(), pid);
+                    libc::kill(-pid, libc::SIGCONT);
+                }
+                None => {
+                    libc::kill(pid, libc::SIGCONT);
+                }
+            }
         }
     }
 
@@ -1438,8 +1462,8 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
             anyhow::bail!("timeout_ms must not be negative: {timeout_ms}");
         }
         let status = if timeout_ms == 0 {
-            let status = if child.holds_terminal() {
-                child.poll_foreground()?
+            let status = if child.watches_stops() {
+                child.poll_watched()?
             } else {
                 let mut inner = child.inner.borrow_mut();
                 let inner = inner

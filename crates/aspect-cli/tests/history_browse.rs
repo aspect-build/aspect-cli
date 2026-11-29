@@ -957,13 +957,52 @@ fn a_stopped_foreground_child_is_continued() {
 #[cfg(unix)]
 #[test]
 fn ctrl_z_in_a_foreground_child_does_not_keep_the_terminal() {
-    let dir = with_task(&foreground_task(
-        r#"exec perl -e '$SIG{TSTP} = "DEFAULT"; $| = 1; print "ready\n"; sleep 2; print "finished\n"'"#,
+    let dir = with_task(&foreground_task(&format!(
+        "exec {} __stops_on_ctrl_z",
+        common::basil_bin()
+    )));
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "ready", 60);
+    type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "child 0", 30);
+    assert!(String::from_utf8_lossy(&seen).contains("finished"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// Ctrl+Z reaching a program a foreground child runs with the terminal's
+/// streams, as `aspect run` runs one under a run handed the terminal: the
+/// program, in the child's own group, stops alone, and the child
+/// aspect-cli, which ignores Ctrl+Z, continues it rather than wait on it
+/// for good.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_in_a_foreground_childs_program_does_not_keep_the_terminal() {
+    let dir = with_task(&format!(
+        r#"def _outer(ctx):
+    proc = ctx.std.process.command(ctx.std.env.current_exe()).arg("inner").foreground().spawn()
+    for _ in range(1200):
+        status = proc.try_wait(timeout_ms = 50)
+        if status != None:
+            print("child %r" % status.code)
+            return 0
+    return 1
+
+def _inner(ctx):
+    status = ctx.std.process.command({basil:?}).arg("__stops_on_ctrl_z").stdin("inherit").stdout("inherit").stderr("inherit").spawn().wait()
+    print("program %r" % status.code)
+    return 0
+
+t = task(implementation = _outer, summary = "x")
+inner = task(implementation = _inner, summary = "x")
+"#,
+        basil = common::basil_bin()
     ));
     let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
     let mut seen = Vec::new();
     see(&mut child, &got, &mut seen, "ready", 60);
     type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "program 0", 30);
     see(&mut child, &got, &mut seen, "child 0", 30);
     assert!(String::from_utf8_lossy(&seen).contains("finished"));
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
