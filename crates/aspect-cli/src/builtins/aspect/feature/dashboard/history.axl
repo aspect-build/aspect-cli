@@ -416,23 +416,41 @@ def _shortened(label: str, level: int) -> str:
     `level` 1 its last folder kept (`//examples/dashboard:demo` →
     `//…/dashboard:demo`), at 2 none (`//…:demo`); a target's name is never
     cut here."""
+    return _with_folders(label, 1 if level == 1 else 0)
+
+def _with_folders(label: str, kept: int) -> str:
+    """`label` with each target's package shortened in the middle to its
+    last `kept` folders (`//services/payments/api:image` at 2 →
+    `//…/payments/api:image`; at 0, `//…:image`); a package no longer
+    than that, and a target's name, left whole."""
     words = []
     for w in label.split(" "):
         package, colon, name = w.partition(":")
         folders = package.removeprefix("//").split("/")
-        if w.startswith("//") and (len(folders) > 1 or (level == 2 and folders[0] and colon)):
-            w = "//…" + ("/" + folders[-1] if level == 1 else "") + colon + name
+        if w.startswith("//") and (len(folders) > kept if kept else len(folders) > 1 or (folders[0] and colon)):
+            w = "//…" + "".join(["/" + f for f in folders[len(folders) - kept:]] if kept else []) + colon + name
         words.append(w)
     return " ".join(words)
+
+def _label_forms(label: str) -> list:
+    """`label`'s forms from whole to its packages' folders all gone
+    (`_with_folders`), each once, the most folders kept first."""
+    most = max([len(w.partition(":")[0].removeprefix("//").split("/")) for w in label.split(" ") if w.startswith("//")] or [0])
+    forms = []
+    for kept in range(most, -1, -1):
+        form = _with_folders(label, kept)
+        if form not in forms:
+            forms.append(form)
+    return forms
 
 def command_cell(label: str, flags: list, width: int) -> str:
     """A run's command in `width` cells, the label (the task and its
     targets, `command_parts`) the last to be cut: as many of its flags as
     fit after it, a `<REDACTED>` one dropped first and the others from the
-    end, ` …` for those dropped where it fits beside the whole label; then
-    its packages shortened in the middle, the last folder kept, then none
-    (`_shortened`), never a target's name while a package can still shrink;
-    then the label cut."""
+    end, ` …` for those dropped; then its packages shortened in the
+    middle, as many folders kept as fit (`_label_forms`), never a target's
+    name while a package can still shrink, ` …` after it where that fits
+    too; then the label cut."""
     kept = list(flags)
     if _text_width(" ".join([label] + kept)) <= width:
         return " ".join([label] + kept)
@@ -441,12 +459,11 @@ def command_cell(label: str, flags: list, width: int) -> str:
         kept.pop(redacted[-1] if redacted else len(kept) - 1)
         if kept and _text_width(" ".join([label] + kept + ["…"])) <= width:
             return " ".join([label] + kept + ["…"])
-    if flags and _text_width(label + " …") <= width:
-        return label + " …"
-    for text in (label, _shortened(label, 1), _shortened(label, 2)):
+    forms = _label_forms(label)
+    for text in forms:
         if _text_width(text) <= width:
-            return text
-    return _fit(_shortened(label, 2), width).rstrip(" ")
+            return text + " …" if flags and _text_width(text + " …") <= width else text
+    return _fit(forms[-1], width).rstrip(" ")
 
 def _ending(path: str, paths: list) -> str:
     """The shortest ending of `path` (folders from the right) that tells it

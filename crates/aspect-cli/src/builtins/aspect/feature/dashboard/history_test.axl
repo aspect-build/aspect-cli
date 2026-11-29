@@ -286,12 +286,12 @@ def _test_screen(ctx):
     _eq("then the redacted flag first, marked", at(86), " History · ✗ build //examples/dashboard:demo --keep_going … · exit 1 · 3.6s · 2m ago")
     _eq("then every flag, still marked", at(80), " History · ✗ build //examples/dashboard:demo … · exit 1 · 3.6s · 2m ago")
     _eq("at 60: the age then gone before the target is cut", at(60), " History · ✗ build //examples/dashboard:demo · exit 1 · 3.6s")
-    _eq("at 40: the duration too, then the package, never the name", at(40), " History · ✗ build //…:demo · exit 1")
+    _eq("at 40: the duration too, then the package, never the name, ` …` for the flags", at(40), " History · ✗ build //…:demo … · exit 1")
     _eq("a start that does not read: no age", past_header(dict(state, past = dict(demo, started = "not a stamp")), 120).rstrip(), " History · ✗ build //examples/dashboard:demo --keep_going --action_env=X=<REDACTED> · exit 1 · 3.6s")
     for cols in (120, 80, 60, 50, 40, 30):
         _eq("the header fits %d" % cols, text_width(at(cols)) <= cols, True)
     going = dict(state, past = _record("llll0000", "running", duration_ms = None, argv = demo["argv"], bazel = demo["bazel"]))
-    _eq("at 40 how it ended goes before a target's name is cut", past_header(going, 40).rstrip(), " History · ◌ build //…/dashboard:demo")
+    _eq("at 40 how it ended goes before a target's name is cut", past_header(going, 40).rstrip(), " History · ◌ build //…/dashboard:demo …")
     elsewhere = past_run(state, _record("rrrr0000", "running"))
     _eq("one still running elsewhere, as of when", "running, as of" in past_header(dict(state, past = elsewhere["past"])), True)
     nobuild = past_run(state, _record("nnnn0000", bazel = [], argv = ["/bin/aspect", "worktree", "list"]))
@@ -440,6 +440,21 @@ def _test_layout(ctx):
     _eq("then its package in the middle, its last folder kept", command_cell(long, flags, 24), "build //…/dashboard:demo")
     _eq("then none, the target's name whole", command_cell(long, flags, 14), "build //…:demo")
     _eq("then cut", text_width(command_cell(long, flags, 12)), 12)
+    image = "build //services/payments/api:server_image"
+    imaged = _history_state(ctx, [_record("iiii0001", argv = ["/bin/aspect", "build", "//services/payments/api:server_image", "--config=ci"], bazel = [{"command": "build", "patterns": ["//services/payments/api:server_image"]}])], standalone = True)
+    history_records(imaged)
+    imaged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    image_at = lambda w: _visible(table_rows(imaged, history_rows(imaged), w, -1)[0])
+    _eq("in the list, as many folders as the column holds", [w for w in range(72, 79) if "build //…/payments/api:server_image" not in image_at(w)], [])
+    _eq("and the label whole where it fits, ` …` beside it", [w for w in range(81, 91) if "build //services/payments/api:server_image …" not in image_at(w)], [])
+    _eq("as many folders kept as fit, ` …` beside them where it fits", [command_cell(image, ["--config=ci"], w) for w in (44, 41, 37, 35, 34, 25)], [
+        image + " …",
+        "build //…/payments/api:server_image …",
+        "build //…/payments/api:server_image …",
+        "build //…/payments/api:server_image",
+        "build //…/api:server_image …",
+        "build //…:server_image …",
+    ])
     _eq("a workspace by the end that tells it apart", workspace_names(["/a/slots/aspect-worktree-1", "/a/slots/aspect-worktree-2", "/b/repo", "/a/repo"]), {"/a/slots/aspect-worktree-1": "aspect-worktree-1", "/a/slots/aspect-worktree-2": "aspect-worktree-2", "/b/repo": "b/repo", "/a/repo": "a/repo"})
     runs = [
         _record("aaaa1111", "failed", argv = ["/bin/aspect", "build", "//examples/dashboard:demo"] + flags, bazel = [{"patterns": ["//examples/dashboard:demo"]}]),
@@ -463,7 +478,7 @@ def _test_layout(ctx):
     history_records(deep)
     deep["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
     kept = [_visible(r) for r in table_rows(deep, history_rows(deep), 96, -1)]
-    _eq("one long label takes no column from the others: it is shortened", ("aaaa1111" in kept[0], "6.3s" in kept[0], "build //…/ever:t" in kept[2], "dddd4444" in kept[2], kept[0].startswith("✗ exit 1")), (True, True, True, True, True))
+    _eq("one long label takes no column from the others: it is shortened", ("aaaa1111" in kept[0], "6.3s" in kept[0], "build //…/package/path/that/goes/on/and/on/for/ever:t  " in kept[2], "dddd4444" in kept[2], kept[0].startswith("✗ exit 1")), (True, True, True, True, True))
     tightest = [_visible(r) for r in table_rows(state, history_rows(state), 42, -1)]
     _eq("at 42: status a glyph and the age short to keep its last folder and name, the label whole in the room, no flags", (tightest[0].startswith("✗  2m    build //examples/dashboard:demo"), "--keep_going" in tightest[0]), (True, False))
     unpatterned = _history_state(ctx, [
