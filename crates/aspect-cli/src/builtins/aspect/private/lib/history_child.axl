@@ -326,37 +326,94 @@ def _pump(s: dict, child: dict, now_ms: int):
         else:
             s["phase"] = "Exit %d" % code if code != None else "Ended by a signal"
 
+def _field(message: dict, key: str, kind: str, default = None):
+    """`message[key]` where it is of type `kind`, else `default`: a message
+    is the child's stdout, which the task writes to too, so none of it is
+    taken on trust."""
+    value = message.get(key)
+    return value if type(value) == kind else default
+
+def _all(items: list, kind: str) -> bool:
+    """Whether every one of `items` is of type `kind`."""
+    return [i for i in items if type(i) != kind] == []
+
+def _link(link) -> bool:
+    """Whether `link` is one as `output_feed()` gives them: `[start, end,
+    url]`."""
+    return type(link) == "list" and len(link) == 3 and type(link[0]) == "int" and type(link[1]) == "int" and type(link[2]) == "string"
+
+def _frame_lists(message: dict):
+    """A `frame`'s lines with their links, colours, kinds and whether each
+    is Bazel's own, as `add_lines` takes them, or None when its `lines` are
+    not a list of strings. One of the others not of its shape (a list as long as the
+    lines, of strings, booleans, each line's links) is left out: `add_lines`
+    reads the kinds itself then, and draws the lines plain."""
+    lines = _field(message, "lines", "list")
+    if lines == None or not _all(lines, "string"):
+        return None
+    n = len(lines)
+
+    def each(key, ok):
+        value = _field(message, key, "list")
+        return value if value != None and len(value) == n and [v for v in value if not ok(v)] == [] else None
+
+    links = each("links", lambda l: type(l) == "list" and [k for k in l if not _link(k)] == [])
+    colours = each("colours", lambda c: type(c) == "string")
+    kinds = each("kinds", lambda k: type(k) == "string")
+    own = each("bazel", lambda b: type(b) == "bool")
+    if kinds == None or own == None:
+        kinds, own = None, None
+    return lines, links, colours, kinds, own
+
+def _update_data(data: dict) -> dict:
+    """What an `update` message's `data` holds that the results pages are
+    made from, each of its type: the viewer's web address, the sinks' ID,
+    whether Bazel streams to the backend itself."""
+    out = {}
+    url = _field(data, "aspect_results_url", "string", "")
+    if url.startswith("https://") or url.startswith("http://"):
+        out["aspect_results_url"] = url
+    if _field(data, "sink_invocation_id", "string"):
+        out["sink_invocation_id"] = data["sink_invocation_id"]
+    if _field(data, "bes_streamed_by_bazel", "bool") != None:
+        out["bes_streamed_by_bazel"] = data["bes_streamed_by_bazel"]
+    return out
+
 def _take_message(s: dict, child: dict, message: dict, now_ms: int):
     """One bridge message (`private/feature/bridge.axl`) into the run `s`, as the
     dashboard's own hooks take a build in process: its first frame (or a
     retried attempt's) starts the build's own counts (`new_build`), its end
-    folds it to a row (`end_build`)."""
+    folds it to a row (`end_build`). A field not of its type is left out
+    (`_field`), a frame whose lines are not strings dropped, and a file a
+    message names is followed only in the task history (`_kept_file`)."""
     kind = message["t"]
     if kind == "task":
-        child["task_id"] = message.get("id")
+        child["task_id"] = _field(message, "id", "string")
+        return
+    frame = _frame_lists(message) if kind == "frame" else None
+    if kind == "frame" and frame == None:
         return
     if kind in ("events", "frame") and (not s.get("building") or s["fresh"]):
         new_build(s, now_ms)
         s["building"] = True
-    if kind == "events" and type(message.get("path")) == "string" and message["path"]:
+    if kind == "events":
         # A new build's stream, or the same one after a restart in place,
-        # which `take_event` starts over on its own; only one in the task
-        # history, reached through no link (`_kept_stream`), as the task's
-        # own output could pass for a message.
-        path = _kept_stream(s, message["path"])
+        # which `take_event` starts over on its own.
+        path = _kept_file(s, _field(message, "path", "string", ""))
         if path != None:
             child["events"] = bazel.build_events.follow(path)
     elif kind == "frame":
         # As the live screen takes a build's feed: each line's kind and
         # whether it is Bazel's own come with it, for the console's filters.
-        add_lines(s, message.get("lines", []), message.get("links"), message.get("colours"), message.get("kinds"), message.get("bazel"))
-        s["dropped"] = s.get("dropped", 0) + (message.get("dropped", 0) or 0)
-        progress = message.get("progress", [])
-        if progress:
+        lines, links, colours, kinds, own = frame
+        add_lines(s, lines, links, colours, kinds, own)
+        s["dropped"] = s.get("dropped", 0) + max(0, _field(message, "dropped", "int", 0))
+        progress = _field(message, "progress", "list", [])
+        if progress and _all(progress, "string"):
             s["progress"] = progress
             s["phase"] = progress[0]
     elif kind == "update":
-        s["update"] = message.get("data") or {}
+        s["update"] = _update_data(_field(message, "data", "dict", {}))
     elif kind == "attempt_end":
         s["fresh"] = True
     elif kind == "end":
@@ -364,19 +421,20 @@ def _take_message(s: dict, child: dict, message: dict, now_ms: int):
         for _ in range(1 << 20):
             if not _take_events(s, child):
                 break
-        s["log_path"] = message.get("log") or s["log_path"]
+        s["log_path"] = _kept_file(s, _field(message, "log", "string", "")) or s["log_path"]
         s["progress"] = []
         if s.get("building"):
             end_build(s, now_ms)
 
-def _kept_stream(s: dict, path: str):
-    """`path`, a build event stream a bridge message names, where it is in
-    the task history (`history_within`, from the filesystem), reached
-    through no symbolic link (`unlinked_under`); else None."""
+def _kept_file(s: dict, path: str):
+    """`path`, a file a bridge message names (a build's event stream, its
+    raw log), where it is in the task history (`history_within`, from the
+    filesystem), reached through no symbolic link (`unlinked_under`); else
+    None, as the task's own output could pass for a message."""
     within = s.get("history_within")
     fs = s.get("fs")
     root = s.get("history_root", "")
-    if within == None or fs == None or not root:
+    if not path or within == None or fs == None or not root:
         return None
     inside = within(path)
     if inside == None or "\ufffd" in inside or not unlinked_under(fs, root, inside):

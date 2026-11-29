@@ -1176,6 +1176,42 @@ def _test_child(ctx):
     lone.update(history_root = "/h", fs = struct(try_metadata = lambda p: None), history_within = lambda p: p if p.startswith("/h/") else None, child = outside)
     pump_child(lone, 1000)
     _eq("a stream outside the history is not followed", outside["events"], None)
+    linked = lambda p: struct(is_symlink = p == "/h/c/bazel", is_dir = True)
+    for name, path, fs in [
+        ("through a link in the history", "/h/c/bazel/1/build_events.binpb", struct(try_metadata = linked)),
+        ("with a name no file has", "/h/c/bazel/1/\ufffd.binpb", struct(try_metadata = lambda p: None)),
+    ]:
+        sent, _ = _fake_child(record, out = [_bridged({"t": "events", "path": path}), _bridged({"t": "end", "log": path})])
+        alone = _history_state(ctx, [record], standalone = True)
+        alone.update(history_root = "/h", fs = fs, history_within = lambda p: p if p.startswith("/h/") else None, child = sent)
+        alone["log_path"] = ""
+        pump_child(alone, 1000)
+        _eq("a stream or raw log %s is not followed" % name, (sent["events"], alone["log_path"]), (None, ""))
+
+    # The child's stdout is the task's too: a message whose fields are not of
+    # their type is left out, field by field, never a crash.
+    odd, _ = _fake_child(record, out = [
+        _bridged({"t": "frame", "lines": 5}),
+        _bridged({"t": "frame", "lines": ["ok line", 7]}),
+        _bridged({"t": "frame", "lines": ["kept"], "links": "x", "colours": [3], "kinds": ["info", "info"], "bazel": [1], "dropped": "2", "progress": "p"}),
+        _bridged({"t": "frame", "lines": [], "progress": [1]}),
+        _bridged({"t": "task", "id": 42}),
+        _bridged({"t": "update", "data": ["x"]}),
+        _bridged({"t": "update", "data": {"aspect_results_url": 1, "sink_invocation_id": ["s"]}}),
+        _bridged({"t": "update", "data": {"aspect_results_url": "file:///etc/passwd", "sink_invocation_id": "s"}}),
+        _bridged({"t": "events", "path": ["/h/x"]}),
+        _bridged({"t": "end", "log": {"a": 1}}),
+    ])
+    weird = _history_state(ctx, [record], standalone = True)
+    weird.update(history_root = "/h", fs = struct(try_metadata = lambda p: None), history_within = lambda p: p if p.startswith("/h/") else None, child = odd)
+    weird["log_path"] = ""
+    pump_child(weird, 1000)
+    _eq("malformed messages: only what is of its type taken", (weird["log"], weird.get("dropped", 0), weird["progress"], odd["task_id"], weird["update"], weird["pages"], odd["events"], weird["log_path"]), (["kept"], 0, [], None, {"sink_invocation_id": "s"}, [], None, ""))
+    lone_frame, _ = _fake_child(record, out = [_bridged({"t": "frame", "lines": 5})])
+    forged = _history_state(ctx, [record], standalone = True)
+    forged.update(child = lone_frame)
+    pump_child(forged, 1000)
+    _eq("a frame without lines starts no build", (forged.get("building"), forged.get("builds", [])), (None, []))
     _eq("the build folded, the next begun", (len(state["builds"]), state["building"], state["build_start_ms"]), (1, True, 2000))
     _eq("the console goes on", state["log"][-2:], ["INFO: the CLI's", "INFO: again"])
     _eq("its events followed, from the history alone", state["child"]["events"] != None, True)
