@@ -1178,6 +1178,40 @@ fn ctrl_z_on_a_nested_clis_screen_does_not_keep_the_terminal() {
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
 
+/// A CLI told to undo its children's terminal stops hands that only to a
+/// child that is this CLI (`ASPECT_WATCH_STOPS`), never to another program
+/// it runs.
+#[cfg(unix)]
+#[test]
+fn the_stop_watch_goes_only_to_this_cli() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    out = ctx.std.process.command("sh").arg("-c").arg("echo seen=$ASPECT_WATCH_STOPS.").stdout("piped").spawn().wait_with_output()
+    print(out.stdout.strip())
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let marks = format!(
+        r#"{{"by": {}, "of": "11111111-1111-4111-8111-111111111111", "added": [], "terminal": true}}"#,
+        std::process::id()
+    );
+    let out = Command::new(aspect_cli())
+        .arg("t")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .env("ASPECT_RERUN", marks)
+        .stdin(Stdio::null())
+        .output()
+        .expect("aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains("seen=."), "{stderr}");
+}
+
 /// A foreground child killed outright, with the terminal in raw mode, gives
 /// the terminal back: to this process's group (a key can be read), in the
 /// cooked modes it had before the child ran.

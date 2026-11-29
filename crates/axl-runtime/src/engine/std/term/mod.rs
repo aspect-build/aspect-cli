@@ -556,11 +556,14 @@ fn stop_for_ctrl_z() {
 }
 
 /// Whether this process's group is one a job control parent can resume,
-/// not orphaned: its leader's parent (this process's own, where it leads
-/// the group, or its parent's where the leader cannot be looked at) is in
-/// this session, in another group. A CLI a CLI runs in its own group, as an
-/// interactive child, is so: its group's leader is the outer CLI, whose
-/// parent (a shell, or the History screen) is in another.
+/// not orphaned: its leader's parent is in this session, in another group.
+/// A CLI a CLI runs in its own group, as an interactive child, is so: its
+/// group's leader is the outer CLI, whose parent (a shell, or the History
+/// screen) is in another. Where the leader cannot be looked at (macOS
+/// refusing `proc_pidinfo`, or answering short; `/proc` unreadable; any
+/// other Unix), this process's own parent stands in for it, so a nested
+/// CLI's group reads as orphaned, its screen stops with SIGSTOP, and that
+/// stop is not undone.
 fn group_resumable() -> bool {
     // SAFETY: plain queries of processes.
     unsafe {

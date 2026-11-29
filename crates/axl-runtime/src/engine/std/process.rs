@@ -250,14 +250,15 @@ static WATCH_STOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// in the foreground of a task that waits without job control (a run the
 /// History screen hands the terminal, which says so, or an aspect-cli such
 /// a run starts, told by `WATCH_STOPS_VAR`), whose children's stops no
-/// shell would undo; each child spawned from then on is told the same. A
-/// SIGSTOP is left as it is.
+/// shell would undo; each child running this CLI spawned from then on is
+/// told the same. A SIGSTOP is left as it is.
 pub fn watch_terminal_stops() {
     WATCH_STOPS.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The variable a process that undoes its children's terminal stops
-/// ([`watch_terminal_stops`]) sets on each child it spawns, naming itself,
+/// ([`watch_terminal_stops`]) sets on each child it spawns that runs this
+/// CLI's own binary (`current_exe()`), naming itself,
 /// so a child aspect-cli (`aspect run` nested under a run handed the
 /// terminal) does the same for its own: heeded only where it names the
 /// process's parent (see `main.rs`). Internal.
@@ -472,11 +473,14 @@ impl Command {
             );
         }
         let plan = self.streams(interactive)?;
-        // Undoing children's terminal stops, the child is told to as well,
-        // in case it is an aspect-cli; a reused command keeps no old one.
+        // Undoing children's terminal stops, a child that is this CLI is
+        // told to as well; nothing else gets the variable, and a reused
+        // command keeps no old one.
         {
             let mut cmd = self.inner.borrow_mut();
-            if WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) {
+            let this_cli = std::env::current_exe()
+                .is_ok_and(|exe| std::path::Path::new(cmd.get_program()) == exe);
+            if this_cli && WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) {
                 cmd.env(WATCH_STOPS_VAR, std::process::id().to_string());
             } else {
                 cmd.env_remove(WATCH_STOPS_VAR);
