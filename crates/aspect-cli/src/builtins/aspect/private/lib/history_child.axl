@@ -426,8 +426,10 @@ def _take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None
     message names is followed only in the task history (`_kept_file`)."""
     kind = message["t"]
     if kind == "task":
+        # The first of its form alone: the run's own, sent before the task.
         id = _field(message, "id", "string")
-        child["task_id"] = id if id != None and _task_id_form(id) else None
+        if child.get("task_id") == None and id != None and _task_id_form(id):
+            child["task_id"] = id
         return
     frame = _frame_lists(message, clean) if kind == "frame" else None
     if kind == "frame" and frame == None:

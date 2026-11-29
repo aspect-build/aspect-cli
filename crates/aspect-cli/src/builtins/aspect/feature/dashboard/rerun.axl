@@ -93,7 +93,8 @@ def _in_bazel_workspace(fs, path: str) -> bool:
 def refusal(state: dict, record: dict) -> str:
     """Why `record` cannot run again, said in the keys row instead of asking
     (`Can't run <id> again: …`): its command line not kept as typed
-    (redacted when a prune removed its files), the folder it ran in gone, or
+    (redacted, as when a prune removed its files), its record gone from the
+    history, the folder it ran in gone, or
     no longer in a Bazel workspace for a run that started Bazel; else "".
     The folder is looked at only where the screen has `fs`, links followed,
     as running it again follows them."""
@@ -102,12 +103,16 @@ def refusal(state: dict, record: dict) -> str:
     if shown_args(state, record) == None:
         if record.get("evicted"):
             return head + "its command line was redacted when its files were pruned"
+        if state["browser"]["history"].get(record.get("task", {}).get("id", "")) != None:
+            return head + "its command line was redacted"
         return head + "its record is no longer in the history"
     cwd = record.get("cwd", "")
     fs = state.get("fs")
     if fs == None:
         return ""
-    if not cwd or not fs.is_dir(cwd):
+
+    # `is_dir` fails on a path that is not there.
+    if not cwd or not fs.exists(cwd) or not fs.is_dir(cwd):
         return head + "%s is gone" % home_short(state, cwd)
     if record.get("bazel") and not _in_bazel_workspace(fs, cwd):
         return head + "%s isn't a Bazel workspace" % home_short(state, cwd)

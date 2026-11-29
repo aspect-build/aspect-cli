@@ -1108,12 +1108,12 @@ def _fake_stream(lines, ended = True):
 def _fs(dirs, files, links = {}):
     """A `std.fs` that has only `dirs` and `files`, and `links` (each to its
     target), which `exists` and `is_dir` follow and `try_metadata` does
-    not."""
+    not; `is_dir` fails on a path that is not there, as `std.fs`'s does."""
     follow = lambda p: links.get(p, p)
     return struct(
         try_metadata = lambda p: struct(is_dir = False, is_symlink = True) if p in links else (struct(is_dir = p in dirs, is_symlink = False) if p in dirs or p in files else None),
         exists = lambda p: follow(p) in dirs or follow(p) in files,
-        is_dir = lambda p: follow(p) in dirs,
+        is_dir = lambda p: follow(p) in dirs if follow(p) in dirs or follow(p) in files else fail("No such file or directory: " + p),
     )
 
 def _fake_child(record, out = [], err = [], code = None):
@@ -1222,7 +1222,7 @@ def _test_child(ctx):
     weird.update(history_root = "/h", fs = struct(try_metadata = lambda p: None), history_within = lambda p: p if p.startswith("/h/") else None, child = odd)
     weird["log_path"] = ""
     pump_child(weird, 1000)
-    _eq("malformed messages: only what is of its type taken", (weird["log"], weird.get("dropped", 0), weird["progress"], odd["task_id"], weird["update"], weird["pages"], odd["events"], weird["log_path"]), (["kept"], 0, [], None, {"sink_invocation_id": "s"}, [], None, ""))
+    _eq("malformed messages: only what is of its type taken", (weird["log"], weird.get("dropped", 0), weird["progress"], odd.get("task_id"), weird["update"], weird["pages"], odd["events"], weird["log_path"]), (["kept"], 0, [], None, {"sink_invocation_id": "s"}, [], None, ""))
 
     # The child's own text, and a frame's, reach the screen plain: no window
     # title, screen clear, clipboard or cursor move; their colour alone
@@ -1242,7 +1242,7 @@ def _test_child(ctx):
         coloured.get("frame line"),
         coloured.get("two"),
         coloured.get("three"),
-        raw["task_id"],
+        raw.get("task_id"),
     ), (
         ["plain  and  clear red ", "frame line", "two", "three", "err line"],
         "plain  and  clear \x1b[31mred\x1b[0m ",
@@ -1251,9 +1251,13 @@ def _test_child(ctx):
         "\x1b[33mthree\x1b[0m",
         None,
     ))
-    named, _ = _fake_child(record, out = [_bridged({"t": "task", "id": "01a218e4-d7f1-4e78-8001-000001e78001"})])
+    named, _ = _fake_child(record, out = [
+        _bridged({"t": "task", "id": "01a218e4-d7f1-4e78-8001-000001e78001"}),
+        _bridged({"t": "task", "id": "02b218e4-d7f1-4e78-8001-000001e78002"}),
+        _bridged({"t": "task", "id": "not one"}),
+    ])
     pump_child(dict(_history_state(ctx, [record], standalone = True), child = named), 1000)
-    _eq("a task ID of its form is taken", named["task_id"], "01a218e4-d7f1-4e78-8001-000001e78001")
+    _eq("the first task ID of its form is taken, and no later one", named["task_id"], "01a218e4-d7f1-4e78-8001-000001e78001")
     lone_frame, _ = _fake_child(record, out = [_bridged({"t": "frame", "lines": 5})])
     forged = _history_state(ctx, [record], standalone = True)
     forged.update(child = lone_frame)
@@ -1374,16 +1378,25 @@ def _test_child(ctx):
     pruned = _record("pppp0001", cwd = "/repo", evicted = "2026-11-01T00:00:00Z")
     gone = _record("gggg0001", cwd = "/repo/gone")
     plain = _record("qqqq0001", cwd = "/plain")
-    kept.extend([gone, plain])
+    gone2 = _record("gggg0002", cwd = "/nowhere")
+    kept.extend([gone, plain, gone2])
     for name, rec, said in [
         ("its command line redacted", pruned, "Can't run pppp0001 again: its command line was redacted when its files were pruned"),
         ("its folder gone", gone, "Can't run gggg0001 again: /repo/gone is gone"),
+        ("its folder gone where is_dir would fail", gone2, "Can't run gggg0002 again: /nowhere is gone"),
         ("no longer a Bazel workspace", plain, "Can't run qqqq0001 again: /plain isn't a Bazel workspace"),
     ]:
         ask_again(state, "run", rec)
         _eq("refused up front: " + name, (state.get("confirm"), said in _visible(render(state, 140, 20))), (None, True))
         _eq("Esc then clears the note alone", (on_key(state, "esc", 10), said in _visible(render(state, 140, 20)), state["mode"]), (False, False, "history"))
         state["note"] = ""
+    redacted_only = _record("rrrr7777", cwd = "/repo")
+    held_history = state["browser"]["history"]
+    state["browser"]["history"] = struct(command_line = lambda id, **kw: None, get = lambda id: redacted_only)
+    ask_again(state, "run", redacted_only)
+    _eq("a record kept but its command line redacted says so", "Can't run rrrr7777 again: its command line was redacted" in _visible(render(state, 140, 20)), True)
+    state["note"] = ""
+    state["browser"]["history"] = held_history
     linked = _record("llll0001", cwd = "/link")
     kept.append(linked)
     state["fs"] = _fs(["/repo"], ["/repo/MODULE.bazel"], links = {"/link": "/repo", "/link/MODULE.bazel": "/repo/MODULE.bazel"})
