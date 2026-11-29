@@ -356,8 +356,8 @@ _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 def ago(stamp: str, now: int, short: bool = False) -> str:
     """When a run started, `stamp` (UTC), as the local clock tells it from
     `now` (ms since 1970): `just now`, `8m ago`, `16:36` earlier today,
-    `yesterday 16:36`, `Mon 16:36` this week, `Nov 3 16:36` this year, else
-    `2025-11-03`; `short`, as few cells as say it, never more than
+    `Fri 16:36` the six days before, `Nov 3 16:36` this year, else
+    `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few cells as say it, never more than
     `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`, `2d` to `99d`, then months to
     `23mo`, then years: `2y`)."""
     ms = stamp_ms(stamp)
@@ -382,8 +382,6 @@ def ago(stamp: str, now: int, short: bool = False) -> str:
     today = local_parts(now)[0]
     if day == today:
         return clock
-    if day == today - 1:
-        return "yesterday " + clock
     if today - 7 < day and day < today:
         return _WEEKDAYS[day % 7] + " " + clock
     y, m, d = civil(day)
@@ -502,9 +500,9 @@ def workspace_names(paths: list, read = None, slots = None) -> dict:
 # to spare), at least `_WORKSPACE_LEAST` before it goes.
 _WHEN_LEAST = 8
 
-# The widest "when" a row comes to hold as it ages (`yesterday 16:36`), which
+# The widest "when" a row comes to hold as it ages (`Nov 27 16:36`), which
 # the table's plan is chosen by.
-_WHEN_MOST = 15
+_WHEN_MOST = 12
 
 _SHORT_WHEN_LEAST = 3
 
@@ -580,12 +578,12 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     when as short as they say it (a glyph, `5m`) to keep it, then it gone,
     until every label fits with its last folder and name whole; a longer
     package is shortened in its middle (`command_cell`), so one long label
-    takes no column from the others; but where the status and the age
-    shortened keep every label whole, they are (the targets before the
-    status words), told with "when" as wide as it comes to be as rows age
-    (`_WHEN_MOST`, `_SHORT_WHEN_MOST`), so a row's target never comes and
-    goes as the clock moves. The command column is as wide as its widest command, the ID
-    beside it."""
+    takes no column from the others. The plan is chosen with "when" as wide
+    as it comes to be as rows age (`_WHEN_MOST`, `_SHORT_WHEN_MOST`), so a
+    row's columns and target never come and go as the clock moves; with
+    the status and age short, a row shows no flags, the room going to the
+    workspace's name, then the labels whole. The command column is as wide
+    as its widest command, the ID beside it."""
     now = state["browser"]["now_ms"]
     cells = [_row_cells(state, r, now) for r in rows]
     if not cells:
@@ -599,9 +597,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     going = [r for r in rows if r == None or outcome(r) == "running"]
     took_w = max(_TOOK_LEAST, _TOOK_GOING if going else 0, widest("took")) if widest("took") or going else 0
 
-    # Wide enough for every label whole, else with its last folder and name
-    # whole.
-    whole_w = max([_text_width(c["label"]) for c in cells])
+    # Wide enough for every label with its last folder and name whole.
     label_w = max([_text_width(_shortened(c["label"], 1)) for c in cells])
     full_w = max([_text_width(" ".join([c["label"]] + c["flags"])) for c in cells])
     ws_cap = min(ws_full, _WORKSPACE_CAP)
@@ -634,25 +630,25 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             used += w + 2
         return width - used
 
-    # The first plan that keeps every label's last folder and name whole;
-    # where its status and age, as wide as they come to be as the rows age,
-    # would cut a label, the same columns with them short, where that keeps
-    # every label whole: the targets before the status words, whatever the
-    # clock says.
+    # The first plan that keeps every label's last folder and name whole,
+    # its status and age as wide as they come to be as the rows age, so the
+    # clock never moves the choice.
     plan = plans[-1]
     for p in plans:
         if room(p, choosing = True) >= label_w:
             plan = p
             break
-    short = dict(plan, short = True)
-    if not plan["short"] and room(plan, choosing = True) < whole_w and room(short, choosing = True) >= whole_w:
-        plan = short
     if plan["ws"] and plan["ws"] < ws_full and room(plan) > label_w:
         # Room past what the labels need: the workspace's name longer,
         # before a label's folders or flags come back.
         plan = dict(plan, ws = min(ws_full, plan["ws"] + room(plan) - label_w))
     status_w, when_w = others(plan)[0], others(plan)[1]
-    command_w = max(1, min(room(plan), full_w))
+
+    # With the status and age short, no flags (a word that is no flag, as a
+    # target the record names no build's patterns for, stays): the room
+    # they leave goes to the workspace's name, then the labels whole.
+    kept = lambda c: [f for f in c["flags"] if not f.startswith("-")] if plan["short"] else c["flags"]
+    command_w = max(1, min(room(plan), max([_text_width(" ".join([c["label"]] + kept(c))) for c in cells])))
     shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
     out = []
     for i, c in enumerate(cells):
@@ -663,7 +659,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             pieces.append((_fit(c["took"], took_w), ""))
         if plan["ws"]:
             pieces.append((_fit(shown[c["workspace"]], plan["ws"]), "muted"))
-        pieces.append((_fit(command_cell(c["label"], c["flags"], command_w), command_w), ""))
+        pieces.append((_fit(command_cell(c["label"], kept(c), command_w), command_w), ""))
         if plan["id"]:
             pieces.append((_fit(c["id"], _ID_WIDTH), "accent" if c["id"] == "live" else "muted"))
         joined = "  ".join([p for p, _ in pieces])
