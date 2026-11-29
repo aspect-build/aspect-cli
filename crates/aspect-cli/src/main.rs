@@ -1033,7 +1033,10 @@ const RERUN_FLAGS: &[&str] = &["--bridge:enabled=true", "--dashboard:enabled=fal
 /// adds (`RERUN_FLAGS`, and a `--task:id=` naming this run's own ID), so no
 /// other argument can be hidden so. With `terminal` (`R`: the run has the
 /// terminal, its parent waiting without job control), its children's
-/// terminal stops are undone (`watch_terminal_stops`). Internal: no setting a user makes. Runs first in `main`,
+/// terminal stops are undone (`watch_terminal_stops`), as they are where
+/// `ASPECT_WATCH_STOPS` names this process's parent: an aspect-cli undoing
+/// its own children's (a nested `aspect run` under `R`). A parent that
+/// forges either undoes only terminal stops in its own subtree. Internal: no setting a user makes. Runs first in `main`,
 /// before any thread exists.
 fn read_rerun() {
     let value = std::env::var("ASPECT_RERUN").ok();
@@ -1061,6 +1064,17 @@ fn read_rerun() {
             Some((of, added))
         });
     let _ = RERUN.set(rerun);
+
+    // From an aspect-cli undoing its children's terminal stops, its parent:
+    // this one does the same for its own.
+    let watch = std::env::var(axl_runtime::engine::WATCH_STOPS_VAR).ok();
+    // SAFETY: no other thread exists yet to read the environment.
+    unsafe {
+        std::env::remove_var(axl_runtime::engine::WATCH_STOPS_VAR);
+    }
+    if parent.is_some() && watch.and_then(|w| w.parse::<u32>().ok()) == parent {
+        axl_runtime::engine::watch_terminal_stops();
+    }
 }
 
 /// Whether `id` has a task ID's form: a UUID's, hex digits in groups of 8,

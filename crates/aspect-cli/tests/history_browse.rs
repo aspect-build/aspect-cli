@@ -1098,6 +1098,86 @@ inner = task(implementation = _inner, summary = "x")
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
 
+/// A task run in the terminal's foreground as `R` runs one (marked so), that
+/// runs a nested aspect-cli (`inner`) interactively: `{inner}` is that
+/// inner task's body.
+#[cfg(unix)]
+fn nested_task(inner: &str) -> String {
+    format!(
+        r#"def _outer(ctx):
+    marks = json.encode({{"by": ctx.std.process.id(), "of": "11111111-1111-4111-8111-111111111111", "added": [], "terminal": True}})
+    proc = ctx.std.process.command(ctx.std.env.current_exe()).arg("mid").env("ASPECT_RERUN", marks).foreground().spawn()
+    for _ in range(1200):
+        status = proc.try_wait(timeout_ms = 50)
+        if status != None:
+            print("child %r" % status.code)
+            return 0
+    return 1
+
+def _mid(ctx):
+    status = ctx.std.process.command(ctx.std.env.current_exe()).arg("inner").interactive(True).spawn().wait()
+    print("mid %r" % status.code)
+    return 0
+
+def _inner(ctx):
+{inner}
+
+t = task(implementation = _outer, summary = "x")
+mid = task(implementation = _mid, summary = "x")
+inner = task(implementation = _inner, summary = "x")
+"#
+    )
+}
+
+/// Ctrl+Z on a program a nested aspect-cli runs under a run handed the
+/// terminal (`aspect run` inside a task `R` ran): the watch is handed down
+/// (`ASPECT_WATCH_STOPS`), so the nested CLI continues its program.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_in_a_nested_clis_program_does_not_keep_the_terminal() {
+    let dir = with_task(&nested_task(&format!(
+        r#"    status = ctx.std.process.command({basil:?}).arg("__stops_on_ctrl_z").stdin("inherit").stdout("inherit").stderr("inherit").spawn().wait()
+    print("program %r" % status.code)
+    return 0"#,
+        basil = common::basil_bin()
+    )));
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "ready", 60);
+    type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "program 0", 30);
+    see(&mut child, &got, &mut seen, "child 0", 30);
+    assert!(String::from_utf8_lossy(&seen).contains("finished"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// Ctrl+Z on a nested aspect-cli holding a screen under a run handed the
+/// terminal: its group (led by the CLI `R` ran, whose parent is in another
+/// group) is not orphaned, so it stops with SIGTSTP, which that CLI
+/// undoes, and the screen comes back.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_on_a_nested_clis_screen_does_not_keep_the_terminal() {
+    let dir = with_task(&nested_task(
+        r#"    screen = ctx.std.term.take()
+    screen.write("SCREEN UP")
+    for _ in range(600):
+        if screen.key(timeout_ms = 100) == "q":
+            break
+    screen.release()
+    return 0"#,
+    ));
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "SCREEN UP", 60);
+    seen.clear();
+    type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "\x1b[?1049h", 30);
+    type_keys(&mut keys, b"q");
+    see(&mut child, &got, &mut seen, "child 0", 30);
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
 /// A foreground child killed outright, with the terminal in raw mode, gives
 /// the terminal back: to this process's group (a key can be read), in the
 /// cooked modes it had before the child ran.

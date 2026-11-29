@@ -248,11 +248,20 @@ static WATCH_STOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Undo every child's terminal stop (Ctrl+Z, a background read or write)
 /// while it is waited for, as a foreground child's is: for a process run
 /// in the foreground of a task that waits without job control (a run the
-/// History screen hands the terminal, which says so), whose children's
-/// stops no shell would undo. A SIGSTOP is left as it is.
+/// History screen hands the terminal, which says so, or an aspect-cli such
+/// a run starts, told by `WATCH_STOPS_VAR`), whose children's stops no
+/// shell would undo; each child spawned from then on is told the same. A
+/// SIGSTOP is left as it is.
 pub fn watch_terminal_stops() {
     WATCH_STOPS.store(true, std::sync::atomic::Ordering::SeqCst);
 }
+
+/// The variable a process that undoes its children's terminal stops
+/// ([`watch_terminal_stops`]) sets on each child it spawns, naming itself,
+/// so a child aspect-cli (`aspect run` nested under a run handed the
+/// terminal) does the same for its own: heeded only where it names the
+/// process's parent (see `main.rs`). Internal.
+pub const WATCH_STOPS_VAR: &str = "ASPECT_WATCH_STOPS";
 
 /// A foreground child's terminal and its modes from before it ran.
 #[cfg(unix)]
@@ -463,6 +472,16 @@ impl Command {
             );
         }
         let plan = self.streams(interactive)?;
+        // Undoing children's terminal stops, the child is told to as well,
+        // in case it is an aspect-cli; a reused command keeps no old one.
+        {
+            let mut cmd = self.inner.borrow_mut();
+            if WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) {
+                cmd.env(WATCH_STOPS_VAR, std::process::id().to_string());
+            } else {
+                cmd.env_remove(WATCH_STOPS_VAR);
+            }
+        }
         let foreground_suspended =
             self.foreground.get() && interactive && crate::engine::std::term::suspend();
         let marked = (interactive && !self.foreground.get()).then(|| {
@@ -910,7 +929,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// as this task waits without job control and could not resume it
     /// later; a SIGSTOP is left as it is. A child aspect-cli in it told so
     /// (`ASPECT_RERUN`, from the History screen) does the same for a child
-    /// of its own (`aspect run`'s program). A screen still held is given back
+    /// of its own (`aspect run`'s program), and hands that down to an
+    /// aspect-cli it runs (`WATCH_STOPS_VAR`). A screen still held is given back
     /// meanwhile, as for an interactive child, with no marker lines. Not
     /// with `interactive(True)` or `process_group(...)`: spawning so fails.
     /// Without a terminal, a child of a group of its own, piped and copied.

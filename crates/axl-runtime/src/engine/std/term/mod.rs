@@ -534,16 +534,14 @@ fn stop_with_the_screen() {
 /// Stop this process, as Ctrl+Z asked: by Ctrl+Z's own signal (SIGTSTP, its
 /// default action for the moment, this handler back after), so a parent
 /// that undoes terminal stops (`Child::resume_if_stopped`) sees one, where
-/// that stops the process at all: in a group a parent can resume (its
-/// parent in this session, in another group). In an orphaned group, as a
-/// session's leader is, the system discards SIGTSTP: SIGSTOP stops it.
+/// that stops the process at all: in a group that is not orphaned, its
+/// leader's parent in this session but another group ([`group_resumable`]).
+/// In an orphaned group, as a session leader's is, the system discards
+/// SIGTSTP: SIGSTOP stops it.
 fn stop_for_ctrl_z() {
-    // SAFETY: plain queries of processes, and signal dispositions put back.
+    // SAFETY: signal dispositions put back as they were.
     unsafe {
-        let parent = libc::getppid();
-        let resumable =
-            libc::getpgid(parent) != libc::getpgrp() && libc::getsid(parent) == libc::getsid(0);
-        if !resumable {
+        if !group_resumable() {
             libc::raise(libc::SIGSTOP);
             return;
         }
@@ -555,6 +553,52 @@ fn stop_for_ctrl_z() {
         libc::raise(libc::SIGTSTP);
         libc::sigaction(libc::SIGTSTP, &ours, std::ptr::null_mut());
     }
+}
+
+/// Whether this process's group is one a job control parent can resume,
+/// not orphaned: its leader's parent (this process's own, where it leads
+/// the group, or its parent's where the leader cannot be looked at) is in
+/// this session, in another group. A CLI a CLI runs in its own group, as an
+/// interactive child, is so: its group's leader is the outer CLI, whose
+/// parent (a shell, or the History screen) is in another.
+fn group_resumable() -> bool {
+    // SAFETY: plain queries of processes.
+    unsafe {
+        let group = libc::getpgrp();
+        let leader_parent = parent_of(group).unwrap_or_else(|| libc::getppid());
+        libc::getpgid(leader_parent) != group && libc::getsid(leader_parent) == libc::getsid(0)
+    }
+}
+
+/// `pid`'s parent, where the system says: `/proc` on Linux, `proc_pidinfo`
+/// on macOS.
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the command's closing parenthesis: the state, then the parent.
+        let rest = &stat[stat.rfind(')')? + 1..];
+        return rest.split_whitespace().nth(1)?.parse().ok();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: proc_pidinfo fills at most the size it is given of the
+        // zeroed struct.
+        unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let got = libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            );
+            return (got == size).then_some(info.pbi_ppid as libc::pid_t);
+        }
+    }
+    #[allow(unreachable_code)]
+    None
 }
 
 /// Whether a screen holds the terminal now, not given back: a child spawned
