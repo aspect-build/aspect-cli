@@ -848,7 +848,13 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     # it fits. The room they leave goes to the workspace's name, then the
     # labels whole.
     kept = lambda c: (["…"] if c["flags"] else []) if plan["short"] else c["flags"]
-    command_w = max(1, min(spare, max([_text_width(" ".join([c["label"]] + kept(c))) + marker_w(c) for c in cells])))
+    command_of = lambda c: _text_width(" ".join([c["label"]] + kept(c)))
+
+    # As wide as the widest command, with its marker on a row that keeps
+    # one (`_RERUN_ROOM` beside it), so a marker dropped leaves no cells.
+    command_w = max(1, min(spare, max([command_of(c) + marker_w(c) for c in cells])))
+    marked = [bool(marker_w(c)) and command_w - marker_w(c) >= max(_text_width(_shortened(c["label"], 1)), min(_RERUN_ROOM, command_of(c))) for c in cells]
+    command_w = max(1, min(spare, max([command_of(c) + (marker_w(c) if m else 0) for c, m in zip(cells, marked)])))
     shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
     out = []
     for i, c in enumerate(cells):
@@ -861,7 +867,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             pieces.append((_fit(shown[c["workspace"]], plan["ws"]), "muted"))
         flags = kept(c)
         cut = command_w - marker_w(c)
-        if marker_w(c) and cut >= max(_text_width(_shortened(c["label"], 1)), min(_RERUN_ROOM, _text_width(" ".join([c["label"]] + flags)))):
+        if marked[i]:
             pieces += [(_fit(command_cell(c["label"], flags, cut), cut), ""), ("↻ " + c["rerun"], "muted")]
         else:
             pieces.append((_fit(command_cell(c["label"], flags, command_w), command_w), ""))
