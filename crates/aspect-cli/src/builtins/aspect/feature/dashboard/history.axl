@@ -494,22 +494,16 @@ def workspace_names(paths: list, read = None, slots = None) -> dict:
         names[p] = slot if slot != None and [q for q in distinct if slots[q] == slot] == [p] else _ending(p, distinct)
     return names
 
-# The columns' least widths: the widest each comes to hold as its rows age
-# (`just now`, `now`, `4m05s`, an ID), so a column never comes and goes as
-# the clock moves; with a run going (the live build, or one elsewhere), its
+# The columns' widths: "when" as wide as a row's comes to be as it ages
+# (`Nov 27 16:36`; short, `23mo`), the others at least the widest each comes
+# to hold (`4m05s`, an ID), so a column never comes and goes nor moves as
+# the clock does; with a run going (the live build, or one elsewhere), its
 # time so far up to an hour (`59m59s…`), and the live build's counts as
 # far as Bazel has counted (`⠹ 14/14` for `⠹ 4/14`, `_live_most`). The
 # workspace column at most `_WORKSPACE_CAP` (more where the row has room
 # to spare), at least `_WORKSPACE_LEAST` before it goes.
-_WHEN_LEAST = 8
-
-# The widest "when" a row comes to hold as it ages (`Nov 27 16:36`), which
-# the table's plan is chosen by.
 _WHEN_MOST = 12
 
-_SHORT_WHEN_LEAST = 3
-
-# The widest short "when" (`23mo`), which the plan is chosen by too.
 _SHORT_WHEN_MOST = 4
 
 _TOOK_LEAST = 5
@@ -574,22 +568,21 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
     workspace (muted) while the list is not this workspace's alone; the
     command; the duration and the ID (muted, `live` on the live build's
     row). A column is as wide as the widest it comes to hold
-    (`_WHEN_LEAST`...), so none comes and goes as rows age. The command's
-    label is the last thing cut: a row's flags go first (`command_cell`),
-    then the ID column, then the duration, then the workspace shortened to
-    `_WORKSPACE_LEAST` (names kept apart, `_cut_apart`), then status and
-    when as short as they say it (a glyph, `5m`) to keep it, then it gone,
-    until every label fits with its last folder and name whole; a longer
-    package is shortened in its middle (`command_cell`), so one long label
-    takes no column from the others. The plan, and the room the command
-    and the workspace's name share, are measured with "when" as wide as it
-    comes to be as rows age (`_WHEN_MOST`, `_SHORT_WHEN_MOST`), a few cells
-    idle meanwhile, so a row's columns and command as drawn never come and
-    go as the clock moves. With the status and age short, a row shows no
-    flags, only words that name targets (`_patterns_of`), ` …` for the rest
-    where it fits, the room going to the workspace's name, then the labels
-    whole. The command column is as wide as its widest command, the ID
-    beside it."""
+    (`_WHEN_MOST`...), so none comes and goes nor moves as rows age. The
+    command's label is the last thing cut: a row's flags go first
+    (`command_cell`), then the ID column, then the duration, then the
+    workspace shortened to `_WORKSPACE_LEAST` (names kept apart,
+    `_cut_apart`), then status and when as short as they say it (a glyph,
+    `5m`) to keep it, then it gone, until every label fits with its last
+    folder and name whole; a longer package is shortened in its middle
+    (`command_cell`), so one long label takes no column from the others.
+    With "when" as wide as it comes to be, the plan, the room the command
+    and the workspace's name share, and a row's columns and command as
+    drawn never move with the clock. With the status and age short, a
+    row's command is its label alone (the task as typed and its builds'
+    patterns, `command_parts`), ` …` for the flags where it fits, the room
+    going to the workspace's name, then the labels whole. The command
+    column is as wide as its widest command, the ID beside it."""
     now = state["browser"]["now_ms"]
     cells = [_row_cells(state, r, now) for r in rows]
     if not cells:
@@ -605,7 +598,6 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
 
     # Wide enough for every label with its last folder and name whole.
     label_w = max([_text_width(_shortened(c["label"], 1)) for c in cells])
-    full_w = max([_text_width(" ".join([c["label"]] + c["flags"])) for c in cells])
     ws_cap = min(ws_full, _WORKSPACE_CAP)
     plans = [
         dict(id = True, took = True, ws = ws_cap, short = False),
@@ -617,50 +609,39 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
         dict(id = False, took = False, ws = 0, short = True),
     ]
 
-    def others(plan, choosing = False):
-        # The cells beside the command, each with its separator; choosing a
-        # plan, "when" as wide as any row's comes to be as it ages
-        # (`_WHEN_MOST`), so the choice never moves with the clock.
+    def others(plan):
+        # The cells beside the command, each with its separator.
         status_w = 1 if plan["short"] else widest("most")
-        if plan["short"]:
-            when_w = max(_SHORT_WHEN_MOST if choosing else _SHORT_WHEN_LEAST, widest("when_short"))
-        else:
-            when_w = max(_WHEN_MOST if choosing else _WHEN_LEAST, widest("when"))
+        when_w = max(_SHORT_WHEN_MOST, widest("when_short")) if plan["short"] else max(_WHEN_MOST, widest("when"))
         ws = [plan["ws"]] if plan["ws"] else []
         return [status_w, when_w] + ([took_w] if plan["took"] and took_w else []) + ws + ([_ID_WIDTH] if plan["id"] else [])
 
-    def room(plan, choosing = False):
-        widths = others(plan, choosing)
+    def room(plan):
+        widths = others(plan)
         used = 0
         for w in widths:
             used += w + 2
         return width - used
 
-    # The first plan that keeps every label's last folder and name whole,
-    # its status and age as wide as they come to be as the rows age, so the
-    # clock never moves the choice.
+    # The first plan that keeps every label's last folder and name whole.
     plan = plans[-1]
     for p in plans:
-        if room(p, choosing = True) >= label_w:
+        if room(p) >= label_w:
             plan = p
             break
 
-    # The room the command and the workspace share, as wide as it is once
-    # the ages are as wide as they come to be: up to a few cells idle now,
-    # so neither the room nor how a label is cut moves with the clock.
-    spare = room(plan, choosing = True)
+    spare = room(plan)
     if plan["ws"] and plan["ws"] < ws_full and spare > label_w:
         # Room past what the labels need: the workspace's name longer,
         # before a label's folders or flags come back.
         plan = dict(plan, ws = min(ws_full, plan["ws"] + spare - label_w))
-        spare = room(plan, choosing = True)
+        spare = room(plan)
     status_w, when_w = others(plan)[0], others(plan)[1]
 
-    # With the status and age short, no flags: only a word that names
-    # targets (a pattern a record's builds do not name, `//:ansi_dir`) stays,
-    # and ` …` says the rest went, where it fits. The room they leave goes
-    # to the workspace's name, then the labels whole.
-    kept = lambda c: _patterns_of(c["flags"]) + (["…"] if len(_patterns_of(c["flags"])) < len(c["flags"]) else []) if plan["short"] else c["flags"]
+    # With the status and age short, no flags: ` …` says they went, where
+    # it fits. The room they leave goes to the workspace's name, then the
+    # labels whole.
+    kept = lambda c: (["…"] if c["flags"] else []) if plan["short"] else c["flags"]
     command_w = max(1, min(spare, max([_text_width(" ".join([c["label"]] + kept(c))) for c in cells])))
     shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
     out = []
@@ -687,11 +668,6 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
             drawn = "  ".join([(_c(role) + p + _RESET) if role else p for p, role in pieces])
             out.append(drawn + " " * (width - _text_width(joined)))
     return out
-
-def _patterns_of(words: list) -> list:
-    """The words of `words` that read as target patterns: from `//`, `@` or
-    `:`, or with a `:` in them, never a flag (`-…`) nor a flag's value."""
-    return [w for w in words if not w.startswith("-") and (w.startswith("//") or w.startswith("@") or w.startswith(":") or ":" in w)]
 
 def workspace_of(std) -> str:
     """The Bazel workspace the task runs in (`std.env.bazel_root_dir()`, as
@@ -1090,7 +1066,8 @@ def past_header(state: dict, cols: int = 1 << 30) -> str:
     saying so. Too narrow, its command's flags go first (`command_cell`),
     then the age, the cut stream's note and the duration, in that order,
     before the command's label is shortened as the list shortens one; and
-    how it ended (the glyph says it too) before a target's name is cut."""
+    how it ended (the glyph says it too) before a target's name is cut. A
+    start that does not read has no age."""
     rec = state["past"]
     b = state.get("browser") or {}
     now = b.get("now_ms") or now_ms()
@@ -1102,7 +1079,8 @@ def past_header(state: dict, cols: int = 1 << 30) -> str:
         optional.append(("took", took(rec)))
     if [b for b in state.get("builds", []) if b.get("outcome") == CUT_STREAM]:
         optional.append(("cut", CUT_STREAM))
-    optional.append(("age", ago(rec.get("started", ""), now)))
+    if stamp_ms(rec.get("started", "")) != None:
+        optional.append(("age", ago(rec["started"], now)))
     label, flags = command_parts(rec)
     label = printable(label, keep = "\t")
     flags = [printable(f, keep = "\t") for f in flags]

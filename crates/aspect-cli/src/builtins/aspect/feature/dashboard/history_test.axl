@@ -287,6 +287,7 @@ def _test_screen(ctx):
     _eq("then every flag, still marked", at(80), " History · ✗ build //examples/dashboard:demo … · exit 1 · 3.6s · 2m ago")
     _eq("at 60: the age then gone before the target is cut", at(60), " History · ✗ build //examples/dashboard:demo · exit 1 · 3.6s")
     _eq("at 40: the duration too, then the package, never the name", at(40), " History · ✗ build //…:demo · exit 1")
+    _eq("a start that does not read: no age", past_header(dict(state, past = dict(demo, started = "not a stamp")), 120).rstrip(), " History · ✗ build //examples/dashboard:demo --keep_going --action_env=X=<REDACTED> · exit 1 · 3.6s")
     for cols in (120, 80, 60, 50, 40, 30):
         _eq("the header fits %d" % cols, text_width(at(cols)) <= cols, True)
     going = dict(state, past = _record("llll0000", "running", duration_ms = None, argv = demo["argv"], bazel = demo["bazel"]))
@@ -455,34 +456,34 @@ def _test_layout(ctx):
             rows = [_visible(r) for r in table_rows(state, history_rows(state), width, chosen)]
             _eq("rows as wide as the box at %d, row %d chosen" % (width, chosen), [text_width(r) for r in rows], [width, width])
     narrow = [_visible(r) for r in table_rows(state, history_rows(state), 60, -1)]
-    _eq("at 60: no ID, the label's last folder and name (whole would not stay once the ages are as wide as they get), the status words and the duration", ("--keep_going" in narrow[0], "aaaa1111" in narrow[0], narrow[0].startswith("✗ exit 1  2m ago    6.3s   build //…/dashboard:demo")), (False, False, True))
+    _eq("at 60: no ID, the label's last folder and name (whole would not stay once the ages are as wide as they get), the status words and the duration", ("--keep_going" in narrow[0], "aaaa1111" in narrow[0], narrow[0].startswith("✗ exit 1  2m ago        6.3s   build //…/dashboard:demo")), (False, False, True))
     tighter = [_visible(r) for r in table_rows(state, history_rows(state), 50, -1)]
-    _eq("at 50: the duration gone, the label's last folder and name whole, the status words kept", tighter[0].startswith("✗ exit 1  2m ago    build //…/dashboard:demo"), True)
+    _eq("at 50: the duration gone, the label's last folder and name whole, the status words kept", tighter[0].startswith("✗ exit 1  2m ago        build //…/dashboard:demo"), True)
     deep = _history_state(ctx, runs + [_record("dddd4444", started = "2026-11-21T15:30:39.143Z", argv = ["/bin/aspect", "build", "//a/very/deep/package/path/that/goes/on/and/on/for/ever:t"], bazel = [{"patterns": ["//a/very/deep/package/path/that/goes/on/and/on/for/ever:t"]}])], standalone = True)
     history_records(deep)
     deep["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
     kept = [_visible(r) for r in table_rows(deep, history_rows(deep), 96, -1)]
     _eq("one long label takes no column from the others: it is shortened", ("aaaa1111" in kept[0], "6.3s" in kept[0], "build //…/ever:t" in kept[2], "dddd4444" in kept[2], kept[0].startswith("✗ exit 1")), (True, True, True, True, True))
     tightest = [_visible(r) for r in table_rows(state, history_rows(state), 42, -1)]
-    _eq("at 42: status a glyph and the age short to keep its last folder and name, the label whole in the room, no flags", (tightest[0].startswith("✗  2m   build //examples/dashboard:demo"), "--keep_going" in tightest[0]), (True, False))
+    _eq("at 42: status a glyph and the age short to keep its last folder and name, the label whole in the room, no flags", (tightest[0].startswith("✗  2m    build //examples/dashboard:demo"), "--keep_going" in tightest[0]), (True, False))
     unpatterned = _history_state(ctx, [
         _record("pppp0001", argv = ["/bin/aspect", "build", "//examples/dashboard:demo"], bazel = [{"command": "build", "patterns": ["//examples/dashboard:demo"]}]),
         _record("uuuu0001", argv = ["/bin/aspect", "build", "//:ansi_dir", "--keep_going"], bazel = [{"command": "build"}]),
     ], standalone = True)
     history_records(unpatterned)
     unpatterned["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
-    _eq("a target no build's patterns name stays though the flags go, ` …` for them", _visible(table_rows(unpatterned, history_rows(unpatterned), 36, -1)[1]).rstrip(), "✔  2m   build //:ansi_dir …")
+    _eq("a run whose builds name no pattern: its command word, ` …` for the rest", _visible(table_rows(unpatterned, history_rows(unpatterned), 36, -1)[1]).rstrip(), "✔  2m    build …")
     valued = _history_state(ctx, [
         _record("pppp0002", argv = ["/bin/aspect", "build", "//examples/dashboard:demo"], bazel = [{"command": "build", "patterns": ["//examples/dashboard:demo"]}]),
-        _record("vvvv0001", argv = ["/bin/aspect", "build", "//:abc", "--config", "ci", "-c", "opt", "--remote_header", "<REDACTED>"], bazel = [{"command": "build", "patterns": ["//:abc"]}]),
+        _record("vvvv0001", argv = ["/bin/aspect", "build", "//:abc", "--config", "ci", "-c", "opt", "--remote_cache", "grpc://c:1", "--platforms", "//p:linux", "--remote_header", "<REDACTED>"], bazel = [{"command": "build", "patterns": ["//:abc"]}]),
     ], standalone = True)
     history_records(valued)
     valued["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
-    _eq("no flag's value shown bare, nor a redacted one", _visible(table_rows(valued, history_rows(valued), 36, -1)[1]).rstrip(), "✔  2m   build //:abc …")
+    _eq("no flag's value shown bare (not one that reads as a target either), nor a redacted one", _visible(table_rows(valued, history_rows(valued), 36, -1)[1]).rstrip(), "✔  2m    build //:abc …")
     step = _history_state(ctx, [_record("ssss0003", "failed", started = "2026-11-21T15:36:39.143Z", argv = ["/bin/aspect", "build", "//examples/dashboard:step3"], bazel = [{"patterns": ["//examples/dashboard:step3"]}])], standalone = True)
     history_records(step)
     step["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
-    _eq("at 40: a glyph, the age short, its package shortened, the name whole", _visible(table_rows(step, history_rows(step), 36, -1)[0]).rstrip(), "✗  5m   build //…/dashboard:step3")
+    _eq("at 40: a glyph, the age short, its package shortened, the name whole", _visible(table_rows(step, history_rows(step), 36, -1)[0]).rstrip(), "✗  5m    build //…/dashboard:step3")
     _eq("at 30: no folder either, the target's name whole", "build //…:demo" in _visible(table_rows(state, history_rows(state), 30, -1)[0]), True)
     going = _history_state(ctx, [_record("rrrr0009", "running", duration_ms = None)], standalone = True)
     history_records(going)
@@ -513,13 +514,13 @@ def _test_layout(ctx):
     history_records(flagged)
     flagged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
     spare = lambda w: _visible(table_rows(flagged, history_rows(flagged), w, -1)[0])
-    _eq("room past what the labels need goes to the workspace's name first", (spare(56).startswith("✔ ok  2m ago    …·e943aed2  build //…/dashboard:demo"), spare(62).startswith("✔ ok  2m ago    …ct-cli·e943aed2  build //…/dashboard:demo"), spare(80).startswith("✔ ok  2m ago    6.3s   aspect-cli·e943aed2  build //examples/dashboard:demo")), (True, True, True))
+    _eq("room past what the labels need goes to the workspace's name first", (spare(56).startswith("✔ ok  2m ago        …·e943aed2  build //…/dashboard:demo"), spare(62).startswith("✔ ok  2m ago        …ct-cli·e943aed2  build //…/dashboard:demo"), spare(80).startswith("✔ ok  2m ago        6.3s   aspect-cli·e943aed2  build //examples/dashboard:demo")), (True, True, True))
     _eq("every workspace's runs at 90: every column, the label whole", ("ssss0001" in rows_at(90)[0], "6.3s" in rows_at(90)[0], "aspect-cli·e943aed2" in rows_at(90)[0], "build //examples/dashboard:demo" in rows_at(90)[0]), (True, True, True, True))
-    _eq("then the ID first to go, the status words kept", (rows_at(80)[0].startswith("✔ ok  2m ago    6.3s   aspect-cli·e943aed2  build //examples/dashboard:demo"), "ssss0001" in rows_at(80)[0]), (True, False))
+    _eq("then the ID first to go, the status words kept", (rows_at(80)[0].startswith("✔ ok  2m ago        6.3s   aspect-cli·e943aed2  build //examples/dashboard:demo"), "ssss0001" in rows_at(80)[0]), (True, False))
     _eq("then the duration", ("6.3s" in rows_at(70)[0], "aspect-cli·e943aed2" in rows_at(70)[0]), (False, True))
-    _eq("then the workspace shortened, its end kept", (rows_at(56)[0].startswith("✔ ok  2m ago    …"), "·e943aed2  build //…/dashboard:demo" in rows_at(56)[0]), (True, True))
-    _eq("then status and age short to keep it", (rows_at(50)[0].startswith("✔  2m   …"), "·e943aed2  build //…/dashboard:demo" in rows_at(50)[0]), (True, True))
-    _eq("only then gone, the label whole in the room it leaves, no flags", rows_at(40)[0].rstrip(), "✔  2m   build //examples/dashboard:demo")
+    _eq("then the workspace shortened, its end kept", (rows_at(56)[0].startswith("✔ ok  2m ago        …"), "·e943aed2  build //…/dashboard:demo" in rows_at(56)[0]), (True, True))
+    _eq("then status and age short to keep it", (rows_at(50)[0].startswith("✔  2m    …"), "·e943aed2  build //…/dashboard:demo" in rows_at(50)[0]), (True, True))
+    _eq("only then gone, the label whole in the room it leaves, no flags", rows_at(40)[0].rstrip(), "✔  2m    build //examples/dashboard:demo")
     _eq("names cut apart: from the left where that keeps them apart", cut_apart(["aspect-cli·e943aed2", "aspect-cli·9c1239a4", "ws2"], 10), {"aspect-cli·e943aed2": "…·e943aed2", "aspect-cli·9c1239a4": "…·9c1239a4", "ws2": "ws2"})
     _eq("else in the middle", cut_apart(["a/longname/x/repo", "b/longname/x/repo"], 10), {"a/longname/x/repo": "a/long…epo", "b/longname/x/repo": "b/long…epo"})
     _eq("a workspace by the end that tells it apart, elsewhere", workspace_names(["/a/x/repo", "/b/x/repo", "/c/other"]), {"/a/x/repo": "a/x/repo", "/b/x/repo": "b/x/repo", "/c/other": "other"})
@@ -954,27 +955,42 @@ def _stamp(ms: int) -> str:
 
 def _test_plan_ages(ctx):
     """The list's columns as its rows age: from `just now` to two years
-    back, at every width from 40 to 60, a row keeps its columns, its
-    command as drawn (its target's last folder and name whole), in this
-    workspace's list and in every workspace's; an old row's age short in a
-    narrow plan; an age that does not read, or comes after now, bounded."""
+    back, at every width from 40 to 100, a row keeps its columns, its
+    command as drawn (its target's last folder and name whole, no flag's
+    value without its flag), its ID flush with the edge where the command
+    is cut, in this workspace's list and in every workspace's, and with a
+    workspace's name widened into room the labels leave; an old row's age
+    short in a narrow plan; an age that does not read, or comes after now,
+    bounded."""
     now = stamp_ms("2026-11-26T21:22:00.000Z")
     ages = [10 * 1000, 9 * 60000, 3 * 3600000, 86400000, 3 * 86400000, 6 * 86400000, 37 * 86400000, 120 * 86400000, 397 * 86400000, 800 * 86400000]
     target = "//services/api:server"
-    for here in (True, False):
-        for cols in range(40, 61):
+    full = "build %s --dashboard --config ci --remote_cache grpc://c:1" % target
+    cases = [
+        ("here", target, full.split(" ")[1:], "/ws"),
+        ("every workspace", target, full.split(" ")[1:], "/Users/someone/src/other-workspace"),
+        # A label whole within a few cells of its last folder and name, and
+        # a workspace's name longer than the column: the name widened by
+        # the room the labels leave, the label then no wider than that.
+        ("a widened workspace", "//abcde/api:server", ["//abcde/api:server"], "/Users/someone/src/a-rather-long-workspace-name"),
+    ]
+    for where, pattern, words, workspace in cases:
+        for cols in range(40, 101):
             kinds = []
             for age in ages:
-                rec = _record("aaaa0001", argv = ["/bin/aspect", "build", target, "--dashboard", "--config", "ci"], bazel = [{"command": "build", "patterns": [target]}], started = _stamp(now - age), workspace = "/ws" if here else "/Users/someone/src/other-workspace")
+                rec = _record("aaaa0001", argv = ["/bin/aspect", "build"] + words, bazel = [{"command": "build", "patterns": [pattern]}], started = _stamp(now - age), workspace = workspace)
                 state = _history_state(ctx, [rec], standalone = True)
-                state["browser"]["here"] = here
+                state["browser"]["here"] = where == "here"
                 history_records(state)
                 state["browser"]["now_ms"] = now
                 row = _visible(table_rows(state, history_rows(state), cols, -1)[0])
-                where = "here" if here else "every workspace"
-                _eq("%s, at %d columns, %ds old: the target's name and last folder whole" % (where, cols, age // 1000), "/api:server" in row, True)
-                kinds.append(("ok" in row, "6.3s" in row, "other-workspace" in row, row[row.index("build"):].rstrip()))
-            _eq("%s, at %d columns the columns and the command never change as the row ages" % (where, cols), [k for k in kinds if k != kinds[0]], [])
+                at = "%s, at %d columns, %ds old" % (where, cols, age // 1000)
+                _eq("%s: the target's name and last folder whole" % at, "/api:server" in row, True)
+                _eq("%s: no flag's value without its flag" % at, "grpc" not in row or "--remote_cache grpc://c:1" in row, True)
+                if "aaaa0001" in row:
+                    _eq("%s: the ID flush with the edge where the command is cut" % at, text_width(row.rstrip()) == cols or " ".join(["build"] + words) in row, True)
+                kinds.append((row.index("build"), row.find("aaaa0001"), "ok" in row, "6.3s" in row, "workspace" in row, row[row.index("build"):].rstrip()))
+            _eq("%s, at %d columns the columns and the command never move as the row ages" % (where, cols), [k for k in kinds if k != kinds[0]], [])
     old = _record("oooo0001", argv = ["/bin/aspect", "build", target], bazel = [{"command": "build", "patterns": [target]}], started = _stamp(now - 397 * 86400000))
     new = _record("nnnn0001", argv = ["/bin/aspect", "build", target], bazel = [{"command": "build", "patterns": [target]}], started = _stamp(now - 9 * 60000))
     state = _history_state(ctx, [new, old], standalone = True)
