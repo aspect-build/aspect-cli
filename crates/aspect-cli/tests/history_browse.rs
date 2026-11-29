@@ -234,6 +234,36 @@ fn show_says_a_record_does_not_read() {
 }
 
 #[test]
+fn show_says_why_a_test_log_is_missing_from_the_index() {
+    let entry = "20261104T000000000Z-00000000-0000-0000-0000-000000000008";
+    for (not_kept, want) in [
+        (
+            r#"{"not_local": 0, "failed": 1}"#,
+            "test log not kept in the history (it could not be kept)",
+        ),
+        (
+            r#"{"not_local": 1, "failed": 0}"#,
+            "test log not kept in the history (not on this machine: only in the remote cache)",
+        ),
+    ] {
+        let (output, _dir) = run_with(&["show", "00000000-0000-0000-0000-000000000008"], |h| {
+            let folder = h.join(entry).join("bazel/1");
+            std::fs::create_dir_all(&folder).expect("entry");
+            std::fs::write(
+                folder.join("testlogs.json"),
+                format!(r#"{{"tests": [], "not_kept": {not_kept}}}"#),
+            )
+            .expect("testlogs.json");
+            let record = r#"{"schema": 1, "status": "ended", "cli_version": "", "task": {"id": "00000000-0000-0000-0000-000000000008", "name": "test", "kind": "test"}, "pid": 1, "argv": ["aspect", "test", "//t:t"], "argv_redacted": true, "cwd": "/w", "started": "2026-11-04T00:00:00.000Z", "ended": "2026-11-04T00:00:01.000Z", "duration_ms": 1000, "exit_code": 3, "bazel": [{"command": "test", "patterns": ["//t:t"], "flags": [], "folder": "bazel/1", "started": "2026-11-04T00:00:00.000Z", "exit_code": 3, "summary": {"invocation_id": "", "targets_configured": 1, "targets_built": 0, "targets_failed": 0, "targets_skipped": 0, "tests_passed": 0, "tests_flaky": 0, "tests_failed": 1, "failures": [{"kind": "test", "label": "//t:t", "detail": "attempt 1"}], "failures_not_listed": 0}}]}"#;
+            std::fs::write(h.join(entry).join("task.json"), record).expect("task.json");
+        });
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.contains(want), "{not_kept}: {stdout}{stderr}");
+    }
+}
+
+#[test]
 fn browse_has_no_mouse_flag() {
     let (output, _dir) = run(&["browse", "--mouse=false"]);
     assert_ne!(output.status.code(), Some(0));

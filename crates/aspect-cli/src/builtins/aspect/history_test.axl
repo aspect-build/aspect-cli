@@ -107,10 +107,16 @@ def _test_show_lines(_ctx):
     ]:
         if want not in text:
             fail("show_lines: %r missing from:\n%s" % (want, text))
-    for kept, want in [(False, "test log not kept in the history (--history:test-logs=failed keeps a failure's)"), (True, "test log not kept in the history (not on this machine: only in the remote cache)")]:
-        said = "\n".join(show_lines(record, 0, indexed = lambda build: kept))
+    for index, want in [
+        (False, "test log not kept in the history (--history:test-logs=failed keeps a failure's)"),
+        ({"not_kept": {"not_local": 1, "failed": 0}}, "test log not kept in the history (not on this machine: only in the remote cache)"),
+        ({"not_kept": {"not_local": 0, "failed": 1}}, "test log not kept in the history (it could not be kept)"),
+        ({"not_kept": {"not_local": 0, "failed": 0}}, "test log not kept in the history\n"),
+        ({}, "test log not kept in the history\n"),
+    ]:
+        said = "\n".join(show_lines(record, 0, indexed = lambda build: index)) + "\n"
         if want not in said:
-            fail("show_lines: with indexed %r, %r missing from:\n%s" % (kept, want, said))
+            fail("show_lines: with the index %r, %r missing from:\n%s" % (index, want, said))
     evicted = "\n".join(show_lines(_record(evicted = "2026-11-22T00:00:00.000Z"), 0))
     if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)

@@ -32,7 +32,7 @@ load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/render.axl", "dashboard_render")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@aspect//feature/dashboard.axl", "refusal_reason")
-load("./private/lib/history_records.axl", "list_lines", "show_lines")
+load("./private/lib/history_records.axl", "kept_reader", "list_lines", "show_lines")
 
 _open_history = dashboard_history.open_history
 _standalone_state = dashboard_history.standalone_state
@@ -109,9 +109,20 @@ def _show_impl(ctx: TaskContext) -> int:
         out.write(json.encode(record, indent = 2) + "\n")
         return 0
 
-    # Whether a build kept an index of its test logs, for why one is missing.
+    # The index of a build's test logs, for why one is missing.
     dir = record.get("dir", "")
-    indexed = lambda build: ctx.std.fs.exists(dir + "/" + build["folder"] + "/testlogs.json") if dir and build.get("folder") and ".." not in build["folder"].split("/") else None
+    read = kept_reader(ctx.std.fs, ctx.std.history.root())
+
+    def indexed(build):
+        folder = build.get("folder")
+        if not dir or type(folder) != "string" or [n for n in folder.split("/") if n in ("", ".", "..")]:
+            return None
+        got = read(dir + "/" + folder + "/testlogs.json", 1 << 20)
+        if got == None:
+            return False
+        index = json.try_decode(got[0], None)
+        return index if type(index) == "dict" else {}
+
     for line in show_lines(record, indexed = indexed):
         out.write(line + "\n")
     return 0
