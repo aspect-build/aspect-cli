@@ -34,7 +34,7 @@ load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "now_ms", "sleep")
-load("./history_records.axl", "BRIDGE_ADDED", "outcome", "task_name")
+load("./history_records.axl", "BRIDGE_ADDED", "outcome", "task_name", "unlinked_under")
 load("./results_pages.axl", "results_pages")
 load("../feature/bridge.axl", "bridge_message")
 
@@ -318,8 +318,9 @@ def _pump(s: dict, child: dict, now_ms: int):
         s.update(ended = True, cancelling = False, progress = [], verdict = code == 0, exit_code = code)
         if child["asked"] > 0:
             # However it then exited (Bazel's 8, an interrupt's 130), the
-            # user stopped it.
-            s.update(stopped = True, phase = "Stopped by you")
+            # user stopped it: interrupted, as the failure summary reads a
+            # cancelled run (`cancelled`), not a failure.
+            s.update(stopped = True, phase = "Stopped by you", cancelled = True)
         elif code == 0:
             s["phase"] = "Done"
         else:
@@ -337,10 +338,14 @@ def _take_message(s: dict, child: dict, message: dict, now_ms: int):
     if kind in ("events", "frame") and (not s.get("building") or s["fresh"]):
         new_build(s, now_ms)
         s["building"] = True
-    if kind == "events" and message.get("path"):
+    if kind == "events" and type(message.get("path")) == "string" and message["path"]:
         # A new build's stream, or the same one after a restart in place,
-        # which `take_event` starts over on its own.
-        child["events"] = bazel.build_events.follow(message["path"])
+        # which `take_event` starts over on its own; only one in the task
+        # history, reached through no link (`_kept_stream`), as the task's
+        # own output could pass for a message.
+        path = _kept_stream(s, message["path"])
+        if path != None:
+            child["events"] = bazel.build_events.follow(path)
     elif kind == "frame":
         # As the live screen takes a build's feed: each line's kind and
         # whether it is Bazel's own come with it, for the console's filters.
@@ -363,6 +368,20 @@ def _take_message(s: dict, child: dict, message: dict, now_ms: int):
         s["progress"] = []
         if s.get("building"):
             end_build(s, now_ms)
+
+def _kept_stream(s: dict, path: str):
+    """`path`, a build event stream a bridge message names, where it is in
+    the task history (`history_within`, from the filesystem), reached
+    through no symbolic link (`unlinked_under`); else None."""
+    within = s.get("history_within")
+    fs = s.get("fs")
+    root = s.get("history_root", "")
+    if within == None or fs == None or not root:
+        return None
+    inside = within(path)
+    if inside == None or "\ufffd" in inside or not unlinked_under(fs, root, inside):
+        return None
+    return inside
 
 def stopping_child(state: dict):
     """Ask the running child to stop because the task was told to (SIGTERM,

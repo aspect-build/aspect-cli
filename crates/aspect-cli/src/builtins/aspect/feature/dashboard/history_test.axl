@@ -24,10 +24,10 @@ load("@aspect//history.axl", "testonly_browse_refusal")
 load("@std//time.axl", "sleep")
 load("../../private/feature/bridge.axl", "BRIDGE_PREFIX", "bridge_message", "frames")
 load("../../private/lib/console_settings.axl", "console_settings")
-load("../../private/lib/history_child.axl", "child_args", "needs_terminal", "new_task_id", "pump_child", "shown_command", "start_child")
-load("../../private/lib/results_pages.axl", "ASPECT_PAGE")
 load("../../private/lib/failure_records.axl", "failure_records")
+load("../../private/lib/history_child.axl", "child_args", "needs_terminal", "new_task_id", "pump_child", "shown_command", "start_child")
 load("../../private/lib/history_records.axl", "civil", "command", "command_parts", "kept_reader", "show_lines", "stamp_ms", "unlinked_under")
+load("../../private/lib/results_pages.axl", "ASPECT_PAGE")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/worktree_layout.axl", "slot_name")
 
@@ -1132,6 +1132,10 @@ def _test_child(ctx):
 
     record = _record("cccc3333", "ok", cwd = "/repo")
     state = _history_state(ctx, [record], standalone = True)
+
+    # Where a bridge message's stream is in the history is the filesystem's
+    # to say (`std.history.within`): here, under `/h` alone.
+    state.update(history_root = "/h", fs = struct(try_metadata = lambda p: None), history_within = lambda p: p if p.startswith("/h/") else None)
     child, signals = _fake_child(record, out = [
         _bridged({"t": "frame", "lines": ["INFO: one"], "links": [[]], "colours": ["INFO: one"], "dropped": 0, "progress": ["[1 / 2] 1 action running", "    a.cc; 1s"]}),
         "a line of the task's own",
@@ -1163,12 +1167,18 @@ def _test_child(ctx):
         _bridged({"t": "end", "log": "/h/c/bazel/1/console.log"}),
         _bridged({"t": "attempt_end", "exit_code": 37}),
         _bridged({"t": "events", "path": "/nowhere/build_events.binpb"}),
+        _bridged({"t": "events", "path": "/h/c/bazel/1/build_events.binpb"}),
         _bridged({"t": "frame", "lines": ["INFO: again"], "dropped": 0, "progress": []}),
     ], ended = False)
     pump_child(state, 2000)
+    outside, _ = _fake_child(record, out = [_bridged({"t": "events", "path": "/nowhere/build_events.binpb"})])
+    lone = _history_state(ctx, [record], standalone = True)
+    lone.update(history_root = "/h", fs = struct(try_metadata = lambda p: None), history_within = lambda p: p if p.startswith("/h/") else None, child = outside)
+    pump_child(lone, 1000)
+    _eq("a stream outside the history is not followed", outside["events"], None)
     _eq("the build folded, the next begun", (len(state["builds"]), state["building"], state["build_start_ms"]), (1, True, 2000))
     _eq("the console goes on", state["log"][-2:], ["INFO: the CLI's", "INFO: again"])
-    _eq("its events followed", state["child"]["events"] != None, True)
+    _eq("its events followed, from the history alone", state["child"]["events"] != None, True)
     followed = state["child"]["events"]
 
     # A child that exited, its output held open by what it left behind,
@@ -1199,6 +1209,7 @@ def _test_child(ctx):
     _eq("still draining just after the stop", child_running(state), True)
     pump_child(state, 25100)
     _eq("but not past a moment after the exit", child_running(state), False)
+    _eq("and is interrupted, not failed, for the failure summary", state.get("cancelled"), True)
     _eq("a run the user stopped reads so, whatever it exited with", (state["stopped"], phase_status(state), _visible(render(state, 140, 30)).split("\n")[0].strip().startswith("■ aspect")), (True, ["stopped by you"], True))
     _eq("stopped, nothing left to cancel", (state["cancelling"], "cancelling" in keys_row(state, 140), "Ctrl+C" in keys_row(state, 140)), (False, False, False))
     state.update(ended = False, stopped = False)
