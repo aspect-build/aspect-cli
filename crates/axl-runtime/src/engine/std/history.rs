@@ -384,19 +384,22 @@ fn output_tail(mut file: std::fs::File, max: u64) -> std::io::Result<(Vec<u8>, u
 /// only that flag exactly) and the argument after each `drop_with_value`
 /// names written without `=`, with `add` in their place. Taken from
 /// `shown` where given (the same line redacted, argument for argument), so
-/// what is shown of a run again is what runs, but for its secrets.
+/// what is shown of a run again is what runs, but for its secrets; None
+/// when `shown` is not as long as `argv`, as no argument of it could then be
+/// told to be the redacted one of the line as typed.
 fn again_args(
     argv: &[String],
     shown: Option<&[String]>,
     drop: &[String],
     drop_with_value: &[String],
     add: &[String],
-) -> Vec<String> {
+) -> Option<Vec<String>> {
     let args = argv.get(1..).unwrap_or_default();
-    let from = shown
-        .filter(|s| s.len() == argv.len())
-        .and_then(|s| s.get(1..))
-        .unwrap_or(args);
+    let from = match shown {
+        Some(s) if s.len() != argv.len() => return None,
+        Some(s) => s.get(1..).unwrap_or_default(),
+        None => args,
+    };
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let dropped = |arg: &str| {
         drop.iter().any(|d| {
@@ -421,7 +424,7 @@ fn again_args(
     }
     out.extend(add.iter().cloned());
     out.extend(from[end..].iter().cloned());
-    out
+    Some(out)
 }
 
 /// The outcomes `list` filters by.
@@ -675,7 +678,8 @@ fn history_methods(registry: &mut MethodsBuilder) {
             &drop.items,
             &drop_with_value.items,
             &add.items,
-        );
+        )
+        .unwrap_or_default();
         let mut cmd = std::process::Command::new(std::env::current_exe()?);
         cmd.args(args);
         Ok(NoneOr::Other(
@@ -686,7 +690,8 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// What `command(id, drop=, drop_with_value=)` runs, as arguments to
     /// show: the same ones, without the program, taken from the run's
     /// redacted command line, so a secret reads `<REDACTED>`. None where
-    /// `command` gives None.
+    /// `command` gives None, or where the redacted line does not match the
+    /// typed one argument for argument.
     fn command_line<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] id: &str,
@@ -701,7 +706,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
             return Ok(NoneOr::None);
         };
         let shown = record.redacted().argv;
-        Ok(NoneOr::Other(again_args(
+        Ok(NoneOr::from_option(again_args(
             &record.argv,
             Some(&shown),
             &drop.items,
@@ -949,7 +954,8 @@ mod tests {
 
     /// A run's arguments to run it again: the program and the dropped
     /// flags left out before a `--`, the added ones in their place, Bazel's
-    /// arguments after it as they were; shown, the same ones redacted.
+    /// arguments after it as they were; shown, the same ones redacted, or
+    /// none from a redacted line of another length.
     #[test]
     fn a_runs_arguments_again() {
         let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -973,14 +979,14 @@ mod tests {
                 &with_value,
                 &add
             ),
-            v(&[
+            Some(v(&[
                 "test",
                 "//a",
                 "--bridge:enabled=true",
                 "--dashboard:enabled=false",
                 "--",
                 "--dashboard"
-            ])
+            ]))
         );
         assert_eq!(
             super::again_args(
@@ -997,12 +1003,12 @@ mod tests {
                 &[],
                 &[]
             ),
-            v(&["build", "--dashboard", "//a"]),
+            Some(v(&["build", "--dashboard", "//a"])),
             "an exact entry drops that flag alone"
         );
         assert_eq!(
             super::again_args(&[], None, &drop, &[], &[]),
-            Vec::<String>::new()
+            Some(Vec::<String>::new())
         );
         let typed = v(&[
             "/bin/aspect",
@@ -1024,8 +1030,13 @@ mod tests {
         ]);
         assert_eq!(
             super::again_args(&typed, Some(&shown), &drop, &with_value, &[]),
-            v(&["build", "--token", "<REDACTED>", "//a"]),
+            Some(v(&["build", "--token", "<REDACTED>", "//a"])),
             "shown as it runs, its secret redacted"
+        );
+        assert_eq!(
+            super::again_args(&typed, Some(&shown[..5]), &drop, &with_value, &[]),
+            None,
+            "a redacted line of another length shows nothing, not the line as typed"
         );
     }
 

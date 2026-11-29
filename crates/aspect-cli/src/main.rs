@@ -389,6 +389,14 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 .collect();
             let argv = match RERUN.get().cloned().flatten() {
                 Some((of, added)) => {
+                    let own = dispatch
+                        .task_uuid
+                        .as_deref()
+                        .map(|id| format!("--task:id={id}"));
+                    let added: Vec<String> = added
+                        .into_iter()
+                        .filter(|f| RERUN_FLAGS.contains(&f.as_str()) || Some(f) == own.as_ref())
+                        .collect();
                     let (argv, added) =
                         axl_runtime::engine::task_record::without_added(&argv, &added);
                     mpe.set_task_rerun(of, added);
@@ -1009,15 +1017,22 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
 /// to its command line, from `ASPECT_RERUN` ([`read_rerun`]).
 static RERUN: std::sync::OnceLock<Option<(String, Vec<String>)>> = std::sync::OnceLock::new();
 
+/// The flags the History screen adds to a run it starts again with `r`,
+/// which its record keeps out of its command line ([`RERUN`]); with `R`, a
+/// `--task:id=` naming the run's own ID.
+const RERUN_FLAGS: &[&str] = &["--bridge:enabled=true", "--dashboard:enabled=false"];
+
 /// Reads `ASPECT_RERUN` once and takes it out of this process's
 /// environment, so nothing it starts sees it: `{"by": <pid>, "of": <task
 /// ID>, "added": [<flag>, ...]}`, set by the History screen (`aspect
 /// history browse`, `r` and `R`) on a run it starts again, which it is the
-/// parent of. Heeded only when `by` is this process's parent: the record
-/// then says which run this one runs again (`rerun_of`), and keeps the
-/// flags the screen added out of its command line (`added_flags`).
-/// Internal: no setting a user makes. Runs first in `main`, before any
-/// thread exists.
+/// parent of. Heeded only when `by` is this process's parent and `of` has a
+/// task ID's form (`task_id_form`): the record then says which run this
+/// one runs again (`rerun_of`), and keeps the flags the screen added out of
+/// its command line (`added_flags`), those alone it adds (`RERUN_FLAGS`,
+/// and a `--task:id=` naming this run's own ID), so no other argument can
+/// be hidden so. Internal: no setting a user makes. Runs first in `main`,
+/// before any thread exists.
 fn read_rerun() {
     let value = std::env::var("ASPECT_RERUN").ok();
     // SAFETY: no other thread exists yet to read the environment.
@@ -1032,7 +1047,7 @@ fn read_rerun() {
         .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
         .filter(|v| parent.is_some() && v["by"].as_u64() == parent.map(u64::from))
         .and_then(|v| {
-            let of = v["of"].as_str()?.to_owned();
+            let of = v["of"].as_str().filter(|of| task_id_form(of))?.to_owned();
             let added = v["added"]
                 .as_array()?
                 .iter()
@@ -1041,6 +1056,17 @@ fn read_rerun() {
             Some((of, added))
         });
     let _ = RERUN.set(rerun);
+}
+
+/// Whether `id` has a task ID's form: a UUID's, hex digits in groups of 8,
+/// 4, 4, 4 and 12 apart by `-`.
+fn task_id_form(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The browser (`aspect history browse`, its `r`) this process is the
@@ -1330,5 +1356,24 @@ mod signal_origin_tests {
         assert!(matches!(origin_of(7, 42, None), SignalOrigin::Process));
         assert!(matches!(origin_of(7, 42, Some(7)), SignalOrigin::Terminal));
         assert!(matches!(origin_of(8, 42, Some(7)), SignalOrigin::Process));
+    }
+}
+
+#[cfg(test)]
+mod rerun_tests {
+    /// A run started again is named by a task ID's form alone.
+    #[test]
+    fn a_rerun_names_a_task_id() {
+        assert!(super::task_id_form("01a218e4-d7f1-4e78-8001-000001e78001"));
+        for id in [
+            "",
+            "11111111-aaaa",
+            "01a218e4-d7f1-4e78-8001-000001e7800",
+            "01a218e4-d7f1-4e78-8001-000001e7800g",
+            "01a218e4-d7f1-4e78-8001-000001e78001-",
+            "../../etc",
+        ] {
+            assert!(!super::task_id_form(id), "{id:?}");
+        }
     }
 }
