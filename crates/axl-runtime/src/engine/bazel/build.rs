@@ -1094,6 +1094,12 @@ pub struct Build {
     #[allocative(skip)]
     console_gone: Option<Arc<std::sync::atomic::AtomicBool>>,
 
+    /// The look kept on the client for the terminal's stops, where this
+    /// process undoes its children's; ended once `wait()` reaps it.
+    #[cfg(unix)]
+    #[allocative(skip)]
+    client_stops: Option<crate::engine::std::process::ClientStopWatch>,
+
     /// The lines `intercept` stages hold, for the `BazelTrait.output_intercept`
     /// hooks: answered by `run_output_hooks()` and by `wait()`, which answers
     /// the rest until the console ends.
@@ -1378,8 +1384,9 @@ impl Build {
     }
 
     /// What follows the client's exit, once a reap sees it: the task's
-    /// record notes the exit, the console's gate is told the client is gone,
-    /// so a pid another process may reuse is not probed for it, and the
+    /// record notes the exit, the console's gate and the look for the
+    /// terminal's stops are told the client is gone, so a pid another
+    /// process may reuse is not probed for it, and the
     /// profile Bazel has finished by then is copied to the path the caller
     /// asked for. Only the first call copies. A copy that fails is a warning,
     /// as a profile Bazel cannot write is. A build never reaped here (a
@@ -1391,6 +1398,10 @@ impl Build {
         }
         if let Some(gone) = &self.console_gone {
             gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        #[cfg(unix)]
+        if let Some(watch) = &self.client_stops {
+            watch.end();
         }
         if let Some((from, to)) = self.profile_copy.take()
             && let Err(err) = bazel::profile::copy(&from, &to)
@@ -1772,6 +1783,8 @@ impl Build {
             children::Kind::Bazel,
         )
         .map_err(|e| io::Error::other(format!("failed to spawn bazel: {e}")))?;
+        #[cfg(unix)]
+        let client_stops = crate::engine::std::process::watch_client_stops(child.id());
         let history_slot = history.bazel_started(
             verb,
             &recorded_targets,
@@ -2039,6 +2052,8 @@ impl Build {
             console_log,
             kept_build_events,
             console_gone,
+            #[cfg(unix)]
+            client_stops,
             console_events: RefCell::new(console_events),
             hook_error: RefCell::new(None),
             console_ended: std::cell::Cell::new(false),

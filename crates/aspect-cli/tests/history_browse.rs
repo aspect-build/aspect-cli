@@ -332,6 +332,20 @@ fn pty_in(
     std::sync::mpsc::Receiver<Vec<u8>>,
     std::fs::File,
 ) {
+    pty_in_env(dir, args, &[])
+}
+
+/// [`pty_in`], with `env` set on top of the base environment.
+#[cfg(unix)]
+fn pty_in_env(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> (
+    std::process::Child,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    std::fs::File,
+) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
@@ -367,6 +381,7 @@ fn pty_in(
         .env("ASPECT_HISTORY_DIR", dir.join("history"))
         .env("HOME", dir.join("home"))
         .env("TERM", "xterm-256color")
+        .envs(env.iter().copied())
         .stdin(Stdio::from(slave.try_clone().expect("dup")))
         .stdout(Stdio::from(slave.try_clone().expect("dup")))
         .stderr(Stdio::from(slave.try_clone().expect("dup")));
@@ -1178,33 +1193,106 @@ fn ctrl_z_on_a_nested_clis_screen_does_not_keep_the_terminal() {
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
 
-/// What that nested aspect-cli runs with the terminal once its screen took
-/// Ctrl+Z (as a nested dashboard's Bazel client: here a shell, and the
-/// program the shell started before it says so) is in the same group, and
-/// stops with it: it is continued with it, so it finishes and the screen
-/// goes on.
+/// A build that nested aspect-cli runs once its screen took Ctrl+Z: its
+/// Bazel client (here a wrapper, as bazelisk is, with the program it runs
+/// in the background, both stand-ins over basil) stops with the CLI, and
+/// is continued, the wrapper with what it runs, once the CLI is: so the
+/// build finishes, though the screen's CLI waits on Bazel's events rather
+/// than on the client.
 #[cfg(unix)]
 #[test]
-fn ctrl_z_on_a_nested_clis_screen_lets_what_it_runs_finish() {
+fn ctrl_z_on_a_nested_clis_screen_lets_its_build_finish() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = with_task(&nested_task(
         r#"    screen = ctx.std.term.take()
-    build = ctx.std.process.command("sh").arg("-c").arg("sleep 4 & echo BUILDING; wait").interactive(True).spawn().wait()
+    screen.write("SCREEN UP")
+    build = ctx.bazel.build("//...")
+    status = build.wait()
     screen.write("BUILT")
     for _ in range(600):
         if screen.key(timeout_ms = 100) == "q":
             break
     screen.release()
-    print("built %r" % build.code)
+    print("built %r" % status.code)
     return 0"#,
     ));
-    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let ready = dir.path().join("client.ready");
+    let wrapper = dir.path().join("bazel-wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *\" build \"*) sleep 4 & touch {ready:?}; wait;; esac\nexec {basil:?} \"$@\"\n",
+            basil = common::basil_bin()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut child, got, mut keys) =
+        pty_in_env(dir.path(), &["t"], &[("BAZEL_REAL", wrapper.as_os_str())]);
     let mut seen = Vec::new();
-    see(&mut child, &got, &mut seen, "BUILDING", 60);
+    see(&mut child, &got, &mut seen, "SCREEN UP", 60);
+    let waited = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(waited.elapsed().as_secs() < 60, "the client never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     type_keys(&mut keys, b"\x1a");
     see(&mut child, &got, &mut seen, "BUILT", 30);
     type_keys(&mut keys, b"q");
     see(&mut child, &got, &mut seen, "child 0", 30);
     assert!(String::from_utf8_lossy(&seen).contains("built 0"));
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// A program in the group a run handed the terminal stopped on purpose
+/// (SIGSTOP) stays stopped through a Ctrl+Z that stops the program that run
+/// waits on: that program alone is continued, nothing else in its group.
+#[cfg(unix)]
+#[test]
+fn a_program_stopped_on_purpose_stays_stopped_through_ctrl_z() {
+    let dir = with_task(&format!(
+        r#"load("@std//time.axl", "sleep")
+
+def _outer(ctx):
+    marks = json.encode({{"by": ctx.std.process.id(), "of": "11111111-1111-4111-8111-111111111111", "added": [], "terminal": True}})
+    proc = ctx.std.process.command(ctx.std.env.current_exe()).arg("inner").env("ASPECT_RERUN", marks).foreground().spawn()
+    for _ in range(1200):
+        status = proc.try_wait(timeout_ms = 50)
+        if status != None:
+            print("child %r" % status.code)
+            return 0
+    return 1
+
+def _state(ctx, pid):
+    return ctx.std.process.command("ps").args(["-o", "stat=", "-p", str(pid)]).stdout("piped").spawn().wait_with_output().stdout.strip()
+
+def _inner(ctx):
+    sibling = ctx.std.process.command("sh").arg("-c").arg("kill -STOP $$; echo woke").spawn()
+    for _ in range(100):
+        if _state(ctx, sibling.id).startswith("T"):
+            break
+        sleep(50)
+    print("sibling before %s" % _state(ctx, sibling.id)[:1])
+    status = ctx.std.process.command({basil:?}).arg("__stops_on_ctrl_z").stdin("inherit").stdout("inherit").stderr("inherit").spawn().wait()
+    print("program %r, sibling after %s" % (status.code, _state(ctx, sibling.id)[:1]))
+    sibling.kill()
+    sibling.wait()
+    return 0
+
+t = task(implementation = _outer, summary = "x")
+inner = task(implementation = _inner, summary = "x")
+"#,
+        basil = common::basil_bin()
+    ));
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "ready", 60);
+    type_keys(&mut keys, b"\x1a");
+    see(&mut child, &got, &mut seen, "child 0", 30);
+    let text = String::from_utf8_lossy(&seen).into_owned();
+    assert!(text.contains("sibling before T"), "{text}");
+    assert!(text.contains("finished"), "{text}");
+    assert!(text.contains("program 0, sibling after T"), "{text}");
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
 }
 

@@ -298,6 +298,87 @@ fn runs_this_cli(cmd: &std::process::Command) -> bool {
     this.is_some() && std::fs::canonicalize(&found).ok() == *this
 }
 
+/// Whether `pid`, a child of this process, is stopped by the terminal
+/// (SIGTSTP, SIGTTIN, SIGTTOU: Ctrl+Z, a background read or write), not
+/// by a SIGSTOP someone sent on purpose. Only a stop is looked for
+/// (`waitid` with `WSTOPPED` alone), so an exit is never reaped here; the
+/// stop is reported once.
+#[cfg(unix)]
+fn terminal_stop(pid: u32) -> bool {
+    // SAFETY: waitid fills the zeroed siginfo it is given.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WSTOPPED | libc::WNOHANG,
+        );
+        found == 0
+            && info.si_pid() != 0
+            && [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU].contains(&info.si_status())
+    }
+}
+
+/// While the Bazel client a build runs (`client`, a child of this process)
+/// is alive and this process undoes its children's terminal stops
+/// ([`watch_terminal_stops`]), a thread looks for the client's terminal
+/// stop ([`terminal_stop`]) and continues it with every process under it
+/// (one stopped there on purpose too). A build waits on Bazel's events,
+/// not on its client, so no wait would see the stop; and the client is its
+/// tree, as for cancelling it: behind bazelisk or a wrapper the real client
+/// stops with it, and nothing there undoes that. So a nested CLI's build, which Ctrl+Z stopped with that
+/// CLI, goes on once the CLI does. Looking ends with the returned watch
+/// ([`ClientStopWatch::end`], or dropping it), once the client is reaped,
+/// so a reused pid is never looked at. None where stops are not undone.
+#[cfg(unix)]
+pub(crate) fn watch_client_stops(client: u32) -> Option<ClientStopWatch> {
+    if !WATCH_STOPS.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let looking = ended.clone();
+    std::thread::Builder::new()
+        .name("client-stops".into())
+        .spawn(move || {
+            while !looking.load(std::sync::atomic::Ordering::SeqCst) {
+                if terminal_stop(client) {
+                    let tree =
+                        std::iter::once(client).chain(bazel::process::signal::descendants(client));
+                    for pid in tree {
+                        // SAFETY: kill takes plain values.
+                        unsafe {
+                            libc::kill(pid as libc::pid_t, libc::SIGCONT);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+        .ok()?;
+    Some(ClientStopWatch(ended))
+}
+
+/// The look [`watch_client_stops`] keeps on a Bazel client, ended once the
+/// client is reaped or when dropped.
+#[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct ClientStopWatch(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(unix)]
+impl ClientStopWatch {
+    pub(crate) fn end(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ClientStopWatch {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 /// A foreground child's terminal and its modes from before it ran.
 #[cfg(unix)]
 type TakenTty = (std::os::fd::OwnedFd, Option<nix::sys::termios::Termios>);
@@ -1187,44 +1268,28 @@ impl Child {
 
     /// A child the terminal stopped (Ctrl+Z, which a child that installs its
     /// own handler takes; a background read or write) is continued: a
-    /// foreground one with its group, the terminal its group's again; one in
-    /// this process's group with that whole group, as Ctrl+Z stopped every
-    /// program in it that takes it (a nested CLI's Bazel client, spawned
-    /// once its screen handles Ctrl+Z) and this task waits on the child
-    /// alone (a member not stopped is unaffected, one stopped otherwise is
-    /// continued with it); any other alone. This task waits without job
-    /// control and has no way to resume them later, so the terminal would
-    /// stay with a stopped program that reads no key. The child's SIGSTOP,
-    /// which someone sent on purpose, is left as it is. Only a stop is
-    /// looked for (`waitid` with `WSTOPPED` alone), so an exit is never
-    /// reaped here.
+    /// foreground one with its group, the terminal its group's again; any
+    /// other alone ([`terminal_stop`]). This task waits without job control
+    /// and has no way to resume it later, so the terminal would stay with a
+    /// stopped program that reads no key. Each process undoes the stops of
+    /// the children it waits on, so what else Ctrl+Z stopped in the group
+    /// is continued by its own parent (a nested CLI's Bazel client by that
+    /// CLI, [`watch_client_stops`]), and a process stopped on purpose
+    /// (SIGSTOP) that this task does not wait on, a sibling in the group,
+    /// stays stopped.
     #[cfg(unix)]
     fn resume_if_stopped(&self, pid: u32) {
         use std::os::fd::AsRawFd;
-        // SAFETY: waitid fills the zeroed siginfo it is given; tcsetpgrp,
-        // getpgid, getpgrp and kill take plain values.
+        if !terminal_stop(pid) {
+            return;
+        }
+        let pid = pid as libc::pid_t;
+        // SAFETY: tcsetpgrp and kill take plain values.
         unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let found = libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WSTOPPED | libc::WNOHANG,
-            );
-            if found != 0 || info.si_pid() == 0 {
-                return;
-            }
-            if ![libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU].contains(&info.si_status()) {
-                return;
-            }
-            let pid = pid as libc::pid_t;
             match self.tty.borrow().as_ref() {
                 Some((tty, _)) => {
                     set_foreground(tty.as_raw_fd(), pid);
                     libc::kill(-pid, libc::SIGCONT);
-                }
-                None if libc::getpgid(pid) == libc::getpgrp() => {
-                    libc::kill(-libc::getpgrp(), libc::SIGCONT);
                 }
                 None => {
                     libc::kill(pid, libc::SIGCONT);
