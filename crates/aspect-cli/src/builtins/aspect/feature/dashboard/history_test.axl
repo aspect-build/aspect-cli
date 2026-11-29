@@ -78,8 +78,10 @@ run_of = dashboard_state.run_of
 take_event = dashboard_state.take_event
 log_view = dashboard_view.testonly_log_view
 child_running = dashboard_rerun.child_running
+ask_again = dashboard_rerun.ask_again
+show_live = dashboard_history.show_live
 phase_status = dashboard_actions.phase_status
-confirm_row = dashboard_rerun.confirm_row
+confirm_row = dashboard_history.confirm_row
 interrupt_child = dashboard_rerun.interrupt_child
 keys_row = dashboard_keys.keys_row
 
@@ -122,6 +124,7 @@ def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0
         list = list,
         get = get,
         command_line = command_line,
+        records = records,
         root = lambda: "/h",
         census = census,
         asked = asked,
@@ -1101,6 +1104,10 @@ def _fake_stream(lines, ended = True):
 
     return struct(poll = poll, ended = ended, close = close)
 
+def _fs(dirs, files):
+    """A `std.fs` that has only `dirs` and `files`, no symbolic link."""
+    return struct(try_metadata = lambda p: struct(is_dir = p in dirs, is_symlink = False) if p in dirs or p in files else None)
+
 def _fake_child(record, out = [], err = [], code = None):
     """A child run as `start_child` keeps it, its streams handing out `out`
     and `err`, exited with `code` (None: still going); and the signals sent
@@ -1136,7 +1143,7 @@ def _test_child(ctx):
 
     # Where a bridge message's stream is in the history is the filesystem's
     # to say (`std.history.within`): here, under `/h` alone.
-    state.update(history_root = "/h", fs = struct(try_metadata = lambda p: None), history_within = lambda p: p if p.startswith("/h/") else None)
+    state.update(history_root = "/h", fs = _fs(["/repo", "/ws", "/Users/someone/src/a-rather-long-repository-name/services/backend", "/Users/someone/elsewhere"], ["/repo/MODULE.bazel", "/ws/MODULE.bazel", "/Users/someone/src/a-rather-long-repository-name/MODULE.bazel"]), history_within = lambda p: p if p.startswith("/h/") else None)
     child, signals = _fake_child(record, out = [
         _bridged({"t": "frame", "lines": ["INFO: one"], "links": [[]], "colours": ["INFO: one"], "dropped": 0, "progress": ["[1 / 2] 1 action running", "    a.cc; 1s"]}),
         "a line of the task's own",
@@ -1151,10 +1158,10 @@ def _test_child(ctx):
 
     # `q` asks the child to stop, then harder, the keys row saying how.
     on_key(state, "q", 10)
-    _eq("a first q asks, as for a build", (signals, "q again cancels" in _visible(render(state, 140, 30))), ([], True))
+    _eq("a first q asks, as for a build", (signals, "q again stops it · Esc keeps it" in _visible(render(state, 140, 30))), ([], True))
     on_key(state, "q", 10)
     _eq("a second interrupts the child", (signals, state["cancelling"]), (["int"], True))
-    _eq("and says how to stop it harder", "stopping… · q again: stop harder · q a third time: kill" in _visible(render(state, 140, 30)), True)
+    _eq("and says how to stop it harder", "stopping… · q stops harder, then kills" in _visible(render(state, 140, 30)), True)
     interrupt_child(state)
     _eq("then terminates it", signals, ["int", "term"])
     interrupt_child(state)
@@ -1249,6 +1256,8 @@ def _test_child(ctx):
     _eq("and is interrupted, not failed, for the failure summary", state.get("cancelled"), True)
     _eq("a run the user stopped reads so, whatever it exited with", (state["stopped"], phase_status(state), _visible(render(state, 140, 30)).split("\n")[0].strip().startswith("■ aspect")), (True, ["stopped by you"], True))
     _eq("stopped, nothing left to cancel", (state["cancelling"], "cancelling" in keys_row(state, 140), "Ctrl+C" in keys_row(state, 140)), (False, False, False))
+    _eq("its pinned row in the list's words", "■ cancelled" in _visible(render(dict(state, mode = "history"), 140, 20)), True)
+    _eq("a pane with nothing finished says so", "nothing finished before the stop" in _visible(render(dict(state, critical = "0.03s", panes = True), 140, 30)), True)
     state.update(ended = False, stopped = False)
 
     # Done once it exited and both streams ended.
@@ -1258,15 +1267,20 @@ def _test_child(ctx):
     pump_child(state, 3000)
     _eq("ended with its exit code", (state["ended"], state["phase"], state["log_path"], child_running(state), state["verdict"]), (True, "Exit 3", "/h/c/bazel/1/console.log", False, False))
     shown = _visible(render(state, 140, 30))
-    _eq("its keys: the list, or run it again", "q history · r run again · R in the terminal" in shown, True)
+    _eq("its keys: the list, or run it again", "q history · r run again · R in terminal" in shown, True)
 
     # Its finished screen's leave keys go back to the list, the run pinned
-    # first, said how it ended; `r` asks first, Enter runs it.
+    # first, said how it ended in the list's words; `r` asks first, Enter
+    # runs it.
     _eq("q on a child's run goes to the list", (on_key(state, "q", 10), state["mode"]), (False, "history"))
     listed = _visible(render(state, 140, 20))
     _eq("they fit at 80 columns", _visible(render(state, 80, 20)).rstrip().endswith("? keys"), True)
-    _eq("the list's keys", "r again · R in terminal" in listed, True)
+    _eq("the list's keys, q quits once it ended", ("r run again · R in terminal" in listed, "q quit" in listed, "Esc live" in listed), (True, True, False))
     _eq("the run pinned first, how it ended first", [l for l in listed.split("\n") if "build //..." in l][0].strip("│ ").startswith("✗ exit 3"), True)
+    _eq("the title counts it", "(1 + re-run)" in listed, True)
+    state["child"]["after"] = dict(record, duration_ms = 61000)
+    _eq("its time its record's once it ended", "1m01s" in [l for l in _visible(render(state, 140, 20)).split("\n") if "build //..." in l][0], True)
+    state["child"]["after"] = None
     state["child"]["started_ms"] = state["browser"]["now_ms"] - 3 * 60000
     _eq("started when it ran again, not when its record did", "3m ago" in [l for l in _visible(render(state, 140, 20)).split("\n") if "build //..." in l][0], True)
     state["child"]["started_ms"] = None
@@ -1276,12 +1290,17 @@ def _test_child(ctx):
     _eq("its own record not listed while it is pinned, its ID on its row alone", pinned_view.count("cccc3333") - pinned_view.count("↻ cccc3333"), 1)
     state["child"]["task_id"] = None
     state["browser"]["records"] = None
+    state["cli_version"] = "2026.48.0"
     render(state, 140, 20)
     on_key(state, "j", 10)
     on_key(state, "r", 10)
-    asked = _visible(render(state, 140, 20))
-    _eq("r asks first, naming where and what", ("Run again in /repo? aspect build //... · Enter runs · Esc cancels" in asked, state.get("request")), (True, None))
-    _eq("the directory in the accent, not this workspace", (_role("accent") + "/repo") in render(state, 140, 20), True)
+    asked = render(state, 140, 20)
+    _eq("r asks first, naming where and what, the question bold, no version", (
+        "Run again in /repo? build //... · Enter run · Esc cancel" in _visible(asked),
+        (_role("strong") + "Run again in /repo?") in asked,
+        "aspect 2026.48.0" in _visible(asked),
+        state.get("request"),
+    ), (True, True, False, None))
     on_key(state, "esc", 10)
     _eq("Esc cancels", (state.get("confirm"), state.get("request"), state["mode"]), (None, None, "history"))
     on_key(state, "r", 10)
@@ -1294,27 +1313,59 @@ def _test_child(ctx):
     on_key(state, "enter", 10)
     _eq("Enter runs it, R in the terminal", state["request"], ("run_in_terminal", record))
     state.pop("request")
-    secret = _record("ssss1111", cwd = "/repo", argv = ["/bin/aspect", "deploy", "--token=<REDACTED>"])
+    kept = state["browser"]["history"].records
+    secret = _record("ssss1111", cwd = "/repo", argv = ["/bin/aspect", "deploy", "--token=<REDACTED>"], cli_version = "2026.40.1")
+    kept.append(secret)
     state["confirm"] = ("run", secret)
-    _eq("a redacted command says its secrets are kept", "aspect deploy --token=<REDACTED> (secrets kept) · Enter runs" in _visible(render(state, 160, 20)), True)
+    _eq("a redacted command says hidden values are used, another version that it ran it", "deploy --token=<REDACTED> (hidden values used) (was aspect 2026.40.1) · Enter run" in _visible(render(state, 160, 20)), True)
+    state.pop("confirm")
+    runner = _record("rrrr0001", cwd = "/ws", argv = ["/bin/aspect", "run", "//tools:fmt"], task = {"id": "rrrr0001", "name": "run", "kind": "run", "group": []})
+    kept.append(runner)
+    ask_again(state, "run", runner)
+    _eq("r on a task that needs the terminal asks R's question", (state["confirm"][0], "Run in the terminal here?" in _visible(confirm_row(state, 140))), ("run_in_terminal", True))
     state.pop("confirm")
 
-    # A long directory gives way, cut in its middle, to the command and the
-    # keys; the home folder reads `~`, this workspace `here`.
+    # Up front, not asked: a run whose command line a prune redacted, whose
+    # folder is gone, or that started Bazel outside a workspace now.
+    held_fs = state["fs"]
+    state["fs"] = _fs(["/repo", "/plain"], ["/repo/MODULE.bazel"])
+    pruned = _record("pppp0001", cwd = "/repo", evicted = "2026-11-01T00:00:00Z")
+    gone = _record("gggg0001", cwd = "/repo/gone")
+    plain = _record("qqqq0001", cwd = "/plain")
+    kept.extend([gone, plain])
+    for name, rec, said in [
+        ("its command line redacted", pruned, "Can't run pppp0001 again: its command line was redacted when its files were pruned"),
+        ("its folder gone", gone, "Can't run gggg0001 again: /repo/gone is gone"),
+        ("no longer a Bazel workspace", plain, "Can't run qqqq0001 again: /plain isn't a Bazel workspace"),
+    ]:
+        ask_again(state, "run", rec)
+        _eq("refused up front: " + name, (state.get("confirm"), said in _visible(render(state, 140, 20))), (None, True))
+        state["note"] = ""
+    state["fs"] = held_fs
+
+    # Another workspace by the list's name for it, and the folder under it;
+    # this one `here`.
     state["home"] = "/Users/someone"
-    far = _record("ffff1111", cwd = "/Users/someone/src/github.com/an-org/a-rather-long-repository-name/services/backend", argv = ["/bin/aspect", "test", "//services/backend/..."])
+    far = _record("ffff1111", cwd = "/Users/someone/src/a-rather-long-repository-name/services/backend", workspace = "/Users/someone/src/a-rather-long-repository-name", argv = ["/bin/aspect", "test", "//services/backend/..."], bazel = [{"command": "test", "patterns": ["//services/backend/..."]}], task = {"id": "ffff1111", "name": "test", "kind": "test", "group": []})
+    kept.append(far)
     state["confirm"] = ("run", far)
-    for cols in (80, 100, 120):
-        row = _visible(confirm_row(state, cols))
-        _eq("at %d columns, the keys kept, and the command as far as it fits" % cols, (text_width(row) <= cols, ("? aspect test //services/backend/... · Enter runs · Esc cancels" if cols > 80 else "? aspect test //services/back") in row, row.endswith(" · Enter runs · Esc cancels"), row.startswith(" Run again in ~/")), (True, True, True, True))
-    _eq("cut in its middle only when it must", "…" in _visible(confirm_row(state, 80)), True)
-    _eq("whole when it fits", _visible(confirm_row(state, 200)).startswith(" Run again in ~/src/github.com/an-org/a-rather-long-repository-name/services/backend? "), True)
-    state["confirm"] = ("run_in_terminal", _record("hhhh1111", cwd = "/ws", argv = ["/bin/aspect", "build", "//..."]))
-    _eq("this workspace says here", _visible(confirm_row(state, 80)).strip(), "Run again in the terminal here? aspect build //... · Enter runs · Esc cancels")
-    _eq("narrow, the question goes before the keys", [_visible(confirm_row(state, c)).strip() for c in (60, 55, 40, 30, 20)], ["Run again in the terminal here? · Enter runs · Esc cancels", "Run again in the terminal? · Enter runs · Esc cancels", "Run again? · Enter runs · Esc cancels", "Enter runs · Esc cancels", "Enter runs · Esc c…"])
+    _eq("the keys kept, the workspace by name and its folder, cut from the left at a folder before the command", [_visible(confirm_row(state, cols)) for cols in (80, 100, 120)], [
+        " Run again in …/backend? test //services/backend/... · Enter run · Esc cancel",
+        " Run again in …/services/backend? test //services/backend/... · Enter run · Esc cancel",
+        " Run again in a-rather-long-repository-name/services/backend? test //services/backend/... · Enter run · Esc cancel",
+    ])
+    hhhh = _record("hhhh1111", cwd = "/ws", argv = ["/bin/aspect", "build", "//..."])
+    kept.append(hhhh)
+    state["confirm"] = ("run_in_terminal", hhhh)
+    _eq("this workspace says here", _visible(confirm_row(state, 80)).strip(), "Run in the terminal here? build //... · Enter run · Esc cancel")
+    _eq("narrow, the command goes, then the question is short", [_visible(confirm_row(state, c)).strip() for c in (51, 31, 27, 20)], ["Run in the terminal here? · Enter run · Esc cancel", "Run in terminal? · Enter · Esc", "In terminal? · Enter · Esc", "Enter · Esc"])
+    state["confirm"] = ("run", hhhh)
+    _eq("and r's", _visible(confirm_row(state, 25)).strip(), "Run again? · Enter · Esc")
     state["home"] = "/Users/someone/"
-    state["confirm"] = ("run", far)
-    _eq("a home with a trailing slash still reads ~", _visible(confirm_row(state, 200)).startswith(" Run again in ~/src/"), True)
+    gone_home = _record("hhhh2222", cwd = "/Users/someone/elsewhere", workspace = None)
+    kept.append(gone_home)
+    state["confirm"] = ("run", gone_home)
+    _eq("a folder in no workspace, a home with a trailing slash still reads ~", _visible(confirm_row(state, 200)).startswith(" Run again in ~/elsewhere? "), True)
     shown = run_of(state)
     show_run(state, new_run(task = "build"))
     _eq("the home folder is the UI's, kept as a run is shown", state.get("home"), "/Users/someone/")
@@ -1328,6 +1379,20 @@ def _test_child(ctx):
     state["child"] = going
     open_history(state)
     _eq("Esc goes back to a child still going", (on_key(state, "esc", 10), state["mode"]), (False, "run"))
+    on_key(state, "r", 10)
+    _eq("r on its own screen says one at a time", ("One run at a time" in _visible(render(state, 140, 20)), state.get("confirm"), "q stop" in keys_row(state, 140)), (True, None, True))
+    state["note"] = ""
+    open_history(state)
+    on_key(state, "?", 10)
+    overlay = _visible(render(state, 160, 40))
+    _eq("? tells r from R", ("run it again on this screen, shown live" in overlay, "aspect run always does" in overlay, "quit; while a run started again here goes, back to it" in overlay), (True, True, True))
+    on_key(state, "x", 10)
+    _eq("r and R not offered while it goes", " r run again" in _visible(render(state, 140, 20)), False)
+    on_key(state, "j", 10)
+    on_key(state, "enter", 10)
+    _eq("a past run opened", state.get("past") != None, True)
+    on_key(state, "ctrl-c", 10)
+    _eq("from it Ctrl+C warns, and Esc then goes to the running run", (on_key(state, "esc", 10), state.get("past"), state["mode"], going_signals), (False, None, "run", []))
     open_history(state)
     on_key(state, "j", 10)
     on_key(state, "r", 10)
@@ -1338,6 +1403,13 @@ def _test_child(ctx):
     _eq("on its own screen Ctrl+C stops it harder", (on_key(state, "ctrl-c", 10), going_signals), (False, ["int", "term"]))
     going["done"] = True
     state["ended"] = True
+
+    # A `q` typed while it was stopping, read once it ended, is the ladder's.
+    going["ended_unseen"] = True
+    _eq("a q the stop ladder had in flight stays on its run", (on_key(state, "q", 10), state["mode"]), (False, "run"))
+    going["ended_unseen"] = False
+    _eq("the next goes to the list", (on_key(state, "q", 10), state["mode"]), (False, "history"))
+    show_live(state)
     _eq("with none going, Ctrl+C leaves", on_key(state, "ctrl-c", 10), True)
 
     # A run started again: its header names what it re-runs; its note

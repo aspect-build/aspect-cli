@@ -1,26 +1,21 @@
 """A run started again from `aspect history browse` (`r`, `R`), as the
-screen sees it: whether one is going (`child_running`), stopping it,
-harder each time (`interrupt_child`), whether the screen runs things
-again at all (`again`), the question Enter answers before it does
-(`ask_again`, drawn by `confirm_row`) and what `r` says while one runs
-(`ONE_AT_A_TIME`). The child itself, its bridge messages and build events
-taken into the live run, is private/lib/history_child.axl's; the browse
-loop that starts it is history.axl's.
+screen sees it: what it runs, shown redacted (`shown_args`, from the
+runtime's own filter), whether it can run again at all (`refusal`, said
+up front), whether a task needs the terminal (`needs_terminal`), the
+question Enter answers before it runs (`ask_again`, drawn by history.axl's
+`confirm_row`), whether one is going (`child_running`), stopping it,
+harder each time (`interrupt_child`), a `q` still meant for that
+(`ladder_press`), whether the list's leave key quits (`can_quit`), and
+what `r` says while one runs (`ONE_AT_A_TIME`). The child itself, its
+bridge messages and build events taken into the live run, is
+private/lib/history_child.axl's; the browse loop that starts it is
+history.axl's.
 """
 
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
-load("../../private/lib/history_records.axl", "command")
-load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/text.axl", "printable")
 
-_c = term_text.c
-_cell_slice = term_text.cell_slice
-_fit = term_text.fit
-_middle = term_text.middle
-_tail = term_text.tail
-_RESET = term_text.RESET
-_text_width = term_text.text_width
 _NOTE_MS = dashboard_log.NOTE_MS
 _say_note = dashboard_log.say_note
 _live_of = dashboard_state.live_of
@@ -45,20 +40,72 @@ def needs_terminal(record: dict) -> bool:
     task = record.get("task", {})
     return (task.get("group", []), task.get("kind", "")) in _TERMINAL_TASKS
 
-def shown_command(state: dict, record: dict, bridged = True):
-    """How a run's command reads as it runs again, with `r` (`bridged`) or
-    `R`: what `ctx.std.history.command` runs (any `--task:id` left out, as
-    it gets a new one; with `r`, the dashboard's flags), but for the flags
-    the History screen adds, from the run's redacted command line
+def shown_args(state: dict, record: dict, bridged = True):
+    """A run's arguments as it runs again, with `r` (`bridged`) or `R`:
+    what `ctx.std.history.command` runs (any `--task:id` left out, as it
+    gets a new one; with `r`, the dashboard's flags), but for the flags the
+    History screen adds, from the run's redacted command line
     (`ctx.std.history.command_line`). None when its command line was not
     kept as typed, so it cannot run again."""
     history = state["browser"]["history"]
     id = record.get("task", {}).get("id", "")
     if bridged:
-        args = history.command_line(id, drop = DROP, drop_with_value = DROP_WITH_VALUE)
-    else:
-        args = history.command_line(id, drop = DROP_IN_TERMINAL, drop_with_value = DROP_WITH_VALUE_IN_TERMINAL)
+        return history.command_line(id, drop = DROP, drop_with_value = DROP_WITH_VALUE)
+    return history.command_line(id, drop = DROP_IN_TERMINAL, drop_with_value = DROP_WITH_VALUE_IN_TERMINAL)
+
+def shown_command(state: dict, record: dict, bridged = True):
+    """`shown_args` as a line after `aspect`, or None."""
+    args = shown_args(state, record, bridged)
     return " ".join(["aspect"] + args) if args != None else None
+
+def home_short(state: dict, path: str) -> str:
+    """`path`, safe to draw, the home folder as `~`."""
+    home = (state.get("home") or "").rstrip("/")
+    shown = printable(path, keep = "")
+    if home and (shown == home or shown.startswith(home + "/")):
+        return "~" + shown[len(home):]
+    return shown
+
+# The files that make a folder a Bazel workspace's root, as Bazel's client
+# reads them (not a folder of that name).
+_BAZEL_ROOT_FILES = ["MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel"]
+
+def _in_bazel_workspace(fs, path: str) -> bool:
+    """Whether `path` is in a Bazel workspace: it or a folder above it holds
+    one of `_BAZEL_ROOT_FILES`, looked at with `fs` (`std.fs`)."""
+    at = path.rstrip("/")
+    for _ in range(at.count("/") + 1):
+        for name in _BAZEL_ROOT_FILES:
+            found = fs.try_metadata((at or "") + "/" + name)
+            if found != None and not found.is_dir:
+                return True
+        if not at:
+            break
+        at = at.rpartition("/")[0]
+    return False
+
+def refusal(state: dict, record: dict) -> str:
+    """Why `record` cannot run again, said in the keys row instead of asking
+    (`Can't run <id> again: …`): its command line not kept as typed
+    (redacted when a prune removed its files), the folder it ran in gone, or
+    no longer in a Bazel workspace for a run that started Bazel; else "".
+    The folder is looked at only where the screen has `fs`."""
+    id = printable(record.get("task", {}).get("id", "")[:8], keep = "")
+    head = "Can't run %s again: " % id
+    if shown_args(state, record) == None:
+        if record.get("evicted"):
+            return head + "its command line was redacted when its files were pruned"
+        return head + "its record is no longer in the history"
+    cwd = record.get("cwd", "")
+    fs = state.get("fs")
+    if fs == None:
+        return ""
+    found = fs.try_metadata(cwd) if cwd else None
+    if found == None or not found.is_dir:
+        return head + "%s is gone" % home_short(state, cwd)
+    if record.get("bazel") and not _in_bazel_workspace(fs, cwd):
+        return head + "%s isn't a Bazel workspace" % home_short(state, cwd)
+    return ""
 
 # What `r` says while a run started again here is going.
 ONE_AT_A_TIME = "One run at a time · Esc to it, then q stops it"
@@ -97,13 +144,34 @@ def again(state: dict) -> bool:
 def ask_again(state: dict, what: str, record: dict) -> None:
     """`r` or `R` (`what`: `run`, `run_in_terminal`) on `record`: asked
     first (`confirm`, which Enter carries out as a `request` that `aspect
-    history browse` runs), or, while a run started again here is going,
-    said that only one runs at a time."""
+    history browse` runs), `R`'s question for a task that needs the
+    terminal (`needs_terminal`); or, said in the keys row instead, that only
+    one runs at a time while a run started again here is going, or why it
+    cannot run again (`refusal`)."""
     if child_running(state):
-        state["browser"]["note"] = ONE_AT_A_TIME
         _say_note(state, ONE_AT_A_TIME, _NOTE_MS)
         return
-    state["confirm"] = (what, record)
+    why = refusal(state, record)
+    if why:
+        _say_note(state, why, _NOTE_MS)
+        return
+    state["confirm"] = ("run_in_terminal" if needs_terminal(record) else what, record)
+
+def can_quit(state: dict) -> bool:
+    """Whether a leave key on the History list leaves `aspect history
+    browse`: on its own screen, with no run started again here going (one
+    that ended stays openable from its row)."""
+    b = state.get("browser")
+    return b != None and b["standalone"] and not child_running(state)
+
+def ladder_press(state: dict) -> bool:
+    """Whether a `q` belongs to stopping a run started again here rather
+    than to the screen: the run was stopped (`asked`) and ended since the
+    last keys were read (`ended_unseen`, which the browse loop clears once
+    it has read them), so the press was typed while the keys row still said
+    `stopping…`."""
+    child = state.get("child")
+    return child != None and child["done"] and child["asked"] > 0 and bool(child.get("ended_unseen"))
 
 def answer(state: dict, key: str) -> bool:
     """A key while asked whether to run a run again (`confirm`): Enter runs
@@ -118,73 +186,6 @@ def answer(state: dict, key: str) -> bool:
         state["request"] = pending
     return True
 
-def confirm_row(state: dict, cols: int) -> str:
-    """The keys row asking whether to run a run again (`confirm`): `Run
-    again here? <command> · Enter runs · Esc cancels` for this workspace,
-    else `Run again in <dir>? …`, the directory in the accent, the home
-    folder as `~`; `(secrets kept)` when the command shown is redacted, as
-    it runs as typed. In `cols` cells the keys are kept, and the command
-    as far as it can be: the directory is cut in its middle to make room,
-    down to a quarter of what is left, and only past that the command's
-    end; narrower than the keys and the question, the question goes first.
-    "" with nothing to ask."""
-    pending = state.get("confirm")
-    if pending == None:
-        return ""
-    what, record = pending
-    cwd = record.get("cwd", "")
-    here = cwd == (state.get("browser") or {}).get("workspace")
-    cmd = printable(command(record), keep = "\t").replace("\t", "  ")
-    secret = bool(record.get("secret_flags")) or "<REDACTED>" in cmd
-    head = " Run again" + (" in the terminal" if what == "run_in_terminal" else "")
-    keys = (" (secrets kept)" if secret else "") + " · Enter runs · Esc cancels"
-    if here:
-        room = cols - _text_width(head + " here? " + keys)
-        if room <= 0:
-            return _narrow_confirm(head, " here?", keys, cols)
-        return _c("muted") + head + " here? " + _end_cut(cmd, room) + keys + _RESET
-    home = (state.get("home") or "").rstrip("/")
-    shown = printable(cwd, keep = "")
-    if home and (shown == home or shown.startswith(home + "/")):
-        shown = "~" + shown[len(home):]
-    room = cols - _text_width(head + " in ? " + keys)
-    if room <= 0:
-        return _narrow_confirm(head, "", keys, cols)
-    path = _path_cut(shown, max(room - _text_width(cmd), min(_text_width(shown), room // 4)))
-    cmd_room = room - _text_width(path)
-    return (_c("muted") + head + " in " + _RESET + _c("accent") + path + _RESET +
-            _c("muted") + "? " + _end_cut(cmd, cmd_room) + keys + _RESET)
-
-def _narrow_confirm(head: str, where: str, keys: str, cols: int) -> str:
-    """The confirm row with no room for the command: the question (`head`
-    and `where`, ` here?` or empty) and the `keys`, else less of the
-    question, `in the terminal` kept longest, else the keys alone, so they
-    show last."""
-    plain = keys.removeprefix(" (secrets kept)")
-    for text in (head + (where or "?") + keys, head + "?" + keys, head + "?" + plain, " Run again?" + keys, " Run again?" + plain, " Enter runs · Esc cancels"):
-        if _text_width(text) <= cols:
-            return _c("muted") + text + _RESET
-    return _fit(" Enter runs · Esc cancels", cols)
-
-def _path_cut(path: str, width: int) -> str:
-    """`path` in `width` cells: cut in its middle, or narrower than that
-    shows, its end after `…` (after `~/…` for one under the home folder),
-    the folder's own name."""
-    if _text_width(path) <= width:
-        return path
-    if width >= 8:
-        return _middle(path, width)
-    lead = "~/…" if path.startswith("~/") and width >= 4 else "…"
-    return lead + _tail(path, width - len(lead))
-
-def _end_cut(text: str, width: int) -> str:
-    """`text` in `width` cells, its end cut (`…`) when longer."""
-    if width <= 0:
-        return ""
-    if _text_width(text) <= width:
-        return text
-    return _cell_slice(text, 0, width - 1) + "…"
-
 dashboard_rerun = namespace(
     DROP = DROP,
     DROP_IN_TERMINAL = DROP_IN_TERMINAL,
@@ -196,7 +197,11 @@ dashboard_rerun = namespace(
     answer = answer,
     ask_again = ask_again,
     child_running = child_running,
-    confirm_row = confirm_row,
+    can_quit = can_quit,
+    home_short = home_short,
+    ladder_press = ladder_press,
+    refusal = refusal,
+    shown_args = shown_args,
     interrupt_child = interrupt_child,
     ONE_AT_A_TIME = ONE_AT_A_TIME,
 )

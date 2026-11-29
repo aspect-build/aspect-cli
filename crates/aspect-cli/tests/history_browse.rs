@@ -1106,3 +1106,122 @@ t = task(implementation = _impl, summary = "x")
     assert!(other.get("rerun_of").is_none(), "{other}");
     assert_eq!(other["argv"].as_array().map(Vec::len), Some(4), "{other}");
 }
+
+/// `aspect <args>` in `dir` ([`scratch`]), piped, which must exit 0.
+fn cli_ok(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new(aspect_cli())
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_HISTORY_DIR", dir.join("history"))
+        .env("HOME", dir.join("home"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "aspect {args:?}:\n{stderr}");
+}
+
+/// A task that says it started, then waits while `.aspect/hold` exists.
+const HELD_TASK: &str = r#"load("@std//time.axl", "sleep")
+
+def _impl(ctx):
+    print("held task started")
+    for _ in range(1200):
+        if not ctx.std.fs.exists(".aspect/hold"):
+            break
+        sleep(50)
+    print("held task done")
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#;
+
+/// `R` end to end: asked first, the screen given back, the run's output on
+/// the main screen between a line saying it has the terminal and one
+/// saying how it ended, Enter back to the list, and `q` then quits.
+#[cfg(unix)]
+#[test]
+fn a_run_handed_the_terminal_comes_back_to_the_list() {
+    let dir = with_task(HELD_TASK);
+    cli_ok(dir.path(), &["t"]);
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["history", "browse"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "aspect history", 60);
+    // Every run, not only builds.
+    type_keys(&mut keys, b"f");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    type_keys(&mut keys, b"f");
+    see(&mut child, &got, &mut seen, "all runs", 30);
+    type_keys(&mut keys, b"R");
+    see(&mut child, &got, &mut seen, "Run in the terminal here?", 30);
+    type_keys(&mut keys, b"\r");
+    see(
+        &mut child,
+        &got,
+        &mut seen,
+        "has the terminal · Ctrl+C goes to it",
+        30,
+    );
+    see(&mut child, &got, &mut seen, "held task done", 60);
+    see(
+        &mut child,
+        &got,
+        &mut seen,
+        "✔ done · Enter returns to History",
+        30,
+    );
+    seen.clear();
+    type_keys(&mut keys, b"\r");
+    see(&mut child, &got, &mut seen, "q quit", 30);
+    type_keys(&mut keys, b"q");
+    assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// Told to stop (SIGTERM) with a run started again going, the browser asks
+/// it to stop once and waits for it: it exits with the signal's code, the
+/// run's record says it ran again the one it did and was cancelled, and
+/// nothing it started is left.
+#[cfg(unix)]
+#[test]
+fn a_stopped_browser_stops_the_run_it_started() {
+    let dir = with_task(HELD_TASK);
+    cli_ok(
+        dir.path(),
+        &["t", "--task:id=44444444-4444-4444-8444-444444444444"],
+    );
+    std::fs::write(dir.path().join(".aspect/hold"), "").expect("hold");
+    let (mut child, got, mut keys) = pty_in(dir.path(), &["history", "browse"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "aspect history", 60);
+    type_keys(&mut keys, b"f");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    type_keys(&mut keys, b"f");
+    see(&mut child, &got, &mut seen, "all runs", 30);
+    type_keys(&mut keys, b"r");
+    see(&mut child, &got, &mut seen, "Run again here?", 30);
+    type_keys(&mut keys, b"\r");
+    see(&mut child, &got, &mut seen, "held task started", 60);
+    let started = common::descendants(child.id());
+    assert!(!started.is_empty(), "no run started");
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert_eq!(exit_within(&mut child, 60).code(), Some(143));
+    let left: Vec<u32> = started
+        .into_iter()
+        // SAFETY: a null signal only asks whether the pid names a process.
+        .filter(|&pid| unsafe { libc::kill(pid as i32, 0) } == 0)
+        .collect();
+    assert!(left.is_empty(), "left running: {left:?}");
+    let listed = history_in(dir.path(), &["list", "--output=json"]);
+    let records: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("json");
+    let again = records
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|r| r["rerun_of"] == "44444444-4444-4444-8444-444444444444")
+        .cloned()
+        .unwrap_or_else(|| panic!("no run of it again: {records}"));
+    assert_eq!(again["cancelled"], true, "{again}");
+}

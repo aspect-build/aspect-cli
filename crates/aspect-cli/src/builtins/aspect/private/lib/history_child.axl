@@ -34,16 +34,21 @@ Both run this process's own binary (`std.env.current_exe()`), not the one
 that ran the record.
 """
 
+load("@aspect//feature/dashboard/history.axl", "dashboard_history")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "now_ms", "sleep")
-load("./history_records.axl", "BRIDGE_ADDED", "outcome", "task_name", "unlinked_under")
+load("./history_records.axl", "BRIDGE_ADDED", "command_parts", "outcome", "task_name", "unlinked_under")
 load("./results_pages.axl", "results_pages")
+load("./term_text.axl", "term_text")
+load("./text.axl", "printable")
 load("../feature/bridge.axl", "bridge_message")
 
 add_lines = dashboard_log.add_lines
 child_running = dashboard_rerun.child_running
+command_cell = dashboard_history.command_cell
+shown_args = dashboard_rerun.shown_args
 needs_terminal = dashboard_rerun.needs_terminal
 shown_command = dashboard_rerun.shown_command
 _DROP = dashboard_rerun.DROP
@@ -206,11 +211,14 @@ def pump_child(state: dict, now_ms: int):
     output was drained, so all of it is read), as a process it left behind
     may hold them open and write to them. However much that writes, a
     drain is cut `_DRAIN_MAX_MS` after the exit, `_STOP_DRAIN_MS` once asked
-    to stop. Its streams are then closed."""
+    to stop. Its streams are then closed, its end marked unseen until the
+    browse loop reads the keys typed meanwhile (`ended_unseen`), and its
+    record read (`after`), for how long it took."""
     child = state.get("child")
     if child == None or child["done"]:
         return
-    change = lambda s: _pump(s, child, now_ms)
+    history = state["browser"]["history"]
+    change = lambda s: _pump(s, child, now_ms, history)
     if state.get("live") != None:
         state["live"] = on_run(state, state["live"], change)
     else:
@@ -248,7 +256,7 @@ def _take_output(s: dict, child: dict, now_ms: int) -> bool:
         add_lines(s, err, cli = True)
     return len(out) >= _POLL_LINES or len(err) >= _POLL_LINES
 
-def _pump(s: dict, child: dict, now_ms: int):
+def _pump(s: dict, child: dict, now_ms: int, history):
     _take_events(s, child)
     if _take_output(s, child, now_ms):
         child["draining_ms"] = now_ms
@@ -282,6 +290,12 @@ def _pump(s: dict, child: dict, now_ms: int):
         child["err"].close()
         code = child["status"].code
         child["done"] = True
+
+        # Until the browse loop reads the keys typed meanwhile
+        # (`ladder_press`), and its record for how long it took.
+        child["ended_unseen"] = True
+        if child.get("task_id"):
+            child["after"] = history.get(child["task_id"])
         s.update(ended = True, cancelling = False, progress = [], verdict = code == 0, exit_code = code)
         if child["asked"] > 0:
             # However it then exited (Bazel's 8, an interrupt's 130), the
@@ -424,6 +438,17 @@ def stopping_child(state: dict):
         child["asked"] = 1
     live["cancelling"] = True
 
+def _banner(text: str) -> str:
+    """A line `hand_over` writes on the main screen: `▸ <text>`, the mark
+    in the accent, as the CLI's own lines start."""
+    return term_text.c("accent") + "▸" + term_text.RESET + " " + text
+
+def _cell(state: dict, record: dict, width: int) -> str:
+    """What `R` runs, as the list's command cell has it (`command_cell`):
+    no `aspect `, the targets whole, the flags dropped with ` …`."""
+    label, flags = command_parts(dict(record, argv = ["aspect"] + (shown_args(state, record, bridged = False) or [])))
+    return command_cell(printable(label, keep = "\t"), [printable(f, keep = "\t") for f in flags], width)
+
 def hand_over(state: dict, ctx, record: dict):
     """Run `record`'s command again with the terminal its own: the screen
     released, the child run in the foreground, then Enter (or Ctrl+C)
@@ -441,8 +466,10 @@ def hand_over(state: dict, ctx, record: dict):
         return why
     state["screen"].release()
     err = ctx.std.io.stderr
-    shown = shown_command(state, record, bridged = False)
-    err.write("\n» %s has the terminal · Ctrl+C goes to it · Enter returns when it ends\n" % shown)
+    rest = " has the terminal · Ctrl+C goes to it · Enter returns when it ends"
+    size = ctx.std.term.size()
+    cols = size[0] if size != None else 80
+    err.write("\n" + _banner(_cell(state, record, max(12, cols - 2 - len(rest)))) + rest + "\n")
 
     # In the terminal's foreground, so its Ctrl+C is the child's alone. On
     # a token of its own, as a bridged child is, so the task's stop does not
@@ -485,7 +512,7 @@ def hand_over(state: dict, ctx, record: dict):
         ended = "✔ done"
     else:
         ended = "✗ exit %d" % code if code != None else "✗ ended by a signal"
-    err.write("\n» %s · Enter goes back to the history\n" % ended)
+    err.write("\n" + _banner(ended) + " · Enter returns to History\n")
 
     # Waited for on the main screen, the child's output still on it, with
     # Ctrl+C a key that goes back too, rather than a signal ending the

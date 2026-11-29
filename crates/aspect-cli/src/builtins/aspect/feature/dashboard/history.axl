@@ -52,8 +52,11 @@ _run_of = dashboard_state.run_of
 _show_run = dashboard_state.show_run
 _take_event = dashboard_state.take_event
 _use_context = dashboard_state.use_context
+_can_quit = dashboard_rerun.can_quit
 _child_running = dashboard_rerun.child_running
+_home_short = dashboard_rerun.home_short
 _interrupt_child = dashboard_rerun.interrupt_child
+_shown_args = dashboard_rerun.shown_args
 
 # How many runs the screen lists, and the filters `f` cycles through.
 _LIMIT = 500
@@ -241,17 +244,18 @@ def keys_labels(state: dict) -> list:
     """The History screen's keys row's labels in reading order, each with
     how likely it is wanted (`(label, rank)`, 0 the most), for the row to
     drop the least likely first (`fit_ranked`); with no runs at all, only
-    how to leave. The box title says what is shown, so `f` and `w` say only
-    what they do."""
+    how to leave, `q quit` where it quits (`can_quit`), else `Esc live`.
+    `r` and `R` only while no run started again here is going. The box
+    title says what is shown, so `f` and `w` say only what they do."""
     b = state["browser"]
-    leave = ("q quit", 1) if b["standalone"] and state.get("child") == None else ("Esc live", 1)
+    leave = ("q quit", 1) if _can_quit(state) else ("Esc live", 1)
     if not b["records"] and not (b["census"] or {}).get("runs"):
         return [leave]
     parts = [("↑↓ choose", 6), ("Enter open", 0), ("f show", 3)]
     if b["workspace"]:
         parts.append(("w where", 5))
-    if b["standalone"]:
-        parts += [("r again", 2), ("R in terminal", 4)]
+    if b["standalone"] and not _child_running(state):
+        parts += [("r run again", 2), ("R in terminal", 4)]
     return parts + [leave]
 
 def page_rows(rows: int) -> int:
@@ -273,18 +277,19 @@ def header_text(state: dict, cols: int = 1 << 30) -> str:
 def box_title(state: dict, width: int = 1 << 30) -> str:
     """The list's box title in `width` cells: what it shows, where, and how
     many (`(500 newest)` at the limit, `(23 + live)` with the live build's
-    row); `Runs · ` the first to go where it does not fit."""
+    row, `(23 + re-run)` with a run started again here pinned); `Runs · `
+    the first to go where it does not fit."""
     b = state["browser"]
     n = len(b["records"] or [])
     where = (" · this workspace" if b["here"] else " · every workspace") if b["workspace"] else ""
     count = ("%s newest" % _thousands(n)) if n >= _LIMIT else _thousands(n)
     if not b["standalone"]:
         count += " + live"
+    elif state.get("child") != None:
+        count += " + re-run"
     title = "%s%s (%s)" % (b["filter"], where, count)
     if b["reading"]:
         title += " · reading " + b["reading"] + "…"
-    if b.get("note"):
-        title += " · " + b["note"]
     return title if _text_width("Runs · " + title) > width else "Runs · " + title
 
 def empty_text(state: dict) -> str:
@@ -327,16 +332,22 @@ def _live_status(state: dict) -> tuple:
     """The live run's state, `(text, role)`, the one form for its row's
     status and the headers: `⠹ 4/14` while it builds (`⠹ running` before
     Bazel counts), `■ cancelling`, and once it ended `✓ passed` or `✗ exit
-    1`."""
+    1`; a run started again here, pinned among the list's rows, in the
+    list's words (`✔ ok`, `✗ exit 1`, `■ cancelled`)."""
     live = _live_of(state)
     if live["cancelling"] and not live["ended"]:
         return ("■ cancelling", "warning")
     if live["ended"]:
-        if live.get("stopped"):
-            return ("■ stopped by you", "warning")
+        code = live.get("exit_code")
+        if state.get("child") != None:
+            # A run started again here, pinned among the list's: its words.
+            if live.get("stopped"):
+                return ("■ cancelled", "warning")
+            if code == 0:
+                return ("✔ ok", "success")
+            return ("✗ exit %d" % code if code != None else "✗ failed", "error")
         if live.get("verdict", True):
             return ("✓ passed", "success")
-        code = live.get("exit_code")
         return ("✗ exit %d" % code if code != None else "✗ failed", "error")
     line = _bazel_line(live["progress"][0]) if live.get("progress") else ""
     counts = _progress_counts(line) if line else None
@@ -418,12 +429,21 @@ def _span_ms(started, ended) -> int | None:
     b = stamp_ms(ended or "")
     return b - a if a != None and b != None and b >= a else None
 
+def _pinned_took(state: dict, live: dict) -> str:
+    """How long the live run's row says it took: a run started again here,
+    once ended, as its own record says (`after`, read when it ended), else
+    as long as the screen saw it run."""
+    after = (state.get("child") or {}).get("after")
+    if after != None and took(after):
+        return took(after)
+    return duration(max(0, live["now_ms"] - live.get("task_start_ms", live["start_ms"])))
+
 def _status_text(record: dict, stopped: bool = False) -> tuple:
     """A run's status column and its role: `✔ ok`, `✗ exit 1`, `✗ error`,
-    `■ cancelled`, `◌ running`; `■ stopped by you` for one the user stopped
-    on this screen (`stopped`)."""
+    `■ cancelled`, `◌ running`; `■ cancelled` too for one the user stopped
+    on this screen (`stopped`), whatever it exited with."""
     if stopped:
-        return "■ stopped by you", "warning"
+        return "■ cancelled", "warning"
     ended = outcome(record)
     if ended == "ok":
         return "✔ ok", "success"
@@ -526,6 +546,99 @@ def command_cell(label: str, flags: list, width: int) -> str:
     cut = _fit(forms[-1], width).rstrip(" ")
     return cut[:-2] + "…" if cut.endswith(" …") else cut
 
+# The confirm row's keys, whole and short (`confirm_row`).
+_CONFIRM_KEYS = " · Enter run · Esc cancel"
+_CONFIRM_KEYS_SHORT = " · Enter · Esc"
+
+def confirm_row(state: dict, cols: int) -> str:
+    """The keys row asking whether to run a run again (`confirm`): the
+    question in bold, `Run again here?` in this workspace (`Run in the
+    terminal here?` for `R`), else `… in <where>?`, the workspace by the
+    list's name for it (`workspace_names`, `aspect-cli·9c1239a4`) and any
+    folder under it, or the folder; then what runs (`shown_args`) as the
+    list's command cell builds it (`command_cell`: no `aspect `, the
+    targets whole, the flags dropped with ` …`), `(hidden values used)`
+    when it has a redacted value, which runs as typed, and `(was aspect
+    <version>)` when another version ran it; then `Enter run · Esc cancel`.
+    In `cols` cells the keys are kept, then the question, its where cut
+    from the left at a `/` (`_end_of`) down to `_WHERE_LEAST`, then as much
+    of the command as fits; narrower, the command goes, then the notes,
+    then the question is the short one (`Run again?`, `Run in terminal?`,
+    then `In terminal?`, so `R` never reads as `r`) with `Enter · Esc`. ""
+    with nothing to ask."""
+    pending = state.get("confirm")
+    if pending == None:
+        return ""
+    what, record = pending
+    terminal = what == "run_in_terminal"
+    head = "Run in the terminal" if terminal else "Run again"
+    short = "Run in terminal?" if terminal else "Run again?"
+    where = _confirm_where(state, record)
+    ask = lambda shown: head + (" here?" if where == None else " in " + shown + "?")
+    args = _shown_args(state, record, bridged = not terminal) or []
+    label, flags = command_parts(dict(record, argv = ["aspect"] + args))
+    label = printable(label, keep = "\t")
+    flags = [printable(f, keep = "\t") for f in flags]
+    whole = _text_width(" ".join([label] + flags))
+    notes = ""
+    if [a for a in args if "<REDACTED>" in a] or record.get("secret_flags"):
+        notes += " (hidden values used)"
+    was = record.get("cli_version", "")
+    if type(was) == "string" and was and state.get("cli_version") and was != state["cli_version"]:
+        notes += " (was aspect %s)" % printable(was, keep = "")
+    bold = lambda text: _c("strong") + text + _RESET + _c("muted")
+    where_w = _text_width(where or "")
+
+    # The where, given what the command leaves it but at least
+    # `_WHERE_LEAST`, then the command in the rest.
+    avail = cols - _text_width(" " + ask("") + " " + notes + _CONFIRM_KEYS)
+    shown = _end_of(where or "", min(where_w, max(avail - whole, _WHERE_LEAST)))
+    room = avail - _text_width(shown)
+    if room >= min(_CONFIRM_COMMAND_LEAST, whole) and (where == None or shown):
+        return " " + bold(ask(shown)) + " " + command_cell(label, flags, room) + notes + _CONFIRM_KEYS
+    for rest in (notes + _CONFIRM_KEYS, _CONFIRM_KEYS):
+        shown = _end_of(where or "", cols - _text_width(" " + ask("") + rest))
+        if where == None or (shown and _text_width(shown) >= min(where_w, _WHERE_LEAST)):
+            if _text_width(" " + ask(shown) + rest) <= cols:
+                return " " + bold(ask(shown)) + rest
+    for q in ([short, "In terminal?"] if terminal else [short]):
+        if _text_width(" " + q + _CONFIRM_KEYS_SHORT) <= cols:
+            return " " + bold(q) + _CONFIRM_KEYS_SHORT
+    return _fit(" Enter · Esc", cols)
+
+# The least of a command the confirm row shows rather than none, and of
+# where it runs before the command is cut.
+_CONFIRM_COMMAND_LEAST = 8
+_WHERE_LEAST = 16
+
+def _end_of(path: str, width: int) -> str:
+    """`path` in `width` cells: whole, else its last folders after `…/`, as
+    many as fit, else its end after `…`; "" in no room."""
+    if _text_width(path) <= width:
+        return path
+    if width < 2:
+        return ""
+    parts = path.split("/")
+    for k in range(1, len(parts)):
+        tail = "…/" + "/".join(parts[k:])
+        if _text_width(tail) <= width:
+            return tail
+    return "…" + _tail(path, width - 1)
+
+def _confirm_where(state: dict, record: dict):
+    """Where `record` runs again, as the confirm row says it: None in the
+    workspace the screen is in, else the workspace by the list's name for
+    it, with the folder under it it ran in, else the folder."""
+    b = state["browser"]
+    cwd = record.get("cwd", "")
+    if cwd and cwd == b.get("workspace"):
+        return None
+    ws = record.get("workspace") or ""
+    if type(ws) == "string" and ws and (cwd == ws or cwd.startswith(ws + "/")):
+        name = workspace_names([ws], state.get("read"), b.setdefault("slots", {})).get(ws, "")
+        return printable(name + cwd[len(ws):], keep = "")
+    return _home_short(state, cwd)
+
 def _ending(path: str, paths: list) -> str:
     """The shortest ending of `path` (folders from the right) that tells it
     apart from `paths`."""
@@ -621,7 +734,7 @@ def _row_cells(state: dict, row, now: int) -> dict:
             role = role,
             when = ago(started, now) if started else "just now",
             when_short = ago(started, now, short = True) if started else "now",
-            took = duration(max(0, live["now_ms"] - live.get("task_start_ms", live["start_ms"]))),
+            took = _pinned_took(state, live),
             workspace = (rec or {}).get("workspace", "") or "",
             label = printable(label, keep = "\t"),
             flags = [printable(f, keep = "\t") for f in flags],
@@ -1231,6 +1344,7 @@ def past_header(state: dict, cols: int = 1 << 30) -> str:
     return bare + command_cell(label, flags, max(1, cols - _text_width(bare)))
 
 dashboard_history = namespace(
+    confirm_row = confirm_row,
     ago = ago,
     box_title = box_title,
     browsing = browsing,
