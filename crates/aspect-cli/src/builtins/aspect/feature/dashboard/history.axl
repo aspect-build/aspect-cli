@@ -16,6 +16,7 @@ Ctrl+C is a key (`set_interrupts`): a first says what a second does
 
 load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
+load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
 load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "monotonic", "now_ms")
 load("../../private/lib/failure_records.axl", "failure_records")
@@ -51,6 +52,8 @@ _run_of = dashboard_state.run_of
 _show_run = dashboard_state.show_run
 _take_event = dashboard_state.take_event
 _use_context = dashboard_state.use_context
+_child_running = dashboard_rerun.child_running
+_interrupt_child = dashboard_rerun.interrupt_child
 
 # How many runs the screen lists, and the filters `f` cycles through.
 _LIMIT = 500
@@ -118,7 +121,11 @@ def history_records(state: dict) -> list:
             builds = b["filter"] != "all runs",
             workspace = b["workspace"] if b["here"] and b["workspace"] else None,
         )
-        b["records"] = [r for r in listed if r.get("task", {}).get("id") != b["exclude"]][:_LIMIT]
+
+        # Not the live run, which has a row of its own, nor a run started
+        # again here while it is pinned (its row the live one).
+        pinned = state["child"].get("task_id") if state.get("child") != None else None
+        b["records"] = [r for r in listed if r.get("task", {}).get("id") not in (b["exclude"], pinned)][:_LIMIT]
         ids = [row_id(r) for r in history_rows(state)]
         b["selected"] = ids.index(b["chosen"]) if b["chosen"] in ids else min(b["selected"], max(0, len(ids) - 1))
     rows = history_rows(state)
@@ -126,10 +133,11 @@ def history_records(state: dict) -> list:
     return b["records"]
 
 def history_rows(state: dict) -> list:
-    """The History screen's rows: the live build first (None) when there is
-    one to go back to, then the runs listed."""
+    """The History screen's rows: the live run first (None) when there is
+    one to go back to (the task's build, or a run `r` started), then the
+    runs listed."""
     b = state["browser"]
-    return ([None] if not b["standalone"] else []) + (b["records"] or [])
+    return ([None] if not b["standalone"] or state.get("child") != None else []) + (b["records"] or [])
 
 def row_id(row: dict | None) -> str:
     """A row's ID: `live` for the live build's, else its run's task ID."""
@@ -215,6 +223,10 @@ def ctrl_c_note(state: dict) -> str:
     at = state.get("ctrl_c_ms")
     if at == None or int(monotonic() * 1000) - at > _CTRL_C_MS:
         return ""
+    if state["browser"]["standalone"]:
+        child = state.get("child")
+        what = (" " + command_parts(child["record"])[0]) if child != None else " run"
+        return "Ctrl+C again stops the running%s · Esc back to it" % what
     if _live_of(state)["cancelling"]:
         return "cancelling the live build · Ctrl+C again forces it"
     return "Ctrl+C again cancels the live build · Esc back to it"
@@ -232,12 +244,14 @@ def keys_labels(state: dict) -> list:
     how to leave. The box title says what is shown, so `f` and `w` say only
     what they do."""
     b = state["browser"]
-    leave = ("q quit", 1) if b["standalone"] else ("Esc live", 1)
+    leave = ("q quit", 1) if b["standalone"] and state.get("child") == None else ("Esc live", 1)
     if not b["records"] and not (b["census"] or {}).get("runs"):
         return [leave]
-    parts = [("↑↓ choose", 4), ("Enter open", 0), ("f show", 2)]
+    parts = [("↑↓ choose", 6), ("Enter open", 0), ("f show", 3)]
     if b["workspace"]:
-        parts.append(("w where", 3))
+        parts.append(("w where", 5))
+    if b["standalone"]:
+        parts += [("r again", 2), ("R in terminal", 4)]
     return parts + [leave]
 
 def page_rows(rows: int) -> int:
@@ -269,6 +283,8 @@ def box_title(state: dict, width: int = 1 << 30) -> str:
     title = "%s%s (%s)" % (b["filter"], where, count)
     if b["reading"]:
         title += " · reading " + b["reading"] + "…"
+    if b.get("note"):
+        title += " · " + b["note"]
     return title if _text_width("Runs · " + title) > width else "Runs · " + title
 
 def empty_text(state: dict) -> str:
@@ -316,6 +332,8 @@ def _live_status(state: dict) -> tuple:
     if live["cancelling"] and not live["ended"]:
         return ("■ cancelling", "warning")
     if live["ended"]:
+        if live.get("stopped"):
+            return ("■ stopped by you", "warning")
         if live.get("verdict", True):
             return ("✓ passed", "success")
         code = live.get("exit_code")
@@ -353,15 +371,16 @@ _WEEKDAYS = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-def ago(stamp: str, now: int, short: bool = False) -> str:
-    """When a run started, `stamp` (UTC), as the local clock tells it from
-    `now` (ms since 1970): `just now`, `8m ago`, `16:36` earlier today,
-    `Fri 16:36` the six days before, `Nov 3 16:36` this year, else
-    `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few cells as
-    say it, never more than `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`, `2d` to
-    `99d`, then months to `23mo`, then years: `2y`). A stamp that does not
-    read is `?`; a start after `now` (a clock set back) reads `now` short."""
-    ms = stamp_ms(stamp)
+def ago(stamp, now: int, short: bool = False) -> str:
+    """When a run started, `stamp` (UTC, or ms since 1970), as the local
+    clock tells it from `now` (ms since 1970): `just now`, `8m ago`, `16:36`
+    earlier today, `Fri 16:36` the six days before, `Nov 3 16:36` this
+    year, else `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few
+    cells as say it, never more than `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`,
+    `2d` to `99d`, then months to `23mo`, then years: `2y`). A stamp that
+    does not read is `?`; a start after `now` (a clock set back) reads `now`
+    short."""
+    ms = stamp if type(stamp) == "int" else stamp_ms(stamp)
     if ms == None:
         return "?"
     since = now - ms
@@ -399,9 +418,12 @@ def _span_ms(started, ended) -> int | None:
     b = stamp_ms(ended or "")
     return b - a if a != None and b != None and b >= a else None
 
-def _status_text(record: dict) -> tuple:
+def _status_text(record: dict, stopped: bool = False) -> tuple:
     """A run's status column and its role: `✔ ok`, `✗ exit 1`, `✗ error`,
-    `■ cancelled`, `◌ running`."""
+    `■ cancelled`, `◌ running`; `■ stopped by you` for one the user stopped
+    on this screen (`stopped`)."""
+    if stopped:
+        return "■ stopped by you", "warning"
     ended = outcome(record)
     if ended == "ok":
         return "✔ ok", "success"
@@ -580,11 +602,14 @@ def _row_cells(state: dict, row, now: int) -> dict:
     safe to draw), its ID (`pruned` for one whose files a prune removed,
     `live`), whether it is dimmed (pruned)."""
     if row == None:
-        rec = state["browser"].get("live_record")
+        # The task's own run, or a run started again here.
+        rec = state["child"]["record"] if state.get("child") != None else state["browser"].get("live_record")
         live = _live_of(state)
         status, role = _live_status(state)
         label, flags = command_parts(rec) if rec != None else (live.get("task", ""), [])
-        started = rec.get("started", "") if rec != None else ""
+
+        # A run started again here began then, not when its record did.
+        started = state["child"].get("started_ms") if state.get("child") != None else (rec.get("started", "") if rec != None else "")
         return dict(
             status = status,
             most = _live_most(state),
@@ -595,10 +620,11 @@ def _row_cells(state: dict, row, now: int) -> dict:
             workspace = (rec or {}).get("workspace", "") or "",
             label = printable(label, keep = "\t"),
             flags = [printable(f, keep = "\t") for f in flags],
-            id = "live",
+            # A run started again here by its own ID once it has one.
+            id = (state["child"].get("task_id") or "live")[:8] if state.get("child") != None else "live",
             dim = False,
         )
-    status, role = _status_text(row)
+    status, role = _status_text(row, row_id(row) in state["browser"].get("stopped", {}))
     label, flags = command_parts(row)
     took_text = took(row)
     start = stamp_ms(row.get("started", ""))
@@ -787,7 +813,8 @@ def show_past(state: dict, record: dict) -> None:
     if err:
         _say_note(state, "cannot open %s: %s" % (id, _read_error(err.message, record.get("dir", ""))), _NOTE_MS)
         return
-    if state.get("live") == None and state.get("past") == None:
+    live = not b["standalone"] or state.get("child") != None
+    if live and state.get("live") == None and state.get("past") == None:
         state["live"] = _run_of(state)
     _show_run(state, run)
     _fresh_view(state)
@@ -812,9 +839,19 @@ def ctrl_c(state: dict) -> bool:
     is already cancelling, that second one is the repeat that forces it to
     stop, and shows it too. Once the live task has ended (or its finished
     screen is held), it goes back to the live screen, where Ctrl+C
-    leaves."""
+    leaves. Standalone (`aspect history browse`) it leaves, but while
+    a run started again there is going: it stops that (`interrupt_child`,
+    harder each time), shown, the first press out of sight only warning."""
     if state["browser"]["standalone"]:
-        return True
+        if not _child_running(state):
+            return True
+        if browsing(state) and not ctrl_c_note(state):
+            state["ctrl_c_ms"] = int(monotonic() * 1000)
+            return False
+        state["ctrl_c_ms"] = None
+        show_live(state)
+        _interrupt_child(state)
+        return False
     live = _live_of(state)
     if live["ended"] or state.get("holding"):
         show_live(state)
@@ -1192,6 +1229,7 @@ dashboard_history = namespace(
     empty_text = empty_text,
     failed_note = failed_note,
     filter_note = filter_note,
+    fresh_view = _fresh_view,
     header_text = header_text,
     history_bar = history_bar,
     history_open = history_open,

@@ -1,0 +1,161 @@
+"""A run started again from `aspect history browse` (`r`, `R`), as the
+screen sees it: whether one is going (`child_running`), stopping it,
+harder each time (`interrupt_child`), whether the screen runs things
+again at all (`again`), the question Enter answers before it does
+(`ask_again`, drawn by `confirm_row`) and what `r` says while one runs
+(`ONE_AT_A_TIME`). The child itself, its bridge messages and build events
+taken into the live run, is private/lib/history_child.axl's; the browse
+loop that starts it is history.axl's.
+"""
+
+load("@aspect//feature/dashboard/log.axl", "dashboard_log")
+load("@aspect//feature/dashboard/state.axl", "dashboard_state")
+load("../../private/lib/history_records.axl", "command")
+load("../../private/lib/term_text.axl", "term_text")
+load("../../private/lib/text.axl", "printable")
+
+_c = term_text.c
+_cell_slice = term_text.cell_slice
+_fit = term_text.fit
+_middle = term_text.middle
+_tail = term_text.tail
+_RESET = term_text.RESET
+_text_width = term_text.text_width
+_NOTE_MS = dashboard_log.NOTE_MS
+_say_note = dashboard_log.say_note
+_live_of = dashboard_state.live_of
+
+# What `r` says while a run started again here is going.
+ONE_AT_A_TIME = "One run at a time · Esc to it, then q stops it"
+
+def child_running(state: dict) -> bool:
+    """Whether a run the History screen started again (`r`, a child
+    `aspect-cli`; private/lib/history_child.axl) is going."""
+    child = state.get("child")
+    return child != None and not child["done"]
+
+def interrupt_child(state: dict) -> None:
+    """Ask the running child to stop: SIGINT to its group, which the child
+    aspect-cli counts as reaching its Bazel, as a terminal's Ctrl+C, by
+    `ASPECT_GROUP_SIGNALLER`; again harder (SIGTERM) when it was asked
+    already, then SIGKILL, so there is always a way out of a child that
+    ignores both. Its run reads as cancelling."""
+    child = state.get("child")
+    if child == None or child["done"]:
+        return
+    asked = child["asked"]
+    if asked == 0:
+        child["proc"].interrupt()
+    elif asked == 1:
+        child["proc"].terminate()
+    else:
+        child["proc"].kill()
+    child["asked"] = asked + 1
+    _live_of(state)["cancelling"] = True
+
+def again(state: dict) -> bool:
+    """Whether `r` and `R` run something again here: on `aspect history
+    browse`'s own screen (`standalone`)."""
+    b = state.get("browser")
+    return b != None and b["standalone"]
+
+def ask_again(state: dict, what: str, record: dict) -> None:
+    """`r` or `R` (`what`: `run`, `run_in_terminal`) on `record`: asked
+    first (`confirm`, which Enter carries out as a `request` that `aspect
+    history browse` runs), or, while a run started again here is going,
+    said that only one runs at a time."""
+    if child_running(state):
+        state["browser"]["note"] = ONE_AT_A_TIME
+        _say_note(state, ONE_AT_A_TIME, _NOTE_MS)
+        return
+    state["confirm"] = (what, record)
+
+def answer(state: dict, key: str) -> bool:
+    """A key while asked whether to run a run again (`confirm`): Enter runs
+    it (a `request`), any other key or click cancels, before it could move
+    the choice the question names; the pointer only moving leaves it
+    asked. Whether the key was taken."""
+    if state.get("confirm") == None or key.startswith("mouse-move"):
+        return False
+    pending = state.pop("confirm")
+    _say_note(state, "")
+    if key == "enter":
+        state["request"] = pending
+    return True
+
+def confirm_row(state: dict, cols: int) -> str:
+    """The keys row asking whether to run a run again (`confirm`): `Run
+    again here? <command> · Enter runs · Esc cancels` for this workspace,
+    else `Run again in <dir>? …`, the directory in the accent, the home
+    folder as `~`; `(secrets kept)` when the command shown is redacted, as
+    it runs as typed. In `cols` cells the keys are kept, and the command
+    as far as it can be: the directory is cut in its middle to make room,
+    down to a quarter of what is left, and only past that the command's
+    end; narrower than the keys and the question, the question goes first.
+    "" with nothing to ask."""
+    pending = state.get("confirm")
+    if pending == None:
+        return ""
+    what, record = pending
+    cwd = record.get("cwd", "")
+    here = cwd == (state.get("browser") or {}).get("workspace")
+    cmd = printable(command(record), keep = "\t").replace("\t", "  ")
+    secret = bool(record.get("secret_flags")) or "<REDACTED>" in cmd
+    head = " Run again" + (" in the terminal" if what == "run_in_terminal" else "")
+    keys = (" (secrets kept)" if secret else "") + " · Enter runs · Esc cancels"
+    if here:
+        room = cols - _text_width(head + " here? " + keys)
+        if room <= 0:
+            return _narrow_confirm(head, " here?", keys, cols)
+        return _c("muted") + head + " here? " + _end_cut(cmd, room) + keys + _RESET
+    home = (state.get("home") or "").rstrip("/")
+    shown = printable(cwd, keep = "")
+    if home and (shown == home or shown.startswith(home + "/")):
+        shown = "~" + shown[len(home):]
+    room = cols - _text_width(head + " in ? " + keys)
+    if room <= 0:
+        return _narrow_confirm(head, "", keys, cols)
+    path = _path_cut(shown, max(room - _text_width(cmd), min(_text_width(shown), room // 4)))
+    cmd_room = room - _text_width(path)
+    return (_c("muted") + head + " in " + _RESET + _c("accent") + path + _RESET +
+            _c("muted") + "? " + _end_cut(cmd, cmd_room) + keys + _RESET)
+
+def _narrow_confirm(head: str, where: str, keys: str, cols: int) -> str:
+    """The confirm row with no room for the command: the question (`head`
+    and `where`, ` here?` or empty) and the `keys`, else less of the
+    question, `in the terminal` kept longest, else the keys alone, so they
+    show last."""
+    plain = keys.removeprefix(" (secrets kept)")
+    for text in (head + (where or "?") + keys, head + "?" + keys, head + "?" + plain, " Run again?" + keys, " Run again?" + plain, " Enter runs · Esc cancels"):
+        if _text_width(text) <= cols:
+            return _c("muted") + text + _RESET
+    return _fit(" Enter runs · Esc cancels", cols)
+
+def _path_cut(path: str, width: int) -> str:
+    """`path` in `width` cells: cut in its middle, or narrower than that
+    shows, its end after `…` (after `~/…` for one under the home folder),
+    the folder's own name."""
+    if _text_width(path) <= width:
+        return path
+    if width >= 8:
+        return _middle(path, width)
+    lead = "~/…" if path.startswith("~/") and width >= 4 else "…"
+    return lead + _tail(path, width - len(lead))
+
+def _end_cut(text: str, width: int) -> str:
+    """`text` in `width` cells, its end cut (`…`) when longer."""
+    if width <= 0:
+        return ""
+    if _text_width(text) <= width:
+        return text
+    return _cell_slice(text, 0, width - 1) + "…"
+
+dashboard_rerun = namespace(
+    again = again,
+    answer = answer,
+    ask_again = ask_again,
+    child_running = child_running,
+    confirm_row = confirm_row,
+    interrupt_child = interrupt_child,
+    ONE_AT_A_TIME = ONE_AT_A_TIME,
+)

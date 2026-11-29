@@ -217,6 +217,7 @@ def new_ui(**fields) -> dict:
         read = None,
         history_root = "",
         history_within = None,
+        home = "",
         ansi = None,
         bb_root = None,
         controls = None,
@@ -293,6 +294,9 @@ _UI_KEYS = {k: True for k in list(new_ui().keys()) + [
     "holding",
     "ctrl_c_ms",
     "q_ms",
+    "child",
+    "request",
+    "confirm",
     "leave_on_return",
 ]}
 
@@ -378,6 +382,7 @@ def use_context(state: dict, ctx) -> None:
         read = kept_reader(std.fs, std.history.root()),
         history_root = std.history.root(),
         history_within = std.history.within,
+        home = std.env.home_dir() or "",
         ansi = std.re.compile(_ANSI),
         controls = std.re.compile(_CONTROLS),
         env = std.env,

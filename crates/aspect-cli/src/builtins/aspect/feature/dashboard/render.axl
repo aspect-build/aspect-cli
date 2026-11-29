@@ -8,6 +8,7 @@ load("@aspect//feature/dashboard/history.axl", "dashboard_history")
 load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
+load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
 load("@aspect//feature/dashboard/view.axl", "dashboard_view")
 load("../../private/lib/agent.axl", "shell_quote")
 load("../../private/lib/bazel_results.axl", "bes_get")
@@ -369,13 +370,15 @@ def build_row(build: dict, cols: int) -> str:
 def _header(state: dict, cols: int, bar: bool) -> str:
     """The header: the task, how long it has run, and at its right end the
     first of `phase_status` that fits whole (`bar` whether the bar is
-    drawn, which then has the count). A past run's (`past_header`) in the
+    drawn, which then has the count); a run started again here says
+    `re-run of <id>`, and `■` once the user stopped it. A past run's (`past_header`) in the
     history's colours (`history_bar`), the mode first so it never passes
     for the live one, and the live build's state on the right, in words."""
     if state.get("past") != None:
         # The live build's state beside it where the screen has room for
         # both; a narrower one keeps the past run's whole.
-        shown = "" if (state.get("browser") or {}).get("standalone") or cols < 80 else _live_words(state)
+        b = state.get("browser") or {}
+        shown = "" if (b.get("standalone") and state.get("child") == None) or cols < 80 else _live_words(state)
         title = _past_header(state, cols - (_text_width(shown) + 2 if shown else 0))
         title = _fit(title, min(_text_width(title), cols)).rstrip(" ")
         if _text_width(title) < cols:
@@ -383,9 +386,11 @@ def _header(state: dict, cols: int, bar: bool) -> str:
         room = max(0, cols - _text_width(title))
         right = shown + " " if shown and _text_width(shown) <= room - 2 else ""
         return _history_bar() + title + " " * max(0, room - _text_width(right)) + right + _RESET
-    spin = _SPINNER[state["frames"] % len(_SPINNER)] if not state["ended"] else ("✔" if state.get("verdict", True) else "✗")
+    ended = "■" if state.get("stopped") else ("✔" if state.get("verdict", True) else "✗")
+    spin = _SPINNER[state["frames"] % len(_SPINNER)] if not state["ended"] else ended
     took = _elapsed(state["now_ms"] - state.get("task_start_ms", state["start_ms"]))
-    title = " %s aspect %s · %s " % (spin, state["task"], took)
+    again = (" · re-run of " + state["rerun_of"]) if state.get("rerun_of") else ""
+    title = " %s aspect %s%s · %s " % (spin, state["task"], again, took)
 
     # The task and how long it has run whole; the status in what is left,
     # shortened first.
@@ -997,6 +1002,8 @@ def _history_keys_row(state: dict, cols: int) -> str:
         return _warned(_fit(" " + _ctrl_c_note(state), cols))
     if state.get("help"):
         return _fit(" ↑↓ scroll · any other key closes", cols)
+    if state.get("confirm") != None:
+        return dashboard_rerun.confirm_row(state, cols)
     if said:
         return _fit(" " + said, cols)
     return _fit_ranked(_history_keys_labels(state), cols)

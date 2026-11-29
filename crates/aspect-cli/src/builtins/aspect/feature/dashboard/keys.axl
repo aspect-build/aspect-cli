@@ -6,6 +6,8 @@ load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
 load("@aspect//feature/dashboard/history.axl", "dashboard_history")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
+load("@aspect//feature/dashboard/rerun.axl", "dashboard_rerun")
+load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@aspect//feature/dashboard/view.axl", "dashboard_view")
 load("../../private/lib/failures.axl", "failures")
 load("../../private/lib/term_text.axl", "term_text")
@@ -83,6 +85,14 @@ _LEAVE_KEYS = ["q", "enter", "esc"]
 # what follows its build.
 _FINISHING = "Finishing…"
 
+_again = dashboard_rerun.again
+_answer = dashboard_rerun.answer
+_ask_again = dashboard_rerun.ask_again
+_child_running = dashboard_rerun.child_running
+_confirm_row = dashboard_rerun.confirm_row
+_interrupt_child = dashboard_rerun.interrupt_child
+_live_of = dashboard_state.live_of
+
 # How long a first `q` during a build waits for a second, which cancels it.
 _Q_MS = 2000
 
@@ -99,10 +109,17 @@ def keys_row(state: dict, cols: int) -> str:
     when no key is read, a first Ctrl+C while browsing, a first `q` during
     a build, in the warning colour), else the keys for
     what has focus, the likeliest first, as many as fit before `? keys`; a
-    past run's, the way back to the History list."""
-    if state["ended"] and state["cancelling"]:
+    past run's, the way back to the History list; asked whether to run a
+    run again, the question (`confirm_row`); a run started again here, how
+    to stop it harder."""
+    if state["ended"] and state["cancelling"] and state.get("child") == None:
         return _fit(" Cancelled", cols)
+    if state.get("confirm") != None:
+        return _confirm_row(state, cols)
     live = state.get("live")
+    if _child_running(state) and _live_of(state)["cancelling"]:
+        asked = state["child"]["asked"]
+        return _fit(" killing…" if asked >= 3 else " stopping… · q again: stop harder · q a third time: kill", cols)
     if state["cancelling"] or (live != None and live["cancelling"] and not live["ended"]):
         return _fit(" cancelling… (Ctrl+C again to stop now)", cols)
     if not state["ended"] and state["phase"] == _FINISHING:
@@ -119,9 +136,12 @@ def keys_row(state: dict, cols: int) -> str:
         return _warned(_fit(asked if _text_width(asked) <= cols else " q again cancels · Esc keeps it", cols), "q again")
     if state.get("note") and (state.get("note_until") == None or _clock(state) < state["note_until"]):
         return _fit(" " + state["note"], cols)
-    if state.get("past") != None:
+    if state.get("past") != None or (state.get("child") != None and state["ended"]):
+        # A past run's only way on is back to the list, or, on `aspect
+        # history browse`'s own screen, to run it again.
         back = ["Esc back"] if state["view"] != None or state.get("tab", "console") != "console" else []
-        return _fit(" " + " · ".join(back + ["q history", "? keys"]), cols)
+        again = ["r run again", "R in the terminal"] if _again(state) and not back else []
+        return _fit(" " + " · ".join(back + ["q history"] + again + ["? keys"]), cols)
     if state.get("tab") in _PICKED_TABS:
         return _fit(" ↑↓ scroll · Tab next tab · Esc back · q " + ("leave" if state["ended"] else "cancel") + " · ? keys", cols)
     if state.get("tab") == "tips" and state["view"] == None:
@@ -170,7 +190,11 @@ def on_key(state: dict, key: str, page: int) -> bool:
     row say, for `_NOTE_MS`, the state it left and how to undo it. Any key
     clears the last one's note, and a first `q` during a build waiting for
     a second (`_k_leave`): Esc then only that. The History screen takes
-    only its own keys (and the overlay's)."""
+    only its own keys (and the overlay's). Asked whether to run a run again
+    (`confirm`), the key answers it (`answer`) and does nothing else."""
+
+    if _answer(state, key):
+        return False
 
     if _mouse_key(state, key):
         return False
@@ -312,11 +336,12 @@ def _k_esc(state: dict, key: str, page: int) -> bool:
     return False
 
 def _leave(state: dict) -> bool:
-    """Whether a leave key leaves the finished screen: from a past run, it
-    goes back to the History list instead."""
+    """Whether a leave key leaves the finished screen: from a past run, or a
+    run the History screen started again, it goes back to the list
+    instead."""
     if not state["ended"]:
         return False
-    if state.get("past") != None:
+    if state.get("past") != None or state.get("child") != None:
         _open_history(state, back = True)
         return False
     return True
@@ -545,6 +570,14 @@ def _k_leave(state: dict, key: str, page: int) -> bool:
         return False
     if state["ended"]:
         return _leave(state)
+    if key == "q" and _child_running(state):
+        # A first `q` asks, as for a build; then each stops it harder.
+        if state["child"]["asked"] == 0 and not _q_armed(state):
+            state["q_ms"] = _clock(state)
+            return False
+        state["q_ms"] = None
+        _interrupt_child(state)
+        return False
     if key == "q" and not state["cancelling"]:
         # A first `q` asks (`_q_armed`); a second within `_Q_MS` cancels.
         if not _q_armed(state):
@@ -618,7 +651,7 @@ _HISTORY_MOVES = {
 
 # The keys the History screen reads: its moves, `_history_key`'s others, `m`
 # and `?`.
-_HISTORY_KEYS = list(_HISTORY_MOVES.keys()) + ["f", "e", "w", "enter", "esc", "q", "h", "m", "?"]
+_HISTORY_KEYS = list(_HISTORY_MOVES.keys()) + ["f", "e", "w", "enter", "esc", "q", "h", "m", "?", "r", "R"]
 
 def _history_key(state: dict, key: str, page: int) -> str | None:
     """A key on the History screen: `open` (Enter, a row chosen), `close`
@@ -645,6 +678,8 @@ def _history_key(state: dict, key: str, page: int) -> str | None:
             _say_note(state, _history_workspace_note(state), _NOTE_MS)
     elif key == "enter" and n:
         return "open"
+    elif key in ("r", "R") and b["standalone"] and n and _history_rows(state)[b["selected"]] != None:
+        return "run" if key == "r" else "run_in_terminal"
     elif key in ("esc", "q", "h"):
         return "close"
     return None
@@ -660,16 +695,25 @@ def _k_history(state: dict, key: str, page: int) -> bool:
         return _k_help(state, key, page)
     what = _history_key(state, key, page)
     b = state["browser"]
+    b["note"] = ""
     if what == "open":
         row = _history_rows(state)[b["selected"]]
         if row == None:
             _show_live(state)
         else:
             _show_past(state, row)
+    elif what in ("run", "run_in_terminal"):
+        _ask_again(state, what, _history_rows(state)[b["selected"]])
     elif what == "close":
-        if b["standalone"]:
+        if b["standalone"] and state.get("live") == None and not _child_running(state):
             return True
         _show_live(state)
+    return False
+
+def _k_again(state: dict, key: str, page: int) -> bool:
+    # `r` or `R` on a run shown: a past one, or the one started again here.
+    shown = state.get("past") or state["child"]["record"]
+    _ask_again(state, "run" if key == "r" else "run_in_terminal", shown)
     return False
 
 def _k_open_history(state: dict, key: str, page: int) -> bool:
@@ -715,7 +759,8 @@ def _documented(keys: str, text: str, group: str, shown = _always) -> _Key:
 
 KEYS = [
     _key(["ctrl-l"], _always, _k_redraw, help = ("^L", "redraw the screen"), group = "Screen", early = True),
-    _key(["ctrl-c"], lambda s: s.get("browser") != None and _browsing(s), _k_ctrl_c, early = True),
+    _key(["ctrl-c"], lambda s: s.get("browser") != None and (_browsing(s) or _child_running(s) or s["browser"]["standalone"]), _k_ctrl_c, early = True),
+    _key(["r", "R"], lambda s: _again(s) and not _history_open(s) and s["ended"] and s["focus"] == "console" and (s.get("past") != None or s.get("child") != None), _k_again, help = ("r  R", "run it again: on this screen, or with the terminal its own"), group = "Leave"),
     _key(_HISTORY_KEYS, lambda s: _history_open(s) and not s.get("help"), _k_history, early = True),
     _documented("↑ ↓  k j", "choose a run", "History", shown = _history_open),
     _documented("Enter", "open it", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
@@ -725,7 +770,8 @@ KEYS = [
     _documented("f", "show builds, failed builds or all runs", "History", shown = _history_open),
     _documented("e", "failed builds only, and back", "History", shown = _history_open),
     _documented("w", "this workspace's runs, or every workspace's", "History", shown = lambda s: _history_open(s) and bool(s["browser"]["workspace"])),
-    _documented("q  Esc", "quit", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
+    _documented("q  Esc", "back to the run on screen; with none, quit", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
+    _documented("r  R", "run it again: on this screen, shown live, or with the terminal its own", "History", shown = lambda s: _history_open(s) and _again(s)),
     _documented("q  Esc  h", "back to the live build", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
     _documented("^C", "twice: cancel the live build", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
     _documented("m", "the mouse to the terminal and back", "History", shown = _history_open),

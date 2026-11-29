@@ -340,7 +340,9 @@ def phase_status(state: dict, bar: bool = False) -> list:
     has ended, only what its ✔/✗ cannot say, from the last build's
     `BuildFinished` (`interrupted`, or `ended without a result` when none
     came); the bar has its actions. Otherwise the task's phase and its
-    latest update."""
+    latest update; a run started again here that the user stopped, that."""
+    if state.get("stopped") and state["ended"]:
+        return ["stopped by you"]
     if state.get("building"):
         if bar:
             return bazel_status(state)
