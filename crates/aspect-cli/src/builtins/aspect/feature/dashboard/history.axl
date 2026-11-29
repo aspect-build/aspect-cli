@@ -414,28 +414,47 @@ def _status_text(record: dict) -> tuple:
 def _shortened(label: str, level: int) -> str:
     """`label` with each target's package shortened in the middle: at
     `level` 1 its last folder kept (`//examples/dashboard:demo` →
-    `//…/dashboard:demo`), at 2 none (`//…:demo`); a target's name is never
-    cut here."""
+    `//…/dashboard:demo`), at 2 as few as still name it (`//…:demo`;
+    `_with_folders`); a target's name is never cut here."""
     return _with_folders(label, 1 if level == 1 else 0)
+
+def _target_parts(word: str):
+    """A label's word as `(folders, name, least)` where it names targets
+    (`//…`): its package's folders, the name after them (`:demo`; for a
+    recursive pattern `/...`; for a package alone its last folder, `/bar`,
+    the target it names), and the fewest folders that keep it meaning
+    something (one before `/...`); None for any other word."""
+    if not word.startswith("//"):
+        return None
+    package, colon, name = word.partition(":")
+    folders = package.removeprefix("//").split("/")
+    if colon:
+        return ([f for f in folders if f], colon + name, 0)
+    if folders[-1] == "...":
+        return (folders[:-1], "/...", 1)
+    return (folders[:-1], "/" + folders[-1], 0)
 
 def _with_folders(label: str, kept: int) -> str:
     """`label` with each target's package shortened in the middle to its
     last `kept` folders (`//services/payments/api:image` at 2 →
-    `//…/payments/api:image`; at 0, `//…:image`); a package no longer
-    than that, and a target's name, left whole."""
+    `//…/payments/api:image`; at 0, `//…:image`), never fewer than keep it
+    meaning something (`//…/dashboard/...`, `//…/bar` for `//foo/bar`); a
+    package no longer than that, and a target's name, left whole."""
     words = []
     for w in label.split(" "):
-        package, colon, name = w.partition(":")
-        folders = package.removeprefix("//").split("/")
-        if w.startswith("//") and (len(folders) > kept if kept else len(folders) > 1 or (folders[0] and colon)):
-            w = "//…" + "".join(["/" + f for f in folders[len(folders) - kept:]] if kept else []) + colon + name
+        parts = _target_parts(w)
+        if parts:
+            folders, name, least = parts
+            keep = max(kept, least)
+            if len(folders) > keep:
+                w = "//…" + "".join(["/" + f for f in folders[len(folders) - keep:]]) + name
         words.append(w)
     return " ".join(words)
 
 def _label_forms(label: str) -> list:
-    """`label`'s forms from whole to its packages' folders all gone
-    (`_with_folders`), each once, the most folders kept first."""
-    most = max([len(w.partition(":")[0].removeprefix("//").split("/")) for w in label.split(" ") if w.startswith("//")] or [0])
+    """`label`'s forms from whole to its packages' folders as few as still
+    name each target (`_with_folders`), each once, the most kept first."""
+    most = max([len(_target_parts(w)[0]) for w in label.split(" ") if _target_parts(w)] or [0])
     forms = []
     for kept in range(most, -1, -1):
         form = _with_folders(label, kept)
@@ -450,7 +469,9 @@ def command_cell(label: str, flags: list, width: int) -> str:
     end, ` …` for those dropped; then its packages shortened in the
     middle, as many folders kept as fit (`_label_forms`), never a target's
     name while a package can still shrink, ` …` after it where that fits
-    too; then the label cut."""
+    too; then its last targets dropped whole, ` …` for them, while one is
+    left; else cut, ending in `…` straight after what is left, so a cut
+    never reads as dropped words."""
     kept = list(flags)
     if _text_width(" ".join([label] + kept)) <= width:
         return " ".join([label] + kept)
@@ -463,7 +484,12 @@ def command_cell(label: str, flags: list, width: int) -> str:
     for text in forms:
         if _text_width(text) <= width:
             return text + " …" if flags and _text_width(text + " …") <= width else text
-    return _fit(forms[-1], width).rstrip(" ")
+    words = forms[-1].split(" ")
+    for n in range(len(words) - 1, 1, -1):
+        if _text_width(" ".join(words[:n]) + " …") <= width:
+            return " ".join(words[:n]) + " …"
+    cut = _fit(forms[-1], width).rstrip(" ")
+    return cut[:-2] + "…" if cut.endswith(" …") else cut
 
 def _ending(path: str, paths: list) -> str:
     """The shortest ending of `path` (folders from the right) that tells it

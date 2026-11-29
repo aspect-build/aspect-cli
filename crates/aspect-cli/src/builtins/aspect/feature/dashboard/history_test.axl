@@ -441,6 +441,27 @@ def _test_layout(ctx):
     _eq("then none, the target's name whole", command_cell(long, flags, 14), "build //…:demo")
     _eq("then cut", text_width(command_cell(long, flags, 12)), 12)
     image = "build //services/payments/api:server_image"
+    recursive = "build //examples/dashboard/..."
+    _eq("a recursive pattern keeps the folder before `/...`", [command_cell(recursive, ["--config=ci"], w) for w in (32, 31, 26, 24, 20)], [
+        recursive + " …",
+        recursive,
+        "build //…/dashboard/... …",
+        "build //…/dashboard/...",
+        "build //…/dashboard…",
+    ])
+    _eq("as does every pattern's name, `:all` and `:*` too", [command_cell("build //examples/dashboard:%s" % n, [], w) for n in ("all", "*") for w in (23, 16)], ["build //…/dashboard:all", "build //…:all", "build //…/dashboard:*", "build //…:*"])
+    _eq("a package alone keeps its last folder, the target it names: never a form with no name", [command_cell("build //examples/dashboard", ["--config=ci"], w) for w in (26, 24, 20, 17, 16)], [
+        "build //examples/dashboard",
+        "build //…/dashboard …",
+        "build //…/dashboard",
+        "build //…/dashbo…",
+        "build //…/dashb…",
+    ])
+    _eq("the last cut: trailing targets dropped whole, ` …` for them, else cut straight after what is left", [command_cell("test //a/b:c //d/e/f/g:h", [], w) for w in (16, 12, 11, 6)], ["test //…:c //…:h", "test //…:c …", "test //…:c…", "test…"])
+    recursed = _history_state(ctx, [_record("rrrr0001", argv = ["/bin/aspect", "build", "//examples/dashboard/...", "--config=ci"], bazel = [{"command": "build", "patterns": ["//examples/dashboard/..."]}])], standalone = True)
+    history_records(recursed)
+    recursed["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    _eq("in the list, a recursive pattern never drops below its last folder", [w for w in range(36, 81) if "dashboard/..." not in _visible(table_rows(recursed, history_rows(recursed), w, -1)[0])], [])
     imaged = _history_state(ctx, [_record("iiii0001", argv = ["/bin/aspect", "build", "//services/payments/api:server_image", "--config=ci"], bazel = [{"command": "build", "patterns": ["//services/payments/api:server_image"]}])], standalone = True)
     history_records(imaged)
     imaged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
