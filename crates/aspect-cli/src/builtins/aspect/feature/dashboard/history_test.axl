@@ -1542,6 +1542,10 @@ def _test_child(ctx):
     row_at = lambda state, w: _visible(table_rows(state, history_rows(state), w, -1)[0])
     loose = [w for w in range(40, 121) if "↻" not in row_at(serve_state, w) and row_at(serve_state, w) != row_at(unmarked, w)]
     _eq("a marker dropped leaves no cells: the row as it is without one", loose, [])
+    imaged = _history_state(ctx, [_record("rrrr4444", rerun_of = "0ffc7b02-3333-4444-5555-666677778888", argv = ["/bin/aspect", "build", "//services/payments/api:server_image", "--config=ci"], bazel = [{"command": "build", "patterns": ["//services/payments/api:server_image"]}])], standalone = True)
+    history_records(imaged)
+    imaged["browser"]["now_ms"] = serve_state["browser"]["now_ms"]
+    _eq("beside its marker, a label keeps as many folders as fit", [w for w in range(84, 91) if "build //…/payments/api:server_image" not in row_at(imaged, w) or "↻ 0ffc7b02" not in row_at(imaged, w)], [])
     _eq("nor in a row's command", command_cell(*(list(_command_parts(_record("x", argv = ["/bin/aspect", "build", "//...", "--task:id=x"]))) + [80])), "build //...")
     asked = _history_state(ctx, [_record("cmd11111", argv = ["/bin/aspect", "build", "//a", "--token", "<REDACTED>"])], standalone = True)
     _eq("shown as it runs again, from the runtime's redacted line, or None", (
