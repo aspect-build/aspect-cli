@@ -814,8 +814,7 @@ def render(state: dict, cols: int, rows: int) -> str:
     # Which rows go on from the one above, for a copy to join them again:
     # True, or the cells a peek's row is indented by; and where the text
     # of the row above each ends (`wrap_ends`), past it only padding.
-    state["continued"] = {}
-    state["wrap_ends"] = {}
+    _clear_wraps(state)
     state["page_h"] = log_h
 
     # Which of the folded view's lines each row is, for a click on a fold.
@@ -1141,9 +1140,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     # a copy to join them again without their indent and the padding
     # past the text above (`wrap_ends`), and with the spaces a row ends
     # with past the pane (`wrap_words`), which are not drawn (`wrap_tails`).
-    state["continued"] = {}
-    state["wrap_ends"] = {}
-    state["wrap_tails"] = {}
+    _clear_wraps(state)
     visible = 0
     for i in range(log_h):
         line = lines[i] if i < len(lines) else ""
@@ -1175,6 +1172,15 @@ def keys_line(state: dict, cols: int) -> str:
     if not tag or cols - len(tag) < 60:
         return _c("muted") + _keys_row(state, cols) + _RESET
     return _c("muted") + _keys_row(state, cols - len(tag)) + _RESET + _c("subtle") + tag + _RESET
+
+def _clear_wraps(state: dict) -> None:
+    """Forget the frame before's wrapped rows, which rows go on from the
+    one above (`continued`), where their text ends (`wrap_ends`) and the
+    spaces they end with that are not drawn (`wrap_tails`), for the pane
+    drawn now to record its own: a copy reads the rows on the screen."""
+    state["continued"] = {}
+    state["wrap_ends"] = {}
+    state["wrap_tails"] = {}
 
 def _frame_of(state: dict, out: list, rows: int, cols: int) -> str:
     """The frame of `out`'s rows: the link under the pointer lit, the

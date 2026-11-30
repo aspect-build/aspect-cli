@@ -419,6 +419,30 @@ def _details(ctx):
     on_key(exact_tab, "mouse-drag:61:%d" % (exact_first + 1), 10)
     on_key(exact_tab, "mouse-release:61:%d" % (exact_first + 1), 10)
     _eq("its copy has the space it ends with", copied[-1][1][0], "bazel build //... " + filler + " --keep_going")
+    exact_tab["last_press"] = None
+    on_key(exact_tab, "mouse-press:4:%d" % exact_first, 10)
+    on_key(exact_tab, "mouse-drag:61:%d" % exact_first, 10)
+    on_key(exact_tab, "mouse-release:61:%d" % exact_first, 10)
+    _eq("a drag ending at that row's edge leaves the undrawn space off", copied[-1][1][0], "bazel build //... " + filler)
+
+    # Details' undrawn spaces are its own: the Console drawn after it on
+    # the same rows copies its line exactly (a line filling the pane, so
+    # the row Details kept a space for is one of its rows).
+    sizing = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = exact, zoom = True)
+    render(sizing, 64, 60)
+    filling = "".join(["%d" % (i % 10) for i in range(60 * sizing["page_h"])])
+    leak = _screen(ctx, [filling], building = False, ended = True, pages = [], inv = exact, tab = "details", zoom = True, mouse = True, counts = dict(new_counts(), configured = 1), ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
+    render(leak, 64, 60)
+    kept = list(leak["wrap_tails"])
+    leak["tab"] = "console"
+    render(leak, 64, 60)
+    first, last = leak["pane"]
+    _eq("Details kept a space for a row the Console then draws", [first <= row and row <= last for row in kept], [True])
+    on_key(leak, "mouse-press:0:%d" % first, 10)
+    on_key(leak, "mouse-drag:63:%d" % last, 10)
+    on_key(leak, "mouse-release:63:%d" % last, 10)
+    _eq("Details, then the Console: a copy the Console's line exactly", (len(copied[-1][1][0]), copied[-1][1][0] == filling), (len(filling), True))
+    _eq("the Console forgets Details' undrawn spaces", leak["wrap_tails"], {})
 
     # The events kept for it: the target patterns, from their events' ids,
     # and the canonical command line alone of the three.
