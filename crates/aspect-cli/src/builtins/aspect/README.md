@@ -336,20 +336,21 @@ What it shows:
   bar, Results and those tabs show):
   - a bar of the build's actions, one glyph per kind, its label the
     progress alone, `3,830 of 8,563+ actions` while it runs and `8,590
-    actions` at its end, from Bazel's own count;
+    actions` at its end (`53 of 60 actions` where it stopped short), from
+    Bazel's own count;
   - the actions running now, yellow past a minute and red past five, then
     the slowest once the build has ended;
-  - Results: targets, tests (`7 passed (5 cached)`, running and pending),
-    the actions under a headline, `N ran · H cache hits (P%)` (`~` while the
-    action cache is estimated), with what runs and is pending under it while
-    the build runs, then `█ ok · ╳ failed`, a row for each cache kind with
-    hits (`▒ action cache`, `▓ disk cache`, `▓ remote cache`, their counts
-    in one column), `○ up to date` or `○ skipped`, `░ internal` and `N
-    unclassified` (`▌` at the end), adding up to Bazel's own count, and the
-    critical path. The `○` actions are `up to date` where the build
-    succeeded or failed only its tests, `skipped` once anything else failed,
-    since they can then hold actions whose input failed. `?` explains every
-    glyph.
+  - Results: targets, tests (`7 passed (5 cached)`, running and pending), the
+    actions under a headline, `N ran · H cache hits (P%)`, P the cache hit
+    rate, hits ÷ (ran + hits) (`~` while the action cache is estimated), with
+    what runs and is pending under it while the build runs, then `█ ok · ╳
+    failed`, a row for each cache kind with hits (`▒ action cache`, `▓ disk
+    cache`, `▓ remote cache`, their counts in one column), `○ up to date` or
+    `○ skipped`, `░ internal` and `N unclassified` (no glyph; `┈` on the bar),
+    adding up to Bazel's own count, and the critical path. The `○` actions are
+    `up to date` where the build succeeded or failed only its tests, `skipped`
+    once anything else failed, since they can then hold actions whose input
+    failed. `?` explains every glyph.
 - **Tabs**, numbered: Console (the task's whole output, colours kept, each
   successful action's output folded to a count), Failures (one row per
   entry of the failure summary, its excerpt under it; Enter opens its log,

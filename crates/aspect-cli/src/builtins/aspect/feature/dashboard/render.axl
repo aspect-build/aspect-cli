@@ -28,6 +28,8 @@ _link = term_text.link
 _mark_cells = term_text.mark_cells
 _text_width = term_text.text_width
 _wrap_line = term_text.wrap_line
+_wrap_words = term_text.wrap_words
+_drawn_width = term_text.drawn_width
 _blocked_targets = failure_records.blocked_targets
 _blocked_text = failure_records.blocked_text
 _FLAKY_NOTE = failures.FLAKY_NOTE
@@ -810,8 +812,10 @@ def render(state: dict, cols: int, rows: int) -> str:
         drawn_at = drawn_at[window:window + log_h]
 
     # Which rows go on from the one above, for a copy to join them again:
-    # True, or the cells a peek's row is indented by.
+    # True, or the cells a peek's row is indented by; and where the text
+    # of the row above each ends (`wrap_ends`), past it only padding.
     state["continued"] = {}
+    state["wrap_ends"] = {}
     state["page_h"] = log_h
 
     # Which of the folded view's lines each row is, for a click on a fold.
@@ -823,6 +827,8 @@ def render(state: dict, cols: int, rows: int) -> str:
         text, paint, mark, links, more = drawn[i] if i < len(drawn) else ("", None, False, None, False)
         if more:
             state["continued"][len(out)] = more
+            if i:
+                state["wrap_ends"][len(out) - 1] = 2 + _drawn_width(drawn[i - 1][0])
         out.append(_box_row(text, cols, paint, mark, bar_edge[i] if bar_edge else None, links))
     out.append(_box_bottom(cols))
     if search["open"] and not state.get("help") and state.get("countdown_ms") == None:
@@ -1093,7 +1099,7 @@ def details_lines(state: dict, width: int = 0) -> list:
     explicit = [str(f) for f in (bes_get(options, "explicit_cmd_line") or [])]
     if explicit_startup or explicit or inv.get("patterns"):
         line = _command_line(inv, started, explicit_startup, explicit)
-        pieces = [piece for piece, _ in _wrap_line(line, width - _WRAP_INDENT)] if width > _WRAP_INDENT else [line]
+        pieces = [piece for piece, _ in _wrap_words(line, width - _WRAP_INDENT)] if width > _WRAP_INDENT else [line]
         out += ["", _c("heading") + "Explicit command line" + _RESET] + [("" if i == 0 else _CONTINUED) + " " * _WRAP_INDENT + piece for i, piece in enumerate(pieces)]
     startup = _given([str(f) for f in (bes_get(options, "startup_options") or [])], explicit_startup, _canonical_section(inv, "startup options"))
     cmd_line = _given([str(f) for f in (bes_get(options, "cmd_line") or [])], explicit, _canonical_section(inv, "command options"))
@@ -1131,13 +1137,17 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     state["pane"] = (len(out), len(out) + log_h - 1)
 
     # A wrapped line's rows past the first go on from the one above, for
-    # a copy to join them again without their indent.
+    # a copy to join them again without their indent and the padding
+    # past the text above (`wrap_ends`).
     state["continued"] = {}
+    state["wrap_ends"] = {}
+    visible = 0
     for i in range(log_h):
         line = lines[i] if i < len(lines) else ""
         if line.startswith(_CONTINUED):
             line = line[len(_CONTINUED):]
             state["continued"][len(out)] = _WRAP_INDENT
+            state["wrap_ends"][len(out) - 1] = 2 + visible
         visible = _text_width(_plain(line))
         if visible > width:
             out.append(_box_row(_plain(line), cols))

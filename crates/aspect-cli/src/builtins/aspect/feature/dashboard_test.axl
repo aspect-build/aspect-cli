@@ -40,6 +40,7 @@ link = term_text.link
 mark_cells = term_text.mark_cells
 text_width = term_text.text_width
 wrap_line = term_text.wrap_line
+wrap_words = term_text.wrap_words
 bazel_line = failure_records.bazel_line
 blocked_targets = failure_records.blocked_targets
 blocked_text = failure_records.blocked_text
@@ -374,6 +375,17 @@ def _details(ctx):
     wrapped = [r for r in rows[at:] if r == rows[at] or r.startswith("\x00+")]
     _eq("the command line wrapped to the pane", (len(wrapped) > 2, [text_width(r.removeprefix("\x00+")) <= 60 for r in wrapped] == [True] * len(wrapped)), (True, True))
     _eq("its rows join to the one line", "".join([r.removeprefix("\x00+")[2:] for r in wrapped]), "bazel build //... " + " ".join(long_flags))
+    words = ["bazel", "build", "//..."] + long_flags
+    _eq("broken at the spaces between its words, none cut", [w for r in wrapped for w in r.removeprefix("\x00+")[2:].split(" ") if w and w not in words], [])
+
+    # A word wider than the row alone is broken inside it, on rows of its
+    # own, and still copies whole.
+    huge = "--define=K=" + "v" * 80
+    oversized = dict(inv, patterns = ["//..."], options_parsed = struct(startup_options = [], explicit_startup_options = [], cmd_line = [], explicit_cmd_line = ["--keep_going", huge]))
+    rows = details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = oversized), 60)
+    at = rows.index(_role("heading") + "Explicit command line" + theme.reset) + 1
+    split_rows = [r.removeprefix("\x00+")[2:] for r in rows[at:] if r == rows[at] or r.startswith("\x00+")]
+    _eq("a word wider than the row on rows of its own, cut by cells", split_rows, ["bazel build //... --keep_going ", huge[:58], huge[58:]])
 
     # Drawn in the tab, a drag across its rows copies the one line, no
     # newline or indent between them.
@@ -386,6 +398,13 @@ def _details(ctx):
     on_key(tab, "mouse-drag:61:%d" % last, 10)
     on_key(tab, "mouse-release:61:%d" % last, 10)
     _eq("a copy of the wrapped command line the line whole", copied[-1][1][0], "bazel build //... " + " ".join(long_flags))
+    big_tab = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = oversized, tab = "details", mouse = True, counts = dict(new_counts(), configured = 1), ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
+    big_frame = _visible(render(big_tab, 64, 60)).split("\n")
+    big_first = [i for i, r in enumerate(big_frame) if "bazel build //..." in r][0]
+    on_key(big_tab, "mouse-press:4:%d" % big_first, 10)
+    on_key(big_tab, "mouse-drag:61:%d" % (big_first + 2), 10)
+    on_key(big_tab, "mouse-release:61:%d" % (big_first + 2), 10)
+    _eq("its copy the line whole, the row's end padding left out", copied[-1][1][0], "bazel build //... --keep_going " + huge)
 
     # The events kept for it: the target patterns, from their events' ids,
     # and the canonical command line alone of the three.
@@ -1157,7 +1176,7 @@ def _impl(ctx: TaskContext) -> int:
         count_event(kept["counts"], "test_summary", struct(label = label), struct(overall_status = "passed"))
     kept["progress"] = ["[5 / 9] 2 actions running"]
     drawn = _visible(render(kept, 140, 30))
-    for want in ["Actions  1 ran · 1 cache hit (20%)", "         ─ 2 running · 2 pending", "         █ 1 ok", "         ▓ 1 remote cache", "         3 unclassified", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
+    for want in ["Actions  1 ran · 1 cache hit (50%)", "         ─ 2 running · 2 pending", "         █ 1 ok", "         ▓ 1 remote cache", "         3 unclassified", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
         if want not in drawn:
             fail("render: %r should be drawn:\n%s" % (want, drawn))
     _eq("no spawns row in Results", ("spawns" in drawn, "test runs" in drawn, "Cached " in drawn), (False, False, False))
@@ -1166,7 +1185,7 @@ def _impl(ctx: TaskContext) -> int:
     many["counts"]["log_kinds"] = {"ran": 1394, "disk": 58, "remote": 0}
     shown = _visible(render(many, 140, 30))
     _eq("counts with thousands separators", ["12,345 configured" in shown, "12,000 built" in shown], [True, True])
-    _eq("whole counts, what runs and is pending too", ["1,394 ran · 58 cache hits (2%)" in shown, "▓ 58 disk cache" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
+    _eq("whole counts, what runs and is pending too", ["1,394 ran · 58 cache hits (4%)" in shown, "▓ 58 disk cache" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
     many["counts"].update(test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 9, tests_failed = 6)
     _eq("the Tests row's cached count", "Tests    9 passed, 6 failed (9 cached)" in _visible(render(many, 140, 30)), True)
     _eq("no part there is none of", ("Tests    9 passed (9 cached)  " in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)), "0 failed" in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)).split("Tests")[1].split("\n")[0]), (True, False))
@@ -1832,6 +1851,13 @@ def _impl(ctx: TaskContext) -> int:
     _eq("wrapped by cells", wrap_line("abcdefgh", 3), [("abc", 0), ("def", 3), ("gh", 6)])
     _eq("a wide character kept whole", wrap_line("ab✅c", 3), [("ab", 0), ("✅c", 2)])
     _eq("an empty line is a row", wrap_line("", 5), [("", 0)])
+    _eq("words broken after their spaces", wrap_words("ab cd ef", 5), [("ab ", 0), ("cd ef", 3)])
+    _eq("a word wider than a row alone on rows of its own, broken by cells", wrap_words("ab " + "x" * 7 + " c", 4), [("ab ", 0), ("xxxx", 3), ("xxx ", 7), ("c", 11)])
+    _eq("an empty line a row of words too", wrap_words("", 5), [("", 0)])
+    for text, width in [("bazel build //... '--action_env=A=b c' --keep_going", 12), ("a  b\tc 中文 dd", 3), (" lead and trail ", 6)]:
+        pieces = wrap_words(text, width)
+        _eq("%r at %d joins to itself" % (text, width), "".join([p for p, _ in pieces]), text)
+        _eq("%r at %d: each row's start where it is" % (text, width), [text[at:at + len(p)] for p, at in pieces], [p for p, _ in pieces])
     long = "src/a.cc:1:2: error: " + "x" * 100 + " THE_END"
     wide = _screen(ctx, ["INFO: before", long], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True)
     drawn = _visible(render(wide, 40, 12))
@@ -1853,6 +1879,19 @@ def _impl(ctx: TaskContext) -> int:
     on_key(linked_long, "mouse-drag:39:%d" % (first + 2), 10)
     on_key(linked_long, "mouse-release:39:%d" % (first + 2), 10)
     _eq("a wrapped line copies as one", ran[-1][1], ["see https://x.test/" + "a" * 60])
+
+    # A 2-cell character with one cell left on its row starts the next:
+    # the blank it leaves is padding, not the line's, and a copy skips it.
+    cjk = "a" * 35 + "中文" + "b" * 10
+    cjk_long = _screen(ctx, [cjk], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False, zoom = True, ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], ran))
+    cjk_rows = _visible(render(cjk_long, 40, 12)).split("\n")
+    first = cjk_long["pane"][0]
+    _eq("the 2-cell character on the next row, a blank left", (cjk_rows[first].rstrip("\r"), cjk_rows[first + 1].startswith("│ 中文b")), ("│ " + "a" * 35 + "  │", True))
+    ran.clear()
+    on_key(cjk_long, "mouse-press:0:%d" % first, 10)
+    on_key(cjk_long, "mouse-drag:39:%d" % (first + 1), 10)
+    on_key(cjk_long, "mouse-release:39:%d" % (first + 1), 10)
+    _eq("a copy over a 2-cell character's move the line exactly", ran[-1][1], [cjk])
 
     # A flaky test's failed attempt is not a red ✗; a timeout says so.
     tests = _screen(ctx, [], test_counts = {}, spread = {})

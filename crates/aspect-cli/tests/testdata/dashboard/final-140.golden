@@ -4,7 +4,7 @@
 │                                                                                            ││ Targets  3 configured                      │
 │                                                                                            ││          3 built, 0 failed                 │
 │                                                                                            ││ Tests    15 passed (9 cached)              │
-│                                                                                            ││ Actions  105 ran · 7,999 cache hits (93%)  │
+│                                                                                            ││ Actions  105 ran · 7,999 cache hits (99%)  │
 │                                                                                            ││          █ 105 ok                          │
 │                                                                                            ││          ▒ 7,359 action cache              │
 │                                                                                            ││          ▓    40 disk cache                │

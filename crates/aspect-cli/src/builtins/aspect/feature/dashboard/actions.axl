@@ -733,18 +733,19 @@ def hit_count(split: dict) -> int:
     return split["local"] + split["disk"] + split["remote"]
 
 def hit_percent(split: dict) -> int | None:
-    """`hit_count` of the done count, the actions the label counts, a
-    whole percent, rounded to the nearest, but 1 for any and 99 for all
-    but some, so only none says 0% and only every one 100%; None for no
-    actions."""
-    done = split["done"]
-    if not done:
+    """The cache hit rate: `hit_count` of what ran (ok and failed) and
+    the hits, so internal, up-to-date, skipped and unclassified actions
+    are in neither; a whole percent, rounded to the nearest, but 1 for any
+    hit and 99 while anything ran, so only none says 0% and only nothing
+    run 100%; the live counts' while the build runs; None with neither."""
+    hits = hit_count(split)
+    base = split["ran"] + split["failed"] + hits
+    if not base:
         return None
-    hits = min(hit_count(split), done)
-    pct = (hits * 200 + done) // (2 * done)
+    pct = (hits * 200 + base) // (2 * base)
     if hits and not pct:
         return 1
-    if hits < done and pct == 100:
+    if hits < base and pct == 100:
         return 99
     return pct
 
@@ -788,7 +789,6 @@ _ACTION_KINDS = [
     ("remote", "▓", "success", "remote cache"),
     ("skipped", "○", "muted", "skipped"),
     ("internal", "░", "subtle", "internal"),
-    ("other", "▌", "muted", "unclassified"),
 ]
 
 _KIND = {key: (glyph, role, words) for key, glyph, role, words in _ACTION_KINDS}
@@ -843,9 +843,10 @@ def _part(key: str, n: int, how: str = "", words: str | None = None) -> ActionPa
     return ActionPart(key = key, glyph = glyph, count = n, words = words or kind_words, role = role, how = how)
 
 # The bar's segments, in order: glyph, role, and the keys in
-# `action_split` they sum; `unclassified` the done count no event or log says
-# the kind of yet.
-_SEGMENTS = [(_KIND[keys[0]][0], _KIND[keys[0]][1], keys) for keys in (["ran"], ["disk", "remote"], ["local"], ["other"], ["internal"], ["failed"], ["skipped"])] + [("┈", "border", ["unclassified"])]
+# `action_split` they sum; the unclassified last, what no event or log says
+# the kind of (`unclassified`) and what fits no kind of Bazel's counts at
+# the end (`other`), one segment live and at the end.
+_SEGMENTS = [(_KIND[keys[0]][0], _KIND[keys[0]][1], keys) for keys in (["ran"], ["disk", "remote"], ["local"], ["internal"], ["failed"], ["skipped"])] + [("┈", "border", ["other", "unclassified"])]
 
 # A done count nothing tells apart: no execution log to read.
 _DONE = ("━", "")
@@ -903,12 +904,16 @@ def bar_label(state: dict, split: dict, cols: int) -> str:
     """The bar's right end: while a build runs, `3,830 of 8,563 actions`
     (`+` while Bazel analyses), `3,830/8,563+` where that is more than half
     the row; at its end, how many actions it did (`8,559 actions`, the
-    progress alone: the Actions rows say how they went); before it counts,
-    what it is doing (`phase_word`)."""
+    progress alone: the Actions rows say how they went), out of Bazel's
+    total where it stopped short of it (`53 of 60 actions`, a failed
+    build's `─` cells); before it counts, what it is doing
+    (`phase_word`)."""
     if not split["counted"]:
         return phase_word(state)
     done, total = _thousands(split["done"]), _thousands(split["total"])
-    if split["final"]:
+    if split["final"] and split["done"] < split["total"]:
+        forms = ["%s of %s actions" % (done, total), "%s/%s" % (done, total)]
+    elif split["final"]:
         forms = actions_text(split)[-2:]
     elif state.get("building"):
         more = "+" if split["more"] else ""
@@ -936,9 +941,10 @@ def action_parts(split: dict) -> list:
     the cache hits (the action cache, then the disk and remote caches,
     each only where it has a hit, each with its glyph), the headline's two
     totals; then the remainder (`up to date` or `skipped`,
-    the split's `remainder`), internal, `other` (`▌ unclassified`, at
-    the end: what of Bazel's counts fits no kind) and what Bazel counted
-    done without saying how (`3 unclassified`, no glyph); with nothing
+    the split's `remainder`), internal and the unclassified (`3
+    unclassified`, muted, no glyph, live and at the end alike: what Bazel
+    counted done without saying how, and at the end what of its counts
+    fits no kind, the split's `other`); with nothing
     to tell them apart, the done count; while it runs, what is not done
     yet, the bar's `─`: the actions running now (`running_count`, at
     most what is not done) and the rest pending, so they sum to the
@@ -965,8 +971,7 @@ def action_parts(split: dict) -> list:
             parts.append(_part(key, split[key]))
     parts.append(_part("skipped", split.get("skipped", 0), words = split.get("remainder")))
     parts.append(_part("internal", split["internal"]))
-    parts.append(_part("other", split["other"]))
-    parts.append(ActionPart(key = "unclassified", glyph = "", count = split["unclassified"], words = "unclassified", role = "", how = "muted"))
+    parts.append(ActionPart(key = "unclassified", glyph = "", count = split["other"] + split["unclassified"], words = "unclassified", role = "", how = "muted"))
     return [p for p in parts if p.count] + remaining
 
 # The two groups of parts, each with its subtotal on its header: what ran,
@@ -974,6 +979,9 @@ def action_parts(split: dict) -> list:
 _RAN = ["ran", "failed"]
 
 _HITS = ["local", "disk", "remote"]
+
+# The parts on the rows under the cache rows.
+_UNDER = ["skipped", "internal", "unclassified"]
 
 def _part_text(part: ActionPart, level: int) -> tuple:
     """`(plain, drawn)` of one part at `level` (0 whole, 2 its count in
@@ -988,17 +996,17 @@ def _part_text(part: ActionPart, level: int) -> tuple:
     return (plain, ((_c(part.role) + glyph + _RESET) if part.role and glyph else glyph) + plain[len(glyph):])
 
 # The Actions rows' parts in their order, by their keys.
-_PART_ORDER = ["done", "ran", "failed", "local", "disk", "remote", "skipped", "internal", "other", "unclassified", "running", "pending"]
+_PART_ORDER = ["done", "ran", "failed", "local", "disk", "remote", "skipped", "internal", "unclassified", "running", "pending"]
 
 # The live parts that keep their place at 0 once shown, by key: glyph and
 # role.
 _HELD = {"unclassified": ("", ""), "running": ("─", "border"), "pending": ("", ""), "internal": _KIND["internal"][:2]}
 
 # What goes first where the Actions rows have no room for every part: what
-# counts nothing, then internal, other, pending; then the hits become
+# counts nothing, then internal, pending; then the hits become
 # their total alone, which goes next; then running, unclassified, what ran
 # ok, what was skipped; failed never.
-_DROP_ORDER = ["zero", "internal", "other", "pending", "collapse", "hits", "running", "unclassified", "ran", "skipped"]
+_DROP_ORDER = ["zero", "internal", "pending", "collapse", "hits", "running", "unclassified", "ran", "skipped"]
 
 def _drop(parts: list, k: int) -> list:
     """`parts` with `_DROP_ORDER`'s first `k` applied: each drops the parts
@@ -1028,8 +1036,8 @@ def _headline(split: dict, kept: list, level: int, ran_kept: bool = True) -> lis
     """The Actions row's headline at `level`, its pieces `(plain,
     drawn)`: what ran and what a cache gave, from the split whatever the
     rows keep (`N ran`, `H cache hits`, a count of none left out), the
-    hits' share of the done count after them (`hit_percent`, `(99%)`); an
-    estimate `~` and muted, its share too (`~832 cache hits (~38%)`).
+    cache hit rate after them (`hit_percent`, `(99%)`); an
+    estimate `~` and muted, its rate too (`~832 cache hits (~99%)`).
     Level 1 sheds the share, 2 `cache ` too (`8,496 hits`), 3 writes the
     counts in thousands. The hits go with their parts (`_drop`'s `hits`),
     what ran with ok (`ran_kept`, `_drop`'s `ran`); none with nothing to
@@ -1073,21 +1081,24 @@ def action_results(split: dict, room: int, rows: int = 3, memory: dict | None = 
     build runs, what runs and is pending (`─ 1 running · 3,073
     pending`), under the first row where there is no headline; what ran
     (`█ 31 ok · ╳ 1 failed`); a row each for the cache kinds with hits
-    (`_cache_rows`); then not run, internal, other and unclassified, as
+    (`_cache_rows`); then not run, internal and unclassified, as
     many to a row as fit. Every row starts at the value's column, never
     under a lead-in of its own.
 
     Where they are too wide, the headline sheds its share, then `cache
-    `, then counts go to thousands; a headline still too wide goes a
-    piece to a row, and a row too wide a part to a row. Where there are
-    too few rows, parts go in `_DROP_ORDER` (a zero count, internal,
-    other, pending, then the cache rows fold into the headline's total,
-    then the hits go from it, running, unclassified, ok with the
-    headline's what ran, skipped; failed never). With `memory` (the
-    build's, while the pane's size holds) each part is measured at the
-    widest it has been, and no fewer go and no fewer words are shed than
-    before, so parts don't come and go as counts move. No part is cut in
-    half but one wider than a row alone."""
+    `, then, the last resort before a part goes, counts go to thousands;
+    a row of parts too wide flows a part to a row. Where that is not
+    enough, or there are too few rows, parts go in `_DROP_ORDER` (a zero
+    count, internal, pending, then the cache rows fold into the
+    headline's total, then the hits go from it, running, unclassified,
+    ok with the headline's what ran, skipped; failed never). The headline
+    goes a piece to a row only where even its shortest form is wider than
+    the row and nothing under the cache rows (`_UNDER`) is left: never
+    while a part such as skipped could stay by its hits going instead.
+    With `memory` (the build's, while the pane's size holds) each part is
+    measured at the widest it has been, and no fewer go and no fewer words
+    are shed than before, so parts don't come and go as counts move. No
+    part is cut in half but one wider than a row alone."""
     parts = action_parts(split)
     if not parts:
         return []
@@ -1128,7 +1139,7 @@ def action_results(split: dict, room: int, rows: int = 3, memory: dict | None = 
                 width = w
         return out
 
-    def layout(kept, level, apart = False, k = 0):
+    def layout(kept, level, k = 0, apart = False):
         # The rows, `(plain, drawn)`: the headline on one, or `apart` a
         # piece to a row, what ran in it until ok goes (`k` parts gone);
         # what runs and is pending under it, under the first row where
@@ -1155,10 +1166,14 @@ def action_results(split: dict, room: int, rows: int = 3, memory: dict | None = 
         for k in range(start, len(_DROP_ORDER) + 1):
             kept = _drop(parts, k) or [p for p in parts if p.key == "failed"][:1]
 
-            # The headline whole at each level, then a piece to a row once it
-            # has shed its share and `cache `.
-            for level, apart in [(lv, False) for lv in range(first_level, 4)] + [(lv, True) for lv in range(max(2, first_level), 4)]:
-                out = layout(kept, level, apart, k)
+            # A piece to a row only where even the shortest headline is
+            # wider than the row and nothing under the cache rows is left.
+            tries = [(level, False) for level in range(first_level, 4)]
+            shortest = " · ".join([plain for plain, _ in _headline(split, kept, 3, k <= _DROP_ORDER.index("ran"))])
+            if _text_width(shortest) > room and not [p for p in kept if p.key in _UNDER]:
+                tries += [(level, True) for level in range(max(2, first_level), 4)]
+            for level, apart in tries:
+                out = layout(kept, level, k, apart)
                 if fits(out, loose):
                     best = (k, level, kept, out)
                     break
@@ -1276,7 +1291,7 @@ def action_lines(state: dict) -> list:
         "failed": [(1, name, _thousands(n)) for name, n in _by_count(failed_runners(c))],
         "local": [],
         "internal": [(1, name, _thousands(n)) for name, n in _by_count(kinds)],
-        "other": [(1, "", "done, but in no kind of Bazel's counts")],
+        "unclassified": [(1, "", "done, but in no kind of Bazel's counts")] if split["final"] else [],
     }
 
     # A cache's hits on their row: by runner where there are several, else

@@ -79,7 +79,7 @@ Actions  32 ran · 8,496 cache hits (99%)
 While the build runs:
 
 ```
-Actions  2 ran · ~832 cache hits (~38%)
+Actions  2 ran · ~832 cache hits (~99%)
          ─ 1 running · 3,073 pending
          █ 1 ok · ╳ 1 failed
          ▒ ~832 action cache
@@ -97,13 +97,18 @@ ended with its `BuildMetrics`, the build's folded row `N actions · H cache hits
   from the console, since either can miss Bazel's final redraw. For a build
   Bazel never counted (a BUILD file that does not parse), N is the parts' sum.
 - **H** is `local + disk + remote` (`hit_count`).
-- **P** is H / N to the nearest whole percent, but 1 for any hit and 99 for all
-  but some, so only none says 0% and only all says 100% (`hit_percent`).
-  Everything else in N counts as a miss, `internal` and the `○` actions too.
+- **P** is the cache hit rate, H / (ran + H), `ran` being ok and failed, to the
+  nearest whole percent, but 1 for any hit and 99 while anything ran, so only
+  none says 0% and only nothing run says 100% (`hit_percent`): `7 ran · 10 cache
+  hits (59%)`. The rest of N, `internal`, the `○` actions and `unclassified`, is
+  in neither term. Live it is the same on the live counts, `~` while the hits
+  are an estimate.
 
 While the build runs the label is `3,830 of 8,563 actions`, with `+` after the
 total while Bazel is still analysing and may find more; with the bar not drawn,
-the header says `3,830 of 8,563 actions done` (`phase_status`). A build that
+the header says `3,830 of 8,563 actions done` (`phase_status`). At the end it
+keeps that form, `53 of 60 actions`, where the done count stopped short of
+Bazel's total (a failed build, its bar ending in `─`). A build that
 ended without `BuildMetrics` has no hit rate: its bar says
 `3,830 of 8,563 actions done`, its folded row `3,830 actions`.
 
@@ -121,8 +126,7 @@ says what changes without them.
 | `remote` | `▓` | The same for a remote cache (a remote executor's cached result too); without the log, every other `… cache hit` runner | The log's |
 | `up to date` or `skipped` | `○` | N less every other part | Not shown |
 | `internal` | `░` | `runner_count`'s `internal`, less the failed actions Bazel counted there | Successful actions with no command line |
-| `other` (`unclassified`) | `▌` | Without the log: the executed actions that are not internal and that no runner accounts for, the end's remainder of the live `unclassified`. Rare | Not shown |
-| `unclassified` | none (`┈` on the bar) | Not shown | Done, but no event or log entry has said how yet, ran or a cache hit |
+| `unclassified` | none (`┈` on the bar) | Without the log: the executed actions that are not internal and that no runner accounts for (the split's `other`), what remains of the live `unclassified` that Bazel's counts didn't attribute. Rare | Done, but no event or log entry has said how yet, ran or a cache hit; it settles into the kinds as Bazel reports them |
 | `running`, `pending` | `─` | Not shown | What runs now (`running_count`, at most what is not done) and the rest of the total |
 | `done` | `━` | Not shown | The whole done count, with an execution log of your own |
 
@@ -142,21 +146,24 @@ The rows start with a headline, `N ran · H cache hits (P%)` (`_headline`): what
 ran (ok and failed) and what a cache gave, from the split, a count of none left
 out, one hit `1 cache hit`; `P` is `hit_percent`, and live, with the action
 cache estimated, the hits and their share are `~` and muted (`~832 cache hits
-(~38%)`). While the build runs, `─ N running · M pending` is the second row.
+(~99%)`). While the build runs, `─ N running · M pending` is the second row.
 Then `█ ok · ╳ failed` on a row, a row for each cache kind with hits (one kind
 too) with its own glyph and its count right-aligned with the others'
 (`_cache_rows`: `▒ 8,495 action cache`, `▓     1 disk cache`, `▓ 1,204 remote
-cache`), then `○`, `░`, `▌ unclassified` (at the end) and `unclassified` (live,
-no glyph), as many to a row as fit. Every row starts at the value's column;
+cache`), then `○`, `░` and `unclassified` (muted, no glyph, live and at the
+end alike), as many to a row as fit. Every row starts at the value's column;
 there is no lead-in and no indented row. With nothing that ran or hit, the first
 row is whichever parts there are. Where the rows are too wide, the headline
-sheds `(P%)`, then `cache ` (`32 ran · 8,496 hits`), then counts go to
-thousands; a headline still too wide goes a piece to a row, and a row too wide a
-part to a row. Where there are too few rows, parts go in `_DROP_ORDER` (what
-counts nothing, `internal`, `other`, `pending`, then the cache rows fold into
-the headline's total, then the hits go from it, `running`, `unclassified`, `ok`
-with the headline's what ran, `skipped`); `failed` never goes, and no part is
-cut but one wider than a whole row.
+sheds `(P%)`, then `cache ` (`32 ran · 8,496 hits`), then, the last resort
+before a part goes, counts go to thousands; a row of parts too wide flows a part
+to a row. Where that is not enough, or there are too few rows, parts go in
+`_DROP_ORDER` (what counts nothing, `internal`, `pending`, then the cache rows
+fold into the headline's total, then the hits go from it, `running`,
+`unclassified`, `ok` with the headline's what ran, `skipped`); `failed` never
+goes, and no part is cut but one wider than a whole row. The headline goes a
+piece to a row only where even its shortest form is wider than the row and
+nothing under the cache rows (`○`, `░`, `unclassified`) is left, so never while
+a part such as `○ skipped` could stay by the hits going.
 
 Parts that add up to more than N are shown as counted, never cut to fit, and
 `○` is then 0. [Known limits](#known-limits) says when that happens.
@@ -214,12 +221,12 @@ into its kind or into `○`.
 
 ### The bar
 
-The bar draws a segment of each part, in the order `█`, `▓`, `▒`, `▌`, `░`, `╳`,
-`○`, `┈`, then `─` for what is not done (`action_bar`), each in proportion to
-its count and every part given at least a cell while one can be spared. A
-failed build with no failed action and nothing left undone gets one `─` cell,
-never a full bar. With an execution log of your own, the done count is one `━`
-segment until the build ends.
+The bar draws a segment of each part, in the order `█`, `▓`, `▒`, `░`, `╳`, `○`,
+`┈` (the unclassified, live and at the end), then `─` for what is not done
+(`action_bar`), each in proportion to its count and every part given at least a
+cell while one can be spared. A failed build with no failed action and nothing
+left undone gets one `─` cell, never a full bar. With an execution log of your
+own, the done count is one `━` segment until the build ends.
 
 ### Metrics' Actions table
 
@@ -455,7 +462,9 @@ shell reads back (`_command_line`: `bazel`, `OptionsParsed`'s explicit startup
 options, the command, the patterns, its explicit command options, redacted and
 quoted; the options before `--` and the patterns after it where one starts with
 `-`, as the CLI passed them, and no patterns beside a `--target_pattern_file`),
-wrapped in the pane and copied whole (the CLI's BEP flags are in it twice, as it
+wrapped in the pane at the spaces between its words (inside a word only where
+it alone is wider than a row, `wrap_words`) and copied whole, byte for byte (the
+CLI's BEP flags are in it twice, as it
 passes them before the caller's flags, which a Bazel 7 or 8 that stops at an
 unknown flag still reads, and again after, where they win), and its parsed
 startup and command options that an rc file or the CLI gave, each a plain flag
