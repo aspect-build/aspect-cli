@@ -269,19 +269,23 @@ def selected_text(state: dict, cols: int) -> str:
     trailing spaces dropped but a row a wrapped line goes on from, which
     ends where its text does (`wrap_ends`: a space there is the line's,
     the padding past it, a 2-cell character moved to the next row's
-    blank or a word's, not), and a wrapped line's rows joined again, a
+    blank or a word's, not; the spaces it ends with past the pane, not
+    drawn, are, `wrap_tails`), and a wrapped line's rows joined again, a
     peek's or a tab's without the blank they are indented by
     (`continued` gives it)."""
     frame = state.get("frame") or []
     continued = state.get("continued", {})
     ends = state.get("wrap_ends", {})
+    tails = state.get("wrap_tails", {})
     lines = []
     for row, start, end in selection_rows(state, cols):
         if row < len(frame):
             plain = state["ansi"].replace(frame[row], "") if state.get("ansi") != None else frame[row]
+            tail = ""
             if row + 1 in continued and row in ends:
+                tail = tails.get(row, "") if end >= ends[row] else ""
                 end = min(end, ends[row])
-            text = _cell_slice(plain, start, end, overhang = True) if start < end else ""
+            text = (_cell_slice(plain, start, end, overhang = True) if start < end else "") + tail
             if row + 1 not in continued:
                 text = text.rstrip(" ")
             if lines and row in continued:

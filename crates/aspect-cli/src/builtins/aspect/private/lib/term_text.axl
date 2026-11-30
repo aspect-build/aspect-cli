@@ -81,41 +81,46 @@ def wrap_line(text: str, width: int) -> list:
 def wrap_words(text: str, width: int) -> list:
     """`text` as the rows it wraps to at `width` cells, as `wrap_line`
     gives them, but broken after the spaces between its words: each word
-    with the spaces after it on one row where it fits on one, a word wider
-    than a row alone started on a row of its own and wrapped by `wrap_line`.
-    The rows join again to `text` exactly, the spaces at a row's end its
-    own."""
+    on one row where it fits on one, the spaces after it ending that row
+    without counting against it (a row's text can be wider than `width`
+    by the spaces it ends with), a word wider than a row alone started on
+    a row of its own and wrapped by `wrap_line`. The rows join again to
+    `text` exactly."""
     width = max(1, width)
 
-    # Each word with its spaces after it, `(start, end, cells)`.
+    # Each word with its spaces after it, `(start, end, cells, word)`, the
+    # last the word's own cells.
     words = []
     start = 0
     cells = 0
+    word = 0
     i = 0
     spaced = False
     for c, n in _widths(text):
         if c != 0x20 and spaced:
-            words.append((start, i, cells))
+            words.append((start, i, cells, word))
             start = i
             cells = 0
+        if c != 0x20:
+            word = cells + (2 if c == 0x09 else n)
         spaced = c == 0x20
         cells += 2 if c == 0x09 else n
         i += 1
-    words.append((start, i, cells))
+    words.append((start, i, cells, word))
 
     rows = []
     row = 0
     used = 0
-    for at, end, n in words:
-        if used and used + n > width:
+    for at, end, n, own in words:
+        if used and used + own > width:
             rows.append((text[row:at], row))
             row = at
             used = 0
-        if n > width:
-            pieces = wrap_line(text[at:end], width)
+        if own > width:
+            pieces = wrap_line(text[at:end].rstrip(" "), width)
             rows += [(piece, at + offset) for piece, offset in pieces[:-1]]
             row = at + pieces[-1][1]
-            used = drawn_width(pieces[-1][0])
+            used = drawn_width(pieces[-1][0]) + n - own
         else:
             used += n
     rows.append((text[row:], row))

@@ -406,6 +406,20 @@ def _details(ctx):
     on_key(big_tab, "mouse-release:61:%d" % (big_first + 2), 10)
     _eq("its copy the line whole, the row's end padding left out", copied[-1][1][0], "bazel build //... --keep_going " + huge)
 
+    # A word that ends exactly at the row's end fills it: the space after
+    # it is not drawn, the next row starts at the next word, and a copy
+    # has the space.
+    filler = "--define=f=" + "w" * 29
+    exact = dict(inv, patterns = ["//..."], options_parsed = struct(startup_options = [], explicit_startup_options = [], cmd_line = [], explicit_cmd_line = [filler, "--keep_going"]))
+    exact_tab = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = exact, tab = "details", mouse = True, counts = dict(new_counts(), configured = 1), ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
+    exact_frame = _visible(render(exact_tab, 64, 60)).split("\n")
+    exact_first = [i for i, r in enumerate(exact_frame) if "bazel build //..." in r][0]
+    _eq("a word filling its row: the next row at the next word", (exact_frame[exact_first].rstrip("\r"), exact_frame[exact_first + 1].rstrip("\r")), ("│   bazel build //... " + filler + " │", "│   --keep_going" + " " * 46 + " │"))
+    on_key(exact_tab, "mouse-press:4:%d" % exact_first, 10)
+    on_key(exact_tab, "mouse-drag:61:%d" % (exact_first + 1), 10)
+    on_key(exact_tab, "mouse-release:61:%d" % (exact_first + 1), 10)
+    _eq("its copy has the space it ends with", copied[-1][1][0], "bazel build //... " + filler + " --keep_going")
+
     # The events kept for it: the target patterns, from their events' ids,
     # and the canonical command line alone of the three.
     kept = _screen(ctx, ["x"], building = False, ended = True, pages = [])
@@ -1851,7 +1865,8 @@ def _impl(ctx: TaskContext) -> int:
     _eq("wrapped by cells", wrap_line("abcdefgh", 3), [("abc", 0), ("def", 3), ("gh", 6)])
     _eq("a wide character kept whole", wrap_line("ab✅c", 3), [("ab", 0), ("✅c", 2)])
     _eq("an empty line is a row", wrap_line("", 5), [("", 0)])
-    _eq("words broken after their spaces", wrap_words("ab cd ef", 5), [("ab ", 0), ("cd ef", 3)])
+    _eq("words broken after their spaces, which don't count against the row they end", wrap_words("ab cd ef", 5), [("ab cd ", 0), ("ef", 6)])
+    _eq("a word as wide as the row fills it, the next row starting at the next word", wrap_words("abc def", 3), [("abc ", 0), ("def", 4)])
     _eq("a word wider than a row alone on rows of its own, broken by cells", wrap_words("ab " + "x" * 7 + " c", 4), [("ab ", 0), ("xxxx", 3), ("xxx ", 7), ("c", 11)])
     _eq("an empty line a row of words too", wrap_words("", 5), [("", 0)])
     for text, width in [("bazel build //... '--action_env=A=b c' --keep_going", 12), ("a  b\tc 中文 dd", 3), (" lead and trail ", 6)]:
@@ -2952,7 +2967,9 @@ def _impl(ctx: TaskContext) -> int:
         action_cache_statistics = struct(hits = 7000, misses = 1204),
     ))})
     fold_build(ran, 0)
-    _eq("a folded build: its actions and their cache hits", "8,204 actions · 8,000 cache hits (98%)" in _visible(build_row(ran["builds"][0], 100)), True)
+    folded = _visible(build_row(ran["builds"][0], 100)).rstrip(" ")
+    _eq("a folded build: the headline, its rate beside what ran and hit", folded.split(" · ")[1:3], ["200 ran", "8,000 cache hits (98%)"])
+    _eq("narrow, it sheds as the headline does", [_visible(build_row(ran["builds"][0], len(folded) - cut)).split(" · ")[1:3] for cut in (1, 7, 13)], [["200 ran", "8,000 cache hits"], ["200 ran", "8,000 hits"], ["200 ran", "8.0k hits"]])
     ran.update(building = False, ended = True, progress = [])
     rows = _visible(render(ran, 140, 30)).split("\n")
     _eq("on the bar only, its progress alone, not in the finished header", (rows[0].rstrip(" \r").endswith("0s"), rows[1].rstrip(" \r").endswith(" 8,204 actions")), (True, True))

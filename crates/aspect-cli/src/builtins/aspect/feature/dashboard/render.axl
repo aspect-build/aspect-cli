@@ -320,23 +320,23 @@ def _box_bottom(width: int) -> str:
     return _c("border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
 
 def build_row(build: dict, cols: int) -> str:
-    """A folded build's row: its verdict, command, its actions and their
-    cache hits (`actions_text`: from its `BuildMetrics`, else the last
-    count Bazel drew), failures and time, muted but for the counts'
-    colours."""
+    """A folded build's row: its verdict, command, its actions (the
+    Actions headline, `2 ran · 15 cache hits (88%)`, from its
+    `BuildMetrics`, its first form that fits, as the headline sheds;
+    else the last count Bazel drew), failures and time, muted but for the
+    counts' colours."""
     mark = (_c("verdict.success") + "✓") if build["ok"] else (_c("verdict.failure") + "✗")
-    parts = [build["command"]]
-    if build.get("actions"):
-        parts.append(build["actions"][0])
+    rest = []
     if build["failed"]:
-        parts.append(_c("error") + _counts("✗%d", build["failed"]) + _RESET + _c("muted"))
+        rest.append(_c("error") + _counts("✗%d", build["failed"]) + _RESET + _c("muted"))
     if build["blocked"]:
-        parts.append(_counts("○%d", build["blocked"]))
+        rest.append(_counts("○%d", build["blocked"]))
     if build.get("outcome"):
-        parts.append(build["outcome"])
-    parts.append(_elapsed(build["ms"]))
-    row = " " + mark + _RESET + " " + _c("muted") + " · ".join(parts)
-    return _cut_escaped(row, cols) + _RESET
+        rest.append(build["outcome"])
+    rest.append(_elapsed(build["ms"]))
+    rows = [" " + mark + _RESET + " " + _c("muted") + " · ".join([build["command"]] + ([form] if form else []) + rest) for form in (build.get("actions") or [""])]
+    fitting = [row for row in rows if _text_width(_plain(row)) <= cols]
+    return _cut_escaped((fitting or rows[-1:])[0], cols) + _RESET
 
 def _header(state: dict, cols: int, bar: bool) -> str:
     """The header: the task, how long it has run, and at its right end the
@@ -924,12 +924,13 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     lead = rest - _text_width(info) - (1 if info else 0)
     return text + _c("border") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("border") + "─" if info else _c("border")) + "┐" + _RESET
 
-def metrics_lines(state: dict) -> list:
-    """The Metrics tab: the build's actions (`action_lines`), tests (what
-    a cache served from their results), targets, timing and memory."""
+def metrics_lines(state: dict, width: int = 0) -> list:
+    """The Metrics tab, `width` cells wide where given: the build's
+    actions (`action_lines`), tests (what a cache served from their
+    results), targets, timing and memory."""
     c = state["counts"]
     bm = state.get("inv", {}).get("build_metrics")
-    out = _action_lines(state)
+    out = _action_lines(state, width)
     out += ["", _c("heading") + "Tests" + _RESET]
     runs = c.get("test_runs", 0)
     out.append(_row_of("runs", _counts("%d · %d from a cache%s", (runs, c.get("test_cached", 0), (_counts(" (%d%%)", (c["test_cached"] * 100 // runs))) if runs else ""))))
@@ -1128,7 +1129,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
         title = "Actions with output · ↑↓ choose · Enter show its log" if state.get("list") == "actions" else "↑↓ choose · Enter log · ^O " + ("one" if state.get("expand_failures") else "all")
     else:
         view = _build_view(state)
-        lines = metrics_lines(view) if tab == "metrics" else details_lines(view, width)
+        lines = metrics_lines(view, width) if tab == "metrics" else details_lines(view, width)
         top = min(state.get("tab_scroll", 0), max(0, len(lines) - log_h))
         state["tab_scroll"] = top
         lines = lines[top:]
@@ -1138,9 +1139,11 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
 
     # A wrapped line's rows past the first go on from the one above, for
     # a copy to join them again without their indent and the padding
-    # past the text above (`wrap_ends`).
+    # past the text above (`wrap_ends`), and with the spaces a row ends
+    # with past the pane (`wrap_words`), which are not drawn (`wrap_tails`).
     state["continued"] = {}
     state["wrap_ends"] = {}
+    state["wrap_tails"] = {}
     visible = 0
     for i in range(log_h):
         line = lines[i] if i < len(lines) else ""
@@ -1148,6 +1151,12 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
             line = line[len(_CONTINUED):]
             state["continued"][len(out)] = _WRAP_INDENT
             state["wrap_ends"][len(out) - 1] = 2 + visible
+        wide = _text_width(_plain(line))
+        if wide > width and i + 1 < len(lines) and lines[i + 1].startswith(_CONTINUED):
+            body = line.rstrip(" ")
+            keep = len(body) + max(0, len(line) - len(body) - (wide - width))
+            state["wrap_tails"][len(out)] = line[keep:]
+            line = line[:keep]
         visible = _text_width(_plain(line))
         if visible > width:
             out.append(_box_row(_plain(line), cols))

@@ -21,6 +21,7 @@ action_parts = dashboard_actions.testonly_action_parts
 action_results = dashboard_actions.action_results
 action_split = dashboard_actions.action_split
 actions_text = dashboard_actions.actions_text
+rate_text = dashboard_actions.rate_text
 analysing = dashboard_actions.testonly_analysing
 bep_progress = failure_records.testonly_bep_progress
 build_progress = dashboard_actions.testonly_build_progress
@@ -225,8 +226,9 @@ def _actions_tests(ctx):
     _eq("nothing", shares([0, 0], 5), [0, 0])
 
     # Mid-build with only the execution log: ran and the disk and remote
-    # hits are its actions, the rest of the done count other (the local
-    # action cache, internal, or not yet logged); clamped to the count.
+    # hits are its actions, the rest of the done count unclassified (the
+    # action cache's hits, internal, or not yet logged); clamped to the
+    # count.
     mid = _screen(ctx, ["x"], progress = ["[3,830 / 8,563] 16 actions running"])
     mid["counts"]["log_kinds"] = {"ran": 200, "disk": 1000, "remote": 100}
     split = action_split(mid)
@@ -361,9 +363,11 @@ def _actions_tests(ctx):
         split = action_split(st)
         _eq("╳ is the stream's failed actions: " + name, split["failed"], len(_REAL[name][8]))
         _eq("the parts sum to the done count: " + name, split["ran"] + split["local"] + split["disk"] + split["remote"] + split["internal"] + split["failed"] + split["skipped"] + split["other"] + split["unclassified"], split["done"])
-        label = actions_text(split)[0]
-        hits = hit_count(split)
-        _eq("the label's count and %: " + name, label, "%s · %s cache hits%s" % (_commas(split["done"]) + (" action" if split["done"] == 1 else " actions"), _commas(hits), " (%d%%)" % hit_percent(split) if hit_percent(split) != None else ""))
+        _eq("the count alone: " + name, actions_text(split)[0], _commas(split["done"]) + (" action" if split["done"] == 1 else " actions"))
+        rates = rate_text(split)
+        if rates:
+            _eq("the folded row's text the headline: " + name, rates[0], _visible(action_results(split, 200, 12)[0]))
+        _eq("the rate never beside the count: " + name, [r for r in rates + [l for l in metrics_lines(st, 200) if "%)" in l] if "actions (" in _visible(r)], [])
 
     # The %: the cache hit rate, the hits of what ran and the hits, to the
     # nearest, never 0% for some nor 100% while anything ran.
@@ -376,7 +380,7 @@ def _actions_tests(ctx):
     _eq("nothing run or hit, no %", pct(0, 0, 0), None)
     rate = dict(local = 6, disk = 4, remote = 0, ran = 7, failed = 0, internal = 500, skipped = 2000, other = 3, unclassified = 30, done = 2550)
     _eq("internal, up to date and unclassified in neither term (hits of the done count would say 1%)", hit_percent(rate), 59)
-    _eq("the final label", actions_text(dict(action_split(big), local = 3148, ran = 5000, internal = 0, other = 0, failed = 0, done = 8590))[0], "8,590 actions · 3,148 cache hits (39%)")
+    _eq("the final headline text and its narrow forms", rate_text(dict(action_split(big), local = 3148, ran = 5000, internal = 0, other = 0, failed = 0, done = 8590)), ["5,000 ran · 3,148 cache hits (39%)", "5,000 ran · 3,148 cache hits", "5,000 ran · 3,148 hits", "5.0k ran · 3.1k hits"])
 
     # Bazel's last count from the event stream's progress, not a frame's.
     late = _real(ctx, "test build failure, early frame")
@@ -522,10 +526,13 @@ def _actions_tests(ctx):
         note_event(noshard, "action_completed", runner_id, runner_payload, False)
     _eq("a test Bazel failed itself: ╳, out of ran and internal, the parts Bazel's count", _split_of(action_split(noshard)), dict(done = 8, total = 8, internal = 6, failed = 2))
 
-    # A failed build with no action failed never draws a full bar.
+    # The bar is the actions' progress alone: a build that failed with no
+    # action failed has a not-done cell only where Bazel's done count is
+    # short of its total, so a test failure's is full.
     for name in ["failing test", "analysis failure", "loading failure, no count"]:
-        st = _real(ctx, name)
-        _eq("a cell not done: " + name, "─" in _visible(action_bar(action_split(st), 40)), True)
+        split = action_split(_real(ctx, name))
+        _eq("not done only where short of the total: " + name, "─" in _visible(action_bar(split, 40)), split["total"] > split["done"])
+    _eq("a test failure's bar is full", "─" in _visible(action_bar(action_split(_real(ctx, "failing test")), 40)), False)
     _eq("a success's bar is full", "─" in _visible(action_bar(action_split(_real(ctx, "success")), 40)), False)
 
     # Without the execution log, runner_count's spawns: a spawn more than
@@ -586,8 +593,8 @@ def _actions_tests(ctx):
     for st in (big, cached):
         st["counts"]["configured"] = 3
     _eq("a cached build's split", _split_of(final), dict(done = 8563, total = 8563, ran = 105, local = 7359, disk = 40, remote = 600, internal = 459))
-    _eq("its label", actions_text(final)[0], "8,563 actions · 7,999 cache hits (99%)")
-    _eq("one action, internal: nothing run or hit, no rate", actions_text(dict(final, ran = 0, local = 0, disk = 0, remote = 0, internal = 1, done = 1)), ["1 action · 0 cache hits", "1 · 0 hits", "1 action", "1"])
+    _eq("its count, and its rate beside what ran and hit", (actions_text(final)[0], rate_text(final)[0]), ("8,563 actions", "105 ran · 7,999 cache hits (99%)"))
+    _eq("one action, internal: nothing run or hit, no rate", (actions_text(dict(final, ran = 0, local = 0, disk = 0, remote = 0, internal = 1, done = 1)), rate_text(dict(final, ran = 0, local = 0, disk = 0, remote = 0, internal = 1, done = 1))), (["1 action", "1"], []))
 
     # The bar: a segment of each kind, its own glyph, then what is not done.
     bar = _visible(action_bar(final, 40))
@@ -865,8 +872,14 @@ def _actions_tests(ctx):
     # rows of spawns or actions created.
     drawn = [_visible(l) for l in metrics_lines(big)]
     lines = [" ".join(l.split()) for l in drawn]
-    for want in ["done 9,301 actions · 611 cache hits (12%)", "█ ok 2,600", "darwin-sandbox 3,200", "▒ action cache 611", "░ internal 2,390", "SourceSymlinkManifest 683", "╳ failed 2,000", "misses 6,990", "not cached 4,107", "digest mismatch 2,436"]:
+    for want in ["done 9,301 actions · 4,600 ran · 611 cache hits (12%)", "█ ok 2,600", "darwin-sandbox 3,200", "▒ action cache 611", "░ internal 2,390", "SourceSymlinkManifest 683", "╳ failed 2,000", "misses 6,990", "not cached 4,107", "digest mismatch 2,436"]:
         _eq("Metrics has %r" % want, any([l.startswith(want) for l in lines]), True)
+
+    # Narrow, the done row's count goes first, then the headline sheds as
+    # it does; the rate never follows the count.
+    done_row = [_visible(l) for l in metrics_lines(big) if _visible(l).strip().startswith("done ")][0]
+    lead = done_row.index("9,301")
+    _eq("Metrics' done row narrowing", [[_visible(l)[lead:] for l in metrics_lines(big, lead + room) if _visible(l).strip().startswith("done ")][0] for room in (60, 40, 26, 20)], ["9,301 actions · 4,600 ran · 611 cache hits (12%)", "4,600 ran · 611 cache hits (12%)", "4,600 ran · 611 cache hits", "4,600 ran · 611 hits"])
     _eq("Genrule is no internal kind", any(["Genrule" in l for l in lines]), False)
     _eq("the misses right under the action cache, no block of their own", (lines.index("misses 6,990") - lines.index("▒ action cache 611"), [l for l in lines if l.startswith("action cache")]), (1, []))
     _eq("no note, spawns or actions created", [l for l in lines if "still valid" in l or l.startswith("spawns") or l.startswith("actions created")], [])

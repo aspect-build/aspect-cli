@@ -750,19 +750,28 @@ def hit_percent(split: dict) -> int | None:
     return pct
 
 def actions_text(split: dict) -> list:
-    """A finished build's actions, the most first: `8,590 actions · 3,148
-    cache hits (37%)` (`hit_percent`), shorter forms after, the last two
-    the count alone (`8,590 actions`, `8,590`); none before it counted."""
+    """A build's action count, the longer form first: `8,590 actions`,
+    `8,590`; none before it counted."""
     if not split["counted"]:
         return []
     n = _thousands(split["done"])
-    actions = n + (" action" if split["done"] == 1 else " actions")
-    if not split["final"]:
-        return [actions, n]
-    hits = _thousands(hit_count(split))
-    pct = hit_percent(split)
-    share = " (%d%%)" % pct if pct != None else ""
-    return ["%s · %s cache hits%s" % (actions, hits, share), "%s · %s hits%s" % (n, hits, share), actions, n]
+    return [n + (" action" if split["done"] == 1 else " actions"), n]
+
+def rate_text(split: dict) -> list:
+    """A finished build's Actions headline (`_headline`), the most first:
+    `2 ran · 15 cache hits (88%)`, then as the headline sheds where it is
+    narrow, its rate, then `cache `, then whole counts; none before the
+    end, nor where nothing ran or hit. The rate goes only beside what ran
+    and the hits it is a share of, never beside the action count."""
+    if not split["counted"] or not split["final"] or not split["known"]:
+        return []
+    parts = action_parts(split)
+    out = []
+    for level in range(4):
+        text = " · ".join([plain for plain, _ in _headline(split, parts, level)])
+        if text and text not in out:
+            out.append(text)
+    return out
 
 # One part of the Actions rows: what it counts (`key`, a kind's key in
 # `action_split`, else `done`, `running`, `pending` or `hits`, the cache
@@ -872,9 +881,9 @@ def tests_text(progress: tuple | None) -> str:
 
 def action_bar(split: dict, width: int) -> str:
     """`width` cells of a build's actions (`action_split`): a segment of
-    each kind there is, in `_SEGMENTS` order, then what is not done (at
-    least a cell of it for a failed build none of whose actions failed);
-    the done count alone (`_DONE`) where nothing tells its kinds apart."""
+    each kind there is, in `_SEGMENTS` order, then what is not done, the
+    actions' progress alone; the done count alone (`_DONE`) where nothing
+    tells its kinds apart."""
     parts = []
     if split["known"]:
         for glyph, role, keys in _SEGMENTS:
@@ -885,11 +894,6 @@ def action_bar(split: dict, width: int) -> str:
     else:
         parts = [(split["done"], _DONE[0], _DONE[1])]
     undone = max(0, split["total"] - split["done"])
-
-    # A failed build with no action failed (analysis, a test, a cancel):
-    # a cell of what it never reached, never a full bar.
-    if split.get("failed_build") and not split["failed"] and not undone:
-        undone = 1
     parts.append((undone, _UNDONE[0], _UNDONE[1]))
     cells = shares([n for n, _, _ in parts], width)
     if not _total(cells):
@@ -1243,9 +1247,12 @@ def _by_count(counts: dict) -> list:
     """`counts`' `(name, n)`, the most first, those of none left out."""
     return sorted([(k, n) for k, n in counts.items() if n], key = lambda kv: (-kv[1], kv[0]))
 
-def action_lines(state: dict) -> list:
+def action_lines(state: dict, width: int = 0) -> list:
     """Metrics' Actions table, in `action_split`'s unit: the done count
-    and its cache hits, then each kind under its glyph, none of a kind
+    and, apart from it, the headline's what ran and cache hits with their
+    rate (`53 actions · 2 ran · 15 cache hits (88%)`, the count going
+    first, then the headline shedding as it does, where `width` cells are
+    too few), then each kind under its glyph, none of a kind
     there is none of, with what makes it up a level in (`_SUB_INDENT`):
     the runners' spawns under ok (`BuildMetrics`' at the end, the
     execution log's while it runs) and under failed (the failed actions'
@@ -1261,7 +1268,12 @@ def action_lines(state: dict) -> list:
     out = [_c("heading") + "Actions" + _RESET]
     if split["counted"]:
         if split["final"]:
-            out.append(_row_of("done", actions_text(split)[0]))
+            rates = rate_text(split)
+            count = actions_text(split)[0]
+            forms = ([count + " · " + rates[0]] + rates) if rates else [count]
+            room = width - _text_width(_row_of("done", ""))
+            fitting = [f for f in forms if not width or _text_width(f) <= room]
+            out.append(_row_of("done", (fitting or forms[-1:])[0]))
         else:
             out.append(_row_of("done", "%s of %s%s" % (_thousands(split["done"]), _thousands(split["total"]), "+ (Bazel is still analysing)" if split["more"] else "")))
 
@@ -1377,6 +1389,7 @@ dashboard_actions = namespace(
     NOTHING_RAN = _NOTHING_RAN,
     testonly_own_execution_log = own_execution_log,
     phase_status = phase_status,
+    rate_text = rate_text,
     running_actions = running_actions,
     testonly_shares = shares,
     slowest_rows = slowest_rows,

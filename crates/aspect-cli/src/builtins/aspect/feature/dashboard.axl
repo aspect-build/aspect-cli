@@ -52,6 +52,7 @@ _note_log_file = failure_records.note_log_file
 _failure_counts = failures.failure_counts
 _action_split = dashboard_actions.action_split
 _actions_text = dashboard_actions.actions_text
+_rate_text = dashboard_actions.rate_text
 _built = dashboard_actions.built
 _note_progress = dashboard_actions.note_progress
 _note_spawn_time = dashboard_actions.note_spawn_time
@@ -168,9 +169,10 @@ def fold_build(state: dict, now_ms: int) -> None:
     its tabs show, for `<`/`>` to pick it again."""
     failed, blocked = _failure_counts(state)
     started = state.get("inv", {}).get("build_started")
+    split = _action_split(dict(state, building = False))
     state.setdefault("builds", []).append(dict(
         command = str(bes_get(started, "command", "") or "") or state.get("build_command", "") or "bazel",
-        actions = _actions_text(_action_split(dict(state, building = False))),
+        actions = _rate_text(split) or _actions_text(split),
         failed = failed,
         blocked = blocked,
         ok = failed == 0 and not state["counts"]["tests_failed"] and not state.get("build_failed") and _build_succeeded(state.get("inv") or {}),

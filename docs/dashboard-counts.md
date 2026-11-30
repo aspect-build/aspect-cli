@@ -88,9 +88,12 @@ Actions  2 ran · ~832 cache hits (~99%)
 
 ### The total and the hit rate
 
-The Actions headline says `N ran · H cache hits (P%)`, and once the build has
-ended with its `BuildMetrics`, the build's folded row `N actions · H cache hits
-(P%)` (`actions_text`); the bar's label says only `N actions`, its progress:
+The Actions headline says `R ran · H cache hits (P%)`, and once the build has
+ended with its `BuildMetrics`, its folded row says the same, shedding as the
+headline does where it is narrow (`rate_text`), and Metrics' done row the action
+count apart from it, `N actions · R ran · H cache hits (P%)`, the count going
+first where it is narrow: the rate is never beside N. The bar's label says only
+`N actions`, its progress (`actions_text`):
 
 - **N** is the done count of Bazel's last `[n / m]` (`build_progress`): the
   larger of the last count a `progress` event carried and the last a frame read
@@ -106,11 +109,11 @@ ended with its `BuildMetrics`, the build's folded row `N actions · H cache hits
 
 While the build runs the label is `3,830 of 8,563 actions`, with `+` after the
 total while Bazel is still analysing and may find more; with the bar not drawn,
-the header says `3,830 of 8,563 actions done` (`phase_status`). At the end it
-keeps that form, `53 of 60 actions`, where the done count stopped short of
-Bazel's total (a failed build, its bar ending in `─`). A build that
-ended without `BuildMetrics` has no hit rate: its bar says
-`3,830 of 8,563 actions done`, its folded row `3,830 actions`.
+the header says `3,830 of 8,563 actions done` (`phase_status`). At the end the
+bar's label (not the header) keeps the `N of T actions` form, `53 of 60
+actions`, only where Bazel's done count stopped short of its total; otherwise it
+says `53 actions`. A build that ended without `BuildMetrics` has no hit rate:
+its bar says `3,830 of 8,563 actions done`, its folded row `3,830 actions`.
 
 ### The parts
 
@@ -224,9 +227,10 @@ into its kind or into `○`.
 The bar draws a segment of each part, in the order `█`, `▓`, `▒`, `░`, `╳`, `○`,
 `┈` (the unclassified, live and at the end), then `─` for what is not done
 (`action_bar`), each in proportion to its count and every part given at least a
-cell while one can be spared. A failed build with no failed action and nothing
-left undone gets one `─` cell, never a full bar. With an execution log of your
-own, the done count is one `━` segment until the build ends.
+cell while one can be spared. The bar is the actions' progress alone: a build
+that failed with nothing left undone, a test failure, is a full bar, its failure
+in the header, the Tests row and Failures. With an execution log of your own,
+the done count is one `━` segment until the build ends.
 
 ### Metrics' Actions table
 
@@ -236,7 +240,7 @@ with what makes it up a level in and every count in one column
 
 ```
 Actions
-  done                    8,555 actions · 8,467 cache hits (99%)
+  done                    8,555 actions · 32 ran · 8,467 cache hits (99%)
   █ ok                          31
       darwin-sandbox            31
   ╳ failed                      1
