@@ -952,6 +952,35 @@ mod tests {
         assert_eq!(shown(&format!("{}/e/out.log", above.display())), want);
     }
 
+    /// A dropped flag with a bare form (`--dashboard:stay`) takes a value
+    /// only after `=`: the word after it is the command's own, kept; one
+    /// that takes a value apart (`--dashboard:actions`) takes it along.
+    #[test]
+    fn a_dropped_flag_with_a_bare_form_leaves_the_next_word() {
+        let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let drop = v(&["--dashboard", "--bridge"]);
+        let with_value = v(&["--dashboard:actions"]);
+        assert_eq!(
+            super::again_args(
+                &v(&[
+                    "/bin/aspect",
+                    "build",
+                    "--dashboard:stay",
+                    "//x",
+                    "--dashboard:stay=failure",
+                    "--dashboard:actions",
+                    "failed",
+                    "//y"
+                ]),
+                None,
+                &drop,
+                &with_value,
+                &[]
+            ),
+            Some(v(&["build", "//x", "//y"]))
+        );
+    }
+
     /// A run's arguments to run it again: the program and the dropped
     /// flags left out before a `--`, the added ones in their place, Bazel's
     /// arguments after it as they were; shown, the same ones redacted, or

@@ -26,13 +26,17 @@ _clock = dashboard_log.clock
 _LADDER_MS = 1000
 
 # The flags a run's own command line goes without when run again: with
-# `r`, the dashboard's and the bridge's (a flag may be given once), the one
-# that takes a value without `=` taking the next argument too (the
-# booleans, and `stay`, which has a bare form, never do), the bridge on and
-# the dashboard off added instead; with `R`, only a `--task:id`, as it gets
-# one of its own.
+# `r`, the dashboard's and the bridge's (a flag may be given once), one
+# that takes a value without `=` taking the next argument too
+# (`DROP_WITH_VALUE`; the booleans never do, nor does a flag with a bare
+# form, `DROP_BARE`, which takes a value only after `=`, so the word after
+# it is the command's own), the bridge on and the dashboard off added
+# instead; with `R`, only a `--task:id`, as it gets one of its own. Every
+# non-boolean flag of the dashboard's is in one of the two lists
+# (dashboard/history_test.axl's `_test_drop_lists`).
 DROP = ["--dashboard", "--bridge", "--task:id"]
 DROP_WITH_VALUE = ["--dashboard:actions", "--task:id"]
+DROP_BARE = ["--dashboard:stay"]
 DROP_IN_TERMINAL = ["--bridge", "--task:id"]
 DROP_WITH_VALUE_IN_TERMINAL = ["--task:id"]
 
@@ -215,6 +219,7 @@ dashboard_rerun = namespace(
     DROP = DROP,
     DROP_IN_TERMINAL = DROP_IN_TERMINAL,
     DROP_WITH_VALUE = DROP_WITH_VALUE,
+    DROP_BARE = DROP_BARE,
     DROP_WITH_VALUE_IN_TERMINAL = DROP_WITH_VALUE_IN_TERMINAL,
     needs_terminal = needs_terminal,
     shown_command = shown_command,
