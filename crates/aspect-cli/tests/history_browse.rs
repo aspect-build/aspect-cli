@@ -717,7 +717,6 @@ inner = task(implementation = _inner, summary = "x")
 #[cfg(unix)]
 #[test]
 fn a_bridged_child_stops_once_nothing_reads_it() {
-    use std::os::unix::process::CommandExt;
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
     std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
@@ -738,21 +737,11 @@ sleeper = task(implementation = _impl, summary = "x")
     )
     .expect("sleeper.axl");
     let started = std::time::Instant::now();
-    let output = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"set -m; export ASPECT_GROUP_SIGNALLER=$$; "$0" sleeper | true; wait"#,
-            &aspect_cli(),
-        ])
-        .current_dir(dir.path())
-        .env_clear()
-        .envs(base_env())
-        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
-        .env("HOME", dir.path().join("home"))
-        .stdin(Stdio::null())
-        .process_group(0)
-        .output()
-        .expect("sh");
+    let output = bridge_sh(
+        dir.path(),
+        r#"set -m; export ASPECT_GROUP_SIGNALLER=$$; "$0" sleeper | true; wait"#,
+        false,
+    );
     assert!(
         started.elapsed() < std::time::Duration::from_secs(30),
         "the child ran on unread: {output:?}"
@@ -820,7 +809,34 @@ slow_stop = task(implementation = _impl, summary = "x")
 #[cfg(unix)]
 #[test]
 fn a_bridged_child_whose_browser_is_already_gone_stops() {
-    use std::os::unix::process::CommandExt;
+    browser_already_gone(false);
+}
+
+/// The same with SIGINT inherited ignored, as a non-interactive shell's `&`
+/// job has it: the child stops all the same, by the path any stop takes, and
+/// its record is written, ended and cancelled.
+#[cfg(unix)]
+#[test]
+fn a_bridged_child_stops_with_sigint_inherited_ignored() {
+    let dir = browser_already_gone(true);
+    let records: Vec<String> = std::fs::read_dir(dir.path().join("history"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+        .collect();
+    assert!(
+        records.iter().any(|r| r.contains("\"sleeper\"")
+            && r.contains("\"status\": \"ended\"")
+            && r.contains("\"cancelled\": true")),
+        "no record of the stopped run: {records:?}"
+    );
+}
+
+/// Run a bridged child whose browser exits before it execs the CLI, with
+/// SIGINT `ignored` or at its default, and wait for it to stop; its folder.
+#[cfg(unix)]
+fn browser_already_gone(ignored: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
     std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
@@ -841,19 +857,14 @@ sleeper = task(implementation = _impl, summary = "x")
 "#,
     )
     .expect("sleeper.axl");
-    // The child execs the CLI only after the browser, its parent, exited.
-    let script = r#"set -m; export ASPECT_GROUP_SIGNALLER=$$; sh -c 'sleep 0.5; exec "$0" sleeper' "$0" > out.txt 2>&1 & echo $!"#;
-    let output = Command::new("/bin/sh")
-        .args(["-c", script, &aspect_cli()])
-        .current_dir(dir.path())
-        .env_clear()
-        .envs(base_env())
-        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
-        .env("HOME", dir.path().join("home"))
-        .stdin(Stdio::null())
-        .process_group(0)
-        .output()
-        .expect("sh");
+    // The child execs the CLI only after the browser, its parent, exited:
+    // a job of its own with SIGINT at its default, or (no job control) one
+    // that inherits it ignored.
+    let script = format!(
+        r#"{}export ASPECT_GROUP_SIGNALLER=$$; sh -c 'sleep 0.5; exec "$0" sleeper' "$0" > out.txt 2>&1 & echo $!"#,
+        if ignored { "" } else { "set -m; " }
+    );
+    let output = bridge_sh(dir.path(), &script, ignored);
     let pid: i32 = String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse()
@@ -863,12 +874,46 @@ sleeper = task(implementation = _impl, summary = "x")
     while unsafe { libc::kill(pid, 0) } == 0 {
         if std::time::Instant::now() >= deadline {
             // SAFETY: a signal to the group this test started.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            unsafe { libc::kill(-libc::getpgid(pid), libc::SIGKILL) };
             let out = std::fs::read_to_string(dir.path().join("out.txt")).unwrap_or_default();
             panic!("the child ran on unwatched:\n{out}");
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    dir
+}
+
+/// `/bin/sh -c <script>` in `dir`, standing in for the browser, in a
+/// process group of its own, `$0` this CLI, with SIGINT ignored (as a
+/// non-interactive shell's `&` job inherits it) or else at its default,
+/// whatever this test inherited.
+#[cfg(unix)]
+fn bridge_sh(dir: &std::path::Path, script: &str, ignored: bool) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", script, &aspect_cli()])
+        .current_dir(dir)
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_HISTORY_DIR", dir.join("history"))
+        .env("HOME", dir.join("home"))
+        .stdin(Stdio::null())
+        .process_group(0);
+    // SAFETY: signal is async-signal-safe and takes plain values.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::signal(
+                libc::SIGINT,
+                if ignored {
+                    libc::SIG_IGN
+                } else {
+                    libc::SIG_DFL
+                },
+            );
+            Ok(())
+        });
+    }
+    cmd.output().expect("sh")
 }
 
 /// A run given a `--task:id` (one `R` made, or one typed, in either form)

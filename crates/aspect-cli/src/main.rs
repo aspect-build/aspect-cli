@@ -981,6 +981,7 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
                     .ok()
             })
             .flatten();
+        SIGNAL_WATCHER_READY.store(true, Ordering::SeqCst);
         Mutex::new((interrupt, terminate, hangup))
     });
     let mut guard = streams.lock().await;
@@ -1102,6 +1103,14 @@ static GROUP_SIGNALLER: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::
 #[cfg(unix)]
 static STOP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether this process's SIGINT and SIGTERM handlers are installed
+/// (`next_signal`, from [`install_signal_watcher`]), so a bridged child's
+/// own stop ([`bridged_child`]) waits for them and takes the path any stop
+/// does, its record written.
+#[cfg(unix)]
+static SIGNAL_WATCHER_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(unix)]
 fn group_signaller() -> Option<i32> {
     GROUP_SIGNALLER.get().copied().flatten()
@@ -1121,7 +1130,11 @@ fn group_signaller() -> Option<i32> {
 /// as the browser asks one, SIGINT to this process's group, so a run nobody
 /// watches does not go on with Bazel's output base locked. It asks at most
 /// once, and not at all when a stop was already asked: a second would be
-/// the hard stop that ends the run before its record is written.
+/// the hard stop that ends the run before its record is written. SIGINT is
+/// put back to its default first, whatever this process inherited (ignored,
+/// as by a shell's `&` job), and the watcher asks only once this process's
+/// handlers are installed ([`SIGNAL_WATCHER_READY`]), so its stop is never
+/// lost nor a kill: it takes the path any stop does.
 ///
 /// The variable is heeded when it names this process's parent, or a
 /// browser already gone by the time this process starts (its parent is
@@ -1167,9 +1180,16 @@ fn bridged_child() {
         libc::dup2(1, 2);
     }
     axl_runtime::engine::follow_build_events();
+    // SAFETY: no other thread exists yet; the default action is a plain value.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+    }
     let _ = std::thread::Builder::new()
         .name("bridge-parent".into())
         .spawn(move || {
+            while !SIGNAL_WATCHER_READY.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             loop {
                 let mut out = libc::pollfd {
                     fd: 1,
