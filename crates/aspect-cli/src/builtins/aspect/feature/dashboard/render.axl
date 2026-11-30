@@ -934,12 +934,13 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     runs = c.get("test_runs", 0)
     out.append(_row_of("runs", _counts("%d · %d from a cache%s", (runs, c.get("test_cached", 0), (_counts(" (%d%%)", (c["test_cached"] * 100 // runs))) if runs else ""))))
     out.append(_row_of("results", _counts("%d passed · %d failed · %d flaky · %d skipped", (c["tests_passed"], c["tests_failed"], c.get("tests_flaky", 0), c.get("tests_skipped", 0)))))
-    built_n, failed, blocked = _target_counts(state)
+    built_n, _, blocked = _target_counts(state)
     shown, _ = _failure_counts(state)
     out += ["", _c("heading") + "Targets" + _RESET]
     out.append(_row_of("configured", c["configured"]))
-    out.append(_row_of("built", _counts("%d · %d failed · %d blocked by a dependency", (built_n, failed, blocked))))
-    out.append(_row_of("failures listed", _counts("%d (as in Failures)", shown)))
+    out.append(_row_of("built", built_n))
+    out.append(_row_of("failures", shown))
+    out.append(_row_of("blocked", blocked))
     timing = bes_get(bm, "timing_metrics")
     out += ["", _c("heading") + "Time" + _RESET]
 
