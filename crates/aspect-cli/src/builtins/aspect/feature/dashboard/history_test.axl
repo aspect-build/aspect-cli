@@ -48,6 +48,7 @@ table_rows = dashboard_history.table_rows
 use_kept_logs = dashboard_history.testonly_use_kept_logs
 within = dashboard_history.testonly_within
 cut_apart = dashboard_history.testonly_cut_apart
+label_forms = dashboard_history.testonly_label_forms
 workspace_names = dashboard_history.workspace_names
 help_rows = dashboard_keys.help_rows
 on_key = dashboard_keys.on_key
@@ -449,7 +450,26 @@ def _test_layout(ctx):
         "build //…/dashboard/...",
         "build //…/dashboard…",
     ])
-    _eq("as does every pattern's name, `:all` and `:*` too", [command_cell("build //examples/dashboard:%s" % n, [], w) for n in ("all", "*") for w in (23, 16)], ["build //…/dashboard:all", "build //…:all", "build //…/dashboard:*", "build //…:*"])
+    _eq("a name that names no one target keeps the folder before it, as a recursive pattern's `...` does", [label_forms("build " + p)[-1] for p in ("//examples/dashboard:all", "//examples/dashboard:*", "//examples/dashboard:all-targets", "//services/api/...:all", "//foo/bar/...:*", "//examples/dashboard:demo")], [
+        "build //…/dashboard:all",
+        "build //…/dashboard:*",
+        "build //…/dashboard:all-targets",
+        "build //…/api/...:all",
+        "build //…/bar/...:*",
+        "build //…:demo",
+    ])
+    _eq("an external label keeps its repository, its package shortened as any other", label_forms("build @rules_foo//very/deep/package/path:target") + label_forms("build @@rules_foo//a/b:t"), [
+        "build @rules_foo//very/deep/package/path:target",
+        "build @rules_foo//…/deep/package/path:target",
+        "build @rules_foo//…/package/path:target",
+        "build @rules_foo//…/path:target",
+        "build @rules_foo//…:target",
+        "build @@rules_foo//a/b:t",
+        "build @@rules_foo//…/b:t",
+        "build @@rules_foo//…:t",
+    ])
+    _eq("a trailing `/` names no empty folder", label_forms("build //foo/bar/"), ["build //foo/bar/", "build //…/bar"])
+    _eq("targets dropped only after the task's own words and one target", [command_cell("dev test-dashboard //a/b:c //d/e:f", [], w) for w in (26, 25, 22)], ["dev test-dashboard //…:c …", "dev test-dashboard //…:c…", "dev test-dashboard //…"])
     _eq("a package alone keeps its last folder, the target it names: never a form with no name", [command_cell("build //examples/dashboard", ["--config=ci"], w) for w in (26, 24, 20, 17, 16)], [
         "build //examples/dashboard",
         "build //…/dashboard …",
@@ -462,6 +482,11 @@ def _test_layout(ctx):
     history_records(recursed)
     recursed["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("in the list, a recursive pattern never drops below its last folder", [w for w in range(36, 81) if "dashboard/..." not in _visible(table_rows(recursed, history_rows(recursed), w, -1)[0])], [])
+    external = _history_state(ctx, [_record("eeee0001", argv = ["/bin/aspect", "build", "@rules_foo//very/deep/package/path:target"], bazel = [{"command": "build", "patterns": ["@rules_foo//very/deep/package/path:target"]}])], standalone = True)
+    history_records(external)
+    external["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    _eq("in the list, an external label's target name stays whole", [w for w in range(40, 81) if ":target" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
+    _eq("its whole width no longer forcing the narrow plan", [w for w in range(51, 81) if "✔ ok" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
     imaged = _history_state(ctx, [_record("iiii0001", argv = ["/bin/aspect", "build", "//services/payments/api:server_image", "--config=ci"], bazel = [{"command": "build", "patterns": ["//services/payments/api:server_image"]}])], standalone = True)
     history_records(imaged)
     imaged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
