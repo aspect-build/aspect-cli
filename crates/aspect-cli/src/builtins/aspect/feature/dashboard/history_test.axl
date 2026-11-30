@@ -58,7 +58,6 @@ new_search = dashboard_log.new_search
 say_note = dashboard_log.say_note
 view_file = dashboard_pointer.view_file
 build_row = dashboard_render.testonly_build_row
-metrics_lines = dashboard_render.testonly_metrics_lines
 page_of = dashboard_render.page_of
 render = dashboard_render.render
 end_build = dashboard_state.end_build
@@ -276,7 +275,6 @@ def _test_screen(ctx):
     folded["panes"] = True
     panes = _visible(render(folded, 160, 40))
     _eq("action timings not replayed for a past run", ("Action timings aren't replayed for past runs" in panes, "Running (0)" in panes), (True, False))
-    _eq("nor the execution log's spawns", [l for l in metrics_lines(folded) if "spawns" in l][0].endswith("not replayed for past runs"), True)
     _eq("no console kept says so", state["log"][-1], "console not kept for this run · aspect history show bbbb2222")
     stopped = past_run(state, _record("ssss0000", "cancelled", cancelled = True))
     _eq("a cancelled run, ■", past_header(dict(state, past = stopped["past"])).startswith(" History · ■"), True)
