@@ -874,6 +874,45 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             exit_code = tracing::field::Empty,
         )
     )]
+    /// Record the task `task_index` as stopped before it started, as a stop
+    /// would end it (ended, cancelled, exit 130), without running anything of
+    /// it: no hook, no body, no Bazel. For a run started again whose browser
+    /// was gone before it began, so nothing would watch it. Nothing for a
+    /// task that keeps no history.
+    pub fn record_unstarted(
+        &mut self,
+        task_index: usize,
+        task_name: String,
+        task_id: Option<String>,
+    ) -> Result<(), EvalError> {
+        let task = *self.tasks().get(task_index).ok_or_else(|| {
+            EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
+        })?;
+        if !task.keep_history() {
+            return Ok(());
+        }
+        let env = &self.loader.env;
+        env.history.begin_task(
+            &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            HistoryTaskStart {
+                name: task_name,
+                kind: task.kind(),
+                group: task.group().clone(),
+                cli_version: env.cli_version.clone(),
+                workspace: Some(env.bazel_root_dir.clone()),
+                git_root: env.git_root_dir.clone(),
+            },
+        );
+        env.history.end_task(
+            std::time::Duration::ZERO,
+            Some(130),
+            String::new(),
+            String::new(),
+            true,
+        );
+        Ok(())
+    }
+
     pub fn execute_tasks_with_args(
         &mut self,
         task_index: usize,

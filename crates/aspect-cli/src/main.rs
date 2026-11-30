@@ -328,6 +328,51 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             }
             let dispatch = step("dispatch", || cmd.dispatch(matches))?;
 
+            // The task's command line for its record, as typed, the flags a
+            // run started again added kept out of it.
+            let argv: Vec<String> = std::env::args_os()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let argv = match RERUN.get().cloned().flatten() {
+                Some((of, added)) => {
+                    let own = dispatch
+                        .task_uuid
+                        .as_deref()
+                        .map(|id| format!("--task:id={id}"));
+                    let added: Vec<String> = added
+                        .into_iter()
+                        .filter(|f| RERUN_FLAGS.contains(&f.as_str()) || Some(f) == own.as_ref())
+                        .collect();
+                    let (argv, added) =
+                        axl_runtime::engine::task_record::without_added(&argv, &added);
+                    mpe.set_task_rerun(of, added);
+                    argv
+                }
+                None => argv,
+            };
+            mpe.set_task_command_line(
+                argv,
+                cmd.secret_flags(dispatch.task_id),
+                cmd.value_short_flags(dispatch.task_id),
+            );
+
+            // A run started again whose browser was gone before it began:
+            // nothing would watch it, so nothing of it runs (no feature, no
+            // Bazel), its record ended as a stop would end it.
+            #[cfg(unix)]
+            if BROWSER_GONE_AT_START.load(std::sync::atomic::Ordering::SeqCst) {
+                mpe.record_unstarted(
+                    dispatch.task_id,
+                    dispatch.task_name.clone(),
+                    dispatch.task_uuid.clone(),
+                )
+                .map_err(anyhow::Error::from)?;
+                errln!(
+                    "aspect-cli: the History screen that started this run is gone; not running it"
+                );
+                return Ok(ExitCode::from(130));
+            }
+
             // Resolve the `Console` feature's templates before anything is
             // printed, so they frame the whole run. Templates it cannot use
             // are a config error.
@@ -384,31 +429,6 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             report_startup(root_span, &dispatch.task_kind);
 
             // Phase 4: execute the selected task.
-            let argv: Vec<String> = std::env::args_os()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            let argv = match RERUN.get().cloned().flatten() {
-                Some((of, added)) => {
-                    let own = dispatch
-                        .task_uuid
-                        .as_deref()
-                        .map(|id| format!("--task:id={id}"));
-                    let added: Vec<String> = added
-                        .into_iter()
-                        .filter(|f| RERUN_FLAGS.contains(&f.as_str()) || Some(f) == own.as_ref())
-                        .collect();
-                    let (argv, added) =
-                        axl_runtime::engine::task_record::without_added(&argv, &added);
-                    mpe.set_task_rerun(of, added);
-                    argv
-                }
-                None => argv,
-            };
-            mpe.set_task_command_line(
-                argv,
-                cmd.secret_flags(dispatch.task_id),
-                cmd.value_short_flags(dispatch.task_id),
-            );
             let task_start = std::time::Instant::now();
             let exit = mpe.execute_tasks_with_args(
                 dispatch.task_id,
@@ -1103,6 +1123,13 @@ static GROUP_SIGNALLER: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::
 #[cfg(unix)]
 static STOP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether this process is a bridged child whose browser was already gone
+/// when it started ([`bridged_child`]): then its task is not run at all,
+/// its record written as a stop would end it.
+#[cfg(unix)]
+static BROWSER_GONE_AT_START: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Whether this process's SIGINT and SIGTERM handlers are installed
 /// (`next_signal`, from [`install_signal_watcher`]), so a bridged child's
 /// own stop ([`bridged_child`]) waits for them and takes the path any stop
@@ -1138,8 +1165,9 @@ fn group_signaller() -> Option<i32> {
 ///
 /// The variable is heeded when it names this process's parent, or a
 /// browser already gone by the time this process starts (its parent is
-/// init, or the pid names no process): then the watcher stops it at once,
-/// as it would have a moment later. Any other process that has it (one
+/// init, or the pid names no process): then the task is not run at all
+/// ([`BROWSER_GONE_AT_START`]), its record written as a stop would end it,
+/// rather than run until a stop lands (in the middle of starting Bazel). Any other process that has it (one
 /// that some other process started with this environment) ignores it.
 ///
 /// Runs first in `main`, before any thread exists.
@@ -1164,6 +1192,11 @@ fn bridged_child() {
     let Some(signaller) = signaller else {
         return;
     };
+    if parent != signaller {
+        // Gone already: nothing to watch for, and nothing will run.
+        BROWSER_GONE_AT_START.store(true, std::sync::atomic::Ordering::SeqCst);
+        return;
+    }
     // The browser's screen size, for Bazel's console here alone: what this
     // process starts gets the size it would have had.
     let size = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u16>().ok());

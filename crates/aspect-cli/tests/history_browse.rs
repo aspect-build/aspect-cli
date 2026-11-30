@@ -805,20 +805,35 @@ slow_stop = task(implementation = _impl, summary = "x")
 }
 
 /// A bridged child whose browser was gone before it started (its parent
-/// already init) stops at once rather than run to its end unwatched.
+/// already init) runs nothing of its task (no body, no Bazel), its record
+/// written as a stop would end it: ended, cancelled, exit 130.
 #[cfg(unix)]
 #[test]
 fn a_bridged_child_whose_browser_is_already_gone_stops() {
-    browser_already_gone(false);
+    unstarted(&browser_already_gone(false));
 }
 
 /// The same with SIGINT inherited ignored, as a non-interactive shell's `&`
-/// job has it: the child stops all the same, by the path any stop takes, and
-/// its record is written, ended and cancelled.
+/// job has it.
 #[cfg(unix)]
 #[test]
 fn a_bridged_child_stops_with_sigint_inherited_ignored() {
-    let dir = browser_already_gone(true);
+    unstarted(&browser_already_gone(true));
+}
+
+/// That the sleeper task in `dir` never started, nor Bazel, and its record
+/// reads as stopped.
+#[cfg(unix)]
+fn unstarted(dir: &tempfile::TempDir) {
+    let out = std::fs::read_to_string(dir.path().join("out.txt")).unwrap_or_default();
+    assert!(
+        !dir.path().join("started.txt").exists(),
+        "the task ran:\n{out}"
+    );
+    assert!(
+        !dir.path().join("bazel-ran").exists(),
+        "Bazel started:\n{out}"
+    );
     let records: Vec<String> = std::fs::read_dir(dir.path().join("history"))
         .into_iter()
         .flatten()
@@ -828,8 +843,9 @@ fn a_bridged_child_stops_with_sigint_inherited_ignored() {
     assert!(
         records.iter().any(|r| r.contains("\"sleeper\"")
             && r.contains("\"status\": \"ended\"")
+            && r.contains("\"exit_code\": 130")
             && r.contains("\"cancelled\": true")),
-        "no record of the stopped run: {records:?}"
+        "no record of the stopped run: {records:?}\n{out}"
     );
 }
 
@@ -886,10 +902,15 @@ sleeper = task(implementation = _impl, summary = "x")
 /// `/bin/sh -c <script>` in `dir`, standing in for the browser, in a
 /// process group of its own, `$0` this CLI, with SIGINT ignored (as a
 /// non-interactive shell's `&` job inherits it) or else at its default,
-/// whatever this test inherited.
+/// whatever this test inherited; Bazel a stub that leaves `bazel-ran`.
 #[cfg(unix)]
 fn bridge_sh(dir: &std::path::Path, script: &str, ignored: bool) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
+    // A Bazel that only says it was started (`bazel-ran`).
+    let bazel = dir.join("bazel-stub.sh");
+    std::fs::write(&bazel, "#!/bin/sh\ntouch bazel-ran\nexit 1\n").expect("bazel stub");
+    std::fs::set_permissions(&bazel, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", script, &aspect_cli()])
         .current_dir(dir)
@@ -897,6 +918,7 @@ fn bridge_sh(dir: &std::path::Path, script: &str, ignored: bool) -> std::process
         .envs(base_env())
         .env("ASPECT_HISTORY_DIR", dir.join("history"))
         .env("HOME", dir.join("home"))
+        .env("BAZEL_REAL", &bazel)
         .stdin(Stdio::null())
         .process_group(0);
     // SAFETY: signal is async-signal-safe and takes plain values.
