@@ -330,9 +330,7 @@ What it shows:
   bar isn't drawn (panes folded, or a short screen), how far the build is
   (`3,830 of 8,563+ actions done`, `+` while Bazel analyses); between builds,
   the task's phase; once the task has ended, only what its ✔/✗ can't say
-  (`Cancelled` for a run cancelled that ended non-zero, as the console and
-  the history say, one cancelled that ended 0 being ✔; else `interrupted`,
-  `ended without a result`).
+  (`interrupted`, `ended without a result`).
 - **Build panes**, while a build runs (`p` folds and opens them; each ended
   build folds to a row; in Metrics or Details, `<`/`>` picks the build the
   bar, Results and those tabs show):
@@ -343,12 +341,13 @@ What it shows:
   - the actions running now, yellow past a minute and red past five, then
     the slowest once the build has ended;
   - Results: targets, tests (`7 passed (5 cached)`, running and pending),
-    the actions by kind (`ran N: █ ok · ╳ failed`, `cache hits N: ▒
-    action cache · ▓ disk · remote`, a cache with no hits left out, `○ up
-    to date` or `○ skipped`, `░ internal`, live `N unclassified`), adding
-    up to Bazel's own count, and the critical path. The `○` actions are `up to date` where the build succeeded or
-    failed only its tests, `skipped` once anything else failed, since they
-    can then hold actions whose input failed. `?` explains every glyph.
+    the actions by kind (`ran N: █ ok · ╳ failed`, `cache hits N: ▒ action
+    cache · ▓ disk cache · remote cache`, a cache with no hits left out, `○
+    up to date` or `○ skipped`, `░ internal`, `N unclassified` (`▌` at the
+    end)), adding up to Bazel's own count, and the critical path. The `○`
+    actions are `up to date` where the build succeeded or failed only its
+    tests, `skipped` once anything else failed, since they can then hold
+    actions whose input failed. `?` explains every glyph.
 - **Tabs**, numbered: Console (the task's whole output, colours kept, each
   successful action's output folded to a count), Failures (one row per
   entry of the failure summary, its excerpt under it; Enter opens its log,
@@ -367,11 +366,12 @@ a page, Shift+`K`/Home the top and Shift+`J`/End back to following; Tab and
 Shift+Tab cycle the tabs; Esc goes back a step. Ctrl+F or `/` searches with a
 regular expression (smart case unless Ctrl+T, whole words with Ctrl+B; Tab
 filters to the matches; `n`/`N` step). `e` shows every line, errors and
-warnings, or errors only; `w` cuts long lines rather than wrap them (a log's and a peeked file's too); Ctrl+O
-unfolds every fold; `z` gives the console the whole screen. A click on a
-path peeks at the file, `o` opens it in your editor (`editor` in
-`~/.aspect/config.json`, or `--console:file-hyperlink-format`) and `O` picks
-another; a drag selects and copies; `m` gives the mouse back to the terminal
+warnings, or errors only; `w` cuts long lines rather than wrap them (a log's
+and a peeked file's too); Ctrl+O unfolds every fold; `z` gives the console the
+whole screen. A click on a path peeks at the file, `o` opens it in your editor
+(`editor` in `~/.aspect/config.json`, or `--console:file-hyperlink-format`)
+and `O` picks another; a drag selects and copies; `m` gives the mouse back to
+the terminal
 (`--dashboard:mouse=false`). `q` or Ctrl+C cancels the build.
 
 When the task ends the screen stays up until `q`, Enter or Esc

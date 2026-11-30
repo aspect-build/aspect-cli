@@ -90,7 +90,7 @@ def keys_row(state: dict, cols: int) -> str:
         choose = ("↑↓ choose · s %s · " % ("undo" if chosen[1] else "silence")) if tips else ""
         return _fit(" " + choose + "Tab next tab · Esc back · q " + ("leave" if state["ended"] else "cancel") + " · ? keys", cols)
     done = state["ended"]
-    parts = [("Cancelled ✗" if state.get("cancelled_run") else "Done ✔" if state.get("verdict", True) else "Done ✗")] if done else []
+    parts = [("Done ✔" if state.get("verdict", True) else "Done ✗")] if done else []
     parts += row_labels(state)
     text = " " + parts[0]
     for part in parts[1:]:
@@ -606,10 +606,10 @@ _ACTIONS_KEY = [
     "╳ failed: executed this build and failed (test failures are under Tests)",
     "  cache hits: action cache + disk cache + remote cache: actions whose results were reused",
     "▒ action cache: outputs Bazel's action cache on this machine said were still valid. Live, it is estimated (~)",
-    "▓ disk / remote: outputs from the --disk_cache directory, or from the remote cache (including a remote executor's cached result)",
+    "▓ disk cache / remote cache: outputs from the --disk_cache directory, or from the remote cache (including a remote executor's cached result)",
 ] + ["○ %s: %s" % (words, holds) for words, holds in _REMAINDER_LEGEND] + ["  " + _REMAINDER_NOTE] + [
     "░ internal: Bazel bookkeeping with no command (runfiles trees, file writes, workspace status)",
-    "▌ other: what Bazel's own counts leave out of every kind, at the end (no execution log to tell them apart); rare",
+    "▌ unclassified (at the end): done, but in no kind of Bazel's own counts (no execution log to tell them apart); rare",
     "  unclassified: Bazel counted these done but hasn't said how, ran or a cache hit; live they settle into a kind, and without every action's events (a remote cache, a --bes_backend, --dashboard:actions=failed) some stay (┈ on the bar)",
     "─ not done: running or pending",
     "actions: what Bazel checked this build. Targets whose inputs didn't change are left out of this count, so it isn't the whole graph",

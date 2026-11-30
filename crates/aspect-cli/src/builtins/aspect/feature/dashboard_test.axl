@@ -8,6 +8,7 @@ Golden frames of `render` are in crates/aspect-cli/tests/testdata/dashboard;
 `aspect dev test-dashboard --update` writes them anew.
 """
 
+load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
 load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
@@ -15,8 +16,9 @@ load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
 load("@aspect//feature/dashboard/render.axl", "dashboard_render")
 load("@aspect//feature/dashboard/testing.axl", "dashboard_testing")
 load("@aspect//feature/dashboard/view.axl", "dashboard_view")
-load("@aspect//feature/dashboard.axl", "end_build", "fold_build", "frame", "new_build", "new_state", "refusal", "testonly_hold")
+load("@aspect//feature/dashboard.axl", "end_build", "fold_build", "frame", "new_build", "new_state", "refusal", "testonly_hold", "testonly_post")
 load("@std//theme.axl", "theme")
+load("../private/lib/agent.axl", "shell_quote")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
 load("../private/lib/results_pages.axl", "ASPECT_PAGE", "BES_PAGE")
@@ -311,10 +313,7 @@ def _details(ctx):
         "BUILD_USER me",
         "",
         "Explicit command line",
-        "startup options --max_idle_secs=1200",
-        "--host_jvm_args=-Xmx1g",
-        "build --keep_going",
-        "--build_event_json_file=/b.json",
+        "bazel --max_idle_secs=1200 --host_jvm_args=-Xmx1g build //a/... //b:c --keep_going --build_event_json_file=/b.json",
         "",
         "Parsed options",
         "Startup options",
@@ -330,6 +329,20 @@ def _details(ctx):
     parsed = lines[lines.index("Parsed options"):]
     _eq("Bazel's own left out: a default, a module's, one with no source", [f for f in ("--noshutdown_on_low_sys_mem", "--flag_alias=a=b", "--output_base=/ob") if f in parsed], [])
     _eq("each a plain flag, no source before it", [l for l in [_visible(r) for r in details_lines(st)] if l.strip().startswith("--max_idle")], ["    --max_idle_secs=1200"])
+
+    # The explicit command line as one line a shell reads back: `bazel`, the
+    # startup options, the command, the patterns, the command options, a
+    # secret redacted and a word with a space or a shell's character quoted.
+    pasted = dict(inv, patterns = ["//a/...", "//b:c d"], options_parsed = struct(
+        startup_options = [],
+        explicit_startup_options = ["--output_base=/tmp/my base"],
+        cmd_line = [],
+        explicit_cmd_line = ["--keep_going", secret, "--test_arg=$HOME;x"],
+    ))
+    lines = [_visible(l) for l in details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = pasted))]
+    line = lines[lines.index("Explicit command line") + 1]
+    _eq("the explicit command line, one line", line, "  bazel '--output_base=/tmp/my base' build //a/... '//b:c d' --keep_going " + shell_quote(bazel.redact_flags([secret])[0]) + " '--test_arg=$HOME;x'")
+    _eq("its secret redacted", "abc" in line, False)
 
     # The events kept for it: the target patterns, from their events' ids,
     # and the canonical command line alone of the three.
@@ -354,21 +367,27 @@ def _details(ctx):
     running = _screen(ctx, ["x"], building = True, pages = [], inv = {"build_started": struct(uuid = "u-2", start_time_millis = 1795982102541, command = "test")})
     _eq("a running build", [" ".join(_visible(l).split()) for l in details_lines(running)], ["Invocation details", "Status In progress", "Uuid u-2", "Start time 2026-11-29T19:55:02Z", "Command test"])
 
-def _cancelled_verdict(ctx):
-    """A run cancelled that ended non-zero reads Cancelled, in the header's
-    status and the keys row, whatever the code, as the console and the
-    history say; one cancelled that ended 0 reads ok; one that failed
-    without a cancel reads as it did."""
-    for name, verdict, cancelled, header, keys in [
-        ("cancelled, exit 8", False, True, "Cancelled", " Cancelled ✗"),
-        ("cancelled, exit 0", True, False, "", " Done ✔"),
-        ("failed, not cancelled", False, False, "", " Done ✗"),
-    ]:
-        st = _screen(ctx, ["x"], building = False, ended = True, verdict = verdict, cancelled_run = cancelled, task = "build")
-        drawn = _visible(render(st, 100, 30)).split("\n")
-        _eq("%s: the header" % name, (drawn[0].lstrip().startswith("✔" if verdict else "✗"), drawn[0].rstrip().endswith(header) if header else "Cancelled" not in drawn[0]), (True, True))
-        _eq("%s: its status" % name, phase_status(st), ["Cancelled"] if header else [])
-        _eq("%s: the keys row" % name, drawn[-1].startswith(keys), True)
+def _cancelled_release(ctx):
+    """A cancelled task's screen is given back at once, whatever its exit,
+    never held for its reader: the CLI is on its way out, and its closing
+    line is the console's; an uncancelled one that stays would be held."""
+    for name, cancelled, exit in [("cancelled, exit 8", True, 8), ("cancelled, exit 0", True, 0)]:
+        released = []
+        screen = struct(held = True, output = lambda: [], key = lambda timeout_ms = 0, reading = False: fail("held for a key"), release = lambda replay_stderr = True, dump_lines = 0, older = "": released.append(1) or [])
+        st = _screen(ctx, ["x"], building = False, ended = False, stay = "always", screen = screen, task = "build")
+        written = []
+        task_ctx = struct(
+            cancellation = struct(root = struct(cancelled = cancelled)),
+            task = struct(id = "t-1"),
+            traits = {BazelTrait: struct(failure_summary_max = 10)},
+            std = struct(
+                io = struct(stdin = struct(is_tty = True), stderr = struct(is_tty = False, write = lambda text, copy = True: written.append(text)), linked = lambda path, text = None: text or path),
+                term = struct(dump_output = lambda max_lines = 0, older = "": True),
+                excerpt = None,
+            ),
+        )
+        testonly_post(st, task_ctx, struct(exit_code = exit))
+        _eq("%s: given back at once, not held" % name, (released, st["ended"], st["cancelling"]), ([1], False, True))
 
 def _headed(block):
     """A kept block, its `ERROR:` header read as the collector reads one
@@ -1159,7 +1178,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a target with its result in is not running", test_progress(dict(t, counts = dict(t["counts"], tests_passed = 3, test_finished = {"//t:a": True}))), (2, 3))
     _eq("a scheduled one waits", test_progress(dict(t, progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:a; 0s darwin-sandbox", "    [Sched] Testing //t:b; 2s"])), (1, 5))
     metrics = "\n".join([_visible(l) for l in metrics_lines(kept)])
-    if "      darwin-sandbox      1\n" not in metrics or "  ▓ remote                1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
+    if "      darwin-sandbox      1\n" not in metrics or "  ▓ remote cache          1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
         fail("metrics: actions by the execution log:\n" + metrics)
     for line, want in [
         ("INFO: 1 process: 1 internal.", (0, 0)),
@@ -2337,6 +2356,18 @@ def _impl(ctx: TaskContext) -> int:
     open_peek(peek, kept, 1)
     rows = [r for r in _visible(render(peek, 60, 24)).split("\n") if "x" * 10 in r]
     _eq("a kept log's long line wrapped", (len(rows), "THE_END" in _visible(render(peek, 60, 24))), (3, True))
+    _eq("its rows past the first at the code's column", [r.partition("│ ")[2][:9] for r in rows], ["▸    1  l", "        x", "        x"])
+
+    # A copy of the wrapped rows is the line again, the gutter's blanks
+    # under the number not in it.
+    copied = []
+    peek.update(mouse = True, ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
+    top = [i for i, r in enumerate(_visible(render(peek, 60, 24)).split("\n")) if "▸    1" in r][0]
+    on_key(peek, "mouse-press:10:%d" % top, 10)
+    on_key(peek, "mouse-drag:55:%d" % (top + 2), 10)
+    on_key(peek, "mouse-release:55:%d" % (top + 2), 10)
+    _eq("a copy of the wrapped rows the line whole", copied[-1][1][0].endswith("x" * 120 + " THE_END"), True)
+    _eq("no gutter in the middle", "x " in copied[-1][1][0].partition("line 1: ")[2].rstrip(" THE_END"), False)
     on_key(peek, "w", 10)
     rows = [r for r in _visible(render(peek, 60, 24)).split("\n") if "x" * 10 in r]
     _eq("w cuts it", (len(rows), rows[0].rstrip(" │\r").endswith("…"), "THE_END" in _visible(render(peek, 60, 24))), (1, True, False))
@@ -2407,7 +2438,10 @@ def _impl(ctx: TaskContext) -> int:
     # Details tab redacts what may be a secret.
     tabs = _screen(ctx, ["x"], inv = {"options_parsed": struct(explicit_cmd_line = ["--remote_header=Authorization=Bearer abc", "--action_env=TOKEN=zzz", "--remote_cache=grpcs://u:p@host", "--define=API_TOKEN=d1", "--test_arg=--password=t1", "--copt=-DKEY=c1", "--define=mode=fast", "--test_arg=--password", "--test_arg=hunter2", "--test_arg=--token x9", "--google_default_credentials", "//keep:me", "--test_arg=--token", "--copt=-Ikept", "--test_arg=after", "--bes_header=Cookie=sess1", "//..."], explicit_startup_options = [])})
     on_key(tabs, "4", 10)
-    shown = _visible(render(tabs, 100, 40))
+    _eq("the details tab drawn", "Explicit command line" in _visible(render(tabs, 100, 40)), True)
+
+    # Its lines whole: the explicit command line is one, cut at the pane.
+    shown = "\n".join([_visible(l) for l in details_lines(tabs)])
     _eq("the details tab, its secrets hidden", ("Explicit command line" in shown, "abc" in shown, "zzz" in shown, "u:p@" in shown, "--action_env=TOKEN=<REDACTED>" in shown), (True, False, False, False, True))
     _eq("a secret's setting inside a flag's value hidden", [w in shown for w in ("d1", "t1", "c1", "--define=API_TOKEN=<REDACTED>", "--define=mode=fast")], [False, False, False, True, True])
     _eq("a secret's value in the next argument hidden", [w in shown for w in ("hunter2", "x9", "sess1", "--test_arg=<REDACTED>", "//keep:me", "--copt=-Ikept", "--test_arg=after")], [False, False, False, True, True, True, True])
@@ -2972,7 +3006,7 @@ def _impl(ctx: TaskContext) -> int:
     _frame_order(ctx)
     _hold_burst(ctx)
     _details(ctx)
-    _cancelled_verdict(ctx)
+    _cancelled_release(ctx)
     print("dashboard_test.axl: OK")
     return 0
 

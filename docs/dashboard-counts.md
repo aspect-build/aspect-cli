@@ -71,7 +71,7 @@ actions.
 ```
 Actions  ran 8: █ 5 ok · ╳ 3 failed
          cache hits 4:
-           ▒ 3 action cache · ▓ 1 disk
+           ▒ 3 action cache · ▓ 1 disk cache
          ○ 49 skipped · ░ 1 internal
 ```
 
@@ -109,7 +109,7 @@ says what changes without them.
 | `remote` | `▓` | The same for a remote cache (a remote executor's cached result too); without the log, every other `… cache hit` runner | The log's |
 | `up to date` or `skipped` | `○` | N less every other part | Not shown |
 | `internal` | `░` | `runner_count`'s `internal`, less the failed actions Bazel counted there | Successful actions with no command line |
-| `other` | `▌` | Without the log: the executed actions that are not internal and that no runner accounts for. Rare | Not shown |
+| `other` (`unclassified`) | `▌` | Without the log: the executed actions that are not internal and that no runner accounts for, the end's remainder of the live `unclassified`. Rare | Not shown |
 | `unclassified` | none (`┈` on the bar) | Not shown | Done, but no event or log entry has said how yet, ran or a cache hit |
 | `running`, `pending` | `─` | Not shown | What runs now (`running_count`, at most what is not done) and the rest of the total |
 | `done` | `━` | Not shown | The whole done count, with an execution log of your own |
@@ -126,19 +126,19 @@ Each failed action counts once, as `failed`:
   `test.log`). Without it, the failures not taken from `internal` come out of
   `ok`, then `disk`, then `remote`.
 
-The parts come in two groups, each headed by its total, then the rest:
-`ran N: █ ok · ╳ failed`, `cache hits N: ▒ action cache · ▓ disk · remote`, then
-`○`, `░`, `▌`, `unclassified` and `─ N running · M pending`. A group with one
-part drops its header and the part says the group's meaning (`█ 5,697 ran`,
-live `▒ ~2,869 action cache hits`); at the end the cache hits keep theirs
-(`cache hits 2,869: ▒ 2,869 action cache`). A cache is shown only where it has
-hits, the action cache too; `▓` is drawn once, before the first of the disk
-and remote caches. `unclassified` has no glyph on its row.
-Where the rows have no room, the parts that count nothing and `internal` go
-first, then parts go in `_DROP_ORDER` (`other`,
-`pending`, the hits folded to `▒ N cache hits`, then the hits, `running`,
-`unclassified`, `ok`, `skipped`); `failed` never goes, and no part is cut but one
-wider than a whole row.
+The parts come in two groups, each headed by its total, then the rest: `ran N: █
+ok · ╳ failed`, `cache hits N: ▒ action cache · ▓ disk cache · remote cache`,
+then `○`, `░`, `▌ unclassified` (at the end), `unclassified` (live) and `─ N
+running · M pending`. A group with one part drops its header and the part says
+the group's meaning (`█ 5,697 ran`, live `▒ ~2,869 action cache hits`); at the
+end the cache hits keep theirs (`cache hits 2,869: ▒ 2,869 action cache`). A
+cache is shown only where it has hits, the action cache too; `▓` is drawn once,
+before the first of the disk and remote caches. The live `unclassified` has no
+glyph on its row. Where the rows have no room, the parts that count nothing and
+`internal` go first, then parts go in `_DROP_ORDER` (`other`, `pending`, the
+hits folded to `▒ N cache hits`, then the hits, `running`, `unclassified`, `ok`,
+`skipped`); `failed` never goes, and no part is cut but one wider than a whole
+row.
 
 Parts that add up to more than N are shown as counted, never cut to fit, and
 `○` is then 0. [Known limits](#known-limits) says when that happens.
@@ -175,9 +175,9 @@ While the build runs, every number is what has arrived so far:
   Bazel's count come out of `ok`.
 - **The gap** between Bazel's done count and the events seen is the action
   cache's (`~N action cache hits`, an estimate, after a failure too) only once
-  it has outlasted the count it opened at (`settled`, set by `note_progress` each time
-  the count moves): Bazel's count can lead the events by a frame. A younger gap
-  is `unclassified`.
+  it has outlasted the count it opened at (`settled`, set by `note_progress`
+  each time the count moves): Bazel's count can lead the events by a frame. A
+  younger gap is `unclassified`.
 - **Without every action's events,** `ok`, `disk` and `remote` are the
   execution log's kinds, at most the done count; a failed action's spawn counts
   as `ok`, and the rest is `unclassified`. The failures come apart at the end.
@@ -221,7 +221,7 @@ Actions
         digest mismatch         87
         unconditional execution 2
         not cached              1
-  ▓ disk                        2
+  ▓ disk cache                  2
   ░ internal                    56
       RunfilesTree              29
       RepoMappingManifest       25

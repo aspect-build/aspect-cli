@@ -543,10 +543,6 @@ def _post(state: dict, task_ctx, outcome):
             state["cancelling"] = True
         state["verdict"] = outcome.exit_code == 0
 
-        # Cancelled, as the console and the history say: cancelled and
-        # ended non-zero, whatever the code; cancelled with 0 is ok.
-        state["cancelled_run"] = task_ctx.cancellation.root.cancelled and outcome.exit_code != 0
-
         # A task that failed before any build has nothing to browse:
         # gone at once, its error last in the scrollback.
         early = not _built(state) and outcome.exit_code != 0
@@ -566,6 +562,9 @@ def _post(state: dict, task_ctx, outcome):
         rest = screen.release(replay_stderr = False, dump_lines = _MAX_LOG, older = _older(task_ctx))
         _add_lines(state, [_plain(line) for line in rest], None, rest, cli = True)
     _report(state, task_ctx)
+
+# For the tests: `_post` with a fake screen and task.
+testonly_post = _post
 
 def _older(task_ctx):
     """The dump's line for the lines it leaves out."""

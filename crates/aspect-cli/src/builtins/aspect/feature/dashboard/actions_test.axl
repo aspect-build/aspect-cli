@@ -278,14 +278,14 @@ def _actions_tests(ctx):
         runner_payload = struct(success = False, type = "TestRunner", stderr = None, stdout = None, failure_detail = struct(message = "Sharding requested"))
         count_event(warm["counts"], "action_completed", runner_id, runner_payload)
     _eq("a warm rerun: the cleaned keys are the hits, the parts Bazel's count", _split_of(action_split(warm)), dict(done = 13, total = 13, ran = 5, local = 4, internal = 1, failed = 3))
-    _eq("its cache hits: the local action cache's", [_visible(r) for r in action_results(action_split(warm), 200)], ["ran 8: █ 5 ok · ╳ 3 failed", "cache hits 4: ▒ 4 action cache", "░ 1 internal"])
+    _eq("its cache hits: the action cache's", [_visible(r) for r in action_results(action_split(warm), 200)], ["ran 8: █ 5 ok · ╳ 3 failed", "cache hits 4: ▒ 4 action cache", "░ 1 internal"])
 
     # Final: BuildMetrics' exact split, as real builds gave it. A large one:
     # 2,000 genrules failed (Failures lists each), 611 action cache hits.
     big = _screen(ctx, ["x"], building = False, ended = True, fails = _failed_records(2000), counts = _failed_counts(new_counts(), 2000), done_total = (9301, 9301, False), inv = {"build_finished": _FAILURE, "build_metrics": _BIG})
     _eq("a real failed build's split", _split_of(action_split(big)), dict(done = 9301, total = 9301, ran = 2600, local = 611, internal = 2390, failed = 2000, skipped = 1700))
 
-    # Real Bazel 9.3.3 builds (`_REAL`): the local action cache is the
+    # Real Bazel 9.3.3 builds (`_REAL`): the action cache is the
     # action cache's hits; failed are the actions the event stream says
     # failed (a test's too, where Bazel failed it), taken out of the internal
     # ones Bazel counts them among; what the done count has past the parts
@@ -417,7 +417,7 @@ def _actions_tests(ctx):
     # //two:all posted 14 executed actions: the workspace status with no
     # command line (internal), ten genrules a disk cache served, three
     # that failed. Live, the events and the execution log tell them apart;
-    # what the done count has past them is the local action cache's,
+    # what the done count has past them is the action cache's,
     # estimated; the split converges on BuildMetrics'.
     live = _screen(ctx, ["x"], progress = ["[14 / 14] no actions running"], inv = {"options_parsed": struct(cmd_line = ["--disk_cache=/c"], explicit_cmd_line = [])})
 
@@ -433,7 +433,7 @@ def _actions_tests(ctx):
         count_spawn(live["counts"], struct(cache_hit = True, runner = "disk cache hit", outputs = [struct(type = i)]))
 
     # Bazel's count leads the events by a frame: a gap is not done until it
-    # has outlasted the count it opened at, then the local action cache's;
+    # has outlasted the count it opened at, then the action cache's;
     # running stays Bazel's, pending takes the rest, the sum exact.
     half = dict(live, done_total = None, settled = 0)
     for row in ["[20 / 30] 3 actions running", "[21 / 30] 3 actions running"]:
@@ -442,12 +442,12 @@ def _actions_tests(ctx):
         if row.startswith("[20"):
             fresh = action_split(half)
             _eq("a fresh gap is done but unclassified", [fresh[k] for k in ("ran", "disk", "internal", "failed", "local", "unclassified", "done", "total")], [0, 10, 1, 0, 0, 9, 20, 30])
-            _eq("the parts: unclassified, Bazel's running, the rest truly pending", [(p.words, p.count) for p in action_parts(fresh) if p.count], [("disk", 10), ("internal", 1), ("unclassified", 9), ("running", 3), ("pending", 7)])
+            _eq("the parts: unclassified, Bazel's running, the rest truly pending", [(p.words, p.count) for p in action_parts(fresh) if p.count], [("disk cache", 10), ("internal", 1), ("unclassified", 9), ("running", 3), ("pending", 7)])
             _eq("dimmed, after the hits, before running", [_visible(r) for r in action_results(fresh, 90, 2)], ["▓ 10 disk cache hits · ░ 1 internal · 9 unclassified · ─ 3 running · 7 pending"])
             _eq("on the bar, done", [_visible(action_bar(fresh, 30)).count(g) for g in ("┈", "─")], [9, 10])
     told = action_split(half)
-    _eq("part told: what outlasted a count the local action cache's", [told[k] for k in ("ran", "disk", "internal", "failed", "local", "unclassified", "done", "estimated")], [0, 10, 1, 0, 9, 1, 21, True])
-    _eq("estimated, dimmed, `~`", [_visible(r) for r in action_results(told, 90)], ["█ 0 ran · cache hits ~19: ▒ ~9 action cache · ▓ 10 disk · ░ 1 internal", "─ 3 running · 7 pending"][:0] + [_visible(r) for r in action_results(told, 90)])
+    _eq("part told: what outlasted a count the action cache's", [told[k] for k in ("ran", "disk", "internal", "failed", "local", "unclassified", "done", "estimated")], [0, 10, 1, 0, 9, 1, 21, True])
+    _eq("estimated, muted, `~`", [_visible(r) for r in action_results(told, 90)], ["cache hits ~19: ▒ ~9 action cache · ▓ 10 disk cache", "░ 1 internal · 1 unclassified · ─ 3 running · 6 pending"])
     _eq("the estimate", "▒ ~9 action cache" in _visible(action_results(told, 90)[0]), True)
     _eq("a hit-less live cache hidden", "remote" in _visible(" ".join(action_results(told, 90))), False)
     total = 0
@@ -457,7 +457,7 @@ def _actions_tests(ctx):
     _eq("an event for a settled one takes it back", action_split(dict(half, counts = dict(half["counts"], actions_seen = half["counts"]["actions_seen"] + 2)))["local"], 8)
 
     # The execution log late: an action that spawned is ran until its entry
-    # says a cache served it; the local action cache only what has no
+    # says a cache served it; the action cache only what has no
     # event at all.
     late_log = _screen(ctx, ["x"], progress = ["[11 / 14] 3 actions running"])
     _action(late_log, 0, "BazelWorkspaceStatusAction", True, False)
@@ -473,7 +473,7 @@ def _actions_tests(ctx):
 
     failing = dict(half, fails = list(half["fails"]), counts = dict(half["counts"], action_failures = half["counts"]["action_failures"] + [_ActionFailure(output = "bazel-out/bad", counted_internal = True, mnemonic = "Genrule")]))
     failing["fails"].append({"kind": "action", "label": "//dc:bad", "detail": "Genrule", "files": [], "output": "", "success": False})
-    _eq("once one failed, the gap is still the local action cache's, estimated", [action_split(failing)[k] for k in ("local", "other", "failed")], [9, 0, 1])
+    _eq("once one failed, the gap is still the action cache's, estimated", [action_split(failing)[k] for k in ("local", "other", "failed")], [9, 0, 1])
     _eq("none running: no `0 running`", "0 running" in _visible(" ".join(action_results(dict(told, running_now = 0), 90))), False)
 
     for i in range(11, 14):
@@ -591,7 +591,7 @@ def _actions_tests(ctx):
     _eq("final bar glyphs", [bar.count(g) for g in ("█", "▓", "▒", "░", "─")], [1, 3, 34, 2, 0])
     _eq("as wide as asked", text_width(bar), 40)
     bar = _visible(action_bar(action_split(mid), 50))
-    _eq("mid-build bar: the rest unclassified, never the local action cache's", [bar.count(g) for g in ("█", "▓", "▒", "┈", "░", "─")], [1, 6, 0, 15, 0, 28])
+    _eq("mid-build bar: the rest unclassified, never the action cache's", [bar.count(g) for g in ("█", "▓", "▒", "┈", "░", "─")], [1, 6, 0, 15, 0, 28])
     failed_bar = _visible(action_bar(action_split(big), 60))
     _eq("a failed build's", ("╳" in failed_bar, text_width(failed_bar)), (True, 60))
 
@@ -653,12 +653,13 @@ def _actions_tests(ctx):
     # at 60 the hits on a row of their own after ran and failed, internal
     # last; whole counts unless nothing else fits, then the whole row's.
     measured = dict(final, ran = 5705, local = 2836, disk = 300, remote = 12, internal = 33, failed = 4, other = 0, done = 8890, total = 8890)
-    _eq("at 100 columns: a group on its row, the rest after", [_visible(r) for r in action_results(measured, 89, 2)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk · 12 remote"])
-    _eq("under 100, the same words", [_visible(r) for r in action_results(measured, 79, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk · 12 remote", "░ 33 internal"])
-    _eq("at 60: the hits' parts under their header", [_visible(r) for r in action_results(measured, 49, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache · ▓ 300 disk · 12 remote"])
-    _eq("in Results at 100 columns: every group under its header, as many parts to a row as fit", [_visible(r) for r in action_results(measured, 26, 6, short = True)], ["ran 5,709:", "  █ 5,705 ok · ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache", "  ▓ 300 disk · 12 remote", "░ 33 internal"])
+    _eq("at 100 columns: a group on its row, the rest after", [_visible(r) for r in action_results(measured, 89, 2)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache"])
+    _eq("under 100, the same words", [_visible(r) for r in action_results(measured, 79, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache", "░ 33 internal"])
+    _eq("narrower, past three rows, the hits as their total", [_visible(r) for r in action_results(measured, 49, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "▒ 3,148 hits"])
+    _eq("the hits' parts under their header", [_visible(r) for r in action_results(measured, 59, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache"])
+    _eq("in Results at 100 columns: every group under its header, as many parts to a row as fit", [_visible(r) for r in action_results(measured, 26, 6, short = True)], ["ran 5,709:", "  █ 5,705 ok · ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache", "  ▓ 300 disk cache", "  12 remote cache"])
     _eq("short of rows, the hits become their total", [_visible(r) for r in action_results(measured, 26, 4, short = True)], ["ran 5,709:", "  █ 5,705 ok · ╳ 4 failed", "▒ 3,148 hits"])
-    _eq("one part to a row where narrower", [_visible(r) for r in action_results(measured, 22, 8, short = True)], ["ran 5,709:", "  █ 5,705 ok", "  ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache", "  ▓ 300 disk", "  12 remote", "░ 33 internal"])
+    _eq("one part to a row where narrower", [_visible(r) for r in action_results(measured, 22, 8, short = True)], ["ran 5,709:", "  █ 5,705 ok", "  ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache", "  ▓ 300 disk cache", "  12 remote cache", "░ 33 internal"])
     for room in range(26, 90):
         _eq("no row wider than %d" % room, [text_width(_visible(r)) <= room for r in action_results(measured, room, 4, short = room < 80)], [True for r in action_results(measured, room, 4, short = room < 80)])
 
@@ -691,7 +692,7 @@ def _actions_tests(ctx):
     seen = []
     for unclassified, local in [(10, 1840), (8, 1850), (12, 1846), (9, 1851), (11, 1852)]:
         shown = [_visible(r) for r in action_results(dict(flicker, unclassified = unclassified, local = local, done = 150 + local + unclassified), 26, 2, short = True, memory = memory)]
-        kinds = [w for r in shown for w in ("ran", "hits", "local", "unclassified", "running", "pending") if (" " + w) in r]
+        kinds = [w for r in shown for w in ("ran", "hits", "action cache", "unclassified", "running", "pending") if (" " + w) in r]
         if not seen or seen[-1] != kinds:
             seen.append(kinds)
     _eq("no part comes and goes as counts move", len(seen), 1)
@@ -714,10 +715,22 @@ def _actions_tests(ctx):
     got = [_visible(r) for r in action_results(live_jam, 17, 5, short = True)]
     _eq("live: running and unclassified stay, pending goes first", ["─ 4 running" in " ".join(got), "12 pending" in " ".join(got), "2 unclassified" in " ".join(got), any(["…" in r or text_width(r) > 17 for r in got])], [True, False, True, False])
 
-    _eq("a cache with no hits hidden at the end", (_visible(action_results(dict(measured, remote = 0), 89, 3)[1]).endswith("▓ 300 disk"), "remote" in _visible(" ".join(action_results(dict(measured, remote = 0), 89, 3)))), (True, False))
+    _eq("a cache with no hits hidden at the end", (_visible(action_results(dict(measured, remote = 0), 89, 3)[1]).endswith("▓ 300 disk cache"), "remote" in _visible(" ".join(action_results(dict(measured, remote = 0), 89, 3)))), (True, False))
     _eq("the action cache with none hidden too", "action cache" in _visible(" ".join(action_results(dict(measured, local = 0), 89, 3))), False)
-    _eq("▓ before remote where disk is none", "cache hits 2,848: ▒ 2,836 action cache · ▓ 12 remote" in _visible(" ".join(action_results(dict(measured, disk = 0), 89, 2))), True)
-    _eq("other only where there is some", "other" in _visible(" ".join(action_results(measured, 89, 2))), False)
+    _eq("▓ before remote where disk is none", "cache hits 2,848: ▒ 2,836 action cache · ▓ 12 remote cache" in _visible(" ".join(action_results(dict(measured, disk = 0), 89, 2))), True)
+    _eq("the cache parts named in parallel, as the legend names them", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache" in _visible(" ".join(action_results(measured, 89, 2))), True)
+
+    # What of Bazel's counts fits no kind is the end's unclassified, its
+    # glyph `▌`; internal's own `other` in Metrics is apart from it.
+    unkinded = _screen(ctx, ["x"], building = False, done_total = (10, 10, False), inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 10,
+        runner_count = [struct(name = "total", count = 10), struct(name = "internal", count = 2), struct(name = "disk cache hit", count = 3)],
+    ))})
+    _eq("the end's unclassified in Results", "▌ 5 unclassified" in _visible(" ".join(action_results(action_split(unkinded), 89, 3))), True)
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(unkinded)]
+    at = lines.index("▌ unclassified 5")
+    _eq("and in Metrics, with its note", lines[at + 1], "done, but in no kind of Bazel's counts")
+    _eq("the unclassified part at the end only where there is some", "unclassified" in _visible(" ".join(action_results(measured, 89, 2))), False)
     _eq("the glyph alone coloured", (_role("accent") + "█" + theme.reset + " 5,705 ok") in action_results(measured, 89, 2)[0], True)
     _eq("a group's header says its total", _visible(action_results(measured, 89, 2)[0]).startswith("ran 5,709: "), True)
     _eq("the groups and the rest add up to the actions", measured["ran"] + measured["failed"] + measured["local"] + measured["disk"] + measured["remote"] + measured["internal"], measured["done"] - measured["skipped"] - measured["other"])
@@ -781,19 +794,19 @@ def _actions_tests(ctx):
     _eq("each level a step in: a kind, what makes it up, a miss's reason", [indent(t) for t in ("█ ok", "darwin-sandbox", "▒ action cache", "misses", "not cached", "░ internal", "SourceSymlinkManifest")], [2, 6, 2, 6, 8, 2, 6])
     _eq("every count in one column", len({l.rstrip().rfind(" "): 1 for l in drawn if l.strip().startswith(("█ ok", "darwin-sandbox", "misses", "not cached", "SourceSymlinkManifest"))}), 1)
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(cached)]
-    _eq("remote and disk hits apart, a row each", ["▓ disk 40" in lines, "remote 600" in lines, [l for l in lines if "cache hit " in l]], [True, True, []])
+    _eq("remote and disk hits apart, a row each", ["▓ disk cache 40" in lines, "remote cache 600" in lines, [l for l in lines if "cache hit " in l]], [True, True, []])
 
     # A cache's hits on one row, its spawns beside them only where they
     # are another number: the execution log's 2 actions from 4 spawns.
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(_real(ctx, "disk cache, one failing"))]
-    _eq("disk hits, as many spawns: one row", [l for l in lines if l.startswith("▓") or "cache hit " in l], ["▓ disk 6"])
+    _eq("disk hits, as many spawns: one row", [l for l in lines if l.startswith("▓") or "cache hit " in l], ["▓ disk cache 6"])
     multi = _screen(ctx, ["x"], building = False, done_total = (10, 10, False), exec_log_read = True, inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
         actions_executed = 10,
         runner_count = [struct(name = "total", count = 12), struct(name = "disk cache hit", count = 4), struct(name = "darwin-sandbox", count = 8)],
     ))})
     multi["counts"]["log_kinds"] = {"ran": 8, "disk": 2, "remote": 0}
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(multi)]
-    _eq("disk hits and their spawns on one row", [l for l in lines if l.startswith("▓") or "cache hit " in l], ["▓ disk 2 from 4 spawns"])
+    _eq("disk hits and their spawns on one row", [l for l in lines if l.startswith("▓") or "cache hit " in l], ["▓ disk cache 2 from 4 spawns"])
 
     # The failed actions' spawns by runner, from the execution log; one it
     # has no spawn of adds none.
@@ -846,7 +859,7 @@ def _actions_tests(ctx):
         key = rows[rows.index("Actions"):]
         _eq("the key at %d" % width, [text_width(r) <= width for r in key if r not in ("Actions", "Tests")], [True for r in key if r not in ("Actions", "Tests")])
     keyed = " ".join([" ".join(r.split()) for r in help_rows(greg_screen, 300)])
-    for want in ["ran: ok + failed: actions executed this build", "█ ok: executed this build and succeeded", "▒ action cache: outputs Bazel's action cache on this machine said were still valid", "▓ disk / remote:", "cache hits: action cache + disk cache + remote cache: actions whose results were reused", "unclassified: Bazel counted these done but hasn't said how, ran or a cache hit", "○ up to date: Bazel counted these done without running them or checking a cache: already up to date in its memory, or made by an identical action of another target.", "○ skipped: as above, or not run because an input failed.", "On Bazel 7 and 8, a few internal actions those versions don't count as internal can also be here.", "╳ failed: executed this build and failed (test failures are under Tests)", "░ internal: Bazel bookkeeping", "▌ other: what Bazel's own counts leave out", "─ not done: running or pending", "The groups and parts don't overlap: they add up to the total actions.", "actions: what Bazel checked this build", "%: cache hits ÷ actions; up to date and skipped ones are no hits, so a warm and a fresh server aren't comparable"]:
+    for want in ["ran: ok + failed: actions executed this build", "█ ok: executed this build and succeeded", "▒ action cache: outputs Bazel's action cache on this machine said were still valid", "▓ disk cache / remote cache:", "cache hits: action cache + disk cache + remote cache: actions whose results were reused", "unclassified: Bazel counted these done but hasn't said how, ran or a cache hit", "○ up to date: Bazel counted these done without running them or checking a cache: already up to date in its memory, or made by an identical action of another target.", "○ skipped: as above, or not run because an input failed.", "On Bazel 7 and 8, a few internal actions those versions don't count as internal can also be here.", "╳ failed: executed this build and failed (test failures are under Tests)", "░ internal: Bazel bookkeeping", "▌ unclassified (at the end): done, but in no kind of Bazel's own counts", "─ not done: running or pending", "The groups and parts don't overlap: they add up to the total actions.", "actions: what Bazel checked this build", "%: cache hits ÷ actions; up to date and skipped ones are no hits, so a warm and a fresh server aren't comparable"]:
         _eq("keyed: %r" % want, want in keyed, True)
     _eq("the Tests row keyed", help_rows(greg_screen, 100)[-2:], ["Tests", "  ─ running · pending: test targets · (N cached): every run from a cache"])
 

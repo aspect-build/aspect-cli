@@ -6,6 +6,7 @@ load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
 load("@aspect//feature/dashboard/view.axl", "dashboard_view")
+load("../../private/lib/agent.axl", "shell_quote")
 load("../../private/lib/bazel_results.axl", "bes_get")
 load("../../private/lib/failure_records.axl", "failure_records")
 load("../../private/lib/failures.axl", "failures")
@@ -77,6 +78,8 @@ _shown_tips = dashboard_view.shown_tips
 _tips_count = dashboard_view.tips_count
 _hover_colour = dashboard_pointer.hover_colour
 _peek_paint = dashboard_pointer.peek_paint
+_peek_pieces = dashboard_pointer.peek_pieces
+_PEEK_GUTTER = dashboard_pointer.PEEK_GUTTER
 _selection_colour = dashboard_pointer.selection_colour
 _link_at = dashboard_pointer.link_at
 _link_marks = dashboard_pointer.link_marks
@@ -640,6 +643,8 @@ def render(state: dict, cols: int, rows: int) -> str:
     scroll = 0
     body_w = max(1, cols - 4)
     wrapping = state.get("wrap", True) and not state.get("help")
+    peeking = view != None and bool(view.get("peek"))
+    rows_of = lambda line: _peek_pieces(line, body_w) if peeking else _wrap_line(line, body_w)
     if state.get("help"):
         # From the row ↑↓ have scrolled them to, a last row counting the rest
         # when they do not fit; the console's scroll left as it is.
@@ -659,7 +664,7 @@ def render(state: dict, cols: int, rows: int) -> str:
         if wrapping:
             filled = 0
             for i, line in enumerate(log):
-                filled += len(_wrap_line(line, body_w))
+                filled += len(rows_of(line))
                 if filled >= log_h:
                     top_lines = i + 1
                     break
@@ -691,21 +696,21 @@ def render(state: dict, cols: int, rows: int) -> str:
             # pane does not hide those above it.
             if filled >= log_h and not at_top:
                 break
-            filled += len(_wrap_line(log[i], body_w))
+            filled += len(rows_of(log[i]))
             start = i
         for i in range(end, len(log)):
             if filled >= log_h:
                 break
-            filled += len(_wrap_line(log[i], body_w))
+            filled += len(rows_of(log[i]))
             end = i + 1
 
         # A match jumped to, scrolled to in lines, may sit above the rows
         # that fill the pane: centred on it in rows instead.
         if jumped >= 0 and search.get("centre") and (jumped <= start or jumped >= end) and jumped < len(log):
-            filled = len(_wrap_line(log[jumped], body_w))
+            filled = len(rows_of(log[jumped]))
             start = jumped
             for i in range(jumped - 1, -1, -1):
-                rows_i = len(_wrap_line(log[i], body_w))
+                rows_i = len(rows_of(log[i]))
                 if filled + rows_i > log_h // 2:
                     break
                 filled += rows_i
@@ -715,7 +720,7 @@ def render(state: dict, cols: int, rows: int) -> str:
             # from `end`, has it in view still.
             end = jumped + 1
             for i in range(jumped + 1, len(log)):
-                rows_i = len(_wrap_line(log[i], body_w))
+                rows_i = len(rows_of(log[i]))
                 if filled + rows_i > log_h:
                     break
                 filled += rows_i
@@ -769,14 +774,14 @@ def render(state: dict, cols: int, rows: int) -> str:
         links = line_links.get(line)
         if view != None and view.get("peek"):
             # A peek's rows, highlighted: each wrapped piece painted from
-            # the highlighted line at the same character, or the row cut as
-            # `fit` cut its text.
+            # the highlighted line at the same character, at the code's
+            # column past the first, or the row cut as `fit` cut its text.
             hl = view["hl"][start + i]
-            pieces = _wrap_line(line, body_w) if wrapping else [(line, 0)]
+            pieces = rows_of(line) if wrapping else [(line, 0)]
             if start + i == view.get("marked"):
                 marked_row = len(drawn)
             for j, (piece, at) in enumerate(pieces):
-                drawn.append((piece, _peek_paint(_slice_escaped(hl, at, body_w) if j else hl), False, None, j > 0))
+                drawn.append((piece, _peek_paint(" " * _PEEK_GUTTER + _slice_escaped(hl, at, body_w - _PEEK_GUTTER) if j else hl), False, None, _PEEK_GUTTER if j else False))
                 drawn_at.append(start + i)
             continue
         if not wrapping:
@@ -805,7 +810,8 @@ def render(state: dict, cols: int, rows: int) -> str:
         drawn = drawn[window:window + log_h]
         drawn_at = drawn_at[window:window + log_h]
 
-    # Which rows go on from the one above, for a copy to join them again.
+    # Which rows go on from the one above, for a copy to join them again:
+    # True, or the cells a peek's row is indented by.
     state["continued"] = {}
     state["page_h"] = log_h
 
@@ -817,7 +823,7 @@ def render(state: dict, cols: int, rows: int) -> str:
             state["row_lines"][first + i] = drawn_at[i]
         text, paint, mark, links, more = drawn[i] if i < len(drawn) else ("", None, False, None, False)
         if more:
-            state["continued"][len(out)] = True
+            state["continued"][len(out)] = more
         out.append(_box_row(text, cols, paint, mark, bar_edge[i] if bar_edge else None, links))
     out.append(_box_bottom(cols))
     if search["open"] and not state.get("help") and state.get("countdown_ms") == None:
@@ -1020,9 +1026,12 @@ def details_lines(state: dict) -> list:
     nothing else: the invocation (`BuildFinished`'s status and exit code,
     `BuildStarted`'s uuid, times, version, command and directories, the
     patterns' events' targets, the result pages), its workspace status and
-    build metadata, the explicit command line, and the parsed startup and
-    command options an rc file or the CLI gave (`_given`), not those Bazel
-    set itself. Flags and values that may hold a secret are redacted."""
+    build metadata, the explicit command line as one shell line (`bazel`,
+    its explicit startup options, the command, the target patterns, its
+    explicit command options, each quoted where a shell would read it
+    otherwise), and the parsed startup and command options an rc file or
+    the CLI gave (`_given`), not those Bazel set itself. Flags and values
+    that may hold a secret are redacted."""
     inv = state.get("inv", {})
     started = inv.get("build_started")
     finished = inv.get("build_finished")
@@ -1060,11 +1069,9 @@ def details_lines(state: dict) -> list:
     options = inv.get("options_parsed")
     explicit_startup = [str(f) for f in (bes_get(options, "explicit_startup_options") or [])]
     explicit = [str(f) for f in (bes_get(options, "explicit_cmd_line") or [])]
-    if explicit_startup or explicit:
-        out += ["", _c("heading") + "Explicit command line" + _RESET]
-        for name, flags in (("startup options", explicit_startup), (str(bes_get(started, "command", "") or "command"), explicit)):
-            for i, flag in enumerate(bazel.redact_flags(flags)):
-                out.append(_row_of("" if i else name, flag))
+    if explicit_startup or explicit or inv.get("patterns"):
+        words = ["bazel"] + bazel.redact_flags(explicit_startup) + [str(bes_get(started, "command", "") or "")] + inv.get("patterns", []) + bazel.redact_flags(explicit)
+        out += ["", _c("heading") + "Explicit command line" + _RESET, "  " + " ".join([shell_quote(w) for w in words if w])]
     startup = _given([str(f) for f in (bes_get(options, "startup_options") or [])], explicit_startup, _canonical_section(inv, "startup options"))
     cmd_line = _given([str(f) for f in (bes_get(options, "cmd_line") or [])], explicit, _canonical_section(inv, "command options"))
     if startup or cmd_line:

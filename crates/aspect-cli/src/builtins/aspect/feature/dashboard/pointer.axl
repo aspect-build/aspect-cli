@@ -17,10 +17,10 @@ _escape_state = term_text.escape_state
 _RESET = term_text.RESET
 _widths = term_text.widths
 _text_width = term_text.text_width
+_wrap_line = term_text.wrap_line
 _log_paths = failure_records.record_logs
 _say_note = dashboard_log.say_note
 _toggle_fold = dashboard_log.toggle_fold
-_rows_of = dashboard_log.rows_of
 _keep_view = dashboard_view.keep_view
 _back_to = dashboard_view.back_to
 _show_tab = dashboard_view.show_tab
@@ -67,6 +67,19 @@ def _peek_paint(highlighted: str) -> typing.Callable:
 _PEEK_LINES = 5000
 
 _PEEK_CONTEXT = 40
+
+# The cells before a peek's code on each row: its mark, its line's number
+# and their gap (`▸  100  `).
+_PEEK_GUTTER = 8
+
+def peek_pieces(text: str, width: int) -> list:
+    """A peek's row `text` wrapped to `width` cells as `wrap_line` gives
+    its rows, `(piece, start)`, each row past the first starting at the
+    code's column, the gutter blank before it (`_PEEK_GUTTER`)."""
+    if len(text) <= _PEEK_GUTTER or width <= _PEEK_GUTTER + 1:
+        return _wrap_line(text, width)
+    pieces = _wrap_line(text[_PEEK_GUTTER:], width - _PEEK_GUTTER)
+    return [(text[:_PEEK_GUTTER] + pieces[0][0], 0)] + [(" " * _PEEK_GUTTER + piece, _PEEK_GUTTER + at) for piece, at in pieces[1:]]
 
 # What a peek highlights, at most: past it (generated or minified code) the
 # lines are shown plain, as highlighting them would hold the screen.
@@ -132,16 +145,18 @@ def open_peek(state: dict, path: str, line: int) -> bool:
     state["search"]["back"] = -1
     state["focus"] = "console"
 
-    # The line in the middle of the pane, the lines under it as many rows
-    # as they are drawn in (wrapped, unless `w` cut them), a row each before
-    # a frame has given the width.
+    # The line in the middle of the pane: under it the whole lines that fit
+    # in half of it, as many rows as each is drawn in (wrapped, unless `w`
+    # cut them; a row each before a frame has given the width), so the
+    # line itself stays in sight however long they are.
     end = line - first
     rows = 0
     for below in range(end + 1, len(plain)):
-        if rows >= state.get("page_h", 20) // 2:
+        more = len(peek_pieces(plain[below], max(1, state["cols"] - 4))) if state.get("cols") and state.get("wrap", True) else 1
+        if rows + more > state.get("page_h", 20) // 2:
             break
         end = below
-        rows += _rows_of(state, [plain[below]]) if state.get("cols") else 1
+        rows += more
     state["scroll"] = max(0, len(plain) - 1 - end)
     return True
 
@@ -240,7 +255,9 @@ def selection_rows(state: dict, cols: int) -> list:
 
 def selected_text(state: dict, cols: int) -> str:
     """What the selection covers, as the rows were drawn, each row's
-    trailing spaces dropped and a wrapped line's rows joined again."""
+    trailing spaces dropped and a wrapped line's rows joined again, a
+    peek's without the blank gutter they are indented by (`continued`
+    gives it)."""
     frame = state.get("frame") or []
     continued = state.get("continued", {})
     lines = []
@@ -250,7 +267,8 @@ def selected_text(state: dict, cols: int) -> str:
             text = _cell_slice(plain, start, end, overhang = True).rstrip(" ")
             if lines and row in continued:
                 # A wrapped line's next row: the same line.
-                lines[-1] += text
+                indent = continued[row] if type(continued[row]) == "int" else 0
+                lines[-1] += text[min(indent, len(text) - len(text.lstrip(" "))):]
             else:
                 lines.append(text)
     return "\n".join(lines)
@@ -536,6 +554,8 @@ dashboard_pointer = namespace(
     testonly_open_peek = open_peek,
     testonly_opens = opens,
     peek_paint = _peek_paint,
+    peek_pieces = peek_pieces,
+    PEEK_GUTTER = _PEEK_GUTTER,
     selection_colour = _selection_colour,
     selection_rows = selection_rows,
     view_file = _view_file,
