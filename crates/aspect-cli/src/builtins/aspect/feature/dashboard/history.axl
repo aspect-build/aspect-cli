@@ -1036,7 +1036,9 @@ def past_run(state: dict, record: dict) -> dict:
     which may hold a later build's); and the Console the task's whole output
     as it was shown (its `output.ansi`, through `ctx.std.history.read_output`,
     the newest `_REPLAY_LINES`, a line first naming what older output was
-    left out; `replayed`). A run that started no build has a line of its
+    left out; `replayed`), or, kept but unreadable (a mode-000 file, a
+    folder), why in its place, the rest of the run shown as ever. A run that
+    started no build has a line of its
     record first; one whose files a prune removed, or that went since the
     list was read, shows its record in words (`show_lines`, as `aspect
     history show` does). Ended, its time from its start to its last build's
@@ -1051,7 +1053,11 @@ def past_run(state: dict, record: dict) -> dict:
 
     builds = [(b, kept(b.get("build_events"))) for b in record.get("bazel", [])]
     builds = [(b, events) for b, events in builds if events]
-    output = state["browser"]["history"].read_output(record, limit = _REPLAY_LINES) if not gone and not record.get("evicted") else None
+    output, unreadable = None, ""
+    if not gone and not record.get("evicted"):
+        err, output = catch(lambda: state["browser"]["history"].read_output(record, limit = _REPLAY_LINES))
+        if err:
+            unreadable = _read_error(err.message, record.get("dir", "")).removeprefix("output.ansi: ")
 
     def read(s):
         s["files_gone"] = gone
@@ -1065,6 +1071,9 @@ def past_run(state: dict, record: dict) -> dict:
             _add_lines(s, [" · ".join([p for p in [command_parts(record)[0], outcome(record), took(record), show] if p])], cli = True)
         for build, events in builds:
             _replay_build(s, record, build, events)
+        if unreadable:
+            _add_lines(s, ["console could not be read: %s · %s" % (unreadable, show)], cli = True)
+            return
         if output == None:
             _add_lines(s, ["console not kept for this run · " + show], cli = True)
             return

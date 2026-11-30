@@ -71,11 +71,11 @@ show_run = dashboard_state.show_run
 take_event = dashboard_state.take_event
 log_view = dashboard_view.testonly_log_view
 
-def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0, fails = False):
+def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0, fails = ""):
     """A `ctx.std.history` over `records`, noting each listing's filters and
     each census; its census `runs` (all of `records` by default),
     `without_record`, `unreadable` and `newer`; its `read_output` failing
-    when `fails`."""
+    as the CLI's fails, with `fails` the reason, when one is given."""
     asked = []
     censuses = []
 
@@ -97,7 +97,7 @@ def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0
 
     def read_output(record, limit = 5000):
         if fails:
-            fail("cannot read " + record["dir"] + "/output.ansi: Is a directory (os error 21)")
+            fail("cannot read " + record["dir"] + "/output.ansi: " + fails)
         return None
 
     return struct(
@@ -590,17 +590,18 @@ def _test_layout(ctx):
         _eq("the screen fits %dx%d" % (cols, rows), [text_width(_visible(r)) <= cols for r in drawn if r], [True for r in drawn if r])
 
 def _test_broken_runs(ctx):
-    """A run that cannot be read leaves the list up saying why, and the live
-    run as it was; a record's paths that would leave its entry are not
-    followed."""
-    state = _history_state(ctx, [_record("live", "running"), _record("bad00000")], fails = True)
-    add_lines(state, ["INFO: live line"])
-    open_history(state)
-    on_key(state, "down", 10)
-    on_key(state, "enter", 10)
-    shown = _visible(render(state, 80, 20))
-    _eq("a run that cannot be read: the list stays, saying why, its file named within its entry", (state["mode"], state.get("past"), state.get("live"), "cannot open bad00000: output.ansi: Is a directory" in shown, "cannot read" in shown, "(os error" in shown), ("history", None, None, True, False, False))
-    _eq("the live run untouched", state["log"], ["INFO: live line"])
+    """A run whose kept console does not read (a mode-000 file, a folder)
+    opens all the same, its Console saying why, the live run kept aside as
+    it was; a record's paths that would leave its entry are not followed."""
+    for why, said in (("Is a directory (os error 21)", "Is a directory"), ("Permission denied (os error 13)", "Permission denied")):
+        state = _history_state(ctx, [_record("live", "running"), _record("bad00000")], fails = why)
+        add_lines(state, ["INFO: live line"])
+        open_history(state)
+        on_key(state, "down", 10)
+        on_key(state, "enter", 10)
+        shown = _visible(render(state, 80, 20))
+        _eq("a run whose console does not read (%s): opened, its Console saying why at 80 columns" % said, (state.get("past") != None, "console could not be read: %s · aspect history show bad00000" % said in shown, "cannot read" in shown, "(os error" in shown, "output.ansi" in shown), (True, True, False, False, False))
+        _eq("the live run kept aside untouched (%s)" % said, state["live"]["log"], ["INFO: live line"])
     _eq("a path inside the entry", within("/h/e", "bazel/1/x.log"), "/h/e/bazel/1/x.log")
     _eq("none climbing out, absolute, empty or with a . or an empty name", [within("/h/e", p) for p in ["../outside/secret.txt", "bazel/../../x", "/etc/passwd", "", 7, "./bazel/1/x.log", "bazel//x.log", "bazel/1/", "bazel/./x"]], [None] * 9)
     kept = {"fails": [{"kind": "action", "label": "//a:a", "detail": "Genrule", "success": False, "files": [("stderr", "file:///out/a")]}], "outputs": [{"kind": "action", "label": "//o:o", "detail": "Genrule", "success": True, "files": []}]}
