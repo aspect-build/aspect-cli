@@ -1036,8 +1036,9 @@ const RERUN_FLAGS: &[&str] = &["--bridge:enabled=true", "--dashboard:enabled=fal
 /// terminal stops are undone (`watch_terminal_stops`), as they are where
 /// `ASPECT_WATCH_STOPS` names this process's parent: an aspect-cli undoing
 /// its own children's (a nested `aspect run` under `R`). A parent that
-/// forges either undoes only terminal stops in its own subtree. Internal: no setting a user makes. Runs first in `main`,
-/// before any thread exists.
+/// forges either undoes only terminal stops in its own subtree. Internal:
+/// no setting a user makes. Runs first in `main`, before any thread
+/// exists.
 fn read_rerun() {
     let value = std::env::var("ASPECT_RERUN").ok();
     // SAFETY: no other thread exists yet to read the environment.
