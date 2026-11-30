@@ -758,6 +758,18 @@ def _fresh_view(state: dict) -> None:
     )
     _refold(state)
 
+def _read_error(message: str, entry: str) -> str:
+    """Why a run's file did not read, as short as says it: `message` (the
+    runtime's `cannot read <path>: <why> (os error N)`) with the file named
+    within its `entry`, and neither the `cannot read` the note already says
+    nor the error's number."""
+    if entry:
+        message = message.replace(entry + "/", "")
+    message = message.removeprefix("cannot read ")
+    if message.endswith(")") and " (os error " in message:
+        message = message[:message.rindex(" (os error ")]
+    return message
+
 def show_past(state: dict, record: dict) -> None:
     """Read `record` back and show it, the live run (when it is the one
     shown) kept aside in `live`; the list drawn first saying what is being
@@ -773,8 +785,7 @@ def show_past(state: dict, record: dict) -> None:
     err, run = catch(past_run, state, record)
     b["reading"] = ""
     if err:
-        entry = record.get("dir", "")
-        _say_note(state, "cannot open %s: %s" % (id, err.message.replace(entry + "/", "") if entry else err.message), _NOTE_MS)
+        _say_note(state, "cannot open %s: %s" % (id, _read_error(err.message, record.get("dir", ""))), _NOTE_MS)
         return
     if state.get("live") == None and state.get("past") == None:
         state["live"] = _run_of(state)

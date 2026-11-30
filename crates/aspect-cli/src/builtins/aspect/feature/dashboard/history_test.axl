@@ -97,7 +97,7 @@ def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0
 
     def read_output(record, limit = 5000):
         if fails:
-            fail(record["dir"] + "/output.ansi: Is a directory")
+            fail("cannot read " + record["dir"] + "/output.ansi: Is a directory (os error 21)")
         return None
 
     return struct(
