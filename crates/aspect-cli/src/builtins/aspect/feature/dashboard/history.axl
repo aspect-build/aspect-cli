@@ -1038,12 +1038,11 @@ def past_run(state: dict, record: dict) -> dict:
     the newest `_REPLAY_LINES`, a line first naming what older output was
     left out; `replayed`), or, kept but unreadable (a mode-000 file, a
     folder), why in its place, the rest of the run shown as ever. A run that
-    started no build has a line of its
-    record first; one whose files a prune removed, or that went since the
-    list was read, shows its record in words (`show_lines`, as `aspect
-    history show` does). Ended, its time from its start to its last build's
-    end (else its duration), its results pages those it linked as well as
-    the ones its last build named."""
+    started no build has a line of its record first; one whose files a prune
+    removed, or that went since the list was read, shows its record in words
+    (`show_lines`, as `aspect history show` does). Ended, its time from its
+    start to its last build's end (else its duration), its results pages
+    those it linked as well as the ones its last build named."""
     id = record.get("task", {}).get("id", "")
     show = "aspect history show " + id[:8]
     gone = bool(record.get("dir")) and state["read"](record["dir"] + "/task.json", 0) == None
