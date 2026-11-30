@@ -1048,13 +1048,17 @@ const RERUN_FLAGS: &[&str] = &["--bridge:enabled=true", "--dashboard:enabled=fal
 /// ID>, "added": [<flag>, ...], "terminal": <bool>}`, set by the History
 /// screen (`aspect history browse`, `r` and `R`) on a run it starts again,
 /// which it is the parent of. Heeded only when `by` is this process's
-/// parent and `of` has a task ID's form (`task_id_form`): the record then
+/// parent, or a browser already gone by the time this process starts
+/// (`browser_gone`, as [`bridged_child`] tells it: its run is then recorded
+/// as stopped, not run, and is still the run again it was), and `of` has a
+/// task ID's form (`task_id_form`): the record then
 /// says which run this one runs again (`rerun_of`), and keeps the flags the
 /// screen added out of its command line (`added_flags`), those alone it
 /// adds (`RERUN_FLAGS`, and a `--task:id=` naming this run's own ID), so no
 /// other argument can be hidden so. With `terminal` (`R`: the run has the
-/// terminal, its parent waiting without job control), its children's
-/// terminal stops are undone (`watch_terminal_stops`), as they are where
+/// terminal, its parent waiting without job control; from the parent
+/// alone), its children's terminal stops are undone
+/// (`watch_terminal_stops`), as they are where
 /// `ASPECT_WATCH_STOPS` names this process's parent: an aspect-cli undoing
 /// its own children's (a nested `aspect run` under `R`). A parent that
 /// forges either undoes only terminal stops in its own subtree. Internal:
@@ -1070,21 +1074,27 @@ fn read_rerun() {
     let parent = Some(std::os::unix::process::parent_id());
     #[cfg(not(unix))]
     let parent: Option<u32> = None;
-    let rerun = value
-        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
-        .filter(|v| parent.is_some() && v["by"].as_u64() == parent.map(u64::from))
-        .and_then(|v| {
-            let of = v["of"].as_str().filter(|of| task_id_form(of))?.to_owned();
-            let added = v["added"]
-                .as_array()?
-                .iter()
-                .filter_map(|f| f.as_str().map(str::to_owned))
-                .collect();
-            if v["terminal"].as_bool() == Some(true) {
-                axl_runtime::engine::watch_terminal_stops();
-            }
-            Some((of, added))
-        });
+    let value = value.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
+    let by = value.as_ref().and_then(|v| v["by"].as_u64());
+    let by_parent = parent.is_some() && by == parent.map(u64::from);
+    #[cfg(unix)]
+    let by_gone = by
+        .and_then(|by| i32::try_from(by).ok())
+        .is_some_and(|by| by > 1 && browser_gone(by));
+    #[cfg(not(unix))]
+    let by_gone = false;
+    let rerun = value.filter(|_| by_parent || by_gone).and_then(|v| {
+        let of = v["of"].as_str().filter(|of| task_id_form(of))?.to_owned();
+        let added = v["added"]
+            .as_array()?
+            .iter()
+            .filter_map(|f| f.as_str().map(str::to_owned))
+            .collect();
+        if by_parent && v["terminal"].as_bool() == Some(true) {
+            axl_runtime::engine::watch_terminal_stops();
+        }
+        Some((of, added))
+    });
     let _ = RERUN.set(rerun);
 
     // From an aspect-cli undoing its children's terminal stops, its parent:
@@ -1096,6 +1106,19 @@ fn read_rerun() {
     }
     if parent.is_some() && watch.and_then(|w| w.parse::<u32>().ok()) == parent {
         axl_runtime::engine::watch_terminal_stops();
+    }
+}
+
+/// Whether the browser `pid` named (in `ASPECT_GROUP_SIGNALLER` or
+/// `ASPECT_RERUN`), not this process's parent, is already gone: this
+/// process's parent is init, or the pid names no process.
+#[cfg(unix)]
+fn browser_gone(pid: i32) -> bool {
+    // SAFETY: getppid and a null signal are plain queries.
+    unsafe {
+        libc::getppid() == 1
+            || (libc::kill(pid, 0) == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
     }
 }
 
@@ -1164,11 +1187,12 @@ fn group_signaller() -> Option<i32> {
 /// lost nor a kill: it takes the path any stop does.
 ///
 /// The variable is heeded when it names this process's parent, or a
-/// browser already gone by the time this process starts (its parent is
-/// init, or the pid names no process): then the task is not run at all
+/// browser already gone by the time this process starts
+/// ([`browser_gone`]): then the task is not run at all
 /// ([`BROWSER_GONE_AT_START`]), its record written as a stop would end it,
-/// rather than run until a stop lands (in the middle of starting Bazel). Any other process that has it (one
-/// that some other process started with this environment) ignores it.
+/// rather than run until a stop lands (in the middle of starting Bazel).
+/// Any other process that has it (one that some other process started with
+/// this environment) ignores it.
 ///
 /// Runs first in `main`, before any thread exists.
 #[cfg(unix)]
@@ -1180,14 +1204,9 @@ fn bridged_child() {
     unsafe {
         std::env::remove_var("ASPECT_GROUP_SIGNALLER");
     }
-    // SAFETY: getppid and a null signal are plain queries.
+    // SAFETY: getppid is a plain query.
     let parent = unsafe { libc::getppid() };
-    let gone = |pid: i32| {
-        parent == 1
-            || (unsafe { libc::kill(pid, 0) } == -1
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
-    };
-    let signaller = named.filter(|&pid| parent == pid || gone(pid));
+    let signaller = named.filter(|&pid| parent == pid || browser_gone(pid));
     let _ = GROUP_SIGNALLER.set(signaller);
     let Some(signaller) = signaller else {
         return;

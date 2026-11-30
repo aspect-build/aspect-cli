@@ -578,10 +578,13 @@ def hand_over(state: dict, ctx, record: dict):
 
     # Waited for on the main screen, the child's output still on it, with
     # Ctrl+C a key that goes back too, rather than a signal ending the
-    # browser. A stop (SIGTERM, a hangup) ends the wait too, so the
-    # browser's own quit path runs rather than the runtime's backstop.
+    # browser: one long wait per key, so only a key typed in the moment after
+    # another falls between two waits, where the terminal echoes it (it is
+    # still read; a Ctrl+C there is an interrupt).
+    # A stop (SIGTERM, a hangup) ends the wait at once (`key()` returns), so
+    # the browser's own quit path runs rather than the runtime's backstop.
     for _ in range(1 << 20):
-        if ctx.std.term.key(timeout_ms = 200) in ("enter", "ctrl-c", "ctrl-d") or ctx.cancellation.root.cancelled:
+        if ctx.std.term.key(timeout_ms = 3600000) in ("enter", "ctrl-c", "ctrl-d") or ctx.cancellation.root.cancelled:
             break
     if ctx.cancellation.root.cancelled:
         return None

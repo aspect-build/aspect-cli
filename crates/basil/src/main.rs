@@ -3,8 +3,8 @@
 //! points at; tests point it at this one.
 //!
 //! Verbs:
-//!   - `__stops_on_ctrl_z` — a job-control program's stand-in: SIGTSTP back
-//!     to its default, `ready`, two seconds, `finished`.
+//!   - `__stops_on_ctrl_z` stands in for a job-control program: SIGTSTP
+//!     back to its default, `ready`, two seconds, `finished`.
 //!   - `info <key>...`  — prints `key: value` lines; supports `server_pid`,
 //!     `release`, `output_base`. The pid printed defaults to the basil
 //!     process's own pid; tests can override via `BASIL_SERVER_PID` so a

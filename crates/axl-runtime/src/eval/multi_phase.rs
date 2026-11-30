@@ -848,32 +848,6 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         Ok(())
     }
 
-    /// Phase 4: execute the task at the given index with pre-built args.
-    ///
-    /// The index refers to the position in `self.tasks()` (same Vec returned to
-    /// the CLI when building the command tree). `args_builder` returns the
-    /// fully-merged `Arguments` (callers handle CLI/override/default precedence).
-    /// `console` is the surface from [`Self::resolve_console`]; it backs
-    /// `ctx.console` and renders the bookend.
-    ///
-    /// Runs, in order: the pre-task hooks, `_impl`, the post-task hooks with
-    /// the resolved conclusion, the `ctx.defer` callbacks, and the closing
-    /// bookend, the console's `verdict` slot (see [`TaskHooks`]). Returns the
-    /// task's exit code: what `_impl` returned, or the code of a [`TaskExit`]
-    /// it or a pre-task hook raised,
-    /// which is reported without a traceback. Any other error propagates once
-    /// the hooks and defers have run, with no bookend.
-    #[tracing::instrument(
-        name = "execute.task",
-        skip_all,
-        err,
-        fields(
-            task_name = %task_name,
-            task = tracing::field::Empty,
-            task_id = tracing::field::Empty,
-            exit_code = tracing::field::Empty,
-        )
-    )]
     /// Record the task `task_index` as stopped before it started, as a stop
     /// would end it (ended, cancelled, exit 130), without running anything of
     /// it: no hook, no body, no Bazel. For a run started again whose browser
@@ -913,6 +887,32 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         Ok(())
     }
 
+    /// Phase 4: execute the task at the given index with pre-built args.
+    ///
+    /// The index refers to the position in `self.tasks()` (same Vec returned to
+    /// the CLI when building the command tree). `args_builder` returns the
+    /// fully-merged `Arguments` (callers handle CLI/override/default precedence).
+    /// `console` is the surface from [`Self::resolve_console`]; it backs
+    /// `ctx.console` and renders the bookend.
+    ///
+    /// Runs, in order: the pre-task hooks, `_impl`, the post-task hooks with
+    /// the resolved conclusion, the `ctx.defer` callbacks, and the closing
+    /// bookend, the console's `verdict` slot (see [`TaskHooks`]). Returns the
+    /// task's exit code: what `_impl` returned, or the code of a [`TaskExit`]
+    /// it or a pre-task hook raised,
+    /// which is reported without a traceback. Any other error propagates once
+    /// the hooks and defers have run, with no bookend.
+    #[tracing::instrument(
+        name = "execute.task",
+        skip_all,
+        err,
+        fields(
+            task_name = %task_name,
+            task = tracing::field::Empty,
+            task_id = tracing::field::Empty,
+            exit_code = tracing::field::Empty,
+        )
+    )]
     pub fn execute_tasks_with_args(
         &mut self,
         task_index: usize,

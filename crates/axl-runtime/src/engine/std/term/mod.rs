@@ -320,8 +320,14 @@ fn take() -> anyhow::Result<u64> {
     Ok(generation)
 }
 
-/// [`Term::key`]: the next key typed within `timeout` with no screen held.
-fn unscreened_key(timeout: Duration) -> anyhow::Result<Option<String>> {
+/// [`Term::key`]: the next key typed within `timeout` with no screen held;
+/// None once `cancelled` says so too (looked at as often as the terminal),
+/// so a caller can wait in one long call rather than poll between calls, in
+/// whose gaps a key would be echoed and Ctrl+C would be an interrupt.
+fn unscreened_key(
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<Option<String>> {
     if HELD.lock().unwrap().is_some() {
         anyhow::bail!("a screen holds the terminal: its own key() reads the keys");
     }
@@ -351,14 +357,14 @@ fn unscreened_key(timeout: Duration) -> anyhow::Result<Option<String>> {
             done => break done,
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if left.is_zero() || cancelled() {
             break Ok(None);
         }
         // A terminal gone reads as ready at once: the wait is slept out
-        // rather than spun.
+        // (a slice at a time, for `cancelled`) rather than spun.
         if keys.gone {
-            std::thread::sleep(left);
-            break Ok(None);
+            std::thread::sleep(left.min(KEY_SLICE));
+            continue;
         }
         tty_readable(fd, left.min(KEY_SLICE));
     };
@@ -958,19 +964,23 @@ fn term_methods(registry: &mut MethodsBuilder) {
     }
 
     /// A key typed with no screen held, named as a screen's `key()` names
-    /// it, or None if none comes within `timeout_ms`: a wait on the main
-    /// screen, what is on it left as it is. For the wait, keys are read as
-    /// typed and unechoed, Ctrl+C one of them rather than an interrupt; the
-    /// terminal's modes are put back before it returns. Fails when a screen
-    /// is held, there is no terminal, or this process runs in the
-    /// background.
+    /// it, or None if none comes within `timeout_ms`, or as soon as the run
+    /// is cancelled (`ctx.cancellation.root`), so a long wait is one call:
+    /// a wait on the main screen, what is on it left as it is. For the wait,
+    /// keys are read as typed and unechoed, Ctrl+C one of them rather than an
+    /// interrupt; the terminal's modes are put back before it returns, so a
+    /// key typed between two calls is the terminal's. Fails when a screen is
+    /// held, there is no terminal, or this process runs in the background.
     fn key<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = 0)] timeout_ms: u32,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneOr<String>> {
-        Ok(NoneOr::from_option(unscreened_key(Duration::from_millis(
-            timeout_ms as u64,
-        ))?))
+        let signals = crate::engine::store::Env::from_eval(eval)?.signals.clone();
+        Ok(NoneOr::from_option(unscreened_key(
+            Duration::from_millis(timeout_ms as u64),
+            &|| signals.root().is_cancelled(),
+        )?))
     }
 
     /// Take the terminal for a screen of your own, drawn on the terminal's

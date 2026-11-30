@@ -821,8 +821,13 @@ fn a_bridged_child_stops_with_sigint_inherited_ignored() {
     unstarted(&browser_already_gone(true));
 }
 
+/// The run the History screen ran again, in [`browser_already_gone`].
+#[cfg(unix)]
+const RERUN_OF: &str = "0ffc7b02-7c95-44e4-8681-a556f7e5adc6";
+
 /// That the sleeper task in `dir` never started, nor Bazel, and its record
-/// reads as stopped.
+/// reads as stopped, the run again it was (`rerun_of`), the flags the
+/// browser added kept out of its command line.
 #[cfg(unix)]
 fn unstarted(dir: &tempfile::TempDir) {
     let out = std::fs::read_to_string(dir.path().join("out.txt")).unwrap_or_default();
@@ -834,18 +839,33 @@ fn unstarted(dir: &tempfile::TempDir) {
         !dir.path().join("bazel-ran").exists(),
         "Bazel started:\n{out}"
     );
-    let records: Vec<String> = std::fs::read_dir(dir.path().join("history"))
+    let records: Vec<serde_json::Value> = std::fs::read_dir(dir.path().join("history"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+        .filter_map(|e| std::fs::read(e.path().join("task.json")).ok())
+        .filter_map(|r| serde_json::from_slice(&r).ok())
         .collect();
-    assert!(
-        records.iter().any(|r| r.contains("\"sleeper\"")
-            && r.contains("\"status\": \"ended\"")
-            && r.contains("\"exit_code\": 130")
-            && r.contains("\"cancelled\": true")),
-        "no record of the stopped run: {records:?}\n{out}"
+    let stopped = records.iter().find(|r| r["task"]["kind"] == "sleeper");
+    let Some(r) = stopped else {
+        panic!("no record of the stopped run: {records:?}\n{out}");
+    };
+    assert_eq!(
+        (
+            &r["status"],
+            &r["exit_code"],
+            &r["cancelled"],
+            &r["rerun_of"],
+            &r["argv"].as_array().map(|a| a[1..].to_vec()),
+        ),
+        (
+            &serde_json::json!("ended"),
+            &serde_json::json!(130),
+            &serde_json::json!(true),
+            &serde_json::json!(RERUN_OF),
+            &Some(vec![serde_json::json!("sleeper")]),
+        ),
+        "{r}\n{out}"
     );
 }
 
@@ -877,7 +897,7 @@ sleeper = task(implementation = _impl, summary = "x")
     // a job of its own with SIGINT at its default, or (no job control) one
     // that inherits it ignored.
     let script = format!(
-        r#"{}export ASPECT_GROUP_SIGNALLER=$$; sh -c 'sleep 0.5; exec "$0" sleeper' "$0" > out.txt 2>&1 & echo $!"#,
+        r#"{}export ASPECT_GROUP_SIGNALLER=$$ ASPECT_RERUN="{{\"by\": $$, \"of\": \"{RERUN_OF}\", \"added\": [\"--bridge:enabled=true\", \"--dashboard:enabled=false\"]}}"; sh -c 'sleep 0.5; exec "$0" sleeper --bridge:enabled=true --dashboard:enabled=false' "$0" > out.txt 2>&1 & echo $!"#,
         if ignored { "" } else { "set -m; " }
     );
     let output = bridge_sh(dir.path(), &script, ignored);
@@ -1459,14 +1479,11 @@ fn a_key_is_read_without_a_screen() {
 
 def _impl(ctx):
     before = _cooked(ctx)
-    print("waiting")
     got = []
-    for _ in range(300):
-        key = ctx.std.term.key(timeout_ms = 100)
-        if key != None:
-            got.append(key)
-        if key == "enter":
-            break
+    for n in range(3):
+        print("ready %d" % n)
+        key = ctx.std.term.key(timeout_ms = 30000)
+        got.append(str(key))
     print("got %s · modes %s" % (" ".join(got), "kept" if before and _cooked(ctx) else "changed"))
     return 0
 
@@ -1475,14 +1492,13 @@ t = task(implementation = _impl, summary = "x")
     );
     let (mut child, got, mut keys) = pty_in(dir.path(), &["t"]);
     let mut seen = Vec::new();
-    see(&mut child, &got, &mut seen, "waiting", 60);
-    // Inside a wait, not between two, whose moment the terminal echoes.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    type_keys(&mut keys, b"x");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    type_keys(&mut keys, b"\x03");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    type_keys(&mut keys, b"\r");
+    // Each key typed once the task says it waits for it: inside a wait,
+    // never between two, where the terminal would echo it.
+    for (n, key) in [&b"x"[..], b"\x03", b"\r"].into_iter().enumerate() {
+        see(&mut child, &got, &mut seen, &format!("ready {n}"), 60);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        type_keys(&mut keys, key);
+    }
     see(
         &mut child,
         &got,
@@ -1492,6 +1508,33 @@ t = task(implementation = _impl, summary = "x")
     );
     assert!(!String::from_utf8_lossy(&seen).contains("xgot"), "echoed");
     assert_eq!(exit_within(&mut child, 30).code(), Some(0));
+}
+
+/// A key wait with no screen ends as soon as the run is cancelled (here a
+/// SIGTERM), not when its timeout passes, so a long wait can be one call:
+/// the body goes on to its end, its defers run, well before the stop's
+/// backstop would end the process.
+#[cfg(unix)]
+#[test]
+fn a_key_wait_ends_at_once_when_the_run_is_cancelled() {
+    let dir = with_task(
+        r#"def _impl(ctx):
+    ctx.defer(lambda: print("key wait ended"))
+    print("waiting")
+    ctx.std.term.key(timeout_ms = 120000)
+    return 0
+
+t = task(implementation = _impl, summary = "x")
+"#,
+    );
+    let (mut child, got, _keys) = pty_in(dir.path(), &["t"]);
+    let mut seen = Vec::new();
+    see(&mut child, &got, &mut seen, "waiting", 60);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // SAFETY: a signal to the child this test spawned and has not reaped.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    see(&mut child, &got, &mut seen, "key wait ended", 30);
+    exit_within(&mut child, 30);
 }
 
 /// A run the History screen starts again (`ASPECT_RERUN`, naming its
@@ -1696,4 +1739,34 @@ fn a_stopped_browser_stops_the_run_it_started() {
         .cloned()
         .unwrap_or_else(|| panic!("no run of it again: {records}"));
     assert_eq!(again["cancelled"], true, "{again}");
+}
+
+/// A task's run is traced as `execute.task`, with its name, kind, ID and
+/// exit code (`OTEL_TRACES_EXPORTER=console` prints each span as it ends):
+/// the span stays on running a task, beside recording one not run.
+#[cfg(unix)]
+#[test]
+fn a_task_run_is_traced_as_execute_task() {
+    let dir = with_task(
+        "def _impl(ctx):\n    return 0\n\nt = task(implementation = _impl, summary = \"x\")\n",
+    );
+    let out = Command::new(aspect_cli())
+        .arg("t")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .env("OTEL_TRACES_EXPORTER", "console")
+        .stdin(Stdio::null())
+        .output()
+        .expect("aspect t");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let span = stderr
+        .lines()
+        .find(|l| l.starts_with("span execute.task "))
+        .unwrap_or_else(|| panic!("no execute.task span:\n{stderr}"));
+    for field in ["task_name=", "task=t ", "task_id=", "exit_code=0"] {
+        assert!(span.contains(field), "{field} missing from {span:?}");
+    }
 }
