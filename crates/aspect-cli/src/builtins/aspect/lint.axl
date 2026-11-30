@@ -720,7 +720,7 @@ def _try_process_lint_file(ctx, file, filepath, data, strategy_for, changed_file
     if file.name.endswith(".patch"):
         # Readability gate (content discarded): requeues until the blob is
         # whole, since lint_patch hooks buffer the path and re-read it later
-        # with a plain read_to_string that has no completeness check.
+        # with no completeness check.
         if _read_lint_file(ctx, filepath, probe_timeout_ms, expected_len) == None:
             return None
         patches.append({"path": filepath, "name": file.name})
@@ -1134,11 +1134,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             data = data,
             phase = phases.Phase(name = "apply", description = "Apply auto-fix patches", emoji = "📦"),
         )
+        applied = []
         for patch in scoped_patches:
-            # Never a question (no terminal answers it): a hunk that looks
-            # applied already is skipped, not reversed. BSD and GNU patch both.
-            ctx.std.process.command("patch").arg("-p1").arg("--forward").arg("--batch").arg("--input=" + patch) \
-                .current_dir(ctx.std.env.current_dir()).spawn().wait()
+            apply_fix_patch(ctx, patch, seen = applied)
 
     # 10. Strategy filter → relevant diagnostics for reporting + exit code.
     # Skip the `filter` phase emit when the build failed or no aspect ran:

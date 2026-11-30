@@ -133,9 +133,6 @@ rust_test(
     ],
 )
 
-# Some ninety runs of the unoptimized CLI, each a CPU-second of
-# evaluating the builtins: up to 455s on a loaded CI runner, past the medium
-# size's 300s timeout.
 rust_test(
     name = "child_output_test",
     # Large, so a hang's HANG-DIAG (stacks take up to 40s a process) prints
