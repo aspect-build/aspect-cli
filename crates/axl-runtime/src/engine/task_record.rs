@@ -1523,7 +1523,7 @@ mod tests {
                 ..Default::default()
             };
             let file = RecordFile::begin_with(dir.path(), record, Some(rx)).unwrap();
-            file.end(Some(0), String::new(), String::new(), false);
+            file.end(Duration::ZERO, Some(0), String::new(), String::new(), false);
             let want = want.map(|dirty| Git {
                 dirty,
                 ..git.clone()
