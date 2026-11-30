@@ -203,7 +203,7 @@ def _interrupted_mark(ctx):
         rows = [_visible(r).rstrip() for r in failure_rows(st, 10, 60)]
         _eq("%s: its row" % name, rows, [row])
         frame = _visible(render(st, 120, 30))
-        _eq("%s: a failure counted" % name, ("Failures ✗1" in frame, "Failed   ✗ 1" in frame), (failed, failed))
+        _eq("%s: a failure counted, in the Failures tab alone" % name, ("Failures ✗1" in frame, "Failed   ✗" in frame), (failed, False))
 
 def _narrow_failure_rows(ctx):
     """A Failures row narrower than its heading keeps whole fields, the
@@ -273,9 +273,9 @@ def _hold_burst(ctx):
 def _details(ctx):
     """The Details tab, laid out as the Web UI lays out an invocation's
     details: the rows its events hold and no other, the explicit command
-    line, and the parsed options each with where it comes from: the rc line
-    the CLI resolved it from, `aspect` for the rest of Bazel's command line,
-    else what Bazel's canonical command line says but how the CLI passed it."""
+    line, and the parsed options an rc file or the CLI gave, not those
+    Bazel set itself (a `default`, `module resolution`, or no source at
+    all), each a plain flag."""
     started = struct(uuid = "u-1", start_time = struct(seconds = 1795982102, nanos = 541000000), build_tool_version = "9.3.3", command = "build", working_directory = "/ws/sub", workspace_directory = "/ws", server_pid = 60956)
     finished = struct(exit_code = struct(name = "BUILD_FAILURE", code = 1), finish_time = struct(seconds = 1795982109, nanos = 741000000))
     secret = "--remote_header=Authorization=Bearer abc"
@@ -287,13 +287,9 @@ def _details(ctx):
     )
     canonical = struct(command_line_label = "canonical", sections = [
         struct(section_label = "startup options", section_type = struct(option = [struct(combined_form = "--max_idle_secs=1200", source = "command line"), struct(combined_form = "--noshutdown_on_low_sys_mem", source = "default"), struct(combined_form = "--host_jvm_args=-Xmx1g", source = "command line")])),
-        struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--flag_alias=a=b", source = "module resolution"), struct(combined_form = "--jobs=4", source = "client")])),
+        struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--flag_alias=a=b", source = "module resolution"), struct(combined_form = "--jobs=4", source = "client"), struct(combined_form = secret, source = "client")])),
     ])
-    origins = {
-        "startup": [("--host_jvm_args=-Xmx1g", ""), ("--max_idle_secs=1200", "./.bazelrc:2"), ("--max_idle_secs=1200", "~/.bazelrc:15"), ("--ignore_all_rc_files", "")],
-        "flags": [("--jobs=4", "./.bazelrc:3"), (secret, "./.bazelrc:9"), ("--keep_going", "")],
-    }
-    inv = {"build_started": started, "build_finished": finished, "options_parsed": options, "canonical_command_line": canonical, "origins": origins, "patterns": ["//a/...", "//b:c"], "workspace_status": struct(item = [struct(key = "BUILD_USER", value = "me")])}
+    inv = {"build_started": started, "build_finished": finished, "options_parsed": options, "canonical_command_line": canonical, "patterns": ["//a/...", "//b:c"], "workspace_status": struct(item = [struct(key = "BUILD_USER", value = "me")])}
     st = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = inv)
     lines = [" ".join(_visible(l).split()) for l in details_lines(st)]
     _eq("the Details tab", lines, [
@@ -322,20 +318,18 @@ def _details(ctx):
         "",
         "Parsed options",
         "Startup options",
-        "~/.bazelrc:15 --max_idle_secs=1200",
-        "default --noshutdown_on_low_sys_mem",
-        "aspect --host_jvm_args=-Xmx1g",
-        "--output_base=/ob",
+        "--max_idle_secs=1200",
+        "--host_jvm_args=-Xmx1g",
         "Command line",
-        "module resolution --flag_alias=a=b",
-        "./.bazelrc:3 --jobs=4",
-        "./.bazelrc:9 " + bazel.redact_flags([secret])[0],
-        "aspect --keep_going",
-        "aspect --build_event_json_file=/b.json",
+        "--jobs=4",
+        bazel.redact_flags([secret])[0],
+        "--keep_going",
+        "--build_event_json_file=/b.json",
     ])
     _eq("a secret redacted", "abc" in "\n".join(lines), False)
-    places = [_visible(l) for l in details_lines(st) if "--max_idle_secs" in _visible(l) or "--output_base" in _visible(l)]
-    _eq("a section's places in a column", [l.index("--") for l in places[-2:]], [4 + len("~/.bazelrc:15") + 2] * 2)
+    parsed = lines[lines.index("Parsed options"):]
+    _eq("Bazel's own left out: a default, a module's, one with no source", [f for f in ("--noshutdown_on_low_sys_mem", "--flag_alias=a=b", "--output_base=/ob") if f in parsed], [])
+    _eq("each a plain flag, no source before it", [l for l in [_visible(r) for r in details_lines(st)] if l.strip().startswith("--max_idle")], ["    --max_idle_secs=1200"])
 
     # The events kept for it: the target patterns, from their events' ids,
     # and the canonical command line alone of the three.
@@ -349,16 +343,32 @@ def _details(ctx):
         failure_records.collect_event(kept, event)
     _eq("the patterns and the canonical command line kept", (kept["inv"].get("patterns"), kept["inv"].get("canonical_command_line") == canonical), (["//a/...", "//b:c"], True))
 
-    # With no rc of the CLI's (Bazel read its own), Bazel's command line is
-    # the CLI's; a source Bazel names that says who set it is kept.
-    own = dict(inv, origins = None, canonical_command_line = struct(command_line_label = "canonical", sections = [struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--jobs=4", source = "/ws/.bazelrc")]))]))
+    # Bazel reading its own rc: an option it names an rc file the source of
+    # is listed, as one on its command line is.
+    own = dict(inv, canonical_command_line = struct(command_line_label = "canonical", sections = [struct(section_label = "command options", section_type = struct(option = [struct(combined_form = "--jobs=4", source = "/ws/.bazelrc")]))]))
     lines = [" ".join(_visible(l).split()) for l in details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = own))]
-    _eq("no rc of the CLI's", [l for l in lines if "max_idle" in l or "--jobs" in l or "keep_going" in l], ["startup options --max_idle_secs=1200", "build --keep_going", "aspect --max_idle_secs=1200", "/ws/.bazelrc --jobs=4", "aspect --keep_going"])
+    _eq("an rc file Bazel read", lines[lines.index("Command line"):], ["Command line", "--jobs=4", "--keep_going", "--build_event_json_file=/b.json"])
 
     # Only what the events hold: a running build's status, no times it has
     # not got, no row for a field it does not name.
     running = _screen(ctx, ["x"], building = True, pages = [], inv = {"build_started": struct(uuid = "u-2", start_time_millis = 1795982102541, command = "test")})
     _eq("a running build", [" ".join(_visible(l).split()) for l in details_lines(running)], ["Invocation details", "Status In progress", "Uuid u-2", "Start time 2026-11-29T19:55:02Z", "Command test"])
+
+def _cancelled_verdict(ctx):
+    """A run cancelled that ended non-zero reads Cancelled, in the header's
+    status and the keys row, whatever the code, as the console and the
+    history say; one cancelled that ended 0 reads ok; one that failed
+    without a cancel reads as it did."""
+    for name, verdict, cancelled, header, keys in [
+        ("cancelled, exit 8", False, True, "Cancelled", " Cancelled ✗"),
+        ("cancelled, exit 0", True, False, "", " Done ✔"),
+        ("failed, not cancelled", False, False, "", " Done ✗"),
+    ]:
+        st = _screen(ctx, ["x"], building = False, ended = True, verdict = verdict, cancelled_run = cancelled, task = "build")
+        drawn = _visible(render(st, 100, 30)).split("\n")
+        _eq("%s: the header" % name, (drawn[0].lstrip().startswith("✔" if verdict else "✗"), drawn[0].rstrip().endswith(header) if header else "Cancelled" not in drawn[0]), (True, True))
+        _eq("%s: its status" % name, phase_status(st), ["Cancelled"] if header else [])
+        _eq("%s: the keys row" % name, drawn[-1].startswith(keys), True)
 
 def _headed(block):
     """A kept block, its `ERROR:` header read as the collector reads one
@@ -965,11 +975,7 @@ def _impl(ctx: TaskContext) -> int:
     tiny = dict(many, logged_index = None, selected = 0, task = "t", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = [], ended = False)
     if "✗ //m:0" not in render(dict(tiny, tab = "failures", focus = "failures"), 80, 12):
         fail("render: a short terminal still shows a failure in the list")
-    render(tiny, 80, 24)
-    at = tiny["failed_at"]
-    on_key(tiny, "mouse-press:%d:%d" % (at[1] + 3, at[0]), 10)
-    on_key(tiny, "mouse-release:%d:%d" % (at[1] + 3, at[0]), 10)
-    _eq("a click on the failures' count shows their tab", tiny["tab"], "failures")
+    _eq("no Failed row in Results: Targets, Actions and the Failures tab say it", "Failed   ✗" in _visible(render(tiny, 80, 24)), False)
     mixed = dict(many, selected = 9)
     mixed["counts"] = new_counts()
     for label in ["//m:9", "//x:1", "//x:2", "//x:3"]:
@@ -1079,7 +1085,7 @@ def _impl(ctx: TaskContext) -> int:
 
     # The Actions rows count actions, one unit with the bar's: what ran
     # and what a cache served from the execution log while the build runs,
-    # the rest of the done count unreported; the tests' cache hits from
+    # the rest of the done count unclassified; the tests' cache hits from
     # their results, in Bazel's word.
     count_spawn(kept["counts"], struct(cache_hit = True, runner = "remote cache hit", outputs = [struct(type = 1)]))
     count_spawn(kept["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = 2)]))
@@ -1089,7 +1095,7 @@ def _impl(ctx: TaskContext) -> int:
         count_event(kept["counts"], "test_summary", struct(label = label), struct(overall_status = "passed"))
     kept["progress"] = ["[5 / 9] 2 actions running"]
     drawn = _visible(render(kept, 140, 30))
-    for want in ["Actions  █ 1 ran", "▓ 1 remote cache hits", "? 3 unreported", "─ 2 running · 2 pending", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
+    for want in ["Actions  █ 1 ran", "▓ 1 remote cache hits", "3 unclassified", "─ 2 running · 2 pending", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
         if want not in drawn:
             fail("render: %r should be drawn:\n%s" % (want, drawn))
     _eq("no spawns row in Results", ("spawns" in drawn, "test runs" in drawn, "Cached " in drawn), (False, False, False))
@@ -1098,7 +1104,7 @@ def _impl(ctx: TaskContext) -> int:
     many["counts"]["log_kinds"] = {"ran": 1394, "disk": 58, "remote": 0}
     shown = _visible(render(many, 140, 30))
     _eq("counts with thousands separators", ["12,345 configured" in shown, "12,000 built" in shown], [True, True])
-    _eq("whole counts, what runs and is pending too", ["█ 1,394 ran" in shown, "▓ 58 disk cache hits" in shown, "? 2,378 unreported" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
+    _eq("whole counts, what runs and is pending too", ["█ 1,394 ran" in shown, "▓ 58 disk cache hits" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
     many["counts"].update(test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 9, tests_failed = 6)
     _eq("the Tests row's cached count", "Tests    9 passed, 6 failed (9 cached)" in _visible(render(many, 140, 30)), True)
     _eq("no part there is none of", ("Tests    9 passed (9 cached)  " in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)), "0 failed" in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)).split("Tests")[1].split("\n")[0]), (True, False))
@@ -1153,7 +1159,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a target with its result in is not running", test_progress(dict(t, counts = dict(t["counts"], tests_passed = 3, test_finished = {"//t:a": True}))), (2, 3))
     _eq("a scheduled one waits", test_progress(dict(t, progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:a; 0s darwin-sandbox", "    [Sched] Testing //t:b; 2s"])), (1, 5))
     metrics = "\n".join([_visible(l) for l in metrics_lines(kept)])
-    if "2 · 1 from a cache (50%) · 1 run" not in metrics or "  ▓ remote                1\n" not in metrics or "remote cache hit" in metrics:
+    if "      darwin-sandbox      1\n" not in metrics or "  ▓ remote                1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
         fail("metrics: actions by the execution log:\n" + metrics)
     for line, want in [
         ("INFO: 1 process: 1 internal.", (0, 0)),
@@ -1546,12 +1552,12 @@ def _impl(ctx: TaskContext) -> int:
     _eq("failed 1 of 2 attempts", test_group(flaky_state, [flaky_rec])["details"], ["failed 1 of 2 attempts", "0.4s"])
     _eq("without its results, of those it failed", test_group(dict(flaky_state, last_attempts = {}), [flaky_rec])["details"][0], "failed 1 of 1 attempt")
 
-    # Failed counts rows, as the summary has entries: two tests failing 3
-    # attempts each are 2, not 6.
+    # The Failures tab counts rows, as the summary has entries: two tests
+    # failing 3 attempts each are 2, not 6.
     attempts = [_t("//t:%s" % n, "/out/t/%s/test.log" % n, attempt = k) for n in ("x", "y") for k in (1, 2, 3)]
     counted = dict(kinds, fails = attempts, counts = dict(new_counts(), failures = ["//t:x", "//t:y"], failed_labels = {"//t:x": True, "//t:y": True}, tests_failed = 2), test_counts = {}, spread = {}, listed_cache = None, logged_index = None, blocked_cache = None, root_causes = {}, building = False, ended = True)
     drawn = _visible(render(counted, 140, 30))
-    _eq("Failed counts rows, not attempts", ("Failed   ✗ 2" in drawn, "Failures ✗2" in drawn), (True, True))
+    _eq("Failures counts rows, not attempts", ("Failures ✗2" in drawn, "Failures ✗6" in drawn), (True, False))
 
     tests = dict(kinds, kept_errors = None, read = lambda p, n: (logs[p], 0) if p in logs else None, counts = new_counts(), root_causes = {}, fails = [
         _t("//t:fails", "/out/t/fails/test.log"),
@@ -2096,18 +2102,17 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a test named shard_9_x", _place("//p:shard_9_x", "bazel-out/k8/testlogs/p/shard_9_x/test.log"), ("//p:shard_9_x", "", 1, 1))
     _eq("a package folder run_2", _place("//run_2/p:t", "bazel-out/k8/testlogs/run_2/p/t/shard_2_of_3/test.log"), ("//run_2/p:t", "", 1, 2))
 
-    # Metrics' spawns: after the build until its execution log is read, then
-    # what it held, none included.
+    # Metrics has no spawns row, whatever the execution log held.
     reading = _screen(ctx, ["x"])
     spawns = lambda st: [" ".join(_visible(l).split()) for l in metrics_lines(st) if "spawns" in _visible(l)]
-    _eq("spawns before the log is read", spawns(reading), ["spawns after the build, from its execution log"])
+    _eq("no spawns row before the log is read", spawns(reading), [])
     reading["exec_log_read"] = True
-    _eq("a log with none", spawns(reading), ["spawns 0 run: the execution log has none"])
+    _eq("nor with a log with none", spawns(reading), [])
 
     # The caller's own binary or JSON log: Bazel writes no compact one, so
     # the Dashboard read none; Results shows no cache row.
     own = _screen(ctx, ["x"], exec_log_read = True, inv = {"options_parsed": struct(cmd_line = ["--keep_going", "--execution_log_binary_file=/tmp/x.binlog"], explicit_cmd_line = [])})
-    _eq("spawns beside the caller's log", spawns(own), ["spawns not read: this build writes its own execution log (--execution_log_binary_file)"])
+    _eq("nor beside the caller's log", spawns(own), [])
     _eq("no cache row in Results", "Cached" in _visible(render(own, 120, 30)), False)
     for flags, want in [
         (["--execution_log_binary_file="], None),
@@ -2724,7 +2729,7 @@ def _impl(ctx: TaskContext) -> int:
         rows = _visible(render(sized, 100, 30)).split("\n")
         heights.append([i for i, r in enumerate(rows) if r.startswith("┌─ Console")][0])
     _eq("one height across running counts", heights, [heights[0]] * 4)
-    _eq("as tall as the most Results rows", results_capacity(True), 11)
+    _eq("as tall as the most Results rows", results_capacity(True), 10)
 
     # The list scrolls in it: unscrolled the rest counted, scrolled a window
     # and a scrollbar.
@@ -2967,6 +2972,7 @@ def _impl(ctx: TaskContext) -> int:
     _frame_order(ctx)
     _hold_burst(ctx)
     _details(ctx)
+    _cancelled_verdict(ctx)
     print("dashboard_test.axl: OK")
     return 0
 

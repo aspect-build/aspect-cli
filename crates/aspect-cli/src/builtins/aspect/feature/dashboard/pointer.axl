@@ -506,10 +506,6 @@ def mouse_key(state: dict, key: str) -> bool:
                 else:
                     _show_tab(state, tab)
                 return True
-    failed_at = state.get("failed_at")
-    if failed_at != None and row == failed_at[0] and col >= failed_at[1]:
-        _show_tab(state, "failures")
-        return True
     frame = state.get("frame") or []
     url = link_at(frame[row], col) if row < len(frame) else None
     if url != None:

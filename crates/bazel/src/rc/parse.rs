@@ -43,7 +43,7 @@ pub(crate) fn parse_file(
 
     let lines = preprocess::process(&content);
 
-    for (number, line) in lines {
+    for line in lines {
         let tokens = tokenize::tokenize(&line);
         if tokens.is_empty() {
             continue;
@@ -118,7 +118,6 @@ pub(crate) fn parse_file(
                         command: key.clone(),
                         source_index,
                         version_condition: version_condition.clone(),
-                        origin: Some((source_index, number)),
                     });
                 }
             }
@@ -132,7 +131,6 @@ pub(crate) fn parse_file(
                         command: key.clone(),
                         source_index,
                         version_condition: version_condition.clone(),
-                        origin: Some((source_index, number)),
                     });
                 }
             }

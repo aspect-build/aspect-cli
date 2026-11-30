@@ -2,7 +2,7 @@
 ┌─ Running (2) ────┐┌─ Results ────────┐
 │ Compilin…a.cc 3s ││ Targets ✗0 ✓0/0  │
 │ Linking …:bin 1s ││ Actions          │
-│                  ││  ? 3 unreported  │
+│                  ││  3 unclassified  │
 │                  ││  ─ 2 running     │
 └──────────────────┘└──────────────────┘
 ┌─ Console ──────────────── following ─┐

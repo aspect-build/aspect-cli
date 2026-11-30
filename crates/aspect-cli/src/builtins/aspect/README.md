@@ -330,7 +330,9 @@ What it shows:
   bar isn't drawn (panes folded, or a short screen), how far the build is
   (`3,830 of 8,563+ actions done`, `+` while Bazel analyses); between builds,
   the task's phase; once the task has ended, only what its ✔/✗ can't say
-  (`interrupted`, `ended without a result`).
+  (`Cancelled` for a run cancelled that ended non-zero, as the console and
+  the history say, one cancelled that ended 0 being ✔; else `interrupted`,
+  `ended without a result`).
 - **Build panes**, while a build runs (`p` folds and opens them; each ended
   build folds to a row; in Metrics or Details, `<`/`>` picks the build the
   bar, Results and those tabs show):
@@ -342,9 +344,9 @@ What it shows:
     the slowest once the build has ended;
   - Results: targets, tests (`7 passed (5 cached)`, running and pending),
     the actions by kind (`ran N: █ ok · ╳ failed`, `cache hits N: ▒
-    local · ▓ disk · remote`, `○ up to date` or `○ skipped`, `░
-    internal`), adding up to Bazel's own count, the critical path and the
-    failures. The `○` actions are `up to date` where the build succeeded or
+    action cache · ▓ disk · remote`, a cache with no hits left out, `○ up
+    to date` or `○ skipped`, `░ internal`, live `N unclassified`), adding
+    up to Bazel's own count, and the critical path. The `○` actions are `up to date` where the build succeeded or
     failed only its tests, `skipped` once anything else failed, since they
     can then hold actions whose input failed. `?` explains every glyph.
 - **Tabs**, numbered: Console (the task's whole output, colours kept, each
@@ -352,11 +354,11 @@ What it shows:
   entry of the failure summary, its excerpt under it; Enter opens its log,
   `]`/`[` steps the rows, `}`/`{` the attempts, shards and runs; `a` lists
   the actions that wrote output), Metrics (each kind of action with what
-  makes it up: runners, the action cache's misses, internal mnemonics),
-  Details (the invocation as the Aspect Web UI's Details tab lays it out:
-  status, times, directories, workspace status, the explicit command line,
-  and each parsed startup and command option with where it comes from, an
-  rc file's line, `aspect`, or Bazel's `default`; secrets redacted), and
+  makes it up a level in: runners, the action cache's misses, internal
+  mnemonics), Details (the invocation as the Aspect Web UI's Details tab
+  lays it out: status, times, directories, workspace status, the explicit
+  command line, and the parsed startup and command options an rc file or
+  the CLI gave, not those Bazel set itself; secrets redacted), and
   Tips (`s` silences one in `~/.aspect/config.json`).
 
 Keys (`?` lists those that apply now): `↑`/`↓` or `k`/`j` scroll, the wheel

@@ -48,7 +48,7 @@ test's first in the output tree, at the path its summary gives
 |---|---|
 | `--dashboard:actions=all` (the default) | The CLI adds `--build_event_publish_all_actions` for the task alone (`publish_all_actions_unless_sent_out`) |
 | No Dashboard | The CLI adds no `--build_event_publish_all_actions` (but where `ArtifactUpload` uploads with `upload_build_logs = "all"`), so the failure summary has no successful action's output to read (`_absorb_tails`) |
-| `--dashboard:actions=failed` | Only failed actions' events: while the build runs, what the execution log has not told apart is `? unreported` |
+| `--dashboard:actions=failed` | Only failed actions' events: while the build runs, what the execution log has not told apart is `unclassified` |
 | `--bes_backend`, or `--remote_cache` or `--remote_executor` without `--experimental_build_event_upload_strategy=local` | Bazel sends the events out itself (`bazel_sends_events_out`), so the CLI does not add the flag: as `failed` |
 | Your own `--build_event_publish_all_actions` | Every action's event, whatever the above say |
 | BES backends the CLI streams to, `--build_event_binary_file` | No change: the runtime keeps the extra events from them unless your own flags ask for every action |
@@ -71,7 +71,7 @@ actions.
 ```
 Actions  ran 8: █ 5 ok · ╳ 3 failed
          cache hits 4:
-           ▒ 3 local · ▓ 1 disk
+           ▒ 3 action cache · ▓ 1 disk
          ○ 49 skipped · ░ 1 internal
 ```
 
@@ -104,13 +104,13 @@ says what changes without them.
 |---|---|---|---|
 | `ok` | `█` | Executed actions that succeeded: the execution log's actions any spawn of which ran (`log_kinds`); without the log, the spawns of every `runner_count` runner but the caches, `internal` and `total`, capped so that `ok`, `disk` and `remote` together never pass the executed actions that are not internal | Successful actions with a command line, but those the log says a cache served |
 | `failed` | `╳` | Every action the events say failed (`action_failures`), a test's own `TestRunner` too | The same |
-| `local` | `▒` | `action_cache_statistics.hits` (the `action cache hit` runner when there are no statistics) | `~N`, an estimate: Bazel's done count past every event, once that gap has aged |
+| `local` (`action cache`) | `▒` | `action_cache_statistics.hits` (the `action cache hit` runner when there are no statistics) | `~N`, an estimate: Bazel's done count past every event, once that gap has aged |
 | `disk` | `▓` | The log's actions a disk cache served every spawn of; without the log, the `disk cache hit` runner | The log's |
 | `remote` | `▓` | The same for a remote cache (a remote executor's cached result too); without the log, every other `… cache hit` runner | The log's |
 | `up to date` or `skipped` | `○` | N less every other part | Not shown |
 | `internal` | `░` | `runner_count`'s `internal`, less the failed actions Bazel counted there | Successful actions with no command line |
 | `other` | `▌` | Without the log: the executed actions that are not internal and that no runner accounts for. Rare | Not shown |
-| `unreported` | `?` (`┈` on the bar) | Not shown | Done, but no event or log entry has said how yet |
+| `unclassified` | none (`┈` on the bar) | Not shown | Done, but no event or log entry has said how yet, ran or a cache hit |
 | `running`, `pending` | `─` | Not shown | What runs now (`running_count`, at most what is not done) and the rest of the total |
 | `done` | `━` | Not shown | The whole done count, with an execution log of your own |
 
@@ -127,18 +127,17 @@ Each failed action counts once, as `failed`:
   `ok`, then `disk`, then `remote`.
 
 The parts come in two groups, each headed by its total, then the rest:
-`ran N: █ ok · ╳ failed`, `cache hits N: ▒ local · ▓ disk · remote`, then `○`,
-`░`, `▌`, `?` and `─ N running · M pending`. A group with one part drops its
-header and the part says the group's meaning (`█ 5,697 ran`,
-`▒ 2,869 local action cache hits`). The local action cache's part says
-`▒ N local action cache`, or `local` under 100 columns or where the whole words
-don't fit. At the end `local` is kept even at 0, where there is room. `disk`
-and `remote` are shown when they have hits, or at the end, dimmed at 0, when
-the build was given that cache; `▓` is drawn once, before the first of them.
-Where the rows have no room, the caches with no hits, the parts that count
-nothing and `internal` go first, then parts go in `_DROP_ORDER` (`other`,
+`ran N: █ ok · ╳ failed`, `cache hits N: ▒ action cache · ▓ disk · remote`, then
+`○`, `░`, `▌`, `unclassified` and `─ N running · M pending`. A group with one
+part drops its header and the part says the group's meaning (`█ 5,697 ran`,
+live `▒ ~2,869 action cache hits`); at the end the cache hits keep theirs
+(`cache hits 2,869: ▒ 2,869 action cache`). A cache is shown only where it has
+hits, the action cache too; `▓` is drawn once, before the first of the disk
+and remote caches. `unclassified` has no glyph on its row.
+Where the rows have no room, the parts that count nothing and `internal` go
+first, then parts go in `_DROP_ORDER` (`other`,
 `pending`, the hits folded to `▒ N cache hits`, then the hits, `running`,
-`unreported`, `ok`, `skipped`); `failed` never goes, and no part is cut but one
+`unclassified`, `ok`, `skipped`); `failed` never goes, and no part is cut but one
 wider than a whole row.
 
 Parts that add up to more than N are shown as counted, never cut to fit, and
@@ -174,26 +173,26 @@ While the build runs, every number is what has arrived so far:
   with a command line is `ok` until the execution log says a cache served every
   spawn of it, so `ok` can drop as `disk` and `remote` rise. Events ahead of
   Bazel's count come out of `ok`.
-- **The gap** between Bazel's done count and the events seen is the local action
-  cache's (`~N local`, an estimate, after a failure too) only once it has
-  outlasted the count it opened at (`settled`, set by `note_progress` each time
+- **The gap** between Bazel's done count and the events seen is the action
+  cache's (`~N action cache hits`, an estimate, after a failure too) only once
+  it has outlasted the count it opened at (`settled`, set by `note_progress` each time
   the count moves): Bazel's count can lead the events by a frame. A younger gap
-  is `? unreported`.
+  is `unclassified`.
 - **Without every action's events,** `ok`, `disk` and `remote` are the
   execution log's kinds, at most the done count; a failed action's spawn counts
-  as `ok`, and the rest is `? unreported`. The failures come apart at the end.
+  as `ok`, and the rest is `unclassified`. The failures come apart at the end.
 - **With an execution log of your own,** only `━ N done`, and what runs and is
   pending.
 - **`─ N running · M pending`:** running is the larger of the rows Bazel lists
   and the `N running` on its status line, at most what is not done; pending is
   the rest of the total.
 
-A live part shown once (`unreported`, `running`, `pending`, `internal`) keeps
-its place at 0 (`? 0 unreported`), and a part's width only grows, while the
+A live part shown once (`unclassified`, `running`, `pending`, `internal`) keeps
+its place at 0 (`0 unclassified`), and a part's width only grows, while the
 pane grows no bigger (`_actions_memory`), so parts don't come and go as counts
 move. At the end, `BuildMetrics` replaces all of it with the exact split above:
-`~local` becomes the action cache's hits, and what was `?` falls into its kind
-or into `○`.
+the estimated action cache becomes its hits, and what was `unclassified` falls
+into its kind or into `○`.
 
 ### The bar
 
@@ -206,42 +205,41 @@ segment until the build ends.
 
 ### Metrics' Actions table
 
-The Metrics tab lists the same parts, each with what makes it up
+The Metrics tab lists the same parts, none of a kind there is none of, each
+with what makes it up a level in and every count in one column
 (`action_lines`), the counts as above:
 
 ```
 Actions
   done                    8,555 actions · 8,467 cache hits (99%)
-  █ ok                    31
-    darwin-sandbox        31 spawns
-  ╳ failed                1
-    darwin-sandbox        1 spawn
-  ▒ local action cache    8,465
-      Bazel's local action cache said the outputs on disk were still valid
-    misses                90
-      digest mismatch     87
-      unconditional execution 2
-      not cached          1
-  ▓ disk                  2
-  ░ internal              56
-    RunfilesTree          29
-    unreported            1
-  spawns                  34 · 2 from a cache (5%) · 32 run
-  actions created         16,226
+  █ ok                          31
+      darwin-sandbox            31
+  ╳ failed                      1
+      darwin-sandbox            1
+  ▒ action cache                8,465
+      misses                    90
+        digest mismatch         87
+        unconditional execution 2
+        not cached              1
+  ▓ disk                        2
+  ░ internal                    56
+      RunfilesTree              29
+      RepoMappingManifest       25
+      other                     1
 ```
 
-- **`ok`:** its runners' spawns, `runner_count`'s at the end (which counts no
-  failed spawn), the execution log's while it runs.
+- **`ok`:** its runners' spawns, a number each, `runner_count`'s at the end
+  (which counts no failed spawn), the execution log's while it runs.
 - **`failed`:** the failed actions' spawns by runner, from the execution log,
   each action found by the key `_logged_kinds` uses (`failed_runners`); one the
   log has no spawn of adds none.
-- **`local`:** the action cache's misses, by `miss_details` reason, under it;
-  its hits are the row's count. The row shows at 0 where the cache hit nothing
-  but missed.
+- **`action cache`:** Bazel's action cache's misses under it, and their
+  `miss_details` reasons a level more; its hits are the row's count. The row
+  shows at 0 where the cache hit nothing but missed.
 - **`disk`, `remote`:** one row, the cache's spawns beside the count only where
   they are another number (`from 4 spawns`); by runner where a cache has several.
 - **`internal`:** `action_data`'s internal mnemonics, then, where they sum to
-  less, the rest as `unreported`.
+  less, the rest as `other`.
 
 ## The Tests row
 
@@ -434,18 +432,14 @@ code, `BuildStarted`'s uuid, start time, version, command, directories and
 server pid, the end time and the elapsed time between them, the target patterns
 (from the `pattern_expanded` events' ids), the workspace status and build
 metadata, `OptionsParsed`'s explicit command line, and its parsed startup and
-command options, each with where it comes from (`_sourced`):
-
-| Shown | When |
-|---|---|
-| `~/.bazelrc:15`, `./.bazelrc:3` | The CLI resolved the option from that rc file's line (`Bazelrc.origins`, the line kept through `--config` expansion) |
-| `aspect` | On the command line the CLI ran Bazel with: a flag given to the CLI, its config's or a feature's, or the CLI's own |
-| `default`, `module resolution`, an rc file | What Bazel's canonical command line names as its source, but for the words that say only how the CLI passed it (`command line`, `client`, …) |
-| nothing | None of those ties exactly: Bazel's text differs from what the CLI passed (`--noannounce_rc` for `--announce_rc=false`) |
-
-Each list is matched from its end, an option taking the last entry with its
-text still untaken, so an option set in two rc files that Bazel lists once
-names the later line, the one Bazel took.
+command options that an rc file or the CLI gave, each a plain flag (`_given`):
+one on the command line the CLI ran Bazel with, or one whose source in Bazel's
+canonical command line is the CLI's (`client`, `command line`) or an rc file's
+path. Those Bazel set itself are left out: a `default`, a `module resolution`,
+its launcher's, and one with no source there, whose canonical form is other text
+(`--client_debug=false` for `--noclient_debug`). Each list is matched from its
+end, an option taking the last entry with its text still untaken, as Bazel
+lists an option set twice that takes one value once.
 
 ## Known limits
 
