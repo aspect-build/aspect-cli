@@ -750,8 +750,8 @@ def hit_percent(split: dict) -> int | None:
 
 def actions_text(split: dict) -> list:
     """A finished build's actions, the most first: `8,590 actions · 3,148
-    cache hits (37%)` (`hit_percent`), shorter forms after; none before
-    it counted."""
+    cache hits (37%)` (`hit_percent`), shorter forms after, the last two
+    the count alone (`8,590 actions`, `8,590`); none before it counted."""
     if not split["counted"]:
         return []
     n = _thousands(split["done"])
@@ -767,8 +767,7 @@ def actions_text(split: dict) -> list:
 # `action_split`, else `done`, `running`, `pending` or `hits`, the cache
 # hits' total), its glyph, count, words and role, and how it is drawn
 # (`how`: "", `estimate` the action cache while a build runs, `muted`, or
-# `held` a live part kept at 0); `alone` where it stands for its group
-# (`_ALONE`).
+# `held` a live part kept at 0).
 ActionPart = record(
     key = field(str),
     glyph = field(str),
@@ -776,7 +775,6 @@ ActionPart = record(
     words = field(str),
     role = field(str),
     how = field(str, default = ""),
-    alone = field(bool, default = False),
 )
 
 # Each kind of action the bar and the Actions rows tell apart: its key in
@@ -838,12 +836,11 @@ def remainder_words(state: dict) -> str:
     failed = c.get("failed", 0) or [f for f in c.get("action_failures") or [] if f.mnemonic != "TestRunner"]
     return _SKIPPED if failed else _UP_TO_DATE
 
-def _part(key: str, n: int, how: str = "", glyph: str | None = None, words: str | None = None) -> ActionPart:
-    """An Actions row part of kind `key` (`_ACTION_KINDS`) counting `n`;
-    `glyph` where it shares its kind's with the part before it (""), and
+def _part(key: str, n: int, how: str = "", words: str | None = None) -> ActionPart:
+    """An Actions row part of kind `key` (`_ACTION_KINDS`) counting `n`,
     `words` where they are not its kind's."""
-    kind_glyph, role, kind_words = _KIND[key]
-    return ActionPart(key = key, glyph = kind_glyph if glyph == None else glyph, count = n, words = words or kind_words, role = role, how = how)
+    glyph, role, kind_words = _KIND[key]
+    return ActionPart(key = key, glyph = glyph, count = n, words = words or kind_words, role = role, how = how)
 
 # The bar's segments, in order: glyph, role, and the keys in
 # `action_split` they sum; `unclassified` the done count no event or log says
@@ -905,13 +902,14 @@ def action_bar(split: dict, width: int) -> str:
 def bar_label(state: dict, split: dict, cols: int) -> str:
     """The bar's right end: while a build runs, `3,830 of 8,563 actions`
     (`+` while Bazel analyses), `3,830/8,563+` where that is more than half
-    the row; at its end, its actions (`actions_text`); before it counts,
+    the row; at its end, how many actions it did (`8,559 actions`, the
+    progress alone: the Actions rows say how they went); before it counts,
     what it is doing (`phase_word`)."""
     if not split["counted"]:
         return phase_word(state)
     done, total = _thousands(split["done"]), _thousands(split["total"])
     if split["final"]:
-        forms = actions_text(split)
+        forms = actions_text(split)[-2:]
     elif state.get("building"):
         more = "+" if split["more"] else ""
         forms = ["%s of %s%s actions" % (done, total, more), "%s/%s%s" % (done, total, more)]
@@ -934,10 +932,10 @@ def bar_row(state: dict, cols: int) -> str:
 
 def action_parts(split: dict) -> list:
     """The Actions rows' parts (`ActionPart`), the bar's glyphs their
-    legend. Two groups, which with the rest add up to the actions: what
-    ran (`ok`, `failed`) and the cache hits (the action cache, then the
-    disk and remote caches, each only where it has a hit, `▓` once
-    before the first); then the remainder (`up to date` or `skipped`,
+    legend, which add up to the actions: what ran (`ok`, `failed`) and
+    the cache hits (the action cache, then the disk and remote caches,
+    each only where it has a hit, each with its glyph), the headline's two
+    totals; then the remainder (`up to date` or `skipped`,
     the split's `remainder`), internal, `other` (`▌ unclassified`, at
     the end: what of Bazel's counts fits no kind) and what Bazel counted
     done without saying how (`3 unclassified`, no glyph); with nothing
@@ -962,11 +960,9 @@ def action_parts(split: dict) -> list:
         parts.append(_part("failed", split["failed"]))
     if split["local"]:
         parts.append(_part("local", split["local"], "estimate" if split.get("estimated") else ""))
-    glyph = None
     for key in ("disk", "remote"):
         if split[key]:
-            parts.append(_part(key, split[key], glyph = glyph))
-            glyph = ""
+            parts.append(_part(key, split[key]))
     parts.append(_part("skipped", split.get("skipped", 0), words = split.get("remainder")))
     parts.append(_part("internal", split["internal"]))
     parts.append(_part("other", split["other"]))
@@ -979,22 +975,11 @@ _RAN = ["ran", "failed"]
 
 _HITS = ["local", "disk", "remote"]
 
-# A group's one part, its header dropped, says the group's meaning.
-_ALONE = {"ran": "ran", "local": "action cache hits", "disk": "disk cache hits", "remote": "remote cache hits"}
-
 def _part_text(part: ActionPart, level: int) -> tuple:
-    """`(plain, drawn)` of one part at `level` (0 whole, 1 fewer words, 2
-    `short_count` as well, 3 a lone cache hit part as its cache's name
-    alone): its glyph coloured, an estimated or muted one muted, `~`
+    """`(plain, drawn)` of one part at `level` (0 whole, 2 its count in
+    thousands): its glyph coloured, an estimated or muted one muted, `~`
     before an estimate."""
     words = part.words
-    if level >= 1 and part.key == "hits":
-        words = "hits"
-    elif level >= 2 and part.alone and part.key in _HITS:
-        # A group's one part, its meaning in fewer words where they're
-        # short, and at last its cache's name alone.
-        name = _KIND[part.key][2] if part.key == "local" else part.key
-        words = name + (" hits" if level < 3 else "")
     count = ("~" if part.how == "estimate" else "") + (_thousands(part.count) if level < 2 else _short_count(part.count))
     glyph = part.glyph
     plain = (glyph + " " if glyph else "") + count + " " + words
@@ -1031,7 +1016,7 @@ def _drop(parts: list, k: int) -> list:
                 for p in hits:
                     total += p.count
                 at = [i for i, p in enumerate(out) if p.key in _HITS][0]
-                collapsed = ActionPart(key = "hits", glyph = "▒", count = total, words = "cache hits", role = "muted", how = "estimate" if [p for p in hits if p.how == "estimate"] else "")
+                collapsed = ActionPart(key = "hits", glyph = "", count = total, words = "cache hits", role = "muted", how = "estimate" if [p for p in hits if p.how == "estimate"] else "")
                 out = [p for p in out[:at] if p.key not in _HITS] + [collapsed] + [p for p in out[at:] if p.key not in _HITS]
         elif what == "hits":
             out = [p for p in out if p.key != "hits" and p.key not in _HITS]
@@ -1039,26 +1024,68 @@ def _drop(parts: list, k: int) -> list:
             out = [p for p in out if p.key != what]
     return out
 
-def action_results(split: dict, room: int, rows: int = 3, short: bool = False, memory: dict | None = None) -> list:
+def _headline(split: dict, kept: list, level: int, ran_kept: bool = True) -> list:
+    """The Actions row's headline at `level`, its pieces `(plain,
+    drawn)`: what ran and what a cache gave, from the split whatever the
+    rows keep (`N ran`, `H cache hits`, a count of none left out), the
+    hits' share of the done count after them (`hit_percent`, `(99%)`); an
+    estimate `~` and muted, its share too (`~832 cache hits (~38%)`).
+    Level 1 sheds the share, 2 `cache ` too (`8,496 hits`), 3 writes the
+    counts in thousands. The hits go with their parts (`_drop`'s `hits`),
+    what ran with ok (`ran_kept`, `_drop`'s `ran`); none with nothing to
+    say."""
+    n = (lambda c: _short_count(c) if level >= 3 else _thousands(c))
+    hit_parts = [p for p in kept if p.key in _HITS or p.key == "hits"]
+    out = []
+    ran = split["ran"] + split["failed"]
+    if ran and ran_kept:
+        out.append((n(ran) + " ran", n(ran) + " ran"))
+    hits = hit_count(split)
+    if hits and hit_parts:
+        approx = "~" if [p for p in hit_parts if p.how == "estimate"] else ""
+        text = approx + n(hits) + (" cache hit" if level < 2 else " hit") + ("" if hits == 1 else "s")
+        pct = hit_percent(split) if level == 0 else None
+        if pct != None:
+            text += " (%s%d%%)" % (approx, pct)
+        out.append((text, (_c("muted") + text + _RESET) if approx else text))
+    return out
+
+def _cache_rows(kept: list, level: int) -> list:
+    """A row each for the cache kinds with hits, `(plain, drawn)`, their
+    counts right to one column (`▒ 8,495 action cache`, `▓     1 disk
+    cache`), each kind's own glyph, an estimate muted."""
+    caches = [p for p in kept if p.key in _HITS]
+    if not caches:
+        return []
+    counts = [("~" if p.how == "estimate" else "") + (_short_count(p.count) if level >= 3 else _thousands(p.count)) for p in caches]
+    width = max([len(c) for c in counts])
+    out = []
+    for p, count in zip(caches, counts):
+        glyph, role, words = _KIND[p.key]
+        text = " " * (width - len(count)) + count + " " + words
+        out.append((glyph + " " + text, (_c("muted") + glyph + " " + text + _RESET) if p.how else (_c(role) + glyph + _RESET + " " + text)))
+    return out
+
+def action_results(split: dict, room: int, rows: int = 3, memory: dict | None = None) -> list:
     """The Actions rows, `room` cells wide past their `Actions` lead, at
-    most `rows` (`action_parts`): the groups, then the rest, which add
-    up to the actions. A group's header says its total (`ran 5,698:`,
-    `cache hits 2,869:`, `hits 2,869:` where that fits no `rows`) and
-    its parts follow it on its row where they fit (`ran 5,698: █ 5,697
-    ok · ╳ 1 failed`), else on the rows under it, indented, as many to a
-    row as fit; a group never shares a row with anything else. A group
-    with one part drops its header, the part saying the group's meaning
-    (`█ 5,697 ran`, live `▒ ~2,869 action cache hits`), but the cache
-    hits at the end, under `cache hits N:`. Not run, internal, other,
-    unclassified, then what runs and is pending (`─ 2 running · 4
-    pending`) go as many to a row as fit. Where nothing fits, what
-    counts nothing goes, then internal; then parts go in `_DROP_ORDER`
-    (a zero count, internal, other, pending, then the hits as their
-    header's total alone, then that, running, unclassified, what ran ok,
-    skipped; failed never), counts going to `short_count` before pending
-    does: a part never goes from under its header but with all of them.
-    With `memory` (the build's, while the pane's size holds) each part
-    is measured at the widest it has been and no fewer go than went
+    most `rows` (`action_parts`), which add up to the actions: a
+    headline (`_headline`: `32 ran · 8,496 cache hits (99%)`); while the
+    build runs, what runs and is pending (`─ 1 running · 3,073
+    pending`), under the first row where there is no headline; what ran
+    (`█ 31 ok · ╳ 1 failed`); a row each for the cache kinds with hits
+    (`_cache_rows`); then not run, internal, other and unclassified, as
+    many to a row as fit. Every row starts at the value's column, never
+    under a lead-in of its own.
+
+    Where they are too wide, the headline sheds its share, then `cache
+    `, then counts go to thousands; a headline still too wide goes a
+    piece to a row, and a row too wide a part to a row. Where there are
+    too few rows, parts go in `_DROP_ORDER` (a zero count, internal,
+    other, pending, then the cache rows fold into the headline's total,
+    then the hits go from it, running, unclassified, ok with the
+    headline's what ran, skipped; failed never). With `memory` (the
+    build's, while the pane's size holds) each part is measured at the
+    widest it has been, and no fewer go and no fewer words are shed than
     before, so parts don't come and go as counts move. No part is cut in
     half but one wider than a row alone."""
     parts = action_parts(split)
@@ -1079,187 +1106,78 @@ def action_results(split: dict, room: int, rows: int = 3, short: bool = False, m
                 parts.append(ActionPart(key = name, glyph = glyph, count = 0, words = name, role = role, how = "held"))
         parts = sorted(parts, key = lambda p: _PART_ORDER.index(p.key) if p.key in _PART_ORDER else len(_PART_ORDER))
 
-    # The hits' header: `cache hits N:`, else `hits N:`.
-    form = [0]
-
-    def total_of(members):
-        n = 0
-        for p in members:
-            n += p.count
-        return n
-
-    def header(name, members, level):
-        n = total_of(members)
-        count = _thousands(n) if level < 2 else _short_count(n)
-        if name == "ran":
-            return "ran " + count
-        approx = "~" if [p for p in members if p.how == "estimate"] else ""
-        return ("cache hits " if form[0] == 0 else "hits ") + approx + count
-
     def part_width(p, level):
         # What a part has been widest this build counts, so a part kept
         # doesn't go for a digit, and a part gone doesn't come and go.
-        width = _text_width(_part_text(p, level)[0])
+        width = _text_width(_part_text(p, 2 if level >= 3 else 0)[0])
         if memory != None:
             width = max(width, memory["widest"].get(p.key, 0))
         return width
 
-    def joined_width(members, level):
-        width = 0
-        for i, p in enumerate(members):
-            width += part_width(p, level) + (3 if i else 0)
-        return width
-
-    def units_of(kept):
-        # The groups (`(name, members)`, a lone member a part of its own
-        # saying the group's meaning, but the cache hits' at the end,
-        # under their header) and the rest (`(None, [part])`), the running
-        # and pending together where they fit.
+    def flow(members, level):
+        # As many to a row as fit, a part wider than the row alone.
         out = []
-        for name, keys in (("ran", _RAN), ("hits", _HITS)):
-            members = [p for p in kept if p.key in keys]
-            if len(members) == 1 and not (name == "hits" and split["final"]):
-                p = members[0]
-                out.append((None, [ActionPart(key = p.key, glyph = p.glyph, count = p.count, words = _ALONE.get(p.key, p.words), role = p.role, how = p.how, alone = True)]))
-            elif members:
-                out.append((name, members))
-        for p in kept:
-            if p.key == "hits":
-                out.append((None, [p]))
-        rest = [p for p in kept if p.key not in _RAN and p.key not in _HITS and p.key not in ("hits", "running", "pending")]
-        out += [(None, [p]) for p in rest]
-        undone = [p for p in kept if p.key in ("running", "pending") and (p.count or p.how == "held")]
-        if undone:
-            out.append((None, undone))
+        width = 0
+        for p in members:
+            w = part_width(p, level)
+            if out and width + 3 + w <= room:
+                out[-1].append(p)
+                width += 3 + w
+            else:
+                out.append([p])
+                width = w
         return out
 
-    def pack(kept, level, tight = False):
-        # Rows of `(indent, units)`, a unit `(name, members, mode)`: a
-        # group on its row (`inline`), its header over its parts (`head`),
-        # or parts (`parts`, a group's under its header or the rest).
-        packed = []
-        loose = False
-        for name, members in units_of(kept):
-            if name != None:
-                head = _text_width(header(name, members, level) + ": ")
-                if head + joined_width(members, level) <= room:
-                    packed.append((0, [(name, members, "inline")]))
-                else:
-                    packed.append((0, [(name, members, "head")]))
-                    row = []
-                    for p in members:
-                        if row and joined_width(row + [p], level) > room - 2:
-                            packed.append((2, [(None, row, "parts")]))
-                            row = []
-                        row.append(p)
-                    packed.append((2, [(None, row, "parts")]))
-                loose = False
-                continue
-            width = joined_width(members, level)
-            if loose and row_width(packed[-1], level) + 3 + width <= room:
-                packed[-1][1].append((None, members, "parts"))
-            elif len(members) > 1 and width > room:
-                for p in members:
-                    packed.append((0, [(None, [p], "parts")]))
-            else:
-                packed.append((0, [(None, members, "parts")]))
-            loose = True
-        return packed
+    def layout(kept, level, apart = False, k = 0):
+        # The rows, `(plain, drawn)`: the headline on one, or `apart` a
+        # piece to a row, what ran in it until ok goes (`k` parts gone);
+        # what runs and is pending under it, under the first row where
+        # there is no headline; then what ran, the caches and the rest.
+        lvl = 2 if level >= 3 else 0
+        joined = lambda row: (" · ".join([_part_text(p, lvl)[0] for p in row]), " · ".join([_part_text(p, lvl)[1] for p in row]))
+        head = _headline(split, kept, level, k <= _DROP_ORDER.index("ran"))
+        if head and not apart:
+            head = [(" · ".join([plain for plain, _ in head]), " · ".join([d for _, d in head]))]
+        undone = [joined(row) for row in flow([p for p in kept if p.key in ("running", "pending") and (p.count or p.how == "held")], level)]
+        rest = [p for p in kept if p.key not in _RAN and p.key not in _HITS and p.key not in ("hits", "running", "pending")]
+        body = [joined(row) for row in flow([p for p in kept if p.key in _RAN], level)] + _cache_rows(kept, level) + [joined(row) for row in flow(rest, level)]
+        return head + undone + body if head else body[:1] + undone + body[1:]
 
-    def row_width(row, level):
-        indent, units = row
-        width = indent
-        for i, (name, members, mode) in enumerate(units):
-            if mode == "head":
-                width += _text_width(header(name, members, level) + ":")
-            elif mode == "inline":
-                width += _text_width(header(name, members, level) + ": ") + joined_width(members, level)
-            else:
-                width += joined_width(members, level) + (3 if i else 0)
-        return width
+    def fits(out, loose):
+        return len(out) <= rows and all([_text_width(plain) <= room or (loose and " · " not in plain) for plain, _ in out])
 
-    def fits(packed, level):
-        return len(packed) <= rows and all([row_width(r, level) <= room for r in packed])
-
-    # Whole counts with every part, then without what counts nothing, then
-    # without internal too, then in thousands; the fewest rows that fit,
-    # the wholest words and the longest header among them.
-    no_zero = [p for p in parts if p.count or p.how == "held"]
-    no_internal = [p for p in no_zero if p.key != "internal"]
-    stages = [(parts, [0, 1]), (no_zero, [0, 1]), (no_internal, [0, 1, 2])]
+    # The fewest parts gone, then the wholest words; at the end every row
+    # fitting, else one part alone wider than its row.
+    start = memory["dropped"] if memory != None else 0
+    first_level = memory.get("level", 0) if memory != None else 0
     best = None
-    for kept, levels in stages:
-        for f in range(2):
-            for level in levels:
-                if short and level == 0:
-                    continue
-                form[0] = f
-                packed = pack(kept, level)
-                if fits(packed, level) and (best == None or len(packed) < len(best[1])):
-                    best = (level, packed, f)
+    for loose in (False, True):
+        for k in range(start, len(_DROP_ORDER) + 1):
+            kept = _drop(parts, k) or [p for p in parts if p.key == "failed"][:1]
+
+            # The headline whole at each level, then a piece to a row once it
+            # has shed its share and `cache `.
+            for level, apart in [(lv, False) for lv in range(first_level, 4)] + [(lv, True) for lv in range(max(2, first_level), 4)]:
+                out = layout(kept, level, apart, k)
+                if fits(out, loose):
+                    best = (k, level, kept, out)
+                    break
             if best != None:
                 break
         if best != None:
             break
     if best == None:
-        # Parts go in `_DROP_ORDER`, as few as will do (never fewer than
-        # went before at this size, `memory`); counts go to thousands
-        # before what says what happened, and the hits become their
-        # header's total before any goes.
-        start = memory["dropped"] if memory != None else 0
-        kept = parts
-        for loose in (False, True):
-            # Every row fitting, else one part alone wider than its row.
-            for k in range(start, len(_DROP_ORDER) + 1):
-                kept = _drop(parts, k) or [p for p in parts if p.key == "failed"][:1]
-                for level in ([1] if k < 3 else [1, 2, 3]):
-                    for f in range(2):
-                        form[0] = f
-                        packed = pack(kept, level, tight = True)
-                        if len(packed) <= rows and all([row_width(r, level) <= room or (loose and len(r[1]) == 1 and len(r[1][0][1]) == 1) for r in packed]):
-                            best = (level, packed, f)
-                            if memory != None:
-                                memory["dropped"] = k
-                            break
-                    if best != None:
-                        break
-                if best != None:
-                    break
-            if best != None:
-                break
-        if best == None:
-            form[0] = 1
-            best = (3, pack(kept, 3, tight = True)[:rows], 1)
-    level, packed, f = best
-    form[0] = f
+        kept = _drop(parts, len(_DROP_ORDER)) or parts
+        best = (len(_DROP_ORDER), 3, kept, layout(kept, 3, k = len(_DROP_ORDER))[:rows])
+    k, level, kept, out = best
     if memory != None:
-        for _, units in packed:
-            for _, members, _ in units:
-                for p in members:
-                    memory["widest"][p.key] = max(memory["widest"].get(p.key, 0), _text_width(_part_text(p, level)[0]))
-                    if p.key not in memory.setdefault("shown", []):
-                        memory["shown"].append(p.key)
-    out = []
-    for row in packed:
-        indent, units = row
-        drawn = level if row_width(row, level) <= room else 2
-        line = ""
-        for name, members, mode in units:
-            if mode != "parts":
-                # A group's header, its total, and on its row its parts.
-                line += _c("muted") + header(name, members, drawn) + ":" + _RESET
-                if mode == "inline":
-                    line += " " + " · ".join([_part_text(p, drawn)[1] for p in members])
-                continue
-            for p in members:
-                plain, drawn_text = _part_text(p, drawn)
-
-                # A part wider than the row is drawn alone, cut at the box.
-                if line and _text_width(_plain(line) + " · " + plain) > room - indent:
-                    break
-                line += (" · " if line else "") + drawn_text
-        out.append(" " * indent + line)
-    return out
+        memory["dropped"] = k
+        memory["level"] = level
+        for p in kept:
+            memory["widest"][p.key] = max(memory["widest"].get(p.key, 0), _text_width(_part_text(p, 2 if level >= 3 else 0)[0]))
+            if p.key not in memory.setdefault("shown", []):
+                memory["shown"].append(p.key)
+    return [drawn for _, drawn in out]
 
 def built(state: dict) -> bool:
     """Whether a build has started (or left anything to show): before one,

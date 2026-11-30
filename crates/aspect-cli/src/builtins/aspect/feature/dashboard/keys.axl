@@ -601,10 +601,9 @@ def help_rows(state: dict, width: int = 0) -> list:
 # overlay, a line each: the remainder's both words, whichever the build's
 # outcome draws, since `skipped` says what it holds beyond `up to date`.
 _ACTIONS_KEY = [
-    "  ran: ok + failed: actions executed this build",
+    "  N ran · H cache hits (P%): the Actions headline, what was executed (ok + failed) and what a cache gave (action cache + disk cache + remote cache), the hits' share of the actions; ~ while estimated",
     "█ ok: executed this build and succeeded, locally, sandboxed, in a worker or remotely",
     "╳ failed: executed this build and failed (test failures are under Tests)",
-    "  cache hits: action cache + disk cache + remote cache: actions whose results were reused",
     "▒ action cache: outputs Bazel's action cache on this machine said were still valid. Live, it is estimated (~)",
     "▓ disk cache / remote cache: outputs from the --disk_cache directory, or from the remote cache (including a remote executor's cached result)",
 ] + ["○ %s: %s" % (words, holds) for words, holds in _REMAINDER_LEGEND] + ["  " + _REMAINDER_NOTE] + [
@@ -612,8 +611,8 @@ _ACTIONS_KEY = [
     "▌ unclassified (at the end): done, but in no kind of Bazel's own counts (no execution log to tell them apart); rare",
     "  unclassified: Bazel counted these done but hasn't said how, ran or a cache hit; live they settle into a kind, and without every action's events (a remote cache, a --bes_backend, --dashboard:actions=failed) some stay (┈ on the bar)",
     "─ not done: running or pending",
-    "actions: what Bazel checked this build. Targets whose inputs didn't change are left out of this count, so it isn't the whole graph",
-    "%: cache hits ÷ actions; up to date and skipped ones are no hits, so a warm and a fresh server aren't comparable",
+    "N actions (the bar's count, its progress alone): what Bazel checked this build. Targets whose inputs didn't change are left out of this count, so it isn't the whole graph",
+    "P%: cache hits ÷ actions; up to date and skipped ones are no hits, so a warm and a fresh server aren't comparable",
     "The groups and parts don't overlap: they add up to the total actions.",
 ]
 

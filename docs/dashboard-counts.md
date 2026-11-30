@@ -69,16 +69,28 @@ with what makes up each (`action_lines`). Every part is in one unit, Bazel's
 actions.
 
 ```
-Actions  ran 8: █ 5 ok · ╳ 3 failed
-         cache hits 4:
-           ▒ 3 action cache · ▓ 1 disk cache
-         ○ 49 skipped · ░ 1 internal
+Actions  32 ran · 8,496 cache hits (99%)
+         █ 31 ok · ╳ 1 failed
+         ▒ 8,495 action cache
+         ▓     1 disk cache
+         ░ 31 internal
+```
+
+While the build runs:
+
+```
+Actions  2 ran · ~832 cache hits (~38%)
+         ─ 1 running · 3,073 pending
+         █ 1 ok · ╳ 1 failed
+         ▒ ~832 action cache
+         ░ 2 internal · 1,379 unclassified
 ```
 
 ### The total and the hit rate
 
-Once the build has ended with its `BuildMetrics`, the bar's label (and the
-build's folded row) says `N actions · H cache hits (P%)` (`actions_text`):
+The Actions headline says `N ran · H cache hits (P%)`, and once the build has
+ended with its `BuildMetrics`, the build's folded row `N actions · H cache hits
+(P%)` (`actions_text`); the bar's label says only `N actions`, its progress:
 
 - **N** is the done count of Bazel's last `[n / m]` (`build_progress`): the
   larger of the last count a `progress` event carried and the last a frame read
@@ -126,19 +138,25 @@ Each failed action counts once, as `failed`:
   `test.log`). Without it, the failures not taken from `internal` come out of
   `ok`, then `disk`, then `remote`.
 
-The parts come in two groups, each headed by its total, then the rest: `ran N: █
-ok · ╳ failed`, `cache hits N: ▒ action cache · ▓ disk cache · remote cache`,
-then `○`, `░`, `▌ unclassified` (at the end), `unclassified` (live) and `─ N
-running · M pending`. A group with one part drops its header and the part says
-the group's meaning (`█ 5,697 ran`, live `▒ ~2,869 action cache hits`); at the
-end the cache hits keep theirs (`cache hits 2,869: ▒ 2,869 action cache`). A
-cache is shown only where it has hits, the action cache too; `▓` is drawn once,
-before the first of the disk and remote caches. The live `unclassified` has no
-glyph on its row. Where the rows have no room, the parts that count nothing and
-`internal` go first, then parts go in `_DROP_ORDER` (`other`, `pending`, the
-hits folded to `▒ N cache hits`, then the hits, `running`, `unclassified`, `ok`,
-`skipped`); `failed` never goes, and no part is cut but one wider than a whole
-row.
+The rows start with a headline, `N ran · H cache hits (P%)` (`_headline`): what
+ran (ok and failed) and what a cache gave, from the split, a count of none left
+out, one hit `1 cache hit`; `P` is `hit_percent`, and live, with the action
+cache estimated, the hits and their share are `~` and muted (`~832 cache hits
+(~38%)`). While the build runs, `─ N running · M pending` is the second row.
+Then `█ ok · ╳ failed` on a row, a row for each cache kind with hits (one kind
+too) with its own glyph and its count right-aligned with the others'
+(`_cache_rows`: `▒ 8,495 action cache`, `▓     1 disk cache`, `▓ 1,204 remote
+cache`), then `○`, `░`, `▌ unclassified` (at the end) and `unclassified` (live,
+no glyph), as many to a row as fit. Every row starts at the value's column;
+there is no lead-in and no indented row. With nothing that ran or hit, the first
+row is whichever parts there are. Where the rows are too wide, the headline
+sheds `(P%)`, then `cache ` (`32 ran · 8,496 hits`), then counts go to
+thousands; a headline still too wide goes a piece to a row, and a row too wide a
+part to a row. Where there are too few rows, parts go in `_DROP_ORDER` (what
+counts nothing, `internal`, `other`, `pending`, then the cache rows fold into
+the headline's total, then the hits go from it, `running`, `unclassified`, `ok`
+with the headline's what ran, `skipped`); `failed` never goes, and no part is
+cut but one wider than a whole row.
 
 Parts that add up to more than N are shown as counted, never cut to fit, and
 `○` is then 0. [Known limits](#known-limits) says when that happens.
@@ -430,16 +448,24 @@ Details lays the build out as the Aspect Web UI's Details tab does, from its
 events and nothing else (`details_lines`): `BuildFinished`'s status and exit
 code, `BuildStarted`'s uuid, start time, version, command, directories and
 server pid, the end time and the elapsed time between them, the target patterns
-(from the `pattern_expanded` events' ids), the workspace status and build
-metadata, `OptionsParsed`'s explicit command line, and its parsed startup and
-command options that an rc file or the CLI gave, each a plain flag (`_given`):
-one on the command line the CLI ran Bazel with, or one whose source in Bazel's
-canonical command line is the CLI's (`client`, `command line`) or an rc file's
-path. Those Bazel set itself are left out: a `default`, a `module resolution`,
-its launcher's, and one with no source there, whose canonical form is other text
-(`--client_debug=false` for `--noclient_debug`). Each list is matched from its
-end, an option taking the last entry with its text still untaken, as Bazel
-lists an option set twice that takes one value once.
+(from the `pattern_expanded` events' ids, each once, in the order Bazel was
+given them, an Aborted event's for one that failed to expand with the rest), the
+workspace status and build metadata, the explicit command line as one line a
+shell reads back (`_command_line`: `bazel`, `OptionsParsed`'s explicit startup
+options, the command, the patterns, its explicit command options, redacted and
+quoted; the options before `--` and the patterns after it where one starts with
+`-`, as the CLI passed them, and no patterns beside a `--target_pattern_file`),
+wrapped in the pane and copied whole (the CLI's BEP flags are in it twice, as it
+passes them before the caller's flags, which a Bazel 7 or 8 that stops at an
+unknown flag still reads, and again after, where they win), and its parsed
+startup and command options that an rc file or the CLI gave, each a plain flag
+(`_given`): one on the command line the CLI ran Bazel with, or one whose source
+in Bazel's canonical command line is the CLI's (`client`, `command line`) or an
+rc file's path. Those Bazel set itself are left out: a `default`, a `module
+resolution`, its launcher's, and one with no source there, whose canonical form
+is other text (`--client_debug=false` for `--noclient_debug`). Each list is
+matched from its end, an option taking the last entry with its text still
+untaken, as Bazel lists an option set twice that takes one value once.
 
 ## Known limits
 

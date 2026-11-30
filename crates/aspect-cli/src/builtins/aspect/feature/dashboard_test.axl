@@ -106,6 +106,7 @@ link_spans = dashboard_pointer.link_spans
 open_in_editor = dashboard_pointer.open_in_editor
 open_link = dashboard_pointer.testonly_open_link
 open_peek = dashboard_pointer.testonly_open_peek
+peek_pieces = dashboard_pointer.peek_pieces
 opens = dashboard_pointer.testonly_opens
 help_rows = dashboard_keys.help_rows
 KEYS = dashboard_keys.testonly_KEYS
@@ -343,6 +344,48 @@ def _details(ctx):
     line = lines[lines.index("Explicit command line") + 1]
     _eq("the explicit command line, one line", line, "  bazel '--output_base=/tmp/my base' build //a/... '//b:c d' --keep_going " + shell_quote(bazel.redact_flags([secret])[0]) + " '--test_arg=$HOME;x'")
     _eq("its secret redacted", "abc" in line, False)
+
+    # A pattern that starts with `-` puts the patterns after `--`, the
+    # options before, as the CLI passed them; a `--target_pattern_file`
+    # leaves them out, as Bazel takes them from it.
+    command = lambda patterns, explicit: [l for l in [_visible(r) for r in details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = dict(inv, patterns = patterns, options_parsed = struct(startup_options = [], explicit_startup_options = [], cmd_line = [], explicit_cmd_line = explicit))))] if l.startswith("  bazel ")][0]
+    _eq("patterns as given, before the options", command(["//mix:pass", "//mix:c"], ["--keep_going"]), "  bazel build //mix:pass //mix:c --keep_going")
+    _eq("a negative pattern: the patterns after --", command(["//mix:pass", "-//mix:bad"], ["--keep_going"]), "  bazel build --keep_going -- //mix:pass -//mix:bad")
+    _eq("a pattern file: no patterns", command(["//mix:pass"], ["--target_pattern_file=/t.txt"]), "  bazel build --target_pattern_file=/t.txt")
+
+    # Each pattern once, in the order Bazel was given them, an Aborted
+    # event's for one that failed to expand counted with the rest.
+    expanded = _screen(ctx, ["x"], building = False, ended = True, pages = [])
+    for event in [
+        struct(kind = "pattern_expanded", id = struct(pattern = ["//nope:x"]), payload = struct(), payload_kind = "aborted"),
+        struct(kind = "pattern_expanded", id = struct(pattern = ["//mix:c", "//nope:x"]), payload = struct()),
+    ]:
+        failure_records.collect_event(expanded, event)
+    _eq("each pattern once, as given", expanded["inv"]["patterns"], ["//mix:c", "//nope:x"])
+    expanded["inv"]["build_started"] = struct(command = "build")
+    _eq("the Pattern row too", [_visible(r) for r in details_lines(expanded) if "Pattern " in _visible(r)], ["  Pattern                 //mix:c //nope:x"])
+
+    # A line longer than the pane goes on in rows of it, each past the
+    # first marked to go on from the one above.
+    long_flags = ["--define=k%d=%s" % (i, "v" * 20) for i in range(12)]
+    wide = dict(inv, patterns = ["//..."], options_parsed = struct(startup_options = [], explicit_startup_options = [], cmd_line = [], explicit_cmd_line = long_flags))
+    rows = details_lines(_screen(ctx, ["x"], building = False, ended = True, pages = [], inv = wide), 60)
+    at = rows.index(_role("heading") + "Explicit command line" + theme.reset) + 1
+    wrapped = [r for r in rows[at:] if r == rows[at] or r.startswith("\x00+")]
+    _eq("the command line wrapped to the pane", (len(wrapped) > 2, [text_width(r.removeprefix("\x00+")) <= 60 for r in wrapped] == [True] * len(wrapped)), (True, True))
+    _eq("its rows join to the one line", "".join([r.removeprefix("\x00+")[2:] for r in wrapped]), "bazel build //... " + " ".join(long_flags))
+
+    # Drawn in the tab, a drag across its rows copies the one line, no
+    # newline or indent between them.
+    copied = []
+    tab = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = wide, tab = "details", mouse = True, counts = dict(new_counts(), configured = 1), ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
+    frame = _visible(render(tab, 64, 60)).split("\n")
+    first = [i for i, r in enumerate(frame) if "bazel build //..." in r][0]
+    last = first + len(wrapped) - 1
+    on_key(tab, "mouse-press:4:%d" % first, 10)
+    on_key(tab, "mouse-drag:61:%d" % last, 10)
+    on_key(tab, "mouse-release:61:%d" % last, 10)
+    _eq("a copy of the wrapped command line the line whole", copied[-1][1][0], "bazel build //... " + " ".join(long_flags))
 
     # The events kept for it: the target patterns, from their events' ids,
     # and the canonical command line alone of the three.
@@ -1114,7 +1157,7 @@ def _impl(ctx: TaskContext) -> int:
         count_event(kept["counts"], "test_summary", struct(label = label), struct(overall_status = "passed"))
     kept["progress"] = ["[5 / 9] 2 actions running"]
     drawn = _visible(render(kept, 140, 30))
-    for want in ["Actions  █ 1 ran", "▓ 1 remote cache hits", "3 unclassified", "─ 2 running · 2 pending", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
+    for want in ["Actions  1 ran · 1 cache hit (20%)", "         ─ 2 running · 2 pending", "         █ 1 ok", "         ▓ 1 remote cache", "         3 unclassified", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
         if want not in drawn:
             fail("render: %r should be drawn:\n%s" % (want, drawn))
     _eq("no spawns row in Results", ("spawns" in drawn, "test runs" in drawn, "Cached " in drawn), (False, False, False))
@@ -1123,7 +1166,7 @@ def _impl(ctx: TaskContext) -> int:
     many["counts"]["log_kinds"] = {"ran": 1394, "disk": 58, "remote": 0}
     shown = _visible(render(many, 140, 30))
     _eq("counts with thousands separators", ["12,345 configured" in shown, "12,000 built" in shown], [True, True])
-    _eq("whole counts, what runs and is pending too", ["█ 1,394 ran" in shown, "▓ 58 disk cache hits" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
+    _eq("whole counts, what runs and is pending too", ["1,394 ran · 58 cache hits (2%)" in shown, "▓ 58 disk cache" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
     many["counts"].update(test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 9, tests_failed = 6)
     _eq("the Tests row's cached count", "Tests    9 passed, 6 failed (9 cached)" in _visible(render(many, 140, 30)), True)
     _eq("no part there is none of", ("Tests    9 passed (9 cached)  " in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)), "0 failed" in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)).split("Tests")[1].split("\n")[0]), (True, False))
@@ -2368,6 +2411,7 @@ def _impl(ctx: TaskContext) -> int:
     on_key(peek, "mouse-release:55:%d" % (top + 2), 10)
     _eq("a copy of the wrapped rows the line whole", copied[-1][1][0].endswith("x" * 120 + " THE_END"), True)
     _eq("no gutter in the middle", "x " in copied[-1][1][0].partition("line 1: ")[2].rstrip(" THE_END"), False)
+    _eq("a line past 99999: its rows at its own code's column", [p for p, _ in peek_pieces("  123456  " + "z" * 30, 20)], ["  123456  zzzzzzzzzz", "          zzzzzzzzzz", "          zzzzzzzzzz"])
     on_key(peek, "w", 10)
     rows = [r for r in _visible(render(peek, 60, 24)).split("\n") if "x" * 10 in r]
     _eq("w cuts it", (len(rows), rows[0].rstrip(" │\r").endswith("…"), "THE_END" in _visible(render(peek, 60, 24))), (1, True, False))
@@ -2869,10 +2913,10 @@ def _impl(ctx: TaskContext) -> int:
         action_cache_statistics = struct(hits = 7000, misses = 1204),
     ))})
     fold_build(ran, 0)
-    _eq("a folded build: its actions as the bar says them", "8,204 actions · 8,000 cache hits (98%)" in _visible(build_row(ran["builds"][0], 100)), True)
+    _eq("a folded build: its actions and their cache hits", "8,204 actions · 8,000 cache hits (98%)" in _visible(build_row(ran["builds"][0], 100)), True)
     ran.update(building = False, ended = True, progress = [])
     rows = _visible(render(ran, 140, 30)).split("\n")
-    _eq("on the bar only, not in the finished header", (rows[0].rstrip(" \r").endswith("0s"), rows[1].rstrip(" \r").endswith("8,204 actions · 8,000 cache hits (98%)")), (True, True))
+    _eq("on the bar only, its progress alone, not in the finished header", (rows[0].rstrip(" \r").endswith("0s"), rows[1].rstrip(" \r").endswith(" 8,204 actions")), (True, True))
 
     # The finished screen stays, saying how to leave, its verdict first.
     finished = _screen(ctx, ["x"], ended = True, verdict = False)

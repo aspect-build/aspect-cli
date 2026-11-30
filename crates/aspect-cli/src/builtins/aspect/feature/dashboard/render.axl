@@ -79,7 +79,7 @@ _tips_count = dashboard_view.tips_count
 _hover_colour = dashboard_pointer.hover_colour
 _peek_paint = dashboard_pointer.peek_paint
 _peek_pieces = dashboard_pointer.peek_pieces
-_PEEK_GUTTER = dashboard_pointer.PEEK_GUTTER
+_peek_gutter = dashboard_pointer.peek_gutter
 _selection_colour = dashboard_pointer.selection_colour
 _link_at = dashboard_pointer.link_at
 _link_marks = dashboard_pointer.link_marks
@@ -318,10 +318,10 @@ def _box_bottom(width: int) -> str:
     return _c("border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
 
 def build_row(build: dict, cols: int) -> str:
-    """A folded build's row: its verdict, command, its actions as the
-    finished bar says them (`actions_text`: from its `BuildMetrics`, else
-    the last count Bazel drew), failures and time, muted but for the
-    counts' colours."""
+    """A folded build's row: its verdict, command, its actions and their
+    cache hits (`actions_text`: from its `BuildMetrics`, else the last
+    count Bazel drew), failures and time, muted but for the counts'
+    colours."""
     mark = (_c("verdict.success") + "✓") if build["ok"] else (_c("verdict.failure") + "✗")
     parts = [build["command"]]
     if build.get("actions"):
@@ -366,8 +366,7 @@ def _header(state: dict, cols: int, bar: bool) -> str:
 # The Results pane's widths by the screen's (`_results_width`): `_WIDEST`
 # from `_WIDEST_FROM_COLS` columns, else at most `_WIDE`; at least
 # `_ROOMY` from `_ROOMY_FROM_COLS` columns, `_NARROW` from
-# `_NARROW_FROM_COLS`, half the screen under that. Under
-# `_SHORT_UNDER_COLS` columns its Actions rows use short words.
+# `_NARROW_FROM_COLS`, half the screen under that.
 _WIDEST_FROM_COLS = 140
 _WIDEST = 46
 _WIDE = 44
@@ -375,7 +374,6 @@ _ROOMY_FROM_COLS = 80
 _ROOMY = 39
 _NARROW_FROM_COLS = 70
 _NARROW = 32
-_SHORT_UNDER_COLS = 100
 
 def _results_width(cols: int) -> int:
     """The Results pane's width on a screen `cols` wide: a third of it,
@@ -500,7 +498,7 @@ def _top(state: dict, cols: int, rows: int) -> list:
     for _ in range(most + 4):
         room_now = right_w - 5 if apart else right_w - 4 - len(lead)
         rows_now = max(1, most - 1) if apart else most
-        actions_rows = _action_results(split, room_now, rows_now, short = cols < _SHORT_UNDER_COLS, memory = None if split["final"] or view.get("older") else _actions_memory(state, room_now, rows_now, pane))
+        actions_rows = _action_results(split, room_now, rows_now, memory = None if split["final"] or view.get("older") else _actions_memory(state, room_now, rows_now, pane))
         if apart and actions_rows:
             actions_rows = [""] + actions_rows
         wanted = len(summary) + len(actions_rows) + len(tests_rows) + (1 if critical != None else 0)
@@ -780,8 +778,9 @@ def render(state: dict, cols: int, rows: int) -> str:
             pieces = rows_of(line) if wrapping else [(line, 0)]
             if start + i == view.get("marked"):
                 marked_row = len(drawn)
+            gutter = _peek_gutter(line)
             for j, (piece, at) in enumerate(pieces):
-                drawn.append((piece, _peek_paint(" " * _PEEK_GUTTER + _slice_escaped(hl, at, body_w - _PEEK_GUTTER) if j else hl), False, None, _PEEK_GUTTER if j else False))
+                drawn.append((piece, _peek_paint(" " * gutter + _slice_escaped(hl, at, body_w - gutter) if j else hl), False, None, gutter if j else False))
                 drawn_at.append(start + i)
             continue
         if not wrapping:
@@ -1020,18 +1019,41 @@ def _canonical_section(inv: dict, label: str) -> list:
             return [(str(bes_get(o, "combined_form", "") or ""), str(bes_get(o, "source", "") or "")) for o in options]
     return []
 
-def details_lines(state: dict) -> list:
+# Marks a row that goes on from the one above it, its leading cells
+# (`_WRAP_INDENT`) not its text, for `_tab_pane` to tell a copy (`continued`).
+_CONTINUED = "\x00+"
+
+_WRAP_INDENT = 2
+
+def _command_line(inv: dict, started, explicit_startup: list, explicit: list) -> str:
+    """The explicit command line as one line a shell reads back: `bazel`,
+    its explicit startup options, the command, the target patterns, its
+    explicit command options, each redacted and quoted where a shell would
+    read it otherwise; the options before `--` and the patterns after it
+    where one starts with `-`, as the CLI passed them, and no patterns
+    beside a `--target_pattern_file`, which Bazel takes them from."""
+    patterns = inv.get("patterns", [])
+    if [f for f in explicit if f.startswith("--target_pattern_file")]:
+        patterns = []
+    words = ["bazel"] + bazel.redact_flags(explicit_startup) + [str(bes_get(started, "command", "") or "")]
+    options = bazel.redact_flags(explicit)
+    if [p for p in patterns if p.startswith("-")]:
+        words += options + ["--"] + patterns
+    else:
+        words += patterns + options
+    return " ".join([shell_quote(w) for w in words if w])
+
+def details_lines(state: dict, width: int = 0) -> list:
     """The Details tab, laid out as the Aspect Web UI lays out an
     invocation's details, from the build's events, what they hold and
     nothing else: the invocation (`BuildFinished`'s status and exit code,
     `BuildStarted`'s uuid, times, version, command and directories, the
     patterns' events' targets, the result pages), its workspace status and
-    build metadata, the explicit command line as one shell line (`bazel`,
-    its explicit startup options, the command, the target patterns, its
-    explicit command options, each quoted where a shell would read it
-    otherwise), and the parsed startup and command options an rc file or
-    the CLI gave (`_given`), not those Bazel set itself. Flags and values
-    that may hold a secret are redacted."""
+    build metadata, the explicit command line as one shell line
+    (`_command_line`, wrapped to `width` cells, its rows past the first
+    `_CONTINUED`), and the parsed startup and command options an rc file
+    or the CLI gave (`_given`), not those Bazel set itself. Flags and
+    values that may hold a secret are redacted."""
     inv = state.get("inv", {})
     started = inv.get("build_started")
     finished = inv.get("build_finished")
@@ -1070,8 +1092,9 @@ def details_lines(state: dict) -> list:
     explicit_startup = [str(f) for f in (bes_get(options, "explicit_startup_options") or [])]
     explicit = [str(f) for f in (bes_get(options, "explicit_cmd_line") or [])]
     if explicit_startup or explicit or inv.get("patterns"):
-        words = ["bazel"] + bazel.redact_flags(explicit_startup) + [str(bes_get(started, "command", "") or "")] + inv.get("patterns", []) + bazel.redact_flags(explicit)
-        out += ["", _c("heading") + "Explicit command line" + _RESET, "  " + " ".join([shell_quote(w) for w in words if w])]
+        line = _command_line(inv, started, explicit_startup, explicit)
+        pieces = [piece for piece, _ in _wrap_line(line, width - _WRAP_INDENT)] if width > _WRAP_INDENT else [line]
+        out += ["", _c("heading") + "Explicit command line" + _RESET] + [("" if i == 0 else _CONTINUED) + " " * _WRAP_INDENT + piece for i, piece in enumerate(pieces)]
     startup = _given([str(f) for f in (bes_get(options, "startup_options") or [])], explicit_startup, _canonical_section(inv, "startup options"))
     cmd_line = _given([str(f) for f in (bes_get(options, "cmd_line") or [])], explicit, _canonical_section(inv, "command options"))
     if startup or cmd_line:
@@ -1099,15 +1122,22 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
         title = "Actions with output · ↑↓ choose · Enter show its log" if state.get("list") == "actions" else "↑↓ choose · Enter log · ^O " + ("one" if state.get("expand_failures") else "all")
     else:
         view = _build_view(state)
-        lines = metrics_lines(view) if tab == "metrics" else details_lines(view)
+        lines = metrics_lines(view) if tab == "metrics" else details_lines(view, width)
         top = min(state.get("tab_scroll", 0), max(0, len(lines) - log_h))
         state["tab_scroll"] = top
         lines = lines[top:]
         title = "↑↓ scroll" if len(lines) > log_h or top else ""
     out.append(tab_top(state, title, cols, len(out)))
     state["pane"] = (len(out), len(out) + log_h - 1)
+
+    # A wrapped line's rows past the first go on from the one above, for
+    # a copy to join them again without their indent.
+    state["continued"] = {}
     for i in range(log_h):
         line = lines[i] if i < len(lines) else ""
+        if line.startswith(_CONTINUED):
+            line = line[len(_CONTINUED):]
+            state["continued"][len(out)] = _WRAP_INDENT
         visible = _text_width(_plain(line))
         if visible > width:
             out.append(_box_row(_plain(line), cols))

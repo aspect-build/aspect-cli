@@ -289,7 +289,9 @@ def collect_event(state: dict, event) -> None:
     Failures list read it, the same in the plain console, the Dashboard and
     the replay test: the invocation's own events (`_INVOCATION_KINDS`; the
     canonical command line, `canonical_command_line`, and the target
-    patterns, `patterns`, from their events' ids), the counts
+    patterns, `patterns`, from their events' ids, each once, in the order
+    Bazel was given them: an Aborted event's for a pattern that failed
+    after those of the event naming them all), the counts
     (`count_event`), the failures (`note_event`) and the root causes
     (`note_blocked`). An event is Aborted when its payload is (the fake
     events of the tests say so as `payload_kind`)."""
@@ -301,7 +303,11 @@ def collect_event(state: dict, event) -> None:
     elif kind == "structured_command_line" and str(bes_get(payload, "command_line_label", "") or "") == "canonical":
         state["inv"]["canonical_command_line"] = payload
     elif kind == "pattern_expanded":
-        state["inv"]["patterns"] = state["inv"].get("patterns", []) + [str(p) for p in (bes_get(event_id, "pattern") or [])]
+        given = [str(p) for p in (bes_get(event_id, "pattern") or [])]
+        bucket = "patterns_aborted" if aborted else "patterns_given"
+        state["inv"][bucket] = state["inv"].get(bucket, []) + [p for p in given if p not in state["inv"].get(bucket, [])]
+        named = state["inv"].get("patterns_given", [])
+        state["inv"]["patterns"] = named + [p for p in state["inv"].get("patterns_aborted", []) if p not in named]
     count_event(state["counts"], kind, event_id, payload, aborted)
     note_event(state, kind, event_id, payload, aborted)
     note_blocked(state, event)

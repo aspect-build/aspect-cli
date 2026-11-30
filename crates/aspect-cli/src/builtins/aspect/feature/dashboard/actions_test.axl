@@ -278,7 +278,7 @@ def _actions_tests(ctx):
         runner_payload = struct(success = False, type = "TestRunner", stderr = None, stdout = None, failure_detail = struct(message = "Sharding requested"))
         count_event(warm["counts"], "action_completed", runner_id, runner_payload)
     _eq("a warm rerun: the cleaned keys are the hits, the parts Bazel's count", _split_of(action_split(warm)), dict(done = 13, total = 13, ran = 5, local = 4, internal = 1, failed = 3))
-    _eq("its cache hits: the action cache's", [_visible(r) for r in action_results(action_split(warm), 200)], ["ran 8: █ 5 ok · ╳ 3 failed", "cache hits 4: ▒ 4 action cache", "░ 1 internal"])
+    _eq("its cache hits: the action cache's", [_visible(r) for r in action_results(action_split(warm), 200)], ["8 ran · 4 cache hits (31%)", "█ 5 ok · ╳ 3 failed", "▒ 4 action cache"])
 
     # Final: BuildMetrics' exact split, as real builds gave it. A large one:
     # 2,000 genrules failed (Failures lists each), 611 action cache hits.
@@ -399,7 +399,7 @@ def _actions_tests(ctx):
         _fail_event(cut, "Genrule:remote_execution:CAPABILITIES_QUERY_FAILURE", i)
     split = action_split(cut)
     _eq("cut short: the known failures", [split[k] for k in ("final", "ran", "unclassified", "failed", "done")], [False, 0, 1, 3, 4])
-    _eq("drawn as failed", [_visible(r) for r in action_results(split, 60)], ["╳ 3 failed · 1 unclassified"])
+    _eq("drawn as failed", [_visible(r) for r in action_results(split, 60)], ["3 ran", "╳ 3 failed", "1 unclassified"])
     _eq("and on the bar", "╳" in _visible(action_bar(split, 40)), True)
     _eq("not while it runs", action_split(dict(cut, building = True, progress = ["[4 / 4] no actions running"]))["failed"], 0)
 
@@ -443,12 +443,12 @@ def _actions_tests(ctx):
             fresh = action_split(half)
             _eq("a fresh gap is done but unclassified", [fresh[k] for k in ("ran", "disk", "internal", "failed", "local", "unclassified", "done", "total")], [0, 10, 1, 0, 0, 9, 20, 30])
             _eq("the parts: unclassified, Bazel's running, the rest truly pending", [(p.words, p.count) for p in action_parts(fresh) if p.count], [("disk cache", 10), ("internal", 1), ("unclassified", 9), ("running", 3), ("pending", 7)])
-            _eq("dimmed, after the hits, before running", [_visible(r) for r in action_results(fresh, 90, 2)], ["▓ 10 disk cache hits · ░ 1 internal · 9 unclassified · ─ 3 running · 7 pending"])
+            _eq("what runs under the headline, the hits a row of their own", [_visible(r) for r in action_results(fresh, 90, 8)], ["10 cache hits (50%)", "─ 3 running · 7 pending", "▓ 10 disk cache", "░ 1 internal · 9 unclassified"])
             _eq("on the bar, done", [_visible(action_bar(fresh, 30)).count(g) for g in ("┈", "─")], [9, 10])
     told = action_split(half)
     _eq("part told: what outlasted a count the action cache's", [told[k] for k in ("ran", "disk", "internal", "failed", "local", "unclassified", "done", "estimated")], [0, 10, 1, 0, 9, 1, 21, True])
-    _eq("estimated, muted, `~`", [_visible(r) for r in action_results(told, 90)], ["cache hits ~19: ▒ ~9 action cache · ▓ 10 disk cache", "░ 1 internal · 1 unclassified · ─ 3 running · 6 pending"])
-    _eq("the estimate", "▒ ~9 action cache" in _visible(action_results(told, 90)[0]), True)
+    _eq("estimated, muted, `~`", [_visible(r) for r in action_results(told, 90, 8)], ["~19 cache hits (~90%)", "─ 3 running · 6 pending", "▒ ~9 action cache", "▓ 10 disk cache", "░ 1 internal · 1 unclassified"])
+    _eq("the estimate, its share too", ("~19 cache hits (~" in _visible(action_results(told, 90, 8)[0]), _role("muted") + "~19 cache hits" in action_results(told, 90, 8)[0]), (True, True))
     _eq("a hit-less live cache hidden", "remote" in _visible(" ".join(action_results(told, 90))), False)
     total = 0
     for p in action_parts(told):
@@ -653,36 +653,84 @@ def _actions_tests(ctx):
     # at 60 the hits on a row of their own after ran and failed, internal
     # last; whole counts unless nothing else fits, then the whole row's.
     measured = dict(final, ran = 5705, local = 2836, disk = 300, remote = 12, internal = 33, failed = 4, other = 0, done = 8890, total = 8890)
-    _eq("at 100 columns: a group on its row, the rest after", [_visible(r) for r in action_results(measured, 89, 2)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache"])
-    _eq("under 100, the same words", [_visible(r) for r in action_results(measured, 79, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache", "░ 33 internal"])
-    _eq("narrower, past three rows, the hits as their total", [_visible(r) for r in action_results(measured, 49, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "▒ 3,148 hits"])
-    _eq("the hits' parts under their header", [_visible(r) for r in action_results(measured, 59, 3, short = True)], ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache"])
-    _eq("in Results at 100 columns: every group under its header, as many parts to a row as fit", [_visible(r) for r in action_results(measured, 26, 6, short = True)], ["ran 5,709:", "  █ 5,705 ok · ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache", "  ▓ 300 disk cache", "  12 remote cache"])
-    _eq("short of rows, the hits become their total", [_visible(r) for r in action_results(measured, 26, 4, short = True)], ["ran 5,709:", "  █ 5,705 ok · ╳ 4 failed", "▒ 3,148 hits"])
-    _eq("one part to a row where narrower", [_visible(r) for r in action_results(measured, 22, 8, short = True)], ["ran 5,709:", "  █ 5,705 ok", "  ╳ 4 failed", "cache hits 3,148:", "  ▒ 2,836 action cache", "  ▓ 300 disk cache", "  12 remote cache", "░ 33 internal"])
+
+    # The Actions rows as designed, at the 140-column Results' room: the
+    # headline (what ran, then the cache hits and their share, `~` live),
+    # what runs under it while the build runs, ok and failed, a cache kind
+    # to a row with its digits in one column (one kind too), then the rest.
+    designed = dict(done = 0, total = 0, more = False, counted = True, known = True, final = True, estimated = False, ran = 0, local = 0, disk = 0, remote = 0, internal = 0, other = 0, failed = 0, skipped = 0, unclassified = 0, failed_build = True, running = False, running_now = 0, remainder = "skipped")
+    for name, split, want in [
+        ("a failed build", dict(designed, ran = 31, failed = 1, local = 8495, disk = 1, internal = 31, done = 8559, total = 8559), [
+            "32 ran · 8,496 cache hits (99%)",
+            "█ 31 ok · ╳ 1 failed",
+            "▒ 8,495 action cache",
+            "▓     1 disk cache",
+            "░ 31 internal",
+        ]),
+        ("every kind", dict(designed, ran = 409, failed = 3, local = 2836, disk = 300, remote = 1204, skipped = 49, internal = 33, other = 7, done = 4841, total = 4841), [
+            "412 ran · 4,340 cache hits (90%)",
+            "█ 409 ok · ╳ 3 failed",
+            "▒ 2,836 action cache",
+            "▓   300 disk cache",
+            "▓ 1,204 remote cache",
+            "○ 49 skipped · ░ 33 internal",
+            "▌ 7 unclassified",
+        ]),
+        ("live", dict(designed, final = False, running = True, failed_build = False, ran = 1, failed = 1, local = 832, estimated = True, internal = 2, unclassified = 1379, running_now = 1, done = 2215, total = 5289), [
+            "2 ran · ~832 cache hits (~38%)",
+            "─ 1 running · 3,073 pending",
+            "█ 1 ok · ╳ 1 failed",
+            "▒ ~832 action cache",
+            "░ 2 internal · 1,379 unclassified",
+        ]),
+    ]:
+        _eq("designed: %s" % name, [_visible(r) for r in action_results(split, 33, 8)], want)
+    _eq("the headline what ran first, then the hits; a count of none left out", [_visible(r) for r in action_results(dict(designed, local = 5, internal = 1, done = 6, total = 6), 33, 8)][0], "5 cache hits (83%)")
+    _eq("nothing ran or hit: the first row its parts", [_visible(r) for r in action_results(dict(designed, failed_build = False, internal = 3, done = 3, total = 3), 33, 8)], ["░ 3 internal"])
+
+    # The Actions rows of a real build at each Results room: the headline
+    # whole (its share at the end), then a cache kind to a row, their
+    # counts in one column; where narrower, the headline sheds its share,
+    # then `cache `, then goes a piece to a row with counts in thousands;
+    # short of rows, the cache rows fold into its total first, after what
+    # the drop order takes before. Every row at the value's column.
+    every_row = ["5,709 ran · 3,148 cache hits (35%)", "█ 5,705 ok · ╳ 4 failed", "▒ 2,836 action cache", "▓   300 disk cache", "▓    12 remote cache", "░ 33 internal"]
+    for room, rows, want in [
+        (35, 8, every_row),
+        (89, 8, every_row),
+        (26, 8, ["5,709 ran · 3,148 hits"] + every_row[1:]),
+        (26, 4, ["5,709 ran · 3,148 hits", "█ 5,705 ok · ╳ 4 failed"]),
+        (19, 8, ["5.7k ran", "3.1k hits", "█ 5.7k ok", "╳ 4 failed", "▒ 2.8k action cache", "▓  300 disk cache", "▓   12 remote cache", "░ 33 internal"]),
+        (19, 5, ["5,709 ran", "3,148 hits", "█ 5,705 ok", "╳ 4 failed"]),
+    ]:
+        _eq("a real build's Actions rows at %d cells, %d rows" % (room, rows), [_visible(r) for r in action_results(measured, room, rows)], want)
+    _eq("no lead-in and no indent", [r for room in (89, 26, 19) for r in action_results(measured, room, 8) if r.startswith(" ") or ":" in _visible(r)], [])
     for room in range(26, 90):
-        _eq("no row wider than %d" % room, [text_width(_visible(r)) <= room for r in action_results(measured, room, 4, short = room < 80)], [True for r in action_results(measured, room, 4, short = room < 80)])
+        _eq("no row wider than %d" % room, [text_width(_visible(r)) <= room for r in action_results(measured, room, 4)], [True for r in action_results(measured, room, 4)])
 
     # Out of room (Results at 60 columns, 17 cells, five rows): internal
     # goes first, then a cache with no hits, then counts in thousands, then
     # whole parts; ran, failed, skipped, the hits' total and what is not
     # done stay, and nothing is cut in half.
     jammed = dict(measured, ran = 30, local = 0, disk = 0, remote = 0, failed = 5, skipped = 10, internal = 1, done = 46, total = 46, remainder = "skipped")
-    got = [_visible(r) for r in action_results(jammed, 17, 5, short = True)]
+    got = [_visible(r) for r in action_results(jammed, 17, 5)]
 
-    # Short terminals: the drop order, failed last.
+    # Short terminals: the drop order, failed last; the headline's what
+    # ran goes with ok, so failed keeps a row.
     probe = dict(done = 0, total = 0, more = False, counted = True, known = True, final = True, estimated = False, ran = 0, local = 0, disk = 0, remote = 0, internal = 0, other = 0, failed = 0, skipped = 0, unclassified = 0, failed_build = True, running = False, running_now = 0, published = True)
     zero = dict(probe, done = 32, total = 32, failed = 16, skipped = 15, internal = 1)
     big9 = dict(probe, done = 9301, total = 9301, ran = 5705, local = 2836, disk = 300, failed = 4, skipped = 411, internal = 33)
     for split, room, rows, want in [
         (zero, 13, 2, ["╳ 16 failed", "○ 15 skipped"]),
-        (zero, 30, 1, ["╳ 16 failed · ○ 15 skipped"]),
-        (zero, 60, 1, ["╳ 16 failed · ○ 15 skipped · ░ 1 internal"]),
+        (zero, 30, 1, ["╳ 16 failed"]),
+        (zero, 60, 1, ["╳ 16 failed"]),
+        (zero, 60, 3, ["16 ran", "╳ 16 failed", "○ 15 skipped · ░ 1 internal"]),
         (big9, 13, 2, ["╳ 4 failed", "○ 411 skipped"]),
-        (big9, 30, 1, ["╳ 4 failed · ○ 411 skipped"]),
-        (big9, 35, 2, ["ran 5,709: █ 5,705 ok · ╳ 4 failed", "▒ 3,136 hits · ○ 411 skipped"]),
+        (big9, 30, 1, ["╳ 4 failed"]),
+        (big9, 35, 2, ["╳ 4 failed", "○ 411 skipped"]),
+        (big9, 35, 4, ["5,709 ran · 3,136 cache hits (34%)", "█ 5,705 ok · ╳ 4 failed", "○ 411 skipped"]),
     ]:
-        _eq("drop order at %d cells, %d rows" % (room, rows), [_visible(r) for r in action_results(split, room, rows, short = room < 60)], want)
+        _eq("drop order at %d cells, %d rows" % (room, rows), [_visible(r) for r in action_results(split, room, rows)], want)
 
     # Live, with the build's `memory`: a part gone stays gone while the
     # pane's size holds, and one kept doesn't go for a digit (r51m_live60:
@@ -691,34 +739,35 @@ def _actions_tests(ctx):
     flicker = dict(probe, final = False, running = True, failed_build = False, estimated = True, done = 2000, total = 2420, ran = 150, local = 1840, unclassified = 10, running_now = 4)
     seen = []
     for unclassified, local in [(10, 1840), (8, 1850), (12, 1846), (9, 1851), (11, 1852)]:
-        shown = [_visible(r) for r in action_results(dict(flicker, unclassified = unclassified, local = local, done = 150 + local + unclassified), 26, 2, short = True, memory = memory)]
+        shown = [_visible(r) for r in action_results(dict(flicker, unclassified = unclassified, local = local, done = 150 + local + unclassified), 26, 2, memory = memory)]
         kinds = [w for r in shown for w in ("ran", "hits", "action cache", "unclassified", "running", "pending") if (" " + w) in r]
         if not seen or seen[-1] != kinds:
             seen.append(kinds)
     _eq("no part comes and goes as counts move", len(seen), 1)
     ended = dict(flicker, final = True, running = False, estimated = False, unclassified = 0, running_now = 0, total = 2000, done = 2000, local = 1850)
-    _eq("the end ignores the live drop memory", action_results(ended, 26, 2, short = True, memory = dict(memory, dropped = 9)), action_results(ended, 26, 2, short = True))
+    _eq("the end ignores the live drop memory", action_results(ended, 26, 2, memory = dict(memory, dropped = 9)), action_results(ended, 26, 2))
     two_kinds = dict(flicker, local = 1540, disk = 300)
-    _eq("two hit kinds become one total before any goes", [_visible(r) for r in action_results(two_kinds, 30, 2, short = True)], ["█ 150 ran · ▒ ~1,840 hits", "10 unclassified · ─ 4 running"])
+    _eq("two hit kinds fold into the headline's total before any goes", [_visible(r) for r in action_results(two_kinds, 30, 5)], ["150 ran · ~1,840 cache hits", "─ 4 running", "█ 150 ok", "10 unclassified"])
 
     live_short = dict(probe, final = False, running = True, failed_build = False, done = 2411, total = 2420, ran = 210, local = 2200, failed = 2, running_now = 3, estimated = True)
-    _eq("a short terminal keeps failed over a hit", [_visible(r) for r in action_results(live_short, 40, 1)], ["ran 212: █ 210 ok · ╳ 2 failed"])
+    _eq("a short terminal keeps failed over a hit", [_visible(r) for r in action_results(live_short, 40, 1)], ["╳ 2 failed"])
 
-    _eq("a group's parts under its header; what counts nothing goes first", got, ["ran 35:", "  █ 30 ok", "  ╳ 5 failed", "○ 10 skipped", "░ 1 internal"])
-    _eq("then the hit-less caches before internal", [_visible(r) for r in action_results(dict(jammed), 17, 5, short = True)], ["ran 35:", "  █ 30 ok", "  ╳ 5 failed", "○ 10 skipped", "░ 1 internal"])
-    _eq("then internal", [_visible(r) for r in action_results(jammed, 17, 4, short = True)], ["ran 35:", "  █ 30 ok", "  ╳ 5 failed", "○ 10 skipped"])
-    _eq("a lone hit at the end, its header and words past the room, as their total", [_visible(r) for r in action_results(dict(jammed, local = 1234), 12, 6, short = True)], ["ran 35:", "  █ 30 ok", "  ╳ 5 failed", "▒ 1,234 hits", "○ 10 skipped"])
-    _eq("no label with no hit left", any(["hits" in _visible(r) for r in action_results(dict(jammed, final = False, local = 0, estimated = True), 17, 5, short = True)]), False)
+    _eq("a group's parts under its header; what counts nothing goes first", got, ["35 ran", "█ 30 ok", "╳ 5 failed", "○ 10 skipped", "░ 1 internal"])
+    _eq("then the hit-less caches before internal", [_visible(r) for r in action_results(dict(jammed), 17, 5)], ["35 ran", "█ 30 ok", "╳ 5 failed", "○ 10 skipped", "░ 1 internal"])
+    _eq("then internal", [_visible(r) for r in action_results(jammed, 17, 4)], ["35 ran", "█ 30 ok", "╳ 5 failed", "○ 10 skipped"])
+    _eq("a lone hit at the end, its header and words past the room, as their total", [_visible(r) for r in action_results(dict(jammed, local = 1234), 12, 6)], ["35 ran", "1,234 hits", "█ 30 ok", "╳ 5 failed", "○ 10 skipped"])
+    _eq("no label with no hit left", any(["hits" in _visible(r) for r in action_results(dict(jammed, final = False, local = 0, estimated = True), 17, 5)]), False)
     _eq("never cut in half", [("…" in r, text_width(r) <= 17) for r in got], [(False, True)] * len(got))
     live_jam = dict(jammed, final = False, running = True, running_now = 4, total = 62, internal = 1, unclassified = 2, local = 0, estimated = True, skipped = 0)
-    _eq("live, the unclassified as their count and the word alone", [_visible(r) for r in action_results(dict(live_jam, local = 7), 90, 2)], ["ran 35: █ 30 ok · ╳ 5 failed", "▒ ~7 action cache hits · ░ 1 internal · 2 unclassified · ─ 4 running · 12 pending"])
-    got = [_visible(r) for r in action_results(live_jam, 17, 5, short = True)]
+    _eq("live, the unclassified as their count and the word alone", [_visible(r) for r in action_results(dict(live_jam, local = 7), 90, 8)], ["35 ran · ~7 cache hits (~15%)", "─ 4 running · 12 pending", "█ 30 ok · ╳ 5 failed", "▒ ~7 action cache", "░ 1 internal · 2 unclassified"])
+    got = [_visible(r) for r in action_results(live_jam, 17, 5)]
     _eq("live: running and unclassified stay, pending goes first", ["─ 4 running" in " ".join(got), "12 pending" in " ".join(got), "2 unclassified" in " ".join(got), any(["…" in r or text_width(r) > 17 for r in got])], [True, False, True, False])
 
-    _eq("a cache with no hits hidden at the end", (_visible(action_results(dict(measured, remote = 0), 89, 3)[1]).endswith("▓ 300 disk cache"), "remote" in _visible(" ".join(action_results(dict(measured, remote = 0), 89, 3)))), (True, False))
-    _eq("the action cache with none hidden too", "action cache" in _visible(" ".join(action_results(dict(measured, local = 0), 89, 3))), False)
-    _eq("▓ before remote where disk is none", "cache hits 2,848: ▒ 2,836 action cache · ▓ 12 remote cache" in _visible(" ".join(action_results(dict(measured, disk = 0), 89, 2))), True)
-    _eq("the cache parts named in parallel, as the legend names them", "cache hits 3,148: ▒ 2,836 action cache · ▓ 300 disk cache · 12 remote cache" in _visible(" ".join(action_results(measured, 89, 2))), True)
+    _eq("a cache with no hits hidden at the end", [_visible(r) for r in action_results(dict(measured, remote = 0), 89, 8) if "cache" in r and "hits" not in r], ["▒ 2,836 action cache", "▓   300 disk cache"])
+    _eq("the action cache with none hidden too", [_visible(r) for r in action_results(dict(measured, local = 0), 89, 8) if "cache" in r and "hits" not in r], ["▓ 300 disk cache", "▓  12 remote cache"])
+    _eq("each cache row its own glyph, remote's too", [_visible(r) for r in action_results(dict(measured, disk = 0), 89, 8) if "cache" in r and "hits" not in r], ["▒ 2,836 action cache", "▓    12 remote cache"])
+    _eq("the cache rows named as the legend names them, their digits in one column", [_visible(r) for r in action_results(measured, 89, 8) if "cache" in r and "hits" not in r], ["▒ 2,836 action cache", "▓   300 disk cache", "▓    12 remote cache"])
+    _eq("one cache kind still a row of its own", [_visible(r) for r in action_results(dict(measured, local = 0, remote = 0), 89, 8)][:3], ["5,709 ran · 300 cache hits (3%)", "█ 5,705 ok · ╳ 4 failed", "▓ 300 disk cache"])
 
     # What of Bazel's counts fits no kind is the end's unclassified, its
     # glyph `▌`; internal's own `other` in Metrics is apart from it.
@@ -731,8 +780,8 @@ def _actions_tests(ctx):
     at = lines.index("▌ unclassified 5")
     _eq("and in Metrics, with its note", lines[at + 1], "done, but in no kind of Bazel's counts")
     _eq("the unclassified part at the end only where there is some", "unclassified" in _visible(" ".join(action_results(measured, 89, 2))), False)
-    _eq("the glyph alone coloured", (_role("accent") + "█" + theme.reset + " 5,705 ok") in action_results(measured, 89, 2)[0], True)
-    _eq("a group's header says its total", _visible(action_results(measured, 89, 2)[0]).startswith("ran 5,709: "), True)
+    _eq("the glyph alone coloured", (_role("accent") + "█" + theme.reset + " 5,705 ok") in action_results(measured, 89, 2)[1], True)
+    _eq("the headline in normal weight: what ran, then the cache hits", action_results(measured, 89, 2)[0], "5,709 ran · 3,148 cache hits (35%)")
     _eq("the groups and the rest add up to the actions", measured["ran"] + measured["failed"] + measured["local"] + measured["disk"] + measured["remote"] + measured["internal"], measured["done"] - measured["skipped"] - measured["other"])
     _eq("k", [short_count(n) for n in (526, 1999, 48123, 1250000)], ["526", "1.9k", "48k", "1.2M"])
     greg_screen = dict(cached, fails = _failed_records(4), counts = _failed_counts(cached["counts"], 4), done_total = (8483, 8483, False), inv = {"build_finished": _FAILURE, "build_metrics": struct(action_summary = struct(
@@ -747,12 +796,12 @@ def _actions_tests(ctx):
         rows = [r.partition("││ ")[2].rstrip(" │\r") for r in drawn if "││ " in r]
         at = [i for i, r in enumerate(rows) if r.startswith("Actions")][0]
         want = {
-            140: ["Actions  ran 5,616:", "           █ 5,612 ok · ╳ 4 failed", "         cache hits 2,834:", "           ▒ 2,834 action cache"],
-            100: ["Actions  ran 5,616:", "           █ 5,612 ok · ╳ 4 failed", "         cache hits 2,834:", "           ▒ 2,834 action cache"],
-            60: ["Actions  ran 5,616:", "           █ 5,612 ok", "           ╳ 4 failed", "         ▒ 2,834 hits"],
+            140: ["Actions  5,616 ran · 2,834 cache hits", "         █ 5,612 ok · ╳ 4 failed", "         ▒ 2,834 action cache", "         ░ 33 internal"],
+            100: ["Actions  5,616 ran · 2,834 hits", "         █ 5,612 ok · ╳ 4 failed", "         ▒ 2,834 action cache", "         ░ 33 internal"],
+            60: ["Actions  5,616 ran", "         2,834 hits", "         █ 5,612 ok", "         ╳ 4 failed"],
         }[cols]
         _eq("Results' Actions rows at %d columns" % cols, rows[at:at + len(want)], want)
-        _eq("its label at %d columns" % cols, drawn[1].rstrip(" \r").endswith("8,483 · 2,834 hits (33%)" if cols == 60 else "8,483 actions · 2,834 cache hits (33%)"), True)
+        _eq("its label at %d columns, the progress alone" % cols, drawn[1].rstrip(" \r").endswith(" 8,483 actions"), True)
     for cols in range(40, 61, 2):
         drawn = _visible(render(greg_screen, cols, 36)).split("\n")
         right = [r.split("││ ")[1].rstrip(" │\r") if "││ " in r else "" for r in drawn]
@@ -794,7 +843,7 @@ def _actions_tests(ctx):
     _eq("each level a step in: a kind, what makes it up, a miss's reason", [indent(t) for t in ("█ ok", "darwin-sandbox", "▒ action cache", "misses", "not cached", "░ internal", "SourceSymlinkManifest")], [2, 6, 2, 6, 8, 2, 6])
     _eq("every count in one column", len({l.rstrip().rfind(" "): 1 for l in drawn if l.strip().startswith(("█ ok", "darwin-sandbox", "misses", "not cached", "SourceSymlinkManifest"))}), 1)
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(cached)]
-    _eq("remote and disk hits apart, a row each", ["▓ disk cache 40" in lines, "remote cache 600" in lines, [l for l in lines if "cache hit " in l]], [True, True, []])
+    _eq("remote and disk hits apart, a row each", ["▓ disk cache 40" in lines, "▓ remote cache 600" in lines, [l for l in lines if "cache hit " in l]], [True, True, []])
 
     # A cache's hits on one row, its spawns beside them only where they
     # are another number: the execution log's 2 actions from 4 spawns.
@@ -859,7 +908,7 @@ def _actions_tests(ctx):
         key = rows[rows.index("Actions"):]
         _eq("the key at %d" % width, [text_width(r) <= width for r in key if r not in ("Actions", "Tests")], [True for r in key if r not in ("Actions", "Tests")])
     keyed = " ".join([" ".join(r.split()) for r in help_rows(greg_screen, 300)])
-    for want in ["ran: ok + failed: actions executed this build", "█ ok: executed this build and succeeded", "▒ action cache: outputs Bazel's action cache on this machine said were still valid", "▓ disk cache / remote cache:", "cache hits: action cache + disk cache + remote cache: actions whose results were reused", "unclassified: Bazel counted these done but hasn't said how, ran or a cache hit", "○ up to date: Bazel counted these done without running them or checking a cache: already up to date in its memory, or made by an identical action of another target.", "○ skipped: as above, or not run because an input failed.", "On Bazel 7 and 8, a few internal actions those versions don't count as internal can also be here.", "╳ failed: executed this build and failed (test failures are under Tests)", "░ internal: Bazel bookkeeping", "▌ unclassified (at the end): done, but in no kind of Bazel's own counts", "─ not done: running or pending", "The groups and parts don't overlap: they add up to the total actions.", "actions: what Bazel checked this build", "%: cache hits ÷ actions; up to date and skipped ones are no hits, so a warm and a fresh server aren't comparable"]:
+    for want in ["N ran · H cache hits (P%): the Actions headline", "█ ok: executed this build and succeeded", "▒ action cache: outputs Bazel's action cache on this machine said were still valid", "▓ disk cache / remote cache:", "unclassified: Bazel counted these done but hasn't said how, ran or a cache hit", "○ up to date: Bazel counted these done without running them or checking a cache: already up to date in its memory, or made by an identical action of another target.", "○ skipped: as above, or not run because an input failed.", "On Bazel 7 and 8, a few internal actions those versions don't count as internal can also be here.", "╳ failed: executed this build and failed (test failures are under Tests)", "░ internal: Bazel bookkeeping", "▌ unclassified (at the end): done, but in no kind of Bazel's own counts", "─ not done: running or pending", "The groups and parts don't overlap: they add up to the total actions.", "N actions (the bar's count, its progress alone): what Bazel checked this build", "P%: cache hits ÷ actions; up to date and skipped ones are no hits, so a warm and a fresh server aren't comparable"]:
         _eq("keyed: %r" % want, want in keyed, True)
     _eq("the Tests row keyed", help_rows(greg_screen, 100)[-2:], ["Tests", "  ─ running · pending: test targets · (N cached): every run from a cache"])
 
@@ -875,9 +924,9 @@ def _actions_tests(ctx):
     fold_build(two, 0)
     two.update(panes = True, tab = "metrics")
     bar_of = lambda st: [r for r in _visible(render(st, 140, 30)).split("\n") if len(r) > 1 and list(r.elems())[1] in "█▓▒░╳━─"][0].rstrip(" \r")
-    _eq("the newest build's bar", bar_of(two).endswith("8,563 actions · 8,000 cache hits (93%)") or bar_of(two).endswith("cache hits (93%)"), True)
+    _eq("the newest build's bar, its progress alone", bar_of(two).endswith(" 8,563 actions"), True)
     two["picked_build"] = 0
-    _eq("the picked build's", bar_of(two).endswith("2 actions · 0 cache hits (0%)"), True)
+    _eq("the picked build's", bar_of(two).endswith(" 2 actions"), True)
 
     # So does the Results pane: two builds in one task, each with its own
     # targets and actions; the newest's until `<` picks the first.
@@ -888,10 +937,10 @@ def _actions_tests(ctx):
     picks.update(panes = True, tab = "metrics")
     results_of = lambda st: " ".join([r.rpartition("││")[2] for r in _visible(render(st, 140, 30)).split("\n") if "││" in r])
     newest = results_of(picks)
-    _eq("Results: the newest build's", ("Targets  5 configured" in newest, "█ 105 ran" in newest, "Targets  3 configured" in newest), (True, True, False))
+    _eq("Results: the newest build's", ("Targets  5 configured" in newest, "█ 105 ok" in newest, "Targets  3 configured" in newest), (True, True, False))
     on_key(picks, "<", 10)
     first = results_of(picks)
-    _eq("Results: the picked build's", ("Targets  3 configured" in first, "█ 1 ran" in first, "Targets  5 configured" in first), (True, True, False))
+    _eq("Results: the picked build's", ("Targets  3 configured" in first, "█ 1 ok" in first, "Targets  5 configured" in first), (True, True, False))
 
     # Every row of the screen as wide as it, from 40 to 200 columns, while
     # the build runs and at its end.

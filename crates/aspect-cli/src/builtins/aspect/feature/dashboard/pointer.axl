@@ -68,18 +68,29 @@ _PEEK_LINES = 5000
 
 _PEEK_CONTEXT = 40
 
-# The cells before a peek's code on each row: its mark, its line's number
-# and their gap (`▸  100  `).
-_PEEK_GUTTER = 8
+def peek_gutter(text: str) -> int:
+    """The cells before the code on a peek's row `text`: its mark, its
+    line's number (padded to five, longer past 99999) and their two-space
+    gap (`▸  100  `, ` 123456  `); 0 for a row with none."""
+    rest = text[1:]
+    digits = rest.lstrip(" ")
+    lead = len(rest) - len(digits)
+    n = 0
+    for c in digits.elems():
+        if not c.isdigit():
+            break
+        n += 1
+    return 1 + lead + n + 2 if n and digits[n:n + 2] == "  " else 0
 
 def peek_pieces(text: str, width: int) -> list:
     """A peek's row `text` wrapped to `width` cells as `wrap_line` gives
     its rows, `(piece, start)`, each row past the first starting at the
-    code's column, the gutter blank before it (`_PEEK_GUTTER`)."""
-    if len(text) <= _PEEK_GUTTER or width <= _PEEK_GUTTER + 1:
+    code's column, its gutter blank before it (`peek_gutter`)."""
+    gutter = peek_gutter(text)
+    if not gutter or len(text) <= gutter or width <= gutter + 1:
         return _wrap_line(text, width)
-    pieces = _wrap_line(text[_PEEK_GUTTER:], width - _PEEK_GUTTER)
-    return [(text[:_PEEK_GUTTER] + pieces[0][0], 0)] + [(" " * _PEEK_GUTTER + piece, _PEEK_GUTTER + at) for piece, at in pieces[1:]]
+    pieces = _wrap_line(text[gutter:], width - gutter)
+    return [(text[:gutter] + pieces[0][0], 0)] + [(" " * gutter + piece, gutter + at) for piece, at in pieces[1:]]
 
 # What a peek highlights, at most: past it (generated or minified code) the
 # lines are shown plain, as highlighting them would hold the screen.
@@ -255,16 +266,19 @@ def selection_rows(state: dict, cols: int) -> list:
 
 def selected_text(state: dict, cols: int) -> str:
     """What the selection covers, as the rows were drawn, each row's
-    trailing spaces dropped and a wrapped line's rows joined again, a
-    peek's without the blank gutter they are indented by (`continued`
-    gives it)."""
+    trailing spaces dropped but a row a wrapped line goes on from (filled
+    to the pane, so a space at its end is the line's), and a wrapped
+    line's rows joined again, a peek's or a tab's without the blank they
+    are indented by (`continued` gives it)."""
     frame = state.get("frame") or []
     continued = state.get("continued", {})
     lines = []
     for row, start, end in selection_rows(state, cols):
         if row < len(frame):
             plain = state["ansi"].replace(frame[row], "") if state.get("ansi") != None else frame[row]
-            text = _cell_slice(plain, start, end, overhang = True).rstrip(" ")
+            text = _cell_slice(plain, start, end, overhang = True)
+            if row + 1 not in continued:
+                text = text.rstrip(" ")
             if lines and row in continued:
                 # A wrapped line's next row: the same line.
                 indent = continued[row] if type(continued[row]) == "int" else 0
@@ -554,8 +568,8 @@ dashboard_pointer = namespace(
     testonly_open_peek = open_peek,
     testonly_opens = opens,
     peek_paint = _peek_paint,
+    peek_gutter = peek_gutter,
     peek_pieces = peek_pieces,
-    PEEK_GUTTER = _PEEK_GUTTER,
     selection_colour = _selection_colour,
     selection_rows = selection_rows,
     view_file = _view_file,
