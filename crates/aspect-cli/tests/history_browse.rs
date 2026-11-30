@@ -417,3 +417,55 @@ fn a_signal_ends_browse_with_its_exit_code() {
         assert_eq!(status.code(), Some(want), "signal {signal}");
     }
 }
+
+/// A run's kept console that is there but cannot be opened (mode 000) is an
+/// error saying why, not a console never kept; one that is not there is
+/// none.
+#[cfg(unix)]
+#[test]
+fn read_output_says_why_a_kept_console_does_not_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let task = r#"def _impl(ctx):
+    record = ctx.std.history.get("00000000-0000-0000-0000-000000000006")
+    print("read %r" % (ctx.std.history.read_output(record) != None))
+    return 0
+
+reader = task(implementation = _impl, summary = "x")
+"#;
+    let dir = scratch(true, seed_run);
+    std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
+    std::fs::write(dir.path().join(".aspect/reader.axl"), task).expect("reader.axl");
+    let entry = dir
+        .path()
+        .join("history/20261102T000000000Z-00000000-0000-0000-0000-000000000006");
+    let run = |dir: &std::path::Path| {
+        let out = Command::new(aspect_cli())
+            .arg("reader")
+            .current_dir(dir)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_HISTORY_DIR", dir.join("history"))
+            .env("HOME", dir.join("home"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("aspect reader");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let missing = run(dir.path());
+    assert!(missing.contains("read False"), "{missing}");
+
+    let console = entry.join("output.ansi");
+    std::fs::write(&console, "a line\n").expect("output.ansi");
+    std::fs::set_permissions(&console, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::File::open(&console).is_ok() {
+        // Run as root, which opens it anyway: nothing to tell apart here.
+        return;
+    }
+    let denied = run(dir.path());
+    assert!(
+        denied.contains("output.ansi: Permission denied")
+            && !denied.contains("read True")
+            && !denied.contains("read False"),
+        "{denied}"
+    );
+}

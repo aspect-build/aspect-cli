@@ -487,13 +487,15 @@ fn history_methods(registry: &mut MethodsBuilder) {
 
     /// The output a run (`record`, as `list` gives it) kept, as it was shown
     /// (`output.ansi`, colour kept), read back as a live build's
-    /// `build.output_feed()` gives lines; None when it kept none. Only the
-    /// file's last 16 MiB is read, from its first whole line. A dict:
-    /// `lines`, its last `limit` lines, oldest first, each a dict of `text`
-    /// (escape sequences stripped), `links` (`[start, end, url]` by
-    /// character of `text`) and `colour` (the same text, its colour kept);
-    /// `dropped`, how many lines of what was read came before those; and
-    /// `dropped_bytes`, how much of the file before what was read.
+    /// `build.output_feed()` gives lines; None when it kept none (no such
+    /// file), an error when it is there but cannot be opened or read
+    /// (`cannot read <path>: <why>`). Only the file's last 16 MiB is read,
+    /// from its first whole line. A dict: `lines`, its last `limit` lines,
+    /// oldest first, each a dict of `text` (escape sequences stripped),
+    /// `links` (`[start, end, url]` by character of `text`) and `colour`
+    /// (the same text, its colour kept); `dropped`, how many lines of what
+    /// was read came before those; and `dropped_bytes`, how much of the file
+    /// before what was read.
     fn read_output<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] record: Value<'v>,
@@ -510,10 +512,12 @@ fn history_methods(registry: &mut MethodsBuilder) {
         if !unlinked(std::path::Path::new(&dir), crate::out::OUTPUT_ANSI) {
             return Ok(NoneOr::None);
         }
-        let Ok(file) = std::fs::File::open(&path) else {
-            return Ok(NoneOr::None);
-        };
         let fail = |e: std::io::Error| anyhow::anyhow!("cannot read {}: {e}", path.display());
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(NoneOr::None),
+            Err(e) => return Err(fail(e)),
+        };
         let (bytes, dropped_bytes) = output_tail(file, OUTPUT_READ_MAX).map_err(fail)?;
         let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         let all: Vec<&[u8]> = if text.is_empty() {
