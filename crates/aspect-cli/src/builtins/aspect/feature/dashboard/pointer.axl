@@ -266,14 +266,14 @@ def selection_rows(state: dict, cols: int) -> list:
 
 def selected_text(state: dict, cols: int) -> str:
     """What the selection covers, as the rows were drawn: each row's
-    trailing spaces dropped, but for a row a wrapped line goes on from,
-    which ends where its text does (`wrap_ends`: a space there is the
-    line's; the padding past it, after a 2-cell character or a word moved
-    to the next row, is not), with the spaces it ends with that are not
-    drawn (`wrap_tails`) where the selection goes on to the next row, and
-    without them where it ends there, as a terminal trims them; and a
-    wrapped line's rows joined again, a peek's or a tab's without the
-    blank they are indented by (`continued` gives it)."""
+    trailing spaces dropped, as a terminal trims them, but for a row a
+    wrapped line goes on from where the selection goes on to the next
+    row, which ends where its text does (`wrap_ends`: a space there is
+    the line's; the padding past it, after a 2-cell character or a word
+    moved to the next row, is not), with the spaces it ends with that are
+    not drawn (`wrap_tails`); and a wrapped line's rows joined again, a
+    peek's or a tab's without the blank they are indented by (`continued`
+    gives it)."""
     frame = state.get("frame") or []
     continued = state.get("continued", {})
     ends = state.get("wrap_ends", {})
@@ -284,12 +284,13 @@ def selected_text(state: dict, cols: int) -> str:
     for row, start, end in selected:
         if row < len(frame):
             plain = state["ansi"].replace(frame[row], "") if state.get("ansi") != None else frame[row]
+            goes_on = row + 1 in continued and row + 1 in rows
             tail = ""
-            if row + 1 in continued and row in ends:
-                tail = tails.get(row, "") if end >= ends[row] and row + 1 in rows else ""
+            if goes_on and row in ends:
+                tail = tails.get(row, "") if end >= ends[row] else ""
                 end = min(end, ends[row])
             text = (_cell_slice(plain, start, end, overhang = True) if start < end else "") + tail
-            if row + 1 not in continued:
+            if not goes_on:
                 text = text.rstrip(" ")
             if lines and row in continued:
                 # A wrapped line's next row: the same line.

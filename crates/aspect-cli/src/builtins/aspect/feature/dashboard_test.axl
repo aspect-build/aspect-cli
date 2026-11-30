@@ -354,15 +354,23 @@ def _details(ctx):
     _eq("a negative pattern: the patterns after --", command(["//mix:pass", "-//mix:bad"], ["--keep_going"]), "  bazel build --keep_going -- //mix:pass -//mix:bad")
     _eq("a pattern file: no patterns", command(["//mix:pass"], ["--target_pattern_file=/t.txt"]), "  bazel build --target_pattern_file=/t.txt")
 
-    # Each pattern once, in the order Bazel was given them, an Aborted
-    # event's for one that failed to expand counted with the rest.
+    # The patterns as Bazel was given them, an Aborted event's for one that
+    # failed to expand counted with the rest, once.
     expanded = _screen(ctx, ["x"], building = False, ended = True, pages = [])
     for event in [
         struct(kind = "pattern_expanded", id = struct(pattern = ["//nope:x"]), payload = struct(), payload_kind = "aborted"),
         struct(kind = "pattern_expanded", id = struct(pattern = ["//mix:c", "//nope:x"]), payload = struct()),
     ]:
         failure_records.collect_event(expanded, event)
-    _eq("each pattern once, as given", expanded["inv"]["patterns"], ["//mix:c", "//nope:x"])
+    _eq("an aborted pattern among those given counted once", expanded["inv"]["patterns"], ["//mix:c", "//nope:x"])
+    ordered = _screen(ctx, ["x"], building = False, ended = True, pages = [])
+    for event in [
+        struct(kind = "pattern_expanded", id = struct(pattern = ["//a/...", "-//a/b/...", "//a/..."]), payload = struct()),
+        struct(kind = "pattern_expanded", id = struct(pattern = ["//bad:x"]), payload = struct(), payload_kind = "aborted"),
+        struct(kind = "pattern_expanded", id = struct(pattern = ["//bad:x"]), payload = struct(), payload_kind = "aborted"),
+    ]:
+        failure_records.collect_event(ordered, event)
+    _eq("repeats kept, as a negative makes their order matter; a failed one not given added once", ordered["inv"]["patterns"], ["//a/...", "-//a/b/...", "//a/...", "//bad:x"])
     expanded["inv"]["build_started"] = struct(command = "build")
     _eq("the Pattern row too", [_visible(r) for r in details_lines(expanded) if "Pattern " in _visible(r)], ["  Pattern                 //mix:c //nope:x"])
 
@@ -398,6 +406,11 @@ def _details(ctx):
     on_key(tab, "mouse-drag:61:%d" % last, 10)
     on_key(tab, "mouse-release:61:%d" % last, 10)
     _eq("a copy of the wrapped command line the line whole", copied[-1][1][0], "bazel build //... " + " ".join(long_flags))
+    tab["last_press"] = None
+    on_key(tab, "mouse-press:4:%d" % first, 10)
+    on_key(tab, "mouse-drag:61:%d" % first, 10)
+    on_key(tab, "mouse-release:61:%d" % first, 10)
+    _eq("a drag ending at a row's edge leaves off the space it ends with, drawn", (wrapped[0].endswith(" "), copied[-1][1][0]), (True, wrapped[0][2:].rstrip(" ")))
     big_tab = _screen(ctx, ["x"], building = False, ended = True, pages = [], inv = oversized, tab = "details", mouse = True, counts = dict(new_counts(), configured = 1), ansi = ctx.std.re.compile(ANSI), env = _fake_env({}), process = _fake_process(["pbcopy"], copied))
     big_frame = _visible(render(big_tab, 64, 60)).split("\n")
     big_first = [i for i, r in enumerate(big_frame) if "bazel build //..." in r][0]
@@ -423,7 +436,7 @@ def _details(ctx):
     on_key(exact_tab, "mouse-press:4:%d" % exact_first, 10)
     on_key(exact_tab, "mouse-drag:61:%d" % exact_first, 10)
     on_key(exact_tab, "mouse-release:61:%d" % exact_first, 10)
-    _eq("a drag ending at that row's edge leaves the undrawn space off", copied[-1][1][0], "bazel build //... " + filler)
+    _eq("a drag ending at that row's edge leaves the space off, undrawn", copied[-1][1][0], "bazel build //... " + filler)
 
     # Details' undrawn spaces are its own: the Console drawn after it on
     # the same rows copies its line exactly (a line filling the pane, so

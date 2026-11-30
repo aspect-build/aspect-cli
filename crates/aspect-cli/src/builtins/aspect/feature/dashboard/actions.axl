@@ -1039,7 +1039,7 @@ def _drop(parts: list, k: int) -> list:
 def _headline(split: dict, kept: list, level: int, ran_kept: bool = True) -> list:
     """The Actions row's headline at `level`, its pieces `(plain,
     drawn)`: what ran and what a cache gave, from the split whatever the
-    rows keep (`N ran`, `H cache hits`, a count of none left out), the
+    rows keep (`R ran`, `H cache hits`, a count of none left out), the
     cache hit rate after them (`hit_percent`, `(99%)`); an
     estimate `~` and muted, its rate too (`~832 cache hits (~99%)`).
     Level 1 sheds the share, 2 `cache ` too (`8,496 hits`), 3 writes the

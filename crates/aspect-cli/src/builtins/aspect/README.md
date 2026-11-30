@@ -341,7 +341,7 @@ What it shows:
   - the actions running now, yellow past a minute and red past five, then
     the slowest once the build has ended;
   - Results: targets, tests (`7 passed (5 cached)`, running and pending), the
-    actions under a headline, `N ran · H cache hits (P%)`, P the cache hit
+    actions under a headline, `R ran · H cache hits (P%)`, P the cache hit
     rate, hits ÷ (ran + hits) (`~` while the action cache is estimated), with
     what runs and is pending under it while the build runs, then `█ ok · ╳
     failed`, a row for each cache kind with hits (`▒ action cache`, `▓ disk

@@ -145,7 +145,7 @@ Each failed action counts once, as `failed`:
   `test.log`). Without it, the failures not taken from `internal` come out of
   `ok`, then `disk`, then `remote`.
 
-The rows start with a headline, `N ran · H cache hits (P%)` (`_headline`): what
+The rows start with a headline, `R ran · H cache hits (P%)` (`_headline`): what
 ran (ok and failed) and what a cache gave, from the split, a count of none left
 out, one hit `1 cache hit`; `P` is `hit_percent`, and live, with the action
 cache estimated, the hits and their share are `~` and muted (`~832 cache hits
@@ -459,8 +459,9 @@ Details lays the build out as the Aspect Web UI's Details tab does, from its
 events and nothing else (`details_lines`): `BuildFinished`'s status and exit
 code, `BuildStarted`'s uuid, start time, version, command, directories and
 server pid, the end time and the elapsed time between them, the target patterns
-(from the `pattern_expanded` events' ids, each once, in the order Bazel was
-given them, an Aborted event's for one that failed to expand with the rest), the
+(from the `pattern_expanded` events' ids, exactly as Bazel was given them,
+repeats and all, since a negative one makes their order matter, then an Aborted
+event's for one that failed to expand, once, where it is not among them), the
 workspace status and build metadata, the explicit command line as one line a
 shell reads back (`_command_line`: `bazel`, `OptionsParsed`'s explicit startup
 options, the command, the patterns, its explicit command options, redacted and

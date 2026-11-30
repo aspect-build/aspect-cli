@@ -601,7 +601,7 @@ def help_rows(state: dict, width: int = 0) -> list:
 # overlay, a line each: the remainder's both words, whichever the build's
 # outcome draws, since `skipped` says what it holds beyond `up to date`.
 _ACTIONS_KEY = [
-    "  N ran · H cache hits (P%): the Actions headline, what was executed (ok + failed) and what a cache gave (action cache + disk cache + remote cache), the cache hit rate; ~ while estimated",
+    "  R ran · H cache hits (P%): the Actions headline, what was executed (ok + failed) and what a cache gave (action cache + disk cache + remote cache), the cache hit rate; ~ while estimated",
     "█ ok: executed this build and succeeded, locally, sandboxed, in a worker or remotely",
     "╳ failed: executed this build and failed (test failures are under Tests)",
     "▒ action cache: outputs Bazel's action cache on this machine said were still valid. Live, it is estimated (~)",
