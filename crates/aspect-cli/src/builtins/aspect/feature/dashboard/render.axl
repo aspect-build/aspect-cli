@@ -983,7 +983,6 @@ def render_history(state: dict, cols: int, rows: int) -> str:
 
     # Nothing of the run's screen to click on here.
     state["tab_row"] = None
-    state["failed_at"] = None
     state["actions_at"] = None
     state["row_lines"] = {}
     state["pane"] = (2, 1 + height)

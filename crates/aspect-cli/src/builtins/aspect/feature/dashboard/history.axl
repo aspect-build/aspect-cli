@@ -482,8 +482,8 @@ def command_cell(label: str, flags: list, width: int) -> str:
     middle, as many folders kept as fit (`_label_forms`), never a target's
     name while a package can still shrink, ` …` after it where that fits
     too; then its last targets dropped whole, ` …` for them, while its
-    first is left after the task; else cut, ending in `…` straight after what is left, so a cut
-    never reads as dropped words."""
+    first is left after the task; else cut, ending in `…` straight after
+    what is left, so a cut never reads as dropped words."""
     kept = list(flags)
     if _text_width(" ".join([label] + kept)) <= width:
         return " ".join([label] + kept)
@@ -763,7 +763,8 @@ def show_past(state: dict, record: dict) -> None:
     shown) kept aside in `live`; the list drawn first saying what is being
     read (`state["draw"]`, where a screen is held), as a big build takes a
     moment. One that cannot be read (a file of it gone strange) leaves the
-    list up, saying why, and the live task going on."""
+    list up, saying why (a file of its entry named from there, so the
+    reason fits), and the live task going on."""
     b = state["browser"]
     id = record.get("task", {}).get("id", "")[:8]
     if state.get("draw") != None:
@@ -772,7 +773,8 @@ def show_past(state: dict, record: dict) -> None:
     err, run = catch(past_run, state, record)
     b["reading"] = ""
     if err:
-        _say_note(state, "cannot open %s: %s" % (id, err.message), _NOTE_MS)
+        entry = record.get("dir", "")
+        _say_note(state, "cannot open %s: %s" % (id, err.message.replace(entry + "/", "") if entry else err.message), _NOTE_MS)
         return
     if state.get("live") == None and state.get("past") == None:
         state["live"] = _run_of(state)

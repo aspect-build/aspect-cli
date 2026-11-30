@@ -273,7 +273,6 @@ _UI_KEYS = {k: True for k in list(new_ui().keys()) + [
     "tab_spans",
     "row_lines",
     "continued",
-    "failed_at",
     "actions_at",
     "actions_scroll",
     "folded_at",

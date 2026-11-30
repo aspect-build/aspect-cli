@@ -97,7 +97,7 @@ def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0
 
     def read_output(record, limit = 5000):
         if fails:
-            fail("output.ansi: Is a directory")
+            fail(record["dir"] + "/output.ansi: Is a directory")
         return None
 
     return struct(
@@ -598,7 +598,7 @@ def _test_broken_runs(ctx):
     open_history(state)
     on_key(state, "down", 10)
     on_key(state, "enter", 10)
-    _eq("a run that cannot be read: the list stays, saying why", (state["mode"], state.get("past"), state.get("live"), "cannot open bad00000: output.ansi: Is a directory" in _visible(render(state, 120, 20))), ("history", None, None, True))
+    _eq("a run that cannot be read: the list stays, saying why, its file named within its entry", (state["mode"], state.get("past"), state.get("live"), "cannot open bad00000: output.ansi: Is a directory" in _visible(render(state, 80, 20))), ("history", None, None, True))
     _eq("the live run untouched", state["log"], ["INFO: live line"])
     _eq("a path inside the entry", within("/h/e", "bazel/1/x.log"), "/h/e/bazel/1/x.log")
     _eq("none climbing out, absolute, empty or with a . or an empty name", [within("/h/e", p) for p in ["../outside/secret.txt", "bazel/../../x", "/etc/passwd", "", 7, "./bazel/1/x.log", "bazel//x.log", "bazel/1/", "bazel/./x"]], [None] * 9)
