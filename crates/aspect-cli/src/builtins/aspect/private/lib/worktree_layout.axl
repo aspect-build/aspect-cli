@@ -1,0 +1,43 @@
+"""Where `aspect worktree` keeps its slots (private/lib/worktree.axl), as a
+path tells it: `~/.aspect/worktrees/<pool>/aspect-worktree-<id>`, the pool
+keyed by the normalized `origin` remote (`<host>/<org>/<repo>`), or with
+none by a slug of the clone's git dir (`local/<slug>`), and a slot's short
+name (`slot_name`), without loading the pool's own code."""
+
+# Slot directory names carry this prefix. Public because `aspect gc` recognises
+# a pool's output bases by the workspace they were built for, which is one of
+# these, and a second copy of the spelling would be free to drift.
+SLOT_PREFIX = "aspect-worktree-"
+
+# Where the pools live under a home directory.
+_POOLS = "/.aspect/worktrees/"
+
+def slot_name(path: str, read = None) -> str | None:
+    """A slot's checkout `path` named by its repository and the start of its
+    id (`aspect-cli·9c1239a4`), as the pool's layout spells it; None for a
+    path that is no slot's. A pool with no `origin` is a slug of the clone's
+    git dir, so its repository is named by the folder that clone is in, as
+    the slot's `.git` file names it, read with `read` (`std.fs.try_read_tail`'s
+    form), else by the slug."""
+    pools, found, rest = path.rstrip("/").partition(_POOLS)
+    if not found or not pools:
+        return None
+    pool, _, leaf = rest.rpartition("/")
+    if not pool or not leaf.startswith(SLOT_PREFIX) or len(leaf) == len(SLOT_PREFIX):
+        return None
+    repo = pool.rpartition("/")[2]
+    if pool.startswith("local/") and read != None:
+        repo = _clone_name(read, path.rstrip("/")) or repo
+    return repo + "·" + leaf[len(SLOT_PREFIX):][:8]
+
+def _clone_name(read, slot: str) -> str:
+    """The name of the folder the clone a slot checks out is in, from the
+    slot's `.git` file (`gitdir: <common>/worktrees/<slot>`): its common
+    git dir's parent for `<repo>/.git`, its own name less `.git` for a bare
+    `<repo>.git`; "" where that does not read."""
+    got = read(slot + "/.git", 4096)
+    text = got[0].strip() if got != None and got[1] == 0 else ""
+    common = text.removeprefix("gitdir: ").rpartition("/worktrees/")[0] if text.startswith("gitdir: ") else ""
+    if common.endswith("/.git"):
+        return common.removesuffix("/.git").rpartition("/")[2]
+    return common.rpartition("/")[2].removesuffix(".git")

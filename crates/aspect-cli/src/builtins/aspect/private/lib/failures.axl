@@ -111,6 +111,12 @@ _MAX_FLAKY_LISTED = 20
 # recaps; the rest are counted.
 _SUMMARY_MAX = RECAP_MAX
 
+def _cancelled(state: dict) -> bool:
+    """Whether the run was cancelled: the live one while it is
+    (`cancelling`), a past one as its record says (`cancelled`, which a
+    replay sets)."""
+    return bool(state.get("cancelling") or state.get("cancelled"))
+
 def summary_counts(state: dict) -> str:
     """The failure summary's counts: targets built, failed and blocked,
     tests passed, failed, flaky and skipped, after `interrupted · ` where
@@ -119,7 +125,7 @@ def summary_counts(state: dict) -> str:
     c = state["counts"]
     built_n, targets_failed, targets_blocked = target_counts(state)
     inv = state.get("inv") or {}
-    interrupted = _build_outcome(inv) == "interrupted" or bool(state.get("cancelling"))
+    interrupted = _build_outcome(inv) == "interrupted" or _cancelled(state)
     return _counts("%s%d built, %d failed%s · %d %s passed, %d failed%s%s", (
         "interrupted · " if interrupted else "",
         built_n,
@@ -376,7 +382,7 @@ def failure_entries(state: dict) -> dict:
     until the failures, the root causes or the failed targets change."""
     fails = state["fails"]
     causes = state.get("root_causes") or {}
-    key = (len(fails), len(causes), len(state["counts"]["failed_labels"]), state.get("bazel_exit"), bool(state.get("building")), bool(state.get("cancelling")))
+    key = (len(fails), len(causes), len(state["counts"]["failed_labels"]), state.get("bazel_exit"), bool(state.get("building")), _cancelled(state))
     cached = state.get("entries_cache")
     if cached != None and cached[0] == key:
         return cached[1]
@@ -417,7 +423,7 @@ def failure_entries(state: dict) -> dict:
     # `INTERRUPTED`.
     code = state.get("bazel_exit")
     inv = state.get("inv") or {}
-    interrupted = _build_outcome(inv) == "interrupted" or (inv.get("build_finished") == None and bool(state.get("cancelling")) and code == exit_codes.INTERRUPTED)
+    interrupted = _build_outcome(inv) == "interrupted" or (inv.get("build_finished") == None and _cancelled(state) and code == exit_codes.INTERRUPTED)
     if not state.get("building") and interrupted:
         if code == None:
             code = bes_get(bes_get(inv.get("build_finished"), "exit_code"), "code", None)

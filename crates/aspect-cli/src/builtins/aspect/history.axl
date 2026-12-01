@@ -1,137 +1,65 @@
 """`aspect history`: the tasks run on this machine, from the task history's
 records (`ctx.std.history`), newest first.
 
-    aspect history list [--kind=build] [--outcome=failed] [--branch=main] [--limit=20] [--output=json]
+    aspect history list [--kind=build] [--outcome=failed] [--branch=main] [--workspace=.] [--builds] [--limit=20] [--output=json]
     aspect history show <task-id> [--output=json]
+    aspect history browse
 
 `list` gives a run a line: the start of its task ID (enough for `show`),
-when it started (UTC), how it ended (`ok`, `exit
+when it started (local time), how it ended (`ok`, `exit
 <n>`, `error`, `cancelled`, `running`, or `abandoned` for one whose process
 is gone without writing its end), how long it took, the task, and its
-command line, redacted. `show` gives one run whole: its command line, where
-it ran (the directory, and the git branch and commit), each Bazel
-invocation with its counts and its failures, each with the logs the history
-kept for it, and the folder holding the run's files, or when a prune
-removed them. `--output=json` prints the records as `task.json` has them,
-redacted, for a script.
+command line, redacted; runs a newer CLI recorded are counted on stderr.
+`show` gives one run whole: its command line, where it ran (the directory,
+and the git branch and commit), each Bazel invocation with its counts and
+its failures, each with the logs the history kept for it, and the folder
+holding the run's files, or when a prune removed them. `--output=json`
+prints the records as `task.json` has them, redacted, times in UTC, for a
+script. Both print only that: no header or verdict line around it.
 
-This run is left out of `list`: it is not over.
+`browse` is the Dashboard's History screen on a full screen of its own
+(`feature/dashboard/history.axl`): the runs that started Bazel, in this
+workspace when run inside one (`f` and `w` widen it), where Enter opens a
+run as the dashboard showed it, read back from the build events and output
+the history kept. Ctrl+C leaves it with exit code 130, a signal with the
+shell's code for it (143 for SIGTERM or a hangup).
+
+`aspect history`'s own runs are not kept in the history.
 """
 
-_MAX_FAILURES_SHOWN = 20
+load("@aspect//feature/dashboard/history.axl", "dashboard_history")
+load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
+load("@aspect//feature/dashboard/render.axl", "dashboard_render")
+load("@aspect//feature/dashboard/state.axl", "dashboard_state")
+load("@aspect//feature/dashboard.axl", "refusal_reason")
+load("./private/lib/history_records.axl", "kept_reader", "list_lines", "show_lines")
 
-def outcome(record) -> str:
-    """How a run ended, in a word or two: the `outcome` `ctx.std.history` gives
-    each record, with `failed` spelled `exit <n>`."""
-    word = record.get("outcome", "")
-    if word == "failed":
-        return "exit %d" % record.get("exit_code", 0)
-    return word
+_open_history = dashboard_history.open_history
+_standalone_state = dashboard_history.standalone_state
+_workspace_of = dashboard_history.workspace_of
+_on_key = dashboard_keys.on_key
+_draw_now = dashboard_render.draw_now
+_page_of = dashboard_render.page_of
+_render = dashboard_render.render
 
-def when(stamp: str) -> str:
-    """An RFC 3339 time as `YYYY-MM-DD HH:MM:SSZ`."""
-    if len(stamp) < 19:
-        return stamp
-    return stamp[:10] + " " + stamp[11:19] + "Z"
+def _workspace_arg(ctx: TaskContext) -> str | None:
+    """`--workspace`'s root: `.` this workspace's ("" outside one), a path
+    as given (`list` resolves it as the CLI does its own root), None for
+    none (every workspace's runs)."""
+    if ctx.args.workspace == ".":
+        return _workspace_of(ctx.std)
+    return ctx.args.workspace or None
 
-def took(record) -> str:
-    """A run's duration, `850ms`, `12.3s` or `4m05s`; empty while it runs."""
-    ms = record.get("duration_ms")
-    if ms == None:
-        return ""
-    if ms < 1000:
-        return "%dms" % ms
-    if ms < 60000:
-        return "%d.%ds" % (ms // 1000, ms % 1000 // 100)
-    s = ms // 1000
-    sec = s % 60
-    return "%dm%s%ds" % (s // 60, "0" if sec < 10 else "", sec)
-
-def command(record) -> str:
-    """A run's command line, redacted, without the program."""
-    argv = record.get("argv", [])
-    return " ".join(["aspect"] + argv[1:]) if argv else ""
-
-def task_name(record) -> str:
-    """`<group> <kind>`, as typed."""
-    task = record.get("task", {})
-    return " ".join(task.get("group", []) + [task.get("kind", "")])
-
-def _pad(text: str, width: int) -> str:
-    return text + " " * max(0, width - len(text))
-
-def list_lines(records: list) -> list:
-    """One line per record, in columns."""
-    rows = [(r.get("task", {}).get("id", "")[:8], when(r.get("started", "")), outcome(r), took(r), task_name(r), command(r)) for r in records]
-    widths = [0, 0, 0, 0, 0]
-    for row in rows:
-        for i in range(5):
-            widths[i] = max(widths[i], len(row[i]))
-    return ["  ".join([_pad(row[i], widths[i]) for i in range(5)] + [row[5]]).rstrip() for row in rows]
-
-def show_lines(record) -> list:
-    """One run, whole."""
-    task = record.get("task", {})
-    lines = [
-        "Task      %s (%s)" % (task_name(record), task.get("name", "")),
-        "ID        %s" % task.get("id", ""),
-        "Command   %s" % command(record),
-    ]
-    ended = [outcome(record)]
-    if took(record):
-        ended.append(took(record))
-    if record.get("conclusion"):
-        ended.append(record["conclusion"])
-    if record.get("error"):
-        ended.append(record["error"])
-    lines.append("Started   %s · %s" % (when(record.get("started", "")), " · ".join(ended)))
-    where = record.get("cwd", "")
-    git = record.get("git")
-    if git:
-        where += " · %s%s%s" % (git.get("branch", "") + "@" if git.get("branch") else "", git.get("commit", "")[:12], " (dirty)" if git.get("dirty") else "")
-    lines.append("Where     %s" % where)
-    for link in record.get("links", []):
-        lines.append("Link      %s: %s" % (link.get("label", ""), link.get("url", "")))
-    dir = record.get("dir", "")
-    for n, build in enumerate(record.get("bazel", [])):
-        head = " ".join([build.get("command", "")] + build.get("patterns", []))
-        code = build.get("exit_code")
-        if code != None:
-            head += " · exit %d" % code
-        elif build.get("error"):
-            head += " · " + build["error"]
-        elif build.get("ended"):
-            head += " · ended by a signal"
-        elif record.get("status") in ("running", "abandoned"):
-            head += " · " + record["status"]
-        else:
-            head += " · not waited for"
-        lines.append("Bazel %d   %s" % (n + 1, head))
-        summary = build.get("summary")
-        if not summary:
-            continue
-        lines.append("          targets %d built, %d failed, %d skipped · tests %d passed, %d failed" % (
-            summary.get("targets_built", 0),
-            summary.get("targets_failed", 0),
-            summary.get("targets_skipped", 0),
-            summary.get("tests_passed", 0),
-            summary.get("tests_failed", 0),
-        ))
-        failures = summary.get("failures", [])
-        for f in failures[:_MAX_FAILURES_SHOWN]:
-            lines.append("          ✗ %s%s" % (f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else ""))
-            for log in f.get("logs", []):
-                lines.append("              %s/%s" % (dir, log))
-        more = len(failures) - _MAX_FAILURES_SHOWN + summary.get("failures_not_listed", 0)
-        if more > 0:
-            lines.append("          … %d more" % more)
-    if record.get("evicted"):
-        lines.append("Files     removed %s; only this record is kept" % when(record["evicted"]))
-    else:
-        lines.append("Files     %s" % dir)
-    return lines
+def _filtered(ctx: TaskContext) -> bool:
+    """Whether `list` was asked for only some runs."""
+    a = ctx.args
+    return bool(a.kind or a.outcome != "all" or a.branch or a.workspace or a.builds)
 
 def _list_impl(ctx: TaskContext) -> int:
+    workspace = _workspace_arg(ctx)
+    if workspace == "":
+        print("error: --workspace=. names the workspace you are in, and %s is in none; give a workspace's root instead" % ctx.std.env.current_dir())
+        return 1
     records = [
         r
         for r in ctx.std.history.list(
@@ -139,15 +67,25 @@ def _list_impl(ctx: TaskContext) -> int:
             kind = ctx.args.kind or None,
             outcome = None if ctx.args.outcome == "all" else ctx.args.outcome,
             branch = ctx.args.branch or None,
+            workspace = workspace,
+            builds = ctx.args.builds,
         )
         if r.get("task", {}).get("id") != ctx.task.id
     ][:ctx.args.limit]
+
+    # Records a newer CLI wrote do not read here: said apart from the list,
+    # so a script reading stdout gets the runs alone. Counted among the
+    # entries it went through: down to its oldest run when it is full.
+    full = records and len(records) == ctx.args.limit
+    newer = ctx.std.history.census(since = records[-1]["dir"] if full else None).get("newer", 0)
+    if newer:
+        ctx.std.io.stderr.write("%d run%s from a newer aspect not listed (upgrade to read %s)\n" % (newer, "" if newer == 1 else "s", "it" if newer == 1 else "them"))
     out = ctx.std.io.stdout
     if ctx.args.output == "json":
         out.write(json.encode(records, indent = 2) + "\n")
         return 0
     if not records:
-        out.write("No runs in the history at %s.\n" % ctx.std.history.root())
+        out.write("No runs %s the history at %s.\n" % ("match in" if _filtered(ctx) else "in", ctx.std.history.root()))
         return 0
     for line in list_lines(records):
         out.write(line + "\n")
@@ -159,13 +97,91 @@ def _show_impl(ctx: TaskContext) -> int:
     if record == None:
         print("error: no run %s in the history at %s." % (id, ctx.std.history.root()))
         return 1
+    if record.get("newer"):
+        version = (" (%s)" % record["cli_version"]) if record.get("cli_version") else ""
+        print("error: run %s was written by a newer aspect%s; upgrade to read it · files: %s" % (id, version, record.get("dir", "")))
+        return 1
+    if record.get("unreadable"):
+        print("error: run %s's record does not read (task.json damaged, or not written yet) · files: %s" % (id, record.get("dir", "")))
+        return 1
     out = ctx.std.io.stdout
     if ctx.args.output == "json":
         out.write(json.encode(record, indent = 2) + "\n")
         return 0
-    for line in show_lines(record):
+
+    # The index of a build's test logs, for why one is missing.
+    dir = record.get("dir", "")
+    read = kept_reader(ctx.std.fs, ctx.std.history.root())
+
+    def indexed(build):
+        folder = build.get("folder")
+        if not dir or type(folder) != "string" or [n for n in folder.split("/") if n in ("", ".", "..")]:
+            return None
+        got = read(dir + "/" + folder + "/testlogs.json", 1 << 20)
+        if got == None:
+            return False
+        if got[1] != 0:
+            # Cut short: what it counts cannot be told.
+            return None
+        index = json.try_decode(got[0], None)
+        return index if type(index) == "dict" else {}
+
+    for line in show_lines(record, indexed = indexed):
         out.write(line + "\n")
     return 0
+
+def _browse_refusal(std) -> str:
+    """Why `aspect history browse` does not take this terminal, and what a
+    script reads instead; "" when it does. As the Dashboard refuses one
+    (`refusal_reason`), stdin a terminal too, for the keys."""
+    why, detail = refusal_reason(std)
+    if why in ("tty", "unsized") or not std.io.stdin.is_tty:
+        return "aspect history browse needs a terminal on stdin and stdout; for a script: aspect history list --output=json"
+    if why == "ci":
+        return "aspect history browse is interactive and this is CI; aspect history list --output=json prints the runs"
+    if why == "agent":
+        return "aspect history browse is interactive and a coding agent is running this; aspect history list --output=json prints the runs"
+    if why == "term":
+        return "aspect history browse: TERM is %s; aspect history list prints the runs" % detail
+    if why == "size":
+        return "aspect history browse: the terminal is %s; aspect history list prints the runs" % detail
+    return ""
+
+def _browse_impl(ctx: TaskContext) -> int:
+    why = _browse_refusal(ctx.std)
+    if why:
+        ctx.std.io.stderr.write("error: " + why + "\n")
+        return 1
+    screen = ctx.std.term.take()
+    screen.interrupts(False)
+    state = _standalone_state(ctx, screen)
+    screen.wheel_keys(True)
+    screen.mouse(True)
+    state["draw"] = lambda: _draw_now(state)
+    _open_history(state)
+    code = 0
+    drawn = None
+    for _ in range(1 << 30):
+        if ctx.cancellation.root.cancelled:
+            # Asked to stop (SIGINT, SIGTERM, SIGHUP): the shell's code for it.
+            code = ctx.cancellation.exit_code or 130
+            break
+        if not screen.held:
+            break
+        cols, rows = screen.size()
+        frame = _render(state, cols, rows)
+        if frame != drawn or state.get("drawn") == None:
+            screen.write(frame)
+            drawn = frame
+            state["drawn"] = frame
+        key = screen.key(timeout_ms = 250)
+        if key == "ctrl-c":
+            code = 130
+            break
+        if key != None and _on_key(state, key, _page_of(state, cols, rows)):
+            break
+    screen.release()
+    return code
 
 _OUTPUT = args.string(
     default = "text",
@@ -177,7 +193,8 @@ history_list = task(
     kind = "list",
     group = ["history"],
     summary = "List the tasks run on this machine, newest first.",
-    description = "List the task runs the history keeps, newest first: when each started (UTC), how it ended, how long it took, the task and its command line, redacted. Runs whose files a prune removed are still listed, from the record kept of them.",
+    description = "List the task runs the history keeps, newest first: when each started (local time), how it ended, how long it took, the task and its command line, redacted. Runs whose files a prune removed are still listed, from the record kept of them; runs a newer aspect recorded are counted on stderr.",
+    keep_history = False,
     implementation = _list_impl,
     args = {
         "kind": args.string(default = "", description = "Only runs of this task kind (`build`, `test`)."),
@@ -187,6 +204,8 @@ history_list = task(
             description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit, not cancelled), `error`, `cancelled` (a non-zero exit once the run was cancelled, as by Ctrl+C or SIGTERM), `running`, or `abandoned` (its process gone without writing its end).",
         ),
         "branch": args.string(default = "", description = "Only runs on this git branch."),
+        "workspace": args.string(default = "", description = "Only runs in this workspace: its root, or `.` for the one you are in."),
+        "builds": args.boolean(default = False, description = "Only runs that started Bazel."),
         "limit": args.uint(default = 20, description = "The most runs listed."),
         "output": _OUTPUT,
     },
@@ -197,9 +216,21 @@ history_show = task(
     group = ["history"],
     summary = "Show one task run from the history: its command, builds, failures and logs.",
     description = "Show one task run the history keeps, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure, and where the run's files are.",
+    keep_history = False,
     implementation = _show_impl,
     args = {
         "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
         "output": _OUTPUT,
     },
+)
+
+testonly_browse_refusal = _browse_refusal
+
+history_browse = task(
+    kind = "browse",
+    group = ["history"],
+    summary = "Browse the task history full-screen, and open a run as the dashboard showed it.",
+    description = "Browse the task history full-screen: this workspace's builds and tests, newest first (`f` builds, failed builds, all runs; `w` every workspace). Enter opens a run as the dashboard showed it: console, failures, kept logs, metrics. `?` lists the keys. Needs a terminal; for scripts, `aspect history list --output=json`.",
+    keep_history = False,
+    implementation = _browse_impl,
 )
