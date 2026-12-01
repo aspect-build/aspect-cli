@@ -1,0 +1,76 @@
+load("@bazel_gazelle_is_bazel_module//:defs.bzl", "GAZELLE_IS_BAZEL_MODULE", "GAZELLE_MODULE_VERSION")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "update",
+    srcs = [
+        "diff.go",
+        "fix.go",
+        "metaresolver.go",
+        "print.go",
+        "profiler.go",
+        "update.go",
+        "version.go",
+    ],
+    importpath = "github.com/bazel-contrib/bazel-gazelle/v2/cmd/gazelle/update",
+    visibility = ["//visibility:public"],
+    x_defs = {
+        "BazelModuleVersion": GAZELLE_MODULE_VERSION,
+        "IsBazelModule": str(GAZELLE_IS_BAZEL_MODULE),
+    },
+    deps = [
+        "//config",
+        "//repo",
+        "//v2/compat",
+        "//v2/config",
+        "//v2/errors",
+        "//v2/flag",
+        "//v2/internal/wspace",
+        "//v2/label",
+        "//v2/language",
+        "//v2/merger",
+        "//v2/resolve",
+        "//v2/rule",
+        "//v2/walk",
+        "//walk",
+        "@com_github_bazelbuild_buildtools//build",
+        "@com_github_pmezard_go_difflib//difflib",
+    ],
+)
+
+go_test(
+    name = "update_test",
+    srcs = [
+        "profiler_test.go",
+        "update_test.go",
+    ],
+    embed = [":update"],
+    deps = [
+        "//config",
+        "//language",
+        "//repo",
+        "//resolve",
+        "//v2/compat",
+        "//v2/label",
+        "//v2/language",
+        "//v2/rule",
+    ],
+)
+
+filegroup(
+    name = "all_files",
+    testonly = True,
+    srcs = [
+        "BUILD.bazel",
+        "diff.go",
+        "fix.go",
+        "metaresolver.go",
+        "print.go",
+        "profiler.go",
+        "profiler_test.go",
+        "update.go",
+        "update_test.go",
+        "version.go",
+    ],
+    visibility = ["//visibility:public"],
+)

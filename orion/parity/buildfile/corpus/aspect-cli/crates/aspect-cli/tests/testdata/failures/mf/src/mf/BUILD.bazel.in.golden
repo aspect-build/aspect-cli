@@ -1,0 +1,9 @@
+load(":defs.bzl", "bad_macro")
+
+bad_macro(name = "m")
+
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "true",
+)

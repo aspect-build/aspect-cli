@@ -1,0 +1,6 @@
+genrule(
+    name = "x",
+    outs = ["x.out"],
+    bogus = 1,
+    cmd = "true",
+)

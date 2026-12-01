@@ -1,0 +1,37 @@
+The formatter parity corpus. Every golden is the output of buildtools'
+build.Format; settle.sh produced the corpus/ goldens with
+../reference/buildfmt and corpus/manifest.tsv records the buildtools version
+that settled each one.
+
+buildtools/testdata/
+  build/testdata of https://github.com/bazelbuild/buildtools at commit
+  2eb4fccefb52eeea5cbae46bd145afc0dc625ad5, unmodified, with buildtools' own
+  goldens. Copyright Google LLC, Apache License 2.0 (buildtools/LICENSE).
+
+corpus/
+  Real Starlark files, each stored as <path>.in with its golden <path>.golden.
+  Files were selected by name (BUILD, BUILD.bazel, *.BUILD, BUILD.in,
+  BUILD.out, BUILD.bazel.in, BUILD.bazel.out, WORKSPACE, WORKSPACE.bazel,
+  WORKSPACE.bzlmod, MODULE.bazel, *.MODULE.bazel, *.bzl), skipping vendor/
+  and node_modules/ directories, files over 64 KiB and files that are not
+  UTF-8. Of files with identical contents and the same file type only the
+  first by path was kept. Six inputs that buildtools cannot parse (test
+  fixtures of bad BUILD files) were left out.
+
+  corpus/aspect-cli/      https://github.com/aspect-build/aspect-cli
+                          commit 57717cc60e94149bf2321d3aebabdce15eaaf689
+                          Apache License 2.0
+  corpus/bazel-gazelle/   https://github.com/bazel-contrib/bazel-gazelle
+                          commit ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+                          Apache License 2.0
+  corpus/gazelle_cc/      https://github.com/EngFlow/gazelle_cc
+                          commit c6f3dcaf1ee445ac9d426d2ff066214896fc9db6
+                          Apache License 2.0
+  corpus/aspect-gazelle/  https://github.com/aspect-build/aspect-gazelle
+                          (common/, language/, runner/, treesitter/ from a
+                          source snapshot whose commit was not recorded)
+                          Apache License 2.0
+
+passing.txt
+  The ratchet: cases that pass and must keep passing (see
+  crates/bazel-starlark/tests/corpus.rs).

@@ -1,0 +1,15 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "gazelle_keep",
+    srcs = [
+        "generated.ts",  # keep
+    ],
+    declaration_dir = "baddir",  # keep
+    out_dir = "bad",
+    root_dir = "foo",  # keep
+    tsconfig = "//some/random:tsconfig",  # keep: this keep has a ':'
+    deps = [
+        "@npm//@types/jquery",  # keep
+    ],
+)

@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+# Export patch so other repositories can depend on it.
+exports_files(["gazelle-gitignore.patch"])
+
+go_library(
+    name = "git",
+    srcs = [
+        "configurer.go",
+        "gitignore.go",
+    ],
+    importpath = "github.com/aspect-build/aspect-gazelle/runner/pkg/git",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_aspect_build_aspect_gazelle_common//logger",
+        "@com_github_go_git_go_git_v5//plumbing/format/gitignore",
+        "@gazelle//config",
+        "@gazelle//rule",
+    ],
+)
+
+go_test(
+    name = "git_test",
+    srcs = ["gitignore_test.go"],
+    embed = [":git"],
+    deps = ["@com_github_go_git_go_git_v5//plumbing/format/gitignore"],
+)

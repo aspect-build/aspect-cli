@@ -1,0 +1,14 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+cc_binary(
+    name = "app",
+    srcs = ["app.cpp"],
+    deps = [":b"],
+)
+
+cc_library(
+    name = "b",
+    srcs = ["lib.c"],
+    hdrs = ["lib.h"],
+    visibility = ["//visibility:public"],
+)

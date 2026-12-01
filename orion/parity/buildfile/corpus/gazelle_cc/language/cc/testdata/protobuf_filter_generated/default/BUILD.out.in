@@ -1,0 +1,23 @@
+load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+proto_library(
+    name = "model_proto",
+    srcs = ["model.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "model_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":model_proto"],
+)
+
+cc_library(
+    name = "default",
+    srcs = ["other.pb.cc"],
+    hdrs = ["other.pb.h"],
+    visibility = ["//visibility:public"],
+    deps = [":model_cc_proto"],
+)

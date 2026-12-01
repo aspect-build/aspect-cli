@@ -1,0 +1,481 @@
+load("//bazel/release:release.bzl", "release")
+load("//bazel/rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel/rust:multi_platform_rust_binaries.bzl", "multi_platform_rust_binaries")
+
+# `DEPS` and `PROC_MACRO_DEPS` are shared by the primary binary and the
+# `-debug-` diagnostic variant so the two cannot drift apart.
+DEPS = [
+    "//crates/aspect-telemetry",
+    "//crates/aspect-theme",
+    "//crates/axl-runtime",
+    "@crates//:anyhow",
+    "@crates//:backtrace",
+    "@crates//:base64",
+    "@crates//:chrono",
+    "@crates//:clap",
+    "@crates//:dirs",
+    "@crates//:futures",
+    "@crates//:include_dir",
+    "@crates//:libc",
+    "@crates//:libmimalloc-sys",
+    "@crates//:mimalloc",
+    "@crates//:names",
+    "@crates//:opentelemetry",
+    "@crates//:opentelemetry-appender-tracing",
+    "@crates//:opentelemetry-http",
+    "@crates//:opentelemetry-otlp",
+    "@crates//:opentelemetry-semantic-conventions",
+    "@crates//:opentelemetry_sdk",
+    "@crates//:rand",
+    "@crates//:reqwest",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:sha2",
+    "@crates//:signal-hook-registry",
+    "@crates//:starlark",
+    "@crates//:thiserror",
+    "@crates//:tokio",
+    "@crates//:tonic",
+    "@crates//:tracing",
+    "@crates//:tracing-core",
+    "@crates//:tracing-opentelemetry",
+    "@crates//:tracing-subscriber",
+    "@crates//:uuid",
+]
+
+PROC_MACRO_DEPS = ["@crates//:async-trait"]
+
+SRCS = glob(["src/**/*.rs"])
+
+COMPILE_DATA = glob([
+    "src/builtins/**/*.axl",
+    "src/builtins/**/*.aspect",
+])
+
+rust_binary(
+    name = "aspect-cli",
+    srcs = SRCS,
+    compile_data = COMPILE_DATA,
+    proc_macro_deps = PROC_MACRO_DEPS,
+    version_key = "STABLE_MONOREPO_VERSION",
+    visibility = [
+        "//:__pkg__",
+        "//examples/deliverable:__pkg__",
+    ],
+    deps = DEPS,
+)
+
+rust_test(
+    name = "test",
+    compile_data = glob([
+        "src/builtins/**/*.axl",
+        "src/builtins/**/*.aspect",
+        # `print_macro_guard` embeds the crate's own sources.
+        "src/**/*.rs",
+    ]),
+    crate = ":aspect-cli",
+    deps = [
+        "@crates//:tempfile",
+    ],
+)
+
+# Integration tests spawn the built CLI. `rust_test(crate = ...)` covers only
+# unit tests inside `src/`, so without a target per file nothing under `tests/`
+# runs in CI, which has no `cargo test` step. Each resolves the binary through
+# `ASPECT_CLI_BIN` (with a `CARGO_BIN_EXE_…` fallback for cargo) via the shared
+# `tests/common/mod.rs`.
+INTEGRATION_TEST_COMMON_SRCS = [
+    "tests/common/hang_diag.rs",
+    "tests/common/mod.rs",
+]
+
+rust_test(
+    name = "broken_pipe_test",
+    srcs = ["tests/broken_pipe.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/broken_pipe.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = ["//crates/axl-runtime"],
+)
+
+rust_test(
+    name = "build_events_feature_test",
+    srcs = ["tests/build_events_feature.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/build_events_feature.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "worktree_pool_feature_test",
+    srcs = ["tests/worktree_pool_feature.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/worktree_pool_feature.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "child_output_test",
+    # Large, so a hang's HANG-DIAG (stacks take up to 40s a process) prints
+    # before the timeout.
+    size = "large",
+    srcs = ["tests/child_output.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    compile_data = glob(["tests/testdata/terminal/*.golden"]),
+    crate_root = "tests/child_output.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    # Its pty tests time a take, a release and a Ctrl+Z against bounds
+    # under the stalls they guard against (one at a time, by a lock in the
+    # test); run alone, not beside the rest of //... loading the machine.
+    tags = ["exclusive"],
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+# Some ninety runs of the unoptimized CLI, each a CPU-second of
+# evaluating the builtins: up to 455s on a loaded CI runner, past the medium
+# size's 300s timeout.
+rust_test(
+    name = "console_test",
+    size = "large",
+    srcs = ["tests/console.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/console.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "did_you_mean_test",
+    srcs = ["tests/did_you_mean.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/did_you_mean.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+# 194s on a loaded CI runner, too near the medium size's 300s timeout.
+rust_test(
+    name = "feature_color_test",
+    size = "large",
+    srcs = ["tests/feature_color.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/feature_color.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+# 235s on a loaded CI runner, too near the medium size's 300s timeout.
+rust_test(
+    name = "feature_shorthand_test",
+    size = "large",
+    srcs = ["tests/feature_shorthand.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    compile_data = [
+        "src/builtins/aspect/bazel/no_value_flags.axl",
+        "src/builtins/aspect/bazel/value_flags.axl",
+    ],
+    crate_root = "tests/feature_shorthand.rs",
+    data = [
+        ":aspect-cli",
+        "//:MODULE.aspect",
+        "//:aspect_config",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "ASPECT_REPO_MODULE": "$(rootpath //:MODULE.aspect)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "theme_test",
+    srcs = ["tests/theme.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/theme.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "worktree_color_test",
+    srcs = ["tests/worktree_color.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/worktree_color.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "history_git_test",
+    srcs = ["tests/history_git.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/history_git.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "crash_handler_test",
+    srcs = ["tests/crash_handler.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/crash_handler.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+    ],
+)
+
+# 194s on a loaded CI runner, too near the medium size's 300s timeout.
+rust_test(
+    name = "axl_load_failure_test",
+    size = "large",
+    srcs = ["tests/axl_load_failure.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/axl_load_failure.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "auth_status_test",
+    srcs = ["tests/auth_status.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/auth_status.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "setup_bazelrc_test",
+    srcs = ["tests/setup_bazelrc.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/setup_bazelrc.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "buildkite_annotations_test",
+    srcs = ["tests/buildkite_annotations.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/buildkite_annotations.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "interrupt_test",
+    srcs = ["tests/interrupt.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/interrupt.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+# Drives every built-in task that spawns Bazel against the basil fake, with an
+# `exec_log_event` hook registered, so a lost `open` / `pump` / `close` at any
+# call site fails here rather than silently. Large: 300s on a loaded CI
+# runner, past the medium size's timeout.
+rust_test(
+    name = "exec_log_event_test",
+    size = "large",
+    srcs = ["tests/exec_log_event.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/exec_log_event.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+# Drives the `build` task's console processing against basil: the `Console`
+# feature's default stages, the `output_event` hooks' `pump` / `close`, and the
+# console drain on cancel.
+rust_test(
+    name = "output_event_test",
+    size = "medium",
+    srcs = ["tests/output_event.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/output_event.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "task_exit_test",
+    srcs = ["tests/task_exit.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/task_exit.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+multi_platform_rust_binaries(
+    name = "bins",
+    tags = ["no-macos"],
+    target = ":aspect-cli",
+)
+
+# Diagnostic variant, released alongside the primary binary as
+# `aspect-cli-debug-<triple>`. Identical code, built to fail loudly instead of
+# fast, for reproducing a crash that the stripped release build cannot explain:
+#
+#   -Cstrip=none        keep symbols + debug info, so the crash handler's
+#                       ASLR-relative offsets resolve to function and file:line
+#   debug_assertions    a transition rebuilds the whole graph — dependencies
+#                       included — with `-Cdebug-assertions=y`, enabling
+#                       `debug_assert!` (notably starlark's arena bounds checks)
+#                       and arithmetic overflow checks
+#
+# The allocator's secure mode (guard pages, encoded free lists, double-free
+# detection) is on in both variants — Bazel's crate universe builds one
+# mimalloc for the whole graph, so it cannot be switched per target, and its
+# cost is ~7% on an allocation-heavy workload with no size change.
+#
+# Larger and slower than the primary binary; not what `aspect` installs by
+# default.
+rust_binary(
+    name = "aspect-cli-debug",
+    srcs = SRCS,
+    compile_data = COMPILE_DATA,
+    crate_root = "src/main.rs",
+    proc_macro_deps = PROC_MACRO_DEPS,
+    release_rustc_flags = ["-Cstrip=none"],
+    version_key = "STABLE_MONOREPO_VERSION",
+    deps = DEPS,
+)
+
+multi_platform_rust_binaries(
+    name = "debug_bins",
+    debug_assertions = True,
+    tags = ["no-macos"],
+    target = ":aspect-cli-debug",
+)
+
+release(
+    name = "release",
+    tags = ["no-macos"],
+    targets = [
+        ":bins",
+        ":debug_bins",
+    ],
+)

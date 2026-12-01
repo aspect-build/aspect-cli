@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "cli_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/aspect-build/aspect-gazelle/runner/bin/cli",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//:runner",
+        "//pkg/ibp",
+        "@aspect_gazelle_orion",
+        "@com_github_aspect_build_aspect_gazelle_common//bazel",
+        "@com_github_aspect_build_aspect_gazelle_common//buildinfo",
+        "@gazelle//language",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_binary(
+    name = "cli",
+    embed = [":cli_lib"],
+    tags = ["supports_incremental_build_protocol"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cli_test",
+    srcs = ["main_test.go"],
+    embed = [":cli_lib"],
+    deps = ["//:runner"],
+)

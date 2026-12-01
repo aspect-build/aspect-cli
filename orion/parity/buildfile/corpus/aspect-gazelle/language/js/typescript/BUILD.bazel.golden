@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "typescript",
+    srcs = [
+        "config.go",
+        "tsconfig.go",
+    ],
+    importpath = "github.com/aspect-build/aspect-gazelle/language/js/typescript",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//node",
+        "//pnpm",
+        "@com_github_aspect_build_aspect_gazelle_common//logger",
+        "@com_github_goexlib_jsonc//:jsonc",
+    ],
+)
+
+go_test(
+    name = "typescript_test",
+    srcs = [
+        "config_test.go",
+        "tsconfig_test.go",
+    ],
+    data = glob(["tests/**/*.json"]),
+    embed = [":typescript"],
+)

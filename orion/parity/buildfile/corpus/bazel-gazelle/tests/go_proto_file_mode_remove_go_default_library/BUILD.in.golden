@@ -1,0 +1,25 @@
+# gazelle:proto file
+
+proto_library(
+    name = "bar_proto",
+    srcs = ["bar.proto"],
+    visibility = ["//visibility:public"],
+    deps = ["//somedir:foo_proto"],
+)
+
+go_proto_library(
+    name = "bar_go_proto",
+    importpath = "example.com/repo",
+    proto = ":bar_proto",
+    visibility = ["//visibility:public"],
+    deps = ["//somedir:go_default_library"],
+)
+
+go_library(
+    name = "go_default_library",
+    srcs = ["bar.go"],
+    embed = [":bar_go_proto"],
+    importpath = "example.com/repo",
+    visibility = ["//visibility:public"],
+    deps = ["//somedir:go_default_library"],
+)

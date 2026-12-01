@@ -1,0 +1,5 @@
+genrule(
+    name = "here",
+    outs = ["h.txt"],
+    cmd = "true",
+)

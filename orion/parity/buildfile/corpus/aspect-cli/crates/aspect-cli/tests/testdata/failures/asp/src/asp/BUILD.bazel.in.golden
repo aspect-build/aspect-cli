@@ -1,0 +1,5 @@
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    cmd = "echo ok > $@",
+)

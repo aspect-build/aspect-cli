@@ -1,0 +1,19 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:generation_mode update_only
+
+ts_project(
+    name = "tsx_css",
+    srcs = [
+        "main.tsx",
+        "sub/lib.tsx",
+    ],
+    assets = [
+        "images/logo.png",
+        "logo.png",
+        "styles.css",
+        "sub/css/lib.css",
+        "sub/images/sub.svg",
+        "sub/lib-logo.png",
+    ],
+)

@@ -1,0 +1,18 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "testing",
+    testonly = True,
+    srcs = ["language.go"],
+    importpath = "github.com/aspect-build/aspect-gazelle/runner/pkg/git/testing",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/git",
+        "@gazelle//config",
+        "@gazelle//label",
+        "@gazelle//language",
+        "@gazelle//repo",
+        "@gazelle//resolve",
+        "@gazelle//rule",
+    ],
+)

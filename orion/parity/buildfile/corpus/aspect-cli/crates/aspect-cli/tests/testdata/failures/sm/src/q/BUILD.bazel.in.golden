@@ -1,0 +1,6 @@
+genrule(
+    name = "on_sm",
+    srcs = ["//sm:x"],
+    outs = ["c.txt"],
+    cmd = "true",
+)

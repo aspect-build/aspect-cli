@@ -5,6 +5,8 @@ __pycache__
 
 # Bazel symlink directories
 bazel-*
+!/crates/bazel-starlark/
+!/orion/parity/buildfile/corpus/bazel-gazelle/
 
 # Cargo output directory
 target/

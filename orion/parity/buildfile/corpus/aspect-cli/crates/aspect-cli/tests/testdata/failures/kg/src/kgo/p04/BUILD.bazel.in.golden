@@ -1,0 +1,6 @@
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    bogus_attr_4 = 1,
+    cmd = "true",
+)
