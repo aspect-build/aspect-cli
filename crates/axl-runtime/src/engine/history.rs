@@ -161,6 +161,9 @@ pub struct History {
     scanned: Mutex<Option<Arc<Scan>>>,
     /// See [`keep_none`](Self::keep_none).
     off: AtomicBool,
+    /// Temp folders of the run's files the history has no place for, removed
+    /// when it ends ([`remove_at_end`](Self::remove_at_end)).
+    temp: Mutex<Vec<PathBuf>>,
 }
 
 /// Every entry of the history, read at once ([`History::scan`]).
@@ -289,6 +292,7 @@ impl History {
             slots: Mutex::new(vec![]),
             scanned: Mutex::new(None),
             off: AtomicBool::new(false),
+            temp: Mutex::new(vec![]),
         }
     }
 
@@ -600,10 +604,18 @@ impl History {
         }
     }
 
+    /// Remove `dir`, a temp folder of a file the run has no history folder
+    /// for, when the run ends ([`end_task`](Self::end_task)): a build's raw
+    /// console, read by the task and its hooks, that nothing opens after.
+    pub fn remove_at_end(&self, dir: PathBuf) {
+        self.temp.lock().unwrap().push(dir);
+    }
+
     /// The task has ended: its record says how long it ran (`duration`, as
     /// its closing line says, the screen held for its reader left out) and
     /// how it ended, with the summaries of its builds whose streams are
-    /// over (one never waited for may not be).
+    /// over (one never waited for may not be). The folders given to
+    /// [`remove_at_end`](Self::remove_at_end) are removed, however it ended.
     pub fn end_task(
         &self,
         duration: Duration,
@@ -617,6 +629,11 @@ impl History {
         }
         if let Some(generation) = self.output.lock().unwrap().take() {
             crate::out::flush_output(generation);
+        }
+        for dir in self.temp.lock().unwrap().drain(..) {
+            if let Err(e) = fs::remove_dir_all(&dir) {
+                tracing::debug!("could not remove {}: {e}", dir.display());
+            }
         }
         let Some(file) = self.task_record.lock().unwrap().take() else {
             return;
@@ -1495,6 +1512,29 @@ mod tests {
         assert!(h.next_bazel_dir().is_err());
         assert_eq!(h.entry(), None);
         assert_eq!(fs::read_dir(root.path()).map(|d| d.count()).unwrap_or(0), 0);
+    }
+
+    /// A temp folder given to `remove_at_end` is removed when the run ends,
+    /// a run that keeps no history too.
+    #[test]
+    fn a_temp_folder_is_removed_when_the_run_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let temp = scratch.path().join("aspect-console-x");
+        fs::create_dir(&temp).unwrap();
+        fs::write(temp.join("console.log"), "raw").unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.keep_none();
+        h.remove_at_end(temp.clone());
+        assert!(temp.exists(), "kept while the run lasts");
+        h.end_task(
+            Duration::from_millis(5),
+            Some(1),
+            String::new(),
+            String::new(),
+            false,
+        );
+        assert!(!temp.exists());
     }
 
     /// A run's entry is the folder its record is in, from its start to its

@@ -437,7 +437,8 @@ land here. What the collector's caps left out is counted on a line of its own.
 with an entry that is no test's and no pattern's; `blocked` the blocked targets;
 the tests' counts are the Tests row's (`summary_counts`). It starts with
 `interrupted · ` where `BuildFinished` says `INTERRUPTED` or the task was
-cancelled.
+cancelled. The raw log is named only for a run the history keeps: a task that keeps
+none has its raw log in a temp folder removed when the task ends.
 
 ### The Failures tab
 

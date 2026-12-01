@@ -123,9 +123,10 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   Bazel's `ERROR:` lines that tie to no entry exactly are listed under
   `── Other errors from Bazel ──`, on a passing build too. Every build
   then ends with one line of counts (`193 built, 1 failed · 47 tests
-  passed, 2 failed · Bazel's raw log: <path>`) and, for a task that keeps
-  a history, `All of it: aspect history show <id>`. Under the Dashboard
-  the summary goes to the scrollback only, when the screen is left;
+  passed, 2 failed`) and, for a task that keeps a history, `· Bazel's raw
+  log: <path>` on it and `All of it: aspect history show <id>`. Under the
+  Dashboard the summary goes to the scrollback only, when the screen is
+  left;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -138,7 +139,10 @@ one file) is kept in a raw log, `console.log` in the Bazel invocation's folder
 in the task's history, which the end of the console names (a link on a
 terminal), with how many messages were hidden and, for each kind collapsed, a
 file beside the log holding all of them. They are kept and pruned with the
-rest of the history.
+rest of the history. A task that keeps no history (`task(keep_history =
+True)` not set) has its raw log in a temp folder instead, read by the
+failure summary and the Dashboard while it runs and removed when it ends:
+neither it nor any file of a collapsed kind is named.
 
 On a terminal, the URLs in Bazel's console and the failure summary, and the
 paths that name a file that exists (`src/a.cc:3:4` links to `src/a.cc` at

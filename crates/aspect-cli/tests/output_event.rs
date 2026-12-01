@@ -651,6 +651,65 @@ cancelled = task(implementation = _impl)
     );
 }
 
+/// A task that keeps no history has its build's raw console log in a temp
+/// folder it can read while it runs, removed when it ends, however it ends:
+/// passing, failing, or with an error. Nothing names the log.
+#[test]
+fn a_task_without_history_leaves_no_temp_console_behind() {
+    for (ending, want) in [
+        ("return 0", Some(0)),
+        ("return 3", Some(3)),
+        ("fail(\"boom\")", None),
+    ] {
+        let dir = workspace("fixture.axl", |_| {
+            format!(
+                r#"def _impl(ctx):
+    # A stage that can drop a line, so Bazel's raw log is kept.
+    processor = bazel.output.processor(display = "lines", stages = [bazel.output.drop(["^never matches$"])])
+    build = ctx.bazel.build(flags = ["--scenario=stderr_chatter"] + processor.flags, output = processor)
+    build.wait()
+    log = build.output_log
+    if log == None or "/aspect-console-" not in log or not ctx.std.fs.exists(log):
+        return 9
+    {ending}
+
+plain = task(implementation = _impl)
+"#
+            )
+        });
+        let tmp = dir.path().join("tmp");
+        std::fs::create_dir(&tmp).expect("tmp");
+        let out = aspect(dir.path(), "plain")
+            .env("TMPDIR", &tmp)
+            .output()
+            .expect("running aspect");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        match want {
+            Some(code) => assert_eq!(out.status.code(), Some(code), "{ending}: {stderr}"),
+            None => assert!(
+                !out.status.success() && stderr.contains("boom"),
+                "{ending}: {stderr}"
+            ),
+        }
+        let left: Vec<_> = std::fs::read_dir(&tmp)
+            .expect("tmp")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("aspect-console-"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new(), "{ending}");
+        assert!(!stderr.contains("raw log"), "{ending}: {stderr}");
+        assert!(
+            !dir.path().join("history").exists()
+                || std::fs::read_dir(dir.path().join("history"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+            "{ending}: nothing in the history"
+        );
+    }
+}
+
 /// One build both captures its console and keeps its logs: the console's
 /// raw log and the kept logs' indexes share its history folder.
 #[test]

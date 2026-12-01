@@ -1301,8 +1301,9 @@ pub(crate) fn workspace_of(directory: Option<&str>) -> Option<PathBuf> {
 
 /// A fresh temp folder readable by this user alone, for a file there is no
 /// history folder for: an execution log holds command lines and environment
-/// variables, a raw console what a stage redacted. Left in place, as Bazel may
-/// upload an execution log after the client exits.
+/// variables, a raw console what a stage redacted. An execution log's is left
+/// in place, as Bazel may upload it after the client exits; a raw console's is
+/// removed when the task ends ([`History::remove_at_end`]).
 fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
     crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), prefix).ok()
 }
@@ -1526,15 +1527,21 @@ impl Build {
         // The console's raw log stays there too, with the files of what its
         // stages folded beside it; without a folder, in a private temp one,
         // and with neither, none: never at a name another user could take.
+        // A temp one is for the task to read while it runs, removed when it
+        // ends, so the console names neither it nor files beside it.
         let console = console.map(|mut config| {
             config.relay_cap = bazel::console::report::relay_cap(&flags, verb);
             if config.keeps_log() {
-                config.log = history_dir
-                    .clone()
-                    .or_else(|| private_temp_dir("aspect-console-"))
-                    .map(|dir| {
-                        bazel::console::log::Place::At(dir.join(bazel::console::log::FILE_NAME))
-                    });
+                let dir = match &history_dir {
+                    Some(dir) => Some(dir.clone()),
+                    None => private_temp_dir("aspect-console-").inspect(|dir| {
+                        history.remove_at_end(dir.clone());
+                        config.log_named = false;
+                    }),
+                };
+                config.log = dir.map(|dir| {
+                    bazel::console::log::Place::At(dir.join(bazel::console::log::FILE_NAME))
+                });
             }
             config
         });

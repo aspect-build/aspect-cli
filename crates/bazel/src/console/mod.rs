@@ -344,6 +344,11 @@ pub struct Config {
     /// Where a pipeline that [`Stage::alters`] the console keeps its raw log
     /// ([`Config::keeps_log`]); None keeps none.
     pub log: Option<log::Place>,
+    /// Whether the end of the console names the raw log and keeps a file of
+    /// each collapsed kind beside it. False for a log in a temp folder that
+    /// is deleted when the task ends, where a path named would open nothing:
+    /// the log is still written, for the task to read while it runs.
+    pub log_named: bool,
     /// How report lines are set apart from bazel's.
     pub style: Style,
     /// Capture through a pseudo-terminal rather than a pipe: for a terminal
@@ -393,6 +398,7 @@ impl Config {
             mode,
             stages,
             log: None,
+            log_named: true,
             style,
             pty: mode == Mode::Pty,
             output: Output::AsWritten,
@@ -653,11 +659,14 @@ impl Config {
         if let Some(linker) = self.linker(&written) {
             chain.push(Box::new(links::Links::new(linker).under_pty(pty)));
         }
-        if let Some(l) = &log {
+        if let Some(l) = &log
+            && self.log_named
+        {
             stats.keep_groups(l.path());
         }
         let alters = self.keeps_log();
         let state = match (&log, &self.log) {
+            _ if !self.log_named => RawLogState::Off,
             (Some(l), _) => RawLogState::Kept(l.path().to_path_buf(), l.cut()),
             (None, Some(_)) if alters => RawLogState::Failed,
             _ => RawLogState::Off,
@@ -1304,6 +1313,38 @@ mod tests {
                 log.display(),
                 group.display()
             )
+        );
+    }
+
+    /// A log not to be named (one in a temp folder removed when the task
+    /// ends) is still written, but the end of the console names neither it
+    /// nor a file of a collapsed kind, and keeps none beside it.
+    #[test]
+    fn an_unnamed_log_is_written_but_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            Mode::Pipe,
+            vec![Stage::collapse_similar(vec!["WARNING".into()], []).unwrap()],
+            Style::default(),
+        )
+        .with_log(log::Place::In(dir.path().to_path_buf()));
+        config.log_named = false;
+        let input = b"WARNING: /ws/a/BUILD:1:1: target '//a:a' is deprecated\n\
+                      WARNING: /ws/b/BUILD:1:1: target '//b:b' is deprecated\n\
+                      INFO: Build completed successfully\n";
+        let (out, _) = run(&config, input);
+        let files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "the log alone: {files:?}");
+        assert_eq!(std::fs::read(&files[0]).unwrap(), coloured(input));
+        assert_eq!(
+            out,
+            "WARNING: /ws/a/BUILD:1:1: target '//a:a' is deprecated\n\
+             INFO: Build completed successfully\n\
+             INFO: Aspect hid 1 console line\n  \
+             1 more like: WARNING: /ws/a/BUILD:1:1: target '//a:a' is deprecated\n"
         );
     }
 
