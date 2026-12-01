@@ -32,6 +32,7 @@ load("@std//time.axl", "monotonic")
 load("../private/lib/agent.axl", "under_agent")
 load("../private/lib/aspect_flags.axl", "publish_all_actions_unless_sent_out")
 load("../private/lib/bazel_results.axl", "bb_clientd_root", "bes_get")
+load("../private/lib/console_settings.axl", "console_settings")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
 load("../private/lib/results_pages.axl", "bes_results_url", "results_pages")
@@ -586,7 +587,7 @@ def _report(state: dict, task_ctx):
     if not task_ctx.std.term.dump_output(max_lines = _MAX_LOG, older = _older(task_ctx)):
         for line in _replay_lines(state, err.is_tty):
             err.write(line + "\n", copy = False)
-    for line in _report_lines(state, task_ctx.task.id, err.is_tty, replayed = True, linked = task_ctx.std.io.linked, excerpt = task_ctx.std.excerpt, max_entries = task_ctx.traits[BazelTrait].failure_summary_max):
+    for line in _report_lines(state, task_ctx.task.id, err.is_tty, replayed = True, linked = task_ctx.std.io.linked, excerpt = task_ctx.std.excerpt, max_entries = console_settings.recap_max(task_ctx)):
         err.write(line + "\n")
     gone = sorted(state.get("silenced_tips", {}).keys())
     if gone:

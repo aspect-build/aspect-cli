@@ -8,7 +8,6 @@ Golden frames of `render` are in crates/aspect-cli/tests/testdata/dashboard;
 `aspect dev test-dashboard --update` writes them anew.
 """
 
-load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
 load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
@@ -19,6 +18,7 @@ load("@aspect//feature/dashboard/view.axl", "dashboard_view")
 load("@aspect//feature/dashboard.axl", "end_build", "fold_build", "frame", "new_build", "new_state", "refusal", "testonly_hold", "testonly_post")
 load("@std//theme.axl", "theme")
 load("../private/lib/agent.axl", "shell_quote")
+load("../private/lib/console_settings.axl", "console_settings")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
 load("../private/lib/results_pages.axl", "ASPECT_PAGE", "BES_PAGE")
@@ -492,7 +492,7 @@ def _cancelled_release(ctx):
         task_ctx = struct(
             cancellation = struct(root = struct(cancelled = cancelled)),
             task = struct(id = "t-1"),
-            traits = {BazelTrait: struct(failure_summary_max = 10)},
+            traits = console_settings.testonly_traits(10),
             std = struct(
                 io = struct(stdin = struct(is_tty = True), stderr = struct(is_tty = False, write = lambda text, copy = True: written.append(text)), linked = lambda path, text = None: text or path),
                 term = struct(dump_output = lambda max_lines = 0, older = "": True),

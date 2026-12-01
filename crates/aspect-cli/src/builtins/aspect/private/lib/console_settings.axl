@@ -1,0 +1,28 @@
+"""The `Console` feature's settings that other code reads: the private
+`_ConsoleSettings` trait and its accessors.
+
+Only the `Console` feature writes it (`console_settings.set_recap_max`), from
+its `--console:recap-max` option, so config has one place to set that: the
+option. The failure summary's callers (the console's own and the
+`Dashboard`'s) read it through `console_settings.recap_max`. With the feature
+disabled the trait keeps its default, and the summary its own
+(`RECAP_MAX`).
+"""
+
+_ConsoleSettings = trait(
+    recap_max = attr(int | None, default = None, description = "Set from `Console`'s `recap_max` option: how many failures the failure summary lists, the rest counted. None (the feature disabled) leaves the summary its own default."),
+)
+
+def _set_recap_max(ctx, value: int):
+    """Record `Console`'s `recap_max` option; only that feature calls it."""
+    ctx.traits[_ConsoleSettings].recap_max = value
+
+def _testonly_traits(recap_max: int | None) -> dict:
+    """A fake context's `traits` holding `recap_max`, for tests."""
+    return {_ConsoleSettings: struct(recap_max = recap_max)}
+
+console_settings = struct(
+    recap_max = lambda ctx: ctx.traits[_ConsoleSettings].recap_max,
+    set_recap_max = _set_recap_max,
+    testonly_traits = _testonly_traits,
+)

@@ -225,6 +225,7 @@ load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//tips.axl", "TipsTrait")
 load("../private/lib/agent.axl", "under_agent")
 load("../private/lib/bazel_results.axl", "bb_clientd_root")
+load("../private/lib/console_settings.axl", "console_settings")
 load("../private/lib/environment.axl", "warn")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
@@ -297,7 +298,7 @@ def _console_impl(ctx: FeatureContext):
 
     # The summary lists as many failures as the recap would repeat errors,
     # with or without the Dashboard.
-    trait.failure_summary_max = ctx.args.recap_max
+    console_settings.set_recap_max(ctx, ctx.args.recap_max)
 
     def _summarize(task_ctx, build):
         if trait.output_display == "none":
@@ -308,7 +309,7 @@ def _console_impl(ctx: FeatureContext):
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, task_ctx.task.id, err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = trait.failure_summary_max):
+        for line in failures.failure_summary(state, task_ctx.task.id, err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx)):
             err.write(line + "\n")
         summary[0] = None
 

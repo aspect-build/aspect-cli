@@ -378,7 +378,7 @@ remote cache`.
   the console's recap cuts one, then the lines its ties quote. A target that is
   its own root cause with no description says `its package has an error`.
 
-Past `--console:recap-max` entries (10 by default; `failure_summary_max`), the
+Past `--console:recap-max` entries (10 by default; `console_settings.recap_max`), the
 heading says `Failures (first 10 of 14)` and the rest are counted:
 `… and 4 more failures · aspect history show <id>`.
 
