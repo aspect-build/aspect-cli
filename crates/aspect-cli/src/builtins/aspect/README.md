@@ -316,6 +316,40 @@ Every feature takes `--<name>:enabled[=true|false]` on every task (`ctx.features
 
 `GithubStatusChecks` and `BuildkiteAnnotations` delegate per-kind rendering through [`lib/check_dispatch.axl`](lib/check_dispatch.axl) so adding a new task kind is a single dispatch-table entry rather than an N×2 update. `GithubStatusComments` aggregates *across* tasks (one PR comment per run); `GithubLintComments` posts at the diagnostic-anchor level inside the PR's Files Changed view.
 
+### File links
+
+On a terminal, `print()` and the CLI's own lines on stderr link the URLs they
+name and the paths to files that exist, as Bazel's console is linked: a click
+opens the file in your editor at the line. In Terminal.app, which shows no
+such link, the URL is written beside the path. A coding agent, a CI job and
+`TERM=dumb` get plain text. What a link opens, and where that is set, is the
+`Console` feature's `file_hyperlink_format`.
+
+To switch file links off (URLs stay links), use any one of:
+
+- `--console:file-hyperlink-format=none` on the command line;
+- `ASPECT_FILE_HYPERLINK_FORMAT=none` in your environment;
+- `"editor": "none"` in `~/.aspect/config.json`.
+
+What a task writes with `ctx.std.io.stdout.write` is never linked: stdout is
+for programs, which get its bytes as written.
+
+To leave a path in a `print()` unlinked, wrap it in `unlinked` from
+`@aspect//helpers.axl`. Use it for a long list of paths, where a link on
+every row is noise (the built-in `Changed files:` listing does), or for a
+path that is data rather than a place to open, such as a file name to type
+in a hint. Its markers are invisible and go when printed; it is for
+`print()` only.
+
+```python
+load("@aspect//helpers.axl", "unlinked")
+
+def _impl(ctx: TaskContext) -> int:
+    for path in ["src/a.cc", "src/b.cc"]:
+        print("  " + unlinked(path))
+    return 0
+```
+
 ### Dashboard
 
 `aspect build //... --dashboard` (also `test`, `lint`, `gazelle` and `format`)

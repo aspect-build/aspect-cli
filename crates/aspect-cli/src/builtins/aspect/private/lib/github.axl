@@ -1795,7 +1795,11 @@ def print_changed_files_listing(ctx, detect_result):
 
     Handles both `detect_changed_files` shapes (line_level=True dicts with
     counts; False bare filenames, no brackets). When `unscoped`, prints
-    only the source line (caller emits the degraded-mode WARNING)."""
+    only the source line (caller emits the degraded-mode WARNING).
+
+    Paths print `unlinked`: the list can run to hundreds of rows of data to
+    read, and a link on every row (its URL written beside it in
+    Terminal.app) buries it."""
     if detect_result.get("unscoped"):
         print("Scope detection unavailable: %s" % detect_result["source"])
         return
@@ -1838,8 +1842,9 @@ def print_changed_files_listing(ctx, detect_result):
         }]
 
     def _fmt_row(row):
+        path = ansi.unlinked(row["file"])
         if not row["_counts_known"]:
-            return "  " + row["file"]
+            return "  " + path
         adds = row["additions"]
         dels = row["deletions"]
         kind = row["_kind"]
@@ -1849,7 +1854,7 @@ def print_changed_files_listing(ctx, detect_result):
             bracket = "[%s-%d%s]" % (red, dels, reset)
         else:
             bracket = "[%s+%d%s / %s-%d%s]" % (green, adds, reset, red, dels, reset)
-        return "  %s %s (%s)" % (row["file"], bracket, kind)
+        return "  %s %s (%s)" % (path, bracket, kind)
 
     rows = []
     for e in detect_result["files"]:

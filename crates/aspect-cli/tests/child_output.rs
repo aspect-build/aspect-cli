@@ -5,6 +5,8 @@
 //! runs as any other: piped and copied, with no marker lines. A stdout
 //! nobody reads stalls neither stderr nor a screen taken meanwhile, and a
 //! screen's dump of the task's output is never spliced with a child's.
+//! What the CLI writes to stdout is never linked, while `print()` on
+//! stderr is.
 
 mod common;
 
@@ -443,6 +445,13 @@ def _releasestall(ctx):
 takestall = task(implementation = _takestall, summary = "A screen taken while stdout takes nothing.")
 releasestall = task(implementation = _releasestall, summary = "A dump while a forwarder is stalled on stdout.")
 interactive = task(implementation = _interactive, summary = "An interactive child.")
+
+def _stdoutlinks(ctx):
+    ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
+    print("PRINT-LINE .aspect/tasks.axl")
+    return 0
+
+stdoutlinks = task(implementation = _stdoutlinks, summary = "A path written to stdout, then printed.")
 "#;
 
 /// Run `aspect <task>` in a scratch workspace with stdin and stdout not a
@@ -2124,5 +2133,48 @@ fn a_dump_never_erases_a_childs_unended_line() {
     assert!(
         written.contains("CLIHEAD-") && written.contains("-CLITAIL"),
         "{written:?}"
+    );
+}
+
+/// `ctx.std.io.stdout.write` never links a path nor writes a URL beside
+/// it, on the terminal stderr is on (Terminal.app's, which writes the URL
+/// out) or in a file, while `print()` of the same path on stderr does both.
+#[cfg(unix)]
+#[test]
+fn stdout_is_never_linked_where_print_is() {
+    let env = [
+        ("TERM", "xterm-256color"),
+        ("TERM_PROGRAM", "Apple_Terminal"),
+        ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+    ];
+    let (mut child, chunks, _dir) = on_a_pty_with("stdoutlinks", None, &env);
+    let status = wait_bounded(&mut child, 60, &chunks);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "{status:?}: {text:?}");
+    let line = |tag: &str| {
+        text.split('\n')
+            .find(|l| l.contains(tag))
+            .unwrap_or_else(|| panic!("no {tag}: {text:?}"))
+            .trim_end_matches('\r')
+            .to_string()
+    };
+    let printed = line("PRINT-LINE");
+    assert!(
+        printed.contains("\x1b]8;;vscode://file/") && printed.contains("<"),
+        "print() links the path, its URL beside it: {printed:?}"
+    );
+    assert_eq!(line("STDOUT-LINE"), "STDOUT-LINE .aspect/tasks.axl");
+
+    let files = tempfile::tempdir().expect("temp dir");
+    let out = files.path().join("stdout.txt");
+    let stdout = std::fs::File::create(&out).expect("stdout file");
+    let (mut child, chunks, _dir) = on_a_pty_with("stdoutlinks", Some(Stdio::from(stdout)), &env);
+    let status = wait_bounded(&mut child, 60, &chunks);
+    assert!(status.success(), "{status:?}");
+    assert_eq!(
+        std::fs::read_to_string(&out).expect("stdout file"),
+        "STDOUT-LINE .aspect/tasks.axl\n"
     );
 }

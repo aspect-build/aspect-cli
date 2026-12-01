@@ -1,9 +1,11 @@
-"""Public facade re-exporting helpers for `config.axl` task hooks.
+"""Public facade re-exporting helpers for user AXL: `config.axl` hooks,
+plugins and repository tasks.
 
 These let a user `task_update` / `tip_suggestion` hook reconstruct the
-same click-through links the built-in status surfaces render, without
-loading the implementation modules directly. Each helper's definition
-lives in its owning module (see there for full semantics):
+same click-through links the built-in status surfaces render, and any
+`print()` leave a path unlinked, without loading the implementation
+modules directly. Each helper's definition lives in its owning module (see
+there for full semantics):
 
   - `detect_ci_host(env) -> {marker, label, icon} | None`
         the running CI host (GitHub Actions / Buildkite / CircleCI /
@@ -21,8 +23,15 @@ lives in its owning module (see there for full semantics):
         path, or "" when none exists (a bytestream URI on a runner without
         a remote-cache mount). Reads the runner's mount configuration from
         `env`. From `lib/bazel_results.axl`.
+  - `unlinked(text) -> str`
+        `text` that `print()` never links on a terminal, nor writes a URL
+        beside: a long list of paths, or a path that is data rather than a
+        place to open. Its markers are invisible and go when printed; for
+        `print()` only, as `ctx.std.io.stdout` never links. From
+        `lib/ansi.axl`.
 """
 
+load("./private/lib/ansi.axl", _ansi = "ansi")
 load(
     "./private/lib/bazel_results.axl",
     _aspect_web_ui_url = "aspect_web_ui_url",
@@ -36,3 +45,4 @@ detect_build_url = _detect_build_url
 aspect_web_ui_url = _aspect_web_ui_url
 render_bes_url = _render_bes_url
 file_uri_to_path = _file_uri_to_path
+unlinked = _ansi.unlinked

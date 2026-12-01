@@ -44,7 +44,8 @@ def _unlinked(text: str) -> str:
     """`text` that `print()` never links: a path that is a word to type
     (`.aspect/config.axl` in a hint), not a place to open; URLs in it too.
     The markers are invisible and go when printed; `strip` takes them out
-    of text bound anywhere else."""
+    of text bound anywhere else. Public as `@aspect//helpers.axl`'s
+    `unlinked`."""
     return _UNLINKED_START + text + _UNLINKED_END
 
 def _strip(text: str) -> str:
