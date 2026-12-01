@@ -214,6 +214,9 @@ Starlark without losing comments or layout.
   `.bzl` files). The caller picks the style and may supply a rule for blank lines
   between adjacent statements.
 - No file names, tables, labels or rewrites.
+- Later users outside Orion: a native AXL formatter (`.axl` files in the default style,
+  replacing buildifier for AXL) and in-process formatting in `axl-lsp`. buildtools'
+  parser already covers AXL's typed parameters and return types.
 
 **`bazel-starlark`: Bazel's dialect.**
 
