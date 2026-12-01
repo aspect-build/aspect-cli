@@ -62,8 +62,10 @@ self-contained AXL module from the start, so moving it to its ruleset later is a
 plus a publish.
 
 ```
-crates/starlark-cst/      lossless Starlark parser, concrete syntax tree, build.Format-
-                          identical printer; shared with formatting outside Orion
+crates/starlark-cst/      lossless Starlark parser, concrete syntax tree, printer;
+                          no Bazel knowledge
+crates/bazel-starlark/    Bazel file types, rewrite pass, tables, labels, format();
+                          byte-identical to buildtools' build.Format
 crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/toml,
                           native extractors (go, c preprocessor, js), content cache
 crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
@@ -80,7 +82,7 @@ Why separate crates:
 
 - `axl-runtime` already dominates compile time, and tree-sitter grammars and oxc are
   heavy.
-- `starlark-cst` and `orion-core` have no starlark-rust dependency, so they test fast and
+- `starlark-cst`, `bazel-starlark` and `orion-core` have no starlark-rust dependency, so they test fast and
   in isolation.
 
 ## The `aspect orion` task
@@ -125,7 +127,7 @@ Rules:
      `build_file_name` and `generation_mode`.
    - It computes which directories are *updated* and which are only *indexed*, from
      `--recursive`, `--index` and the positional directories, with v2's four walk modes.
-3. **Parse** the existing BUILD files with `starlark-cst`.
+3. **Parse** the existing BUILD files with `bazel-starlark`.
 4. **Configure,** top-down. Each directory's config is its parent's, plus its own
    directives, interpreted by each language's directive schema and optional
    `configure` hook. A config is immutable once built.
@@ -194,34 +196,46 @@ Gazelle's `KindInfo` semantics, reimplemented:
 
 A language that needs full control supplies `resolve`.
 
-### `starlark-cst`
+### `starlark-cst` and `bazel-starlark`
 
-A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust. It is not
-Orion-specific: it also serves a buildifier-style formatter and any other tool that
-reads or rewrites BUILD, `.bzl`, `MODULE.bazel` or `.axl` files without losing
-comments or layout.
+A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust, split in two
+crates so the Starlark part stays free of Bazel knowledge. Neither is Orion-specific:
+they also serve a buildifier-style formatter and any other tool that reads or rewrites
+Starlark without losing comments or layout.
 
-**Parser.** Lossless:
+**`starlark-cst`: generic Starlark.**
 
-- comments as before, suffix and after;
-- line breaks preserved where build.Format preserves them;
-- source positions kept.
+- Lossless parser: comments as before, suffix and after; line breaks preserved where
+  `build.Format` preserves them; source positions kept.
+- Concrete syntax tree and generic edits: statements, call arguments, list entries,
+  comments.
+- Printer with two layout styles, the two that buildtools' printer has: a declarative
+  style (one list element per line, as in BUILD files) and the default style (as in
+  `.bzl` files). The caller picks the style and may supply a rule for blank lines
+  between adjacent statements.
+- No file names, tables, labels or rewrites.
 
-**Printer.** Byte-identical to `build.Format` (its rewrite pass, then printing) for BUILD
-and `.bzl` files. The references link buildtools' `build` and `tables` packages as a
-library and call `build.Format`; none of them runs the buildifier binary, so its lint
-fixes (`warn`) and `.buildifier.json` table overrides are out of scope. Gazelle's own
-attribute ordering (by `tables.NamePriority`) happens in its rule sync, before
-`build.Format`, and is part of `orion-core`'s merge.
+**`bazel-starlark`: Bazel's dialect.**
 
-**Generic edits:** statements, call arguments, list entries and comments. The
-Gazelle-specific layer over it (rules, attributes, loads, `# keep`, attribute ordering on
-sync), the counterpart of Gazelle's `rule` package, lives in `orion-core`.
+- File types from file names (BUILD, WORKSPACE, `MODULE.bazel`, REPO, VENDOR, `.bzl`,
+  other), each mapped to a layout style, plus the `MODULE.bazel` blank-line rule that
+  groups `bazel_dep` calls.
+- The rewrite pass and the `tables` data: label normalisation, call argument order,
+  sortable lists, `load` placement and sorting, `use_repo` sorting.
+- Labels.
+- `format(file)`: rewrite, then print, byte-identical to `build.Format`.
+
+The references link buildtools' `build` and `tables` packages as a library and call
+`build.Format`; none of them runs the buildifier binary, so its lint fixes (`warn`) and
+`.buildifier.json` table overrides are out of scope. Gazelle's own attribute ordering
+(by `tables.NamePriority`) happens in its rule sync, before `build.Format`. That layer
+(rules, attributes, loads, `# keep`, attribute ordering on sync), the counterpart of
+Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
 
 **Oracle.**
 
 - Tier 1 is buildtools' own `build/testdata` pairs.
-- For every BUILD and `.bzl` file in the corpus, `print(parse(x))` must equal
+- For every BUILD and `.bzl` file in the corpus, `format(parse(x))` must equal
   `build.Format` of `x`, settled once with a small Go program linking the buildtools
   commit each reference vendors. Buildifier with lint off is equivalent at the same
   commit, but the pin is the reference's vendored commit, not a buildifier release.
@@ -516,7 +530,7 @@ Orion, so every tier-2 case is fast and runs locally.
   gazelle_cc);
 - the aspect-gazelle prebuilt (JS, Kotlin, orion);
 - a `build.Format` program at each reference's vendored buildtools commit, for the
-  `starlark-cst` oracle.
+  `bazel-starlark` oracle.
 
 These are the only reference builds. Repos in the corpus never build their own
 generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
@@ -566,7 +580,7 @@ tier-2 and tier-3 case.
 
 **Language order.**
 
-1. `starlark-cst` formatter parity
+1. `starlark-cst` and `bazel-starlark` formatter parity
 2. core: Gazelle `tests/`, orion fixtures
 3. visibility
 4. proto
@@ -615,7 +629,7 @@ Done by hand, not by the loop.
 3. Fixture importer and the imported tier-1 suites, with `NOTICE`.
 4. Harness, corpus manifest and scoreboard. Running against a stub engine, it reports
    0% with grouped failures, which proves the pipeline end to end.
-5. `starlark-cst` skeleton and its `build.Format` oracle, so the loop can start there.
+5. `starlark-cst` and `bazel-starlark` skeletons and the `build.Format` oracle, so the loop can start there.
 6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
    and `Evaluator`. If it fails, generate runs on one thread and the API stays pure, so
    parallelism can come later without an API change.
