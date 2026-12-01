@@ -86,6 +86,13 @@ impl<'m> AxlLoader<'m> {
         }
     }
 
+    /// The loader, with `extensions` as the Orion extension files the run's
+    /// modules declare.
+    pub fn with_orion_extensions(mut self, extensions: Vec<orion_axl::ExtensionRef>) -> Self {
+        self.env.orion_extensions = Arc::new(extensions);
+        self
+    }
+
     /// Run `body` while files reachable from `roots` are parsed ahead of
     /// their evaluation on other threads; see [`super::prefetch`].
     pub(crate) fn with_prefetch<T>(

@@ -198,13 +198,18 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // per command. They hold only what module-level code built, which
             // has no `ctx` and so owns no file or child; process exit releases
             // them. The task heap, which can, is still dropped.
-            let loader = std::mem::ManuallyDrop::new(Loader::new(
-                cli_version.clone(),
-                aspect_root.clone(),
-                bazel_root.clone(),
-                git_root.clone(),
-                &modules,
-            ));
+            let loader = std::mem::ManuallyDrop::new(
+                Loader::new(
+                    cli_version.clone(),
+                    aspect_root.clone(),
+                    bazel_root.clone(),
+                    git_root.clone(),
+                    &modules,
+                )
+                .with_orion_extensions(Mod::orion_extensions(
+                    std::iter::once(&root_mod).chain(&modules),
+                )),
+            );
             let mut mpe = MultiPhaseEval::new(env, &loader);
 
             // What the two phases could not load, and what that costs the

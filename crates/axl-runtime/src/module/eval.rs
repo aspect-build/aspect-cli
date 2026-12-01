@@ -186,6 +186,33 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         r#mod.features.push((absolute_path, symbol));
         Ok(values::none::NoneType)
     }
+
+    /// Declares Orion languages for `aspect orion`: `label` is a `.axl` file
+    /// of this module, relative to its root, and each symbol names an
+    /// `orion.language(...)` value it exports.
+    ///
+    /// Example:
+    /// ```
+    /// use_orion_language("orion/go.axl", "go", "proto")
+    /// ```
+    fn use_orion_language<'v>(
+        #[starlark(require = pos)] label: String,
+        #[starlark(args)] symbols: UnpackListOrTuple<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::none::NoneType> {
+        if symbols.items.is_empty() {
+            anyhow::bail!("use_orion_language({label:?}) names no language to use");
+        }
+        if !label.ends_with(".axl") {
+            anyhow::bail!("use_orion_language: {label:?} must name a .axl file");
+        }
+        let r#mod = Mod::from_eval(eval)?;
+        join_confined(&r#mod.root, Path::new(&label))?;
+        r#mod
+            .orion_languages
+            .push((PathBuf::from(label), symbols.items));
+        Ok(values::none::NoneType)
+    }
 }
 
 pub const AXL_MODULE_FILE: &str = "MODULE.aspect";

@@ -72,6 +72,7 @@ minijinja = "2.12.0"
 
 aspect-telemetry = { path = "../aspect-telemetry" }
 axl-types = { path = "../axl-types" }
+orion-axl = { path = "../orion-axl" }
 axl-proto = { path = "../axl-proto" }
 starbuf-derive = { path = "../starbuf-derive" }
 fswatch = { path = "../fswatch" }

@@ -1,0 +1,66 @@
+"""`aspect orion`: generate and update BUILD files with Orion's language extensions. Reports what it would run; generation is not implemented yet."""
+
+_NOT_IMPLEMENTED = "aspect orion does not generate BUILD files yet: it loads the configured Orion extensions and reports what it would run."
+
+def _impl(ctx: TaskContext) -> TaskConclusion:
+    err, report = catch(
+        ctx.aspect.orion.plan,
+        mode = ctx.args.mode,
+        index = ctx.args.index,
+        recursive = ctx.args.recursive,
+        lang = ctx.args.lang,
+        strict = ctx.args.strict,
+        fix = ctx.args.fix,
+        watch = ctx.args.watch,
+        dirs = ctx.args.dirs,
+    )
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    print(report.rstrip("\n"))
+    return TaskConclusion(exit_code = 1, message = _NOT_IMPLEMENTED)
+
+orion = task(
+    summary = "Generate and update BUILD files with Orion (not implemented yet)",
+    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files.
+
+Not implemented yet: the task loads the configured extensions, prints what a run with these options would do, and exits 1.""",
+    implementation = _impl,
+    args = {
+        "mode": args.string(
+            default = "fix",
+            values = ["fix", "diff", "print"],
+            description = "What to do with the generated BUILD files: 'fix' writes them, 'diff' prints a diff against the files on disk, 'print' prints them.",
+        ),
+        "index": args.string(
+            default = "all",
+            values = ["all", "lazy", "none"],
+            description = "Which directories' rules are indexed to resolve imports: 'all' indexes every directory in the repository, 'lazy' only the directories updated and those that language directives ask for, 'none' none, so imports resolve only through overrides and finders.",
+        ),
+        "recursive": args.string(
+            default = "auto",
+            values = ["auto", "true", "false"],
+            bare = "true",
+            description = "Whether to descend into subdirectories of the directories given. 'auto' is recursive only when no directories are given.",
+        ),
+        "lang": args.string_list(
+            description = "Run only these languages. Repeat to name several; by default every configured language runs.",
+        ),
+        "strict": args.boolean(
+            default = False,
+            description = "Exit non-zero when a language reports an error. Warnings never fail the run.",
+        ),
+        "fix": args.boolean(
+            default = False,
+            description = "Allow destructive fixes, such as deleting rules whose sources are gone.",
+        ),
+        "watch": args.boolean(
+            default = False,
+            description = "Stay running and regenerate after each settled batch of file changes. Stop with Ctrl-C.",
+        ),
+        "dirs": args.positional(
+            minimum = 0,
+            maximum = 4096,
+            description = "Directories to update. By default the whole repository.",
+        ),
+    },
+)

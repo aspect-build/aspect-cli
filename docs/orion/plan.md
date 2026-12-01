@@ -155,6 +155,9 @@ Rules:
   - module globals are frozen;
   - `ctx.data` flows only top-down;
   - contributions to ancestors are merged in sorted contributor order.
+- Callbacks run on per-thread workers, each one `Module` heap and `Evaluator`
+  serving a bounded batch of calls; no Starlark value crosses a call, and
+  `print()` output is captured per call. See `spikes/parallel-axl.md`.
 
 ### Merge
 
@@ -301,8 +304,20 @@ checkpoint in the plan.
 
 ### Registration
 
+A module declares its languages in its `MODULE.aspect`, and `aspect orion` runs
+those of the root module and of every module the CLI loads:
+
 ```python
-load("@orion//:orion.axl", "orion")
+use_orion_language("orion/go.axl", "go", "proto")
+```
+
+Extension files are evaluated by Orion, not the task runtime: they get the
+Starlark standard library and AXL's value types, but no `ctx.std`, tasks,
+traits or features, and their loads reach only `@orion//orion.axl` and files of
+their own module.
+
+```python
+load("@orion//orion.axl", "orion")
 
 go = orion.language(
     name = "go",
@@ -639,8 +654,7 @@ Done by hand, not by the loop.
    0% with grouped failures, which proves the pipeline end to end.
 5. `starlark-cst` and `bazel-starlark` skeletons and the `build.Format` oracle, so the loop can start there.
 6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
-   and `Evaluator`. If it fails, generate runs on one thread and the API stays pure, so
-   parallelism can come later without an API change.
+   and `Evaluator`. Done: it works, and the results are in `spikes/parallel-axl.md`.
 7. API version 0 bindings skeleton and the `aspect orion` task skeleton.
 8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, each
    pinned at a commit where its generator check passed.
@@ -661,7 +675,10 @@ The loop's first long run:
 
 - **Buildifier parity breadth.** The rewrite pass has many special cases. The oracle
   makes this mechanical, but it may take long.
-- **Parallel AXL evaluation** in starlark-rust 0.14 with the local patch: see spike 6.
+- **Parallel AXL evaluation** in starlark-rust 0.14 with the local patch: resolved by
+  spike 6. Workers must reuse an evaluator across a bounded batch of calls, since
+  creating one per call serialises threads and a worker's heap is not collected
+  until it ends.
 - **Reference skew.** JS parity targets aspect-gazelle on Gazelle v1 core semantics,
   while Go and proto target v2. Core behaviour per case follows that case's arguments;
   where the v1 and v2 cores differ, the case's reference wins.

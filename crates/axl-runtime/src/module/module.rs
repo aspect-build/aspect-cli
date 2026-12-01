@@ -24,6 +24,9 @@ pub struct Mod {
     pub deps: HashSet<Dep>,
     pub tasks: HashMap<PathBuf, (String, Vec<String>)>,
     pub features: Vec<(PathBuf, String)>,
+    /// `use_orion_language` declarations: a file relative to `root` and the
+    /// Orion languages it exports, in declaration order.
+    pub orion_languages: Vec<(PathBuf, Vec<String>)>,
 }
 
 impl Mod {
@@ -35,6 +38,7 @@ impl Mod {
             deps: HashSet::new(),
             tasks: HashMap::new(),
             features: Vec::new(),
+            orion_languages: Vec::new(),
         }
     }
 
@@ -48,6 +52,25 @@ impl Mod {
     /// of any project module.
     pub fn user_config_scope(dir: PathBuf) -> Self {
         Self::new(dir.clone(), AXL_USER_MODULE_NAME.to_string(), dir)
+    }
+
+    /// The Orion extension files `mods` declare, in module order and then
+    /// declaration order.
+    pub fn orion_extensions<'m>(
+        mods: impl IntoIterator<Item = &'m Mod>,
+    ) -> Vec<orion_axl::ExtensionRef> {
+        mods.into_iter()
+            .flat_map(|m| {
+                m.orion_languages
+                    .iter()
+                    .map(|(file, symbols)| orion_axl::ExtensionRef {
+                        module: m.name.clone(),
+                        root: m.root.clone(),
+                        file: file.clone(),
+                        symbols: symbols.clone(),
+                    })
+            })
+            .collect()
     }
 
     pub fn from_eval<'v, 'a, 'e>(eval: &'e mut Evaluator<'v, 'a, '_>) -> Result<&'e mut Mod> {

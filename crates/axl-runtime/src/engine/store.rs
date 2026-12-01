@@ -84,6 +84,9 @@ pub struct Env {
     /// `config_link_format` itself, which reads no file in this crate's unit
     /// tests.
     pub config_editor: fn() -> Option<Option<bazel::console::links::LinkFormat>>,
+    /// The Orion extension files the run's modules declare with
+    /// `use_orion_language`, which `ctx.aspect.orion` loads.
+    pub orion_extensions: Arc<Vec<orion_axl::ExtensionRef>>,
 }
 
 impl Env {
@@ -113,6 +116,7 @@ impl Env {
             coding_agent: crate::agent::detected(|name| std::env::var_os(name)),
             verbose: crate::diag::Verbose::from_env(|name| std::env::var_os(name)),
             config_editor: crate::out::config_link_format,
+            orion_extensions: Arc::default(),
         };
         crate::theme::register(&env.theme_inputs, &env.theme);
         env
