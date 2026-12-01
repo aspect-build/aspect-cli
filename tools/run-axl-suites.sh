@@ -7,15 +7,17 @@
 # call this; it replaced a pair of hand-maintained allowlists that had drifted
 # to the point where 30 of 44 suites ran nowhere.
 #
-# An optional SHARD/TOTAL (1-based, e.g. `2/3`) runs every TOTAL-th suite of
-# the discovered list, starting at SHARD, so CI can fan the suites out across
-# parallel jobs without keeping a list of which suite runs where. Every suite
-# lands in exactly one shard. Omit it to run them all.
+# An optional SHARD/TOTAL (1-based, e.g. `2/3`) runs one of TOTAL shards of
+# the discovered suites, so CI can fan them out across parallel jobs without
+# keeping a list of which suite runs where. Every suite lands in exactly one
+# shard. Omit it to run them all.
 #
-# A handful of suites take minutes where the rest take seconds. They are moved
-# to the front of the list, slowest first, so the round-robin deals them to
-# different shards; otherwise they can all land in one shard and decide CI's
-# wall time. A name here that no longer exists is skipped.
+# The suites are dealt longest first, each to the shard with the least time so
+# far, by the seconds in SUITE_SECONDS (a suite not listed counts as
+# DEFAULT_SECONDS). A handful take a minute or more where most take seconds,
+# so dealing them by count alone lets two land in one shard and decide CI's
+# wall time. The seconds are rough, from CI runs, and need only rank the slow
+# suites; a name there that no longer exists is skipped.
 #
 # The suites whose assertions on what is lit only mean something in colour
 # (`COLOUR_SUITES`) run a second time with CLICOLOR_FORCE=1, in the shard that
@@ -44,19 +46,21 @@ trap 'rm -f "$SUITES"' EXIT
     sed $'s/\x1b\[[0-9;]*[a-zA-Z]//g' |
     awk '/^Tasks:/ { in_tasks = 1; next } in_tasks && /^  test-/ { print $1 }' >"$SUITES"
 
-SLOW_SUITES=(
-    test-cache-selection
-    test-github-features
-    test-gitlab-features
-    test-worktree
-)
-{
-    for slow in "${SLOW_SUITES[@]}"; do
-        grep -Fx -- "$slow" "$SUITES" || true
-    done
-    grep -Fxv -f <(printf '%s\n' "${SLOW_SUITES[@]}") "$SUITES" || true
-} >"$SUITES.ordered"
-mv "$SUITES.ordered" "$SUITES"
+# Rough seconds per suite on a CI runner, colour reruns included. A table
+# rather than an associative array, which macOS's bash 3.2 lacks.
+SUITE_SECONDS='
+test-dashboard 158
+test-cache-selection 90
+test-github-features 82
+test-gitlab-features 67
+test-worktree 62
+test-dashboard-actions 60
+test-failure-replay 46
+test-gc 27
+test-fix-patch 19
+test-output-bases 16
+'
+DEFAULT_SECONDS=8
 
 count="$(wc -l <"$SUITES" | tr -d ' ')"
 if [[ "$count" -eq 0 ]]; then
@@ -65,7 +69,19 @@ if [[ "$count" -eq 0 ]]; then
 fi
 echo "Discovered $count AXL test suites."
 
-awk -v shard="$SHARD" -v total="$TOTAL" '(NR - 1) % total == shard - 1' "$SUITES" >"$SUITES.shard"
+# Longest first, then by name, so every shard's job deals the same way: each
+# suite to the shard with the least time so far, the lowest on a tie. A shard
+# keeps its suites in the order dealt.
+awk -v default="$DEFAULT_SECONDS" 'NR == FNR { if (NF == 2) secs[$1] = $2; next } { print (($1 in secs) ? secs[$1] : default) "\t" $1 }' \
+    <(printf '%s\n' "$SUITE_SECONDS") "$SUITES" |
+    LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 |
+    awk -F '\t' -v shard="$SHARD" -v total="$TOTAL" '
+        {
+            best = 1
+            for (s = 2; s <= total; s++) if (load[s] < load[best]) best = s
+            load[best] += $1
+            if (best == shard) print $2
+        }' >"$SUITES.shard"
 mv "$SUITES.shard" "$SUITES"
 if [[ ! -s "$SUITES" ]]; then
     echo "ERROR: shard $SHARD_SPEC of $count suites is empty — refusing to pass having tested nothing." >&2
