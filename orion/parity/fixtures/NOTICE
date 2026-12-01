@@ -92,7 +92,7 @@ aspect-gazelle-orion/starzelle/
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
   cases:      87
-  notes:      Each case carries its own AXL extensions; ORION_EXTENSIONS_DIR names the case directory.
+  notes:      Each case carries its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/starzelle/<case>); run from the case root, that is ".".
 
 aspect-gazelle-orion/kotlin/
   repository: https://github.com/aspect-build/aspect-gazelle
@@ -102,7 +102,7 @@ aspect-gazelle-orion/kotlin/
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
   cases:      13
-  notes:      The reference runs the kotlin.axl and maven.axl extensions from language/orion/plugins.
+  notes:      The reference test loads the kotlin.axl and maven.axl extensions from language/orion/plugins in its runfiles; ORION_EXTENSIONS_DIR keeps that runfiles path, which names nothing below the case root.
   skipped:    deep_import: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
   skipped:    gcsutil: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
   skipped:    simple_file2: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
@@ -117,7 +117,7 @@ aspect-gazelle-runner/
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
   cases:      28
-  notes:      Runs the prebuilt runner binary; each case may carry its own AXL extensions.
+  notes:      Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is ".".
 
 aspect-gazelle-runner/vendored-bzl/
   repository: https://github.com/aspect-build/aspect-gazelle

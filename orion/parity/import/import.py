@@ -221,9 +221,10 @@ def convert(source, root):
         raise SourceError("unknown converter %r" % kind)
 
     exclude = source.get("exclude", {})
-    unknown = sorted(set(exclude) - set(case_dirs))
+    skew = source.get("reference_skew", {})
+    unknown = sorted((set(exclude) | set(skew)) - set(case_dirs))
     if unknown:
-        raise SourceError("%s: excluded cases not found: %s" % (source["suite"], unknown))
+        raise SourceError("%s: excluded or skewed cases not found: %s" % (source["suite"], unknown))
 
     entries = []
     skipped = []
@@ -447,6 +448,11 @@ def parse_test_yaml(text):
 def corpus_entry(source, case, rel, config, all_cases):
     """The corpus.json entry of one imported case.
 
+    A case listed in its source's `reference_skew` gets the `reference-skew` tag and
+    the reason in `reference_skew`: the reference binary pinned in versions.json
+    does not reproduce the suite's expected output for it, for that reason. The
+    expected output stays the upstream one.
+
     `arguments` mirrors the fixture's arguments.txt as Gazelle's test runner reads
     it: CRLF made LF, the whole text trimmed, one argument per non-empty line.
     """
@@ -477,9 +483,13 @@ def corpus_entry(source, case, rel, config, all_cases):
         "oracle": "generated_rules" if source["converter"] == "generate_rules" else "tree",
         "arguments": arguments,
     }
-    env = {k: v.replace("{case}", case) for k, v in sorted(source.get("env", {}).items())}
+    env = dict(sorted(source.get("env", {}).items()))
     if env:
         entry["env"] = env
+    reason = source.get("reference_skew", {}).get(case)
+    if reason:
+        tags = sorted(set(tags) | {"reference-skew"})
+        entry["reference_skew"] = reason
     entry["tags"] = tags
     entry["holdout"] = False
     if source["converter"] == "generate_rules" or source.get("expect") == "exit_zero":

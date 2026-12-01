@@ -1,14 +1,20 @@
-//! The interface between the harness and a BUILD file generator under test.
+//! The interface between the harness and a BUILD file generator under test, and
+//! the engines this crate provides: [`StubEngine`] and the reference generators
+//! ([`crate::reference`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
+
+use anyhow::{Result, bail};
 
 use crate::corpus::Oracle;
 
 /// One case as an engine sees it.
 pub struct EngineInput<'a> {
-    /// The case's input tree, a private temporary copy. A `tree` run writes its
-    /// BUILD files here, as a generator writes into a workspace.
+    /// The case's input tree, a private temporary copy in a directory named after
+    /// the case's fixture directory, as the reference test runners name it. A
+    /// `tree` run writes its BUILD files here, as a generator writes into a
+    /// workspace.
     pub root: &'a Path,
     /// Generator arguments, Gazelle style, as the reference received them.
     pub arguments: &'a [String],
@@ -19,6 +25,9 @@ pub struct EngineInput<'a> {
     pub languages: &'a [String],
     /// The reference whose core behaviour the case pins, such as `gazelle-v1`.
     pub reference: &'a str,
+    /// The case's recorded reason the reference binary does not reproduce its
+    /// expected output, if any.
+    pub reference_skew: Option<&'a str>,
     pub oracle: Oracle,
 }
 
@@ -34,10 +43,17 @@ pub struct EngineOutput {
     pub generated: BTreeMap<String, String>,
 }
 
-/// A BUILD file generator the harness can score. Engines run in-process and are
-/// called from several threads at once, one case per call.
+/// A BUILD file generator the harness can score. Engines are called from several
+/// threads at once, one case per call.
 pub trait Engine: Sync {
     fn name(&self) -> &str;
+
+    /// Why this engine cannot run the case, if it cannot. The case is then
+    /// recorded as skipped, which never counts as passing.
+    fn skip_reason(&self, _input: &EngineInput<'_>) -> Option<String> {
+        None
+    }
+
     fn run(&self, input: &EngineInput<'_>) -> EngineOutput;
 }
 
@@ -56,13 +72,17 @@ impl Engine for StubEngine {
     }
 }
 
-/// The engines this binary can run, by name.
-pub fn by_name(name: &str) -> Option<Box<dyn Engine>> {
+/// The engine named `name`. `parity_dir` is the `orion/parity` directory, which
+/// the reference engine finds its toolchain through.
+pub fn by_name(name: &str, parity_dir: &Path) -> Result<Box<dyn Engine>> {
     match name {
-        "stub" => Some(Box::new(StubEngine)),
-        _ => None,
+        "stub" => Ok(Box::new(StubEngine)),
+        "reference" => Ok(Box::new(crate::reference::ReferenceEngine::locate(
+            parity_dir,
+        )?)),
+        _ => bail!("unknown engine {name:?}"),
     }
 }
 
 /// Names accepted by [`by_name`].
-pub const NAMES: &[&str] = &["stub"];
+pub const NAMES: &[&str] = &["stub", "reference"];

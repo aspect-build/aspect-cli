@@ -39,10 +39,11 @@
         "reference": {"type": "string", "minLength": 1, "description": "The reference that settled the expected output, such as gazelle-v2, gazelle-v1 or aspect-gazelle."},
         "oracle": {"enum": ["tree", "generated_rules"], "default": "tree"},
         "arguments": {"type": "array", "items": {"type": "string"}},
-        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Environment the reference ran with; paths are relative to the case root."},
         "tags": {"type": "array", "items": {"type": "string"}},
         "holdout": {"type": "boolean", "default": false},
-        "check_stdio": {"type": "boolean", "default": true}
+        "check_stdio": {"type": "boolean", "default": true},
+        "reference_skew": {"type": "string", "minLength": 1, "description": "Why the reference binary pinned in orion/parity/reference/versions.json does not reproduce the expected output; the case is also tagged reference-skew."}
       }
     }
   }

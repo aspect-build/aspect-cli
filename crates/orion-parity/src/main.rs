@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
 use orion_parity::corpus::{Case, Corpus};
@@ -52,7 +52,8 @@ enum Command {
         /// Record the results in scoreboard.json. Refused if a recorded pass fails.
         #[arg(long)]
         update_scoreboard: bool,
-        /// The engine to score.
+        /// The engine to score. `reference` runs the pinned reference binaries
+        /// (a harness self-test, not run in CI).
         #[arg(long, default_value = "stub", value_parser = clap::builder::PossibleValuesParser::new(engine::NAMES))]
         engine: String,
         /// Worker threads; defaults to the available parallelism.
@@ -167,7 +168,7 @@ fn run(
     if selected.is_empty() {
         bail!("no tier-1 case matches the filters");
     }
-    let engine = engine::by_name(engine_name).context("unknown engine")?;
+    let engine = engine::by_name(engine_name, parity_dir)?;
     let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let cases = runner::run(engine.as_ref(), parity_dir, &selected, jobs);
     let results = Results {
@@ -177,38 +178,36 @@ fn run(
     };
     results.save(results_path)?;
 
-    let mut per_suite: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+    let columns = [Status::Pass, Status::Fail, Status::Error, Status::Skip];
+    let mut per_suite: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
     for c in &results.cases {
         let slot = per_suite.entry(c.suite.as_str()).or_default();
-        slot[match c.status {
-            Status::Pass => 0,
-            Status::Fail => 1,
-            Status::Error => 2,
-        }] += 1;
+        slot[columns.iter().position(|s| *s == c.status).unwrap()] += 1;
     }
-    println!(
-        "{:<28} {:>6} {:>6} {:>6} {:>7}",
-        "suite", "cases", "pass", "fail", "error"
-    );
-    let mut total = [0usize; 3];
-    for (suite, n) in &per_suite {
+    let row = |name: &str, n: &[usize; 4]| {
         println!(
-            "{:<28} {:>6} {:>6} {:>6} {:>7}",
-            suite,
+            "{:<28} {:>6} {:>6} {:>6} {:>6} {:>6}",
+            name,
             n.iter().sum::<usize>(),
             n[0],
             n[1],
-            n[2]
-        );
-        for i in 0..3 {
+            n[2],
+            n[3]
+        )
+    };
+    println!(
+        "{:<28} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "suite", "cases", "pass", "fail", "error", "skip"
+    );
+    let mut total = [0usize; 4];
+    for (suite, n) in &per_suite {
+        row(suite, n);
+        for i in 0..4 {
             total[i] += n[i];
         }
     }
+    row("total", &total);
     let all: usize = total.iter().sum();
-    println!(
-        "{:<28} {:>6} {:>6} {:>6} {:>7}",
-        "total", all, total[0], total[1], total[2]
-    );
     println!(
         "{:.1}% passing with engine {:?} in {:.2}s; results in {}",
         100.0 * total[0] as f64 / all as f64,

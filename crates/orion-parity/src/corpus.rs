@@ -42,6 +42,12 @@ pub struct Case {
     /// Held-out cases report only pass or fail to fixing agents.
     #[serde(default)]
     pub holdout: bool,
+    /// Why the reference binary pinned in `orion/parity/reference/versions.json`
+    /// does not reproduce this case's expected output, when it does not. The case
+    /// also carries the `reference-skew` tag; its expected output stays the
+    /// upstream suite's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_skew: Option<String>,
     /// Whether the reference checks stdout and stderr for this case.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub check_stdio: bool,

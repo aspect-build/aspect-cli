@@ -77,6 +77,13 @@
       "converter": "suffix_strip",
       "expect": "test_yaml",
       "reference": "gazelle-v2",
+      "reference_skew": {
+        "directive_python_generate_proto": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto_bzlmod_protobuf": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto_bzlmod_protobuf_renamed": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "naming_convention": "rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.",
+        "remove_invalid_per_file": "The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them."
+      },
       "languages": ["proto", "python"],
       "arguments": ["-build_file_name=BUILD,BUILD.bazel"],
       "notes": "testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml."
@@ -101,6 +108,10 @@
       "converter": "generation_test",
       "discover": "recursive_markers",
       "reference": "gazelle-v2",
+      "reference_skew": {
+        "cc_parsing_errors_error": "gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which writes no rules for a package after this error; the Gazelle 2.0.0-beta.2 (v2 core) reference writes them.",
+        "cc_unresolved_deps_error": "gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which writes no rules for a package after this error; the Gazelle 2.0.0-beta.2 (v2 core) reference writes them."
+      },
       "languages": ["proto", "cc"]
     },
     {
@@ -124,10 +135,16 @@
       "discover": "top_markers",
       "dot_test_rename": true,
       "reference": "aspect-gazelle",
+      "reference_skew": {
+        "builtins": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "rule-kinds-builtin-filegroup": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "rule-removal": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "starlark_load": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established."
+      },
       "languages": ["orion"],
       "tags": ["extensions-in-tree"],
-      "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "tests/starzelle/{case}"},
-      "notes": "Each case carries its own AXL extensions; ORION_EXTENSIONS_DIR names the case directory."
+      "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "."},
+      "notes": "Each case carries its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/starzelle/<case>); run from the case root, that is \".\"."
     },
     {
       "suite": "aspect-gazelle-orion",
@@ -148,7 +165,7 @@
         "simple_module": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
         "simple_module_repo_name": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)"
       },
-      "notes": "The reference runs the kotlin.axl and maven.axl extensions from language/orion/plugins."
+      "notes": "The reference test loads the kotlin.axl and maven.axl extensions from language/orion/plugins in its runfiles; ORION_EXTENSIONS_DIR keeps that runfiles path, which names nothing below the case root."
     },
     {
       "suite": "aspect-gazelle-runner",
@@ -164,9 +181,9 @@
       "env": {
         "ASPECT_LOG_DEBUG": "trace",
         "ENABLE_LANGUAGES": "js,starlark,buf,go,proto,python,cc,visibility_extension",
-        "ORION_EXTENSIONS_DIR": "tests/{case}"
+        "ORION_EXTENSIONS_DIR": "."
       },
-      "notes": "Runs the prebuilt runner binary; each case may carry its own AXL extensions."
+      "notes": "Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is \".\"."
     },
     {
       "suite": "aspect-gazelle-runner",

@@ -405,6 +405,7 @@ filegroup(name = "x")
             env: BTreeMap::new(),
             tags: vec![],
             holdout: false,
+            reference_skew: None,
             check_stdio,
         }
     }

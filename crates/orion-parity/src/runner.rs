@@ -26,6 +26,9 @@ pub enum Status {
     /// The case could not be run: an unreadable fixture, or a corpus entry that
     /// disagrees with it. Counts as not passing.
     Error,
+    /// The engine declined the case ([`Engine::skip_reason`]). Counts as not
+    /// passing.
+    Skip,
 }
 
 /// The structured result of one case.
@@ -48,6 +51,7 @@ pub struct CaseResult {
     /// Directive names in the case's input BUILD files, sorted and unique.
     #[serde(default)]
     pub directives: Vec<String>,
+    /// Why the case errored or was skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub millis: u64,
@@ -107,8 +111,9 @@ pub fn run(
     results
 }
 
-/// Runs one case. A bad fixture or corpus entry becomes an `error` result; an
-/// engine panic fails the case with a `panic` mismatch.
+/// Runs one case. A bad fixture or corpus entry becomes an `error` result, a case
+/// the engine declines a `skip` result, and an engine panic fails the case with a
+/// `panic` mismatch.
 pub fn run_case(engine: &dyn Engine, parity_dir: &Path, case: &Case) -> CaseResult {
     let start = Instant::now();
     let mut result = CaseResult {
@@ -144,7 +149,8 @@ fn try_run_case(
     let Source::Fixture { fixture } = &case.source else {
         bail!("tier-{} repository cases are not generated yet", case.tier);
     };
-    let fixture = Fixture::load(&parity_dir.join(fixture))?;
+    let fixture_path = fixture.as_str();
+    let fixture = Fixture::load(&parity_dir.join(fixture_path))?;
     if fixture.arguments != case.arguments {
         bail!(
             "corpus arguments {:?} disagree with the fixture's arguments.txt {:?}; re-run the importer",
@@ -162,7 +168,8 @@ fn try_run_case(
 
     let tmp = tempfile::Builder::new().prefix("orion-parity-").tempdir()?;
     // Canonical, so paths an engine prints match the redaction in clean_output.
-    let root: PathBuf = tmp.path().canonicalize()?;
+    let root: PathBuf = tmp.path().canonicalize()?.join(root_name(fixture_path));
+    fs::create_dir(&root)?;
     fixture.materialize(&root)?;
     let input = EngineInput {
         root: &root,
@@ -170,8 +177,14 @@ fn try_run_case(
         env: &case.env,
         languages: &case.languages,
         reference: &case.reference,
+        reference_skew: case.reference_skew.as_deref(),
         oracle: case.oracle,
     };
+    if let Some(reason) = engine.skip_reason(&input) {
+        result.status = Status::Skip;
+        result.error = Some(reason);
+        return Ok(());
+    }
     let out = match std::panic::catch_unwind(AssertUnwindSafe(|| engine.run(&input))) {
         Ok(out) => out,
         Err(payload) => {
@@ -195,6 +208,18 @@ fn try_run_case(
     result.stdout_match = cmp.stdout_match;
     result.stderr_match = cmp.stderr_match;
     Ok(())
+}
+
+/// The name of a case's root directory: the fixture directory's own name. The
+/// reference test runners root each case in a directory named after it, and
+/// generators derive names from it, such as rules_python's package-named
+/// `py_library`.
+fn root_name(fixture: &str) -> &str {
+    fixture
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(fixture)
 }
 
 /// The first line of a panic payload, at most 120 characters, so panics with the
@@ -234,6 +259,7 @@ mod tests {
             env: BTreeMap::new(),
             tags: vec![],
             holdout: false,
+            reference_skew: None,
             check_stdio: true,
         }
     }
@@ -259,7 +285,11 @@ mod tests {
             )
             .unwrap();
             EngineOutput {
-                stdout: format!("ran in {}\n", input.root.display()),
+                stdout: format!(
+                    "ran in {} named {}\n",
+                    input.root.display(),
+                    input.root.file_name().unwrap().to_string_lossy()
+                ),
                 ..Default::default()
             }
         }
@@ -315,7 +345,7 @@ mod tests {
         write(
             dir.path(),
             "fixtures/s/a/expectedStdout.txt",
-            "ran in %WORKSPACEPATH%\n",
+            "ran in %WORKSPACEPATH% named a\n",
         );
         let mut c = case("s/a", "fixtures/s/a", &[]);
         c.env.insert("NAME".into(), "hello".into());

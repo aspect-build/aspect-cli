@@ -49,10 +49,11 @@
 //! | `reference` | the reference that settled the expected output: `gazelle-v2`, `gazelle-v1` or `aspect-gazelle` |
 //! | `oracle` | `tree` (default) or `generated_rules`; see below |
 //! | `arguments` | Gazelle-style arguments; for a fixture, equal to its `arguments.txt` |
-//! | `env` | environment the reference ran with (optional) |
+//! | `env` | environment the reference ran with, paths relative to the case root (optional) |
 //! | `tags` | free-form labels; Gazelle's `tests/` cases carry `v1` and/or `v2`, the cores the reference runs them on |
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
+//! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`) |
 //!
 //! The `tree` oracle compares the files on disk after a full run, as
 //! `gazelle_generation_test` does. The `generated_rules` oracle is Gazelle's
@@ -97,6 +98,7 @@ pub mod corpus;
 pub mod engine;
 pub mod fixture;
 pub mod groups;
+pub mod reference;
 pub mod repos;
 pub mod runner;
 pub mod scoreboard;

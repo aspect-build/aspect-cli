@@ -1,6 +1,7 @@
 //! Grouping failures by signature, so agents fix causes rather than cases.
 //!
 //! A signature is a tuple over chosen dimensions. Each mismatch of a failing case
+//! (or `error` for a case that could not run; skipped cases are left out)
 //! yields one signature, or one per directive when grouping by directive, and a
 //! group counts the distinct cases that have its signature. Groups rank by case
 //! count, then by signature.
@@ -90,7 +91,10 @@ const EXAMPLES: usize = 3;
 /// Ranks the failure groups of `results` by `dims`.
 pub fn group(results: &[CaseResult], dims: &[Dim]) -> Vec<Group> {
     let mut by_sig: BTreeMap<Vec<String>, BTreeSet<&str>> = BTreeMap::new();
-    for case in results.iter().filter(|c| c.status != Status::Pass) {
+    for case in results
+        .iter()
+        .filter(|c| matches!(c.status, Status::Fail | Status::Error))
+    {
         let directives: Vec<&str> = if dims.contains(&Dim::Directive) && !case.directives.is_empty()
         {
             case.directives.iter().map(String::as_str).collect()

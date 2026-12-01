@@ -73,7 +73,7 @@ pub fn ratchet(board: &Scoreboard, results: &Results) -> Ratchet {
     for case in &results.cases {
         match (board.cases.get(&case.id), case.status) {
             (None, _) => r.unrecorded.push(case.id.clone()),
-            (Some(Score::Pass), Status::Fail | Status::Error) => {
+            (Some(Score::Pass), Status::Fail | Status::Error | Status::Skip) => {
                 r.regressions.push(case.id.clone())
             }
             (Some(Score::Fail), Status::Pass) => r.improvements.push(case.id.clone()),
