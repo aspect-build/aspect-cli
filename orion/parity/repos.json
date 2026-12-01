@@ -1,0 +1,1523 @@
+{
+  "repos": [
+    {
+      "id": "apple-rules_pkl",
+      "url": "https://github.com/apple/rules_pkl",
+      "commit": "c6f3c5174be95c96e3a6c0014faa3cddab273ed0",
+      "languages": [
+        "bzl"
+      ],
+      "generator": {
+        "reference": "skylib-bzl",
+        "version": "1.9.2",
+        "command": "bazel run --config=ci //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/main.yml",
+        "job": "test / Check gazelle",
+        "run_url": "https://github.com/apple/rules_pkl/actions/runs/44309639992/job/134820123176",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 43,
+        "source_files": 27
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:bazel_skylib_gazelle_plugin@1.9.2",
+        "dep:gazelle@0.54.0",
+        "primary:bzl",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "aspect-build-rules_py",
+      "url": "https://github.com/aspect-build/rules_py",
+      "commit": "0de7e5a9db173fd456973e07f6dc85070f2e1a6e",
+      "languages": [
+        "bzl"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.18",
+        "command": "aspect gazelle --task:name=gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci-workflows.yaml",
+        "job": "gazelle / Gazelle",
+        "run_url": "https://github.com/aspect-build/rules_py/actions/runs/44631243906/job/135938123707",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 306,
+        "source_files": 178
+      },
+      "tags": [
+        "check:aspect-gazelle-task",
+        "dep:aspect_gazelle_prebuilt@0.0.18",
+        "dep:gazelle@0.51.3",
+        "primary:bzl",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "aspect-build-rules_terser",
+      "url": "https://github.com/aspect-build/rules_terser",
+      "commit": "30c01fda50441cd8fb0cfec527d393c456fce2d4",
+      "languages": [
+        "js"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.20",
+        "command": "aspect gazelle --task:name=gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci-workflows.yaml",
+        "job": "gazelle / Gazelle",
+        "run_url": "https://github.com/aspect-build/rules_terser/actions/runs/42152792450/job/127679756032",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 9,
+        "source_files": 5
+      },
+      "tags": [
+        "check:aspect-gazelle-task",
+        "dep:aspect_gazelle_prebuilt@0.0.20",
+        "primary:js",
+        "size:tiny"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "aspect-build-rules_webpack",
+      "url": "https://github.com/aspect-build/rules_webpack",
+      "commit": "b58561c6439ab76a75db226391d1d4b1702bdffc",
+      "languages": [
+        "bzl"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.9",
+        "command": "aspect gazelle --task:name=gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci-workflows.yaml",
+        "job": "gazelle / Gazelle",
+        "run_url": "https://github.com/aspect-build/rules_webpack/actions/runs/42152863673/job/127679988988",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 25,
+        "source_files": 7
+      },
+      "tags": [
+        "check:aspect-gazelle-task",
+        "dep:aspect_gazelle_prebuilt@0.0.9",
+        "primary:bzl",
+        "size:small"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "aspect-starters-js",
+      "url": "https://github.com/aspect-starters/js",
+      "commit": "fe1db383a282bdbcad36cf32cf3e971c4a42e256",
+      "languages": [
+        "visibility",
+        "js"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.20",
+        "command": "aspect gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "gazelle / Run aspect gazelle",
+        "run_url": "https://github.com/aspect-starters/js/actions/runs/38138147868/job/114466203159",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 9,
+        "source_files": 5
+      },
+      "tags": [
+        "check:aspect-gazelle-task",
+        "dep:aspect_gazelle_prebuilt@0.0.20",
+        "dep:gazelle@0.51.3",
+        "primary:js",
+        "size:tiny",
+        "template"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "atoms-co-splitter",
+      "url": "https://github.com/atoms-co/splitter",
+      "commit": "25a12bc97c70461b21260032331d021175db78f2",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.48.0",
+        "command": "bazel run //:gazelle && git diff --exit-code"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/bazel.yml",
+        "job": "build-bazel / Gazelle",
+        "run_url": "https://github.com/atoms-co/splitter/actions/runs/44183476446/job/134393677451",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 28,
+        "source_files": 168
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.48.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "bazel-contrib-publish-to-bcr",
+      "url": "https://github.com/bazel-contrib/publish-to-bcr",
+      "commit": "4cb0e6ed16c94314a1b04bb10bacb0d26caf3c1f",
+      "languages": [
+        "js"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.18",
+        "command": "bazel run //:gazelle.check --config=ci"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "gazelle / Run bazel run //:gazelle.check --config=ci",
+        "run_url": "https://github.com/bazel-contrib/publish-to-bcr/actions/runs/45001112411/job/137142625450",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 20,
+        "source_files": 50
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:aspect_gazelle_prebuilt@0.0.18",
+        "dep:gazelle@0.36.0",
+        "primary:js",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "bpalermo-cracha",
+      "url": "https://github.com/bpalermo/cracha",
+      "commit": "c50da29d258bc4ee27b5f4c4e574c460d21afea5",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run --config=ci //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "lint / BUILD files are up to date",
+        "run_url": "https://github.com/bpalermo/cracha/actions/runs/39362475513/job/118431565798",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 74,
+        "source_files": 199
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "bpalermo-redoma",
+      "url": "https://github.com/bpalermo/redoma",
+      "commit": "e65c3603c6f9713bd3f9459668e2cf080f251688",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run --config=ci //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "lint / BUILD files are up to date",
+        "run_url": "https://github.com/bpalermo/redoma/actions/runs/41546355065/job/125622782647",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 61,
+        "source_files": 161
+      },
+      "tags": [
+        "check:git-status",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "bpalermo-sortie",
+      "url": "https://github.com/bpalermo/sortie",
+      "commit": "6af336d08b52f69a7948119ced8a4c227b21ab7f",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "bazel / BUILD files are up to date",
+        "run_url": "https://github.com/bpalermo/sortie/actions/runs/40413713915/job/121890592696",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 65,
+        "source_files": 64
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "bpalermo-stevedore",
+      "url": "https://github.com/bpalermo/stevedore",
+      "commit": "59a66dba0959de129fb76494dcbced64eb648838",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run --config=ci //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "build / BUILD files are up to date",
+        "run_url": "https://github.com/bpalermo/stevedore/actions/runs/38630686616/job/116081213411",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 38,
+        "source_files": 76
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "buildbuddy-io-fastcdc2020",
+      "url": "https://github.com/buildbuddy-io/fastcdc2020",
+      "commit": "2f01aaf2dde317b9875eea63b0c1f3bade2355dd",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.47.0",
+        "command": "bazel run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/test.yaml",
+        "job": "lint",
+        "run_url": "https://github.com/buildbuddy-io/fastcdc2020/actions/runs/21996298629/job/63557089628",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 2,
+        "source_files": 2
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.47.0",
+        "evidence:job-only",
+        "primary:go",
+        "size:tiny"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "candacelabs-csf-v1",
+      "url": "https://github.com/candacelabs/csf-v1",
+      "commit": "7782e63426bf00018bd8d6f4caad9f5bd722cb46",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.52.2",
+        "command": "\"$bazel\" run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Generated Bazel metadata drift / Check the complete generated Bazel metadata for drift",
+        "run_url": "https://github.com/candacelabs/csf-v1/actions/runs/37660705145/job/112930513375",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 310,
+        "source_files": 1942
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.52.2",
+        "primary:go",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "cockroachdb-cockroach",
+      "url": "https://github.com/cockroachdb/cockroach",
+      "commit": "8ba72f3434ea5547293eb034cebd689000d5f777",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.39.1",
+        "command": "bazel run //:gazelle ${EXTRA_BAZEL_ARGS:-}"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/github-actions-essential-ci.yml",
+        "job": "check_generated_code / check generated code",
+        "run_url": "https://github.com/cockroachdb/cockroach/actions/runs/28477931868/job/84407134166",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 1572,
+        "source_files": 9625
+      },
+      "tags": [
+        "check:combined-generators",
+        "check:git-status",
+        "dep:gazelle@0.39.1",
+        "primary:go",
+        "size:large"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "cognitedata-bazel-snapshots",
+      "url": "https://github.com/cognitedata/bazel-snapshots",
+      "commit": "9c7b8c40a23feac0bf2cbf9a6a7c2b0fa3c6dd9c",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle_check"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "build / Gazelle",
+        "run_url": "https://github.com/cognitedata/bazel-snapshots/actions/runs/45959944914/job/140375135744",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 25,
+        "source_files": 36
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "cornelmarck-durable-execution",
+      "url": "https://github.com/cornelmarck/durable-execution",
+      "commit": "14b7543869e19f554a13c5b5214326ba8240d7d7",
+      "languages": [
+        "go",
+        "proto",
+        "python"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "build / Check generated files",
+        "run_url": "https://github.com/cornelmarck/durable-execution/actions/runs/44139557824/job/134238288158",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 19,
+        "source_files": 76
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.54.0",
+        "dep:rules_python_gazelle_plugin@2.5.1",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "deepinthebuild-bushel",
+      "url": "https://github.com/deepinthebuild/bushel",
+      "commit": "69cea9ef31c4f71e4a1b11be985d91cd382cc30e",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "cross / Check generated BUILD files",
+        "run_url": "https://github.com/deepinthebuild/bushel/actions/runs/46204347123/job/141163454885",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 15,
+        "source_files": 110
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "eat-pray-ai-yutu",
+      "url": "https://github.com/eat-pray-ai/yutu",
+      "commit": "59e2564b56c13d9adb708aa0db9f281d9e424cce",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/test.yml",
+        "job": "bazel-test / Verify dependencies",
+        "run_url": "https://github.com/eat-pray-ai/yutu/actions/runs/46232916920/job/141252512292",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 71,
+        "source_files": 201
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "elide-dev-vscode",
+      "url": "https://github.com/elide-dev/vscode",
+      "commit": "23bf80566e9e59e803541ff8a6f46890fd762044",
+      "languages": [
+        "js"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.27",
+        "command": "bazel run --config=ci //:gazelle.check"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Build Extension / Check BUILD files are up to date",
+        "run_url": "https://github.com/elide-dev/vscode/actions/runs/43911452919/job/133454141546",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 7,
+        "source_files": 184
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:aspect_gazelle_prebuilt@0.0.27",
+        "primary:js",
+        "size:tiny"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "gastownhall-gascity",
+      "url": "https://github.com/gastownhall/gascity",
+      "commit": "fbb26df7bfe85b4fd6b5deec5a07b5c4f3d3cae5",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.53.0",
+        "command": "bazel run $(BAZEL_SYNC_FLAGS) //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/bazel.yml",
+        "job": "BUILD files in sync / BUILD files are in sync (gazelle + repo tree)",
+        "run_url": "https://github.com/gastownhall/gascity/actions/runs/46550487659/job/142312367084",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 287,
+        "source_files": 7541
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.53.0",
+        "primary:go",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "geligeli-cpp_formatting",
+      "url": "https://github.com/geligeli/cpp_formatting",
+      "commit": "f0228af461119b76056e7edf4b455ae9f5478a54",
+      "languages": [
+        "cc"
+      ],
+      "generator": {
+        "reference": "gazelle_cc",
+        "version": "0.6.0",
+        "command": "bazel run --disk_cache=/workspace/.disk_cache --repository_cache=/workspace/.bazel_cache //tools/gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "test / Build and test in devcontainer",
+        "run_url": "https://github.com/geligeli/cpp_formatting/actions/runs/36258797931/job/108450527314",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 25,
+        "source_files": 126
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.51.3",
+        "dep:gazelle_cc@0.6.0",
+        "primary:cc",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "google-google-tlog-witness",
+      "url": "https://github.com/google/google-tlog-witness",
+      "commit": "d276bf9b8dcf947c2eb3a38c96f60164a6cd470c",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.51.3",
+        "command": "DIFF=$(bazel run //:gazelle -- update -mode diff 2>/dev/null)"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/lint.yaml",
+        "job": "gazelle / Check BUILD files are up-to-date",
+        "run_url": "https://github.com/google/google-tlog-witness/actions/runs/45625496623/job/139244455974",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 13,
+        "source_files": 21
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.51.3",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "hermeticbuild-hermetic-llvm",
+      "url": "https://github.com/hermeticbuild/hermetic-llvm",
+      "commit": "0c60b89077114cc92cc9385d823b9fce1a75b042",
+      "languages": [
+        "bzl"
+      ],
+      "generator": {
+        "reference": "skylib-bzl",
+        "version": "1.9.0",
+        "command": "//gazelle:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "Verify public docs generation / Ensure Gazelle updated",
+        "run_url": "https://github.com/hermeticbuild/hermetic-llvm/actions/runs/46187236595/job/141109760750",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 131,
+        "source_files": 133
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:bazel_skylib_gazelle_plugin@1.9.0",
+        "dep:gazelle@0.51.3",
+        "primary:bzl",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "hofbi-bazel-ide",
+      "url": "https://github.com/hofbi/bazel-ide",
+      "commit": "c6e36ed682a34d884cc432bfbcbf0814a9ccb090",
+      "languages": [
+        "python",
+        "cc"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.29",
+        "command": "bazel run --config=ci gazelle.check"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "build / Run bazel run --config=ci gazelle.check",
+        "run_url": "https://github.com/hofbi/bazel-ide/actions/runs/46411010483/job/141821598386",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 8,
+        "source_files": 6
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:aspect_gazelle_prebuilt@0.0.29",
+        "primary:cc",
+        "size:tiny"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "k-sparrow-docling-serve-ray",
+      "url": "https://github.com/k-sparrow/docling-serve-ray",
+      "commit": "2aced6e685f2b63f8d7b67ed96d1d62887bf5898",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel test //... --test_output=errors"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "test / bazel test //...",
+        "run_url": "https://github.com/k-sparrow/docling-serve-ray/actions/runs/46316111961/job/141515204201",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 23,
+        "source_files": 4
+      },
+      "tags": [
+        "check:gazelle_test",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "loeffel-io-ls-lint",
+      "url": "https://github.com/loeffel-io/ls-lint",
+      "commit": "569c2503ac045166c2c156872a457594f50cd9b2",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run --remote_cache=$GOOGLE_BUCKET --google_default_credentials //:gazelle_fix_diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/bazel.yml",
+        "job": "build-linux / Run bazel run --remote_cache=$GOOGLE_BUCKET --google_default_credentials //:gazelle_fix_diff",
+        "run_url": "https://github.com/loeffel-io/ls-lint/actions/runs/42802538228/job/129783432316",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 11,
+        "source_files": 28
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "lwm-luminx-garage-rag",
+      "url": "https://github.com/lwm-luminx/garage-rag",
+      "commit": "3b93abd6ea92eb2f2cf39ecbcef60f6da680f698",
+      "languages": [
+        "proto",
+        "visibility"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.26",
+        "command": "aspect gazelle --task:name gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "Aspect: buildifier, format, gazelle, lint / aspect gazelle",
+        "run_url": "https://github.com/lwm-luminx/garage-rag/actions/runs/45757082684/job/139698126226",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 109,
+        "source_files": 3
+      },
+      "tags": [
+        "check:aspect-gazelle-task",
+        "dep:aspect_gazelle_prebuilt@0.0.26",
+        "dep:gazelle@0.51.3",
+        "primary:proto",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "michelangelo-ai-michelangelo",
+      "url": "https://github.com/michelangelo-ai/michelangelo",
+      "commit": "394023dfb7047ec1a759f8c8aeeba853d89aad89",
+      "languages": [
+        "go",
+        "proto",
+        "python"
+      ],
+      "generator": {
+        "reference": "rules_python",
+        "version": "0.40.0",
+        "command": "tools/gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/main.yml",
+        "job": "dirty-check / Run Gazelle",
+        "run_url": "https://github.com/michelangelo-ai/michelangelo/actions/runs/46562661811/job/142353789583",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 194,
+        "source_files": 1799
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "dep:rules_python_gazelle_plugin@0.40.0",
+        "primary:python",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "mxpv-rules_vulkan",
+      "url": "https://github.com/mxpv/rules_vulkan",
+      "commit": "66e7cb8f2adce11355281fb64b9d3e7a538dc2ec",
+      "languages": [
+        "bzl"
+      ],
+      "generator": {
+        "reference": "skylib-bzl",
+        "version": "1.9.2",
+        "command": "bazelisk run :gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Gazelle / Check Gazelle files are up to date",
+        "run_url": "https://github.com/mxpv/rules_vulkan/actions/runs/46485497064/job/142083832956",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 8,
+        "source_files": 14
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:bazel_skylib_gazelle_plugin@1.9.2",
+        "dep:gazelle@0.54.0",
+        "primary:bzl",
+        "size:tiny"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "openconfig-gnoi",
+      "url": "https://github.com/openconfig/gnoi",
+      "commit": "9f2b74adb4545410a53fd8802bf99c6c17d6580e",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.47.0",
+        "command": "bazel test //..."
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci-cpp-build-gnoi.yml",
+        "job": "build / Test",
+        "run_url": "https://github.com/openconfig/gnoi/actions/runs/46545570600/job/142295281523",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 23,
+        "source_files": 61
+      },
+      "tags": [
+        "check:gazelle_test",
+        "dep:gazelle@0.47.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "openconfig-gnsi",
+      "url": "https://github.com/openconfig/gnsi",
+      "commit": "bc15c1cff959f2e1f65d741d04f06aec498e2e42",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel test //..."
+      },
+      "evidence": {
+        "workflow": ".github/workflows/bazel.yml",
+        "job": "build / Test",
+        "run_url": "https://github.com/openconfig/gnsi/actions/runs/46546868978/job/142299804575",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 8,
+        "source_files": 19
+      },
+      "tags": [
+        "check:gazelle_test",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:tiny"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "outernetcouncil-nmts",
+      "url": "https://github.com/outernetcouncil/nmts",
+      "commit": "df279c776c2f9df0b6740251b9a83b61c0211327",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazelisk test //...:all"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/main.yml",
+        "job": "build-and-test / Run bazelisk test //...:all",
+        "run_url": "https://github.com/outernetcouncil/nmts/actions/runs/45191277998/job/137749975610",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 92,
+        "source_files": 193
+      },
+      "tags": [
+        "check:gazelle_test",
+        "dep:gazelle@0.54.0",
+        "primary:proto",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "pflow-xyz-go-pflow",
+      "url": "https://github.com/pflow-xyz/go-pflow",
+      "commit": "888bb2e845a1b81737a8f02d8d154e97bd1e970e",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.51.3",
+        "command": "bazel run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/test.yml",
+        "job": "bazel / Check BUILD files are up to date (gazelle)",
+        "run_url": "https://github.com/pflow-xyz/go-pflow/actions/runs/46551887335/job/142317064909",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 91,
+        "source_files": 510
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.51.3",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "pjtatlow-scurry",
+      "url": "https://github.com/pjtatlow/scurry",
+      "commit": "ad9035f8e2c98e61e931586cd900279dceb46a27",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.47.0",
+        "command": "bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Gazelle / Check BUILD files are up to date",
+        "run_url": "https://github.com/pjtatlow/scurry/actions/runs/37405711201/job/112082699845",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 11,
+        "source_files": 96
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.47.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "project-oak-git-ratchet",
+      "url": "https://github.com/project-oak/git-ratchet",
+      "commit": "8c86ed6f819643ea1dd9bd2908d1e4ca9c09d788",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.51.0",
+        "command": "bazel run //:gazelle -- update -mode diff > \"${RUNNER_TEMP}/gazelle.diff\""
+      },
+      "evidence": {
+        "workflow": ".github/workflows/lint.yml",
+        "job": "Gazelle / Check BUILD files are up-to-date",
+        "run_url": "https://github.com/project-oak/git-ratchet/actions/runs/45411679065/job/138506857647",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 12,
+        "source_files": 30
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.51.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "regalium-os-osdp-go",
+      "url": "https://github.com/regalium-os/osdp-go",
+      "commit": "648cbff4b84472ce687c0f8bb588ecc2d13fcb74",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run --config=ci //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Bazel build and test / BUILD files are up to date",
+        "run_url": "https://github.com/regalium-os/osdp-go/actions/runs/35450890940/job/105917726422",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 16,
+        "source_files": 261
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "rmohr-bazeldnf",
+      "url": "https://github.com/rmohr/bazeldnf",
+      "commit": "7f113c999d2fe1d9830cf329612100d7158481f2",
+      "languages": [
+        "go",
+        "bzl"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.47.0",
+        "command": "bazel run --config=ci //:gazelle.check"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/linter.yaml",
+        "job": "check / gazelle",
+        "run_url": "https://github.com/rmohr/bazeldnf/actions/runs/43388210138/job/131761591280",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 25,
+        "source_files": 75
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:bazel_skylib_gazelle_plugin@1.9.0",
+        "dep:gazelle@0.47.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "shokki-engineering-freebusy",
+      "url": "https://github.com/shokki-engineering/freebusy",
+      "commit": "33bf7d48206b44dbe2623077144ed831ee453051",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "Bazel build, tests and image / BUILD files are up to date",
+        "run_url": "https://github.com/shokki-engineering/freebusy/actions/runs/43709919578/job/132799037967",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 231,
+        "source_files": 1222
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:medium"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "silence-operator-silence-operator",
+      "url": "https://github.com/silence-operator/silence-operator",
+      "commit": "ea40040de989eb3bdf3ecca25d33e5f2936ce6cd",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.53.0",
+        "command": "bazel run $HERMETIQ_CONFIG //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "Check generated Bazel files are up to date / Check generated Bazel files are up to date",
+        "run_url": "https://github.com/silence-operator/silence-operator/actions/runs/41935724520/job/126943558716",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 19,
+        "source_files": 28
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.53.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "stackdump-bitwrap-io",
+      "url": "https://github.com/stackdump/bitwrap-io",
+      "commit": "eac38b1962724eeb9f4a099bf099c9e8d25713a4",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.51.3",
+        "command": "bazel run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "bazel / Check BUILD files are up to date (gazelle)",
+        "run_url": "https://github.com/stackdump/bitwrap-io/actions/runs/46537421833/job/142266943102",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 19,
+        "source_files": 138
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.51.3",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "syndic-unnatural_designs",
+      "url": "https://github.com/Syndic/unnatural_designs",
+      "commit": "fe8f2d8ceabc9cd00c7c5f0215eea7ebc0411543",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run --config=ci //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Gazelle BUILD file check / Run bazel run --config=ci //:gazelle -- -mode=diff",
+        "run_url": "https://github.com/Syndic/unnatural_designs/actions/runs/46367435700/job/141676438029",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 20,
+        "source_files": 44
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "temporal-community-temporal-agent-kit",
+      "url": "https://github.com/temporal-community/temporal-agent-kit",
+      "commit": "2fa73da3a8f5d619fc4a36998b6d561d4b5e6c03",
+      "languages": [
+        "python"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.26",
+        "command": "bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/tests.yml",
+        "job": "Bazel files are generated and formatted / BUILD files and gazelle_python.yaml match what `just gazelle` writes",
+        "run_url": "https://github.com/temporal-community/temporal-agent-kit/actions/runs/46494959008/job/142117263734",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 140,
+        "source_files": 376
+      },
+      "tags": [
+        "check:git-status",
+        "dep:aspect_gazelle_prebuilt@0.0.26",
+        "primary:python",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "tguidoux-openaws",
+      "url": "https://github.com/tguidoux/openaws",
+      "commit": "f62403483dd96a32b67481186f744c81f256ff10",
+      "languages": [
+        "go",
+        "bzl"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.51.3",
+        "command": "bazel run //:gazelle -- update -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/code-quality.yml",
+        "job": "Bazel Format & Gazelle / Check Gazelle is up to date",
+        "run_url": "https://github.com/tguidoux/openaws/actions/runs/46534666299/job/142257470112",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 204,
+        "source_files": 500
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:bazel_skylib_gazelle_plugin@1.9.0",
+        "dep:gazelle@0.51.3",
+        "primary:go",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "vitruviansoftware-cpp",
+      "url": "https://github.com/VitruvianSoftware/cpp",
+      "commit": "e538d02861ab8bf6668e25b70131ae330924ca31",
+      "languages": [
+        "visibility",
+        "cc"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.20",
+        "command": "aspect gazelle --task:name gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "gazelle / Run aspect gazelle --task:name gazelle",
+        "run_url": "https://github.com/VitruvianSoftware/cpp/actions/runs/44273699875/job/134696363085",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 12,
+        "source_files": 4
+      },
+      "tags": [
+        "check:aspect-gazelle-task",
+        "dep:aspect_gazelle_prebuilt@0.0.20",
+        "dep:gazelle@0.51.3",
+        "primary:cc",
+        "size:small",
+        "template"
+      ],
+      "holdout": true
+    },
+    {
+      "id": "vitruviansoftware-vitruvian-core",
+      "url": "https://github.com/VitruvianSoftware/vitruvian-core",
+      "commit": "0e9f3fdb1bf2158f6d89da59c98bbc0bc8e04146",
+      "languages": [
+        "go",
+        "python",
+        "bzl",
+        "cc",
+        "js"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "2025.40.213+704a9b69",
+        "command": "bazel run \"${cache[@]}\" //:tidy"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/tidy-check.yaml",
+        "job": "tidy-check / Run //:tidy and verify the tree is clean",
+        "run_url": "https://github.com/VitruvianSoftware/vitruvian-core/actions/runs/46561804726/job/142350851373",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 479,
+        "source_files": 5499
+      },
+      "tags": [
+        "check:combined-generators",
+        "check:git-diff",
+        "dep:aspect_gazelle_prebuilt@2025.40.213+704a9b69",
+        "dep:gazelle@0.54.0",
+        "dep:rules_python_gazelle_plugin@1.8.3",
+        "primary:js",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "weirhq-weir",
+      "url": "https://github.com/weirhq/weir",
+      "commit": "bf42e0b1fcfa2c350092324ad7da7f68abf040e2",
+      "languages": [
+        "go",
+        "proto"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.54.0",
+        "command": "bazel run //:gazelle -- -mode=diff"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "format and lint / BUILD files and go.mod are in sync",
+        "run_url": "https://github.com/weirhq/weir/actions/runs/41297720225/job/124822003261",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 40,
+        "source_files": 73
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:gazelle@0.54.0",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "woven-by-toyota-go-zserio",
+      "url": "https://github.com/woven-by-toyota/go-zserio",
+      "commit": "a636b0d4e34ed4726173ed0fdd029b0f880d29b8",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.44.0",
+        "command": "./bin/ensure-unchanged bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/test.yaml",
+        "job": "Run linters",
+        "run_url": "https://github.com/woven-by-toyota/go-zserio/actions/runs/24757430184/job/72433502999",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 29,
+        "source_files": 114
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.44.0",
+        "evidence:job-only",
+        "primary:go",
+        "size:small"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "yugui-go-beancount",
+      "url": "https://github.com/yugui/go-beancount",
+      "commit": "9f7e4d50c4b8f9af1b0c0c2f887e57d828930633",
+      "languages": [
+        "go"
+      ],
+      "generator": {
+        "reference": "gazelle",
+        "version": "0.48.0",
+        "command": "bazel run //:gazelle"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yml",
+        "job": "Gazelle diff",
+        "run_url": "https://github.com/yugui/go-beancount/actions/runs/29743828871/job/88356771927",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 106,
+        "source_files": 580
+      },
+      "tags": [
+        "check:git-diff",
+        "dep:gazelle@0.48.0",
+        "evidence:job-only",
+        "primary:go",
+        "size:medium"
+      ],
+      "holdout": false
+    },
+    {
+      "id": "zipline-cargo_env.bzl",
+      "url": "https://github.com/ZiplineTeam/cargo_env.bzl",
+      "commit": "95e55a370cbe0414b8b2fc0ba4c8fe369b71d1d9",
+      "languages": [
+        "bzl"
+      ],
+      "generator": {
+        "reference": "aspect-gazelle",
+        "version": "0.0.29",
+        "command": "bazel run --config=ci //tools:gazelle.check"
+      },
+      "evidence": {
+        "workflow": ".github/workflows/ci.yaml",
+        "job": "test (10.0.0rc4, .)",
+        "run_url": "https://github.com/ZiplineTeam/cargo_env.bzl/actions/runs/45866411697/job/140070256059",
+        "check_conclusion": "success"
+      },
+      "size": {
+        "build_files": 9,
+        "source_files": 2
+      },
+      "tags": [
+        "check:mode-diff",
+        "dep:aspect_gazelle_prebuilt@0.0.29",
+        "primary:bzl",
+        "size:tiny"
+      ],
+      "holdout": false
+    }
+  ]
+}
