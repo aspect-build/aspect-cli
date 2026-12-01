@@ -1478,5 +1478,9 @@ fn a_signal_during_a_post_task_hook_leaves_the_outcome_alone() {
     run.signal(libc::SIGINT);
     let (status, stderr, record) = run.finish_recorded();
     assert_eq!(status.code(), Some(0), "{stderr}");
-    assert_eq!((record.exit_code, record.cancelled), (Some(0), false), "{stderr}");
+    assert_eq!(
+        (record.exit_code, record.cancelled),
+        (Some(0), false),
+        "{stderr}"
+    );
 }
