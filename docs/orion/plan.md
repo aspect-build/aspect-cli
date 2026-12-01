@@ -70,7 +70,7 @@ crates/orion-core/        walk, config, directives, scheduler, index, resolve, m
 crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callback
                           invocation on worker threads
 orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
-orion/parity/             harness, corpus manifest, imported fixtures, golden patches,
+orion/parity/             harness, corpus manifest, imported fixtures, re-baselines,
                           reference toolchain, loop driver and agent briefs
 crates/aspect-cli/src/builtins/aspect/orion.axl   the `aspect orion` task
 ```
@@ -441,34 +441,64 @@ How the runner works:
 
 **Tier 2: open-source repos, pinned by commit.**
 
-- Golden output is the reference run through the repo's own generator target, with the
-  generator dependencies pinned to the reference versions by a `MODULE.bazel` override.
-  Repos that don't build under the override are dropped.
-- Golden data is stored as a patch against the pinned commit, usually small or empty, in
-  `orion/parity/golden/`.
-- Repos are cloned shallowly into a local cache.
-- The selection agent finds candidates by code search and keeps repos whose language set
-  is within ours.
-- A tagged slice is held out: fixing agents see only pass or fail for it.
+A repo whose CI enforces its generator is already at the generator's no-op state, so
+its checked-in BUILD files are the expected output. No reference build is needed.
+
+- **Selection.**
+  - The selection agent finds candidates by code search.
+  - It keeps repos whose CI runs the generator in check mode, and whose language set is
+    within ours.
+  - For each repo it pins a commit where that check passed, read from the GitHub checks
+    API rather than inferred from the files.
+  - It prefers repos whose `MODULE.bazel` already pins generator versions near the
+    reference versions.
+- **No-op runs.** `aspect orion` on the pinned commit must change nothing.
+- **Strip and rebuild.**
+  - On rules of generated kinds, the harness blanks the attributes the generator fully
+    regenerates: each kind's `mergeable` and `resolve` attributes, keeping entries
+    marked `# keep`.
+  - `aspect orion` must then restore the original files byte for byte.
+  - This exercises generation, indexing and resolution across the whole repo, which a
+    no-op run alone does not: a generator that does nothing passes a no-op run.
+  - Removing whole rules or files is excluded, because a regenerated rule's position in
+    the file is not determined by the checked-in state.
+- **Housekeeping.**
+  - Repos are cloned shallowly into a local cache.
+  - A tagged slice is held out: fixing agents see only pass or fail for it.
+
+**Triage by direct reference run.** A tier-2 failure can be Orion's fault, or drift and
+version skew in the repo. The harness runs the pinned reference binary directly on the
+checkout, without building anything in the repo. Generator inputs are read from the repo
+itself: `go.mod`, `gazelle_python.yaml`, the pnpm lockfile, and gazelle_cc's built-in
+index.
+
+| Reference result | Verdict | Action |
+| --- | --- | --- |
+| Same diff as Orion | drift or skew | re-baseline the case to the reference output, or drop it |
+| Clean, while Orion diffs | Orion bug | fix |
+| A different diff | Orion bug, against the reference output | fix |
 
 **Tier 3: differential fuzzing.**
 
 - Seeded mutations of tier-2 repos: add or remove imports, files, directories,
   directives, `# keep` and hand edits.
-- Run through both the reference and Orion, compared, and minimised into a new tier-1
-  case on mismatch.
+- These have no checked-in answer, so both the directly run reference and Orion process
+  each mutation, and the results are compared.
+- A mismatch is minimised into a new tier-1 case.
 
 ### Reference toolchain
 
 `orion/parity/reference/` is a standalone Bazel module, ignored by the root
-`.bazelignore`. It builds each reference once into a cache:
+`.bazelignore`. It builds each reference once, into a cache:
 
 - a v2 `gazelle_binary` (Go, proto, visibility, bazel-skylib bzl, rules_python,
   gazelle_cc);
 - the aspect-gazelle prebuilt (JS, Kotlin, orion);
 - buildifier, for the `orion-buildfile` oracle.
 
-Versions are pinned in one table, and re-pinning re-generates all golden data.
+These are the only reference builds. Repos in the corpus never build their own
+generator. Versions are pinned in one table. Re-pinning re-runs triage and tier 3, and
+re-baselines any tier-2 case whose expected output came from the reference.
 
 ### Scoreboard and ratchet
 
@@ -568,8 +598,8 @@ Done by hand, not by the loop.
    and `Evaluator`. If it fails, generate runs on one thread and the API stays pure, so
    parallelism can come later without an API change.
 7. API version 0 bindings skeleton and the `aspect orion` task skeleton.
-8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, with
-   golden patches generated in CI.
+8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, each
+   pinned at a commit where its generator check passed.
 
 **Exit:** the loop can run one tick end to end on the formatter.
 
@@ -591,9 +621,10 @@ The loop's first long run:
 - **Reference skew.** JS parity targets aspect-gazelle on Gazelle v1 core semantics,
   while Go and proto target v2. Core behaviour per case follows that case's arguments;
   where the v1 and v2 cores differ, the case's reference wins.
-- **Tier-2 golden generation** needs each repo to build its generator under pinned
-  versions. Repos that don't are dropped, which biases the corpus towards well-kept
-  repos.
+- **Tier-2 selection bias.**
+  - Only repos that enforce their generator in CI qualify, which favours well-kept repos.
+  - A repo's checked-in output reflects its own generator version. Direct-run triage
+    separates that skew from Orion bugs, at the cost of re-baselining some cases.
 - **Binary size** from tree-sitter grammars and oxc: measure in Phase 0.
 - **Overfitting to the oracle:** mitigated by the held-out cases, fuzzing and the
   reviewer.
