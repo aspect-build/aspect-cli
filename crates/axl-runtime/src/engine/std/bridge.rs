@@ -34,6 +34,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{FromRawFd, RawFd};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -82,13 +83,63 @@ pub struct Offer {
 }
 
 /// [`VAR`]'s value for a child of `pid`, the bridge on [`FD`], a screen of
-/// `cols` by `rows`, with `go` waiting on [`GO_FD`].
-pub fn offer_value(pid: u32, cols: u16, rows: u16, go: bool) -> String {
+/// `cols` by `rows`, with `go` waiting on [`GO_FD`], and `dir` its run
+/// folder ([`make_run_dir`]).
+pub fn offer_value(pid: u32, cols: u16, rows: u16, go: bool, dir: Option<&Path>) -> String {
     let mut offer = serde_json::json!({"pid": pid, "fd": FD, "cols": cols, "rows": rows});
     if go {
         offer["go"] = GO_FD.into();
     }
+    if let Some(dir) = dir.and_then(Path::to_str) {
+        offer["dir"] = dir.into();
+    }
     offer.to_string()
+}
+
+/// What every run folder's name starts with ([`make_run_dir`]), which
+/// `aspect gc` sweeps once stale.
+pub const RUN_DIR_PREFIX: &str = "aspect-tui-";
+
+/// A run folder for a bridged child this process is about to start: a
+/// private folder in the temp dir (`aspect-tui-<random>`, the owner's
+/// alone), named in the child's offer, where a run that keeps no history
+/// writes what this process follows (its builds' events: [`run_dir`]).
+/// The parent removes it once it has read the run. None where none could
+/// be made: such a run has no events to follow, as before.
+pub fn make_run_dir() -> Option<PathBuf> {
+    crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), RUN_DIR_PREFIX).ok()
+}
+
+/// The run folder [`VAR`]'s `value` names, when it is one this process may
+/// write: an absolute path to a folder named as [`make_run_dir`] names
+/// them, no symbolic link, owned by this process's user and closed to
+/// everyone else. Read once the offer is accepted ([`set_run_dir`]).
+pub fn run_dir_of(value: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let json: serde_json::Value = serde_json::from_str(value).ok()?;
+    let dir = PathBuf::from(json.get("dir")?.as_str()?);
+    let named = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(RUN_DIR_PREFIX));
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    // SAFETY: getuid only reads this process's user.
+    let uid = unsafe { libc::getuid() };
+    (dir.is_absolute() && named && meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+        .then_some(dir)
+}
+
+/// The run folder of this bridged child ([`run_dir_of`]).
+static RUN_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Note this bridged child's run folder. Once.
+pub fn set_run_dir(dir: PathBuf) {
+    let _ = RUN_DIR.set(dir);
+}
+
+/// The run folder this bridged child was given, if any.
+pub fn run_dir() -> Option<&'static Path> {
+    RUN_DIR.get().map(PathBuf::as_path)
 }
 
 /// [`VAR`]'s value as an [`Offer`], when it is the JSON object it should
@@ -542,6 +593,7 @@ pub fn end_handed_over(code: u8) -> ! {
         }
     }
     finish(false, code);
+    crate::engine::temp_console::end();
     // Not yet reaped, as the program had not ended: its pid is its own.
     let pid = handed_over();
     if pid > 0 {
@@ -727,6 +779,44 @@ mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
 
+    /// A run folder is heeded only where this user made it as
+    /// `make_run_dir` makes one: named so, a folder and no link, closed to
+    /// everyone else.
+    #[test]
+    fn a_run_folder_is_heeded_only_as_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let of = |dir: &Path| run_dir_of(&offer_value(42, 80, 24, false, Some(dir)));
+        let made = make_run_dir().expect("a run folder");
+        assert!(
+            made.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(RUN_DIR_PREFIX)
+        );
+        assert_eq!(
+            std::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(of(&made), Some(made.clone()));
+        assert_eq!(run_dir_of(&offer_value(42, 80, 24, false, None)), None);
+
+        let scratch = tempfile::tempdir().unwrap();
+        let other = scratch.path().join("elsewhere");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(of(&other), None, "not named as one");
+        let open = scratch.path().join(format!("{RUN_DIR_PREFIX}open"));
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(of(&open), None, "open to others");
+        let link = scratch.path().join(format!("{RUN_DIR_PREFIX}link"));
+        std::os::unix::fs::symlink(&made, &link).unwrap();
+        assert_eq!(of(&link), None, "a link");
+        assert_eq!(of(Path::new("aspect-tui-relative")), None, "relative");
+        std::fs::remove_dir_all(&made).unwrap();
+    }
+
     #[test]
     fn an_offer_parses_only_whole() {
         assert_eq!(
@@ -740,7 +830,7 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&offer_value(42, 120, 40, true)),
+            parse(&offer_value(42, 120, 40, true, None)),
             Some(Offer {
                 pid: 42,
                 fd: 3,

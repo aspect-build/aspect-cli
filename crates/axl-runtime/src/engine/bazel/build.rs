@@ -1343,6 +1343,18 @@ fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
     crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), prefix).ok()
 }
 
+/// A folder of its own for this build in the run folder a bridged child
+/// was given ([`crate::engine::bridge::run_dir`]), `bazel/<n>` as the
+/// history numbers them; None for any other process, or where it cannot be
+/// made.
+fn bridge_build_dir() -> Option<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let run = crate::engine::bridge::run_dir()?;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = run.join("bazel").join(n.to_string());
+    std::fs::create_dir_all(&dir).ok().map(|_| dir)
+}
+
 /// A temp console folder ([`temp_console::TempLog`]), removed when dropped
 /// if decided to go.
 #[derive(Debug)]
@@ -1471,10 +1483,14 @@ impl Build {
     ) -> Result<Build, std::io::Error> {
         // Logs to keep are read from the stream, which a build keeping some
         // has even with no other consumer; and keeping them makes the history
-        // folder (below).
-        let (build_events, bes_telemetry) = telemetry
-            .build_events()
-            .resolve(build_events || keep_logs.any(), telemetry.exporting());
+        // folder (below). A bridged child that keeps no history has it too,
+        // for the TUI to follow from the run folder it gave
+        // ([`bridge_build_dir`]), as it would the history's copy.
+        let bridged_followed = history.keeps_none() && crate::engine::bridge::run_dir().is_some();
+        let (build_events, bes_telemetry) = telemetry.build_events().resolve(
+            build_events || keep_logs.any() || bridged_followed,
+            telemetry.exporting(),
+        );
         let (flags, requests) = bazel::cli_request::take(flags);
         let history_asked = requests.execlog_in_history;
         let publish_all_actions = publish_all_actions || requests.all_actions;
@@ -1685,8 +1701,16 @@ impl Build {
         // The history keeps the whole stream, redacted. Bazel's
         // own file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
+        // A bridged child that keeps no history writes it to the run folder
+        // its parent gave it instead ([`bridge_build_dir`]), for its parent
+        // to follow as it would the history's.
         let kept_build_events = history_dir
-            .as_ref()
+            .clone()
+            .or_else(|| {
+                (build_events && history.keeps_none())
+                    .then(bridge_build_dir)
+                    .flatten()
+            })
             .filter(|_| build_events)
             .map(|dir| dir.join(bazel::bes::binary_file::FILE_NAME));
         if let Some(path) = &kept_build_events {

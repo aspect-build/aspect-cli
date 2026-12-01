@@ -98,6 +98,7 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
             bridge: Cell::new(None),
             bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             bridge_env: Cell::new(false),
+            bridge_dir: RefCell::new(None),
             exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         })
@@ -258,6 +259,10 @@ pub struct Command {
     /// to take back.
     #[allocative(skip)]
     bridge_env: Cell<bool>,
+    /// The run folder the last bridged spawn made for its child
+    /// ([`bridge::make_run_dir`]), for the [`Child`] it gives.
+    #[allocative(skip)]
+    bridge_dir: RefCell<Option<std::path::PathBuf>>,
     /// Whether the closure is for `exec()`: the signal mask emptied and
     /// [`EXEC_RESET`]'s signals at their default.
     #[allocative(skip)]
@@ -313,6 +318,7 @@ impl Command {
             bridge: Cell::new(None),
             bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             bridge_env: Cell::new(false),
+            bridge_dir: RefCell::new(None),
             exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         }
@@ -531,6 +537,9 @@ impl Command {
             }
             Ok(spawned) => spawned,
             Err(e) => {
+                if let Some(dir) = self.bridge_dir.borrow_mut().take() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 if marked.as_ref().is_some_and(|(_, _, suspended)| *suspended) {
                     crate::engine::std::term::resume();
                 }
@@ -559,6 +568,11 @@ impl Command {
             forwarders: RefCell::new(forwarders),
             interactive: RefCell::new(marked),
             bridged: bridge_read.is_some(),
+            bridge_dir: if bridge_read.is_some() {
+                self.bridge_dir.borrow_mut().take()
+            } else {
+                None
+            },
             bridge: RefCell::new(bridge_read),
         })
     }
@@ -590,10 +604,12 @@ impl Command {
         {
             use std::os::fd::AsRawFd;
             let (read, write) = std::io::pipe()?;
+            let dir = bridge::make_run_dir();
             cmd.env(
                 bridge::VAR,
-                bridge::offer_value(process::id(), cols, rows, false),
+                bridge::offer_value(process::id(), cols, rows, false, dir.as_deref()),
             );
+            *self.bridge_dir.borrow_mut() = dir;
             self.bridge_env.set(true);
             self.bridge_fd
                 .store(write.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
@@ -736,6 +752,9 @@ impl Command {
         // Reaped: its pid is free for another process, which nothing may
         // signal now.
         bridge::set_handed_over(0);
+        // The run ends here: what was left of its temp console folders for
+        // its end (builds still running at the hand-over) goes as it would.
+        crate::engine::temp_console::end();
         if let Some(signal) = status.signal() {
             // SAFETY: this process ends here by the program's own signal.
             unsafe {
@@ -1320,6 +1339,8 @@ struct Prespawned {
     bridge: std::io::PipeReader,
     /// Where it waits for its go-ahead ([`bridge::GO_FD`]).
     go: std::io::PipeWriter,
+    /// Its run folder ([`bridge::make_run_dir`]).
+    dir: Option<std::path::PathBuf>,
 }
 
 static PRESPAWNED: std::sync::Mutex<Option<Prespawned>> = std::sync::Mutex::new(None);
@@ -1358,6 +1379,7 @@ pub fn prespawn_bridged(
     };
     let (bridge_read, bridge_write) = std::io::pipe()?;
     let (go_read, go_write) = std::io::pipe()?;
+    let dir = bridge::make_run_dir();
     let bridge_write = above(bridge_write.into())?;
     let go_read = above(go_read.into())?;
     let (out_fd, go_fd) = (bridge_write.as_raw_fd(), go_read.as_raw_fd());
@@ -1365,7 +1387,7 @@ pub fn prespawn_bridged(
     cmd.args(args)
         .env(
             bridge::VAR,
-            bridge::offer_value(process::id(), cols, rows, true),
+            bridge::offer_value(process::id(), cols, rows, true, dir.as_deref()),
         )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1385,12 +1407,21 @@ pub fn prespawn_bridged(
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(dir) = dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return Err(e);
+        }
+    };
     drop((bridge_write, go_read));
     *slot = Some(Prespawned {
         child,
         bridge: bridge_read,
         go: go_write,
+        dir,
     });
     Ok(())
 }
@@ -1418,6 +1449,7 @@ fn adopt_prespawned(signals: &Arc<Signals>, cancellation: Option<&Token>) -> Opt
         child,
         bridge,
         mut go,
+        dir,
     } = taken;
     let pid = child.id();
     let bound = children::bind(
@@ -1436,6 +1468,7 @@ fn adopt_prespawned(signals: &Arc<Signals>, cancellation: Option<&Token>) -> Opt
         forwarders: RefCell::new(vec![]),
         interactive: RefCell::new(None),
         bridged: true,
+        bridge_dir: dir,
         bridge: RefCell::new(Some(bridge)),
     })
 }
@@ -1458,10 +1491,14 @@ fn end_unseen(taken: Prespawned) {
         mut child,
         bridge,
         go,
+        dir,
     } = taken;
     drop((go, bridge));
     signal::kill(Target::Group(child.id() as i32));
     let _ = child.wait();
+    if let Some(dir) = dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
@@ -1483,6 +1520,9 @@ pub struct Child {
     /// Whether it was spawned with `bridge()`.
     #[allocative(skip)]
     bridged: bool,
+    /// A bridged child's run folder ([`bridge::make_run_dir`]).
+    #[allocative(skip)]
+    bridge_dir: Option<std::path::PathBuf>,
     /// The bridge's read end, until `bridge()` takes it.
     #[allocative(skip)]
     bridge: RefCell<Option<std::io::PipeReader>>,
@@ -1498,6 +1538,7 @@ impl Child {
             forwarders: RefCell::new(vec![]),
             interactive: RefCell::new(None),
             bridged: false,
+            bridge_dir: None,
             bridge: RefCell::new(None),
         }
     }
@@ -1707,6 +1748,22 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
             .as_ref()
             .ok_or(anyhow::anyhow!("child is no longer active"))?
             .id())
+    }
+
+    /// A bridged child's run folder: a private folder in the temp dir
+    /// (`aspect-tui-*`) its parent made for it, named in its
+    /// `ASPECT_BRIDGE`, where a run that keeps no history writes what the
+    /// parent follows (its builds' events). The parent removes it once the
+    /// run is read. None for any other child, or where none could be made.
+    #[starlark(attribute)]
+    fn bridge_dir<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
+        Ok(NoneOr::from_option(
+            child
+                .bridge_dir
+                .as_ref()
+                .map(|d| d.to_string_lossy().into_owned()),
+        ))
     }
 
     /// The child's cancellation token, a `child()` of the one passed as
@@ -2086,9 +2143,13 @@ def _impl(ctx):
     child = cmd.bridge(120, 40).stdout("null").spawn()
     child.wait()
     got = child.bridge().read_to_string()
-    want = '{"pid":%d,"fd":3,"cols":120,"rows":40}\non-3\n' % ctx.std.process.id()
+    dir = child.bridge_dir
+    if not dir or not dir.rpartition("/")[2].startswith("aspect-tui-") or not ctx.std.fs.is_dir(dir):
+        fail("no run folder: %r" % dir)
+    want = '{"pid":%d,"fd":3,"cols":120,"rows":40,"dir":"%s"}\non-3\n' % (ctx.std.process.id(), dir)
     if got != want:
         fail("got %r, want %r" % (got, want))
+    ctx.std.fs.remove_dir_all(dir)
     plain = ctx.std.process.command("sh").args(["-c", 'test -z "$ASPECT_BRIDGE" && ! { true >&3; } 2>/dev/null']).spawn()
     if plain.wait().code != 0:
         fail("a plain child has a bridge")
@@ -2111,6 +2172,7 @@ t = task(implementation = _impl)
                 r#"child = ctx.std.process.command("true").bridge(80, 24).spawn()
     child.wait()
     child.bridge()
+    ctx.std.fs.remove_dir_all(child.bridge_dir)
     child.bridge()"#,
                 "already taken",
             ),
@@ -2227,6 +2289,7 @@ t = task(implementation = _impl)
             bridge: Cell::new(None),
             bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             bridge_env: Cell::new(false),
+            bridge_dir: RefCell::new(None),
             exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         };
@@ -2262,6 +2325,7 @@ t = task(implementation = _impl)
             bridge: Cell::new(None),
             bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             bridge_env: Cell::new(false),
+            bridge_dir: RefCell::new(None),
             exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         };
@@ -2325,6 +2389,9 @@ t = task(implementation = _impl)
         let signals = Signals::new();
         let child = adopt_prespawned(&signals, None).expect("the child");
         assert!(adopt_prespawned(&signals, None).is_none(), "taken once");
+        // Its run folder is the taker's, named in its offer, to remove.
+        let run_dir = child.bridge_dir.clone().expect("a run folder");
+        assert!(run_dir.is_dir(), "{}", run_dir.display());
         let mut bridge = String::new();
         child
             .bridge
@@ -2357,6 +2424,11 @@ t = task(implementation = _impl)
         );
         assert!(bridge.ends_with("leads\n"), "{bridge}");
         assert_eq!((out.as_str(), err.as_str()), ("out\n", "err\n"));
+        assert_eq!(
+            bridge::run_dir_of(rest.lines().next().unwrap()).as_deref(),
+            Some(run_dir.as_path())
+        );
+        std::fs::remove_dir_all(&run_dir).unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let mark = dir.path().join("ran");
@@ -2370,9 +2442,14 @@ t = task(implementation = _impl)
             24,
         )
         .unwrap();
-        let pid = PRESPAWNED.lock().unwrap().as_ref().unwrap().child.id();
+        let (pid, discarded_dir) = {
+            let slot = PRESPAWNED.lock().unwrap();
+            let taken = slot.as_ref().unwrap();
+            (taken.child.id(), taken.dir.clone().expect("a run folder"))
+        };
         assert!(discard_prespawned());
         assert!(!discard_prespawned(), "nothing left");
+        assert!(!discarded_dir.exists(), "its run folder removed");
         assert!(!mark.exists(), "it ran");
         // SAFETY: a probe of a pid this test started and reaped.
         assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0, "reaped");
@@ -2390,6 +2467,9 @@ t = task(implementation = _impl)
             .expect("stopped within 20s");
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+        if let Some(dir) = &child.bridge_dir {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
 
         prespawn_bridged(
             sh,
@@ -2421,6 +2501,7 @@ t = task(implementation = _impl)
             bridge: Cell::new(None),
             bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             bridge_env: Cell::new(false),
+            bridge_dir: RefCell::new(None),
             exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         };

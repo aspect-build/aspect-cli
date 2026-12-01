@@ -335,6 +335,7 @@ def new_run(**fields) -> dict:
         task = "",
         task_kind = "",
         run_cwd = "",
+        run_dir = "",
         log_kept = True,
         log_named = "",
         echo = None,

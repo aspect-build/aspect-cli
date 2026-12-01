@@ -840,7 +840,10 @@ fn screen_methods(registry: &mut MethodsBuilder) {
     /// `ctrl-left`, `ctrl-right` (Ctrl with ↑ or ↓ is skipped), `pageup`,
     /// `pagedown`, `home`, `end`, `enter`, `tab`, `shift-tab`, `backspace`,
     /// `delete`, `esc`, `ctrl-<letter>`, `alt-<key>` (where the terminal
-    /// sends Alt as Meta, and for an Esc typed just before a key),
+    /// sends Alt as Meta; an Esc and a key arriving in one read are the same
+    /// bytes, so they read as Alt with that key, as every terminal program
+    /// reads them: a person's Esc and next key are far enough apart to read
+    /// as two, a script's or a paste's may not be),
     /// `alt-backspace`, `paste:<text>` (pasted text: bracketed paste is on
     /// while the screen is held; a long paste comes as several, the last
     /// maybe empty), `wheel-up` and `wheel-down` (the mouse's wheel, once

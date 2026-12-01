@@ -150,12 +150,13 @@ def _started(state: dict, proc, record: dict, now_ms: int) -> dict:
         "done": False,
         "asked": 0,
         "record": record,
+        "run_dir": proc.bridge_dir or "",
         "home": {"home": state.get("home", ""), "home_real": state.get("home_real", "")},
         "task_id": None,
         "terminal": False,
         "started_ms": _wall_ms(),
     }
-    return new_run(task = _task_words(record), task_kind = _task_kind(record), run_cwd = record.get("cwd", ""), phase = "Starting…", start_ms = now_ms, task_start_ms = now_ms, now_ms = now_ms)
+    return new_run(task = _task_words(record), task_kind = _task_kind(record), run_cwd = record.get("cwd", ""), run_dir = proc.bridge_dir or "", phase = "Starting…", start_ms = now_ms, task_start_ms = now_ms, now_ms = now_ms)
 
 def _task_words(record: dict) -> str:
     """What a run's header calls it until the run says (`echo`): its
@@ -296,6 +297,10 @@ def _pump(s: dict, child: dict, now_ms: int, history, clean):
         child[stream].close()
     child["done"] = True
     code = child["status"].code
+
+    # Its run folder, read to its end: what a run that keeps no history
+    # wrote there (its builds' events) is in the run now.
+    drop_run_dir(s, child)
 
     # A process ended by a signal has no code: the signal, for the TUI's
     # own exit (128 + it, as a shell gives).
@@ -626,17 +631,34 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
 def _kept_file(s: dict, path: str):
     """`path`, a file a bridge message names (a build's event stream, its
     raw log), where it is in the task history (`history_within`, from the
-    filesystem), reached through no symbolic link (`unlinked_under`); else
-    None."""
-    within = s.get("history_within")
+    filesystem), or in the run's own folder (`run_dir`, where a run that
+    keeps no history writes its builds' events), reached through no
+    symbolic link (`unlinked_under`); else None."""
     fs = s.get("fs")
+    if not path or fs == None or "�" in path:
+        return None
+    run_dir = s.get("run_dir", "")
+    if run_dir and path.startswith(run_dir + "/") and unlinked_under(fs, run_dir, path):
+        return path
+    within = s.get("history_within")
     root = s.get("history_root", "")
-    if not path or within == None or fs == None or not root:
+    if within == None or not root:
         return None
     inside = within(path)
     if inside == None or "�" in inside or not unlinked_under(fs, root, inside):
         return None
     return inside
+
+def drop_run_dir(s: dict, child: dict) -> None:
+    """Remove the run folder the runtime made for `child` (its
+    `Child.bridge_dir`), once its run has been read: nothing of it is read
+    again (a run without a record cannot be reopened). Quietly, as `aspect
+    gc` sweeps what is left."""
+    run_dir = child.get("run_dir", "")
+    fs = s.get("fs")
+    if run_dir and fs != None:
+        catch(lambda: fs.remove_dir_all(run_dir))
+    child["run_dir"] = ""
 
 def ui_log(state: dict, record: dict):
     """The path of the `ui.jsonl` a run the TUI showed kept of what it sent
@@ -709,6 +731,7 @@ screen_child = namespace(
     run_again = run_again,
     stopping_child = stopping_child,
     take_message = take_message,
+    drop_run_dir = drop_run_dir,
     testonly_task_words = _task_words,
     typed_record = typed_record,
     ui_log = ui_log,

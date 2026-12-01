@@ -729,7 +729,7 @@ def _test_files(ctx):
     """A past run read back from a history entry's files: its Console the
     output as it was shown, `o` its output; a cut event stream, a run still
     going, a pruned one, the profile it kept."""
-    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-tui-runs")
+    tmp = ctx.std.fs.mkdtemp(prefix = "tui-runs-test-")
     ctx.std.fs.write(tmp + "/task.json", "{}")
     ctx.std.fs.write(tmp + "/output.ansi", "▸ Build\n\x1b[31m\x1b[1mERROR: \x1b[0mtwo\n")
     ctx.std.fs.write(tmp + "/output.log", "▸ Build\nERROR: two\n")
@@ -1325,6 +1325,34 @@ def _test_scrollback(ctx):
     _eq("this session: the list row", "✗ ended by signal 9" in "\n".join([_visible(r) for r in table_rows(st, history_rows(st), 120, -1)]), True)
     later = _history_state(ctx, [rec])
     _eq("a later session: as the record says", past_header(dict(later, past = rec), 120).startswith(" ◌ aspect build //... · running"), True)
+
+    # An ended run with no record says how it ended in its header, as a
+    # record's run does.
+    for fields, words in [
+        (dict(exit_code = 3), "· exit 3 ·"),
+        (dict(exit_code = None, signal = 9), "· ended by signal 9 ·"),
+        (dict(exit_code = 130, cancelled = True), "· cancelled ·"),
+        (dict(exit_code = 4, replaced = True), "· replaced · exit 4 ·"),
+    ]:
+        h = _history_state(ctx, [])
+        show_run(h, dict(new_run(task = "badexec", ended = True, verdict = False), **fields))
+        h["mode"] = "run"
+        top = _visible(render(h, 120, 30)).split("\n")[0]
+        _eq("no record, %s: in the header" % words, (words in top, top.startswith(" ") and "aspect badexec" in top), (True, True))
+    h = _history_state(ctx, [])
+    show_run(h, dict(new_run(task = "fine", ended = True), exit_code = 0))
+    h["mode"] = "run"
+    _eq("one that ended well: nothing more", " · 0s" in _visible(render(h, 120, 30)).split("\n")[0] and "exit" not in _visible(render(h, 120, 30)).split("\n")[0], True)
+
+    # A run that handed over after a build of its failed names that build's
+    # raw log under its scrollback line.
+    written.clear()
+    st = _history_state(ctx, [])
+    st.update(exit_code = 4, replaced = True, ended = True, builds = [{"ok": False}], log = [], log_path = "/h/run/bazel/1/console.log")
+    st["child"] = {"done": True, "task_id": "", "record": {"typed": ["aspect", "bfail"], "argv": ["aspect", "bfail"]}, "after": None}
+    note_ended(st)
+    scrollback(st, fake)
+    _eq("a replaced run's failed build's log", "".join(written), "↪ replaced · exit 4 · bfail\n  a build failed before it handed over · Bazel's raw log: /h/run/bazel/1/console.log\n")
 
     s = new_run()
     s["signal"] = 10

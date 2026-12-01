@@ -115,6 +115,18 @@ fn end_of(logs: Vec<Arc<TempLog>>) {
     }
 }
 
+/// The task is handing its process over to another command (`exec()`): remove
+/// every folder its end would, but for the folders of builds still running,
+/// whose consoles have not ended, which stay registered for the end that
+/// follows where one does (a run the TUI shows waits on the program, then
+/// ends with [`end`]); a process an exec replaces has none, and `aspect gc`
+/// sweeps what it leaves.
+pub fn before_exec() {
+    let logs = std::mem::take(&mut *LOGS.lock().unwrap());
+    let running = cut_off_of(logs);
+    LOGS.lock().unwrap().extend(running);
+}
+
 /// The signal backstop is exiting without ending the task, before it stops
 /// the task's children: remove every folder a normal end would, and give
 /// back the folders of builds still running, whose consoles have not ended,

@@ -377,6 +377,21 @@ def build_row(build: dict, cols: int) -> str:
     fitting = [row for row in rows if _text_width(_plain(row)) <= cols]
     return _cut_escaped((fitting or rows[-1:])[0], cols) + _RESET
 
+def _ended_words(state: dict) -> str:
+    """How a run ended, for its header where no record says it (a task
+    that keeps no history): `cancelled`, `replaced`, `exit N`, `ended by
+    signal N`; "" for one that ended well."""
+    code = state.get("exit_code")
+    if state.get("cancelled"):
+        return "cancelled"
+    if state.get("replaced"):
+        return "replaced" + ((" · exit %d" % code) if type(code) == "int" and code != 0 else "")
+    if type(code) == "int":
+        return "exit %d" % code if code != 0 else ""
+    if type(state.get("signal")) == "int":
+        return "ended by signal %d" % state["signal"]
+    return ""
+
 def _header(state: dict, cols: int, bar: bool) -> str:
     """The header: the run's glyph (the spinner while it runs, else ✔, ✗ or
     ■), its command, where it runs when that is not where the TUI does
@@ -401,13 +416,18 @@ def _header(state: dict, cols: int, bar: bool) -> str:
     ended = "■" if state.get("cancelled") else ("✔" if state.get("verdict", True) else "✗")
     spin = _SPINNER[state["frames"] % len(_SPINNER)] if not state["ended"] else ended
     took = _elapsed(state["now_ms"] - state.get("task_start_ms", state["start_ms"]))
-    title = " %s aspect %s · %s " % (spin, printable(state["task"], keep = ""), took)
+
+    # An ended run with no record to say how it ended (`past_header` says it
+    # for one with) says it here, as that does: `exit 3`, `ended by signal
+    # 9`, `cancelled`.
+    ended = [_ended_words(state)] if state["ended"] and state.get("past") == None and _ended_words(state) else []
+    title = " %s aspect %s · %s " % (spin, printable(state["task"], keep = ""), " · ".join(ended + [took]))
 
     # A run in another folder than the TUI's says where after its command,
     # where that fits whole beside it.
     where = _away_note(state)
     if where:
-        away = " %s aspect %s · %s · %s " % (spin, printable(state["task"], keep = ""), where, took)
+        away = " %s aspect %s · %s " % (spin, printable(state["task"], keep = ""), " · ".join([where] + ended + [took]))
         if _text_width(away) <= cols:
             title = away
 

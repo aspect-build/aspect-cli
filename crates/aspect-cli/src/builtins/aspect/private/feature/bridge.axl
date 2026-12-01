@@ -27,7 +27,9 @@ its builds as they ran:
   build draws frames (and, from the runtime, the last of them as the
   process ends), and how many the CLI let go unsent;
 - `events`, with `path`: the task history's copy of a build's event
-  stream (`build.build_events_file`), which the TUI follows itself, as the
+  stream (`build.build_events_file`), or for a task that keeps no history
+  the one in the run folder the TUI gave this run (`aspect-tui-*`, removed
+  once the TUI has read the run), which the TUI follows itself, as the
   events have no JSON form;
 - `update`, with `data`: what of a task update's the results pages are
   made from;

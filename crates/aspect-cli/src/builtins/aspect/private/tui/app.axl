@@ -90,6 +90,10 @@ def run_app(ctx, command: list) -> int:
     state["prespawned"] = prespawned
     state["silencer"] = lambda id, on: silence_tip(ctx, id) if on else unsilence_tip(ctx, id)
 
+    # A run left before it was read to its end leaves no run folder, the TUI
+    # ended by its own stop's backstop included.
+    ctx.defer(_drop_run_dir, state)
+
     # The command first, before the prompt asks `aspect describe` for
     # completion, so the two do not start side by side.
     state["shell"] = new_shell(ctx, prefetch = not command)
@@ -113,6 +117,12 @@ def run_app(ctx, command: list) -> int:
     # exit code is the signal's all the same.
     catch(_scrollback, state, ctx)
     return code
+
+def _drop_run_dir(state: dict) -> None:
+    """The run folder of the run the TUI started last, if it is still
+    there (`child.axl`'s `drop_run_dir`)."""
+    if state.get("child") != None:
+        screen_child.drop_run_dir(state, state["child"])
 
 def _loop(ctx, state: dict) -> int:
     """The frames until the TUI is left; its exit code."""
@@ -251,6 +261,13 @@ def _note_ended(state: dict) -> None:
     if log and run.get("echo") != None and log[0] == run["echo"]:
         log = log[1:]
     tail = [] if run.get("builds") else [l for l in log if type(l) == "string" and l.strip()][-_ERROR_LINES:]
+
+    # A run that handed over after a build of its failed gets no failure
+    # summary (the program's exit is what it ended with): its line names
+    # the failed build's raw log, where one is kept.
+    raw_log = ""
+    if run.get("replaced") and [b for b in run.get("builds", []) if not b.get("ok", True)]:
+        raw_log = run.get("log_path", "") or (run.get("log_named", "") if run.get("log_kept", True) else "")
     state.setdefault("ended_runs", []).append({
         "words": words,
         "role": role,
@@ -262,6 +279,7 @@ def _note_ended(state: dict) -> None:
         "code": code,
         "signal": signal,
         "tail": tail,
+        "raw_log": raw_log,
     })
 
 def _scrollback(state: dict, ctx) -> None:
@@ -278,6 +296,9 @@ def _scrollback(state: dict, ctx) -> None:
         parts = [e["label"]] + ([e["took"]] if e["took"] else []) + (["aspect history show " + e["id"][:8]] if e["id"] else [])
         head = (_c(e["role"]) + e["words"] + _RESET) if tty else e["words"]
         err.write(head + " · " + " · ".join(parts) + "\n")
+        if e.get("raw_log"):
+            line = "  a build failed before it handed over · Bazel's raw log: " + e["raw_log"]
+            err.write((ctx.std.io.linked(line) if ctx.std.io.linked != None else line) + "\n")
     if not ended or ended[-1]["code"] == 0 or ended[-1]["words"][0] in ("■", "↪"):
         return
     if ended[-1]["tail"]:

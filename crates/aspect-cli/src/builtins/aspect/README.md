@@ -319,7 +319,7 @@ Esc always means out: from the prompt the keys go to the screen, from a run back
 
 A task that needs the terminal to itself (one declared `task(terminal = True)`: `aspect run`, `init`, `gc`, `auth login`, ...) typed at the prompt gets it: the TUI gives the terminal back and becomes that command, as fzf's `become` does; its exit code is then the TUI's, and commands still queued are dropped, said so. `aspect run … --tui` says `ignored --tui: aspect run needs the terminal` and runs plainly.
 
-It is an internal task: it has no name to type, and takes none from a repository's tasks. It keeps no history of its own; each run it starts of a task that keeps history keeps its own record, its command line as typed. A run of a task that keeps none (`aspect history`, a repository's own task that does not opt in) is shown live as any other, then leaves no row in the runs list, nothing to reopen or put back with `r`, and no `aspect history show` hint.
+It is an internal task: it has no name to type, and takes none from a repository's tasks. It keeps no history of its own; each run it starts of a task that keeps history keeps its own record, its command line as typed. A run of a task that keeps none (`aspect history`, a repository's own task that does not opt in) is shown live as any other, its builds' failures and results included: the TUI gives each run a private folder of its own in the temp dir (`aspect-tui-*`), where such a run writes its builds' event streams for the TUI to follow, and removes it once it has read the run (`aspect gc` sweeps one a crash left). It then leaves no row in the runs list, nothing to reopen, and no `aspect history show` hint; its header says how it ended (`exit 3`, `ended by signal 9`).
 
 ### A run's view
 

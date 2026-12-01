@@ -651,9 +651,9 @@ impl History {
     /// over (`handed_over`, no exit code, as the command's own is never
     /// known here) with `conclusion` saying to what, kept open in case the
     /// exec fails ([`exec_failed`](Self::exec_failed)); the temp console
-    /// folders not to be kept removed, as the task's end would
-    /// ([`super::temp_console::end`]). Nothing else for a run that keeps no
-    /// record.
+    /// folders not to be kept removed, as the task's end would, but for
+    /// those of builds still running ([`super::temp_console::before_exec`]).
+    /// Nothing else for a run that keeps no record.
     pub fn end_for_exec(&self, conclusion: &str) {
         for slot in self.slots.lock().unwrap().iter() {
             slot.summarize(true);
@@ -661,8 +661,9 @@ impl History {
         if let Some(generation) = *self.output.lock().unwrap() {
             crate::out::flush_output(generation);
         }
-        // As the task's end would: no end follows an exec that succeeds.
-        super::temp_console::end();
+        // As the task's end would, but for builds still running: no end
+        // follows an exec that replaces the process.
+        super::temp_console::before_exec();
         let Some(file) = self.task_record.lock().unwrap().clone() else {
             return;
         };

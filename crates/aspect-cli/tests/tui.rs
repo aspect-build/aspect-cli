@@ -1712,6 +1712,9 @@ fn tui_runs_the_command_and_exits_with_its_code() {
         s.wait_for("line 2 of the run", 30);
         s.wait_for("exit 3", 30);
         s.keys("\x1b");
+        // The keys go to the screen before the next is sent, which in one
+        // read with the Esc would be Alt+ that key.
+        s.wait_for("keys: screen", 30);
         s.keys("q");
         let (code, written) = s.exit(30);
         assert_eq!(code, Some(3), "{args:?}: {written}");
@@ -1763,6 +1766,9 @@ fn ctrl_c_stops_the_run_going() {
         "the run's shell got the SIGINT"
     );
     s.keys("\x1b");
+    // The keys go to the screen before the next is sent, which in one
+    // read with the Esc would be Alt+ that key.
+    s.wait_for("keys: screen", 30);
     s.keys("q");
     let (code, written) = s.exit(30);
     assert_eq!(code, Some(1), "{written}");
@@ -1777,6 +1783,9 @@ fn q_with_a_run_going_asks_then_stops_it() {
     let mut s = Session::start(dir.path(), &["waits", "--tui"], &[]);
     s.wait_for("waiting for a stop", 30);
     s.keys("\x1b");
+    // The keys go to the screen before the next is sent, which in one
+    // read with the Esc would be Alt+ that key.
+    s.wait_for("keys: screen", 30);
     s.keys("q");
     s.wait_for("q again stops", 5);
     s.keys("q");
@@ -1809,7 +1818,15 @@ fn tui_told_to_stop_stops_its_run() {
     assert_eq!(code, Some(1), "the run's own: {written}");
     assert_eq!(outcomes(dir.path()), ["cancelled"]);
     let dir = with_task(DRIVEN);
-    let s = Session::start(dir.path(), &["waits", "--tui"], &[]);
+    // A TUI killed outright cannot remove its run's folder (`aspect gc`
+    // sweeps it): in the test's own temp dir.
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).expect("tmp");
+    let s = Session::start(
+        dir.path(),
+        &["waits", "--tui"],
+        &[("TMPDIR", tmp.to_str().expect("utf-8"))],
+    );
     s.wait_for("waiting for a stop", 30);
     let pid: i32 = std::fs::read_to_string(dir.path().join("sleep.pid"))
         .expect("sleep.pid")
@@ -1955,6 +1972,9 @@ def config(ctx: ConfigContext):
     s.keys("lines --code=0\r");
     s.wait_for("✔ aspect lines", 30);
     s.keys("\x1b");
+    // The keys go to the screen before the next is sent, which in one
+    // read with the Esc would be Alt+ that key.
+    s.wait_for("keys: screen", 30);
     s.keys("\x1b");
     s.wait_for("Builds", 10);
     s.keys("\r");
@@ -2014,6 +2034,9 @@ def config(ctx):
     let mut s = Session::start(dir.path(), &["lines", "--code=3", "--tui"], &[]);
     s.wait_for("exit 3", 30);
     s.keys("\x1b");
+    // The keys go to the screen before the next is sent, which in one
+    // read with the Esc would be Alt+ that key.
+    s.wait_for("keys: screen", 30);
     s.keys("q");
     let (code, written) = s.exit(30);
     assert_eq!(code, Some(3), "{written}");
@@ -2044,6 +2067,9 @@ fwd = task(keep_history = True, implementation = _fwd, summary = "x", args = {"r
     s.wait_for("forwarded --output=json", 30);
     s.wait_for("exit 3", 30);
     s.keys("\x1b");
+    // The keys go to the screen before the next is sent, which in one
+    // read with the Esc would be Alt+ that key.
+    s.wait_for("keys: screen", 30);
     s.keys("q");
     let (code, written) = s.exit(30);
     assert_eq!(code, Some(3), "{written}");
@@ -2419,6 +2445,9 @@ sig = task(keep_history = True, implementation = _impl, summary = "x")
     // Its header says so too, as its record has no word for it.
     s.wait_for(&format!("ended by signal {}", libc::SIGUSR1), 30);
     s.keys("\x1b");
+    // The keys go to the screen before the next is sent, which in one
+    // read with the Esc would be Alt+ that key.
+    s.wait_for("keys: screen", 30);
     s.keys("q");
     let (code, written) = s.exit(30);
     assert_eq!(code, Some(128 + libc::SIGUSR1), "{written}");
@@ -2509,5 +2538,63 @@ nohist = task(implementation = _impl, summary = "x")
     assert_eq!(code, Some(3), "{written}");
     assert!(written.contains("✗ exit 3\x1b[0m · nohist"), "{written}");
     assert!(!written.contains("history show"), "{written}");
+    assert!(records(dir.path()).is_empty(), "no record");
+}
+
+/// A task that keeps no history but builds, under the TUI: its build's
+/// events reach the TUI through the run folder the TUI gave it
+/// (`aspect-tui-*`), so its failures, its Results and the scrollback's
+/// failure summary are there as for a task that keeps one; the folder is
+/// gone once the run is read, and the run keeps no record.
+#[test]
+fn a_build_that_keeps_no_history_shows_its_failures() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = with_task(&format!(
+        r#"def _impl(ctx):
+    build = ctx.bazel.build("//pkg:all", flags = ["--scenario=action_and_test_logs_console", "--basil-scratch={}"])
+    return 0 if build.wait().success else 1
+
+nhbuild = task(implementation = _impl, summary = "x")
+"#,
+        scratch.path().display()
+    ));
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).expect("tmp");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+        ("TMPDIR", tmp.to_str().expect("utf-8")),
+    ];
+    let mut s = Session::start(dir.path(), &["nhbuild", "--tui"], &env);
+    s.wait_for("exit 1", 30);
+    s.wait_for("Failures ✗", 30);
+    let screen = s.screen();
+    assert!(
+        !screen.contains("ended without a result"),
+        "the build's end came: {screen}"
+    );
+    // Its failures listed from the build's events.
+    s.keys("\x1b");
+    s.wait_for("keys: screen", 30);
+    s.keys("2");
+    s.wait_for("//pkg:broken", 30);
+    s.keys("q");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(1), "{written}");
+    assert!(written.contains("── Failures ("), "{written}");
+    assert!(written.contains("//pkg:broken"), "{written}");
+    assert!(!written.contains("history show"), "{written}");
+    let left: Vec<_> = std::fs::read_dir(&tmp)
+        .expect("tmp")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("aspect-tui-"))
+        .collect();
+    assert!(left.is_empty(), "run folders left: {left:?}");
     assert!(records(dir.path()).is_empty(), "no record");
 }

@@ -1626,6 +1626,9 @@ fn read_bridge() {
         Verdict::Accepted(offer) => offer,
     };
     bridge::accept(offer);
+    if let Some(dir) = value.as_deref().and_then(bridge::run_dir_of) {
+        bridge::set_run_dir(dir);
+    }
     axl_runtime::engine::set_screen_size(offer.cols, offer.rows);
     // SAFETY: dup2 of this process's own standard descriptors.
     unsafe {
