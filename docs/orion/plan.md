@@ -1,0 +1,599 @@
+# Orion: native BUILD file generation
+
+Status: design draft for Phase 0 and Phase 1. Owner: Greg.
+
+Orion generates and updates Bazel BUILD files from source code. It is built into the
+Aspect CLI as `aspect orion`:
+
+- A Rust core does the language-agnostic work: walk, configuration, extraction, cache,
+  index, resolve, merge, format.
+- Language extensions written in AXL do the language-specific work.
+
+Extensions live with the ruleset they describe and load as Aspect CLI modules, so the
+AXL extension API is a public, versioned contract.
+
+The extension model follows the decomposed interface of Gazelle v2: a required name
+and optional configure, generate, fix, index, resolve and find hooks. It adds:
+
+- the declarative source matchers and queries of aspect-gazelle's orion language;
+- import placeholders;
+- parallel evaluation;
+- a persistent cache.
+
+## Goals
+
+1. **Byte-identical BUILD output** to the reference generators on every case in the
+   parity corpus, for the launch languages:
+
+   | Language | Reference |
+   | --- | --- |
+   | Go | Gazelle |
+   | proto | Gazelle |
+   | visibility | Gazelle |
+   | Python | rules_python's plugin |
+   | `bzl_library` | bazel-skylib's plugin |
+   | C/C++ | gazelle_cc |
+   | JS/TS | aspect-gazelle |
+   | Kotlin | aspect-gazelle |
+
+   Stretch: buf, Java.
+
+2. **A stable AXL extension API** that ships independently of the CLI and tolerates
+   version skew between the CLI and the rulesets that carry extensions.
+
+3. **Faster than the references.** Extraction, generation, indexing and resolution run
+   in parallel, with a content-keyed cache that persists across runs and watch cycles.
+
+4. **Built by an autonomous agent loop** driven by a parity harness. Humans set the
+   architecture and the API; the loop drives every case to parity.
+
+## Non-goals for launch
+
+- Interop with an out-of-process extension protocol, in either direction.
+- Running Go-written Gazelle extensions.
+- `update-repos`, WORKSPACE and GOPATH.
+- Improving on reference behaviour. Parity first; deliberate divergence comes later, as
+  explicit, versioned changes.
+
+## Repository layout
+
+All work happens on the `orion` branch in one draft PR. Each extension is a
+self-contained AXL module from the start, so moving it to its ruleset later is a move
+plus a publish.
+
+```
+crates/orion-buildfile/   lossless BUILD/.bzl parser and buildifier-identical printer
+crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/toml,
+                          native extractors (go, c preprocessor, js), content cache
+crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
+                          map_kind/alias_kind, load fixing, modes (fix/print/diff)
+crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callback
+                          invocation on worker threads
+orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
+orion/parity/             harness, corpus manifest, imported fixtures, golden patches,
+                          reference toolchain, loop driver and agent briefs
+crates/aspect-cli/src/builtins/aspect/orion.axl   the `aspect orion` task
+```
+
+Why separate crates:
+
+- `axl-runtime` already dominates compile time, and tree-sitter grammars and oxc are
+  heavy.
+- `orion-buildfile` and `orion-core` have no Starlark dependency, so they test fast and
+  in isolation.
+
+## The `aspect orion` task
+
+It mirrors `aspect gazelle`:
+
+- Same reporting surface: diff/patch handling, check-only and severity,
+  `--scope=changed`, CI status surfaces.
+- The reporting moves out of `gazelle.axl` into a shared lib, so both tasks use it.
+
+Flags:
+
+| Flag | Values / meaning |
+| --- | --- |
+| `--mode` | `fix`, `diff` or `print` |
+| `--index` | `all`, `lazy` or `none` |
+| `--recursive` | `auto`, `true` or `false`. `auto` means recursive only when no directories are given, as in v2. |
+| `--lang` | restrict to these languages |
+| `--strict` | treat errors as failures |
+| `--fix` | allow destructive fixes |
+| `--watch` | watch mode |
+| positional | directories |
+
+Rules:
+
+- No flag may only mean something together with another flag.
+- Configuration otherwise lives in directives, as in v2.
+- Directives are read with both the `# gazelle:` and `# aspect:` prefixes. Parity
+  requires accepting the existing directive names and semantics unchanged.
+
+## Rust core
+
+### Pipeline
+
+1. **Discover.**
+   - Repo root, `MODULE.bazel` (module name, `bazel_dep` apparent names), `REPO.bazel`
+     `ignore_directories`, `.bazelignore`.
+   - `.gitignore` only where the reference honours it. aspect-gazelle enables it by
+     default; upstream Gazelle does not.
+2. **Walk.**
+   - A parallel directory listing that honours `exclude`, `ignore`, `follow`,
+     `build_file_name` and `generation_mode`.
+   - It computes which directories are *updated* and which are only *indexed*, from
+     `--recursive`, `--index` and the positional directories, with v2's four walk modes.
+3. **Parse** the existing BUILD files with `orion-buildfile`.
+4. **Configure,** top-down. Each directory's config is its parent's, plus its own
+   directives, interpreted by each language's directive schema and optional
+   `configure` hook. A config is immutable once built.
+5. **Extract,** in parallel over every file any language claims, through the cache.
+6. **Fix, then generate**, run by a dependency scheduler:
+   - A directory runs once all of its descendants have run, the same post-order
+     contract Gazelle has, but directories with no ordering constraint between them run
+     concurrently.
+   - Within a directory, languages run in their configured order, so proto runs before
+     Go, C++, JS and Python and they see its rules as `other_gen`.
+7. **Map, merge and index.**
+   - Apply `map_kind` and `alias_kind`.
+   - Run the pre-resolve merge into the existing file.
+   - Index every rule in updated and indexed directories.
+   - Visit the directories requested by lazy indexing, which can chain, and index them.
+8. **Resolve,** in parallel, since the index is read-only by now. Then run the
+   post-resolve merge.
+9. **Emit.** Fix loads, format, and write, print or diff.
+
+### Determinism
+
+- Every collection that reaches output is sorted by a total order, defined in the core
+  rather than left to each extension.
+- Callbacks cannot observe scheduling order:
+  - module globals are frozen;
+  - `ctx.data` flows only top-down;
+  - contributions to ancestors are merged in sorted contributor order.
+
+### Merge
+
+Gazelle's `KindInfo` semantics, reimplemented:
+
+- **Matching:** by name and kind, then `match_attrs`, then `match_any`.
+- **Attribute sets:** `substitute` attributes; `mergeable` attributes (pre-resolve) and
+  `resolve` attributes (post-resolve); `non_empty` for deletion.
+- **`# keep`:** on rules, attributes and list entries.
+- **Edge cases:** `select()` and `list + select` values; empty-rule deletion; squashing.
+- **Loads:** fixed from each kind's `loaded_from` plus `map_kind` loads, mapped to
+  apparent repo names through `MODULE.bazel`.
+
+### Index and resolve
+
+**The index** maps `(lang, import)` to records carrying:
+
+- a label;
+- the transitive closure of embeds;
+- an importable flag;
+- the providing language.
+
+**Sources of records**, in precedence order:
+
+1. rules in this repo, from `provides` declared at generate time or a language's
+   `imports` hook for existing rules;
+2. offline index files, in an Orion format of our own;
+3. `find` hooks.
+
+**Default resolution chain** for an import placeholder:
+
+1. the language's `skip` predicate (e.g. Go's standard library);
+2. `resolve` and `resolve_regexp` overrides;
+3. the index;
+4. offline indexes;
+5. finders;
+6. the language's `fallback`;
+7. unresolved: an error, warning or nothing, per the language's validation setting.
+
+A language that needs full control supplies `resolve`.
+
+### `orion-buildfile`
+
+A port of `bazelbuild/buildtools/build` (Apache 2.0) to Rust.
+
+**Parser.** Lossless:
+
+- comments as before, suffix and after;
+- line breaks preserved where buildifier preserves them;
+- source positions kept.
+
+**Printer.** Byte-identical to buildifier's output for BUILD and `.bzl` files, including
+its rewrite pass (sorted labels, call argument order, string normalisation).
+
+**Edit API.** Used by merge and `fix`: rules, attributes, comments, loads.
+
+**Oracle.**
+
+- For every BUILD and `.bzl` file in the corpus, `print(parse(x))` must equal
+  buildifier's output for `x`, using a pinned buildifier.
+- This is the first target for the agent loop, because the oracle is cheap and exact.
+
+### `orion-extract`
+
+**Query kinds:**
+
+- tree-sitter AST, regex, JSON (jq), YAML and TOML (yq), raw content;
+- each with a path filter and a cheap content pre-filter, as in orion.
+
+**Native extractors**, with schemas versioned as part of the API:
+
+| Extractor | Parses |
+| --- | --- |
+| `go_file` | package clause, imports, build constraints, cgo directives, `go:embed` |
+| `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer |
+| `js_module` | the oxc visitor lifted from aspect-gazelle |
+| `proto_file` | package, imports, options, services |
+| `python_module` | imports, `if __name__` main detection, comment annotations |
+| `starlark_loads` | load statements, via `orion-buildfile` |
+
+**Cache.**
+
+- Keyed by blake3(content), extractor id and version, and query hash.
+- Stored with bincode in the CLI cache dir, scoped per checkout.
+- Kept in memory across watch cycles.
+- Invalidated by file-watch events when available, by content hash otherwise.
+
+**Grammars.**
+
+- Tree-sitter grammars are pinned per API version.
+- A grammar upgrade that changes node types needs a new API version.
+- For the launch languages, prefer native extractors over raw queries.
+
+## AXL extension API, version 0
+
+API version 0 is unstable and may change in any commit on the branch. Version 1 is
+frozen by Greg before extensions move to their rulesets; that is the one human
+checkpoint in the plan.
+
+### Stability rules from version 1
+
+- Add-only within a major API version:
+  - new keyword arguments get defaults;
+  - new ctx fields and result fields may appear;
+  - nothing is removed or changes meaning.
+- An extension declares `api = N`. The CLI runs the current and previous API versions,
+  and refuses newer ones with a clear message.
+- `orion.has(feature)` lets an extension probe for optional capabilities.
+- `orion.experimental.*` is outside the contract.
+
+### Registration
+
+```python
+load("@orion//:orion.axl", "orion")
+
+go = orion.language(
+    name = "go",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "go_library",
+            loaded_from = "@rules_go//go:def.bzl",
+            match_attrs = ["importpath"],
+            non_empty = ["srcs", "deps", "embed"],
+            mergeable = ["srcs", "importpath", "embedsrcs", "cgo", "clinkopts", "copts"],
+            resolve = ["deps"],
+            substitute = ["embed"],
+        ),
+    ],
+    directives = {
+        "go_prefix": orion.directive.string(),
+        "go_search": orion.directive.list(args = 2, repeated = True),
+        "go_naming_convention": orion.directive.enum(["import", "go_default_library", "import_alias"]),
+    },
+    sources = {"go": orion.match.extensions(".go"), "c": orion.match.extensions(".c", ".h", ".s")},
+    extract = {"info": orion.extract.go_file(filter = "*.go")},
+    configure = _configure,     # optional: derive values into ctx.data
+    fix = _fix,                 # optional
+    generate = _generate,       # optional
+    imports = _imports,         # optional: index existing (hand-written) rules
+    resolve = _resolve,         # optional: replaces the default resolution chain
+    skip = _is_std,             # optional: imports that need no label
+    find = _find,               # optional: cross-language or out-of-index lookup
+    fallback = _fallback,       # optional: last resort before "unresolved"
+    on_start = None, on_resolve = None, on_finish = None,
+)
+```
+
+### Callbacks
+
+**General rules:**
+
+- Every callback takes a single `ctx` and is pure with respect to module state, which is
+  frozen.
+- State flows only through:
+  - `ctx.data`, inherited top-down and writable only in `configure`;
+  - generated rules and `provides` declarations, to the index;
+  - ancestor contributions, read by ancestors.
+
+**`configure(ctx)`**
+
+- Reads: `ctx.rel`, `ctx.config` (typed directive values, inherited),
+  `ctx.directives` (this directory's raw directives for this language),
+  `ctx.build_file` (read-only).
+- Writes: `ctx.data[...]`.
+
+**`generate(ctx)`**
+
+- Reads:
+  - `ctx.rel`, `ctx.config`, `ctx.data`;
+  - `ctx.files` (`regular`, `subdirs`, `generated`);
+  - `ctx.sources.<group>`, each a source with `.path` and `.extracted`;
+  - `ctx.build_file` (read-only), `ctx.other_gen`, `ctx.other_empty`;
+  - `ctx.dir(rel)`: a cached, exclusion-aware view of another directory's files and
+    extraction results;
+  - `ctx.contributions(key)`.
+- Emits:
+  - `ctx.targets.add(kind, name, attrs, provides = [...])`. Attribute values may contain
+    `orion.Import(...)` placeholders.
+  - `ctx.targets.empty(kind, name)`.
+  - `ctx.index_dirs(rels)`.
+  - `ctx.contribute(ancestor_rel, key, value)`.
+  - `ctx.report(severity, message, path = None)`.
+
+**`fix(ctx)`**
+
+- Gets an editable `ctx.build_file` and `ctx.should_fix`.
+
+**`imports(ctx, rule)`**
+
+- Returns `orion.Indexed(imports = [orion.ImportSpec(lang, imp)], embeds = [...],
+  importable = ...)` for a rule of one of the language's kinds.
+
+**`resolve(ctx, rule)`**
+
+- Sets resolve attributes on a merged generated rule.
+- `ctx.find(lang, imp)` runs the chain without the language's own fallback.
+
+**`find(ctx, lang, imp)`**
+
+- Returns `orion.FindResult(label, embeds)` values.
+
+### Placeholders
+
+`orion.Import(lang, imp, optional = False, multiple = False, ancestor = False, src = None)`
+
+- Used in attribute values. The default resolver replaces it with relative labels.
+- Self-imports are dropped.
+
+`orion.Symbol(lang, imp)`
+
+- Used in `provides`.
+
+### Errors
+
+Severity follows v2:
+
+| Severity | How it's raised | Effect |
+| --- | --- | --- |
+| warning | `ctx.report` | the run continues, even under `--strict` |
+| error | `ctx.report` | best-effort output; non-zero exit under `--strict` |
+| critical | `fail()` | the run stops |
+
+### Orion compatibility
+
+`aspect.orion_extension` and `aspect.gazelle_rule_kind`, the existing orion API, are
+provided by a shim over version 0. All orion fixtures run through it.
+
+## Parity harness
+
+### Fixture format
+
+Gazelle's `gazelle_generation_test` layout:
+
+- `BUILD.in` and `BUILD.out` per directory;
+- `arguments.txt`;
+- `expectedStdout.txt`, `expectedStderr.txt` and `expectedExitCode.txt`;
+- marker files for the repo root.
+
+How the runner works:
+
+- It translates Gazelle-style arguments into `aspect orion` options.
+- It runs the engine in-process, with no subprocess and no Bazel, so tier-1 cases take
+  milliseconds each.
+- It writes one structured result per case.
+
+### Gates
+
+- **Gating:** BUILD file bytes and exit code.
+- **Tracked but not gating** until the BUILD output is at parity: stdout and stderr
+  messages.
+
+### Corpus
+
+`orion/parity/corpus.json` lists every case:
+
+- id and tier;
+- source: a fixture path, or a repo URL plus commit;
+- languages;
+- reference id;
+- arguments;
+- tags;
+- `holdout`.
+
+**Tier 1: ported fixtures.**
+
+- Imported by an importer script into `orion/parity/fixtures/<suite>/<case>/`, keeping
+  license headers and recording provenance in `NOTICE`.
+
+| Suite | Size |
+| --- | --- |
+| Gazelle `tests/` | 81 cases |
+| Go testdata | 33 |
+| proto testdata | 7 |
+| Gazelle Go table tests | about 180 cases, converted to fixtures by the loop |
+| rules_python | 84 |
+| bazel-skylib bzl | 13 |
+| gazelle_cc | 130 `BUILD.out` files |
+| aspect-gazelle JS | 719 |
+| aspect-gazelle orion | 185 |
+| aspect-gazelle runner | 62 |
+| aspect-gazelle Kotlin | 42 |
+
+- Expected outputs are the references' own and are committed.
+- Unit tests of a reference's internal Go APIs are not ported; only behaviour visible in
+  the BUILD output is.
+
+**Tier 2: open-source repos, pinned by commit.**
+
+- Golden output is the reference run through the repo's own generator target, with the
+  generator dependencies pinned to the reference versions by a `MODULE.bazel` override.
+  Repos that don't build under the override are dropped.
+- Golden data is stored as a patch against the pinned commit, usually small or empty, in
+  `orion/parity/golden/`.
+- Repos are cloned shallowly into a local cache.
+- The selection agent finds candidates by code search and keeps repos whose language set
+  is within ours.
+- A tagged slice is held out: fixing agents see only pass or fail for it.
+
+**Tier 3: differential fuzzing.**
+
+- Seeded mutations of tier-2 repos: add or remove imports, files, directories,
+  directives, `# keep` and hand edits.
+- Run through both the reference and Orion, compared, and minimised into a new tier-1
+  case on mismatch.
+
+### Reference toolchain
+
+`orion/parity/reference/` is a standalone Bazel module, ignored by the root
+`.bazelignore`. It builds each reference once into a cache:
+
+- a v2 `gazelle_binary` (Go, proto, visibility, bazel-skylib bzl, rules_python,
+  gazelle_cc);
+- the aspect-gazelle prebuilt (JS, Kotlin, orion);
+- buildifier, for the `orion-buildfile` oracle.
+
+Versions are pinned in one table, and re-pinning re-generates all golden data.
+
+### Scoreboard and ratchet
+
+- `orion/parity/scoreboard.json` holds pass and fail per case.
+- A case that passes on the branch may never fail again; the lander enforces this.
+- Failures are grouped by signature (language, kind, attribute, directive, diff shape)
+  so agents fix causes.
+- Wall time against the reference on the large tier-2 repos is recorded beside the
+  scoreboard.
+
+## The agent loop
+
+**Where it runs.** A dedicated Claude Code session runs a self-paced loop. Each tick:
+
+1. **Score.** Run tier 1 locally, and tiers 2 and 3 from the latest CI run.
+2. **Pick.** Choose the top failure groups by size that aren't parked, respecting the
+   language order below.
+3. **Fix**, as a workflow.
+   - One fixing agent per group, each in its own `aspect worktree` slot branched from the
+     `orion` tip.
+   - Each agent fixes the cause, adds a minimised fixture for the group, and runs the
+     affected suites in the foreground with time limits.
+4. **Review.** A separate reviewer agent checks each change:
+   - the repository's critical-review checklist;
+   - no special-casing of case names, paths or repos;
+   - the public API change is justified;
+   - docstrings are in sync.
+5. **Land.** A serial lander:
+   - rebases onto the tip;
+   - re-runs tier 1 and the ratchet;
+   - pushes with an explicit refspec.
+   - Conflicts and regressions go back to the fixing agent.
+6. **Park.** A group with no progress after three attempts gets a written analysis in
+   `orion/parity/parked/` and is skipped until something relevant changes.
+7. **Merge `origin/main`** into `orion` daily, and resolve conflicts.
+
+**Guardrails.**
+
+- Stall watchdogs on every agent.
+- Every test run is time-bounded.
+- No background processes outlive a tick.
+- Commits and the PR body never reference upstream issues.
+
+**Language order.**
+
+1. `orion-buildfile` formatter parity
+2. core: Gazelle `tests/`, orion fixtures
+3. visibility
+4. proto
+5. Go
+6. `bzl_library`
+7. JS/TS
+8. Python
+9. C/C++
+10. Kotlin
+11. stretch languages
+
+Within each language: tier 1, then tier 2, then tier 3, then the held-out cases.
+
+**Stops when** every case passes or is parked with an analysis.
+
+**What reaches Greg:**
+
+- milestone summaries on the draft PR;
+- the parked list;
+- the API v1 freeze.
+
+## CI on the branch
+
+`ci.yaml` and the Buildkite pipeline gate on the head branch:
+
+- **On `orion`:** the existing jobs are skipped and an `orion` job runs:
+  - unit tests of the Orion crates;
+  - all of tier 1;
+  - the extension test suites.
+- **Nightly**, from a Buildkite schedule targeting the branch:
+  - tiers 2 and 3;
+  - the held-out cases;
+  - the performance comparison.
+- **Before merging to `main`:**
+  - restore full CI;
+  - run a final critical review;
+  - run every existing suite.
+
+## Phase 0: foundation
+
+Done by hand, not by the loop.
+
+1. Branch, draft PR and CI gate.
+2. Reference toolchain module building every reference and buildifier, with versions
+   pinned.
+3. Fixture importer and the imported tier-1 suites, with `NOTICE`.
+4. Harness, corpus manifest and scoreboard. Running against a stub engine, it reports
+   0% with grouped failures, which proves the pipeline end to end.
+5. `orion-buildfile` skeleton and its buildifier oracle, so the loop can start there.
+6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
+   and `Evaluator`. If it fails, generate runs on one thread and the API stays pure, so
+   parallelism can come later without an API change.
+7. API version 0 bindings skeleton and the `aspect orion` task skeleton.
+8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, with
+   golden patches generated in CI.
+
+**Exit:** the loop can run one tick end to end on the formatter.
+
+## Phase 1: core parity
+
+The loop's first long run:
+
+- formatter parity on the corpus;
+- the core pipeline at parity with Gazelle's `tests/` suite and the orion fixtures;
+- then visibility and proto.
+
+**Exit:** 100% of those suites pass, or are parked with an analysis.
+
+## Risks
+
+- **Buildifier parity breadth.** The rewrite pass has many special cases. The oracle
+  makes this mechanical, but it may take long.
+- **Parallel AXL evaluation** in starlark-rust 0.14 with the local patch: see spike 6.
+- **Reference skew.** JS parity targets aspect-gazelle on Gazelle v1 core semantics,
+  while Go and proto target v2. Core behaviour per case follows that case's arguments;
+  where the v1 and v2 cores differ, the case's reference wins.
+- **Tier-2 golden generation** needs each repo to build its generator under pinned
+  versions. Repos that don't are dropped, which biases the corpus towards well-kept
+  repos.
+- **Binary size** from tree-sitter grammars and oxc: measure in Phase 0.
+- **Overfitting to the oracle:** mitigated by the held-out cases, fuzzing and the
+  reviewer.
