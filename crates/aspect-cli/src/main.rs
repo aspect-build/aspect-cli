@@ -848,15 +848,16 @@ fn install_signal_watcher() {
                 }
             }
         };
+        // The task does not end, so remove what its end would have, but for
+        // the raw logs of the builds still running, named once stopped.
+        let cut_off = axl_runtime::engine::temp_console::cut_off();
         let killed = signals.kill_all(signals.on_ci());
         if killed > 0 {
             errln!("aspect-cli: killed {killed} child process(es) that were still running");
         }
         axl_runtime::engine::release_terminal();
         axl_runtime::engine::finish_forwarders();
-        // The task does not end, so remove what its end would have, and name
-        // the raw logs of the builds it cut off, which stay.
-        for log in axl_runtime::engine::temp_console::at_backstop() {
+        for log in axl_runtime::engine::temp_console::name_cut_off(cut_off) {
             errln!("Bazel's raw log: {}", log.display());
         }
         errln!("aspect-cli: exiting with code {}", kind.exit_code());

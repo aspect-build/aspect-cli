@@ -667,23 +667,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
             Err(err) => return Err(IoError::from(err).into()),
         };
         let mut result = Vec::new();
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(IoError::from(err).into()),
-            };
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(IoError::from(err).into()),
-            };
-            let path = entry.file_name();
-            let Some(path) = path.to_str() else {
-                continue;
-            };
+        for (name, file_type) in readable_entries(entries)? {
             result.push(DirEntry {
-                path: heap.alloc_str(path),
+                path: heap.alloc_str(&name),
                 is_dir: heap.alloc(file_type.is_dir()),
                 is_file: heap.alloc(file_type.is_file()),
                 is_symlink: heap.alloc(file_type.is_symlink()),

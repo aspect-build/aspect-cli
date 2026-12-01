@@ -14,8 +14,9 @@
 //! waited for) is removed at the end too unless its console needed it.
 //!
 //! The list is the process's own, so the signal backstop that exits without
-//! ending the task removes the folders decided to go ([`at_backstop`]) and
-//! names the undecided ones, a build it cut off, which it keeps. A panic
+//! ending the task removes what a normal end would ([`cut_off`]), but for
+//! the folders of builds still running, which it keeps and names once it
+//! has stopped them, unless their log is empty ([`name_cut_off`]). A panic
 //! unwinding out of the task runs [`end`] in a build that unwinds; release
 //! builds abort on a panic, and what that, a SIGKILL or a kept folder
 //! leaves is swept by `aspect gc` once older than its age limit.
@@ -114,31 +115,56 @@ fn end_of(logs: Vec<Arc<TempLog>>) {
     }
 }
 
-/// The signal backstop is exiting without ending the task: remove every
-/// folder decided to go, and give back the raw logs of the undecided ones,
-/// builds it cut off, which stay, for it to name.
-pub fn at_backstop() -> Vec<PathBuf> {
-    backstop_of(std::mem::take(&mut *LOGS.lock().unwrap()))
+/// The signal backstop is exiting without ending the task, before it stops
+/// the task's children: remove every folder a normal end would, and give
+/// back the folders of builds still running, whose consoles have not ended,
+/// for [`name_cut_off`] once they have been stopped.
+pub fn cut_off() -> Vec<Arc<TempLog>> {
+    cut_off_of(std::mem::take(&mut *LOGS.lock().unwrap()))
 }
 
-fn backstop_of(logs: Vec<Arc<TempLog>>) -> Vec<PathBuf> {
-    let mut kept = vec![];
+fn cut_off_of(logs: Vec<Arc<TempLog>>) -> Vec<Arc<TempLog>> {
+    let mut running = vec![];
     for log in logs {
         if log.state.load(Ordering::SeqCst) == UNDECIDED {
-            kept.push(log.dir.join(bazel::console::log::FILE_NAME));
+            let used = log.used.lock().unwrap().clone();
+            match used {
+                Some(used) if !used.ended() => {
+                    running.push(log);
+                    continue;
+                }
+                used => log.decide(used.is_some_and(|u| u.needed())),
+            }
         }
         log.remove_if_decided();
     }
-    kept
+    running
+}
+
+/// The raw logs of the builds the backstop cut off ([`cut_off`]), which
+/// stay, for it to name; one that holds nothing is removed instead.
+pub fn name_cut_off(logs: Vec<Arc<TempLog>>) -> Vec<PathBuf> {
+    let mut named = vec![];
+    for log in logs {
+        let path = log.dir.join(bazel::console::log::FILE_NAME);
+        let written = std::fs::metadata(&path).is_ok_and(|m| m.len() > 0);
+        log.decide(written);
+        log.remove_if_decided();
+        if written {
+            named.push(path);
+        }
+    }
+    named
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A decided folder goes or stays as decided; at the end an undecided
-    /// one goes, and at the backstop it stays and is named. On lists of
-    /// their own, as the process's is shared with every test running tasks.
+    /// A decided folder goes or stays as decided; an undecided one with no
+    /// console still writing goes, at the end and at the backstop; a cut-off
+    /// build's log is named unless empty. On lists of their own, as the
+    /// process's is shared with every test running tasks.
     #[test]
     fn folders_go_or_stay_as_decided() {
         let scratch = tempfile::tempdir().unwrap();
@@ -157,13 +183,19 @@ mod tests {
         assert!(kept.dir().exists());
         assert!(!open.dir().exists(), "nothing named it");
 
-        let (gone, cut) = (made("gone-2"), made("cut"));
+        let (gone, stopped) = (made("gone-2"), made("stopped"));
         gone.decide(false);
-        assert_eq!(
-            backstop_of(vec![gone.clone(), cut.clone()]),
-            [cut.dir().join("console.log")]
-        );
+        assert_eq!(cut_off_of(vec![gone.clone(), stopped.clone()]).len(), 0);
         assert!(!gone.dir().exists());
-        assert!(cut.dir().exists(), "a build the backstop cut off stays");
+        assert!(!stopped.dir().exists(), "no console still writing it");
+
+        let (written, empty) = (made("written"), made("empty"));
+        std::fs::write(empty.dir().join("console.log"), "").unwrap();
+        assert_eq!(
+            name_cut_off(vec![written.clone(), empty.clone()]),
+            [written.dir().join("console.log")]
+        );
+        assert!(!empty.dir().exists(), "an empty log is not kept");
+        assert!(written.dir().exists(), "a build the backstop cut off stays");
     }
 }

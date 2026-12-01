@@ -6,9 +6,10 @@
 //! A task that keeps a history (`task(keep_history = True)`) has its entry
 //! made when it starts, holding its record, `task.json` (see
 //! [`task_record`]): what ran, where, how it ended, and each of its Bazel
-//! invocations, with a summary of each one's build event stream; and its output, `output.log` and `output.ansi` (see
-//! [`crate::out::keep_output`]). A subfolder per Bazel invocation that keeps
-//! a file (`bazel/<n>`, counting only those) is made at its spawn.
+//! invocations, with a summary of each one's build event stream; and its
+//! output, `output.log` and `output.ansi` (see [`crate::out::keep_output`]).
+//! A subfolder per Bazel invocation that keeps a file (`bazel/<n>`, counting
+//! only those) is made at its spawn.
 //!
 //! A Bazel invocation's folder holds its compact execution log, workspace log,
 //! trace profile, build event stream and Bazel's raw log (`console.log`, with

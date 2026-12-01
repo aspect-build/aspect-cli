@@ -1585,37 +1585,67 @@ cut = task(summary = "Test fixture.", implementation = _impl)
     assert_eq!(left.len(), 1, "{stderr}");
 }
 
-/// The backstop exits without ending the task, so a build it cut off, never
-/// decided on, keeps its temp console folder, and the backstop names its raw
-/// log, the one line that points at it.
+/// The backstop exits without ending the task. A build still running when
+/// it fires (bound to a token of its own, so the first Ctrl+C does not stop
+/// it, under a body that ignores the cancel) keeps its temp console folder,
+/// and the backstop names its raw log, the one line that points at it.
 #[test]
 fn the_backstop_names_the_raw_log_of_a_build_it_cut_off() {
-    const UNWAITED: &str = r#"
+    const RUNNING: &str = r#"
 load("@std//time.axl", "sleep_iter")
 
 def _impl(ctx):
-    ctx.bazel.build(flags = ["--scenario=success"])
+    ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"], cancellation = ctx.cancellation.new())
     print("ready")
     for _tick in sleep_iter(50):
         pass
     return 0
 
-unwaited = task(summary = "Test fixture.", implementation = _impl)
+running = task(summary = "Test fixture.", implementation = _impl)
 "#;
-    let run = Run::start_building(UNWAITED, "unwaited");
+    let run = Run::start_building(RUNNING, "running");
     run.signal(libc::SIGINT);
     std::thread::sleep(Duration::from_millis(500));
     run.signal(libc::SIGINT);
     let (status, stderr, left) = run.finish_with_temp_consoles();
     assert_eq!(status.code(), Some(130), "{stderr}");
     assert_eq!(left.len(), 1, "kept: {stderr}");
-    let named = "Bazel's raw log: ";
     let line = stderr
         .lines()
-        .find(|l| l.starts_with(named))
+        .find(|l| l.starts_with("Bazel's raw log: "))
         .unwrap_or_else(|| panic!("no raw log named: {stderr}"));
     assert!(
         line.contains(&left[0]) && line.ends_with("/console.log"),
         "{line}"
     );
+}
+
+/// A build the body never waited for that stopped before the backstop fired
+/// (here while a post-task hook ignores the cancel) is no build cut off: its
+/// folder goes as a normal end's would, and nothing is named.
+#[test]
+fn the_backstop_removes_the_folder_of_a_build_that_had_stopped() {
+    const STOPPED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _busy(ctx, outcome):
+    print("ready")
+    for _tick in sleep_iter(50):
+        pass
+
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=success"])
+    ctx.hooks.post_task(_busy)
+    return 0
+
+stopped = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start_building(STOPPED, "stopped");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal(libc::SIGINT);
+    let (status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert_eq!(left, Vec::<String>::new(), "{stderr}");
+    assert!(!stderr.contains("raw log"), "{stderr}");
 }

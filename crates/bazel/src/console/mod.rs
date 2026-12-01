@@ -707,6 +707,11 @@ pub struct LogUse {
 }
 
 impl LogUse {
+    /// Whether the console has ended: false while its build still writes.
+    pub fn ended(&self) -> bool {
+        self.stats.ended()
+    }
+
     /// Whether the console hid lines only the log has, named the log itself
     /// (as it does unless a failure summary names it), or wrote it cut short.
     pub fn needed(&self) -> bool {

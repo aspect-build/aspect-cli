@@ -172,6 +172,7 @@ def _test_temp_consoles_go_by_age(ctx):
     _eq("only the old one of ours", [e.path for e in found], [old])
     _eq("sized from its files", found[0].kb, 2)
     _eq("no temp dir is nothing to do", testonly_scan_temp_consoles(ctx, tmp + "/missing", fx.now_us()), [])
+    _eq("a temp dir spelled with a trailing slash names no double one", [e.path for e in testonly_scan_temp_consoles(ctx, tmp + "/", fx.now_us() - 7 * fx.DAY_US)], [old])
     plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], consoles = found)
     _eq("listed in the action", testonly_action(plan, False), "remove 1 temp console log folder")
     outcome = testonly_collect(ctx, False, plan, False)
