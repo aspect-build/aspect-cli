@@ -198,9 +198,34 @@ impl LogFile {
 /// The largest index at most `at` that splits no escape sequence and no
 /// UTF-8 character of `b`, one left unfinished at its end included.
 fn safe_cut(b: &[u8], at: usize) -> usize {
+    let at = at.min(b.len());
+    safe_cut_from(b, last_escape_start(b, at), at)
+}
+
+/// Where in `b` the last escape sequence that can still be open at `at`
+/// starts, `at` with none: the last ESC before it, but one that is a
+/// string's terminator (`ESC \`), or the byte just before `at`, which may
+/// start one, belongs to an escape further back.
+fn last_escape_start(b: &[u8], at: usize) -> usize {
+    let mut from = at;
+    while let Some(p) = b[..from].iter().rposition(|&c| c == 0x1b) {
+        let ends_string = p + 1 >= at || b[p + 1] == b'\\';
+        from = p;
+        if !ends_string {
+            break;
+        }
+    }
+    from
+}
+
+/// [`safe_cut`], where no escape sequence that starts before `from` (a
+/// boundary between segments) is still open at `at`: `b` is read for one
+/// from `from` on, to the segment `at` is in, so a cut near the end of a
+/// long line is cheap.
+fn safe_cut_from(b: &[u8], from: usize, at: usize) -> usize {
     let mut at = at.min(b.len());
-    let mut i = 0;
-    for (is_escape, seg) in bazel::console::ansi::segments(b) {
+    let mut i = from.min(at);
+    for (is_escape, seg) in bazel::console::ansi::segments(&b[i..]) {
         let end = i + seg.len();
         if end > at || (end == at && is_escape && !escape_ended(seg)) {
             if is_escape {
@@ -233,6 +258,8 @@ fn escape_ended(seg: &[u8]) -> bool {
         Some(b']' | b'P' | b'X' | b'^' | b'_') => {
             seg.ends_with(b"\x07") || (seg.len() > 3 && seg.ends_with(b"\x1b\\"))
         }
+        // An nF escape (`ESC ( B`): intermediates, then its final byte.
+        Some(0x20..=0x2f) => seg.last().is_some_and(|b| (0x30..=0x7e).contains(b)),
         Some(_) => true,
     }
 }
@@ -368,14 +395,20 @@ fn append_copy(buf: &mut Vec<u8>, end: &mut Option<usize>, bytes: &[u8], unlinke
         buf.extend(UNLINKED_END.repeat(open));
         return;
     }
-    match end.take() {
+    // Where this span's text starts, or what the last copy left unfinished:
+    // no escape before it is open.
+    let from = match end.take() {
         Some(at) if buf[at..].starts_with(UNLINKED_END) => {
             buf.drain(at..at + UNLINKED_END.len());
+            at
         }
-        _ => buf.extend_from_slice(UNLINKED_START),
-    }
+        _ => {
+            buf.extend_from_slice(UNLINKED_START);
+            buf.len()
+        }
+    };
     buf.extend_from_slice(bytes);
-    let at = safe_cut(buf, buf.len());
+    let at = safe_cut_from(buf, from, buf.len());
     buf.splice(at..at, UNLINKED_END.repeat(open + 1));
     *end = Some(at);
 }
@@ -486,10 +519,12 @@ impl Early {
         append_copy(&mut self.bytes, &mut self.unlinked_end, bytes, unlinked);
         if self.bytes.len() > MAX_EARLY {
             let mut cut = self.bytes.len() - MAX_EARLY;
-            // From a line's start, so no escape the cut split shows as text.
-            if let Some(i) = self.bytes[cut..].iter().position(|&b| b == b'\n') {
-                cut += i + 1;
-            }
+            // From a line's start, so no escape the cut split shows as text;
+            // else past any escape or character it splits.
+            cut = match self.bytes[cut..].iter().position(|&b| b == b'\n') {
+                Some(i) => cut + i + 1,
+                None => safe_start(&self.bytes, cut),
+            };
             let open = open_unlinked(&self.bytes[..cut]);
             let reopened = bazel::console::links::UNLINKED_START.repeat(open);
             self.bytes.splice(..cut, reopened.iter().copied());
@@ -2101,6 +2136,73 @@ mod tests {
             dump.lines().all(|l| l == unlinked(&"o".repeat(99))),
             "{:?}",
             dump.lines().find(|l| *l != unlinked(&"o".repeat(99)))
+        );
+    }
+
+    /// [`super::safe_cut`] as a scan of all of `b` from its start: what the
+    /// tail scan must agree with.
+    fn safe_cut_from_start(b: &[u8], at: usize) -> usize {
+        let mut at = at.min(b.len());
+        let mut i = 0;
+        for (is_escape, seg) in bazel::console::ansi::segments(b) {
+            let end = i + seg.len();
+            if end > at || (end == at && is_escape && !super::escape_ended(seg)) {
+                if is_escape {
+                    at = i;
+                }
+                break;
+            }
+            i = end;
+        }
+        super::safe_cut_from(b, at, at)
+    }
+
+    /// The tail scan cuts where a scan from the start does, at every byte
+    /// of lines with each kind of escape, a string's terminator, a lone
+    /// ESC, `unlinked`'s markers and a character cut short; and an nF
+    /// escape (`ESC ( B`) is held back until its final byte.
+    #[test]
+    fn a_cut_from_the_tail_is_a_cut_from_the_start() {
+        let lines: [&[u8]; 5] = [
+            b"a\x1b[31mred\x1b[0m \x1b(Bx\x1b(",
+            b"see \x1b]8;;file:///a\x1b\\a\x1b]8;;\x1b\\ \x1b]0;t\x07end\x1b",
+            b"\x1b_aspect:unlinked\x1b\\caf\xc3\xa9\x1b_aspect:/unlinked\x1b\\ \xe6\x97",
+            b"\x1b\\ ESC-backslash \x1bP1;2q data\x1b\\ \x1b",
+            b"\x1b\x1b[1mb\x1b[",
+        ];
+        for line in lines {
+            for at in 0..=line.len() {
+                assert_eq!(
+                    super::safe_cut(line, at),
+                    safe_cut_from_start(line, at),
+                    "{:?} at {at}",
+                    String::from_utf8_lossy(line)
+                );
+            }
+        }
+        assert_eq!(super::safe_cut(b"ab\x1b(", 4), 2, "an nF escape held back");
+        assert_eq!(super::safe_cut(b"ab\x1b(B", 5), 5);
+    }
+
+    /// `Early` cut where no line ends after the cut starts past the escape
+    /// the cut would split, not inside it.
+    #[test]
+    fn early_output_cut_without_a_line_end_splits_no_escape() {
+        let mut early = super::Early {
+            bytes: vec![],
+            unlinked_end: None,
+        };
+        // The cut lands inside an escape: 6 * 65536 + 1 - 65536 is 3 past
+        // a repetition's start.
+        let mut bytes = b"\x1b[31mx".repeat(super::MAX_EARLY);
+        bytes.push(b'z');
+        early.push(&bytes, false);
+        let (bytes, _) = early.take();
+        assert!(bytes.len() <= super::MAX_EARLY + 8, "{}", bytes.len());
+        assert!(
+            bytes.starts_with(b"\x1b[31m") || bytes.starts_with(b"x\x1b[31m"),
+            "{:?}",
+            String::from_utf8_lossy(&bytes[..16])
         );
     }
 

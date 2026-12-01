@@ -329,8 +329,8 @@ What a task writes with `ctx.std.io.stdout.write` or
 `ctx.std.io.stderr.write` is never linked, nor is what the CLI or Bazel
 writes to stdout, in the scrollback `--dashboard` leaves too. A child's
 output merged onto the terminal (as under `--dashboard`, where stdout and
-stderr are one) is console output, linked there like the rest of the
-console.
+stderr are one) is console output: plain when first written, and linked
+in that scrollback like the rest of the console.
 
 To switch file links off (URLs stay links), set `none` in one of these. The
 first of these that is set wins, ahead of the repository's

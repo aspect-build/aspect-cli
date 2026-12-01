@@ -2206,12 +2206,14 @@ fn stdout_is_never_linked_where_print_is() {
 /// `print()`ed is linked again (its URL beside it on Terminal.app), as is
 /// a child's stderr, console output the dump links itself; one in
 /// `unlinked`, and what was written to stdout or with `ctx.std.io.stderr`,
-/// are not, a child's stdout read in parts that split a character and a
+/// are not, a child's stdout written in parts that split a character and a
 /// colour included, which reads back whole. Neither of the task's files
-/// keeps a marker, so no reader of them shows one.
+/// keeps a marker, so no reader of them shows one. The capture usually
+/// reads the child's parts apart, but nothing makes it; the split itself
+/// is pinned by `out`'s unit tests, which copy each part on its own.
 #[cfg(unix)]
 #[test]
-fn a_dump_links_only_what_print_linked() {
+fn a_dump_links_print_and_console_output_only() {
     for apple in [false, true] {
         let mut env = vec![
             ("TERM", "xterm-256color"),
