@@ -70,7 +70,7 @@ crates/orion-core/        walk, config, directives, scheduler, index, resolve, m
 crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callback
                           invocation on worker threads
 orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
-orion/parity/             harness, corpus manifest, imported fixtures, re-baselines,
+orion/parity/             harness, corpus manifest, imported fixtures, baselines,
                           reference toolchain, loop driver and agent briefs
 crates/aspect-cli/src/builtins/aspect/orion.axl   the `aspect orion` task
 ```
@@ -452,38 +452,44 @@ its checked-in BUILD files are the expected output. No reference build is needed
     API rather than inferred from the files.
   - It prefers repos whose `MODULE.bazel` already pins generator versions near the
     reference versions.
-- **No-op runs.** `aspect orion` on the pinned commit must change nothing.
-- **Strip and rebuild.**
-  - On rules of generated kinds, the harness blanks the attributes the generator fully
-    regenerates: each kind's `mergeable` and `resolve` attributes, keeping entries
-    marked `# keep`.
-  - `aspect orion` must then restore the original files byte for byte.
-  - This exercises generation, indexing and resolution across the whole repo, which a
-    no-op run alone does not: a generator that does nothing passes a no-op run.
-  - Removing whole rules or files is excluded, because a regenerated rule's position in
-    the file is not determined by the checked-in state.
 - **Housekeeping.**
   - Repos are cloned shallowly into a local cache.
   - A tagged slice is held out: fixing agents see only pass or fail for it.
 
-**Triage by direct reference run.** A tier-2 failure can be Orion's fault, or drift and
-version skew in the repo. The harness runs the pinned reference binary directly on the
-checkout, without building anything in the repo. Generator inputs are read from the repo
-itself: `go.mod`, `gazelle_python.yaml`, the pnpm lockfile, and gazelle_cc's built-in
-index.
+**Cases generated from each repo.** A no-op run alone is a weak test, since a generator
+that does nothing passes it. So the harness also deletes generated content and requires
+Orion to put it back.
 
-| Reference result | Verdict | Action |
+| Case | Mutation | Kept as input |
 | --- | --- | --- |
-| Same diff as Orion | drift or skew | re-baseline the case to the reference output, or drop it |
-| Clean, while Orion diffs | Orion bug | fix |
-| A different diff | Orion bug, against the reference output | fix |
+| no-op | none | everything |
+| blank attributes (per file) | values of each generated rule's `mergeable` and `resolve` attributes | entries marked `# keep` |
+| remove generated rules (per file) | every rule of a generated kind | directives, comments, `# keep` rules, rules of other kinds |
+| remove BUILD file (per directory) | the whole file | nothing; only offered in directories with no directives and not under `generation_mode update_only`, where it would change package boundaries |
+| regenerate repo (per repo) | every generated rule in the repo | directives, comments, `# keep` rules, rules of other kinds |
+
+Directives and hand-written rules are inputs the generator reads, so they are never
+removed.
+
+**Settling expected output, once per case.** When the harness creates a case, it runs
+the pinned reference binary directly on the mutated tree, without building anything in
+the repo. Generator inputs come from the repo itself: `go.mod`, `gazelle_python.yaml`,
+the pnpm lockfile, and gazelle_cc's built-in index.
+
+| Reference result | Expected output | Recorded as |
+| --- | --- | --- |
+| Restores the checked-in files | the checked-in files | nothing extra |
+| Produces something else (rule placement, lost hand-set attributes, or repo drift and version skew) | the reference output | a patch against the pinned commit in `orion/parity/baselines/` |
+
+After that the case never runs the reference again. The loop's inner iterations only run
+Orion, so every tier-2 case is fast and runs locally.
 
 **Tier 3: differential fuzzing.**
 
 - Seeded mutations of tier-2 repos: add or remove imports, files, directories,
   directives, `# keep` and hand edits.
-- These have no checked-in answer, so both the directly run reference and Orion process
-  each mutation, and the results are compared.
+- Expected output is settled the same way, by one reference run when the case is
+  created, then recorded.
 - A mismatch is minimised into a new tier-1 case.
 
 ### Reference toolchain
@@ -497,8 +503,8 @@ index.
 - buildifier, for the `orion-buildfile` oracle.
 
 These are the only reference builds. Repos in the corpus never build their own
-generator. Versions are pinned in one table. Re-pinning re-runs triage and tier 3, and
-re-baselines any tier-2 case whose expected output came from the reference.
+generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
+tier-2 and tier-3 case.
 
 ### Scoreboard and ratchet
 
@@ -623,8 +629,9 @@ The loop's first long run:
   where the v1 and v2 cores differ, the case's reference wins.
 - **Tier-2 selection bias.**
   - Only repos that enforce their generator in CI qualify, which favours well-kept repos.
-  - A repo's checked-in output reflects its own generator version. Direct-run triage
-    separates that skew from Orion bugs, at the cost of re-baselining some cases.
+  - A repo's checked-in output reflects its own generator version. Settling each case
+    against the pinned reference absorbs that skew, at the cost of recorded baselines
+    that the reviewer spot-checks.
 - **Binary size** from tree-sitter grammars and oxc: measure in Phase 0.
 - **Overfitting to the oracle:** mitigated by the held-out cases, fuzzing and the
   reviewer.
