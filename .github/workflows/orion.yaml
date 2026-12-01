@@ -1,0 +1,27 @@
+name: Orion
+# The Orion jobs for the orion branch, which runs nothing else from ci.yaml or
+# the Buildkite pipeline while it is in development.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  orion:
+    if: github.head_ref == 'orion' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: ./.github/actions/cargo-patch-crate
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: orion
+      - name: Orion tests
+        run: orion/ci.sh
