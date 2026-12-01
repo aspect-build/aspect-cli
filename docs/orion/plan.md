@@ -639,10 +639,20 @@ Within each language: tier 1, then tier 2, then tier 3, then the held-out cases.
   - unit tests of the Orion crates;
   - all of tier 1;
   - the extension test suites.
-- **Nightly**, from a Buildkite schedule targeting the branch:
-  - tiers 2 and 3;
+- **Nightly**, on both Buildkite (a schedule targeting the branch) and GitHub Actions:
+  - tiers 2 and 3, including the large repos;
+  - the full formatter sets, so the minimised committed sets can't drift unnoticed;
   - the held-out cases;
   - the performance comparison.
+
+  GitHub only runs `schedule` triggers from workflow files on the default branch, so
+  the GitHub nightly is one small workflow on `main` that checks out `orion` and runs
+  its nightly script. It lands on `main` once the tier-2 runner exists.
+- **Tier-2 repos** are never committed. A run fetches each pinned commit once
+  (`git fetch --depth 1`) into a cache outside the repo, clones it per case, applies the
+  case's recipe from the manifest, and compares with the checked-in files plus any
+  baseline patch. The `orion` PR job runs the tiny and small repos, with the repo cache
+  in the GitHub Actions cache keyed on `repos.json`.
 - **Before merging to `main`:**
   - restore full CI;
   - run a final critical review;
