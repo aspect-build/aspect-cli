@@ -21,6 +21,7 @@ def _record(**kw):
         "started": "2026-11-21T15:39:39.143Z",
         "duration_ms": 6300,
         "exit_code": 0,
+        "outcome": "ok",
         "dir": "/h/20261121T153939143Z-0123",
     }
     record.update(kw)
@@ -29,11 +30,11 @@ def _record(**kw):
 def _test_outcome(_ctx):
     for want, record in [
         ("ok", _record()),
-        ("exit 3", _record(exit_code = 3)),
-        ("error", _record(error = "boom", exit_code = None)),
-        ("cancelled", _record(cancelled = True, exit_code = 8)),
-        ("running", _record(status = "running")),
-        ("abandoned", _record(status = "abandoned")),
+        ("exit 3", _record(exit_code = 3, outcome = "failed")),
+        ("error", _record(error = "boom", exit_code = None, outcome = "error")),
+        ("cancelled", _record(cancelled = True, exit_code = 8, outcome = "cancelled")),
+        ("running", _record(status = "running", outcome = "running")),
+        ("abandoned", _record(status = "abandoned", outcome = "abandoned")),
     ]:
         _eq("outcome " + want, outcome(record), want)
 
@@ -44,7 +45,7 @@ def _test_formats(_ctx):
     _eq("the program is aspect", command(_record()), "aspect build //...")
 
 def _test_list_lines(_ctx):
-    lines = list_lines([_record(), _record(task = {"id": "fedcba98", "kind": "list", "group": ["worktree"]}, argv = ["aspect", "worktree", "list"], exit_code = 1)])
+    lines = list_lines([_record(), _record(task = {"id": "fedcba98", "kind": "list", "group": ["worktree"]}, argv = ["aspect", "worktree", "list"], exit_code = 1, outcome = "failed")])
     _eq("columns line up", lines[0].index("ok"), lines[1].index("exit 1"))
     _eq("the id's start", lines[1][:8], "fedcba98")
     _eq("the task, as typed", "worktree list" in lines[1], True)

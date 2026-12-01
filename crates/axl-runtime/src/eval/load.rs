@@ -231,6 +231,11 @@ impl<'m> AxlLoader<'m> {
         Module::with_temp_heap(|module| {
             if is_std {
                 module.set("#_is_std#", Value::new_bool(true));
+            } else if scope.is_some_and(|m| m.name == crate::module::AXL_BUILTIN_MODULE_NAME) {
+                module.set(
+                    crate::engine::builtins::ASPECT_MARKER,
+                    Value::new_bool(true),
+                );
             }
             let mut eval = Evaluator::new(&module);
             eval.set_print_handler(&crate::out::TOLERANT_PRINT_HANDLER);

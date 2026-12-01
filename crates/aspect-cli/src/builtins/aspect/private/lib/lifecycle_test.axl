@@ -65,13 +65,13 @@ def _test_marker(ctx):
     else:
         ctx.std.env.set_var(_ENV_KEY, prior)
 
-def _fake_task_ctx(cancelled = False):
+def _fake_task_ctx(cancelled = False, updates = None):
     """A `ctx` with only what `phases.new` and an update without a phase or
-    stream touch: a `Phases` handler list that records updates, `hooks` that
-    capture the post-task registration, and a root cancellation token the
-    close hook reads (`cancelled` says whether the run was cancelled).
-    Returns `(ctx, updates, hooks)`."""
-    updates = []
+    stream touch: a `Phases` handler list that records updates into
+    `updates` (a fresh list unless given), `hooks` that capture the
+    post-task registration, and a root cancellation token (`cancelled` says
+    whether it is cancelled). Returns `(ctx, updates, hooks)`."""
+    updates = [] if updates == None else updates
     hooks = []
     ctx = struct(
         traits = {Phases: struct(task_update = [lambda _c, u: updates.append(u)], repro_fix_suggestion = [])},
@@ -79,6 +79,11 @@ def _fake_task_ctx(cancelled = False):
         cancellation = struct(root = struct(cancelled = cancelled)),
     )
     return ctx, updates, hooks
+
+def _cancelled_conclusion(exit_code, cancelled):
+    """The conclusion the runtime hands post-task hooks, with its `cancelled`
+    reading, which a `TaskConclusion` built in AXL never sets."""
+    return struct(exit_code = exit_code, flagged = False, message = None, text = "", cancelled = cancelled)
 
 def _close_after(open_kind, conclusion_before_close, outcome, cancelled = False):
     """Drive one handle: open the surface under `open_kind` (unless None),
@@ -115,9 +120,21 @@ def _test_close_surface(_ctx):
     _eq("early failure: data is the handle's", updates[-1].data, {"k": "v"})
 
     # Ended by a cancel with nothing to say: failed, and the body says why.
-    updates = _close_after("lint_results", None, TaskConclusion(exit_code = 130), cancelled = True)
+    updates = _close_after("lint_results", None, _cancelled_conclusion(130, True), cancelled = True)
     _eq("cancelled: status", updates[-1].status, "failed")
     _eq("cancelled: body", updates[-1].progress.body, "Cancelled")
+    _eq("cancelled: marked", updates[-1].cancelled, True)
+
+    # A cancelled run that still exits 0 passed, as its verdict says.
+    updates = _close_after("lint_results", None, _cancelled_conclusion(0, False), cancelled = True)
+    _eq("cancelled pass: status", updates[-1].status, "passed")
+    _eq("cancelled pass: body", updates[-1].progress.body, "Passed")
+
+    # A run that failed on its own, cancelled only once its body ended (by a
+    # post-task hook or defer), closes failed: the hook reads the runtime's
+    # reading, not the live token.
+    updates = _close_after("lint_results", None, _cancelled_conclusion(1, False), cancelled = True)
+    _eq("cancelled after the body: body", updates[-1].progress.body, "Failed")
 
     # A flagged pass closes as a warning, matching the bookend's verdict.
     updates = _close_after("format_results", None, TaskConclusion(exit_code = 0, flagged = True, text = "reformatted 2 files"))
@@ -130,10 +147,66 @@ def _test_close_surface(_ctx):
     _eq("silent pass: fallback body", updates[-1].progress.body, "Passed")
     _eq("silent pass: empty conclusion", updates[-1].conclusion, "")
 
+def _test_cancelled_final(_ctx):
+    # A terminal failed or aborted update sent once the root is cancelled is
+    # marked; a pass, a live update, or one with no cancel is not.
+    for status, final, cancelled, want in [
+        ("failed", True, True, True),
+        ("aborted", True, True, True),
+        ("passed", True, True, False),
+        ("failing", False, True, False),
+        ("failed", True, False, False),
+    ]:
+        ctx, updates, _hooks = _fake_task_ctx(cancelled = cancelled)
+        ph = phases.new(ctx, {})
+        ph.update(status, phases.ProgressStyles(body = "x"), final = final, exit_code = 1)
+        _eq("%s final=%s root cancelled=%s" % (status, final, cancelled), updates[-1].cancelled, want)
+
+    # After the terminal update the post-task hook sends nothing more,
+    # whatever the runtime's reading.
+    ctx, updates, hooks = _fake_task_ctx()
+    ph = phases.new(ctx, {})
+    ph.update("running", phases.ProgressStyles(body = "x"), kind = "bazel_results")
+    ph.update("failed", phases.ProgressStyles(body = "done"), kind = "bazel_results", final = True, exit_code = 1)
+    hooks[0](ctx, _cancelled_conclusion(1, True))
+    _eq("after the final: one final", [(u.final, u.cancelled) for u in updates], [(False, False), (True, False)])
+
+    # Two handles: each terminal update carries the reading at its own
+    # dispatch, to its own surface.
+    updates = []
+    before, _, _ = _fake_task_ctx(updates = updates)
+    after, _, _ = _fake_task_ctx(cancelled = True, updates = updates)
+    phases.new(before, {}).update("failed", phases.ProgressStyles(body = "build"), final = True, exit_code = 1)
+    phases.new(after, {}).update("failed", phases.ProgressStyles(body = "test"), final = True, exit_code = 8)
+    _eq("two handles: each its own reading", [(u.progress.body, u.cancelled) for u in updates], [("build", False), ("test", True)])
+
+    # A pre-built terminal update (`ph.dispatch`) is marked the same way, a
+    # copy with every other field as the producer set it.
+    sent = phases.Update(
+        progress = phases.ProgressStyles(body = "b", stream = "s", short = "t"),
+        status = "aborted",
+        kind = "bazel_results",
+        priority = True,
+        subject = "//...",
+        phase_change = True,
+        final = True,
+        conclusion = "Interrupted",
+        data = {"k": "v"},
+    )
+    fields = ["cancelled", "conclusion", "data", "final", "kind", "phase_change", "priority", "progress", "status", "subject"]
+    _eq("every TaskUpdate field is set here", sorted(dir(sent)), fields)
+    ctx, updates, _hooks = _fake_task_ctx(cancelled = True)
+    phases.new(ctx, {}).dispatch(sent)
+    _eq("dispatched aborted final, cancelled", updates[-1].cancelled, True)
+    for name in fields:
+        if name != "cancelled":
+            _eq("dispatched final keeps " + name, getattr(updates[-1], name), getattr(sent, name))
+
 def _test_impl(ctx):
     _test_marker(ctx)
     _test_close_surface(ctx)
-    print("lifecycle.axl: OK (2 sections)")
+    _test_cancelled_final(ctx)
+    print("lifecycle.axl: OK (3 sections)")
     return 0
 
 lifecycle_tests = task(

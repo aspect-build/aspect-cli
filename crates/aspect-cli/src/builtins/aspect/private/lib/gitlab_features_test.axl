@@ -7,14 +7,12 @@ via public re-exports — exhaustive snapshot coverage already lives in
 
 What's GL-specific and tested below:
 
-  * `state_for(status, final)` — Aspect task status → GitLab
-    commit_status state mapping (warning→skipped, aborted→canceled,
-    etc). This mapping is the only place where GL semantics diverge
-    from GH's check-runs conclusion model: GitHub folds `aborted` into
-    the same `failure` conclusion as `failed`, GitLab does not. An
-    interrupted build therefore posts `canceled` here where it posts
-    `failure` on GitHub, so the BES-data → state chain is pinned below
-    and not just the mapping in isolation.
+  * `state_for(status, final, cancelled)`: Aspect task status → GitLab
+    commit_status state mapping (warning→skipped; a cancelled run's
+    `failed` or `aborted` → canceled, as GitHub concludes `cancelled`;
+    an `aborted` run with no cancel → failed, as GitHub concludes
+    `failure`). The BES-data → state chain is pinned below, not just
+    the mapping in isolation.
   * `truncate_description(text)` — GitLab's 255-char cap on the
     `description` field. Must collapse newlines, ellipsize, and pass
     short input through unchanged.
@@ -29,6 +27,8 @@ What's GL-specific and tested below:
     coordination opted out, against a fake sibling task racing it through
     the note (an overwrite, a duplicate note), and against another push's
     note (a newer push's is left alone, an older push's is reset).
+  * A cancelled run's commit status, end to end through a probe task:
+    `canceled`, with the cancelled icon in its description.
 
 Run with:
   aspect dev test-gitlab-features
@@ -230,6 +230,69 @@ def _run_status_note_probe(ctx, contribute_status = 0, coordinate = True, siblin
         fail(output.stdout + output.stderr)
     return json.decode(ctx.std.fs.read_to_string(root + "/result.json"))
 
+_COMMIT_STATUS_PROBE = """
+load("@aspect//traits.axl", "Phases", "TaskUpdate")
+
+def _impl(ctx):
+    posts = []
+
+    def _send(method, **kwargs):
+        url = kwargs["url"]
+        if method != "post" or "/statuses/" not in url:
+            fail("Unexpected HTTP request: " + method + " " + url)
+        posts.append(json.decode(kwargs["data"]))
+        return struct(catch = lambda: struct(block = lambda: (None, struct(status = 201, body = "{}", headers = []))))
+
+    fields = {name: getattr(ctx, name) for name in dir(ctx)}
+    fields["http"] = lambda: struct(**{m: (lambda m = m: lambda **kwargs: _send(m, **kwargs))() for m in ["get", "post", "put", "patch", "delete"]})
+    proxy = struct(**fields)
+    for update in [
+        TaskUpdate(kind = "bazel_results", status = "running", priority = True),
+        TaskUpdate(kind = "bazel_results", status = "aborted", priority = True, final = True, cancelled = True, conclusion = "Interrupted"),
+    ]:
+        for handler in ctx.traits[Phases].task_update:
+            handler(proxy, update)
+    ctx.std.fs.write("result.json", json.encode({"posts": posts}))
+    return 0
+
+probe = task(kind = "probe", summary = "Drive commit-status updates.", implementation = _impl)
+"""
+
+_COMMIT_STATUS_CONFIG = """
+load("@aspect//feature/buildkite_annotations.axl", "BuildkiteAnnotations")
+load("@aspect//feature/deployment.axl", "Deployment")
+load("@aspect//feature/github_status_checks.axl", "GithubStatusChecks")
+load("@aspect//feature/github_status_comments.axl", "GithubStatusComments")
+load("@aspect//feature/gitlab_status_comments.axl", "GitlabStatusComments")
+
+def config(ctx):
+    for f in [BuildkiteAnnotations, Deployment, GithubStatusChecks, GithubStatusComments, GitlabStatusComments]:
+        ctx.features[f].enabled = False
+"""
+
+def _test_commit_status_cancelled(ctx):
+    """A cancelled run's terminal update posts `canceled`, and the status's
+    description, its rendered title, leads with the cancelled icon too."""
+    root = ctx.std.fs.mkdtemp(prefix = "gitlab-commit-statuses-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(root))
+    ctx.std.fs.create_dir_all(root + "/.aspect")
+    ctx.std.fs.write(root + "/MODULE.aspect", "")
+    ctx.std.fs.write(root + "/.aspect/config.axl", _COMMIT_STATUS_CONFIG)
+    ctx.std.fs.write(root + "/.aspect/probe.axl", _COMMIT_STATUS_PROBE)
+    cmd = ctx.std.process.command(ctx.std.env.current_exe()).arg("probe").env("HOME", root).current_dir(root)
+    for name in _STRIPPED_ENV:
+        cmd = cmd.env(name, None)
+    for name, value in _SELF_HOSTED_ENV.items():
+        cmd = cmd.env(name, value)
+    output = cmd.stdout("piped").stderr("piped").spawn().wait_with_output()
+    if not output.status.success:
+        fail(output.stdout + output.stderr)
+    posts = json.decode(ctx.std.fs.read_to_string(root + "/result.json"))["posts"]
+    final = [p for p in posts if p.get("state") not in ("pending", "running")]
+    _eq("cancelled commit status - one terminal post", len(final), 1)
+    _eq("cancelled commit status - state", final[0]["state"], "canceled")
+    _eq("cancelled commit status - description icon", final[0].get("description", "")[:1], "⛔")
+
 def _assert_uncoordinated_note(label, result):
     """The note is created on the first update (no create grace) and edited
     by the final one, with every GitLab call carrying the explicit token."""
@@ -317,12 +380,15 @@ def _test_impl(ctx):
     _eq("state_for / terminal passed", state_for("passed", True), "success")
     _eq("state_for / terminal warning", state_for("warning", True), "skipped")
     _eq("state_for / terminal failed", state_for("failed", True), "failed")
-    _eq("state_for / terminal aborted", state_for("aborted", True), "canceled")
+    _eq("state_for / terminal aborted", state_for("aborted", True), "failed")
+    _eq("state_for / terminal aborted, cancelled", state_for("aborted", True, True), "canceled")
+    _eq("state_for / terminal failed, cancelled", state_for("failed", True, True), "canceled")
+    _eq("state_for / terminal passed, cancelled", state_for("passed", True, True), "success")
 
     # An interrupted build, end to end: Bazel's INTERRUPTED exit code in the
-    # BES stream → `pick_status` → the GitLab state actually posted. GitLab is
-    # the one host where an interrupt and a failure post different states, so
-    # pin the whole chain and not just the mapping. `canceled` is still not
+    # BES stream → `pick_status` → the GitLab state actually posted. A
+    # cancelled run posts `canceled`, as its verdict reads `Cancelled`; one
+    # whose Bazel a SIGINT reached alone is a failure. `canceled` is still not
     # `success`, so "pipelines must succeed" keeps blocking either way.
     interrupted = init_data()
     process_event(
@@ -336,7 +402,8 @@ def _test_impl(ctx):
     )
     status = pick_status("build", interrupted, had_failure = True, terminal = True)
     _eq("interrupted BES data picks the aborted status", status, "aborted")
-    _eq("interrupted build posts canceled, not failed", state_for(status, True), "canceled")
+    _eq("cancelled interrupted build posts canceled", state_for(status, True, True), "canceled")
+    _eq("interrupted build with no cancel posts failed", state_for(status, True), "failed")
 
     # The ordinary red build it must stay distinguishable from: same stream
     # shape, exit 1.
@@ -404,6 +471,7 @@ def _test_impl(ctx):
     _test_status_note_coordination(ctx)
     _test_status_note_races(ctx)
     _test_status_note_superseded(ctx)
+    _test_commit_status_cancelled(ctx)
 
     print("gitlab features test: OK")
     return 0

@@ -33,7 +33,7 @@ load(
     _SUMMARY_TEMPLATE = "SUMMARY_TEMPLATE",
     bazel_init_data = "init_data",
 )
-load("./result_text.axl", "emoji_for_status")
+load("./result_text.axl", "cancelled_in", "emoji_for_status")
 
 # Re-exported so a config can patch the shared summary template from any kind.
 SUMMARY_TEMPLATE = _SUMMARY_TEMPLATE
@@ -206,6 +206,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
             _title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
+            cancelled = cancelled_in(render_ctx),
         ),
         "summary": summary_text,
         "text": details_text,

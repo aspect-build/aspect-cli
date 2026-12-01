@@ -73,7 +73,7 @@ load(
     "print_repro_and_fix",
     "repro_prefix",
 )
-load("./result_text.axl", "emoji_for_status")
+load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
 load("./tips.axl", "decorate_tip")
 
@@ -1461,7 +1461,7 @@ TITLE_TEMPLATE = (
     "{% if state %}{% if icon or task_kind or subject %} · {% endif %}{{ state }}{% endif %}"
 )
 
-def title_vars(status, state, target_pattern = "", task_kind = "", state_detail = ""):
+def title_vars(status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False):
     """Template variables for a `title` override.
 
     `state` is the per-kind verdict clause the renderer computed (e.g. "Passed",
@@ -1476,15 +1476,16 @@ def title_vars(status, state, target_pattern = "", task_kind = "", state_detail 
     `state_detail or state` gets the right clause for all of them.
     """
     return {
-        "icon": emoji_for_status(status),
+        "icon": emoji_for_status(verdict_status(status, cancelled)),
         "task_kind": task_kind,
         "subject": truncate_for_title(target_pattern, SUBJECT_TITLE_MAX) if target_pattern else "",
         "state": state,
         "state_detail": state_detail,
         "status": status,
+        "cancelled": cancelled,
     }
 
-def compose_title(ctx, template, status, state, target_pattern = "", task_kind = "", state_detail = ""):
+def compose_title(ctx, template, status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False):
     """Render a check-run / annotation title, honoring a `title` override.
 
     Never returns "". A title is the one field every surface needs — GitHub's
@@ -1503,7 +1504,7 @@ def compose_title(ctx, template, status, state, target_pattern = "", task_kind =
     Truncated to `_TITLE_MAX_LEN` after rendering: an override that ignores the
     caps still can't produce a title GitHub would reject.
     """
-    data = title_vars(status, state, target_pattern = target_pattern, task_kind = task_kind, state_detail = state_detail)
+    data = title_vars(status, state, target_pattern = target_pattern, task_kind = task_kind, state_detail = state_detail, cancelled = cancelled)
     text = render_title_or_fallback(ctx, template or TITLE_TEMPLATE, data).strip()
     if not text:
         if template:
@@ -2818,6 +2819,7 @@ STATUS_ICONS = {
     "failing": "⚠️",
     "warning": "⚠️",
     "aborted": "🔥",
+    "cancelled": "⛔",
     "running": "🔄",
 }
 
@@ -2827,6 +2829,7 @@ STATUS_LABELS = {
     "failing": "Failing...",
     "warning": "Flagged",
     "aborted": "Aborted",
+    "cancelled": "Cancelled",
     "running": "Running...",
 }
 
@@ -2962,7 +2965,8 @@ def build_invocation_rows(ctx, data, render_ctx, status, links = None, run_date 
         return {"icon": icon, "value": value}
 
     # Row 1: status · date · elapsed.
-    row1 = [_item(STATUS_ICONS.get(status, "🔄"), STATUS_LABELS.get(status, "Running"))]
+    shown = verdict_status(status, cancelled_in(render_ctx))
+    row1 = [_item(STATUS_ICONS.get(shown, "🔄"), STATUS_LABELS.get(shown, "Running"))]
 
     if run_date:
         row1.append(_item("📅", run_date))
@@ -3813,8 +3817,8 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
         # A BES viewer the build reports to that is not the Aspect UI — only set
         # when it differs, so a layout can offer it without duplicating the link.
         "bes_url": distinct_bes_url(links, data),
-        "status_icon": STATUS_ICONS.get(status, "🔄"),
-        "status_label": STATUS_LABELS.get(status, "Running"),
+        "status_icon": STATUS_ICONS.get(verdict_status(status, cancelled_in(render_ctx)), "🔄"),
+        "status_label": STATUS_LABELS.get(verdict_status(status, cancelled_in(render_ctx)), "Running"),
         "elapsed_text": format_elapsed_with_phases(ctx, status),
         "state": compute_invocation_state(data, status),
         "verdict_counts": invocation_state_counts(data, status),
@@ -4524,8 +4528,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
 
         # Mirror of the addressable keys `build_summary_data` exposes, so one
         # template can be written against either slot. See the note there.
-        "status_icon": STATUS_ICONS.get(status, "🔄"),
-        "status_label": STATUS_LABELS.get(status, "Running"),
+        "status_icon": STATUS_ICONS.get(verdict_status(status, cancelled_in(render_ctx)), "🔄"),
+        "status_label": STATUS_LABELS.get(verdict_status(status, cancelled_in(render_ctx)), "Running"),
         "bes_url": distinct_bes_url(links, data),
         "verdict_counts": invocation_state_counts(data, status),
         "cached_tests_sentence": cached_tests_sentence(data),
@@ -5075,6 +5079,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
             target_pattern = target_pattern,
             task_kind = task_kind,
             state_detail = invocation_state_counts(data, status),
+            cancelled = cancelled_in(render_ctx),
         ),
         "summary": summary_text,
         "text": details_text,

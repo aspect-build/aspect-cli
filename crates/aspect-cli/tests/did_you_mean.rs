@@ -151,7 +151,7 @@ fn an_unknown_status_badge_fails_when_the_feature_loads() {
                 &["check"],
             ),
             &format!(
-                r#"{feature} status_badges: "pased" is not a badge; did you mean "passed"? Expected one of aborted, failed, passed, running, warning"#
+                r#"{feature} status_badges: "pased" is not a badge; did you mean "passed"? Expected one of aborted, cancelled, failed, passed, running, warning"#
             ),
         );
     }

@@ -28,7 +28,8 @@ def _notify_impl(ctx: FeatureContext):
     def _post(task_ctx, conclusion):
         if not state["ran"]:
             return
-        title = "aspect %s %s" % (task_ctx.task.kind, "succeeded" if conclusion.exit_code == 0 else "failed")
+        verdict = "cancelled" if conclusion.cancelled else "succeeded" if conclusion.exit_code == 0 else "failed"
+        title = "aspect %s %s" % (task_ctx.task.kind, verdict)
         body = "%s, %ds in Bazel" % (state["status"] or "done", state["wall_ms"] // 1000)
         process = task_ctx.std.process
         if task_ctx.std.env.os() == "macos":

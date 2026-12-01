@@ -36,6 +36,20 @@ Status surfaces flip to the verdict via the task's own terminal
 sends one — an early `exit`, a hard error, a `return` above it — the handle's
 post-task hook sends a terminal update with the runtime's verdict and the
 message the task ended on, so no surface is left on "running".
+
+A run cancelled (Ctrl+C, a signal, or AXL) that fails reads `Cancelled` on
+every surface, as in the verdict: a terminal `failed` or `aborted` update
+carries `cancelled = True`, which surfaces with a cancelled state show
+(GitHub's `cancelled` conclusion, GitLab's `canceled`, the PR comment's ⛔).
+Each terminal update reads whether the run was cancelled as the handle
+dispatches it, and carries that reading to its surfaces. The handle tells
+the runtime, privately (`_TASK_INTERNALS`), when a surface opens and the
+reading each terminal update went out with. As the body ends the runtime
+reads the token again if a surface is still open, which the post-task hook
+then concludes with that reading; otherwise it keeps the last terminal
+update's. The verdict, the task history and `TaskConclusion.cancelled` use
+that reading, so a later cancel changes nothing already sent, and every
+surface agrees with the verdict.
 """
 
 # Record, trait, and emitter sit together here; the `phases` namespace at
@@ -111,6 +125,10 @@ TaskUpdate = record(
     # True iff the producer's final emit. Lets surfaces distinguish live from
     # terminal even when status can't (e.g. `warning`).
     final = field(bool, default = False),
+    # True on a terminal `failed` or `aborted` update of a run that was
+    # cancelled by the time it was sent: the verdict reads `Cancelled`. Set
+    # by the handle, never by a producer; see the module docstring.
+    cancelled = field(bool, default = False),
     # Short one-line terminal summary (`"58/58 passed"`, `"Reformatted 12
     # files"`). Only meaningful when `final = True`; rendered as the bookend's
     # trailing `· <conclusion>`. Each `*_results.axl` exposes
@@ -673,10 +691,50 @@ def _new_surface():
     final update is still owed."""
     return {"opened": False, "kind": "", "final": False}
 
+# The terminal statuses a cancel turns into `Cancelled`.
+_FAILED_FINAL = ("failed", "aborted")
+
+# Only a module loaded from the `@aspect` builtins can get this, and only as
+# it loads; held in a private global, so a task, hook or config can never
+# record a cancel reading of its own.
+_TASK_INTERNALS = __builtins__.task_internals()
+
+def _marked_cancelled(update):
+    """`update` marked `cancelled`. Producers build their own terminal
+    `TaskUpdate` (`ph.dispatch`) and a record's fields are fixed, so the
+    handle marks a copy."""
+    return TaskUpdate(
+        progress = update.progress,
+        status = update.status,
+        kind = update.kind,
+        priority = update.priority,
+        subject = update.subject,
+        phase_change = update.phase_change,
+        final = update.final,
+        cancelled = True,
+        conclusion = update.conclusion,
+        data = update.data,
+    )
+
 def _track_and_dispatch(ctx, surface, update):
     """Record `update` on `surface`, then `_dispatch` it to the task's `Phases`
     handlers. Every update a handle sends goes through here, so the surface
-    record is complete; `_dispatch` alone is the handler-list primitive."""
+    record is complete; `_dispatch` alone is the handler-list primitive.
+
+    The runtime learns that the surface opened and that its first terminal
+    update concluded it, and every terminal update, a repeat included, reads
+    whether the run is cancelled as it goes out and records that reading
+    with the runtime (see the module docstring); a terminal `failed` or
+    `aborted` update of a cancelled run is marked `cancelled`."""
+    if not surface["opened"]:
+        _TASK_INTERNALS.record_surface_opened()
+    if update.final:
+        cancelled = ctx.cancellation.root.cancelled
+        _TASK_INTERNALS.record_terminal_update(cancelled)
+        if not surface["final"]:
+            _TASK_INTERNALS.record_surface_concluded()
+        if cancelled and update.status in _FAILED_FINAL:
+            update = _marked_cancelled(update)
     surface["opened"] = True
     if update.kind:
         surface["kind"] = update.kind
@@ -1112,17 +1170,21 @@ def _new(ctx, data):
             status = "passed"
         text = outcome.message.split("\n")[0] if outcome.message else outcome.text
 
-        # A run the OS (or the task) cancelled: the surfaces have no cancelled
-        # state, so it closes as failed, but says why.
-        ended_early = "Cancelled" if ctx.cancellation.root.cancelled else _ENDED_EARLY[status]
-        _track_and_dispatch(ctx, surface, TaskUpdate(
+        ended_early = "Cancelled" if outcome.cancelled else _ENDED_EARLY[status]
+        update = TaskUpdate(
             kind = surface["kind"],
             status = status,
             final = True,
+            cancelled = outcome.cancelled,
             conclusion = text,
             data = _data,
             progress = ProgressStyles(body = text if text else ended_early),
-        ))
+        )
+
+        # Not `_track_and_dispatch`: `outcome.cancelled` already applies the
+        # runtime's rule, which also leaves out a run an error ended.
+        surface["final"] = True
+        _dispatch(ctx, ctx.traits[Phases], update)
 
     ctx.hooks.post_task(close)
 

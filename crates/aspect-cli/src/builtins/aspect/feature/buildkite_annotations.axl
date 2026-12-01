@@ -7,7 +7,8 @@ sync with the GitHub check-run body.
 
 The annotation style (success / info / warning / error) is mapped from the
 task's terminal status + accumulated counts, so a passing-with-warnings lint
-run shows up yellow rather than green.
+run shows up yellow rather than green, as does a cancelled run that failed,
+which the console draws in the same warning color.
 
 Only runs when `BUILDKITE` env is set — skips silently in local dev.
 
@@ -125,7 +126,7 @@ load(
     "resolve_surface_update",
 )
 load("../private/lib/rate_limit.axl", "usage_footer")
-load("../private/lib/result_text.axl", "severity_for_status")
+load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets")
 load("../private/lib/tips.axl", "SURFACE_BUILDKITE_ANNOTATIONS", "collect_tips_sorted")
 
@@ -413,6 +414,7 @@ def _buildkite_annotations(ctx: FeatureContext):
 
         status = update.status
         final = update.final
+        _state["_cancelled"] = update.cancelled
 
         # A removal latches: re-posting would resurrect what the hook asked to
         # hide, so bail before any further rendering or hook consults.
@@ -475,7 +477,7 @@ def _buildkite_annotations(ctx: FeatureContext):
             "buildkite_annotation",
             status,
             final,
-            severity_for_status(status),
+            severity_for_status(verdict_status(status, update.cancelled)),
             _format_body(out, update.kind, status, task_label = _state.get("_task_label", ""), final = final),
         )
         if decision.action == StatusSurfaceAction("remove"):

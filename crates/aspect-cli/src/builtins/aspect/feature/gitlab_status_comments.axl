@@ -590,6 +590,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
         base["kind"] = ctx.task.kind
         base["name"] = ctx.task.name
         base["status"] = status
+        base["cancelled"] = update.cancelled
         base["ci_run_url"] = ci_run_url
         base["ci_host_label"] = ci_host["label"]
         base["ci_host_icon"] = ci_host["icon"]
@@ -695,8 +696,9 @@ GitlabStatusComments = feature(
             default = {},
             description = "Override badge_key -> badge mapping merged over defaults " +
                           "(failed='❌', warning='⚠️', running='🔄', passed='✅', " +
-                          "aborted='🔥'). Keys are badge keys, not task statuses: a task " +
-                          "still running but already failing takes the `failed` badge. Any " +
+                          "aborted='🔥', cancelled='⛔'). Keys are badge keys, not task statuses: a task " +
+                          "still running but already failing takes the `failed` badge, and a " +
+                          "cancelled run that failed the `cancelled` one. Any " +
                           "other key fails when the feature loads.",
         ),
     } | template_presets.args(),

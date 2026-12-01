@@ -251,9 +251,9 @@ fn task_hooks_methods(registry: &mut MethodsBuilder) {
     /// Run `callable(ctx, conclusion)` after the task body ends, however it
     /// ended: a return, an `exit`, or an error. `conclusion` is the
     /// `TaskConclusion` the runtime resolved (exit code, text, flagged,
-    /// message). Post-task hooks run in registration order, before `ctx.defer`
-    /// callbacks and the closing bookend. A hook that fails is reported as a
-    /// warning and does not change the conclusion.
+    /// message, cancelled). Post-task hooks run in registration order, before
+    /// `ctx.defer` callbacks and the closing bookend. A hook that fails is
+    /// reported as a warning and does not change the conclusion.
     fn post_task<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] callable: Value<'v>,
