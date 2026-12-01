@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aspect-build/aspect-cli/orion/parity/schema/corpus.schema.json",
+  "title": "Orion parity corpus",
+  "description": "Every parity case. crates/orion-parity reads it; the tier-1 entries are written by orion/parity/import/import.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "cases"],
+  "properties": {
+    "version": {"const": 1},
+    "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}}
+  },
+  "$defs": {
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "tier", "source", "languages", "reference", "arguments"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[^/]+(/[^/]+)+$", "description": "<suite>/<case path>, unique."},
+        "tier": {"enum": [1, 2, 3]},
+        "source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fixture"],
+              "properties": {"fixture": {"type": "string", "description": "Fixture directory relative to orion/parity."}}
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo", "commit"],
+              "properties": {"repo": {"type": "string", "pattern": "^https://"}, "commit": {"$ref": "#/$defs/sha"}}
+            }
+          ]
+        },
+        "languages": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "reference": {"type": "string", "minLength": 1, "description": "The reference that settled the expected output, such as gazelle-v2, gazelle-v1 or aspect-gazelle."},
+        "oracle": {"enum": ["tree", "generated_rules"], "default": "tree"},
+        "arguments": {"type": "array", "items": {"type": "string"}},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "holdout": {"type": "boolean", "default": false},
+        "check_stdio": {"type": "boolean", "default": true}
+      }
+    }
+  }
+}

@@ -3217,6 +3217,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion-parity"
+version = "0.0.0-dev"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "owo-colors"
 version = "4.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,361 @@
+//! Running corpus cases through an engine, in parallel, each in its own temporary
+//! copy of the input tree, and the structured result of each case.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::build_file;
+use crate::compare::{self, Mismatch, Shape, is_build_file};
+use crate::corpus::{Case, Source};
+use crate::engine::{Engine, EngineInput};
+use crate::fixture::Fixture;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Fail,
+    /// The case could not be run: an unreadable fixture, or a corpus entry that
+    /// disagrees with it. Counts as not passing.
+    Error,
+}
+
+/// The structured result of one case.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaseResult {
+    pub id: String,
+    pub suite: String,
+    pub languages: Vec<String>,
+    pub reference: String,
+    pub status: Status,
+    /// Gating differences; empty when the case passes.
+    #[serde(default)]
+    pub mismatches: Vec<Mismatch>,
+    /// Whether stdout matched; absent when the case does not check it or did
+    /// not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_match: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_match: Option<bool>,
+    /// Directive names in the case's input BUILD files, sorted and unique.
+    #[serde(default)]
+    pub directives: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub millis: u64,
+}
+
+/// A run's results, as `run` writes them and `ratchet` and `groups` read them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Results {
+    pub engine: String,
+    /// Whether `--suite` or `--case` narrowed the run.
+    pub filtered: bool,
+    /// Sorted by id.
+    pub cases: Vec<CaseResult>,
+}
+
+impl Results {
+    pub fn load(path: &Path) -> Result<Results> {
+        let text = fs::read_to_string(path).with_context(|| {
+            format!("reading {} (run `orion-parity run` first)", path.display())
+        })?;
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)? + "\n")
+            .with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+/// Runs `cases` (tier 1 only) with `engine` on `jobs` threads. Fixture paths
+/// resolve against `parity_dir`.
+pub fn run(
+    engine: &dyn Engine,
+    parity_dir: &Path,
+    cases: &[&Case],
+    jobs: usize,
+) -> Vec<CaseResult> {
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(cases.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(i) else { break };
+                    let result = run_case(engine, parity_dir, case);
+                    results.lock().unwrap().push(result);
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by(|a, b| a.id.cmp(&b.id));
+    results
+}
+
+/// Runs one case. A bad fixture or corpus entry becomes an `error` result; an
+/// engine panic fails the case with a `panic` mismatch.
+pub fn run_case(engine: &dyn Engine, parity_dir: &Path, case: &Case) -> CaseResult {
+    let start = Instant::now();
+    let mut result = CaseResult {
+        id: case.id.clone(),
+        suite: case.suite().to_string(),
+        languages: case.languages.clone(),
+        reference: case.reference.clone(),
+        status: Status::Error,
+        mismatches: Vec::new(),
+        stdout_match: None,
+        stderr_match: None,
+        directives: Vec::new(),
+        error: None,
+        millis: 0,
+    };
+    match try_run_case(engine, parity_dir, case, &mut result) {
+        Ok(()) => {}
+        Err(e) => {
+            result.status = Status::Error;
+            result.error = Some(format!("{e:#}"));
+        }
+    }
+    result.millis = start.elapsed().as_millis() as u64;
+    result
+}
+
+fn try_run_case(
+    engine: &dyn Engine,
+    parity_dir: &Path,
+    case: &Case,
+    result: &mut CaseResult,
+) -> Result<()> {
+    let Source::Fixture { fixture } = &case.source else {
+        bail!("tier-{} repository cases are not generated yet", case.tier);
+    };
+    let fixture = Fixture::load(&parity_dir.join(fixture))?;
+    if fixture.arguments != case.arguments {
+        bail!(
+            "corpus arguments {:?} disagree with the fixture's arguments.txt {:?}; re-run the importer",
+            case.arguments,
+            fixture.arguments
+        );
+    }
+    let mut directives = BTreeSet::new();
+    for (path, content) in &fixture.inputs {
+        if is_build_file(path) {
+            directives.extend(build_file::directives(&String::from_utf8_lossy(content)));
+        }
+    }
+    result.directives = directives.into_iter().collect();
+
+    let tmp = tempfile::Builder::new().prefix("orion-parity-").tempdir()?;
+    // Canonical, so paths an engine prints match the redaction in clean_output.
+    let root: PathBuf = tmp.path().canonicalize()?;
+    fixture.materialize(&root)?;
+    let input = EngineInput {
+        root: &root,
+        arguments: &case.arguments,
+        env: &case.env,
+        languages: &case.languages,
+        reference: &case.reference,
+        oracle: case.oracle,
+    };
+    let out = match std::panic::catch_unwind(AssertUnwindSafe(|| engine.run(&input))) {
+        Ok(out) => out,
+        Err(payload) => {
+            result.status = Status::Fail;
+            result.mismatches = vec![Mismatch {
+                shape: Shape::Panic,
+                path: None,
+                kind: None,
+                attr: Some(panic_message(payload.as_ref())),
+            }];
+            return Ok(());
+        }
+    };
+    let cmp = compare::compare(case, &fixture, &root, &out);
+    result.status = if cmp.mismatches.is_empty() {
+        Status::Pass
+    } else {
+        Status::Fail
+    };
+    result.mismatches = cmp.mismatches;
+    result.stdout_match = cmp.stdout_match;
+    result.stderr_match = cmp.stderr_match;
+    Ok(())
+}
+
+/// The first line of a panic payload, at most 120 characters, so panics with the
+/// same message group together.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let text = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic".to_string());
+    text.lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(120)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::Oracle;
+    use crate::engine::{EngineOutput, StubEngine};
+    use std::collections::BTreeMap;
+
+    fn case(id: &str, fixture: &str, arguments: &[&str]) -> Case {
+        Case {
+            id: id.into(),
+            tier: 1,
+            source: Source::Fixture {
+                fixture: fixture.into(),
+            },
+            languages: vec!["go".into()],
+            reference: "gazelle-v2".into(),
+            oracle: Oracle::Tree,
+            arguments: arguments.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+            tags: vec![],
+            holdout: false,
+            check_stdio: true,
+        }
+    }
+
+    fn write(root: &Path, rel: &str, content: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+
+    /// Writes `name = "<value of NAME in env>"` into BUILD.bazel, so a test can
+    /// see that the engine ran in the temp copy with the case's environment.
+    struct EchoEngine;
+    impl Engine for EchoEngine {
+        fn name(&self) -> &str {
+            "echo"
+        }
+        fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
+            let name = input.env.get("NAME").cloned().unwrap_or_default();
+            fs::write(
+                input.root.join("BUILD.bazel"),
+                format!("x(name = \"{name}\")\n"),
+            )
+            .unwrap();
+            EngineOutput {
+                stdout: format!("ran in {}\n", input.root.display()),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn stub_passes_noop_and_fails_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "fixtures/s/noop/BUILD.bazel.in",
+            "x(name = \"a\")\n",
+        );
+        write(
+            dir.path(),
+            "fixtures/s/noop/BUILD.bazel.out",
+            "x(name = \"a\")\n",
+        );
+        write(
+            dir.path(),
+            "fixtures/s/gen/BUILD.bazel.out",
+            "# gazelle:prefix p\nx(name = \"a\")\n",
+        );
+        write(
+            dir.path(),
+            "fixtures/s/gen/BUILD.bazel.in",
+            "# gazelle:prefix p\n",
+        );
+        let cases = [
+            case("s/noop", "fixtures/s/noop", &[]),
+            case("s/gen", "fixtures/s/gen", &[]),
+        ];
+        let refs: Vec<&Case> = cases.iter().collect();
+        let results = run(&StubEngine, dir.path(), &refs, 4);
+        assert_eq!(
+            results.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["s/gen", "s/noop"]
+        );
+        assert_eq!(results[0].status, Status::Fail);
+        assert_eq!(results[0].directives, vec!["prefix"]);
+        assert_eq!(results[1].status, Status::Pass);
+        assert_eq!(results[1].stdout_match, Some(true));
+    }
+
+    #[test]
+    fn engine_runs_in_a_private_copy_with_the_case_env() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "fixtures/s/a/BUILD.bazel.out",
+            "x(name = \"hello\")\n",
+        );
+        write(
+            dir.path(),
+            "fixtures/s/a/expectedStdout.txt",
+            "ran in %WORKSPACEPATH%\n",
+        );
+        let mut c = case("s/a", "fixtures/s/a", &[]);
+        c.env.insert("NAME".into(), "hello".into());
+        let r = run_case(&EchoEngine, dir.path(), &c);
+        assert_eq!(r.status, Status::Pass, "{r:?}");
+        assert_eq!(r.stdout_match, Some(true));
+        assert!(!dir.path().join("fixtures/s/a/BUILD.bazel").exists());
+    }
+
+    struct PanicEngine;
+    impl Engine for PanicEngine {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        fn run(&self, _input: &EngineInput<'_>) -> EngineOutput {
+            panic!("unsupported directive: go_naming_convention\nmore detail");
+        }
+    }
+
+    #[test]
+    fn engine_panics_fail_the_case_with_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "fixtures/s/a/WORKSPACE", "");
+        let r = run_case(&PanicEngine, dir.path(), &case("s/a", "fixtures/s/a", &[]));
+        assert_eq!(r.status, Status::Fail);
+        assert_eq!(r.mismatches[0].shape, Shape::Panic);
+        assert_eq!(
+            r.mismatches[0].attr.as_deref(),
+            Some("unsupported directive: go_naming_convention")
+        );
+    }
+
+    #[test]
+    fn argument_drift_and_missing_fixtures_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "fixtures/s/a/arguments.txt", "-mode=fix\n");
+        let r = run_case(&StubEngine, dir.path(), &case("s/a", "fixtures/s/a", &[]));
+        assert_eq!(r.status, Status::Error);
+        assert!(r.error.unwrap().contains("arguments"));
+        let r = run_case(&StubEngine, dir.path(), &case("s/b", "fixtures/s/b", &[]));
+        assert_eq!(r.status, Status::Error);
+    }
+}
