@@ -234,7 +234,9 @@ def _resolve(ctx, command: str) -> _Invocation:
 
 def _capture_flags(processor) -> list[str]:
     """The flags a capture asks for (`--isatty`, `--curses=yes`,
-    `--color=yes`); spawn flags, so they follow the rc and win."""
+    `--color=yes`, `--show_progress`, and `--show_progress_rate_limit=0.2`
+    for a console it renders or hides); spawn flags, so they follow the rc
+    and win."""
     if not processor:
         return []
     return list(processor.flags)

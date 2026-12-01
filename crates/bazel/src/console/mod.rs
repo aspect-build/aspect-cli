@@ -102,6 +102,13 @@ pub enum Mode {
     Pty,
 }
 
+/// Bazel's progress redrawn at its default rate, whatever rate the user
+/// set (an rc's `--show_progress_rate_limit=60`): for a console the
+/// CLI renders or hides, whose `[n / m]` a feature reads as progress. One
+/// shown as Bazel wrote it keeps the user's rate, and plain lines show the
+/// status line at it ([`Config::pace_status`]).
+pub const PROGRESS_RATE_FLAG: &str = "--show_progress_rate_limit=0.2";
+
 /// What reaches the destination of a [`Mode::Pty`] console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
@@ -472,7 +479,8 @@ impl Config {
 
     /// The bazel flags the capture needs, to go after the user's: whether it
     /// writes to a terminal, curses for [`Mode::Pty`], `--color=yes` with
-    /// [`Config::colour`], and `--show_progress`.
+    /// [`Config::colour`], `--show_progress`, and, where the console is not
+    /// shown as Bazel wrote it, [`PROGRESS_RATE_FLAG`].
     pub fn bazel_flags(&self) -> Vec<&'static str> {
         let mut flags = match (self.mode, self.pty) {
             (Mode::Pipe, _) => vec!["--isatty=0", "--curses=no"],
@@ -487,7 +495,23 @@ impl Config {
         // after the first action's output would read as output too. The
         // user's flag still decides whether plain lines show it.
         flags.push("--show_progress");
+        if self.mode == Mode::Pty && self.output != Output::AsWritten {
+            flags.push(PROGRESS_RATE_FLAG);
+        }
         flags
+    }
+
+    /// Give Bazel's status line in plain lines no more often than `user`,
+    /// the user's own `--show_progress_rate_limit`, where that is rarer than
+    /// [`Output::Lines`]' own pace: Bazel redraws at [`PROGRESS_RATE_FLAG`]'s
+    /// rate, and what is shown stays at the user's.
+    pub fn pace_status(&mut self, user: Duration) {
+        if let Output::Lines {
+            status_every: Some(every),
+        } = &mut self.output
+        {
+            *every = (*every).max(user);
+        }
     }
 
     /// What the forwarder does past the stages, for
@@ -1434,6 +1458,36 @@ mod tests {
     }
 
     #[test]
+    fn plain_lines_show_the_status_line_at_the_users_rate_where_rarer() {
+        let mut config = Config::new(Mode::Pty, vec![], Style::default());
+        let five = Duration::from_secs(5);
+        config.output = Output::Lines {
+            status_every: Some(five),
+        };
+        config.pace_status(Duration::from_secs(60));
+        assert_eq!(
+            config.output,
+            Output::Lines {
+                status_every: Some(Duration::from_secs(60))
+            }
+        );
+        config.output = Output::Lines {
+            status_every: Some(five),
+        };
+        config.pace_status(Duration::from_millis(200));
+        assert_eq!(
+            config.output,
+            Output::Lines {
+                status_every: Some(five)
+            }
+        );
+        // No status line asked for, and none shown: nothing to pace.
+        config.output = Output::Lines { status_every: None };
+        config.pace_status(Duration::from_secs(60));
+        assert_eq!(config.output, Output::Lines { status_every: None });
+    }
+
+    #[test]
     fn each_mode_has_the_flags_that_fit_it() {
         assert_eq!(Mode::for_destination(true), Mode::Pty);
         assert_eq!(Mode::for_destination(false), Mode::Pipe);
@@ -1453,6 +1507,13 @@ mod tests {
             config.bazel_flags(),
             ["--isatty=1", "--curses=yes", "--show_progress"]
         );
+        // Rendered or hidden, Bazel redraws at its default rate, last so it
+        // wins.
+        for output in [Output::Lines { status_every: None }, Output::Hidden] {
+            config.output = output;
+            assert_eq!(config.bazel_flags().last(), Some(&PROGRESS_RATE_FLAG));
+        }
+        config.output = Output::AsWritten;
         config.pty = false;
         assert_eq!(
             config.bazel_flags(),

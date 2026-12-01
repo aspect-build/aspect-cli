@@ -275,6 +275,24 @@ def _test_screen(ctx):
     folded["panes"] = True
     panes = _visible(render(folded, 160, 40))
     _eq("action timings not replayed for a past run", ("Action timings aren't replayed for past runs" in panes, "Running (0)" in panes), (True, False))
+
+    # A past run's build, folded, counts as the live one does: Bazel's
+    # evaluated count first, the kinds it measured, what it evaluated only;
+    # the bar its progress alone.
+    counted = dict(state, search = new_search())
+    new_build(counted, 0)
+    counted.update(building = True, done_total = (4, 4, False), inv = {"build_finished": struct(exit_code = struct(name = "SUCCESS", code = 0)), "build_metrics": struct(action_summary = struct(
+        actions_executed = 2,
+        runner_count = [struct(name = "total", count = 2), struct(name = "internal", count = 1), struct(name = "darwin-sandbox", count = 1)],
+        action_cache_statistics = struct(hits = 1, misses = 2),
+    ))})
+    end_build(counted, 1000)
+    counted["panes"] = True
+    drawn = _visible(render(counted, 160, 40))
+    _eq("a past run's Results: evaluated, the measured kinds, evaluated only", ("Actions  4 evaluated" in drawn, "1 ran · 1 cache hit (50%)" in drawn, "1 ok" in drawn, "1 action cache" in drawn, "1 evaluated only" in drawn, "unclassified" in drawn), (True, True, True, True, True, False))
+    bar = [r for r in drawn.split("\n") if "█" in r and "actions" in r][0]
+    _eq("its bar the progress alone", ([g for g in "▓▒○┈━─".elems() if g in bar], bar.rstrip(" \r").endswith(" 4 actions")), ([], True))
+    _eq("its folded row the headline's measured kinds", counted["builds"][-1]["actions"][0], "1 ran · 1 cache hit (50%)")
     _eq("no console kept says so", state["log"][-1], "console not kept for this run · aspect history show bbbb2222")
     stopped = past_run(state, _record("ssss0000", "cancelled", cancelled = True))
     _eq("a cancelled run, ■", past_header(dict(state, past = stopped["past"])).startswith(" History · ■"), True)
@@ -782,7 +800,7 @@ def _test_files(ctx):
     going["critical"] = "1.04s"
     going_screen = _visible(render(going, 160, 40))
     _eq("and no critical path yet", "Critical path" in going_screen, False)
-    _eq("its Results and timings both say it is still running, no counts or profile yet", (going_screen.count("Still running (as of ") >= 2, "0 configured" in going_screen, "Bazel's profile" in going_screen), (True, False, False))
+    _eq("its Results and timings both say it is still running, no counts or profile yet", (going_screen.count("Still running (as of ") >= 2, "0 analyzed" in going_screen, "Bazel's profile" in going_screen), (True, False, False))
     earlier = past_run(files, _record("rrrr0002", "running", dir = tmp, bazel = [
         {"command": "build", "ended": "2026-11-21T15:40:00.000Z", "build_events": tmp + "/bazel/1/build_events.binpb", "summary": {"failures": [{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": []}]}},
         {"command": "test", "build_events": tmp + "/bazel/1/build_events.binpb"},

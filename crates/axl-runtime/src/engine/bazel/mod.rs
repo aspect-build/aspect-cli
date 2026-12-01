@@ -56,8 +56,12 @@ use wrappers::ExecLogSink;
 /// hooks return, whose capture flags go after `flags`, so they win. A call
 /// that redirects either stream gets no processing and no flags: Bazel's
 /// output as it wired it. What is shown follows the user's own `--curses`
-/// and `--color` in `flags` (the call's, or an active rc's; with no rc
-/// active, Bazel's own rc files are not read for them), when they gave one.
+/// and `--color` in `flags` for `command` (the call's, or an active rc's,
+/// which the CLI restates as `--default_override` tokens, read as Bazel
+/// takes them; with no rc active, Bazel's own rc files are not read for
+/// them), when they gave one, and plain lines give Bazel's status line no
+/// more often than the user's own `--show_progress_rate_limit` there
+/// (`output::pace_to_user`).
 /// An `output` the call gives is used as it is, its flags appended after
 /// `flags` too (unless the call already carries them), as it was made for
 /// them.
@@ -68,17 +72,22 @@ fn console_for<'v>(
     stderr_free: bool,
     stdout_inherited: bool,
     flags: &mut Vec<String>,
+    command: &str,
     eval: &mut Evaluator<'v, '_, '_>,
 ) -> anyhow::Result<Option<bazel::console::Config>> {
     let from_trait = output::TraitConsole::of(eval);
     let config = match (output, &from_trait) {
-        (Some(config), _) => {
+        (Some(mut config), _) => {
             let extra: Vec<String> = config
                 .bazel_flags()
                 .into_iter()
                 .map(str::to_string)
                 .collect();
-            if !flags.windows(extra.len()).any(|w| w == extra.as_slice()) {
+            let at = flags
+                .windows(extra.len())
+                .position(|w| w == extra.as_slice());
+            output::pace_to_user(&mut config, &flags[..at.unwrap_or(flags.len())], command);
+            if at.is_none() {
                 flags.extend(extra);
             }
             Some(config)
@@ -92,18 +101,20 @@ fn console_for<'v>(
             if stages.is_empty() && t.display != "none" && t.frame.is_empty() {
                 None
             } else {
-                let config = output::processor_config(output::ProcessorSettings {
-                    display: output::DisplayMode::parse(&t.display)?.unless_user_chose(flags),
+                let mut config = output::processor_config(output::ProcessorSettings {
+                    display: output::DisplayMode::parse(&t.display)?
+                        .unless_user_chose(flags, command),
                     stages,
                     colour: None,
-                    show_colour: output::user_choice(flags, "color"),
+                    show_colour: output::user_choice(flags, "color", command),
                     progress: t.progress
-                        && output::user_choice(flags, "show_progress") != Some(false),
+                        && output::user_choice(flags, "show_progress", command) != Some(false),
                     palette: crate::theme::shown(
                         Env::from_eval(eval)?,
-                        output::user_choice(flags, "color"),
+                        output::user_choice(flags, "color", command),
                     ),
                 });
+                output::pace_to_user(&mut config, flags, command);
                 flags.extend(config.bazel_flags().into_iter().map(str::to_string));
                 Some(config)
             }
@@ -763,6 +774,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             stderr.is_none() && stdio.is_none(),
             stdout_inherited,
             &mut resolved_flags,
+            "build",
             eval,
         )?;
         // Bazel's own relative paths are the workspace's it runs in.
@@ -981,6 +993,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             stderr.is_none() && stdio.is_none(),
             stdout_inherited,
             &mut resolved_flags,
+            "test",
             eval,
         )?;
         // Bazel's own relative paths are the workspace's it runs in.

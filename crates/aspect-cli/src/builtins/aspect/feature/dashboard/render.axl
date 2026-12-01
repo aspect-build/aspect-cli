@@ -30,6 +30,7 @@ _fit = term_text.fit
 _link = term_text.link
 _mark_cells = term_text.mark_cells
 _text_width = term_text.text_width
+_thousands = term_text.thousands
 _wrap_line = term_text.wrap_line
 _wrap_words = term_text.wrap_words
 _drawn_width = term_text.drawn_width
@@ -61,7 +62,7 @@ _phase_status = dashboard_actions.phase_status
 _running_actions = dashboard_actions.running_actions
 _slowest_rows = dashboard_actions.slowest_rows
 _slowest_title = dashboard_actions.slowest_title
-_target_rows = dashboard_actions.target_rows
+_count_rows = dashboard_actions.count_rows
 _test_progress = dashboard_actions.test_progress
 _tests_cached_text = dashboard_actions.tests_cached_text
 _tests_text = dashboard_actions.tests_text
@@ -505,24 +506,31 @@ def _top(state: dict, cols: int, rows: int) -> list:
     left_w = cols - right_w
     c = view["counts"]
     built_n, targets_failed, targets_blocked = _target_counts(view)
-    failed = _c("error") if targets_failed else ""
-    tests_failed = _c("error") if c["tests_failed"] else ""
+
+    # What went well green and what failed red, where they count any.
+    built = (_c("success") + _counts("%d built", built_n) + _RESET) if built_n else _counts("%d built", built_n)
+    failed = (_c("error") + _counts("%d failed", targets_failed) + _RESET) if targets_failed else _counts("%d failed", targets_failed)
     blocked_text_ = (_counts(", %d blocked", targets_blocked)) if targets_blocked else ""
     summary = [
-        _counts("Targets  %d configured", c["configured"]),
-        _counts("         %s%d built%s, %s%d failed%s%s", (_c("success"), built_n, _RESET, failed, targets_failed, _RESET, blocked_text_)),
+        _counts("Targets  %d analyzed", c["configured"]),
+        "         " + built + ", " + failed + blocked_text_,
     ] + (["Tests    " + _tests_words(c)] if _has_tests(c) else [])
     wide = max([_text_width(_plain(r)) for r in summary]) <= right_w - 4
     if not wide:
-        # Narrow: the failures first, as what matters is what failed.
-        summary = _target_rows(failed, targets_failed, built_n, targets_blocked, c["configured"], right_w - 4) + ([
-            "Tests   " + " ".join([p for p in [
-                _counts("%s✗%d%s", (tests_failed, c["tests_failed"], _RESET)) if c["tests_failed"] else "",
-                _counts("%s✓%d%s", (_c("success"), c["tests_passed"], _RESET)) if c["tests_passed"] or not (c["tests_failed"] or c.get("tests_flaky") or c.get("tests_skipped")) else "",
-                _counts("%s~%d%s", (_c("warning"), c["tests_flaky"], _RESET)) if c.get("tests_flaky") else "",
-                _counts("⊘%d", c["tests_skipped"]) if c.get("tests_skipped") else "",
-            ] if p]) + _tests_cached_text(c),
-        ] if _has_tests(c) else [])
+        # Narrow: the failures first, as what matters is what failed, in
+        # words as the wide rows have them, flowed onto more rows; a part
+        # of none left out but what was analysed.
+        targets = [("error", targets_failed, "failed"), ("success", built_n, "built"), ("", targets_blocked, "blocked")]
+        summary = _count_rows("Targets", [t for t in targets if t[1]] + [("", c["configured"], "analyzed")], right_w - 4)
+        if _has_tests(c):
+            tests = [("error", c["tests_failed"], "failed")] if c["tests_failed"] else []
+            if c["tests_passed"] or not (c["tests_failed"] or c.get("tests_flaky") or c.get("tests_skipped")):
+                tests.append(("success", c["tests_passed"], "passed"))
+            if c.get("tests_flaky"):
+                tests.append(("warning", c["tests_flaky"], "flaky"))
+            if c.get("tests_skipped"):
+                tests.append(("", c["tests_skipped"], "skipped"))
+            summary += _count_rows("Tests", tests, right_w - 4, _tests_cached_text(c))
 
     # As tall as the most Results rows there can be, for the whole build;
     # the list scrolls in it (`actions_scroll`, the wheel over it), and
@@ -549,15 +557,14 @@ def _top(state: dict, cols: int, rows: int) -> list:
         # A past run's kept events stopped short: its counts are partial.
         summary.append(_c("warning") + _CUT_STREAM + _RESET)
 
-    # The build's actions, one unit with the bar's, its glyphs their keys;
-    # the critical path, of a run still going none yet.
+    # The build's actions, one unit with the bar's. The critical path is
+    # Metrics' alone.
     lead = "Actions  " if wide else "Actions "
     split = _action_split(view)
-    critical = (("Critical path %s" if wide else "Crit %s") % view["critical"]) if view.get("critical") and not running_note else None
 
     # The actions get every row the pane has free; too many for it (a short
-    # terminal): the critical path goes first, then the actions fold to
-    # fewer rows, then the tests' running rows.
+    # terminal): the actions fold to fewer rows, then the tests' running
+    # rows go.
     most = max(1, pane - len(summary) - len(tests_rows))
 
     # Too narrow for a part beside the lead (40 columns): the lead on a
@@ -569,18 +576,16 @@ def _top(state: dict, cols: int, rows: int) -> list:
         actions_rows = _action_results(split, room_now, rows_now, memory = None if split["final"] or view.get("older") else _actions_memory(state, room_now, rows_now, pane))
         if apart and actions_rows:
             actions_rows = [""] + actions_rows
-        wanted = len(summary) + len(actions_rows) + len(tests_rows) + (1 if critical != None else 0)
+        wanted = len(summary) + len(actions_rows) + len(tests_rows)
         if wanted <= pane:
             break
-        if critical != None:
-            critical = None
-        elif most > 1:
+        if most > 1:
             most -= 1
         elif tests_rows:
             tests_rows = []
         else:
             break
-    rest = tests_rows + [(("Actions" if apart else lead) if i == 0 else (" " if apart else " " * len(lead))) + row for i, row in enumerate(actions_rows)] + ([critical] if critical != None else [])
+    rest = tests_rows + [(("Actions" if apart else lead) if i == 0 else (" " if apart else " " * len(lead))) + row for i, row in enumerate(actions_rows)]
     summary = (summary + rest)[:pane]
 
     listed, edge = scrolled_rows(actions, pane, state.get("actions_scroll", 0), 0 if finished or past else running)
@@ -619,8 +624,8 @@ def _top(state: dict, cols: int, rows: int) -> list:
 
 # The Results rows a build may come to have past its targets and tests: the
 # tests running and pending (one or two where the Tests row has no room for
-# them), its actions (as many as its free rows hold: ran, the cache hits,
-# the rest, what runs and is pending) and the critical path.
+# them) and its actions (as many as its free rows hold: the evaluated lead,
+# ran, the cache hits, the rest, what runs and is pending).
 _OPTIONAL_RESULTS = 7
 
 def _actions_memory(state: dict, room: int, rows: int, pane: int) -> dict:
@@ -1087,10 +1092,31 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     lead = rest - _text_width(info) - (1 if info else 0)
     return text + _c("border") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("border") + "─" if info else _c("border")) + "┐" + _RESET
 
+def _targets_configured(build_metrics) -> int:
+    """The targets Bazel configured for the build, as its `Analyzed N
+    targets (…, T targets configured)` line counts them:
+    `target_metrics.targets_configured_not_including_aspects`. Its
+    `targets_configured` also counts each aspect applied and the workspace
+    status where Bazel evaluated it again (`SkyframeBuildView`'s progress
+    receiver counts every action lookup key it evaluates), so it reads one
+    or more past Bazel's line; it stands in only where the other is
+    missing."""
+    metrics = bes_get(build_metrics, "target_metrics")
+    targets = bes_get(metrics, "targets_configured_not_including_aspects", None)
+    if targets == None:
+        targets = bes_get(metrics, "targets_configured", 0)
+    return targets or 0
+
 def metrics_lines(state: dict, width: int = 0) -> list:
     """The Metrics tab, `width` cells wide where given: the build's
     actions (`action_lines`), tests (what a cache served from their
-    results), targets, timing and memory."""
+    results), targets (those analysed for the patterns, as Bazel's
+    `Analyzed N targets` counts them from its `TargetConfigured` events;
+    with `BuildMetrics`, every target configured for the build, from all
+    repositories and once per configuration (`_targets_configured`), and
+    the packages loaded (`package_metrics.packages_loaded`, one over
+    Bazel's line on Bazel 7 where it loads `//external` from `WORKSPACE`);
+    then built, failed and blocked), timing and memory."""
     c = state["counts"]
     bm = state.get("inv", {}).get("build_metrics")
     out = _action_lines(state, width)
@@ -1101,10 +1127,13 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     built_n, _, blocked = _target_counts(state)
     shown, _ = _failure_counts(state)
     out += ["", _c("heading") + "Targets" + _RESET]
-    out.append(_row_of("configured", c["configured"]))
-    out.append(_row_of("built", built_n))
-    out.append(_row_of("failures", shown))
-    out.append(_row_of("blocked", blocked))
+    out.append(_row_of("analyzed", _thousands(c["configured"])))
+    if bm != None:
+        out.append(_row_of("configured", _thousands(_targets_configured(bm))))
+        out.append(_row_of("packages loaded", _thousands(bes_get(bes_get(bm, "package_metrics"), "packages_loaded", 0) or 0)))
+    out.append(_row_of("built", _thousands(built_n)))
+    out.append(_row_of("failures", _thousands(shown)))
+    out.append(_row_of("blocked", _thousands(blocked)))
     timing = bes_get(bm, "timing_metrics")
     out += ["", _c("heading") + "Time" + _RESET]
 

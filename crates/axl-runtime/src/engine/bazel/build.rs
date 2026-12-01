@@ -2790,7 +2790,7 @@ impl Build {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     //! End-to-end coverage of `ctx.bazel.build` via the `basil` fake-bazel
     //! binary, selected per-test via `--scenario=<name>`.
 
@@ -2834,13 +2834,15 @@ mod tests {
     use axl_proto::tools::protos::ExecLogEntry;
     use prost::Message;
 
-    /// Serializes the tests that drive the execution log through basil.
+    /// Serializes the tests that drive the execution log through basil, and
+    /// those that set `BASIL_ARGV_LOG` (`output.rs`'s too).
     ///
     /// They set `BASIL_SERVER_PID`, which is process-wide, so running two at
     /// once would have one clobber the other's daemon stand-in and the loser
     /// would read a dead pid — which is a passing result for some of these tests
     /// and a failing one for others, i.e. flaky either way.
-    static EXECLOG_BASIL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(in crate::engine::bazel) static EXECLOG_BASIL: std::sync::Mutex<()> =
+        std::sync::Mutex::new(());
 
     /// How long the daemon stand-in lives.
     ///

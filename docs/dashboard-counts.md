@@ -9,11 +9,12 @@ AXL paths are under `crates/aspect-cli/src/builtins/aspect/`.
 | File | What it does |
 |---|---|
 | `private/lib/failure_records.axl` | Takes in each build event (`collect_event`): the counts (`count_event`), the failure records (`note_event`) and the root causes (`note_blocked`); and each execution log spawn (`count_spawn`) |
-| `feature/dashboard/actions.axl` | The bar, the Actions and Tests rows, Metrics' actions: `action_split`, `action_parts`, `action_results`, `remainder_words`, `test_progress` |
+| `feature/dashboard/actions.axl` | The bar, the Actions and Tests rows, Metrics' actions: `action_split`, `action_parts`, `action_results`, `build_progress`, `evaluated_count`, `test_progress` |
 | `private/lib/failures.axl` | The failure summary (`failure_summary`) and its entries (`failure_entries`, `entry_text`) |
 | `private/lib/failure_ties.axl` | What of Bazel's console ties to an entry (`console_ties`) |
 | `feature/dashboard.axl` | The hooks that feed them: `build_event`, `exec_log_event`, `output_frame`, `output_end` |
 | `crates/bazel/src/console/report.rs` | `ErrorCollector`, which keeps Bazel's `ERROR:` blocks for the ties |
+| `crates/bazel/src/console/mod.rs`, `crates/axl-runtime/src/engine/bazel/output.rs` | The capture's flags (`Config::bazel_flags`, `PROGRESS_RATE_FLAG`) and plain lines' status pace (`Config::pace_status`, `pace_to_user`) |
 
 ## Inputs
 
@@ -27,7 +28,7 @@ AXL paths are under `crates/aspect-cli/src/builtins/aspect/`.
 | `TestResult` | status, attempt, run and shard, `cached_locally`, `execution_info.cached_remotely`, duration, `test.log` | live, one per attempt |
 | `TestSummary` | `overall_status`, `run_count`, `shard_count` | live, after a test's last attempt |
 | `BuildStarted` | the command (`test` or `coverage` tests), the workspace directory | first |
-| `OptionsParsed` | `cmd_line`: the cache flags and an execution log of the user's own | at the start |
+| `OptionsParsed` | `cmd_line`: an execution log of the user's own (`own_execution_log`) | at the start |
 | `WorkspaceConfig`, `Configuration` | the exec root and each output directory, to find a test's log | at the start |
 | `progress` | its stderr's last `[n / m]` (`bep_progress`) | live; the last one at the end |
 | `BuildFinished` | the exit code's name | at the end |
@@ -48,12 +49,12 @@ test's first in the output tree, at the path its summary gives
 |---|---|
 | `--dashboard:actions=all` (the default) | The CLI adds `--build_event_publish_all_actions` for the task alone (`publish_all_actions_unless_sent_out`) |
 | No Dashboard | The CLI adds no `--build_event_publish_all_actions` (but where `ArtifactUpload` uploads with `upload_build_logs = "all"`), so the failure summary has no successful action's output to read (`_absorb_tails`) |
-| `--dashboard:actions=failed` | Only failed actions' events: while the build runs, what the execution log has not told apart is `unclassified` |
+| `--dashboard:actions=failed` | Only failed actions' events: while the build runs, the Actions rows have the execution log's kinds alone |
+| `--show_progress_rate_limit` | Your own rate, given on the command line or in an rc file (a `--config` one too, read as Bazel takes it), stays what plain lines show Bazel's status line at; the CLI appends `--show_progress_rate_limit=0.2` after it for a console it renders or hides, so the counter it reads stays fresh. The cost is in Bazel's raw log (`bazel/N/console.log` in the task's history): about 3× more counter redraws where you set 60, 1,118 → 3,213 bytes on a 12-second build |
 | `--bes_backend`, or `--remote_cache` or `--remote_executor` without `--experimental_build_event_upload_strategy=local` | Bazel sends the events out itself (`bazel_sends_events_out`), so the CLI does not add the flag: as `failed` |
 | Your own `--build_event_publish_all_actions` | Every action's event, whatever the above say |
 | BES backends the CLI streams to, `--build_event_binary_file` | No change: the runtime keeps the extra events from them unless your own flags ask for every action |
-| `--execution_log_binary_file`, `--execution_log_json_file` | Bazel writes no compact log for the Dashboard (`own_execution_log`; the last value counts, and an empty or false one or the `--no` form clears it): while the build runs only `━ N done`; at the end `runner_count` decides the kinds |
-| `--disk_cache`, `--remote_cache`, `--remote_executor` | Which cache parts show at the end with no hits, dimmed (`cache_kinds`: the last value given, when not empty) |
+| `--execution_log_binary_file`, `--execution_log_json_file` | Bazel writes no compact log for the Dashboard (`own_execution_log`; the last value counts, and an empty or false one or the `--no` form clears it): while the build runs only the evaluated lead and `─ running · pending`; at the end `runner_count` decides the kinds |
 | `--nokeep_going` | Bazel stops at the first failed action or target: `[n / m]` ends short of its total (`─` on the bar), and the tests it did not get to are `skipped` |
 | `--experimental_ui_max_stdouterr_bytes` | The relay cap the action ties expect (`relay_cap`; 0 and -1 included) |
 | `--color=no` | The collector takes an uncoloured `ERROR:` as Bazel's, and output is compared without escapes, as Bazel relays it then |
@@ -63,75 +64,138 @@ test's first in the output tree, at the path its summary gives
 ## The Actions row
 
 The Results pane shows the actions of the build `<` and `>` pick in the
-Metrics and Details tabs, the newest unless one was picked (`build_view`).
-The bar above the panes draws the same parts, and the Metrics tab lists them
-with what makes up each (`action_lines`). Every part is in one unit, Bazel's
-actions.
+Metrics and Details tabs, the newest unless one was picked (`build_view`). A past
+run the History screen shows is replayed from the events its history kept, so
+its builds, folded rows, Results and Metrics count the same way. The critical
+path is Metrics' alone, not a Results row. The
+bar above the panes is the build's progress alone, and the Metrics tab lists the
+same parts as the Actions rows, with what makes up each (`action_lines`). Every
+count is in one unit, Bazel's actions.
 
 ```
-Actions  32 ran · 8,496 cache hits (99%)
-         █ 31 ok · ╳ 1 failed
-         ▒ 8,495 action cache
-         ▓     1 disk cache
-         ░ 31 internal
+Actions  2,138 evaluated · 57 ran · 4 cache hits (7%)
+         56 ok · 1 failed
+         4 action cache
+         1 internal · 2,076 evaluated only
 ```
 
 While the build runs:
 
 ```
-Actions  2 ran · ~832 cache hits (~99%)
-         ─ 1 running · 3,073 pending
-         █ 1 ok · ╳ 1 failed
-         ▒ ~832 action cache
-         ░ 2 internal · 1,379 unclassified
+Actions  4,000 evaluated · 2 ran · 832 cache hits
+         1 ok · 1 failed
+         832 disk cache
+         2 internal
+         1 running · 3,073 pending
 ```
 
-### The total and the hit rate
+### Two sources, kept apart
 
-The Actions headline says `R ran · H cache hits (P%)`, and once the build has
-ended with its `BuildMetrics`, its folded row says the same, shedding as the
-headline does where it is narrow (`rate_text`), and Metrics' done row the action
-count apart from it, `N actions · R ran · H cache hits (P%)`, the count going
-first where it is narrow: the rate is never beside N. The bar's label says only
-`N actions`, its progress (`actions_text`):
+Bazel's `[n / m]` counter is used for two things only: the progress (the bar,
+running and pending) and the one evaluated count. Every kind of work comes from
+what Bazel measured: `BuildMetrics`, the build events and the execution log.
+Nothing is worked out from the gap between the counter and them.
 
-- **N** is the done count of Bazel's last `[n / m]` (`build_progress`): the
-  larger of the last count a `progress` event carried and the last a frame read
-  from the console, since either can miss Bazel's final redraw. For a build
-  Bazel never counted (a BUILD file that does not parse), N is the parts' sum.
+What Bazel's counter counts, measured on Bazel 9.3.3 in a workspace with one
+failing genrule, a chain of 20 genrules depending on it and 30 independent
+genrules:
+
+- **Actions it re-checks and finds unchanged are counted; untouched ones are
+  not.** A warm `--keep_going` rerun shows `[22 / 22]`: the failed action, its
+  20 blocked dependents and 1 internal. Up-to-date actions are in `[n / m]` only
+  when something dirtied them (changed files, a branch switch, a new checkout)
+  and Bazel checked them again (`ExecutionProgressReceiver` counts done every
+  action key its graph evaluates).
+- **Actions blocked by a failure are counted.** The cold run ends at `[52 / 52]`
+  with 32 processes run (30 ran, 2 internal), 1 failed, and the 20 blocked
+  actions never run.
+- **An identical action of another target** makes the second target's action
+  without running it, and it is counted.
+
+The counter is best effort (`UiStateTracker`, `UiEventHandler`, Bazel 9.0.0):
+
+- Its redraws are limited by `--show_progress_rate_limit`. A user's rc can set
+  it high (this repository's own `common:ci` sets 60), so the CLI appends
+  `--show_progress_rate_limit=0.2`, Bazel's default, after the user's flags for
+  a console it renders or hides (`bazel::console::PROGRESS_RATE_FLAG`). Plain
+  lines still give Bazel's status line no more often than the user's own rate
+  (`Config::pace_status`, from the flags before the capture's), and a console
+  shown as Bazel wrote it gets no such flag, so what a user sees does not
+  change.
+- The final redraw at `buildComplete` leaves out the execution progress, so the
+  last `[n / m]` a build draws can fall short of its last count. In practice
+  Bazel drew its final `[n / m]` in every run measured.
+- The closing line's `N total actions` is a different counter
+  (`actionsCompleted`): after failed tests it is lower than `[n / m]` (the `t`
+  fixture ends `[52 / 52]` on 9.3.3 and says `45 total actions`). It is not
+  read.
+
+### Evaluated
+
+The lead, `N evaluated`, is Bazel's done count (`build_progress`,
+`evaluated_count`, `evaluated_text`), with Bazel's total beside it whenever the
+two differ, the pair the bar reads: `8,601 of 8,613 evaluated` while the build
+runs, `8,613 evaluated` once it has finished, and `7,950 of 8,613 evaluated` at
+the end of one that stopped short of its total (a failure without
+`--keep_going`, a cancel), which shows the actions that never ran without a row
+of their own. The done count is, while the build runs, its status line's; once
+it has ended, the largest count seen, of the last a `progress` event carried
+(`bep_done_total`) and the last a frame read from the console, since either can
+miss the last redraw. A build Bazel never counted (a BUILD file that does not
+parse) has the measured kinds' sum.
+
+While the build runs, Bazel's counter can lag the events far behind, its total
+too: on 9.3.3 a fan-out of 200 genrules showed `[1 / 2]` with 100 already
+reported ran, and `[117 / 202]` against 123 ran later on. So one count drives
+the bar, its label, the lead and what is pending (`_reported`): the shown done
+count is the larger of the counter's and the kinds reported, the shown total
+at least that and what is running, and pending the rest, never below 0. The
+lead has no `≥` then, and done, running and pending add up to the total the
+bar's label says (`101 of 102 actions`, `1 running`; the lead `101 of 102
+evaluated`). The final screen keeps the counter's last `[n / m]`.
+
+Where the kinds Bazel measured add up to more than its count at the end (the
+counter missed its tail, or a Bazel 7 or 8 runfiles middleman, see
+[Known limits](#known-limits)), the lead is their sum, `≥2,140 evaluated`, with
+no total, and nothing is evaluated only. The bar's label stays Bazel's count.
+
+The lead shares the headline's row where both fit, else it has a row of its own
+above it. Narrow, a pair sheds ` evaluated` before its counts go to thousands
+(`8,601 of 8,613`, then `8.6k of 8.6k`); a count alone goes to thousands
+(`8.5k evaluated`) and, where even that is wider than the row, alone (`8.5k`).
+On a terminal too short for both it is the last part to go before failed.
+Metrics' evaluated row says the same pair (`evaluated  7,950 of 8,613 actions`).
+
+### The headline and the hit rate
+
+The headline after the lead is `R ran · H cache hits (P%)` (`_headline`), and
+once the build has ended with its `BuildMetrics`, its folded row says the same,
+shedding as the headline does where it is narrow (`rate_text`), and Metrics'
+evaluated row the count apart from it, `N actions · R ran · H cache hits (P%)`:
+
+- **R** is ok and failed.
 - **H** is `local + disk + remote` (`hit_count`).
-- **P** is the cache hit rate, H / (ran + H), `ran` being ok and failed, to the
-  nearest whole percent, but 1 for any hit and 99 while anything ran, so only
-  none says 0% and only nothing run says 100% (`hit_percent`): `7 ran · 10 cache
-  hits (59%)`. The rest of N, `internal`, the `○` actions and `unclassified`, is
-  in neither term. Live it is the same on the live counts, `~` while the hits
-  are an estimate.
-
-While the build runs the label is `3,830 of 8,563 actions`, with `+` after the
-total while Bazel is still analysing and may find more; with the bar not drawn,
-the header says `3,830 of 8,563 actions done` (`phase_status`). At the end the
-bar's label (not the header) keeps the `N of T actions` form, `53 of 60
-actions`, only where Bazel's done count stopped short of its total; otherwise it
-says `53 actions`. A build that ended without `BuildMetrics` has no hit rate:
-its bar says `3,830 of 8,563 actions done`, its folded row `3,830 actions`.
+- **P** is the cache hit rate, H / (R + H), to the nearest whole percent, but 1
+  for any hit and 99 while anything ran, so only none says 0% and only nothing
+  run says 100% (`hit_percent`): `7 ran · 10 cache hits (59%)`. `internal`,
+  `other` and what was evaluated only are in neither term. While the build
+  runs it is of the hits seen so far, the disk and remote caches' (`15 ran ·
+  5,599 cache hits (99%)`); the action cache's hits come with `BuildMetrics`,
+  and at the end it is recomputed with them.
 
 ### The parts
 
-The live column is for a build with every action's events; the next section
-says what changes without them.
-
-| Part | Glyph | At the end (`final`) | While the build runs |
-|---|---|---|---|
-| `ok` | `█` | Executed actions that succeeded: the execution log's actions any spawn of which ran (`log_kinds`); without the log, the spawns of every `runner_count` runner but the caches, `internal` and `total`, capped so that `ok`, `disk` and `remote` together never pass the executed actions that are not internal | Successful actions with a command line, but those the log says a cache served |
-| `failed` | `╳` | Every action the events say failed (`action_failures`), a test's own `TestRunner` too | The same |
-| `local` (`action cache`) | `▒` | `action_cache_statistics.hits` (the `action cache hit` runner when there are no statistics) | `~N`, an estimate: Bazel's done count past every event, once that gap has aged |
-| `disk` | `▓` | The log's actions a disk cache served every spawn of; without the log, the `disk cache hit` runner | The log's |
-| `remote` | `▓` | The same for a remote cache (a remote executor's cached result too); without the log, every other `… cache hit` runner | The log's |
-| `up to date` or `skipped` | `○` | N less every other part | Not shown |
-| `internal` | `░` | `runner_count`'s `internal`, less the failed actions Bazel counted there | Successful actions with no command line |
-| `unclassified` | none (`┈` on the bar) | Without the log: the executed actions that are not internal and that no runner accounts for (the split's `other`), what remains of the live `unclassified` that Bazel's counts didn't attribute. Rare | Done, but no event or log entry has said how yet, ran or a cache hit; it settles into the kinds as Bazel reports them |
-| `running`, `pending` | `─` | Not shown | What runs now (`running_count`, at most what is not done) and the rest of the total |
-| `done` | `━` | Not shown | The whole done count, with an execution log of your own |
+| Part | At the end (`final`) | While the build runs |
+|---|---|---|
+| `ok` | Executed actions that succeeded: the execution log's actions any spawn of which ran (`log_kinds`); without the log, the spawns of every `runner_count` runner but the caches, `internal` and `total`, capped so that `ok`, `disk` and `remote` together never pass the executed actions that are not internal | Successful actions with a command line, but those the log says a cache served |
+| `failed` | Every action the events say failed (`action_failures`), a test's own `TestRunner` too | The same, with every action's events |
+| `local` (`action cache`) | `action_cache_statistics.hits` (the `action cache hit` runner when there are no statistics) | Not shown: Bazel reports none |
+| `disk` | The log's actions a disk cache served every spawn of; without the log, the `disk cache hit` runner | The log's |
+| `remote` | The same for a remote cache (a remote executor's cached result too); without the log, every other `… cache hit` runner | The log's |
+| `internal` | `runner_count`'s `internal`, less the failed actions Bazel counted there | Successful actions with no command line |
+| `other` | Without the log: the executed actions that are not internal and that no runner accounts for. Rare | Not shown |
+| `evaluated only` | The evaluated count less every part above | Not shown |
+| `running`, `pending` | Not shown | What runs now (`running_count`, at most what is not done) and the rest of the shown total, never below 0 |
 
 Each failed action counts once, as `failed`:
 
@@ -145,92 +209,74 @@ Each failed action counts once, as `failed`:
   `test.log`). Without it, the failures not taken from `internal` come out of
   `ok`, then `disk`, then `remote`.
 
-The rows start with a headline, `R ran · H cache hits (P%)` (`_headline`): what
-ran (ok and failed) and what a cache gave, from the split, a count of none left
-out, one hit `1 cache hit`; `P` is `hit_percent`, and live, with the action
-cache estimated, the hits and their share are `~` and muted (`~832 cache hits
-(~99%)`). While the build runs, `─ N running · M pending` is the second row.
-Then `█ ok · ╳ failed` on a row, a row for each cache kind with hits (one kind
-too) with its own glyph and its count right-aligned with the others'
-(`_cache_rows`: `▒ 8,495 action cache`, `▓     1 disk cache`, `▓ 1,204 remote
-cache`), then `○`, `░` and `unclassified` (muted, no glyph, live and at the
-end alike), as many to a row as fit. Every row starts at the value's column;
-there is no lead-in and no indented row. With nothing that ran or hit, the first
-row is whichever parts there are. Where the rows are too wide, the headline
-sheds `(P%)`, then `cache ` (`32 ran · 8,496 hits`), then, the last resort
-before a part goes, counts go to thousands; a row of parts too wide flows a part
-to a row. Where that is not enough, or there are too few rows, parts go in
-`_DROP_ORDER` (what counts nothing, `internal`, `pending`, then the cache rows
-fold into the headline's total, then the hits go from it, `running`,
-`unclassified`, `ok` with the headline's what ran, `skipped`); `failed` never
-goes, and no part is cut but one wider than a whole row. The headline goes a
-piece to a row only where even its shortest form is wider than the row and
-nothing under the cache rows (`○`, `░`, `unclassified`) is left, so never while
-a part such as `○ skipped` could stay by the hits going.
+The rows are the lead and the headline, then `ok · failed` on a row, a row for
+each cache kind with hits (one kind too) with its count right-aligned with the
+others' (`_cache_rows`: `8,495 action cache`, `    1 disk cache`, `1,204 remote
+cache`), then `internal`, `other` and `evaluated only`, as many to a row as fit,
+and while the build runs, `N running · M pending` last. No part has a glyph: the
+bar keys no kinds, and the words say what each count is. What went well is green
+and what failed red, where they count any (`36 ok`, `1 failed`), as the Targets
+row draws `built` and `failed` and the Tests row `passed` and `failed`; `0
+failed` is plain, and `other` muted. Every row starts at the value's column
+(the cache rows' counts aligned within it); there is no lead-in. Where the rows
+are too wide, the headline sheds `(P%)`, then `cache ` (`32 ran · 8,496 hits`),
+then, the last resort before a part goes, counts go to thousands; a row of parts
+too wide flows a part to a row. Where that is not enough, or
+there are too few rows, parts go in `_DROP_ORDER` (what counts nothing,
+`internal`, `pending`, then the cache rows fold into the headline's total, then
+the hits go from it, `running`, `other`, `ok` with the headline's what ran,
+`evaluated only`, then the lead); `failed` never goes, and no part is cut but one
+wider than a whole row. The headline goes a piece to a row only where even its
+shortest form is wider than the row and nothing under the cache rows is left.
 
-Parts that add up to more than N are shown as counted, never cut to fit, and
-`○` is then 0. [Known limits](#known-limits) says when that happens.
+### `evaluated only`
 
-### The `○` actions
-
-`○` is what Bazel's `[n / m]` counts done that it neither ran nor checked
-against a cache: actions up to date in its memory, which
-`ExecutionProgressReceiver` counts done as it evaluates them and no event or
-metric counts, and actions an identical action of another target made. It is N
-less every other part, so it has a count only from `BuildMetrics`, at the end.
-
-Its words come from the build's outcome (`remainder_words`):
-
-| Outcome | Words | Why |
-|---|---|---|
-| `BuildFinished` says `SUCCESS`, `TESTS_FAILED` or `NO_TESTS_FOUND` | `up to date` | Nothing but tests failed, and a failed test holds back no other action |
-| `BuildFinished` says any other code | `skipped` | Actions whose input failed can be among them, and nothing Bazel publishes tells them apart |
-| `BuildMetrics` came but no `BuildFinished` | `skipped` once a target failed (its build, analysis or loading) or an action other than a `TestRunner` failed, else `up to date` | The failures seen as the build ran |
-
-`remainder_words` reads the third rule while the build runs too (a failure seen
-stays seen, so its words change at most once), but no part draws `○` before the
-end. The `?` overlay gives both words' lines (`_REMAINDER_LEGEND`) and the
-Bazel 7 and 8 note (`_REMAINDER_NOTE`).
+`evaluated only` is what Bazel evaluated past every kind it measured: evaluated by Bazel but
+neither run, taken from a cache, nor internal. Typically, actions it checked
+again and found unchanged, actions a failure blocked, and actions an identical
+action of another target made; on Bazel 7 and 8 also a few internal actions
+those versions don't count as internal (see [Known limits](#known-limits)).
+Nothing Bazel publishes tells them apart, so it says `evaluated only` whatever
+the outcome. It is a remainder, never a count of its own: it has a count only
+from `BuildMetrics`, at the end, and none while the build runs, when the
+action cache's hits are not yet known.
 
 ### Live, and at the end
 
-While the build runs, every number is what has arrived so far:
+While the build runs, every part is what has been reported so far (`_reported`):
 
-- **The total** grows while Bazel analyses (`+`) and as it walks the graph.
-- **With every action's events** (`_published_split`), each successful action
-  with a command line is `ok` until the execution log says a cache served every
-  spawn of it, so `ok` can drop as `disk` and `remote` rise. Events ahead of
-  Bazel's count come out of `ok`.
-- **The gap** between Bazel's done count and the events seen is the action
-  cache's (`~N action cache hits`, an estimate, after a failure too) only once
-  it has outlasted the count it opened at (`settled`, set by `note_progress`
-  each time the count moves): Bazel's count can lead the events by a frame. A
-  younger gap is `unclassified`.
-- **Without every action's events,** `ok`, `disk` and `remote` are the
-  execution log's kinds, at most the done count; a failed action's spawn counts
-  as `ok`, and the rest is `unclassified`. The failures come apart at the end.
-- **With an execution log of your own,** only `━ N done`, and what runs and is
+- **With every action's events,** each successful action with a command line is
+  `ok` until the execution log says a cache served every spawn of it, so `ok`
+  can drop as `disk` and `remote` rise.
+- **Without every action's events,** `ok`, `disk` and `remote` are the execution
+  log's kinds; a failed action's spawn counts as `ok`, and the failures come
+  apart at the end.
+- **With an execution log of your own,** only the lead, and what runs and is
   pending.
-- **`─ N running · M pending`:** running is the larger of the rows Bazel lists
-  and the `N running` on its status line, at most what is not done; pending is
-  the rest of the total.
+- **Either can lead Bazel's count, often far;** they are shown as reported,
+  and the shown done count is the larger of the counter's and their sum.
+- **`N running · M pending`:** running is the larger of the rows Bazel lists
+  and the `N running` on its status line; the shown total is at least the
+  shown done count and that, and pending is the rest of it.
 
-A live part shown once (`unclassified`, `running`, `pending`, `internal`) keeps
-its place at 0 (`0 unclassified`), and a part's width only grows, while the
-pane grows no bigger (`_actions_memory`), so parts don't come and go as counts
-move. At the end, `BuildMetrics` replaces all of it with the exact split above:
-the estimated action cache becomes its hits, and what was `unclassified` falls
-into its kind or into `○`.
+A live part shown once (`running`, `pending`, `internal`) keeps its place at 0,
+and a part's width only grows, while the pane grows no bigger
+(`_actions_memory`), so parts don't come and go as counts move. At the end,
+`BuildMetrics` replaces all of it with the split above. A build that ended
+without `BuildMetrics` keeps what was reported, with no remainder.
 
 ### The bar
 
-The bar draws a segment of each part, in the order `█`, `▓`, `▒`, `░`, `╳`, `○`,
-`┈` (the unclassified, live and at the end), then `─` for what is not done
-(`action_bar`), each in proportion to its count and every part given at least a
-cell while one can be spared. The bar is the actions' progress alone: a build
-that failed with nothing left undone, a test failure, is a full bar, its failure
-in the header, the Tests row and Failures. With an execution log of your own,
-the done count is one `━` segment until the build ends.
+The bar is Bazel's progress alone (`action_bar`), solid: `█` for its done count,
+in the theme's `progress` role (blue in the `aspect` and `high-contrast` themes,
+light and dark; the `ansi` theme's cyan, the `colorblind` theme's teal), then
+`░` in the `muted` role for the rest of its total, in proportion
+(`███████████████████████████████░░ 8,591 of 8,613 actions`). The glyphs alone
+tell done from not done where no colour is drawn (`NO_COLOR`, the `mono`
+theme). It has no kinds; the Actions rows tell those. Its label is `3,830 of 8,563 actions` while
+the build runs (`+` while Bazel analyses), and at the end `2,138 actions`, the
+largest count seen, or `53 of 60 actions` where the count stopped short of
+Bazel's total. Before Bazel counts, it says what Bazel is doing.
 
 ### Metrics' Actions table
 
@@ -240,21 +286,18 @@ with what makes it up a level in and every count in one column
 
 ```
 Actions
-  done                    8,555 actions · 32 ran · 8,467 cache hits (99%)
-  █ ok                          31
-      darwin-sandbox            31
-  ╳ failed                      1
-      darwin-sandbox            1
-  ▒ action cache                8,465
-      misses                    90
-        digest mismatch         87
-        unconditional execution 2
-        not cached              1
-  ▓ disk cache                  2
-  ░ internal                    56
-      RunfilesTree              29
-      RepoMappingManifest       25
-      other                     1
+  evaluated               8,555 actions · 32 ran · 8,467 cache hits (99%)
+  ok                      31
+    darwin-sandbox        31
+  failed                  1
+    darwin-sandbox        1
+  action cache            8,465
+    misses                90
+      digest mismatch     87
+  disk cache              2
+  internal                56
+    RunfilesTree          29
+    other                 1
 ```
 
 - **`ok`:** its runners' spawns, a number each, `runner_count`'s at the end
@@ -269,11 +312,48 @@ Actions
   they are another number (`from 4 spawns`); by runner where a cache has several.
 - **`internal`:** `action_data`'s internal mnemonics, then, where they sum to
   less, the rest as `other`.
+- **`other`:** `executed, in no runner of Bazel's counts` under it.
+- **`evaluated only`:** last, at the end.
+
+While the build runs, the evaluated row reads `3,830 of 8,563`, the bar's shown
+counts.
+
+## The Targets rows
+
+Results says `Targets  192 analyzed`, the targets Bazel analysed for the
+patterns given, as its `Analyzed N targets` line counts them: its
+`TargetConfigured` events, each once. Under it, `built`, `failed` and `blocked`.
+Metrics' Targets section lists `analyzed`, then, once `BuildMetrics` has come,
+`configured` (every target analysed for the build, from all repositories, once
+per configuration, source files included; `58,335` for `192 analyzed` is
+ordinary) and `packages loaded` (`package_metrics.packages_loaded`), then
+`built`, `failures` and `blocked`.
+
+`configured` is `target_metrics.targets_configured_not_including_aspects`, the
+number Bazel prints on its `Analyzed N targets (…, T targets configured)` line:
+it equals `T` in every recorded fixture on 7.7.3, 8.9.0 and 9.3.3. The other
+field, `targets_configured`, counts every action lookup key Bazel's analysis
+evaluated (`SkyframeBuildView`'s progress receiver: configured targets, each
+aspect applied, and the workspace status where Bazel evaluated it again), so it
+reads one more where the workspace status was evaluated (every 7.7.3 and 8.9.0
+fixture; `212` for `211 targets configured`) and more again by the aspects
+(`841` for `835 targets configured` and 6 aspect applications). It stands in
+only where the other is missing.
+
+`packages loaded` is `package_metrics.packages_loaded`, Bazel's
+`PackageManagerStatistics`. It equals the `P packages loaded` of Bazel's line in
+every recorded fixture, but on Bazel 7 it can read one over: 7's
+`PackageFunction` counts the `//external` package the `WORKSPACE` file makes as
+successfully loaded, without telling the progress receiver the line reads (`94
+packages loaded` against `95` on 7.7.3 with `WORKSPACE` enabled). No field in
+the events carries the line's own number.
+
+The `?` overlay says what `analyzed` and `configured` count.
 
 ## The Tests row
 
 ```
-Tests    2 passed, 4 failed (2 cached) · ─ 1 running · 3 pending
+Tests    2 passed, 4 failed (2 cached) · 1 running · 3 pending
 ```
 
 | Count | From |
@@ -285,10 +365,14 @@ Tests    2 passed, 4 failed (2 cached) · ─ 1 running · 3 pending
 | cached | Test targets with a summary every `TestResult` of which says `cached_locally` or `cached_remotely`, at most passed + failed + flaky (`tests_cached_text`) |
 
 A count of 0 is left out (`0 passed` before any test finished), and the row is
-hidden for a build with no test targets and no results. A narrow pane writes
-`Tests   ✗4 ✓2 ~1 ⊘1 (2 cached)`.
+hidden for a build with no test targets and no results. `passed` is green and
+`failed` red where they count any. A narrow pane writes the same words, failures
+first, flowed onto more rows (`count_rows`: `Tests   4 failed · 2 passed`, `1
+flaky · 1 skipped (2 cached)`), as its Targets row does (`Targets 1 failed · 195
+built`, a part of none left out but what was analysed), the label on a row of
+its own where a part is wider than the room beside it.
 
-While a `test` or `coverage` build runs, `─ N running · M pending` follows
+While a `test` or `coverage` build runs, `N running · M pending` follows
 (`test_progress`):
 
 - **running:** test targets with a `Testing //t:a …` row in Bazel's running
@@ -492,8 +576,9 @@ untaken, as Bazel lists an option set twice that takes one value once.
 middleman they evaluate out of `[n / m]`, but count it among the action cache's
 hits, or, when it ran, among `internal`, with no count of either per mnemonic.
 So `local` (or `internal`) includes one for each test or binary target Bazel
-checked again, and the parts add up to more than N. Bazel 9.3.3 counts every
-case below right.
+checked again, and the parts add up to more than N: the lead then reads `≥` and
+their sum, with nothing evaluated only. Bazel 9.3.3 counts every case below
+right.
 
 | Trigger | Bazel 8.9.0 | Bazel 7.7.3 |
 |---|---|---|
@@ -504,24 +589,29 @@ case below right.
 **Internal actions on Bazel 7 and 8.** Their `runner_count` runners, spawns and
 `internal` together, add up to `actions_executed`, so where some actions have
 more than one spawn, `internal` falls short by as many, and those internal
-actions are in `○`. A cold `test` of the same targets ends with `○ 8` on 7.7.3
-and 8.9.0, whose runners add up to their 58 and 52 executed actions, and with no
-`○` on 9.3.3, whose runners add up to 73 for 62 executed, 37 of them internal.
-The `?` overlay says so (`_REMAINDER_NOTE`).
+actions are evaluated only. A cold `test` of the same targets ends with `8
+evaluated only` on 7.7.3 and 8.9.0, whose runners add up to their 58 and 52
+executed actions, and with none on 9.3.3, whose runners add up to 73 for 62 executed, 37 of them internal.
+The `?` overlay says so (`_ACTIONS_KEY`).
 
-**Actions up to date in memory have no part of their own,** on any version: they
-share `○` with actions an identical action made, and once something but a test
-has failed, with actions whose input failed. Bazel 7 publishes no
-`build_graph_metrics`. On Bazel 8 and 9, `n - built - cleaned` matches them on a
-warm rerun (`[62 / 62]`, 10 built, 3 cleaned: 49) but not after `--nokeep_going`
-or across new targets, and a Bazel 8 `test` build has more built than `[n / m]`
-counts (58 of `[52 / 52]`), so the split does not use them.
+**`evaluated only` has no parts of its own,** on any version: actions Bazel found
+unchanged, made by an identical action, or blocked by a failure are all
+`evaluated only`. Bazel 7 publishes no `build_graph_metrics`. On Bazel 8 and 9,
+`n - built - cleaned` matches the unchanged ones on a warm rerun (`[62 / 62]`,
+10 built, 3 cleaned: 49) but not after `--nokeep_going` or across new targets,
+and a Bazel 8 `test` build has more built than `[n / m]` counts (58 of
+`[52 / 52]`), so the split does not use them.
 
-**A test Bazel fails itself makes `○` say `skipped`.** Bazel exits
-`BUILD_FAILURE`, not `TESTS_FAILED`, so the `○` part says `skipped` though its
-actions are up to date: `○ 49 skipped` of `[62 / 62]` on a warm 9.3.3 rerun with
-a sharded test whose runner ignores sharding. `skipped` holds everything
-`up to date` does, so it is kept, with no test-only rule.
+**Live disk and remote hits count as `ok` until the end on Bazel 9.3.3.** The
+compact execution log reaches the CLI only when the build ends there, so while it
+runs every action that spawned is `ok`, a cache hit among them, and the headline's
+hits are too few. `BuildMetrics` and the drained log put them right at the end.
+
+**Bazel's counter can miss its tail.** It is best effort, and its last redraw
+leaves out the execution progress, so a build whose last `[n / m]` was never
+drawn reads short: its bar's label and evaluated count are the last seen, and
+where its measured kinds outnumber that, the lead says `≥` their sum. Bazel drew
+its final `[n / m]` in every run measured.
 
 **A failed action whose spawn created its first output** is keyed in the
 execution log by that file's id, not its path, so it can't be matched to its
@@ -551,8 +641,9 @@ mapping` is listed, the mark after it.
 |---|---|
 | `aspect dev test-failure-replay` (`feature/failure_replay_test.axl`) | Every recorded failure through the summary and the Failures tab, against its golden; the counts and the parts' sum |
 | `aspect dev test-failures` (`private/lib/failures_test.axl`) | One synthetic case per record, tie and entry rule |
-| `aspect dev test-dashboard-actions` (`feature/dashboard/actions_test.axl`) | The split, the parts, the `○` words, the hit rate, the bar and the `?` overlay, against real Bazel 9.3.3 builds' `BuildMetrics` (`_REAL`) and live event sequences; every row as wide as the screen from 40 to 200 columns |
+| `aspect dev test-dashboard-actions` (`feature/dashboard/actions_test.axl`) | The split, the evaluated count (`build_progress`, `evaluated_count`), the parts and evaluated only, the hit rate, the bar, the Targets rows and the `?` overlay, against real Bazel 9.3.3 builds' `BuildMetrics` (`_REAL`) and live event sequences; every row as wide as the screen from 40 to 200 columns |
 | `aspect dev test-dashboard` (`feature/dashboard_test.axl`) | Layout, keys and golden frames (`crates/aspect-cli/tests/testdata/dashboard`) |
+| `aspect dev test-bazel-console`, `cargo test -p axl-runtime`, `cargo test -p bazel` | The capture's `--show_progress_rate_limit=0.2` after the user's flags, none for a console shown as Bazel wrote it, and plain lines paced to the user's rate |
 
 CI runs every `aspect dev test-*` suite through `tools/run-axl-suites.sh`, and
 `test-dashboard` and `test-failure-replay` again with `CLICOLOR_FORCE=1`.
@@ -571,8 +662,10 @@ requires:
 - the summary's `Failures (N)`, the tab's `✗` rows and the entries to agree;
 - the summary's other errors and the tab's `!` rows to agree;
 - a passing build to have no failures;
-- the actions' parts to add up to Bazel's last `[n / m]`, never more or less,
-  where the recording has `BuildMetrics`.
+- the actions' measured kinds and what was evaluated only to add up to Bazel's
+  last `[n / m]`, never less, and never more but on Bazel 7 and 8 (the runfiles
+  middleman, the lead then `≥` their sum), where the recording has
+  `BuildMetrics`.
 
 Each recording runs after `bazel clean` with `--disk_cache=`, so its actions run
 again; the recordings keep no execution log, so the split there is

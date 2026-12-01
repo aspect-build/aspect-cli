@@ -13,7 +13,9 @@ as the build event hooks see it, then `failure_summary` reads the console
 and the logs as it reads the history's copies, and `failure_rows` draws
 the Failures tab with every row's excerpt; the summary, the tab and the
 counts must agree on the failures and on Bazel's other errors, a passing
-build's too, and the actions' parts must add up to Bazel's last `[n / m]`.
+build's too, and the actions' measured kinds and what was evaluated only
+must add up to Bazel's last `[n / m]` (the kinds past it only on Bazel 7
+and 8).
 Placeholders stand for the recording's paths: `${FIXTURE}` for the case's
 folder and `${OUTPUT_BASE}` for the files the events name, so the goldens
 hold no path of this machine. `--update` rewrites the
@@ -82,8 +84,9 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
     raw = fs.read_to_string(folder + "/" + prefix + ".console") if fs.exists(folder + "/" + prefix + ".console") else ""
     state.update(building = False, ended = True, collected_errors = bazel.output._collected_errors(raw, stdout = prefix.endswith(".merged")))
 
-    # Bazel's last `[n / m]`, as the Dashboard's last frame notes it.
-    last = bep_progress(raw)
+    # Bazel's last `[n / m]`, as the Dashboard's last frame notes it: each
+    # of the pty's lines (CRLF) as Bazel last drew it.
+    last = bep_progress(raw.replace("\r\n", "\n"))
     if last:
         state["done_total"] = (last[0], last[1], False)
     if ctx.args.blocks:
@@ -118,15 +121,20 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
     if code == 0 and (title or tabbed):
         fail("%s/%s: a passing build has failures" % (case, prefix))
 
-    # The actions' parts add up to Bazel's own done count, its last
-    # `[n / m]`: never more, never less.
+    # The actions' measured kinds and what was evaluated only add up to
+    # Bazel's own done count, its last `[n / m]`: never less, and never
+    # more but on Bazel 7 and 8, which leave a runfiles middleman they count
+    # among the hits out of `[n / m]` (docs/dashboard-counts.md, Known
+    # limits).
     split = action_split(dict(state, building = False))
     if split["final"]:
         parts = 0
-        for key in ("ran", "local", "disk", "remote", "internal", "failed", "other", "skipped", "unclassified"):
+        for key in ("ran", "local", "disk", "remote", "internal", "failed", "other", "evaluated_only"):
             parts += split[key]
-        if parts != split["done"]:
+        if parts < split["done"] or (parts > split["done"] and prefix.startswith("9.")):
             fail("%s/%s: the actions' parts add up to %d of %d" % (case, prefix, parts, split["done"]))
+        if dashboard_actions.evaluated_count(split) != (max(parts, split["done"]), parts > split["done"]):
+            fail("%s/%s: %r evaluated for %d parts of %d" % (case, prefix, dashboard_actions.evaluated_count(split), parts, split["done"]))
     return "\n".join([l.replace(files, "${OUTPUT_BASE}") for l in out]) + "\n"
 
 def _prefixes(names: list) -> list:
