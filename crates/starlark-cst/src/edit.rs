@@ -19,7 +19,7 @@ impl Expr {
     /// A string literal; the printer chooses its quoting.
     pub fn string(value: impl Into<String>) -> Expr {
         Expr::String(Box::new(StringExpr {
-            value: value.into(),
+            value: value.into().into_bytes(),
             ..StringExpr::default()
         }))
     }

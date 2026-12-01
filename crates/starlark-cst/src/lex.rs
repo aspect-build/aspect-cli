@@ -53,7 +53,7 @@ pub(crate) struct Token {
     /// The token as written (for a comment, without the newline).
     pub tok: String,
     /// The decoded value of a string token.
-    pub str_val: String,
+    pub str_val: Vec<u8>,
     /// Whether a string token was triple-quoted.
     pub triple: bool,
 }
@@ -208,7 +208,7 @@ impl<'a> Lexer<'a> {
             kind,
             pos,
             tok,
-            str_val: String::new(),
+            str_val: Vec::new(),
             triple: false,
         }
     }

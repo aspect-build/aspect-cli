@@ -145,7 +145,7 @@ impl Ident {
         StringExpr {
             comments: self.comments.clone(),
             start: self.name_pos,
-            value: self.name.clone(),
+            value: self.name.clone().into_bytes(),
             triple_quote: false,
             end,
             token: String::new(),
@@ -182,8 +182,9 @@ pub struct LiteralExpr {
 pub struct StringExpr {
     pub comments: Comments,
     pub start: Position,
-    /// The decoded value.
-    pub value: String,
+    /// The decoded value: bytes, which an escape such as `\377` can make
+    /// other than UTF-8.
+    pub value: Vec<u8>,
     pub triple_quote: bool,
     pub end: Position,
     /// The literal as written; the printer keeps it when it still quotes `value`.
@@ -591,10 +592,10 @@ impl Expr {
         }
     }
 
-    /// The string's value, if the node is a string literal.
+    /// The string's value, if the node is a string literal whose value is UTF-8.
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            Expr::String(x) => Some(&x.value),
+            Expr::String(x) => std::str::from_utf8(&x.value).ok(),
             _ => None,
         }
     }

@@ -1,9 +1,8 @@
 //! Python-style string literals: decoding, re-encoding and escape checks, as in
 //! buildtools' `build/quote.go`.
 //!
-//! Decoded values are Rust strings. An escape that decodes to bytes that are not
-//! UTF-8 (such as `"\377"`) yields U+FFFD for those bytes, so such a value only
-//! round-trips through the literal's original token.
+//! Decoded values are bytes, as Go strings are: an escape such as `"\377"` may
+//! decode to bytes that are not UTF-8.
 
 /// The byte an escape `\c` stands for, or 0 if `c` is not a one-letter escape.
 fn unesc(c: u8) -> u8 {
@@ -58,7 +57,7 @@ fn hex_value(digits: &[u8]) -> Option<u32> {
 /// The result of [`unquote`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unquoted {
-    pub value: String,
+    pub value: Vec<u8>,
     pub triple: bool,
     /// The first problem found, if the literal is malformed. `value` and `triple`
     /// are still filled in as far as decoding got.
@@ -76,7 +75,7 @@ pub fn unquote(quoted: &str) -> Unquoted {
         q = &q[1..];
     }
     let fail = |msg: String, triple: bool| Unquoted {
-        value: String::new(),
+        value: Vec::new(),
         triple,
         error: Some(msg),
     };
@@ -96,7 +95,7 @@ pub fn unquote(quoted: &str) -> Unquoted {
 
     if raw || !q.contains(&b'\\') {
         return Unquoted {
-            value: String::from_utf8_lossy(q).into_owned(),
+            value: q.to_vec(),
             triple,
             error,
         };
@@ -174,7 +173,7 @@ pub fn unquote(quoted: &str) -> Unquoted {
         }
     }
     Unquoted {
-        value: String::from_utf8_lossy(&buf).into_owned(),
+        value: buf,
         triple,
         error,
     }
@@ -203,9 +202,9 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Encodes `unquoted` as a double-quoted literal, triple-quoted if `triple`.
 /// Control and non-ASCII bytes become octal escapes.
-pub fn quote(unquoted: &str, triple: bool) -> String {
+pub fn quote(unquoted: &[u8], triple: bool) -> String {
     let q: &[u8] = if triple { b"\"\"\"" } else { b"\"" };
-    let s = unquoted.as_bytes();
+    let s = unquoted;
     let mut buf: Vec<u8> = Vec::with_capacity(s.len() + 6);
     buf.extend_from_slice(q);
     let mut i = 0;
@@ -250,20 +249,22 @@ mod tests {
 
     #[test]
     fn unquote_basic() {
-        assert_eq!(unquote(r#""a\nb""#).value, "a\nb");
+        assert_eq!(unquote(r#""a\nb""#).value, b"a\nb");
         assert!(unquote(r#""""x""""#).triple);
-        assert_eq!(unquote(r#"r"a\nb""#).value, r"a\nb");
-        assert_eq!(unquote(r#""\101\x41A""#).value, "AAA");
-        assert_eq!(unquote(r#""\z""#).value, r"\z");
+        assert_eq!(unquote(r#"r"a\nb""#).value, br"a\nb");
+        assert_eq!(unquote(r#""\101\x41A""#).value, b"AAA");
+        assert_eq!(unquote(r#""\z""#).value, br"\z");
+        assert_eq!(unquote(r#"'\xff\377'"#).value, b"\xff\xff");
         assert!(unquote("\"").error.is_some());
     }
 
     #[test]
     fn quote_round_trip() {
-        assert_eq!(quote("a\"b\n", false), r#""a\"b\n""#);
-        assert_eq!(quote("a\"b\n", true), "\"\"\"a\"b\n\"\"\"");
-        assert_eq!(quote("é", false), r#""\303\251""#);
-        assert_eq!(quote("x\\y", false), r#""x\\y""#);
+        assert_eq!(quote(b"a\"b\n", false), r#""a\"b\n""#);
+        assert_eq!(quote(b"a\"b\n", true), "\"\"\"a\"b\n\"\"\"");
+        assert_eq!(quote("é".as_bytes(), false), r#""\303\251""#);
+        assert_eq!(quote(b"x\\y", false), r#""x\\y""#);
+        assert_eq!(quote(b"\xff", false), r#""\377""#);
     }
 
     #[test]

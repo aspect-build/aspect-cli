@@ -63,7 +63,7 @@ pub fn parse(filename: &str, data: &str) -> Result<File, ParseError> {
 #[derive(Default)]
 struct Val {
     tok: String,
-    str_val: String,
+    str_val: Vec<u8>,
     pos: Position,
     triple: bool,
     expr: Option<Expr>,
@@ -873,7 +873,9 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, String> {
             let from = Ident {
                 comments: Comments::default(),
                 name_pos: start,
-                name: s.value.clone(),
+                // Identifier names are text: bytes of the literal that are not
+                // UTF-8 become U+FFFD, where buildtools keeps them.
+                name: String::from_utf8_lossy(&s.value).into_owned(),
             };
             let to = if rule == 65 {
                 from.clone()

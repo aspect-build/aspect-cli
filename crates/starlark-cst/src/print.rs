@@ -609,7 +609,7 @@ impl<'a> Printer<'a> {
         if u.error.is_none() && u.value == v.value && u.triple == v.triple_quote {
             if v.token.starts_with('r') {
                 let mut token = v.token.clone();
-                if v.token.ends_with('\'') && !v.value.contains('"') {
+                if v.token.ends_with('\'') && !v.value.contains(&b'"') {
                     if token.ends_with("'''") {
                         token = format!("r\"\"\"{}\"\"\"", &token[4..token.len() - 3]);
                     } else {
@@ -619,7 +619,8 @@ impl<'a> Printer<'a> {
                 self.print(&token);
                 return;
             }
-            if (v.token.starts_with('"') || v.value.contains('"')) && is_correct_escaping(&v.token)
+            if (v.token.starts_with('"') || v.value.contains(&b'"'))
+                && is_correct_escaping(&v.token)
             {
                 self.print(&v.token);
                 return;

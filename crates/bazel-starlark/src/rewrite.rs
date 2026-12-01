@@ -13,7 +13,7 @@ use starlark_cst::*;
 
 use crate::FileType;
 use crate::gosort::{self, Data};
-use crate::labels::{Label, path_base};
+use crate::labels::{RawLabel, path_base};
 use crate::tables;
 
 /// The tables and switches the rewrite pass reads. [`Rewriter::default`] is the
@@ -264,54 +264,60 @@ fn path_dir(p: &str) -> String {
     }
 }
 
+/// The label up to the target, the repository, the last package directory and the
+/// target name, as bytes.
+type LabelMatch = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+
 /// The submatches of buildtools' label pattern
 /// `^(((?:@(\w+))?//|PREFIX)(?:.+/)?([^:]*))(?::([^:]+))?$`, where PREFIX is `//` or,
 /// with leading slashes stripped, empty: the label up to the target, the repository,
 /// the last package directory and the target name. Alternatives are tried in the
-/// order Go's regexp prefers them.
-fn match_label(s: &str, strip: bool) -> Option<(String, String, String, String)> {
-    let mut heads: Vec<(usize, &str)> = Vec::new();
-    if let Some(rest) = s.strip_prefix('@') {
+/// order Go's regexp prefers them. It matches bytes, as the pattern matches a Go
+/// string: a byte that is not UTF-8 is one character other than `:` and `/`.
+fn match_label(s: &[u8], strip: bool) -> Option<LabelMatch> {
+    let mut heads: Vec<(usize, &[u8])> = Vec::new();
+    if let Some(rest) = s.strip_prefix(b"@") {
         let n = rest
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
             .count();
-        if n > 0 && rest[n..].starts_with("//") {
+        if n > 0 && rest[n..].starts_with(b"//") {
             heads.push((1 + n + 2, &rest[..n]));
         }
     }
-    if s.starts_with("//") {
-        heads.push((2, ""));
+    if s.starts_with(b"//") {
+        heads.push((2, b""));
     }
     if strip {
-        heads.push((0, ""));
+        heads.push((0, b""));
     }
     for (head, repo) in heads {
         let rest = &s[head..];
         let mut dirs: Vec<usize> = rest
-            .char_indices()
-            .filter(|&(i, c)| c == '/' && i >= 1)
+            .iter()
+            .enumerate()
+            .filter(|&(i, &c)| c == b'/' && i >= 1)
             .map(|(i, _)| i + 1)
-            .filter(|&k| !rest[..k].contains('\n'))
+            .filter(|&k| !rest[..k].contains(&b'\n'))
             .collect();
         dirs.reverse();
         dirs.push(0);
         for a in dirs {
             let tail = &rest[a..];
-            let b = tail.find(':').unwrap_or(tail.len());
+            let b = tail.iter().position(|&c| c == b':').unwrap_or(tail.len());
             let after = &tail[b..];
             let target = if after.is_empty() {
-                Some("")
+                Some(&b""[..])
             } else {
                 let t = &after[1..];
-                (!t.is_empty() && !t.contains(':')).then_some(t)
+                (!t.is_empty() && !t.contains(&b':')).then_some(t)
             };
             if let Some(t) = target {
                 return Some((
-                    s[..head + a + b].to_string(),
-                    repo.to_string(),
-                    tail[..b].to_string(),
-                    t.to_string(),
+                    s[..head + a + b].to_vec(),
+                    repo.to_vec(),
+                    tail[..b].to_vec(),
+                    t.to_vec(),
                 ));
             }
         }
@@ -334,8 +340,8 @@ fn fix_labels(f: &mut File, _: FileType, w: &Rewriter) {
         if add.op != "+" {
             return;
         }
-        let ok1 = matches!(&add.x, Expr::String(s) if s.value.starts_with("//") && !s.value.contains(' '));
-        let ok2 = matches!(&add.y, Expr::String(s) if !s.value.contains(' '));
+        let ok1 = matches!(&add.x, Expr::String(s) if s.value.starts_with(b"//") && !s.value.contains(&b' '));
+        let ok2 = matches!(&add.y, Expr::String(s) if !s.value.contains(&b' '));
         if !(ok1 && ok2) {
             return;
         }
@@ -346,7 +352,7 @@ fn fix_labels(f: &mut File, _: FileType, w: &Rewriter) {
         let (Expr::String(mut str1), Expr::String(str2)) = (add.x, add.y) else {
             unreachable!()
         };
-        str1.value.push_str(&str2.value);
+        str1.value.extend_from_slice(&str2.value);
         let mut com = add.comments;
         com.before.extend(str1.comments.before.iter().cloned());
         com.before.extend(str2.comments.before.iter().cloned());
@@ -359,17 +365,17 @@ fn fix_labels(f: &mut File, _: FileType, w: &Rewriter) {
     let shorten_label = |v: &mut Expr| {
         let Expr::String(s) = v else { return };
         if w.strip_label_leading_slashes
-            && s.value.starts_with("//")
-            && (dir == "." || !s.value.starts_with("//:"))
+            && s.value.starts_with(b"//")
+            && (dir == "." || !s.value.starts_with(b"//:"))
         {
-            s.value = s.value[2..].to_string();
+            s.value.drain(..2);
         }
         if w.shorten_absolute_labels_to_relative {
             let this_package = format!("{label_prefix}{dir}");
-            if s.value == this_package {
-                s.value = format!(":{}", path_base(&s.value));
-            } else if s.value.starts_with(&format!("{this_package}:")) {
-                s.value = s.value[this_package.len()..].to_string();
+            if s.value == this_package.as_bytes() {
+                s.value = format!(":{}", path_base(&this_package)).into_bytes();
+            } else if s.value.starts_with(format!("{this_package}:").as_bytes()) {
+                s.value.drain(..this_package.len());
             }
         }
         let Some((m1, m3, m4, m5)) = match_label(&s.value, w.strip_label_leading_slashes) else {
@@ -378,7 +384,7 @@ fn fix_labels(f: &mut File, _: FileType, w: &Rewriter) {
         if !m4.is_empty() && m4 == m5 {
             s.value = m1;
         } else if !m3.is_empty() && m4.is_empty() && m3 == m5 {
-            s.value = format!("@{m3}");
+            s.value = [b"@".as_slice(), &m3].concat();
         }
     };
 
@@ -519,7 +525,7 @@ fn deduplicate_string_list(x: &mut Expr) {
 /// whole-line comments onto the next kept element.
 fn deduplicate_string_exprs(list: Vec<Expr>) -> Vec<Expr> {
     let mut comments: Vec<Comment> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
     let mut out = Vec::with_capacity(list.len());
     for mut value in list {
         let Expr::String(s) = &value else {
@@ -572,25 +578,28 @@ fn has_line_comments(list: &ListExpr) -> bool {
 /// and `:`, then the value, then the original index.
 struct SortKey {
     phase: i32,
-    split: Vec<String>,
-    value: String,
+    split: Vec<Vec<u8>>,
+    value: Vec<u8>,
     original: usize,
 }
 
 fn make_sort_key(index: usize, s: &StringExpr, w: &Rewriter) -> SortKey {
     let v = &s.value;
-    let phase = if v.starts_with(':') {
+    let phase = if v.starts_with(b":") {
         1
-    } else if v.starts_with("//") || (w.strip_label_leading_slashes && !v.starts_with('@')) {
+    } else if v.starts_with(b"//") || (w.strip_label_leading_slashes && !v.starts_with(b"@")) {
         2
-    } else if v.starts_with('@') {
+    } else if v.starts_with(b"@") {
         3
     } else {
         0
     };
     SortKey {
         phase,
-        split: v.replace(':', ".").split('.').map(str::to_string).collect(),
+        split: v
+            .split(|&b| b == b':' || b == b'.')
+            .map(<[u8]>::to_vec)
+            .collect(),
         value: v.clone(),
         original: index,
     }
@@ -815,7 +824,7 @@ fn move_load_on_top(f: &mut File, ty: FileType, _: &Rewriter) {
 
 /// Merges `load` statements of the same module into the first one.
 fn compress_same_origin_loads(f: &mut File, _: FileType, _: &Rewriter) {
-    let mut first_of: HashMap<String, usize> = HashMap::new();
+    let mut first_of: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut removed = vec![false; f.stmts.len()];
     #[allow(clippy::needless_range_loop)]
     for i in 0..f.stmts.len() {
@@ -848,17 +857,17 @@ fn compress_same_origin_loads(f: &mut File, _: FileType, _: &Rewriter) {
 
 /// Compares two paths element by element, case-insensitively first, with `/`
 /// ordering before every other character.
-fn compare_paths(p1: &str, p2: &str) -> bool {
+fn compare_paths(p1: &[u8], p2: &[u8]) -> bool {
     if p1 == p2 {
         return false;
     }
-    let c1: Vec<&str> = p1.split('/').collect();
-    let c2: Vec<&str> = p2.split('/').collect();
+    let c1: Vec<&[u8]> = p1.split(|&c| c == b'/').collect();
+    let c2: Vec<&[u8]> = p2.split(|&c| c == b'/').collect();
     for (i, a) in c1.iter().enumerate() {
         if i >= c2.len() {
             return false;
         }
-        let (la, lb) = (a.to_lowercase(), c2[i].to_lowercase());
+        let (la, lb) = (go_to_lower(a), go_to_lower(c2[i]));
         if la != lb {
             return la < lb;
         }
@@ -866,15 +875,33 @@ fn compare_paths(p1: &str, p2: &str) -> bool {
     p1 <= p2
 }
 
+/// Go's `strings.ToLower`: bytes that are not UTF-8 become U+FFFD, and each
+/// character maps to its simple lowercase (`İ` to `i`, `Σ` always to `σ`).
+fn go_to_lower(s: &[u8]) -> Vec<u8> {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(s.len());
+    for chunk in s.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            out.push(c.to_lowercase().next().unwrap_or(c));
+        }
+        for _ in chunk.invalid() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    out.into_bytes()
+}
+
 /// Orders `load` modules: explicit repositories first, then by repository, the root
 /// package first, then by package and file; relative labels last.
-fn compare_load_labels(l1: &str, l2: &str) -> bool {
-    let (r1, r2) = (l1.starts_with('@'), l2.starts_with('@'));
+fn compare_load_labels(l1: &[u8], l2: &[u8]) -> bool {
+    let (r1, r2) = (l1.starts_with(b"@"), l2.starts_with(b"@"));
     if r1 != r2 {
         return r1;
     }
-    let a = Label::parse_relative(l1, "\u{7f}");
-    let b = Label::parse_relative(l2, "\u{7f}");
+    let a = RawLabel::parse_relative(l1, "\u{7f}".as_bytes());
+    let b = RawLabel::parse_relative(l2, "\u{7f}".as_bytes());
     if a.repository != b.repository {
         return a.repository < b.repository;
     }
@@ -911,7 +938,8 @@ fn sort_load_statements(f: &mut File, _: FileType, _: &Rewriter) {
     };
     let mut sorted: Vec<usize> = Vec::new();
     for chunk in &chunks {
-        let mut c: Vec<(String, usize)> = chunk.iter().map(|&i| (module(&f.stmts[i]), i)).collect();
+        let mut c: Vec<(Vec<u8>, usize)> =
+            chunk.iter().map(|&i| (module(&f.stmts[i]), i)).collect();
         gosort::stable_slice(&mut c, |a, b| compare_load_labels(&a.0, &b.0));
         sorted.extend(c.into_iter().map(|(_, i)| i));
     }
@@ -1127,17 +1155,27 @@ mod tests {
 
     #[test]
     fn label_pattern() {
-        let m = match_label("//foo/bar:bar", false).unwrap();
+        let m = match_label(b"//foo/bar:bar", false).unwrap();
         assert_eq!(
             m,
-            ("//foo/bar".into(), "".into(), "bar".into(), "bar".into())
+            (
+                b"//foo/bar".to_vec(),
+                vec![],
+                b"bar".to_vec(),
+                b"bar".to_vec()
+            )
         );
-        let m = match_label("@foo//:foo", false).unwrap();
-        assert_eq!(m, ("@foo//".into(), "foo".into(), "".into(), "foo".into()));
-        assert!(match_label("foo", false).is_none());
-        assert!(match_label("//a:b:c", false).is_none());
-        let m = match_label("foo/bar:bar", true).unwrap();
-        assert_eq!(m.2, "bar");
+        let m = match_label(b"@foo//:foo", false).unwrap();
+        assert_eq!(
+            m,
+            (b"@foo//".to_vec(), b"foo".to_vec(), vec![], b"foo".to_vec())
+        );
+        assert!(match_label(b"foo", false).is_none());
+        assert!(match_label(b"//a:b:c", false).is_none());
+        let m = match_label(b"foo/bar:bar", true).unwrap();
+        assert_eq!(m.2, b"bar");
+        let m = match_label(b"//a/b\xff:b\xff", false).unwrap();
+        assert_eq!(m.0, b"//a/b\xff");
     }
 
     #[test]
