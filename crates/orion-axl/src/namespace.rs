@@ -1,0 +1,481 @@
+//! The `orion` namespace an extension loads with
+//! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
+//! directive schemas, source matchers, extractor records, the placeholder and
+//! index record types, `orion.has`, and the callback ctx types for
+//! annotations (`orion.GenerateContext`, `orion.Source`, `orion.Targets`).
+//!
+//! Every constructor validates its arguments, so a mistake fails at the
+//! extension's own line when its module loads rather than later in a run.
+
+use starlark::environment::GlobalsBuilder;
+use starlark::starlark_module;
+use starlark::values::dict::UnpackDictEntries;
+use starlark::values::list::UnpackList;
+use starlark::values::list_or_tuple::UnpackListOrTuple;
+use starlark::values::none::NoneOr;
+use starlark::values::starlark_value_as_type::StarlarkValueAsType;
+use starlark::values::typing::StarlarkCallable;
+
+use crate::generate::{GenerateContext, Source, Targets};
+use crate::language::{Hook, Language, LanguageData, new_language};
+use crate::values::{
+    DirectiveSpec, ExtractSpec, Extractor, FindResult, Import, ImportSpec, Indexed, KindSpec,
+    NativeExtractor, SourceMatcher, Symbol,
+};
+
+/// Add the `orion` namespace to `globals`.
+pub fn register(globals: &mut GlobalsBuilder) {
+    globals.namespace("orion", |g| {
+        orion_members(g);
+        g.namespace("directive", directive_members);
+        g.namespace("match", match_members);
+        g.namespace("extract", extract_members);
+    });
+}
+
+fn strings(list: UnpackList<String>) -> Vec<String> {
+    list.items
+}
+
+fn non_empty_args(what: &str, args: UnpackListOrTuple<String>) -> anyhow::Result<Vec<String>> {
+    if args.items.is_empty() {
+        anyhow::bail!("{what} takes at least one argument");
+    }
+    if let Some(empty) = args.items.iter().find(|a| a.is_empty()) {
+        anyhow::bail!("{what}: {empty:?} is empty");
+    }
+    Ok(args.items)
+}
+
+#[starlark_module]
+fn orion_members(builder: &mut GlobalsBuilder) {
+    const GenerateContext: StarlarkValueAsType<GenerateContext> = StarlarkValueAsType::new();
+    const Source: StarlarkValueAsType<Source> = StarlarkValueAsType::new();
+    const Targets: StarlarkValueAsType<Targets> = StarlarkValueAsType::new();
+
+    /// Declare a language extension. `api` is the extension API version the
+    /// extension is written against; every callback is optional.
+    fn language<'v>(
+        #[starlark(require = named)] name: String,
+        #[starlark(require = named)] api: i32,
+        #[starlark(require = named, default = UnpackList::default())] kinds: UnpackList<
+            &'v KindSpec,
+        >,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        directives: UnpackDictEntries<String, &'v DirectiveSpec>,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        sources: UnpackDictEntries<String, &'v SourceMatcher>,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        extract: UnpackDictEntries<String, &'v ExtractSpec>,
+        #[starlark(require = named, default = NoneOr::None)] configure: NoneOr<
+            StarlarkCallable<'v>,
+        >,
+        #[starlark(require = named, default = NoneOr::None)] fix: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] generate: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] imports: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] resolve: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] skip: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] find: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] fallback: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] on_start: NoneOr<StarlarkCallable<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] on_resolve: NoneOr<
+            StarlarkCallable<'v>,
+        >,
+        #[starlark(require = named, default = NoneOr::None)] on_finish: NoneOr<
+            StarlarkCallable<'v>,
+        >,
+    ) -> anyhow::Result<Language<'v>> {
+        let data = LanguageData {
+            name,
+            api,
+            kinds: kinds.items.into_iter().cloned().collect(),
+            directives: directives
+                .entries
+                .into_iter()
+                .map(|(k, v)| (k, v.clone()))
+                .collect(),
+            sources: sources
+                .entries
+                .into_iter()
+                .map(|(k, v)| (k, v.clone()))
+                .collect(),
+            extract: extract
+                .entries
+                .into_iter()
+                .map(|(k, v)| (k, v.clone()))
+                .collect(),
+        };
+        let hooks = [
+            configure, fix, generate, imports, resolve, skip, find, fallback, on_start, on_resolve,
+            on_finish,
+        ]
+        .into_iter()
+        .zip(Hook::ALL)
+        .filter_map(|(callback, hook)| callback.into_option().map(|c| (hook, c.0)))
+        .collect();
+        new_language(data, hooks)
+    }
+
+    /// Declare how merging treats a generated rule kind, as Gazelle's
+    /// `KindInfo` does.
+    fn kind(
+        #[starlark(require = named)] name: String,
+        #[starlark(require = named, default = NoneOr::None)] loaded_from: NoneOr<String>,
+        #[starlark(require = named, default = false)] match_any: bool,
+        #[starlark(require = named, default = UnpackList::default())] match_attrs: UnpackList<
+            String,
+        >,
+        #[starlark(require = named, default = UnpackList::default())] non_empty: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] mergeable: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] resolve: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] substitute: UnpackList<
+            String,
+        >,
+    ) -> anyhow::Result<KindSpec> {
+        if name.is_empty() {
+            anyhow::bail!("orion.kind: name is empty");
+        }
+        let loaded_from = loaded_from.into_option();
+        if let Some(label) = &loaded_from {
+            if !(label.starts_with('@') || label.starts_with("//")) || !label.ends_with(".bzl") {
+                anyhow::bail!(
+                    "orion.kind `{name}`: loaded_from {label:?} must be a label of a .bzl file, \
+                     such as \"@rules_go//go:def.bzl\""
+                );
+            }
+        }
+        Ok(KindSpec {
+            name,
+            loaded_from,
+            match_any,
+            match_attrs: strings(match_attrs),
+            non_empty: strings(non_empty),
+            mergeable: strings(mergeable),
+            resolve: strings(resolve),
+            substitute: strings(substitute),
+        })
+    }
+
+    /// A placeholder for the labels that provide `imp` in language `lang`.
+    #[allow(non_snake_case)]
+    fn Import(
+        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] imp: String,
+        #[starlark(require = named, default = false)] optional: bool,
+        #[starlark(require = named, default = false)] multiple: bool,
+        #[starlark(require = named, default = false)] ancestor: bool,
+        #[starlark(require = named, default = NoneOr::None)] src: NoneOr<String>,
+    ) -> anyhow::Result<Import> {
+        Ok(Import {
+            lang,
+            imp,
+            optional,
+            multiple,
+            ancestor,
+            src: src.into_option(),
+        })
+    }
+
+    /// Something a generated rule provides to the index.
+    #[allow(non_snake_case)]
+    fn Symbol(
+        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] imp: String,
+    ) -> anyhow::Result<Symbol> {
+        Ok(Symbol { lang, imp })
+    }
+
+    /// An import of `imp` in language `lang`, as an index key.
+    #[allow(non_snake_case)]
+    fn ImportSpec(
+        #[starlark(require = pos)] lang: String,
+        #[starlark(require = pos)] imp: String,
+    ) -> anyhow::Result<ImportSpec> {
+        Ok(ImportSpec { lang, imp })
+    }
+
+    /// What an `imports` callback reports for an existing rule.
+    #[allow(non_snake_case)]
+    fn Indexed<'v>(
+        #[starlark(require = named, default = UnpackList::default())] imports: UnpackList<
+            &'v ImportSpec,
+        >,
+        #[starlark(require = named, default = UnpackList::default())] embeds: UnpackList<String>,
+        #[starlark(require = named, default = true)] importable: bool,
+    ) -> anyhow::Result<Indexed> {
+        Ok(Indexed {
+            imports: imports.items.into_iter().cloned().collect(),
+            embeds: strings(embeds),
+            importable,
+        })
+    }
+
+    /// One provider a `find` callback reports.
+    #[allow(non_snake_case)]
+    fn FindResult(
+        #[starlark(require = pos)] label: String,
+        #[starlark(require = named, default = UnpackList::default())] embeds: UnpackList<String>,
+    ) -> anyhow::Result<FindResult> {
+        Ok(FindResult {
+            label,
+            embeds: strings(embeds),
+        })
+    }
+
+    /// Whether this CLI provides the optional capability `feature`.
+    fn has(#[starlark(require = pos)] feature: &str) -> anyhow::Result<bool> {
+        Ok(crate::api::has(feature))
+    }
+}
+
+#[starlark_module]
+fn directive_members(builder: &mut GlobalsBuilder) {
+    /// A directive taking the rest of its line as one value.
+    fn string(
+        #[starlark(require = named, default = NoneOr::None)] default: NoneOr<String>,
+    ) -> anyhow::Result<DirectiveSpec> {
+        Ok(DirectiveSpec::String {
+            default: default.into_option(),
+        })
+    }
+
+    /// A directive taking whitespace-separated values: exactly `args` of them,
+    /// or any number when `args` is None. A `repeated` directive accumulates
+    /// across lines; otherwise the last line wins.
+    fn list(
+        #[starlark(require = named, default = NoneOr::None)] args: NoneOr<i32>,
+        #[starlark(require = named, default = false)] repeated: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        let args = match args.into_option() {
+            None => None,
+            Some(n) if n >= 1 => Some(n as u32),
+            Some(n) => anyhow::bail!("orion.directive.list: args must be at least 1, got {n}"),
+        };
+        Ok(DirectiveSpec::List { args, repeated })
+    }
+
+    /// A directive taking one of `values`.
+    fn r#enum(
+        #[starlark(require = pos)] values: UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] default: NoneOr<String>,
+    ) -> anyhow::Result<DirectiveSpec> {
+        let values = values.items;
+        if values.is_empty() {
+            anyhow::bail!("orion.directive.enum: values is empty");
+        }
+        let default = default.into_option();
+        if let Some(d) = &default {
+            if !values.contains(d) {
+                anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
+            }
+        }
+        Ok(DirectiveSpec::Enum { values, default })
+    }
+
+    /// A directive taking `true` or `false`.
+    fn bool(
+        #[starlark(require = named, default = false)] default: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        Ok(DirectiveSpec::Bool { default })
+    }
+}
+
+#[starlark_module]
+fn match_members(builder: &mut GlobalsBuilder) {
+    /// Files whose name ends with one of `extensions`, each written with its
+    /// dot, such as `".go"`.
+    fn extensions(
+        #[starlark(args)] extensions: UnpackListOrTuple<String>,
+    ) -> anyhow::Result<SourceMatcher> {
+        let extensions = non_empty_args("orion.match.extensions", extensions)?;
+        if let Some(bad) = extensions.iter().find(|e| !e.starts_with('.')) {
+            anyhow::bail!("orion.match.extensions: {bad:?} must start with `.`");
+        }
+        Ok(SourceMatcher::Extensions(extensions))
+    }
+
+    /// Files with exactly one of these base names.
+    fn files(#[starlark(args)] names: UnpackListOrTuple<String>) -> anyhow::Result<SourceMatcher> {
+        let names = non_empty_args("orion.match.files", names)?;
+        if let Some(bad) = names.iter().find(|n| n.contains('/')) {
+            anyhow::bail!("orion.match.files: {bad:?} must be a base name, without `/`");
+        }
+        Ok(SourceMatcher::Files(names))
+    }
+
+    /// Files whose path relative to the directory matches one of `patterns`.
+    fn globs(
+        #[starlark(args)] patterns: UnpackListOrTuple<String>,
+    ) -> anyhow::Result<SourceMatcher> {
+        Ok(SourceMatcher::Globs(non_empty_args(
+            "orion.match.globs",
+            patterns,
+        )?))
+    }
+}
+
+fn native(extractor: NativeExtractor, filter: NoneOr<String>) -> ExtractSpec {
+    ExtractSpec {
+        extractor: Extractor::Native(extractor),
+        filter: filter.into_option(),
+        prefilter: None,
+    }
+}
+
+/// A query extraction, refusing an empty query: `text` is the query or
+/// pattern inside `extractor`.
+fn query(
+    what: &str,
+    text: &str,
+    extractor: Extractor,
+    filter: NoneOr<String>,
+    prefilter: NoneOr<String>,
+) -> anyhow::Result<ExtractSpec> {
+    if text.is_empty() {
+        anyhow::bail!("orion.extract.{what}: the query is empty");
+    }
+    Ok(ExtractSpec {
+        extractor,
+        filter: filter.into_option(),
+        prefilter: prefilter.into_option(),
+    })
+}
+
+#[starlark_module]
+fn extract_members(builder: &mut GlobalsBuilder) {
+    /// Go's package clause, imports, build constraints, cgo directives and
+    /// `go:embed` patterns.
+    fn go_file(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(native(NativeExtractor::GoFile, filter))
+    }
+
+    /// C and C++ include directives and the `#if` tree.
+    fn c_preprocess(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(native(NativeExtractor::CPreprocess, filter))
+    }
+
+    /// A JavaScript or TypeScript module's imports and exports.
+    fn js_module(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(native(NativeExtractor::JsModule, filter))
+    }
+
+    /// A proto file's package, imports, options and services.
+    fn proto_file(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(native(NativeExtractor::ProtoFile, filter))
+    }
+
+    /// A Python module's imports, main detection and comment annotations.
+    fn python_module(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(native(NativeExtractor::PythonModule, filter))
+    }
+
+    /// A Starlark file's load statements.
+    fn starlark_loads(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(native(NativeExtractor::StarlarkLoads, filter))
+    }
+
+    /// The captures of a tree-sitter `query` over files parsed with `grammar`.
+    fn tree_sitter(
+        #[starlark(require = pos)] grammar: String,
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        if grammar.is_empty() {
+            anyhow::bail!("orion.extract.tree_sitter: the grammar is empty");
+        }
+        query(
+            "tree_sitter",
+            &query_text.clone(),
+            Extractor::TreeSitter {
+                grammar,
+                query: query_text,
+            },
+            filter,
+            prefilter,
+        )
+    }
+
+    /// The matches of a regular expression.
+    fn regex(
+        #[starlark(require = pos)] pattern: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        query(
+            "regex",
+            &pattern.clone(),
+            Extractor::Regex { pattern },
+            filter,
+            prefilter,
+        )
+    }
+
+    /// The results of a jq query over a JSON file.
+    fn json(
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        query(
+            "json",
+            &query_text.clone(),
+            Extractor::Json { query: query_text },
+            filter,
+            prefilter,
+        )
+    }
+
+    /// The results of a yq query over a YAML file.
+    fn yaml(
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        query(
+            "yaml",
+            &query_text.clone(),
+            Extractor::Yaml { query: query_text },
+            filter,
+            prefilter,
+        )
+    }
+
+    /// The results of a yq query over a TOML file.
+    fn toml(
+        #[starlark(require = pos)] query_text: String,
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        query(
+            "toml",
+            &query_text.clone(),
+            Extractor::Toml { query: query_text },
+            filter,
+            prefilter,
+        )
+    }
+
+    /// A file's whole content.
+    fn raw(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        Ok(ExtractSpec {
+            extractor: Extractor::Raw,
+            filter: filter.into_option(),
+            prefilter: None,
+        })
+    }
+}

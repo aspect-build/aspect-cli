@@ -1,0 +1,326 @@
+//! The plain-data values of the `orion` namespace: rule kinds, directive
+//! schemas, source matchers, extractor records, and the import, symbol and
+//! index records callbacks build and return.
+//!
+//! Each type is both the Starlark value an extension holds and the Rust value
+//! the core reads, so a [`crate::LanguageSpec`] copies them out of the frozen
+//! module without conversion. None of them holds a Starlark value, so all are
+//! simple values: shared between threads once frozen, and free to allocate on
+//! any heap.
+
+use allocative::Allocative;
+use derive_more::Display;
+use starlark::starlark_simple_value;
+use starlark::values::{
+    Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Value, ValueLike, starlark_value,
+};
+
+/// How Gazelle-style merging treats one generated rule kind: `orion.kind(...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.Kind({name:?})")]
+pub struct KindSpec {
+    /// The rule's kind, such as `go_library`.
+    pub name: String,
+    /// The `.bzl` label the kind is loaded from, or `None` for a native rule.
+    pub loaded_from: Option<String>,
+    /// Whether any existing rule of this kind matches, whatever its name.
+    pub match_any: bool,
+    /// Attributes whose equal values make an existing rule match.
+    pub match_attrs: Vec<String>,
+    /// Attributes that keep a rule from being deleted as empty.
+    pub non_empty: Vec<String>,
+    /// Attributes merged before resolution.
+    pub mergeable: Vec<String>,
+    /// Attributes set by resolution and merged after it.
+    pub resolve: Vec<String>,
+    /// Attributes whose values are substituted wholesale.
+    pub substitute: Vec<String>,
+}
+
+starlark_simple_value!(KindSpec);
+
+#[starlark_value(type = "orion.Kind")]
+impl<'v> StarlarkValue<'v> for KindSpec {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "name" => Some(heap.alloc(self.name.as_str())),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["name".to_owned()]
+    }
+}
+
+/// The schema of one directive a language reads: `orion.directive.*`.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+pub enum DirectiveSpec {
+    /// One value, the rest of the directive line.
+    #[display("orion.directive.string()")]
+    String { default: Option<String> },
+    /// Whitespace-separated values: exactly `args` of them when set, any
+    /// number otherwise. A `repeated` directive accumulates across lines;
+    /// otherwise the last line wins.
+    #[display("orion.directive.list()")]
+    List { args: Option<u32>, repeated: bool },
+    /// One of a fixed set of values.
+    #[display("orion.directive.enum()")]
+    Enum {
+        values: Vec<String>,
+        default: Option<String>,
+    },
+    /// `true` or `false`.
+    #[display("orion.directive.bool()")]
+    Bool { default: bool },
+}
+
+starlark_simple_value!(DirectiveSpec);
+
+#[starlark_value(type = "orion.Directive")]
+impl<'v> StarlarkValue<'v> for DirectiveSpec {}
+
+/// Which files in a directory belong to a source group: `orion.match.*`.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+pub enum SourceMatcher {
+    /// Files whose name ends with one of these extensions, each with its dot.
+    #[display("orion.match.extensions(...)")]
+    Extensions(Vec<String>),
+    /// Files with exactly one of these base names.
+    #[display("orion.match.files(...)")]
+    Files(Vec<String>),
+    /// Files whose path relative to the directory matches one of these globs.
+    #[display("orion.match.globs(...)")]
+    Globs(Vec<String>),
+}
+
+starlark_simple_value!(SourceMatcher);
+
+#[starlark_value(type = "orion.Matcher")]
+impl<'v> StarlarkValue<'v> for SourceMatcher {}
+
+/// The native extractors, whose result schemas are part of the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, Allocative)]
+pub enum NativeExtractor {
+    #[display("go_file")]
+    GoFile,
+    #[display("c_preprocess")]
+    CPreprocess,
+    #[display("js_module")]
+    JsModule,
+    #[display("proto_file")]
+    ProtoFile,
+    #[display("python_module")]
+    PythonModule,
+    #[display("starlark_loads")]
+    StarlarkLoads,
+}
+
+/// What an extraction runs over a file's content.
+#[derive(Debug, Clone, PartialEq, Eq, Display, Allocative)]
+pub enum Extractor {
+    #[display("{_0}")]
+    Native(NativeExtractor),
+    #[display("tree_sitter")]
+    TreeSitter { grammar: String, query: String },
+    #[display("regex")]
+    Regex { pattern: String },
+    #[display("json")]
+    Json { query: String },
+    #[display("yaml")]
+    Yaml { query: String },
+    #[display("toml")]
+    Toml { query: String },
+    #[display("raw")]
+    Raw,
+}
+
+/// One extraction a language asks for: `orion.extract.*`. A record only; the
+/// extraction engine runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.extract.{extractor}()")]
+pub struct ExtractSpec {
+    pub extractor: Extractor,
+    /// Glob a file's path must match for the extraction to run on it.
+    pub filter: Option<String>,
+    /// Text a file must contain for a query to run on it, checked first because
+    /// it is cheap. Native extractors take none.
+    pub prefilter: Option<String>,
+}
+
+starlark_simple_value!(ExtractSpec);
+
+#[starlark_value(type = "orion.Extract")]
+impl<'v> StarlarkValue<'v> for ExtractSpec {}
+
+/// An import of `imp` in language `lang`, as an index key: `orion.ImportSpec`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    ProvidesStaticType,
+    NoSerialize,
+    Allocative,
+)]
+#[display("orion.ImportSpec({lang:?}, {imp:?})")]
+pub struct ImportSpec {
+    pub lang: String,
+    pub imp: String,
+}
+
+starlark_simple_value!(ImportSpec);
+
+#[starlark_value(type = "orion.ImportSpec")]
+impl<'v> StarlarkValue<'v> for ImportSpec {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "lang" => Some(heap.alloc(self.lang.as_str())),
+            "imp" => Some(heap.alloc(self.imp.as_str())),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["lang".to_owned(), "imp".to_owned()]
+    }
+
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(other.downcast_ref::<Self>() == Some(self))
+    }
+}
+
+/// A placeholder in an attribute value that resolution replaces with labels:
+/// `orion.Import(...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.Import({lang:?}, {imp:?})")]
+pub struct Import {
+    pub lang: String,
+    pub imp: String,
+    /// Leave the import out, rather than report it, when nothing provides it.
+    pub optional: bool,
+    /// Accept several providers instead of reporting ambiguity.
+    pub multiple: bool,
+    /// Resolve against the directory's ancestors too.
+    pub ancestor: bool,
+    /// The source file the import was found in, for messages.
+    pub src: Option<String>,
+}
+
+starlark_simple_value!(Import);
+
+#[starlark_value(type = "orion.Import")]
+impl<'v> StarlarkValue<'v> for Import {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "lang" => Some(heap.alloc(self.lang.as_str())),
+            "imp" => Some(heap.alloc(self.imp.as_str())),
+            "optional" => Some(Value::new_bool(self.optional)),
+            "multiple" => Some(Value::new_bool(self.multiple)),
+            "ancestor" => Some(Value::new_bool(self.ancestor)),
+            "src" => Some(match &self.src {
+                Some(src) => heap.alloc(src.as_str()),
+                None => Value::new_none(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        ["lang", "imp", "optional", "multiple", "ancestor", "src"]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(other.downcast_ref::<Self>() == Some(self))
+    }
+}
+
+/// Something a generated rule provides to the index: `orion.Symbol(lang, imp)`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    ProvidesStaticType,
+    NoSerialize,
+    Allocative,
+)]
+#[display("orion.Symbol({lang:?}, {imp:?})")]
+pub struct Symbol {
+    pub lang: String,
+    pub imp: String,
+}
+
+starlark_simple_value!(Symbol);
+
+#[starlark_value(type = "orion.Symbol")]
+impl<'v> StarlarkValue<'v> for Symbol {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "lang" => Some(heap.alloc(self.lang.as_str())),
+            "imp" => Some(heap.alloc(self.imp.as_str())),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["lang".to_owned(), "imp".to_owned()]
+    }
+
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(other.downcast_ref::<Self>() == Some(self))
+    }
+}
+
+/// What an `imports` callback reports for an existing rule: `orion.Indexed`.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.Indexed(...)")]
+pub struct Indexed {
+    pub imports: Vec<ImportSpec>,
+    /// Labels of the rules this one embeds.
+    pub embeds: Vec<String>,
+    /// Whether other rules may depend on this one through its imports.
+    pub importable: bool,
+}
+
+starlark_simple_value!(Indexed);
+
+#[starlark_value(type = "orion.Indexed")]
+impl<'v> StarlarkValue<'v> for Indexed {}
+
+/// One provider a `find` callback reports: `orion.FindResult(label, embeds)`.
+#[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.FindResult({label:?})")]
+pub struct FindResult {
+    pub label: String,
+    pub embeds: Vec<String>,
+}
+
+starlark_simple_value!(FindResult);
+
+#[starlark_value(type = "orion.FindResult")]
+impl<'v> StarlarkValue<'v> for FindResult {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "label" => Some(heap.alloc(self.label.as_str())),
+            "embeds" => {
+                Some(heap.alloc(self.embeds.iter().map(String::as_str).collect::<Vec<_>>()))
+            }
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["label".to_owned(), "embeds".to_owned()]
+    }
+}

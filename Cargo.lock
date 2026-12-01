@@ -3224,6 +3224,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion-axl"
+version = "0.0.0-dev"
+dependencies = [
+ "allocative",
+ "anyhow",
+ "derive_more 2.0.1",
+ "mimalloc",
+ "starlark",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "orion-parity"
 version = "0.0.0-dev"
 dependencies = [

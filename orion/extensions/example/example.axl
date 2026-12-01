@@ -1,0 +1,56 @@
+"""A toy Orion language for tests: an `example_library` of each directory's `.ex` files and an `example_test` of its `*_test.ex` files."""
+
+load("@orion//orion.axl", "orion")
+load("./naming.axl", "library_name")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = sorted([s.path for s in ctx.sources.ex if not s.path.endswith("_test.ex")])
+    tests = sorted([s.path for s in ctx.sources.ex if s.path.endswith("_test.ex")])
+    name = library_name(ctx.rel)
+    if srcs:
+        ctx.targets.add(
+            "example_library",
+            name,
+            attrs = {
+                "srcs": srcs,
+                "visibility": ["//visibility:public"],
+            },
+            provides = [orion.Symbol("example", ctx.rel)],
+        )
+    if tests:
+        ctx.targets.add(
+            "example_test",
+            name + "_test",
+            attrs = {
+                "srcs": tests,
+                "deps": [orion.Import("example", ctx.rel)] if srcs else [],
+            },
+        )
+
+example = orion.language(
+    name = "example",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "example_library",
+            loaded_from = "@example_rules//:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "example_test",
+            loaded_from = "@example_rules//:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    directives = {
+        "example_visibility": orion.directive.list(),
+        "example_tests": orion.directive.bool(default = True),
+    },
+    sources = {"ex": orion.match.extensions(".ex")},
+    extract = {"header": orion.extract.regex("^// ex: (.*)$", filter = "*.ex")},
+    generate = _generate,
+)
