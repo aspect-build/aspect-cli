@@ -1,8 +1,9 @@
 //! The raw log: every byte the client wrote to the capture (its
 //! stderr, and its stdout when the two are one file), before any stage changed
 //! it. A pipeline that can drop or rewrite a line keeps one, so nothing it
-//! hides is lost; the summary at the end of the console names the file, and
-//! `build.output_log` always does.
+//! hides is lost; the summary at the end of the console, or the task's
+//! failure summary, names the file where it is kept, and `build.output_log`
+//! always does ([`super::LogUse`] says whether a reader needs it after).
 //!
 //! A log goes where its [`Place`] says: a file of its own (`console.log` in a
 //! Bazel invocation's history folder), or a fresh name in a directory shared

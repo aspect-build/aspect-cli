@@ -137,7 +137,7 @@ fn a_spawned_clis_history_is_the_test_processs_own() {
     std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
     std::fs::write(
         dir.path().join(".aspect/tasks.axl"),
-        "def _impl(ctx):\n    return 0\n\nguarded = task(implementation = _impl, summary = \"x\")\n",
+        "def _impl(ctx):\n    return 0\n\nguarded = task(implementation = _impl, summary = \"x\", keep_history = True)\n",
     )
     .expect("tasks.axl");
     let status = Command::new(aspect_cli())
@@ -184,7 +184,7 @@ def _impl(ctx):
     ctx.hooks.post_task(_slow)
     return 3
 
-held = task(implementation = _impl, summary = "Test fixture.")
+held = task(implementation = _impl, summary = "Test fixture.", keep_history = True)
 "#
         ),
     )

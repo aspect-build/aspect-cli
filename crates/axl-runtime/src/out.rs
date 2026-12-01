@@ -21,7 +21,8 @@
 //!
 //! What these macros, `print()`, AXL's `ctx.std.io.stdout` and `stderr`, and
 //! Bazel's console write is also copied to the task history's `output.log`
-//! and `output.ansi` ([`keep_output`]).
+//! and `output.ansi` ([`keep_output`]), for a task that keeps a history
+//! (`task(keep_history = True)`).
 //!
 //! `ansi.unlinked`'s markers ([`bazel::console::links::UNLINKED_START`])
 //! never reach a stream or those files: every writer here takes them out of

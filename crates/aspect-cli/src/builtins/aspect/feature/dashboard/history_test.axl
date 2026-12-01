@@ -895,12 +895,14 @@ def _test_restart(ctx):
 
 def _ctx_of(written = None):
     """A task context for the feature's hooks: its stdin a terminal, its
-    stderr written to `written`, no output kept to dump."""
+    stderr written to `written`, an entry in the history but no output kept
+    to dump."""
     return struct(
         cancellation = struct(root = struct(cancelled = False)),
         std = struct(
             io = struct(stdin = struct(is_tty = True), stderr = struct(is_tty = False, write = lambda text, copy = True: (written if written != None else []).append(text)), linked = None),
             term = struct(dump_output = lambda max_lines = 0, older = "": False),
+            history = struct(entry = lambda: "/h/live"),
             excerpt = None,
         ),
         task = struct(id = "live", kind = "build"),
@@ -933,7 +935,7 @@ def _test_routing(ctx):
     testonly_hooks.spawn(state, None, struct(type = struct(cache_hit = False, runner = "darwin-sandbox", outputs = []), id = 0))
     _eq("so does an execution log's spawn", (state["live"]["counts"]["spawns"], state["counts"]["spawns"]), (1, 0))
     feed = {"lines": ["INFO: live frame"], "progress": ["Building"], "dropped": 0}
-    build = struct(output_feed = lambda: feed, output_log = "/out/console.log", output_collected_errors = lambda: [], output_fatal = True)
+    build = struct(output_feed = lambda: feed, output_log = "/out/console.log", output_log_kept = True, output_collected_errors = lambda: [], output_fatal = True)
     testonly_hooks.frame(state, _ctx_of(), build)
     _eq("a build's frame", ("INFO: live frame" in state["live"]["log"], "INFO: live frame" in state["log"], state["live"]["phase"]), (True, False, "Building"))
     testonly_hooks.attempt_end(state, _ctx_of(), 3)

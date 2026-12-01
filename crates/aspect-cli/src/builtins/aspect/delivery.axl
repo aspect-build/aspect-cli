@@ -2467,6 +2467,7 @@ def _delivery_impl(ctx):
 
 delivery = task(
     show_task_options = True,
+    keep_history = True,
     kind = "delivery",
     summary = "Build and deliver binary targets. Targets are built with stamping; change detection skips targets whose outputs were already delivered.",
     description = """Build and deliver binary targets. Targets are built with stamping; change detection skips targets whose outputs were already delivered, unless forced: by default a target's latest delivery, or any delivery of its digest under `delivery:once_per_digest`.

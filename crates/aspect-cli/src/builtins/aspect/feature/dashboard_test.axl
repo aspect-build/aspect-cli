@@ -501,6 +501,7 @@ def _cancelled_release(ctx):
             std = struct(
                 io = struct(stdin = struct(is_tty = True), stderr = struct(is_tty = False, write = lambda text, copy = True: written.append(text)), linked = lambda path, text = None: text or path),
                 term = struct(dump_output = lambda max_lines = 0, older = "": True),
+                history = struct(entry = lambda: "/h/t-1"),
                 excerpt = None,
             ),
         )
@@ -1903,8 +1904,13 @@ def _impl(ctx: TaskContext) -> int:
     passing = dict(kinds, fails = [], counts = dict(new_counts(), built = 3), root_causes = {})
     _eq("a passing run", [_visible(l) for l in failure_summary(passing, "t-9", False, "/h/console.log")], ["3 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /h/console.log", "All of it: aspect history show t-9"])
 
+    _eq("a run the history keeps no entry of names no aspect history show", [_visible(l) for l in failure_summary(passing, "", False, "/h/console.log")], ["3 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /h/console.log"])
+    _eq("a raw log removed when the task ends is not named", [_visible(l) for l in failure_summary(passing, "t-9", False, "/h/console.log", log_named = False)], ["3 built, 0 failed · 0 tests passed, 0 failed", "All of it: aspect history show t-9"])
+    _eq("nor through report_lines", [_visible(l) for l in report_lines(dict(passing, log_path = "/h/console.log", log_kept = False, closing = [], closing_tail = [], bes_base = "", bazel_uuid = "", update = {}), "t-9", False)][-2:], ["3 built, 0 failed · 0 tests passed, 0 failed", "All of it: aspect history show t-9"])
+
     many = dict(done, fails = [dict(done["fails"][0], label = "//a:b%d" % i) for i in range(14)], kept_errors = None)
     _eq("capped, counted", [l for l in report_lines(many, "t-1", False) if l.startswith("──")], ["── Failures (first 10 of 14) ──"])
+    _eq("the rest counted, with no aspect history show for a run with no entry", [l for l in report_lines(many, "", False) if "more failure" in l or "history show" in l], ["… and 4 more failures"])
     _eq("under the Dashboard too, by --console:recap-max", [l for l in report_lines(many, "t-1", False, max_entries = 4) if l.startswith("──")], ["── Failures (first 4 of 14) ──"])
     stopped = dict(done, inv = {"build_finished": struct(exit_code = struct(name = "INTERRUPTED", code = 8))}, cancelling = False)
     _eq("an interrupted build's counts say so", [l for l in report_lines(stopped, "t-3", False) if " built, " in l][0].startswith("interrupted · "), True)
@@ -2822,6 +2828,13 @@ def _impl(ctx: TaskContext) -> int:
     add_lines(seeded, ["banner", "▸ Running build task"], None, None, cli = True)
     add_lines(seeded, ["INFO: from bazel"])
     _eq("the replay starts after the seed", replay_lines(seeded, False), ["INFO: from bazel"])
+
+    # The oldest lines counted, and where the rest is only for a run the
+    # history keeps.
+    trimmed = _screen(ctx, [], dropped = 3)
+    add_lines(trimmed, ["INFO: kept"])
+    _eq("a kept run's replay names aspect history show", replay_lines(trimmed, False)[0], "… 3 older lines not kept: aspect history show for all of it")
+    _eq("one with no entry does not", replay_lines(trimmed, False, kept = False)[0], "… 3 older lines not kept")
 
     # Before any build: the header names the task's phase, no progress row
     # and no build panes, the build tabs muted and saying so.

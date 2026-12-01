@@ -70,21 +70,27 @@ impl Run {
     /// Start `task` from `source` and wait for its `ready` line. The line may
     /// carry `pid=<n>`, the child the task spawned.
     fn start(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::null(), false)
+        Self::launch(source, task, Stdio::null(), false, false)
+    }
+
+    /// [`Run::start`] with basil as Bazel and the temp dir the run's own
+    /// `tmp` ([`Run::temp_consoles`]).
+    fn start_building(source: &str, task: &str) -> Self {
+        Self::launch(source, task, Stdio::null(), false, true)
     }
 
     /// As [`Run::start`], with SIGHUP inherited ignored, as `nohup` starts a
     /// program.
     fn start_ignoring_hangup(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::null(), true)
+        Self::launch(source, task, Stdio::null(), true, false)
     }
 
     /// [`Run::start`] with stdin an open pipe nothing ever writes to.
     fn start_with_stdin(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::piped(), false)
+        Self::launch(source, task, Stdio::piped(), false, false)
     }
 
-    fn launch(source: &str, task: &str, stdin: Stdio, ignore_hangup: bool) -> Self {
+    fn launch(source: &str, task: &str, stdin: Stdio, ignore_hangup: bool, building: bool) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
         let aspect = dir.path().join(".aspect");
@@ -101,11 +107,18 @@ impl Run {
                 });
             }
         }
-        let mut child = command
+        command
             .arg(task)
             .current_dir(dir.path())
             .env_clear()
-            .envs(base_env())
+            .envs(base_env());
+        if building {
+            std::fs::create_dir(dir.path().join("tmp")).expect("tmp");
+            command
+                .env("BAZEL_REAL", basil_bin())
+                .env("TMPDIR", dir.path().join("tmp"));
+        }
+        let mut child = command
             .env(
                 "ASPECT_CREDENTIALS_FILE",
                 dir.path().join("credentials.json"),
@@ -183,6 +196,19 @@ impl Run {
         self.drain()
     }
 
+    /// [`Run::finish`], with the temp console folders the run left in its
+    /// own temp dir ([`Run::start_building`]).
+    fn finish_with_temp_consoles(mut self) -> (ExitStatus, String, Vec<String>) {
+        let (status, stderr) = self.drain();
+        let left = std::fs::read_dir(self.dir.path().join("tmp"))
+            .expect("the run's tmp")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("aspect-console-"))
+            .collect();
+        (status, stderr, left)
+    }
+
     /// [`Run::finish`], with the record the task history kept of the run.
     fn finish_recorded(mut self) -> (ExitStatus, String, task_record::TaskRecord) {
         let (status, stderr) = self.drain();
@@ -257,7 +283,7 @@ def _impl(ctx):
     print("child ended with signal %s" % status.signal)
     return 128 + status.signal if status.signal != None else 0
 
-waiting = task(summary = "Test fixture.", implementation = _impl)
+waiting = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 fn assert_default_ending(stderr: &str, code: i32) {
@@ -334,7 +360,7 @@ def _impl(ctx):
         pass
     return 0
 
-ignores = task(summary = "Test fixture.", implementation = _impl)
+ignores = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(IGNORES, "ignores");
     run.signal(libc::SIGTERM);
@@ -375,7 +401,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-grouped = task(summary = "Test fixture.", implementation = _impl)
+grouped = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#
     );
     let run = Run::start(&source, "grouped");
@@ -411,7 +437,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-sleeper = task(summary = "Test fixture.", implementation = _impl)
+sleeper = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(SLEEPER, "sleeper");
     let sleep_pid = run.announced_pid();
@@ -446,7 +472,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-shell = task(summary = "Test fixture.", implementation = _impl)
+shell = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#
     );
     let run = Run::start(&source, "shell");
@@ -491,7 +517,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-sleeper = task(summary = "Test fixture.", implementation = _impl)
+sleeper = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 /// Checks `sleep_pid` went before draining the run's stderr, which the
@@ -542,7 +568,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-sleeper = task(summary = "Test fixture.", implementation = _impl)
+sleeper = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(SLOW_DEFER, "sleeper");
     let sleep_pid = run.announced_pid();
@@ -580,7 +606,7 @@ def _impl(ctx):
     print("got %r" % answer)
     return 0
 
-prompt = task(summary = "Test fixture.", implementation = _impl)
+prompt = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start_with_stdin(PROMPT, "prompt");
     run.signal(libc::SIGINT);
@@ -602,7 +628,7 @@ def _impl(ctx):
         pass
     return 0
 
-stubborn = task(summary = "Test fixture.", implementation = _impl)
+stubborn = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(STUBBORN, "stubborn");
     run.signal(libc::SIGINT);
@@ -630,7 +656,7 @@ def _impl(ctx):
             return 0
     return 1
 
-owner = task(summary = "Test fixture.", implementation = _impl)
+owner = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(OWNER, "owner");
     run.signal(libc::SIGINT);
@@ -650,7 +676,7 @@ def _impl(ctx):
     print("ready")
     return 130
 
-exits = task(summary = "Test fixture.", implementation = _impl)
+exits = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = Run::start(EXITS, "exits").finish_recorded();
     assert_eq!(status.code(), Some(130), "{stderr}");
@@ -670,7 +696,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return 8
 
-quits = task(summary = "Test fixture.", implementation = _impl)
+quits = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
@@ -769,7 +795,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return conclusion
 
-late = task(summary = "Test fixture.", implementation = _impl)
+late = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(LATE, &["late"], "");
     assert_eq!(status.code(), Some(1), "{stderr}");
@@ -802,7 +828,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return ph.update("failed", "build interrupted", final = True, exit_code = 8)
 
-early = task(summary = "Test fixture.", implementation = _impl)
+early = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(EARLY, &["early"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -836,7 +862,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return phases.new(ctx, {}).update("failed", "test interrupted", final = True, exit_code = 8)
 
-two = task(summary = "Test fixture.", implementation = _impl)
+two = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(TWO, &["two"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -954,7 +980,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return ph.update("failed", "interrupted", final = True, exit_code = 8)
 
-again = task(summary = "Test fixture.", implementation = _impl)
+again = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(AGAIN, &["again"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -997,7 +1023,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return 8
 
-twoopen = task(summary = "Test fixture.", implementation = _impl)
+twoopen = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     const ONE_OPEN: &str = r#"
 load("@aspect//private/lib/lifecycle.axl", "phases")
@@ -1011,7 +1037,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return 8
 
-oneopen = task(summary = "Test fixture.", implementation = _impl)
+oneopen = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(TWO_OPEN, &["twoopen"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -1066,7 +1092,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     fail("boom")
 
-boom = task(summary = "Test fixture.", implementation = _impl)
+boom = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(BOOM, &["boom"], "");
     assert_ne!(status.code(), Some(0), "{stderr}");
@@ -1097,7 +1123,7 @@ def _impl(ctx):
     print("ready")
     return 1
 
-late = task(summary = "Test fixture.", implementation = _impl)
+late = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = Run::start(LATE, "late").finish_recorded();
     assert_eq!(status.code(), Some(1), "{stderr}");
@@ -1132,7 +1158,7 @@ def _impl(ctx):
     supervisor.restart()
     return supervisor.run(watch.new(ctx), lambda batch: None)
 
-watching = task(summary = "Test fixture.", implementation = _impl)
+watching = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(WATCH, "watching");
     let target_pid = run.announced_pid();
@@ -1467,7 +1493,7 @@ def _impl(ctx):
     ctx.hooks.post_task(_slow)
     return 0
 
-hooked = task(summary = "Test fixture.", implementation = _impl)
+hooked = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 /// Ctrl+C during a post-task hook, after the body has ended, changes no
@@ -1483,4 +1509,143 @@ fn a_signal_during_a_post_task_hook_leaves_the_outcome_alone() {
         (Some(0), false),
         "{stderr}"
     );
+}
+
+/// A task without history whose build passed with nothing hidden has its
+/// temp console folder removed however the run ends: cancelled by Ctrl+C or
+/// SIGTERM, which its end still runs for, or by the second Ctrl+C, the
+/// backstop that exits without ending the task. A build the signal cut off
+/// did not pass, so its folder stays.
+#[test]
+fn a_signal_leaves_no_temp_console_of_a_passed_build() {
+    const PASSED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=success"])
+    build.wait()
+    if build.output_log_kept: fail("a passing build's temp log is kept")
+    print("ready")
+    for _tick in sleep_iter(50):
+        if ctx.args.stops and ctx.cancellation.root.cancelled:
+            return 1
+    return 0
+
+passed = task(summary = "Test fixture.", implementation = _impl, args = {"stops": args.boolean(default = True)})
+"#;
+    for (signals, stops, code) in [
+        (&[libc::SIGINT][..], true, 1),
+        (&[libc::SIGTERM][..], true, 1),
+        (&[libc::SIGINT, libc::SIGINT][..], false, 130),
+    ] {
+        let source = PASSED.replace(
+            "default = True",
+            if stops {
+                "default = True"
+            } else {
+                "default = False"
+            },
+        );
+        let run = Run::start_building(&source, "passed");
+        for (i, &signal) in signals.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            run.signal(signal);
+        }
+        let (status, stderr, left) = run.finish_with_temp_consoles();
+        assert_eq!(status.code(), Some(code), "{signals:?}: {stderr}");
+        if !stops {
+            assert!(
+                stderr.contains("exiting with code 130"),
+                "the backstop: {stderr}"
+            );
+        }
+        assert_eq!(left, Vec::<String>::new(), "{signals:?}: {stderr}");
+    }
+}
+
+/// A build a Ctrl+C interrupted, which Bazel ends with exit 8, failed, so
+/// `wait()` keeps its temp console folder: its raw log may hold what went
+/// wrong.
+#[test]
+fn a_build_a_ctrl_c_interrupted_keeps_its_temp_console() {
+    const CUT: &str = r#"
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"])
+    print("ready")
+    build.wait()
+    return 0
+
+cut = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start_building(CUT, "cut");
+    run.signal(libc::SIGINT);
+    let (_status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(left.len(), 1, "{stderr}");
+}
+
+/// The backstop exits without ending the task. A build still running when
+/// it fires (bound to a token of its own, so the first Ctrl+C does not stop
+/// it, under a body that ignores the cancel) keeps its temp console folder,
+/// and the backstop names its raw log, the one line that points at it.
+#[test]
+fn the_backstop_names_the_raw_log_of_a_build_it_cut_off() {
+    const RUNNING: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"], cancellation = ctx.cancellation.new())
+    print("ready")
+    for _tick in sleep_iter(50):
+        pass
+    return 0
+
+running = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start_building(RUNNING, "running");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal(libc::SIGINT);
+    let (status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert_eq!(left.len(), 1, "kept: {stderr}");
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with("Bazel's raw log: "))
+        .unwrap_or_else(|| panic!("no raw log named: {stderr}"));
+    assert!(
+        line.contains(&left[0]) && line.ends_with("/console.log"),
+        "{line}"
+    );
+}
+
+/// A build the body never waited for that stopped before the backstop fired
+/// (here while a post-task hook ignores the cancel) is no build cut off: its
+/// folder goes as a normal end's would, and nothing is named.
+#[test]
+fn the_backstop_removes_the_folder_of_a_build_that_had_stopped() {
+    const STOPPED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _busy(ctx, outcome):
+    print("ready")
+    for _tick in sleep_iter(50):
+        pass
+
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=success"])
+    ctx.hooks.post_task(_busy)
+    return 0
+
+stopped = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start_building(STOPPED, "stopped");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal(libc::SIGINT);
+    let (status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert_eq!(left, Vec::<String>::new(), "{stderr}");
+    assert!(!stderr.contains("raw log"), "{stderr}");
 }

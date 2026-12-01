@@ -2,12 +2,14 @@
 //! under the history root, named `<start>-<task-id>` where `<start>` is the UTC
 //! start time as `YYYYMMDDTHHMMSSmmmZ`, so the names alone list the history in
 //! order. A task ID names one run, so an explicit one already here is
-//! refused (see [`History::earlier_run`]). Every task's entry is made when it
-//! starts, holding its record, `task.json` (see [`task_record`]): what ran,
-//! where, how it ended, and each of its Bazel invocations, with a summary of
-//! each one's build event stream; and its output, `output.log` and
-//! `output.ansi` (see [`crate::out::keep_output`]). A subfolder per Bazel invocation that keeps
-//! a file (`bazel/<n>`, counting only those) is made at its spawn.
+//! refused to a task that keeps a history (see [`History::earlier_run`]).
+//! A task that keeps a history (`task(keep_history = True)`) has its entry
+//! made when it starts, holding its record, `task.json` (see
+//! [`task_record`]): what ran, where, how it ended, and each of its Bazel
+//! invocations, with a summary of each one's build event stream; and its
+//! output, `output.log` and `output.ansi` (see [`crate::out::keep_output`]).
+//! A subfolder per Bazel invocation that keeps a file (`bazel/<n>`, counting
+//! only those) is made at its spawn.
 //!
 //! A Bazel invocation's folder holds its compact execution log, workspace log,
 //! trace profile, build event stream and Bazel's raw log (`console.log`, with
@@ -47,8 +49,9 @@
 //! Reading the history back, [`History::scan`] reads every entry's record
 //! once and keeps them, each entry checked again by its record file's
 //! stamp when used, and [`History::records`] answers from that once it is
-//! kept. A run whose task keeps no history ([`History::keep_none`]) makes
-//! no entry and no build's folder, and starts no prune.
+//! kept. A run whose task keeps no history, the default
+//! ([`History::keep_none`]), makes no entry and no build's folder, and
+//! starts no prune.
 
 use std::collections::HashMap;
 use std::fs;
@@ -505,8 +508,8 @@ impl History {
 
     /// Keep nothing of this run in the history: no entry, no builds'
     /// folders, no prune; its builds' logs go to the temp dir, as where the
-    /// history cannot be written, though with no warning (a task with
-    /// `keep_history = False`).
+    /// history cannot be written, though with no warning (a task that does
+    /// not set `keep_history = True`).
     pub fn keep_none(&self) {
         self.off.store(true, Ordering::SeqCst);
     }
@@ -514,6 +517,15 @@ impl History {
     /// Whether [`keep_none`](Self::keep_none) was asked for.
     pub fn keeps_none(&self) -> bool {
         self.off.load(Ordering::SeqCst)
+    }
+
+    /// This run's entry, while its record is kept there: from
+    /// [`begin_task`](Self::begin_task) to [`end_task`](Self::end_task).
+    /// None for a run that keeps no history or whose record could not be
+    /// written.
+    pub fn entry(&self) -> Option<PathBuf> {
+        let file = self.task_record.lock().unwrap();
+        file.as_ref()?.path().parent().map(Path::to_path_buf)
     }
 
     /// The record of the run with task ID `id`, compared ignoring ASCII
@@ -592,7 +604,8 @@ impl History {
     /// The task has ended: its record says how long it ran (`duration`, as
     /// its closing line says, the screen held for its reader left out) and
     /// how it ended, with the summaries of its builds whose streams are
-    /// over (one never waited for may not be).
+    /// over (one never waited for may not be). The temp console folders
+    /// not to be kept are removed ([`super::temp_console::end`]).
     pub fn end_task(
         &self,
         duration: Duration,
@@ -607,6 +620,7 @@ impl History {
         if let Some(generation) = self.output.lock().unwrap().take() {
             crate::out::flush_output(generation);
         }
+        super::temp_console::end();
         let Some(file) = self.task_record.lock().unwrap().take() else {
             return;
         };
@@ -1482,7 +1496,28 @@ mod tests {
         let h = history(root.path(), 1 << 30, 10);
         h.keep_none();
         assert!(h.next_bazel_dir().is_err());
+        assert_eq!(h.entry(), None);
         assert_eq!(fs::read_dir(root.path()).map(|d| d.count()).unwrap_or(0), 0);
+    }
+
+    /// A run's entry is the folder its record is in, from its start to its
+    /// end.
+    #[test]
+    fn a_runs_entry_is_its_records_folder_while_it_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        assert_eq!(h.entry(), None, "before the run begins");
+        h.begin_task(&id(1), TaskStart::default());
+        let entry = h.entry().expect("an entry once begun");
+        assert_eq!(entry, h.record(&id(1)).unwrap().0);
+        h.end_task(
+            Duration::from_millis(5),
+            Some(0),
+            String::new(),
+            String::new(),
+            false,
+        );
+        assert_eq!(h.entry(), None, "after the run ends");
     }
 
     /// A link is kept scrubbed of the task's secrets and URL credentials.

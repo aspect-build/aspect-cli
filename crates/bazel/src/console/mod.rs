@@ -656,6 +656,11 @@ impl Config {
         if let Some(l) = &log {
             stats.keep_groups(l.path());
         }
+        let log_use = log.as_ref().map(|l| LogUse {
+            stats: stats.clone(),
+            cut: l.cut(),
+            summarized: self.summarized(),
+        });
         let alters = self.keeps_log();
         let state = match (&log, &self.log) {
             (Some(l), _) => RawLogState::Kept(l.path().to_path_buf(), l.cut()),
@@ -683,11 +688,37 @@ impl Config {
             observations,
             events,
             log,
+            log_use,
             shape,
             feed,
             links_written: written,
             notes,
         }
+    }
+}
+
+/// What the console made of its raw log, read once it has ended: whether
+/// a reader needs the log afterwards.
+#[derive(Debug, Clone)]
+pub struct LogUse {
+    stats: Arc<Stats>,
+    cut: Arc<std::sync::atomic::AtomicU8>,
+    summarized: bool,
+}
+
+impl LogUse {
+    /// Whether the console has ended: false while its build still writes.
+    pub fn ended(&self) -> bool {
+        self.stats.ended()
+    }
+
+    /// Whether the console hid lines only the log has, named the log itself
+    /// (as it does unless a failure summary names it), or wrote it cut short.
+    pub fn needed(&self) -> bool {
+        !self.summarized
+            || self.stats.hidden() > 0
+            || log::Cut::from_code(self.cut.load(std::sync::atomic::Ordering::Relaxed))
+                != log::Cut::None
     }
 }
 
@@ -699,6 +730,8 @@ pub struct Pipeline {
     pub events: Option<mpsc::Receiver<HeldLine>>,
     /// The raw log, for the forwarder to write.
     pub log: Option<log::RawLog>,
+    /// What the console made of the raw log, when there is one.
+    pub log_use: Option<LogUse>,
     /// [`Config::shape`], for the forwarder.
     pub shape: forward::Shape,
     /// What is shown, for a caller drawing its own screen: with

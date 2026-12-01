@@ -1,5 +1,6 @@
 """`aspect history`: the tasks run on this machine, from the task history's
-records (`ctx.std.history`), newest first.
+records (`ctx.std.history`), newest first. A task keeps a record when it opts
+in with `task(keep_history = True)`, as the builtins the README lists do.
 
     aspect history list [--kind=build] [--outcome=failed] [--branch=main] [--workspace=.] [--builds] [--limit=20] [--output=json]
     aspect history show <task-id> [--output=json]
@@ -24,7 +25,7 @@ run as the dashboard showed it, read back from the build events and output
 the history kept. Ctrl+C leaves it with exit code 130, a signal with the
 shell's code for it (143 for SIGTERM or a hangup).
 
-`aspect history`'s own runs are not kept in the history.
+`aspect history` does not opt in, so its own runs are not kept.
 """
 
 load("@aspect//feature/dashboard/history.axl", "dashboard_history")
@@ -194,7 +195,6 @@ history_list = task(
     group = ["history"],
     summary = "List the tasks run on this machine, newest first.",
     description = "List the task runs the history keeps, newest first: when each started (local time), how it ended, how long it took, the task and its command line, redacted. Runs whose files a prune removed are still listed, from the record kept of them; runs a newer aspect recorded are counted on stderr.",
-    keep_history = False,
     implementation = _list_impl,
     args = {
         "kind": args.string(default = "", description = "Only runs of this task kind (`build`, `test`)."),
@@ -216,7 +216,6 @@ history_show = task(
     group = ["history"],
     summary = "Show one task run from the history: its command, builds, failures and logs.",
     description = "Show one task run the history keeps, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure, and where the run's files are.",
-    keep_history = False,
     implementation = _show_impl,
     args = {
         "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
@@ -231,6 +230,5 @@ history_browse = task(
     group = ["history"],
     summary = "Browse the task history full-screen, and open a run as the dashboard showed it.",
     description = "Browse the task history full-screen: this workspace's builds and tests, newest first (`f` builds, failed builds, all runs; `w` every workspace). Enter opens a run as the dashboard showed it: console, failures, kept logs, metrics. `?` lists the keys. Needs a terminal; for scripts, `aspect history list --output=json`.",
-    keep_history = False,
     implementation = _browse_impl,
 )

@@ -202,8 +202,9 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     // background sets its own.
     env.insert("COLORFGBG".into(), "15;0".into());
     env.insert("TERM".into(), "xterm-256color".into());
-    // Every task keeps a record in the task history: the test's own, not the
-    // user's. A test that reads the history names its own after this.
+    // A task that keeps a history (`keep_history = True`) writes its record
+    // to the test's own, not the user's. A test that reads the history names
+    // its own after this.
     env.insert(
         "ASPECT_HISTORY_DIR".into(),
         test_history_dir().to_string_lossy().into_owned(),

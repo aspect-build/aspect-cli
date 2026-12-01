@@ -325,6 +325,18 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         Ok(std::env::consts::OS)
     }
 
+    /// The process's effective user ID, as `fs.Metadata.uid` gives a file's
+    /// owner; None off Unix.
+    fn uid<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+    ) -> anyhow::Result<values::none::NoneOr<u32>> {
+        #[cfg(unix)]
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        return Ok(values::none::NoneOr::Other(unsafe { libc::geteuid() }));
+        #[cfg(not(unix))]
+        return Ok(values::none::NoneOr::None);
+    }
+
     /// Returns the CPU architecture.
     ///
     /// Returns a string describing the CPU architecture, such as

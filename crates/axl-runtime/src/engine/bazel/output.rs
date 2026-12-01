@@ -732,9 +732,13 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
     /// set), a CI job, or `TERM=dumb`. The log is
     /// `console.log` in the Bazel invocation's folder in the task's history,
     /// with the folded kinds' `console.collapsed-<n>.log` beside it, kept and
-    /// pruned as the rest of the history is (in the temp dir when no history
-    /// folder can be made). It holds whatever a stage redacted, so it and its
-    /// files are readable by their owner only.
+    /// pruned as the rest of the history is. Without a history folder they go
+    /// to a private temp folder (`aspect-console-*`): kept where the history
+    /// could not be written; for a task that keeps no history, kept when the
+    /// build failed or the console hid lines or named the log, and otherwise
+    /// removed when the task ends and named nowhere (`build.output_log_kept`).
+    /// `aspect gc` sweeps temp ones a week old. It holds whatever a stage
+    /// redacted, so it and its files are readable by their owner only.
     ///
     /// # Arguments
     /// * `display` - What is shown: `curses`, Bazel's curses UI as it drew
@@ -1144,7 +1148,9 @@ mod tests {
         let logs = tempfile::tempdir().expect("temp dir");
         let root = logs.path().to_path_buf();
         let body = body.replace("HISTORY", &root.display().to_string());
-        let script = format!("def _impl(ctx):\n{body}\nTest = task(implementation = _impl)\n");
+        let script = format!(
+            "def _impl(ctx):\n{body}\nTest = task(implementation = _impl, keep_history = True)\n"
+        );
         crate::test::with_timeout(Duration::from_secs(60), move || {
             crate::test::eval(&script)
                 .with_fake_bazel()
@@ -1174,7 +1180,7 @@ BazelTrait = trait(
         let root = logs.path().to_path_buf();
         let body = body.replace("HISTORY", &root.display().to_string());
         let script = format!(
-            "{TRAIT}\n{prelude}\ndef _impl(ctx):\n    t = ctx.traits[BazelTrait]\n{body}\nTest = task(implementation = _impl)\n"
+            "{TRAIT}\n{prelude}\ndef _impl(ctx):\n    t = ctx.traits[BazelTrait]\n{body}\nTest = task(implementation = _impl, keep_history = True)\n"
         );
         crate::test::with_timeout(Duration::from_secs(60), move || {
             crate::test::eval(&script)
@@ -1634,26 +1640,50 @@ def config(ctx):
 
     /// With no history folder to be had (its root is a file), the raw log
     /// goes to a temp folder of its own, never straight into the shared
-    /// temp dir, and the build goes on.
+    /// temp dir, and the build goes on. A task that keeps a history keeps
+    /// that folder after it ends, and names the log (`output_log_kept`).
+    ///
+    /// The folder is in the process's temp dir: setting `TMPDIR` here would
+    /// move every other test's running in this binary. The task notes the
+    /// log's path first thing, and a guard removes its folder however the
+    /// test ends.
     #[test]
     fn a_raw_log_without_a_history_goes_to_a_private_temp_folder() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(log) = std::fs::read_to_string(&self.0)
+                    && let Some(dir) = std::path::Path::new(&log).parent()
+                    && dir.to_string_lossy().contains("/aspect-console-")
+                {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().join("not-a-dir");
         std::fs::write(&root, "").unwrap();
-        let script = r#"
+        let noted = scratch.path().join("log-path");
+        let _cleanup = Cleanup(noted.clone());
+        let script = format!(
+            r#"
 def _impl(ctx):
     processor = bazel.output.processor(display = "lines", stages = [bazel.output.rewrite("hunter2", "***")])
     build = ctx.bazel.build(flags = ["--scenario=stderr_chatter"], output = processor)
-    if not build.wait().success: return 1
     log = build.output_log
+    if log != None: ctx.std.fs.write("{noted}", log)
+    if not build.wait().success: return 1
     if log == None or not log.endswith("/console.log"): return 2
     if "/aspect-console-" not in log: return 3
     if "password=hunter2 leaked" not in ctx.std.fs.read_to_string(log): return 4
+    if not build.output_log_kept: return 5
     return 0
-Test = task(implementation = _impl)
-"#;
+Test = task(implementation = _impl, keep_history = True)
+"#,
+            noted = noted.display()
+        );
         let exit = crate::test::with_timeout(Duration::from_secs(60), move || {
-            crate::test::eval(script)
+            crate::test::eval(&script)
                 .with_fake_bazel()
                 .with_history(root)
                 .run_task(0)
@@ -1661,6 +1691,8 @@ Test = task(implementation = _impl)
         .expect("the task hung")
         .expect("run_task");
         assert_eq!(exit, Some(0));
+        let log = std::path::PathBuf::from(std::fs::read_to_string(&noted).unwrap());
+        assert!(log.is_file(), "kept after the task: {}", log.display());
     }
 
     /// Held lines go to the hooks in order until one answers; one no hook
