@@ -1,2 +1,0 @@
-# An asset glob never collects the package's build file either.
-# gazelle:js_asset_files **/*

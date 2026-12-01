@@ -18,7 +18,8 @@ The license text of each repository is in licenses/LICENSE.<repo>.
 
 gazelle-tests/
   repository: https://github.com/bazel-contrib/bazel-gazelle
-  commit:     ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+  version:    2.0.0-beta.2
+  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
   path:       tests
   license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
   converter:  generation_test
@@ -27,7 +28,8 @@ gazelle-tests/
 
 gazelle-go/
   repository: https://github.com/bazel-contrib/bazel-gazelle
-  commit:     ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+  version:    2.0.0-beta.2
+  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
   path:       language/go/testdata
   license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
   converter:  generate_rules
@@ -36,7 +38,8 @@ gazelle-go/
 
 gazelle-proto/
   repository: https://github.com/bazel-contrib/bazel-gazelle
-  commit:     ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+  version:    2.0.0-beta.2
+  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
   path:       language/proto/testdata
   license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
   converter:  generate_rules
@@ -45,16 +48,18 @@ gazelle-proto/
 
 rules_python/
   repository: https://github.com/bazel-contrib/rules_python
-  commit:     84b8074b6e7033615140444ae054b6d9ad641a70
+  version:    2.5.1
+  commit:     4dc287f010f39efa223d93cbd2262753d1e00343
   path:       gazelle/python/testdata
   license:    Apache-2.0 (licenses/LICENSE.rules_python)
   converter:  suffix_strip
-  cases:      83
+  cases:      80
   notes:      testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml.
 
 skylib-bzl/
   repository: https://github.com/bazelbuild/bazel-skylib
-  commit:     a920cdfe02154b916b493b4ffdd08087f0498fc7
+  version:    1.9.2
+  commit:     3de43ed45e1c7923d53c4db56ca3de3e46601580
   path:       gazelle/bzl/testdata
   license:    Apache-2.0 (licenses/LICENSE.bazel-skylib)
   converter:  suffix_strip
@@ -63,24 +68,26 @@ skylib-bzl/
 
 gazelle_cc/
   repository: https://github.com/EngFlow/gazelle_cc
-  commit:     c6f3dcaf1ee445ac9d426d2ff066214896fc9db6
+  version:    0.6.0
+  commit:     50dbcbcfd9199c19a50522695c568b9380caabe5
   path:       language/cc/testdata
   license:    Apache-2.0 (licenses/LICENSE.gazelle_cc)
   converter:  generation_test
-  cases:      48
-  skipped:    cc_unresolved_deps_error: excluded from the reference suite (EXCLUDE_TEST_DIRS in language/cc/testdata/BUILD.bazel)
+  cases:      49
 
 aspect-gazelle-js/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       language/js/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
-  cases:      182
+  cases:      170
 
 aspect-gazelle-orion/starzelle/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       language/orion/tests/starzelle
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -89,7 +96,8 @@ aspect-gazelle-orion/starzelle/
 
 aspect-gazelle-orion/kotlin/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       language/orion/tests/kotlin
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -103,7 +111,8 @@ aspect-gazelle-orion/kotlin/
 
 aspect-gazelle-runner/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       runner/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -112,7 +121,8 @@ aspect-gazelle-runner/
 
 aspect-gazelle-runner/vendored-bzl/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       runner/vendored/bzl/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -121,7 +131,8 @@ aspect-gazelle-runner/vendored-bzl/
 
 aspect-gazelle-runner/git/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       runner/pkg/git/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -129,7 +140,8 @@ aspect-gazelle-runner/git/
 
 aspect-gazelle-kotlin/
   repository: https://github.com/aspect-build/aspect-gazelle
-  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  version:    prebuilt-v0.0.29
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
   path:       language/kotlin/tests
   license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
   converter:  generation_test
@@ -137,6 +149,6 @@ aspect-gazelle-kotlin/
 
 Not imported:
 
-- https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ ca3f645f6e96ca8718312ab53a53d9d3bf64167e: Go table-driven unit tests; the agent loop converts them to fixtures.
-- https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ 9b634526bc1076887006336ed4f27a422d9f1687: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
-- https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ 9b634526bc1076887006336ed4f27a422d9f1687: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.
+- https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ 160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5: Go table-driven unit tests; the agent loop converts them to fixtures.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ c554c647597c5a31f20a934de4a1344a2954bde8: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ c554c647597c5a31f20a934de4a1344a2954bde8: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.

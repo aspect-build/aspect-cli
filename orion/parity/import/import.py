@@ -2,12 +2,14 @@
 """Imports the tier-1 parity fixtures from the reference generators' own test suites.
 
 Run from anywhere with `python3 -I orion/parity/import/import.py`. It reads
-`sources.json` next to this script, fetches each pinned repository into a cache
+`sources.json` next to this script, takes each repository's URL and commit from
+the reference toolchain's `orion/parity/reference/versions.json` (the version the
+reference binary is built from), fetches each pinned repository into a cache
 (a shallow, sparse checkout of the exact commit), converts every case into
 `orion/parity/fixtures/<suite>/<dest>/<case>/`, and rewrites the tier-1 entries
 of `orion/parity/corpus.json`, `orion/parity/fixtures/NOTICE` and the copied
-upstream licenses. The output depends only on `sources.json` and the pinned
-commits: a re-run with the same inputs writes the same bytes.
+upstream licenses. The output depends only on `sources.json`, `versions.json` and the
+pinned commits: a re-run with the same inputs writes the same bytes.
 
 The fixture format is the one `crates/orion-parity` loads (see its crate docs):
 
@@ -50,6 +52,7 @@ import sys
 PARITY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(PARITY_DIR))
 SOURCES = os.path.join(PARITY_DIR, "import", "sources.json")
+VERSIONS = os.path.join(PARITY_DIR, "reference", "versions.json")
 FIXTURES = os.path.join(PARITY_DIR, "fixtures")
 CORPUS = os.path.join(PARITY_DIR, "corpus.json")
 
@@ -84,6 +87,8 @@ def main():
 
     with open(SOURCES) as f:
         manifest = json.load(f)
+    with open(VERSIONS) as f:
+        resolve_pins(manifest, json.load(f))
 
     checkouts = fetch_all(manifest, args.cache, args.offline)
 
@@ -111,6 +116,33 @@ def main():
         where = source["suite"] + ("/" + source["dest"] if source["dest"] else "")
         print("%-40s %4d cases, %d skipped" % (where, count, len(skipped)))
     print("total %d cases" % len(entries))
+
+
+def resolve_pins(manifest, versions):
+    """Sets each repo's `url`, `commit` and `version` from the reference toolchain's
+    versions.json, so expected outputs come from the version the reference binary
+    is built from.
+
+    A repo's `pin` names either a reference (a key of `references` with its own
+    `source` and `commit`) or a component of one (by `name`). A pin that matches
+    nothing, or more than one entry, is an error.
+    """
+    entries = {}
+    for key, ref in versions["references"].items():
+        if "commit" in ref:
+            entries.setdefault(key, []).append(ref)
+        for component in ref.get("components", []):
+            entries.setdefault(component["name"], []).append(component)
+    for key, repo in sorted(manifest["repos"].items()):
+        found = entries.get(repo["pin"], [])
+        if len(found) != 1:
+            raise SourceError(
+                "%s: pin %r matches %d entries in %s" % (key, repo["pin"], len(found), VERSIONS)
+            )
+        entry = found[0]
+        repo["url"] = entry["source"]
+        repo["commit"] = entry["commit"]
+        repo["version"] = entry["version"]
 
 
 def fetch_all(manifest, cache, offline):
@@ -509,6 +541,7 @@ def write_notice(manifest, report):
         out += [
             where + "/",
             "  repository: " + repo["url"],
+            "  version:    " + repo["version"],
             "  commit:     " + repo["commit"],
             "  path:       " + source["subpath"],
             "  license:    " + repo["license"] + " (licenses/LICENSE." + source["repo"] + ")",

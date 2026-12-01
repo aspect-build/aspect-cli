@@ -1,1 +1,0 @@
--build_file_name=BUILD,BUILD.bazel

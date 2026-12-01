@@ -1,32 +1,27 @@
 {
   "repos": {
     "bazel-gazelle": {
-      "url": "https://github.com/bazel-contrib/bazel-gazelle",
-      "commit": "ca3f645f6e96ca8718312ab53a53d9d3bf64167e",
+      "pin": "gazelle",
       "license": "Apache-2.0",
       "license_file": "LICENSE"
     },
     "rules_python": {
-      "url": "https://github.com/bazel-contrib/rules_python",
-      "commit": "84b8074b6e7033615140444ae054b6d9ad641a70",
+      "pin": "rules_python_gazelle_plugin",
       "license": "Apache-2.0",
       "license_file": "LICENSE"
     },
     "bazel-skylib": {
-      "url": "https://github.com/bazelbuild/bazel-skylib",
-      "commit": "a920cdfe02154b916b493b4ffdd08087f0498fc7",
+      "pin": "bazel_skylib_gazelle_plugin",
       "license": "Apache-2.0",
       "license_file": "LICENSE"
     },
     "gazelle_cc": {
-      "url": "https://github.com/EngFlow/gazelle_cc",
-      "commit": "c6f3dcaf1ee445ac9d426d2ff066214896fc9db6",
+      "pin": "gazelle_cc",
       "license": "Apache-2.0",
       "license_file": "LICENSE"
     },
     "aspect-gazelle": {
-      "url": "https://github.com/aspect-build/aspect-gazelle",
-      "commit": "9b634526bc1076887006336ed4f27a422d9f1687",
+      "pin": "aspect_gazelle",
       "license": "Apache-2.0",
       "license_file": "LICENSE"
     }
@@ -106,10 +101,7 @@
       "converter": "generation_test",
       "discover": "recursive_markers",
       "reference": "gazelle-v2",
-      "languages": ["proto", "cc"],
-      "exclude": {
-        "cc_unresolved_deps_error": "excluded from the reference suite (EXCLUDE_TEST_DIRS in language/cc/testdata/BUILD.bazel)"
-      }
+      "languages": ["proto", "cc"]
     },
     {
       "suite": "aspect-gazelle-js",
