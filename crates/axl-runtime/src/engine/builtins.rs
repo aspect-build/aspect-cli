@@ -86,6 +86,22 @@ fn check_std_context(eval: &Evaluator) -> anyhow::Result<()> {
     }
 }
 
+/// Marks a module the runtime loaded from the `@aspect` builtins
+/// (`AxlLoader`); see [`check_aspect_context`].
+pub(crate) const ASPECT_MARKER: &str = "#_is_aspect#";
+
+/// Gate for what only the `@aspect` builtins may reach, checked as one of
+/// their modules loads: a task, hook or config never runs in such a module.
+fn check_aspect_context(eval: &Evaluator) -> anyhow::Result<()> {
+    if eval.module().get(ASPECT_MARKER).is_some() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "__builtins__.task_internals() is only available to the @aspect builtins"
+        ))
+    }
+}
+
 /// Public reexport of [`check_std_context`] for sibling submodules (`grpc`)
 /// that need to gate `__builtins__.<name>()` accessors.
 pub fn check_std_context_pub(eval: &Evaluator) -> anyhow::Result<()> {
@@ -619,6 +635,18 @@ fn builtins_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<super::grpc::BuiltinsGrpc> {
         let _ = this;
         super::grpc::make_builtins_grpc(eval)
+    }
+
+    /// What only the `@aspect` builtins may do to the running task
+    /// ([`super::task_info::TaskInternals`]). Only callable while one of
+    /// their modules loads, so it is kept in a private global there.
+    fn task_internals<'v>(
+        this: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<super::task_info::TaskInternals> {
+        let _ = this;
+        check_aspect_context(eval)?;
+        Ok(super::task_info::TaskInternals)
     }
 }
 

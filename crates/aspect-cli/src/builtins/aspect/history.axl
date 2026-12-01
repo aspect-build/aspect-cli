@@ -21,16 +21,12 @@ This run is left out of `list`: it is not over.
 _MAX_FAILURES_SHOWN = 20
 
 def outcome(record) -> str:
-    """How a run ended, in a word or two."""
-    status = record.get("status", "")
-    if status in ("running", "abandoned"):
-        return status
-    if record.get("error"):
-        return "error"
-    if record.get("cancelled"):
-        return "cancelled"
-    code = record.get("exit_code", 0)
-    return "ok" if code == 0 else "exit %d" % code
+    """How a run ended, in a word or two: the `outcome` `ctx.std.history` gives
+    each record, with `failed` spelled `exit <n>`."""
+    word = record.get("outcome", "")
+    if word == "failed":
+        return "exit %d" % record.get("exit_code", 0)
+    return word
 
 def when(stamp: str) -> str:
     """An RFC 3339 time as `YYYY-MM-DD HH:MM:SSZ`."""
@@ -188,7 +184,7 @@ history_list = task(
         "outcome": args.string(
             default = "all",
             values = ["all", "ok", "failed", "error", "cancelled", "running", "abandoned"],
-            description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit), `error`, `cancelled`, `running`, or `abandoned` (its process gone without writing its end).",
+            description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit, not cancelled), `error`, `cancelled` (a non-zero exit once the run was cancelled, as by Ctrl+C or SIGTERM), `running`, or `abandoned` (its process gone without writing its end).",
         ),
         "branch": args.string(default = "", description = "Only runs on this git branch."),
         "limit": args.uint(default = 20, description = "The most runs listed."),

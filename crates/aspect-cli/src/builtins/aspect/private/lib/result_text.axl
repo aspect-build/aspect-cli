@@ -5,8 +5,24 @@ kind-specific decision (compact text, status pick, non-fatal-signal
 detection) lives in the producer that owns that kind.
 
 Six lifecycle statuses; surfaces that distinguish live from terminal
-read `update.final` rather than the status name.
+read `update.final` rather than the status name. A seventh, `cancelled`,
+names only how a verdict is shown (`verdict_status`): a terminal `failed` or
+`aborted` update of a cancelled run (`TaskUpdate.cancelled`).
 """
+
+def verdict_status(status, cancelled):
+    """The status a surface shows its verdict as: `cancelled` for a `failed`
+    or `aborted` status when `cancelled` is set, else `status`. Only the
+    verdict's icon, label, severity, conclusion and badge read it; what a
+    surface says about the run's content reads `status` itself."""
+    if cancelled and status in ("failed", "aborted"):
+        return "cancelled"
+    return status
+
+def cancelled_in(render_ctx):
+    """Whether a renderer's `render_ctx` (`check_dispatch.make_render_ctx`)
+    says the run reads as cancelled; `render_ctx` may be None."""
+    return bool(render_ctx and render_ctx.get("cancelled"))
 
 # Status → severity bucket. Surfaces map this to their own visual
 # language (BK stripe color, GitHub conclusion, PR-comment badge, …).
@@ -17,6 +33,7 @@ _STATUS_SEVERITY = {
     "passed": "success",
     "failed": "error",
     "aborted": "error",  # bazel terminated the invocation
+    "cancelled": "warning",  # the console draws a cancelled verdict in the warning color
 }
 
 def severity_for_status(status):
@@ -38,6 +55,7 @@ _STATUS_EMOJI = {
     "passed": "✅",
     "failed": "❌",
     "aborted": "🔥",
+    "cancelled": "⛔",
 }
 
 def emoji_for_status(status):

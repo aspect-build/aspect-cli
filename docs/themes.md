@@ -235,8 +235,8 @@ to a role above, so no theme has to set them:
 | `phase.title` | `@highlight` | a phase heading's title: `Build` |
 | `phase.update` | `@muted` | an update's `▹` |
 | `phase.text` | `@text` | an update's text |
-| `verdict.success`, `verdict.failure`, `verdict.cancelled` | `@success`, `@error`, `@warning` | the verdict's `✓` or `✗`, `cancelled` for an interrupted run |
-| `verdict.verb` | `@highlight` | the verdict's `Passed`, `Flagged` or `Failed` |
+| `verdict.success`, `verdict.failure`, `verdict.cancelled` | `@success`, `@error`, `@warning` | the verdict's `✓` or `✗`; `cancelled` for a run cancelled (Ctrl+C, SIGTERM) before it concluded that exited non-zero, whatever the code |
+| `verdict.verb` | `@highlight` | the verdict's `Passed`, `Flagged`, `Failed` or `Cancelled` |
 
 **Bazel's own**, used when `bazel` is `shared`. Only the opening colour of the
 word changes; the text, and tools' output, are never touched.

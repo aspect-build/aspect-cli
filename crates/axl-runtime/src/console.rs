@@ -99,16 +99,17 @@ pub enum Slot {
     /// `highlight_style`, `highlight_reset` when the update names its phase.
     Progress,
     /// Closing line, styled in the verdict's color. Context: `verdict`
-    /// (`passed` | `flagged` | `failed`), `cancelled` (the run was
-    /// interrupted: exit 130, which `full` shows as `✗ Cancelled … (exit
-    /// 130)` in `verdict.cancelled`, on Buildkite too; the other presets
-    /// show it as a failure), `glyph`, `shortcode`, `verb`, `highlight_style`,
-    /// `highlight_reset`, `label`, `exit_code`, `exit`, `elapsed`,
-    /// `elapsed_ms`, `timing`, `conclusion`, `breakdown` (` — 🔨 Build 1.0s`),
-    /// `plain_breakdown` (the same without phase emojis), `timings`
-    /// (` · Build 1.0s`) and `phases` (every recorded phase, the synthetic
-    /// `init` included: `name`, `title`, `emoji`, `description`, `duration`,
-    /// `duration_ms`, `interrupted`).
+    /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
+    /// `cancelled` (the run was cancelled, as by Ctrl+C or SIGTERM, before it
+    /// concluded, and exited non-zero, whatever the code: `verb` is then
+    /// `Cancelled`, `glyph` `⛔` and `shortcode` `:no_entry:`, and `full`
+    /// draws its `✗` in `verdict.cancelled`), `glyph`, `shortcode`,
+    /// `verb`, `highlight_style`, `highlight_reset`, `label`, `exit_code`,
+    /// `exit`, `elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`
+    /// (` — 🔨 Build 1.0s`), `plain_breakdown` (the same without phase
+    /// emojis), `timings` (` · Build 1.0s`) and `phases` (every recorded
+    /// phase, the synthetic `init` included: `name`, `title`, `emoji`,
+    /// `description`, `duration`, `duration_ms`, `interrupted`).
     Verdict,
     /// A Buildkite log section a task or feature opens itself, such as the
     /// Workflows runner metadata; only printed on Buildkite. Context: `icon`
@@ -364,10 +365,7 @@ const FULL: Preset = Preset {
         "{% else %}",
         styled!("verdict_success_style", success_glyph!()),
         "{% endif %} ",
-        styled!(
-            "verdict_verb_style",
-            "{% if cancelled %}Cancelled{% else %}{{ verb }}{% endif %}"
-        ),
+        styled!("verdict_verb_style", "{{ verb }}"),
         " {{ label }}{% if exit_code %} (exit {{ exit_code }}){% endif %}{{ timing }}",
         "{% if conclusion %} · {{ conclusion }}{% endif %}{{ timings }}",
     ),
@@ -1188,28 +1186,67 @@ mod tests {
         );
     }
 
-    /// An interrupted run (exit 130) is `Cancelled` under `full`, on a
-    /// terminal and on Buildkite; the other presets still call it a failure.
+    /// A cancelled run that failed reads `Cancelled` under every preset, on a
+    /// terminal and on Buildkite, with the runtime's cancelled verb, glyph and
+    /// shortcode.
     #[test]
-    fn full_calls_an_interrupted_run_cancelled() {
+    fn every_preset_calls_a_cancelled_run_cancelled() {
         let cancelled = || {
             minijinja::context! {
-                exit_code => 130, exit => " (exit 130)", cancelled => true,
+                exit_code => 8, exit => " (exit 8)", cancelled => true,
+                verb => "Cancelled", glyph => "⛔", shortcode => ":no_entry:",
                 ..verdict(true)
             }
         };
-        assert_eq!(
-            console("full", &Overrides::default(), false).render(Slot::Verdict, cancelled()),
-            "\n✗ Cancelled test task (exit 130) in 1.2s · 4 tests · Build 1.0s"
-        );
-        assert_eq!(
-            console("full", &Overrides::default(), true).render(Slot::Verdict, cancelled()),
-            "✗ Cancelled test task (exit 130) in 1.2s · 4 tests · Build 1.0s"
-        );
-        assert_eq!(
-            console("emoji", &Overrides::default(), false).render(Slot::Verdict, cancelled()),
-            "\n→ ❌ Failed test task (exit 130) in 1.2s · 4 tests — 🔨 Build 1.0s"
-        );
+        for (preset, buildkite, want) in [
+            (
+                "full",
+                false,
+                "\n✗ Cancelled test task (exit 8) in 1.2s · 4 tests · Build 1.0s",
+            ),
+            (
+                "full",
+                true,
+                "✗ Cancelled test task (exit 8) in 1.2s · 4 tests · Build 1.0s",
+            ),
+            (
+                "emoji",
+                false,
+                "\n→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
+            ),
+            (
+                "emoji",
+                true,
+                ":no_entry: Cancelled · test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
+            ),
+            (
+                "compact",
+                false,
+                "→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests",
+            ),
+            (
+                "compact",
+                true,
+                ":no_entry: Cancelled · test task (exit 8) in 1.2s · 4 tests",
+            ),
+            (
+                "agent",
+                false,
+                "→ Cancelled test task (exit 8) in 1.2s · 4 tests",
+            ),
+            (
+                "agent",
+                true,
+                "Cancelled · test task (exit 8) in 1.2s · 4 tests",
+            ),
+        ] {
+            assert_eq!(
+                console(preset, &Overrides::default(), buildkite)
+                    .render(Slot::Verdict, cancelled()),
+                want,
+                "{preset} buildkite={buildkite}"
+            );
+        }
     }
 
     /// Each part of `full` takes its own role, and a role the theme leaves

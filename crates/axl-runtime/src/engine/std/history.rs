@@ -82,19 +82,23 @@ fn abandoned(dir: &std::path::Path, record: &TaskRecord) -> bool {
         && !crate::engine::task_record::still_running(record, written)
 }
 
-/// How a run ended, in a word: `ok`, `failed` (a non-zero exit), `error` (an
-/// error ended it), `cancelled`, `running` or `abandoned` (`abandoned`, read
-/// by the caller).
+/// How a run ended, in a word: `ok`, `failed` (a non-zero exit, not
+/// cancelled), `error` (an error ended it), `cancelled` (a non-zero exit once
+/// the run was cancelled, by the verdict's rule; a cancelled run that exits 0
+/// is `ok`), `running` or `abandoned` (`abandoned`, read by the caller). The
+/// record stores the raw cancel reading, so this applies its own copy of the
+/// rule (`Outcome::cancelled` applies the runtime's); `aspect history` shows
+/// this one.
 fn outcome_of(record: &TaskRecord, abandoned: bool) -> &'static str {
     if record.status == "running" {
         return if abandoned { "abandoned" } else { "running" };
     }
     if !record.error.is_empty() {
         "error"
-    } else if record.cancelled {
-        "cancelled"
     } else if record.exit_code.unwrap_or(0) == 0 {
         "ok"
+    } else if record.cancelled {
+        "cancelled"
     } else {
         "failed"
     }
@@ -196,5 +200,35 @@ fn history_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<NoneType> {
         RuntimeEnv::from_eval(eval)?.history.link(label, url);
         Ok(NoneType)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended(exit_code: Option<u8>, error: &str, cancelled: bool) -> TaskRecord {
+        TaskRecord {
+            status: "ended".into(),
+            exit_code,
+            error: error.into(),
+            cancelled,
+            ..TaskRecord::default()
+        }
+    }
+
+    /// A cancel names the outcome only of a run that failed, as the verdict
+    /// reads it: a cancelled run that exits 0 is `ok`.
+    #[test]
+    fn a_cancel_names_only_a_failed_run() {
+        for (record, want) in [
+            (ended(Some(0), "", false), "ok"),
+            (ended(Some(3), "", false), "failed"),
+            (ended(Some(8), "", true), "cancelled"),
+            (ended(Some(0), "", true), "ok"),
+            (ended(None, "boom", true), "error"),
+        ] {
+            assert_eq!(outcome_of(&record, false), want, "{record:?}");
+        }
     }
 }

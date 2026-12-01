@@ -228,7 +228,13 @@ on. A surface you wire without `phases` needs the same hook.
 and the task body. `ctx.hooks.pre_task(fn)` runs `fn(ctx)` before the body;
 `ctx.hooks.post_task(fn)` runs `fn(ctx, conclusion)` after it, however it
 ended: a return, an `exit`, or an error. `conclusion` is the runtime's
-`TaskConclusion` (`exit_code`, `text`, `flagged`, `message`). Order is
+`TaskConclusion` (`exit_code`, `text`, `flagged`, `message`, and `cancelled`:
+the run was cancelled before it concluded and failed, other than by an
+error, so the verdict reads `Cancelled`; "before it concluded" is before
+its last terminal status update went out through a phases handle, or
+before the body ended if none did or a status surface was still open, and
+a later cancel changes nothing).
+Order is
 pre-task hooks, body, post-task hooks, `ctx.defer` callbacks, bookend, each
 list in registration order. A pre-task hook that exits or fails stands in for
 the body, which never runs; post-task hooks still see that conclusion. A

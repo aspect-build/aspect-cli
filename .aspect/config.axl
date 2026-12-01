@@ -252,7 +252,7 @@ def _dogfood_task_hooks(ctx: ConfigContext) -> None:
 
     def _post(tctx: TaskContext, outcome: TaskConclusion) -> None:
         elapsed = time.now_ms() - started.get(tctx.task.id, time.now_ms())
-        verdict = "exit code " + str(outcome.exit_code) + (" (flagged)" if outcome.flagged else "")
+        verdict = "exit code " + str(outcome.exit_code) + (" (cancelled)" if outcome.cancelled else " (flagged)" if outcome.flagged else "")
         why = ": " + outcome.message.split("\n")[0] if outcome.message else ""
         info(tctx.std, "post-task hook: " + tctx.task.kind + " ended with " + verdict + " after " + str(elapsed) + "ms" + why)
 

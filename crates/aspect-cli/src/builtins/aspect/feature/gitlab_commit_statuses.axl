@@ -35,8 +35,12 @@ future feature that wants merge-blocking semantics.
 | `failing` (live, early-fail)      | `failed`     |
 | `passed` + final                  | `success`    |
 | `warning` + final                 | `skipped`    |
-| `failed` + final                  | `failed`     |
-| `aborted` + final                 | `canceled`   |
+| `failed` / `aborted` + final, cancelled | `canceled` |
+| `failed` / `aborted` + final      | `failed`     |
+
+"Cancelled" is the update's `TaskUpdate.cancelled`: a cancelled run that
+failed lands `canceled`, as its verdict reads `Cancelled`. An `aborted` run
+with no cancel (a SIGINT that reached Bazel alone) is a failure.
 
 `skipped` is the GitLab-blessed mapping for "ran with non-fatal findings"
 — see `lib/gitlab.axl::_commit_status_skipped`. Renders without a red ✗.
@@ -125,6 +129,7 @@ load(
     "effective_throttle_factor",
     "should_emit_phase_change",
 )
+load("../private/lib/result_text.axl", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets")
 
 _LOG = feature_logger("GitLab commit statuses")
@@ -175,9 +180,10 @@ def _detect_triggered_by(env):
         return env.var("CIRCLE_USERNAME") or "CircleCI"
     return ""
 
-def _state_for(status, final):
-    """Map Aspect `(status, final)` to a GitLab commit_status state, or
-    None when no state change should be posted for this update.
+def _state_for(status, final, cancelled = False):
+    """Map Aspect `(status, final, cancelled)` to a GitLab commit_status
+    state, or None when no state change should be posted for this update.
+    `cancelled` is the update's `TaskUpdate.cancelled`.
     """
     if status == "failing":
         return "failed"  # early-fail before terminal
@@ -189,10 +195,10 @@ def _state_for(status, final):
         return "success"
     if status == "warning":
         return "skipped"
-    if status == "failed":
-        return "failed"
-    if status == "aborted":
+    if verdict_status(status, cancelled) == "cancelled":
         return "canceled"
+    if status == "failed" or status == "aborted":
+        return "failed"
     return None
 
 def _gitlab_commit_statuses(ctx: FeatureContext):
@@ -395,6 +401,7 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
 
         status = update.status
         final = update.final
+        _state["_cancelled"] = update.cancelled
 
         progress_text = update.progress.body
         if progress_text:
@@ -405,7 +412,7 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
             return
         data = update.data if update.data else renderer.init()
 
-        desired_state = _state_for(status, final)
+        desired_state = _state_for(status, final, update.cancelled)
         is_state_transition = (
             desired_state != None and
             desired_state != _state.get("_last_state")
@@ -473,9 +480,9 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
 # Re-exports of internals so `lib/gitlab_commit_statuses_test.axl` can
 # exercise pure logic without standing up the whole feature machinery.
 
-def state_for(status, final):
+def state_for(status, final, cancelled = False):
     """Public test hook; see `_state_for`."""
-    return _state_for(status, final)
+    return _state_for(status, final, cancelled)
 
 def truncate_description(text):
     """Public test hook; see `_truncate_description`."""

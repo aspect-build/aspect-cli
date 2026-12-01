@@ -809,6 +809,16 @@ def test_template_rendering(ctx: TaskContext, tc: int) -> int:
     tc = test_case(tc, "//pkg:broken" in out4["text"], "build failure details contain failed label")
     tc = test_case(tc, "CppCompile" in out4["text"], "build failure details contain mnemonic")
 
+    # Test 4b: the same failure from a cancelled run reads Cancelled in the
+    # title's icon and the summary's status, as the verdict does; the state
+    # clause still says what Bazel reported.
+    out4c = render_check_output(ctx, r4, "failed", dict(render_ctx, cancelled = True), links)
+    tc = test_case(tc, out4c["title"].startswith("⛔ "), "cancelled failure title icon: " + out4c["title"])
+    tc = test_case(tc, "Failed to build" in out4c["title"], "cancelled failure title keeps its state: " + out4c["title"])
+    tc = test_case(tc, "⛔ Cancelled" in out4c["summary"], "cancelled failure summary status: " + out4c["summary"])
+    tc = test_case(tc, "❌ Failed" in out4["summary"], "failure with no cancel keeps its summary status: " + out4["summary"])
+    tc = test_case(tc, out4["title"].startswith("❌ "), "failure with no cancel keeps its icon: " + out4["title"])
+
     # Test 5: summary_title corner cases
     r5 = init_data()
 

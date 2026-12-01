@@ -92,6 +92,12 @@ pub struct TaskRecord {
     /// The error a task that failed outright ended with.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// Whether the run was cancelled (Ctrl+C, a signal, or AXL) by the time
+    /// its last terminal status update went out, or its body ended if none
+    /// did or a status surface was still open (`TaskInfo::cancelled_reading`),
+    /// whatever its exit code; a later cancel does not count. This is the raw
+    /// reading: `std::history`'s `outcome` reads a run as cancelled only when
+    /// it also exited non-zero.
     #[serde(default)]
     pub cancelled: bool,
     /// Results pages and the like (`ctx.std.history.link`).

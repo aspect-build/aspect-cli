@@ -2244,6 +2244,11 @@ def _status_checks_neutral(ctx, token, owner, repo, check_run_id, output = None,
     UI: gray dot, no red ❌."""
     return complete_check_run(ctx, token, owner, repo, check_run_id, conclusion = "neutral", output = output, api_base = api_base)
 
+def _status_checks_conclude_cancelled(ctx, token, owner, repo, check_run_id, output = None, api_base = None):
+    """Complete with `conclusion = "cancelled"`, for a run cancelled (Ctrl+C,
+    a signal, or AXL) that failed: the verdict reads `Cancelled`."""
+    return complete_check_run(ctx, token, owner, repo, check_run_id, conclusion = "cancelled", output = output, api_base = api_base)
+
 # Artifact upload/delete (GitHub Actions Twirp API)
 
 def _decode_backend_ids(ctx, token):
@@ -2661,6 +2666,7 @@ github = struct(
         complete = _status_checks_complete,
         fail = _status_checks_fail,
         neutral = _status_checks_neutral,
+        conclude_cancelled = _status_checks_conclude_cancelled,
     ),
     upload_artifact = _upload_artifact,
     delete_artifact = _delete_artifact,

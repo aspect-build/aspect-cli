@@ -998,9 +998,17 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             Err(e) => Err(e),
         };
         let (mut outcome, ending) = Outcome::resolve(body_result, &self.loader.env.signals);
-        // Whether the run was cancelled is the body's: a signal during a
-        // post-task hook, after the body has ended, changes no outcome.
-        let cancelled = self.loader.env.signals.root().is_cancelled();
+        // Whether the run was cancelled: as its last terminal status update
+        // went out, so the verdict agrees with what that update told its
+        // surfaces, or now if none did or a surface is still open (the
+        // post-task hook concludes it with this reading). A later cancel
+        // cannot turn a run that failed on its own into a cancelled one; the
+        // hooks' conclusion, the history record and the verdict all read
+        // this.
+        let root_cancelled = task_info_val
+            .downcast_ref::<TaskInfo>()
+            .expect("task_info_val downcasts to TaskInfo")
+            .cancelled_reading(&self.loader.env.signals);
         // The body has ended: from here the post-task hooks, defers and
         // bookend run to completion whatever the root token says. Starlark
         // runs the cancel check after every `eval_function`, so an armed
@@ -1018,7 +1026,8 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             outcome.exit_code =
                 apply_unclaimed_flags(task, &task_kind, task_args_val, outcome.exit_code);
         }
-        let conclusion = heap.alloc(outcome.to_conclusion());
+        let cancelled = outcome.cancelled(root_cancelled);
+        let conclusion = heap.alloc(outcome.to_conclusion(root_cancelled));
         hooks.run_post(context, conclusion, &mut eval);
         run_deferred(context, &mut eval);
 
@@ -1045,7 +1054,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
                 None,
                 String::new(),
                 crate::engine::task_record::error_line(&error),
-                cancelled,
+                root_cancelled,
             );
             return Err(e.into());
         }
@@ -1054,7 +1063,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             Some(outcome.exit_code.unwrap_or(0)),
             outcome.text.clone(),
             String::new(),
-            cancelled,
+            root_cancelled,
         );
         let Outcome {
             exit_code,
@@ -1079,6 +1088,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         let verdict = Verdict::pick(
             exit_code,
             flagged,
+            cancelled,
             &success_style,
             &warning_style,
             &error_style,
@@ -1086,7 +1096,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         let plain_breakdown = render_phase_breakdown(&phases, timing, failed, false);
         let context = minijinja::context! {
             verdict => verdict.name,
-            cancelled => exit_code == Some(INTERRUPTED_EXIT_CODE),
+            cancelled => cancelled,
             glyph => verdict.glyph,
             shortcode => verdict.bk_shortcode,
             verb => verdict.verb,
@@ -1185,10 +1195,6 @@ fn apply_unclaimed_flags<'v>(
     }
 }
 
-/// The exit code of a task cut short by an interrupt (128 + SIGINT), which
-/// the verdict shows as cancelled.
-const INTERRUPTED_EXIT_CODE: u8 = 130;
-
 /// Make the evaluator end at the next loop iteration once the root token is
 /// cancelled, as `ctx.std.process.exit(130, "interrupted")` would: the safe
 /// point for pure Starlark loops. Blocking builtins have their own.
@@ -1208,18 +1214,25 @@ fn run_deferred<'v>(context: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) {
     }
 }
 
-/// Three-way verdict rendered on the closing bookend line. Selected
-/// from the task's exit code and `flagged` bit:
+/// Verdict rendered on the closing bookend line. Selected from the task's
+/// exit code, its `flagged` bit and whether it reads as cancelled
+/// ([`crate::eval::outcome::Outcome::cancelled`]):
 ///
-///   exit 0, !flagged → Passed   (✓ in `full`, ✅ in `emoji`)
-///   exit 0,  flagged → Flagged  (✓ in `full`, ⚠️ in `emoji`)
-///   exit non-0       → Failed   (✗ in `full`, ❌ in `emoji`)
+///   exit 0, !flagged       → Passed     (✓ in `full`, ✅ in `emoji`)
+///   exit 0,  flagged       → Flagged    (✓ in `full`, ⚠️ in `emoji`)
+///   exit non-0, cancelled  → Cancelled  (✗ in `full`, ⛔ in `emoji`)
+///   exit non-0             → Failed     (✗ in `full`, ❌ in `emoji`)
+///
+/// A cancelled run keeps the `failed` name, so a template that branches on
+/// `verdict` still treats it as a failure; the template context's
+/// `cancelled` key tells the two apart.
 ///
 /// On BK the closing line lands as its own section header, always `+++`
 /// (expanded), so the timing summary stays open alongside an expanded
 /// failing phase or one that ran Bazel.
 struct Verdict<'a> {
-    /// `passed` | `flagged` | `failed`, the `verdict` key of the template context.
+    /// `passed` | `flagged` | `failed` (a cancelled run's too), the
+    /// `verdict` key of the template context.
     name: &'a str,
     /// BK emoji shortcode (e.g. `:white_check_mark:`); used in the
     /// `--- :<shortcode>: <verb> …` BK section header.
@@ -1240,10 +1253,20 @@ impl<'a> Verdict<'a> {
     fn pick(
         exit_code: Option<u8>,
         flagged: bool,
+        cancelled: bool,
         success_style: &'a str,
         warning_style: &'a str,
         error_style: &'a str,
     ) -> Self {
+        if cancelled {
+            return Self {
+                name: "failed",
+                bk_shortcode: ":no_entry:",
+                glyph: "⛔",
+                verb: "Cancelled",
+                color: warning_style,
+            };
+        }
         match (exit_code, flagged) {
             (Some(0) | None, false) => Self {
                 name: "passed",
