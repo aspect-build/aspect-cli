@@ -62,7 +62,7 @@ self-contained AXL module from the start, so moving it to its ruleset later is a
 plus a publish.
 
 ```
-crates/orion-buildfile/   lossless BUILD/.bzl parser and buildifier-identical printer
+crates/orion-buildfile/   lossless BUILD/.bzl parser and build.Format-identical printer
 crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/toml,
                           native extractors (go, c preprocessor, js), content cache
 crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
@@ -200,18 +200,27 @@ A port of `bazelbuild/buildtools/build` (Apache 2.0) to Rust.
 **Parser.** Lossless:
 
 - comments as before, suffix and after;
-- line breaks preserved where buildifier preserves them;
+- line breaks preserved where build.Format preserves them;
 - source positions kept.
 
-**Printer.** Byte-identical to buildifier's output for BUILD and `.bzl` files, including
-its rewrite pass (sorted labels, call argument order, string normalisation).
+**Printer.** Byte-identical to `build.Format` (its rewrite pass, then printing) for BUILD
+and `.bzl` files. The references link buildtools' `build` and `tables` packages as a
+library and call `build.Format`; none of them runs the buildifier binary, so its lint
+fixes (`warn`) and `.buildifier.json` table overrides are out of scope. Gazelle's own
+attribute ordering (by `tables.NamePriority`) happens in its rule sync, before
+`build.Format`, and is part of `orion-core`'s merge.
 
 **Edit API.** Used by merge and `fix`: rules, attributes, comments, loads.
 
 **Oracle.**
 
+- Tier 1 is buildtools' own `build/testdata` pairs.
 - For every BUILD and `.bzl` file in the corpus, `print(parse(x))` must equal
-  buildifier's output for `x`, using a pinned buildifier.
+  `build.Format` of `x`, settled once with a small Go program linking the buildtools
+  commit each reference vendors. Buildifier with lint off is equivalent at the same
+  commit, but the pin is the reference's vendored commit, not a buildifier release.
+- If the references vendor different buildtools commits whose output differs on a
+  case, the case's reference wins, as for core behaviour.
 - This is the first target for the agent loop, because the oracle is cheap and exact.
 
 ### `orion-extract`
@@ -500,7 +509,8 @@ Orion, so every tier-2 case is fast and runs locally.
 - a v2 `gazelle_binary` (Go, proto, visibility, bazel-skylib bzl, rules_python,
   gazelle_cc);
 - the aspect-gazelle prebuilt (JS, Kotlin, orion);
-- buildifier, for the `orion-buildfile` oracle.
+- a `build.Format` program at each reference's vendored buildtools commit, for the
+  `orion-buildfile` oracle.
 
 These are the only reference builds. Repos in the corpus never build their own
 generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
@@ -594,12 +604,12 @@ Within each language: tier 1, then tier 2, then tier 3, then the held-out cases.
 Done by hand, not by the loop.
 
 1. Branch, draft PR and CI gate.
-2. Reference toolchain module building every reference and buildifier, with versions
-   pinned.
+2. Reference toolchain module building every reference and the `build.Format`
+   oracle program, with versions pinned.
 3. Fixture importer and the imported tier-1 suites, with `NOTICE`.
 4. Harness, corpus manifest and scoreboard. Running against a stub engine, it reports
    0% with grouped failures, which proves the pipeline end to end.
-5. `orion-buildfile` skeleton and its buildifier oracle, so the loop can start there.
+5. `orion-buildfile` skeleton and its `build.Format` oracle, so the loop can start there.
 6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
    and `Evaluator`. If it fails, generate runs on one thread and the API stays pure, so
    parallelism can come later without an API change.
