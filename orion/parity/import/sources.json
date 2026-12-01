@@ -1,0 +1,234 @@
+{
+  "repos": {
+    "bazel-gazelle": {
+      "url": "https://github.com/bazel-contrib/bazel-gazelle",
+      "commit": "ca3f645f6e96ca8718312ab53a53d9d3bf64167e",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "rules_python": {
+      "url": "https://github.com/bazel-contrib/rules_python",
+      "commit": "84b8074b6e7033615140444ae054b6d9ad641a70",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "bazel-skylib": {
+      "url": "https://github.com/bazelbuild/bazel-skylib",
+      "commit": "a920cdfe02154b916b493b4ffdd08087f0498fc7",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "gazelle_cc": {
+      "url": "https://github.com/EngFlow/gazelle_cc",
+      "commit": "c6f3dcaf1ee445ac9d426d2ff066214896fc9db6",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "aspect-gazelle": {
+      "url": "https://github.com/aspect-build/aspect-gazelle",
+      "commit": "9b634526bc1076887006336ed4f27a422d9f1687",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    }
+  },
+  "sources": [
+    {
+      "suite": "gazelle-tests",
+      "dest": "",
+      "repo": "bazel-gazelle",
+      "subpath": "tests",
+      "converter": "generation_test",
+      "discover": "recursive_markers",
+      "reference": "gazelle-v2",
+      "gazelle_versions": true,
+      "languages": ["test_filegroup"],
+      "languages_by_case": [
+        {"contains": ["fix_load_for_packed_rules"], "languages": ["test_load_for_packed_rules"]},
+        {"contains": ["loads_from_flag"], "languages": ["test_loads_from_flag"]},
+        {"contains": ["fix_package_proto_name_match", "remove_noop_keep_comments"], "languages": ["proto", "go"]},
+        {"prefix": "go_", "languages": ["proto", "go"]},
+        {"contains": ["package_at_top", "package_rule"], "languages": ["visibility"]},
+        {"contains": ["same_kind"], "languages": ["test_same_kind_1", "test_same_kind_2"]}
+      ],
+      "notes": "Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl."
+    },
+    {
+      "suite": "gazelle-go",
+      "dest": "",
+      "repo": "bazel-gazelle",
+      "subpath": "language/go/testdata",
+      "converter": "generate_rules",
+      "reference": "gazelle-v2",
+      "languages": ["proto", "go"],
+      "arguments": ["-build_file_name=BUILD.old", "-go_prefix=example.com/repo", "-repo_root=."],
+      "notes": "TestGenerateRules in language/go/generate_test.go: the rules each directory generates, rendered alone and compared with its BUILD.want."
+    },
+    {
+      "suite": "gazelle-proto",
+      "dest": "",
+      "repo": "bazel-gazelle",
+      "subpath": "language/proto/testdata",
+      "converter": "generate_rules",
+      "reference": "gazelle-v2",
+      "languages": ["proto"],
+      "arguments": ["-build_file_name=BUILD.old", "-repo_root=."],
+      "notes": "TestGenerateRules in language/proto/generate_test.go."
+    },
+    {
+      "suite": "rules_python",
+      "dest": "",
+      "repo": "rules_python",
+      "subpath": "gazelle/python/testdata",
+      "converter": "suffix_strip",
+      "expect": "test_yaml",
+      "reference": "gazelle-v2",
+      "languages": ["proto", "python"],
+      "arguments": ["-build_file_name=BUILD,BUILD.bazel"],
+      "notes": "testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml."
+    },
+    {
+      "suite": "skylib-bzl",
+      "dest": "",
+      "repo": "bazel-skylib",
+      "subpath": "gazelle/bzl/testdata",
+      "converter": "suffix_strip",
+      "expect": "exit_zero",
+      "reference": "gazelle-v2",
+      "languages": ["bzl"],
+      "arguments": ["-build_file_name=BUILD"],
+      "notes": "testPath in gazelle/bzl/gazelle_test.go: requires exit code 0 and does not check stdout or stderr."
+    },
+    {
+      "suite": "gazelle_cc",
+      "dest": "",
+      "repo": "gazelle_cc",
+      "subpath": "language/cc/testdata",
+      "converter": "generation_test",
+      "discover": "recursive_markers",
+      "reference": "gazelle-v2",
+      "languages": ["proto", "cc"],
+      "exclude": {
+        "cc_unresolved_deps_error": "excluded from the reference suite (EXCLUDE_TEST_DIRS in language/cc/testdata/BUILD.bazel)"
+      }
+    },
+    {
+      "suite": "aspect-gazelle-js",
+      "dest": "",
+      "repo": "aspect-gazelle",
+      "subpath": "language/js/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["proto", "js"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"}
+    },
+    {
+      "suite": "aspect-gazelle-orion",
+      "dest": "starzelle",
+      "repo": "aspect-gazelle",
+      "subpath": "language/orion/tests/starzelle",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["orion"],
+      "tags": ["extensions-in-tree"],
+      "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "tests/starzelle/{case}"},
+      "notes": "Each case carries its own AXL extensions; ORION_EXTENSIONS_DIR names the case directory."
+    },
+    {
+      "suite": "aspect-gazelle-orion",
+      "dest": "kotlin",
+      "repo": "aspect-gazelle",
+      "subpath": "language/orion/tests/kotlin",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["kotlin"],
+      "tags": ["orion-extension"],
+      "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "plugins"},
+      "exclude": {
+        "deep_import": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "gcsutil": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "simple_file2": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "simple_module": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "simple_module_repo_name": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)"
+      },
+      "notes": "The reference runs the kotlin.axl and maven.axl extensions from language/orion/plugins."
+    },
+    {
+      "suite": "aspect-gazelle-runner",
+      "dest": "",
+      "repo": "aspect-gazelle",
+      "subpath": "runner/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["js", "bzl", "buf", "go", "proto", "python", "cc", "visibility", "orion"],
+      "tags": ["extensions-in-tree"],
+      "env": {
+        "ASPECT_LOG_DEBUG": "trace",
+        "ENABLE_LANGUAGES": "js,starlark,buf,go,proto,python,cc,visibility_extension",
+        "ORION_EXTENSIONS_DIR": "tests/{case}"
+      },
+      "notes": "Runs the prebuilt runner binary; each case may carry its own AXL extensions."
+    },
+    {
+      "suite": "aspect-gazelle-runner",
+      "dest": "vendored-bzl",
+      "repo": "aspect-gazelle",
+      "subpath": "runner/vendored/bzl/tests",
+      "converter": "generation_test",
+      "discover": "recursive_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["proto", "bzl"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"},
+      "notes": "language/orion/tests/bzl is a symlink to this directory; its orion-plugin runs of the same trees are not imported twice."
+    },
+    {
+      "suite": "aspect-gazelle-runner",
+      "dest": "git",
+      "repo": "aspect-gazelle",
+      "subpath": "runner/pkg/git/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["js", "git_testing"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"}
+    },
+    {
+      "suite": "aspect-gazelle-kotlin",
+      "dest": "",
+      "repo": "aspect-gazelle",
+      "subpath": "language/kotlin/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["kotlin"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"}
+    }
+  ],
+  "not_imported": [
+    {
+      "repo": "bazel-gazelle",
+      "path": "language/go (table-driven *_test.go)",
+      "reason": "Go table-driven unit tests; the agent loop converts them to fixtures."
+    },
+    {
+      "repo": "aspect-gazelle",
+      "path": "language/orion/tests/bzl",
+      "reason": "A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl."
+    },
+    {
+      "repo": "aspect-gazelle",
+      "path": "language/orion/tests/external/external-repo",
+      "reason": "Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree."
+    }
+  ]
+}

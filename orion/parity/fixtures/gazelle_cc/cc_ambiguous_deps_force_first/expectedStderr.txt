@@ -1,0 +1,3 @@
+gazelle: //:use: multiple libraries provide the same header - '#include "ambiguous/header.h"' at use.cc:1 resolved to [//ambiguous:rule1 //ambiguous:rule2]; using //ambiguous:rule1
+gazelle: //:use_indexfile: multiple libraries provide the same header - '#include <boost/thread/thread.hpp>' at use_indexfile.cc:1 resolved to [@boost.thread//:thread_mac @boost.thread//:thread_posix @boost.thread//:thread_windows]; using @boost.thread//:thread_mac
+gazelle: //:use_indexfile: multiple libraries provide the same header - '#include <version.h>' at use_indexfile.cc:2 resolved to [@git//:libgit_core @git//:version @openvdb]; using @git//:libgit_core

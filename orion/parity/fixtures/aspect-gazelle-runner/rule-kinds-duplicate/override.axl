@@ -1,0 +1,7 @@
+# Re-registers `ts_project` already owned by the js language
+aspect.gazelle_rule_kind("ts_project", {
+    "From": "@i_replaced_aspect_rules_ts//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+    "ResolveAttrs": ["deps"],
+})

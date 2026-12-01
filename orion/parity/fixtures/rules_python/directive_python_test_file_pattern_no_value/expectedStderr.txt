@@ -1,0 +1,1 @@
+gazelle: directive 'python_test_file_pattern' requires a value

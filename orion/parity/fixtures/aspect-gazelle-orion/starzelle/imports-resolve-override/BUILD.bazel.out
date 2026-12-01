@@ -1,0 +1,10 @@
+load("@resoverride-test//:rules.bzl", "ro_consumer")
+
+# gazelle:resolve p ext-lib //vendor:ext
+# gazelle:resolve p local-lib :local-dep
+
+ro_consumer(
+    name = "consumer",
+    dep = "//vendor:ext",
+    local_dep = ":local-dep",
+)

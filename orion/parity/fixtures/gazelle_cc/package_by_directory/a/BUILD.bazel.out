@@ -1,0 +1,27 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+cc_library(
+    name = "a",
+    srcs = [
+        "a.c",
+        "d.c",
+    ],
+    hdrs = [
+        "a.h",
+        "d.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//a/b",
+        "//a/c",
+    ],
+)
+
+cc_test(
+    name = "a_test",
+    srcs = [
+        "a_test.c",
+        "d_test.c",
+    ],
+    deps = [":a"],
+)

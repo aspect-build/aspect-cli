@@ -1,0 +1,14 @@
+load("@foo:baa.bz", "y")
+load("@foo:bar.bz", "x")
+
+y(
+    name = "e1",
+)
+
+filegroup(
+    name = "e2",
+)
+
+x(
+    name = "e3",
+)

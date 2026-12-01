@@ -1,0 +1,10 @@
+# TODO: tests should be relative to the test WORKSPACE, currently they are relative to the real WORKSPACE
+
+load("//tests/starzelle/starlark_load/utils:declare.axl", "declare_targets")
+load("//tests/starzelle/starlark_load/utils:prepare.axl", "prepare")
+
+aspect.orion_extension(
+    id = "fgs",
+    prepare = prepare,
+    declare = declare_targets,
+)

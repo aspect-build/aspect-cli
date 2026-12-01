@@ -1,0 +1,84 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+catalogs:
+  default:
+    jquery:
+      specifier: 3.6.1
+      version: 3.6.1
+  tools:
+    '@aspect-test/a':
+      specifier: ^5.0.0
+      version: 5.0.2
+
+importers:
+
+  .: {}
+
+  app:
+    dependencies:
+      '@aspect-test/a':
+        specifier: catalog:tools
+        version: 5.0.2
+      jquery:
+        specifier: 'catalog:'
+        version: 3.6.1
+      lib-a:
+        specifier: workspace:*
+        version: link:../lib
+      lib-b:
+        specifier: ../lib-non-wksp
+        version: link:../lib-non-wksp
+      main-lib:
+        specifier: workspace:*
+        version: link:..
+
+  lib: {}
+
+packages:
+
+  '@aspect-test/a@5.0.2':
+    resolution: {integrity: sha512-bURS+F0+tS2XPxUPbrqsTZxIre1U5ZglwzDqcOCrU7MbxuRrkO24hesgTMGJldCglwL/tiEGRlvdMndlPgRdNw==}
+    hasBin: true
+
+  '@aspect-test/b@5.0.2':
+    resolution: {integrity: sha512-I8wnJV5J0h8ui1O3K6XPq1qGHKopTl/OnvkSfor7uJ9yRCm2Qv6Tf2LsTgR2xzkgiwhA4iBwdYFwecwinF244w==}
+    hasBin: true
+
+  '@aspect-test/c@2.0.2':
+    resolution: {integrity: sha512-rMJmd3YBvY7y0jh+2m72TiAhe6dVKjMMNFFVOXFCbM233m7lsG4cq970H1C8rUsc3AcA5E/cEHlxSVffHlHD2Q==}
+    hasBin: true
+
+  '@aspect-test/d@2.0.0':
+    resolution: {integrity: sha512-jndwr8pLUfn795uApTcXG/yZ5hV2At1aS/wo5BVLxqlVVgLoOETF/Dp4QOjMHE/SXkXFowz6Hao+WpmzVvAO0A==}
+    hasBin: true
+    peerDependencies:
+      '@aspect-test/c': x.x.x
+
+  jquery@3.6.1:
+    resolution: {integrity: sha512-opJeO4nCucVnsjiXOE+/PcCgYw9Gwpvs/a6B1LL/lQhwWwpbVEVYDZ1FokFr8PRc7ghYlrFPuyHuiiDNTQxmcw==}
+
+snapshots:
+
+  '@aspect-test/a@5.0.2':
+    dependencies:
+      '@aspect-test/b': 5.0.2
+      '@aspect-test/c': 2.0.2
+      '@aspect-test/d': 2.0.0(@aspect-test/c@2.0.2)
+
+  '@aspect-test/b@5.0.2':
+    dependencies:
+      '@aspect-test/a': 5.0.2
+      '@aspect-test/c': 2.0.2
+      '@aspect-test/d': 2.0.0(@aspect-test/c@2.0.2)
+
+  '@aspect-test/c@2.0.2': {}
+
+  '@aspect-test/d@2.0.0(@aspect-test/c@2.0.2)':
+    dependencies:
+      '@aspect-test/c': 2.0.2
+
+  jquery@3.6.1: {}

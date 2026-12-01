@@ -1,0 +1,142 @@
+Orion parity fixtures: third-party notices
+
+The directories below are imported from the test suites of the reference
+generators by orion/parity/import/import.py, as listed in
+orion/parity/import/sources.json. File contents, including license headers
+and expected outputs, are the upstream files unchanged. The importer only
+renames files and adds files:
+
+- generation_test sources: Gazelle's X.in/X.out become X.bazel.in/X.bazel.out,
+  the file names Gazelle's test runner gives them.
+- suffix_strip and generate_rules sources: arguments.txt holds the fixed
+  arguments of the upstream test runner, and expectedStdout.txt,
+  expectedStderr.txt and expectedExitCode.txt are taken from each case's
+  test.yaml where one exists.
+- generate_rules sources: each case directory is nested under its own name.
+
+The license text of each repository is in licenses/LICENSE.<repo>.
+
+gazelle-tests/
+  repository: https://github.com/bazel-contrib/bazel-gazelle
+  commit:     ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+  path:       tests
+  license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
+  converter:  generation_test
+  cases:      76
+  notes:      Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl.
+
+gazelle-go/
+  repository: https://github.com/bazel-contrib/bazel-gazelle
+  commit:     ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+  path:       language/go/testdata
+  license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
+  converter:  generate_rules
+  cases:      33
+  notes:      TestGenerateRules in language/go/generate_test.go: the rules each directory generates, rendered alone and compared with its BUILD.want.
+
+gazelle-proto/
+  repository: https://github.com/bazel-contrib/bazel-gazelle
+  commit:     ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+  path:       language/proto/testdata
+  license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
+  converter:  generate_rules
+  cases:      7
+  notes:      TestGenerateRules in language/proto/generate_test.go.
+
+rules_python/
+  repository: https://github.com/bazel-contrib/rules_python
+  commit:     84b8074b6e7033615140444ae054b6d9ad641a70
+  path:       gazelle/python/testdata
+  license:    Apache-2.0 (licenses/LICENSE.rules_python)
+  converter:  suffix_strip
+  cases:      83
+  notes:      testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml.
+
+skylib-bzl/
+  repository: https://github.com/bazelbuild/bazel-skylib
+  commit:     a920cdfe02154b916b493b4ffdd08087f0498fc7
+  path:       gazelle/bzl/testdata
+  license:    Apache-2.0 (licenses/LICENSE.bazel-skylib)
+  converter:  suffix_strip
+  cases:      12
+  notes:      testPath in gazelle/bzl/gazelle_test.go: requires exit code 0 and does not check stdout or stderr.
+
+gazelle_cc/
+  repository: https://github.com/EngFlow/gazelle_cc
+  commit:     c6f3dcaf1ee445ac9d426d2ff066214896fc9db6
+  path:       language/cc/testdata
+  license:    Apache-2.0 (licenses/LICENSE.gazelle_cc)
+  converter:  generation_test
+  cases:      48
+  skipped:    cc_unresolved_deps_error: excluded from the reference suite (EXCLUDE_TEST_DIRS in language/cc/testdata/BUILD.bazel)
+
+aspect-gazelle-js/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       language/js/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      182
+
+aspect-gazelle-orion/starzelle/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       language/orion/tests/starzelle
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      87
+  notes:      Each case carries its own AXL extensions; ORION_EXTENSIONS_DIR names the case directory.
+
+aspect-gazelle-orion/kotlin/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       language/orion/tests/kotlin
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      13
+  notes:      The reference runs the kotlin.axl and maven.axl extensions from language/orion/plugins.
+  skipped:    deep_import: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    gcsutil: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    simple_file2: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    simple_module: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+  skipped:    simple_module_repo_name: opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)
+
+aspect-gazelle-runner/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       runner/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      28
+  notes:      Runs the prebuilt runner binary; each case may carry its own AXL extensions.
+
+aspect-gazelle-runner/vendored-bzl/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       runner/vendored/bzl/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      12
+  notes:      language/orion/tests/bzl is a symlink to this directory; its orion-plugin runs of the same trees are not imported twice.
+
+aspect-gazelle-runner/git/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       runner/pkg/git/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      3
+
+aspect-gazelle-kotlin/
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     9b634526bc1076887006336ed4f27a422d9f1687
+  path:       language/kotlin/tests
+  license:    Apache-2.0 (licenses/LICENSE.aspect-gazelle)
+  converter:  generation_test
+  cases:      21
+
+Not imported:
+
+- https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ ca3f645f6e96ca8718312ab53a53d9d3bf64167e: Go table-driven unit tests; the agent loop converts them to fixtures.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ 9b634526bc1076887006336ed4f27a422d9f1687: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
+- https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ 9b634526bc1076887006336ed4f27a422d9f1687: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.

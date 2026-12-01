@@ -1,0 +1,56 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# gazelle:cc_group unit
+# gazelle:cc_group_unit_cycles warn
+
+cc_library(
+    name = "a1",
+    hdrs = ["a1.h"],
+    defines = ["USE_FEATURE_A1"],
+    deps = [":a2"],
+)
+
+cc_library(
+    name = "a2",
+    hdrs = ["a2.h"],
+    defines = ["USE_FEATURE_A2"],
+    deps = [":a1"],
+)
+
+cc_library(
+    name = "b",
+    hdrs = ["b.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":a1",
+        ":a2",
+    ],
+)
+
+cc_library(
+    name = "c",
+    srcs = ["c.cc"],
+    hdrs = ["c.h"],
+    copts = [
+        "-O2",
+        "-g",
+    ],
+    defines = ["USE_FEATURE_A"],
+    implementation_deps = [":d"],
+    visibility = ["//visibility:public"],
+    deps = [":b"],
+)
+
+cc_library(
+    name = "d",
+    srcs = ["d.cc"],
+    hdrs = ["d.h"],
+    copts = [
+        "-O2",
+        "-g",
+    ],
+    defines = ["USE_FEATURE_B"],
+    implementation_deps = [":c"],
+    visibility = ["//visibility:public"],
+    deps = [":b"],
+)
