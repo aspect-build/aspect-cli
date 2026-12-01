@@ -1,6 +1,7 @@
 use anyhow::anyhow;
 use starlark::values::Heap;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Debug;
 use std::fmt::Display;
@@ -118,19 +119,34 @@ impl Read for &StdinSource {
     }
 }
 
-/// Where what AXL writes to stdout and stderr is also copied (the task
-/// history's output files); see [`copy_output_to`].
-static COPY_OUTPUT: std::sync::OnceLock<fn(&[u8])> = std::sync::OnceLock::new();
+/// What AXL's writes to stdout and stderr go through; see
+/// [`copy_output_to`].
+struct OutputHooks {
+    /// Copies what was written, as given (to the task history's output
+    /// files).
+    copy: fn(&[u8]),
+    /// What of the given bytes is written.
+    shown: for<'a> fn(&'a [u8]) -> Cow<'a, [u8]>,
+}
 
-/// Copy what `ctx.std.io.stdout` and `stderr` write to `copy` from now on.
-/// The first call wins.
-pub fn copy_output_to(copy: fn(&[u8])) {
-    let _ = COPY_OUTPUT.set(copy);
+static OUTPUT_HOOKS: std::sync::OnceLock<OutputHooks> = std::sync::OnceLock::new();
+
+/// From now on, what `ctx.std.io.stdout` and `stderr` are given is written
+/// as `shown` has it, and copied as given to `copy`. The first call wins.
+pub fn copy_output_to(copy: fn(&[u8]), shown: for<'a> fn(&'a [u8]) -> Cow<'a, [u8]>) {
+    let _ = OUTPUT_HOOKS.set(OutputHooks { copy, shown });
 }
 
 fn copy_output(data: &[u8]) {
-    if let Some(copy) = COPY_OUTPUT.get() {
-        copy(data);
+    if let Some(hooks) = OUTPUT_HOOKS.get() {
+        (hooks.copy)(data);
+    }
+}
+
+fn shown_output(data: &[u8]) -> Cow<'_, [u8]> {
+    match OUTPUT_HOOKS.get() {
+        Some(hooks) => (hooks.shown)(data),
+        None => Cow::Borrowed(data),
     }
 }
 
@@ -435,6 +451,46 @@ impl<'v> values::StarlarkValue<'v> for Writable {
 
 starlark_simple_value!(Writable);
 
+/// `data` written to fd 1 or 2 by `write` (std's handle, locked only once
+/// the stream's turn is held), as the hooks show it ([`shown_output`]), or
+/// to the route that takes it, and with `copy` copied as given
+/// ([`copy_output`]). How many bytes of `data` were written: all of it
+/// once all it shows is, or to a reader that has gone (see
+/// `ignore_broken_pipe`).
+fn write_std_stream(
+    fd: i32,
+    write: impl FnOnce(&[u8]) -> std::io::Result<usize>,
+    data: &[u8],
+    copy: bool,
+) -> anyhow::Result<u32> {
+    let shown = shown_output(data);
+    let _turn = crate::terminal::turn(fd);
+    if crate::terminal::routed(fd, &shown) {
+        if copy {
+            copy_output(data);
+        }
+        return Ok(data.len() as u32);
+    }
+    match write(&shown) {
+        Ok(n) => {
+            crate::terminal::wrote(fd, &shown[..n]);
+            let whole = n == shown.len();
+            if copy {
+                copy_output(if whole { data } else { &shown[..n] });
+            }
+            Ok(if whole { data.len() } else { n } as u32)
+        }
+        // Reported as written; see `ignore_broken_pipe`.
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+            if copy {
+                copy_output(data);
+            }
+            Ok(data.len() as u32)
+        }
+        Err(err) => Err(anyhow!(err)),
+    }
+}
+
 /// Swallow `BrokenPipe` on the inherited console streams.
 ///
 /// A departed reader (`aspect build … | head`) is not a task failure: the task
@@ -531,7 +587,9 @@ fn writable_methods(registry: &mut MethodsBuilder) {
     ///
     /// What is written to stdout or stderr is also copied to the task
     /// history's `output.log` and `output.ansi`; `copy = False` leaves it
-    /// out of them.
+    /// out of them. On stdout and stderr, the markers of `unlinked` text
+    /// are taken out first: no stream links, so they only mark it for the
+    /// copy.
     fn write<'v>(
         this: values::Value,
         #[starlark(require = pos)] buf: values::Value,
@@ -569,30 +627,7 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 let inner = borrowed
                     .as_mut()
                     .ok_or_else(|| anyhow!("stream is closed"))?;
-                let _turn = crate::terminal::turn(1);
-                if crate::terminal::routed(1, data) {
-                    if copy {
-                        copy_output(data);
-                    }
-                    return Ok(data.len() as u32);
-                }
-                match inner.lock().write(data) {
-                    Ok(n) => {
-                        crate::terminal::wrote(1, &data[..n]);
-                        if copy {
-                            copy_output(&data[..n]);
-                        }
-                        Ok(n as u32)
-                    }
-                    // Reported as written; see `ignore_broken_pipe`.
-                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
-                        if copy {
-                            copy_output(data);
-                        }
-                        Ok(data.len() as u32)
-                    }
-                    Err(err) => Err(anyhow!(err)),
-                }
+                write_std_stream(1, |b| inner.lock().write(b), data, copy)
             }
             Writable::Stderr(stderr, _) => {
                 let guard = stderr.lock().unwrap();
@@ -600,30 +635,7 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 let inner = borrowed
                     .as_mut()
                     .ok_or_else(|| anyhow!("stream is closed"))?;
-                let _turn = crate::terminal::turn(2);
-                if crate::terminal::routed(2, data) {
-                    if copy {
-                        copy_output(data);
-                    }
-                    return Ok(data.len() as u32);
-                }
-                match inner.lock().write(data) {
-                    Ok(n) => {
-                        crate::terminal::wrote(2, &data[..n]);
-                        if copy {
-                            copy_output(&data[..n]);
-                        }
-                        Ok(n as u32)
-                    }
-                    // Reported as written; see `ignore_broken_pipe`.
-                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
-                        if copy {
-                            copy_output(data);
-                        }
-                        Ok(data.len() as u32)
-                    }
-                    Err(err) => Err(anyhow!(err)),
-                }
+                write_std_stream(2, |b| inner.lock().write(b), data, copy)
             }
             Writable::File(file) => {
                 let mut guard = file.lock().unwrap();

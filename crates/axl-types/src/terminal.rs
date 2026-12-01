@@ -209,14 +209,14 @@ pub fn hold_stderr() -> Box<dyn std::any::Any> {
 }
 
 /// Write all of `bytes` to std's stdout (1) or stderr (2) as one unit, or
-/// to the route that takes it ([`routed`]), and `copy` them (to the task's
+/// to the route that takes it ([`routed`]), and `copy` (them, to the task's
 /// output files) under the same turn: no screen switch comes between where
 /// they went and their copy.
-pub fn write_std(fd: i32, bytes: &[u8], copy: fn(&[u8])) -> std::io::Result<()> {
+pub fn write_std(fd: i32, bytes: &[u8], copy: impl FnOnce()) -> std::io::Result<()> {
     use std::io::Write;
     let _turn = turn(fd);
     if routed(fd, bytes) {
-        copy(bytes);
+        copy();
         return Ok(());
     }
     let r = if fd == 1 {
@@ -225,7 +225,7 @@ pub fn write_std(fd: i32, bytes: &[u8], copy: fn(&[u8])) -> std::io::Result<()> 
         std::io::stderr().write_all(bytes)
     };
     wrote(fd, bytes);
-    copy(bytes);
+    copy();
     r
 }
 

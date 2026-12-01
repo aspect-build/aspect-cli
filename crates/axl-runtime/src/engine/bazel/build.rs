@@ -979,7 +979,7 @@ impl Console {
                         .unwrap_or_else(|| crate::color::stdout_supports_color()),
                     // A stdout of its own is the program's output, not the
                     // console UI: shown as written even when nothing else is.
-                    copy: Some(crate::out::copy_only),
+                    copy: Some(crate::out::copy_unlinked),
                     hold: Some(axl_types::terminal::hold_stdout),
                     gate: Some(gate),
                     ..Default::default()

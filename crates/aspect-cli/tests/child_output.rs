@@ -6,7 +6,7 @@
 //! nobody reads stalls neither stderr nor a screen taken meanwhile, and a
 //! screen's dump of the task's output is never spliced with a child's.
 //! What the CLI writes to stdout is never linked, while `print()` on
-//! stderr is.
+//! stderr is, and a screen's dump links again only what `print()` linked.
 
 mod common;
 
@@ -14,6 +14,7 @@ use common::{aspect_cli, base_env};
 use std::process::{Command, Output, Stdio};
 
 const TASKS: &str = r#"
+load("@aspect//helpers.axl", "unlinked")
 load("@std//time.axl", "sleep")
 
 def _partial(ctx):
@@ -452,6 +453,26 @@ def _stdoutlinks(ctx):
     return 0
 
 stdoutlinks = task(implementation = _stdoutlinks, summary = "A path written to stdout, then printed.")
+
+def _dumpunlinked(ctx):
+    screen = ctx.std.term.take()
+    screen.write("FRAME")
+    print("PRINT-LINE .aspect/tasks.axl")
+    print("UNLINKED-LINE " + unlinked(".aspect/tasks.axl"))
+    ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
+    ctx.std.io.stderr.write("STDERR-LINE .aspect/tasks.axl\n")
+    screen.release(replay_stderr = False, dump_lines = 50)
+    return 0
+
+dumpunlinked = task(implementation = _dumpunlinked, summary = "Paths printed, unlinked, and written under a screen, then dumped.")
+
+def _writeunlinked(ctx):
+    ctx.std.io.stdout.write("OUT " + unlinked("a.txt") + "\n")
+    ctx.std.io.stderr.write("ERR " + unlinked("a.txt") + "\n")
+    print("PRINT " + unlinked("a.txt"))
+    return 0
+
+writeunlinked = task(implementation = _writeunlinked, summary = "Unlinked text written to each stream.")
 "#;
 
 /// Run `aspect <task>` in a scratch workspace with stdin and stdout not a
@@ -2177,4 +2198,79 @@ fn stdout_is_never_linked_where_print_is() {
         std::fs::read_to_string(&out).expect("stdout file"),
         "STDOUT-LINE .aspect/tasks.axl\n"
     );
+}
+
+/// A screen's dump leaves each line as linked as it was written: a path
+/// `print()`ed is linked again (its URL beside it on Terminal.app), while
+/// one in `unlinked`, and what was written to stdout or with
+/// `ctx.std.io.stderr`, are not. Neither of the task's files keeps a
+/// marker, so no reader of them shows one.
+#[cfg(unix)]
+#[test]
+fn a_dump_links_only_what_print_linked() {
+    for apple in [false, true] {
+        let mut env = vec![
+            ("TERM", "xterm-256color"),
+            ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+        ];
+        if apple {
+            env.push(("TERM_PROGRAM", "Apple_Terminal"));
+        }
+        let (mut child, chunks, dir) = on_a_pty_with("dumpunlinked", None, &env);
+        let status = wait_bounded(&mut child, 60, &chunks);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(status.success(), "{status:?}: {text:?}");
+        let dumped = &text[text.rfind("\x1b[?1049l").expect("the screen left")..];
+        let line = |tag: &str| {
+            dumped
+                .split('\n')
+                .find(|l| l.contains(tag))
+                .unwrap_or_else(|| panic!("apple={apple}: no {tag} dumped: {dumped:?}"))
+                .to_string()
+        };
+        let printed = line("PRINT-LINE");
+        assert!(
+            printed.contains(if apple { "<" } else { "\x1b]8;;vscode://file/" })
+                && printed.contains("vscode://file/"),
+            "apple={apple}: print() linked again: {printed:?}"
+        );
+        for tag in ["UNLINKED-LINE", "STDOUT-LINE", "STDERR-LINE"] {
+            let l = line(tag);
+            assert!(
+                !l.contains("vscode://") && !l.contains('\x1b'),
+                "apple={apple}: {tag} unlinked, unmarked: {l:?}"
+            );
+        }
+        for entry in std::fs::read_dir(dir.path().join("history"))
+            .expect("history")
+            .flatten()
+        {
+            for name in ["output.log", "output.ansi"] {
+                if let Ok(kept) = std::fs::read(entry.path().join(name)) {
+                    assert!(
+                        !String::from_utf8_lossy(&kept).contains("aspect:"),
+                        "a marker kept in {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `unlinked` text written to stdout or stderr goes without its markers,
+/// as `print()`'s does.
+#[test]
+fn unlinked_text_is_written_without_its_markers() {
+    let (output, log) = run("writeunlinked");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "OUT a.txt\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("ERR a.txt\n") && err.contains("PRINT a.txt\n"),
+        "{err:?}"
+    );
+    assert!(!err.contains('\x1b'), "{err:?}");
+    assert!(!log.contains('\x1b'), "{log:?}");
 }

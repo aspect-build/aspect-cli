@@ -24,10 +24,11 @@ there for full semantics):
         a remote-cache mount). Reads the runner's mount configuration from
         `env`. From `lib/bazel_results.axl`.
   - `unlinked(text) -> str`
-        `text` that `print()` never links on a terminal, nor writes a URL
-        beside: a long list of paths, or a path that is data rather than a
-        place to open. Its markers are invisible and go when printed; for
-        `print()` only, as `ctx.std.io.stdout` never links. From
+        `text` that `print()` never links, nor writes a URL beside, the
+        `--dashboard` scrollback included: a long list of paths, or a path
+        that is data rather than a place to open. Of AXL's writers only
+        `print()` links; its markers are invisible, and every writer
+        (`print()`, `ctx.std.io.stdout` and `stderr`) drops them. From
         `lib/ansi.axl`.
 """
 

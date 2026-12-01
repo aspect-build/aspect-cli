@@ -1778,8 +1778,14 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
     }
 
 def print_changed_files_listing(ctx, detect_result):
-    """Print the diagnostic listing for a `detect_changed_files` result,
-    so lint and format render changed files identically.
+    """Print `changed_files_listing_lines` for a `detect_changed_files`
+    result, so lint, format and gazelle render changed files identically."""
+    for line in changed_files_listing_lines(detect_result, ctx.std.io.stderr.color):
+        print(line)
+
+def changed_files_listing_lines(detect_result: dict, color: bool) -> list:
+    """The diagnostic listing's lines for a `detect_changed_files` result,
+    in colour with `color`.
 
     Format:
 
@@ -1794,17 +1800,15 @@ def print_changed_files_listing(ctx, detect_result):
     entries surface inline.
 
     Handles both `detect_changed_files` shapes (line_level=True dicts with
-    counts; False bare filenames, no brackets). When `unscoped`, prints
-    only the source line (caller emits the degraded-mode WARNING).
+    counts; False bare filenames, no brackets). When `unscoped`, only the
+    source line (the caller emits the degraded-mode WARNING).
 
     Paths print `unlinked`: the list can run to hundreds of rows of data to
     read, and a link on every row (its URL written beside it in
     Terminal.app) buries it."""
     if detect_result.get("unscoped"):
-        print("Scope detection unavailable: %s" % detect_result["source"])
-        return
-    print("Detecting changed files via %s" % detect_result["source"])
-    color = ctx.std.io.stderr.color
+        return ["Scope detection unavailable: %s" % detect_result["source"]]
+    lines = ["Detecting changed files via %s" % detect_result["source"]]
     green = ansi.code(ansi.SUCCESS, color)
     red = ansi.code(ansi.ERROR, color)
     reset = ansi.RESET if color else ""
@@ -1863,11 +1867,11 @@ def print_changed_files_listing(ctx, detect_result):
         rows.extend(_entry_to_rows(e))
     rows = sorted(rows, key = lambda r: r["file"])
     if rows:
-        print("Changed files:")
-        for r in rows:
-            print(_fmt_row(r))
+        lines.append("Changed files:")
+        lines.extend([_fmt_row(r) for r in rows])
     else:
-        print("No changed files detected.")
+        lines.append("No changed files detected.")
+    return lines
 
 def _extract_host(url):
     """Extract host from a git remote URL (SSH or HTTPS).

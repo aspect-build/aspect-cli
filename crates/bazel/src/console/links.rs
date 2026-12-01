@@ -15,8 +15,9 @@
 //! in the same style ([`styled_osc8`]): the linker leaves text already
 //! linked alone. Text between [`UNLINKED_START`] and [`UNLINKED_END`] (AXL's
 //! `ansi.unlinked`, for a path that is a word to type, not a place to open)
-//! is never linked, its URLs included, and the markers go
-//! ([`strip_unlinked`] where no linker runs). A response file's path
+//! is never linked, its URLs included, however the pairs nest, and the
+//! markers go ([`strip_unlinked`] where no linker runs;
+//! [`Linker::link_written_marked`] keeps them, for a copy linked again). A response file's path
 //! (`@pkg/x.params`) is linked after its `@`. Only the path is linked, not
 //! a `:line:col` after it. A path to nothing (a sandbox gone with its
 //! action, a label, prose) or cut short (`src/a.c…`) is left alone. A
@@ -702,6 +703,21 @@ impl Linker {
     /// link's URL written beside it ([`written_urls`]).
     pub fn link_written(&mut self, record: &[u8]) -> Vec<u8> {
         let linked = self.link(record);
+        self.urls_beside(linked)
+    }
+
+    /// [`Linker::link_written`] with [`UNLINKED_START`] and [`UNLINKED_END`]
+    /// kept where they were: for a copy that is linked again later and must
+    /// leave the same text unlinked. [`strip_unlinked`] of it is
+    /// [`Linker::link_written`]'s.
+    pub fn link_written_marked(&mut self, record: &[u8]) -> Vec<u8> {
+        let linked = self.link_marked(record, &[], true);
+        self.urls_beside(linked)
+    }
+
+    /// `linked` with each link's URL written beside it where its files say
+    /// so (Terminal.app, [`written_urls`]).
+    fn urls_beside(&self, linked: Vec<u8>) -> Vec<u8> {
         if self.files.text {
             self.files.write_urls(&linked)
         } else {
@@ -723,11 +739,23 @@ impl Linker {
     /// whatever its text would otherwise link to, but a `file:` one,
     /// judged as a tool's own.
     pub fn link_with(&mut self, record: &[u8], known: &[Known]) -> Vec<u8> {
+        self.link_marked(record, known, false)
+    }
+
+    /// [`Linker::link_with`], [`UNLINKED_START`] and [`UNLINKED_END`] kept
+    /// in place with `keep`. The text is unlinked while more of them have
+    /// started than ended, so an unlinked span holding another stays
+    /// unlinked to its own end.
+    fn link_marked(&mut self, record: &[u8], known: &[Known], keep: bool) -> Vec<u8> {
         // Too long, or naming no path, only a tool's own links are judged.
         let linking = record.len() <= MAX_RECORD
             && (!known.is_empty() || contains(record, b"/") || contains(record, b"."));
         if !linking && !contains(record, b"\x1b]") {
-            return strip_unlinked(record).into_owned();
+            return if keep {
+                record.to_vec()
+            } else {
+                strip_unlinked(record).into_owned()
+            };
         }
         // The record's text, escapes removed, where a path's line is read
         // though colour sets it apart (`src/a.ts` `:` `12`).
@@ -735,13 +763,19 @@ impl Linker {
         let mut out = Vec::with_capacity(record.len());
         let mut inside = false;
         let mut dropped = false;
-        let mut unlinked = false;
+        let mut unlinked = 0usize;
         let mut at = 0;
         // The last segment written was a lone ESC.
         let mut lone = false;
         for (escape, seg) in ansi::segments(record) {
             if escape && (seg == UNLINKED_START || seg == UNLINKED_END) {
-                unlinked = seg == UNLINKED_START;
+                unlinked = match seg == UNLINKED_START {
+                    true => unlinked + 1,
+                    false => unlinked.saturating_sub(1),
+                };
+                if keep {
+                    out.extend_from_slice(seg);
+                }
                 continue;
             }
             if escape {
@@ -786,7 +820,7 @@ impl Linker {
                 continue;
             }
             lone = false;
-            if inside || unlinked || !linking {
+            if inside || unlinked > 0 || !linking {
                 out.extend_from_slice(seg);
             } else {
                 let restore = active_style(&out);
@@ -1431,6 +1465,58 @@ mod tests {
             "none"
         );
         assert_eq!(&*super::strip_unlinked(mark("a.b").as_bytes()), b"a.b");
+    }
+
+    /// An unlinked span inside another ends where its own end marker is,
+    /// not the inner one's: `b` after the inner span stays unlinked.
+    #[test]
+    fn nested_unlinked_text_stays_unlinked_to_the_outer_end() {
+        let (_dir, mut l) = linker();
+        let mark = |s: &str| {
+            let mut v = super::UNLINKED_START.to_vec();
+            v.extend_from_slice(s.as_bytes());
+            v.extend_from_slice(super::UNLINKED_END);
+            String::from_utf8(v).unwrap()
+        };
+        let record = mark(&format!("{} then src/a.cc", mark("src/a.cc"))) + " and src/a.cc";
+        let out = String::from_utf8(l.link(record.as_bytes())).unwrap();
+        assert!(out.starts_with("src/a.cc then src/a.cc and "), "{out:?}");
+        assert_eq!(out.matches("\x1b]8;;edit://").count(), 1, "{out:?}");
+        let mut stray = super::UNLINKED_END.to_vec();
+        stray.extend_from_slice(b" src/a.cc");
+        let out = String::from_utf8(l.link(&stray)).unwrap();
+        assert_eq!(
+            out.matches("\x1b]8;;edit://").count(),
+            1,
+            "a stray end leaves the text after it linked: {out:?}"
+        );
+    }
+
+    /// The marked link keeps the markers where they were, and is the plain
+    /// one once they are stripped, URLs written beside it or not.
+    #[test]
+    fn a_marked_link_keeps_the_markers_and_strips_to_the_plain_one() {
+        let (_dir, mut l) = linker();
+        let mut record = b"src/a.cc ".to_vec();
+        record.extend_from_slice(super::UNLINKED_START);
+        record.extend_from_slice(b"src/a.cc");
+        record.extend_from_slice(super::UNLINKED_END);
+        let marked = l.link_written_marked(&record);
+        let plain = l.link_written(&record);
+        assert_eq!(super::strip_unlinked(&marked).into_owned(), plain);
+        let text = String::from_utf8(marked).unwrap();
+        let start = text.find("aspect:unlinked").expect("start kept");
+        assert!(text[..start].contains("\x1b]8;;edit://"), "{text:?}");
+        assert!(!text[start..].contains("\x1b]8;;edit://"), "{text:?}");
+        assert!(text.contains("aspect:/unlinked"), "end kept: {text:?}");
+        // With URLs written beside links (Terminal.app) too.
+        l.files.text = true;
+        let marked = l.link_written_marked(&record);
+        assert_eq!(
+            super::strip_unlinked(&marked).into_owned(),
+            l.link_written(&record)
+        );
+        assert_eq!(String::from_utf8(marked).unwrap().matches("<").count(), 1);
     }
 
     /// A tool's own `file:` link opens its file in the editor, or is no

@@ -325,21 +325,25 @@ such link, the URL is written beside the path. A coding agent, a CI job and
 `TERM=dumb` get plain text. What a link opens, and where that is set, is the
 `Console` feature's `file_hyperlink_format`.
 
-To switch file links off (URLs stay links), use any one of:
+What a task writes with `ctx.std.io.stdout.write` or
+`ctx.std.io.stderr.write` is never linked, in the scrollback `--dashboard`
+leaves too: stdout is for programs, which get its bytes as written.
+
+To switch file links off (URLs stay links), set `none` in one of these. The
+first of these that is set wins, ahead of the repository's
+`.aspect/config.json` and any `config.axl`:
 
 - `--console:file-hyperlink-format=none` on the command line;
 - `ASPECT_FILE_HYPERLINK_FORMAT=none` in your environment;
 - `"editor": "none"` in `~/.aspect/config.json`.
 
-What a task writes with `ctx.std.io.stdout.write` is never linked: stdout is
-for programs, which get its bytes as written.
-
 To leave a path in a `print()` unlinked, wrap it in `unlinked` from
 `@aspect//helpers.axl`. Use it for a long list of paths, where a link on
 every row is noise (the built-in `Changed files:` listing does), or for a
 path that is data rather than a place to open, such as a file name to type
-in a hint. Its markers are invisible and go when printed; it is for
-`print()` only.
+in a hint. `print()` never links it, in the `--dashboard` scrollback too.
+It adds invisible markers, which every writer drops, so its text is safe
+to write anywhere.
 
 ```python
 load("@aspect//helpers.axl", "unlinked")
