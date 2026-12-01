@@ -1,0 +1,236 @@
+//! Preorder traversal of the tree, as buildtools' `Walk` and `Edit` do it.
+//!
+//! The children of a node are visited in the order of buildtools' `WalkOnce`. Type
+//! annotations (a [`TypedIdent`]'s type, a `def`'s return type) are not visited.
+//! The read-only [`walk`] hands each callback the chain of ancestors. The mutable
+//! [`walk_mut`] cannot lend out ancestors while a descendant is borrowed, so it
+//! hands the callback a summary of each ancestor instead, computed when that
+//! ancestor was entered (after its own callback ran).
+
+use crate::syntax::*;
+
+/// Visits `x` and every node under it in preorder. `f` gets the node and its
+/// ancestors, outermost first, starting with `stack`; it returns whether to visit
+/// the node's children.
+pub fn walk<'a>(
+    x: &'a Expr,
+    stack: &mut Vec<&'a Expr>,
+    f: &mut dyn FnMut(&'a Expr, &[&'a Expr]) -> bool,
+) {
+    if !f(x, stack) {
+        return;
+    }
+    stack.push(x);
+    for_each_child(x, &mut |c| walk(c, stack, f));
+    stack.pop();
+}
+
+/// Calls `f` on each direct child of `x`, in buildtools' order. The parts of a
+/// `load` that are not expressions (its module and names) are not visited.
+pub fn for_each_child<'a>(x: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
+    match x {
+        Expr::CommentBlock(_)
+        | Expr::Ident(_)
+        | Expr::TypedIdent(_)
+        | Expr::Branch(_)
+        | Expr::Literal(_)
+        | Expr::String(_)
+        | Expr::Load(_) => {}
+        Expr::Dot(d) => f(&d.x),
+        Expr::Index(i) => {
+            f(&i.x);
+            f(&i.y);
+        }
+        Expr::KeyValue(kv) => {
+            f(&kv.key);
+            f(&kv.value);
+        }
+        Expr::Slice(s) => {
+            f(&s.x);
+            for e in [&s.from, &s.to, &s.step].into_iter().flatten() {
+                f(e);
+            }
+        }
+        Expr::Paren(p) => f(&p.x),
+        Expr::Unary(u) => {
+            if let Some(e) = &u.x {
+                f(e);
+            }
+        }
+        Expr::Binary(b) => {
+            f(&b.x);
+            f(&b.y);
+        }
+        Expr::Assign(a) => {
+            f(&a.lhs);
+            f(&a.rhs);
+        }
+        Expr::Lambda(l) => l.params.iter().chain(&l.body).for_each(f),
+        Expr::Call(c) => {
+            f(&c.x);
+            c.list.iter().for_each(f);
+        }
+        Expr::List(l) => l.list.iter().for_each(f),
+        Expr::Set(s) => s.list.iter().for_each(f),
+        Expr::Tuple(t) => t.list.iter().for_each(f),
+        Expr::Dict(d) => d.list.iter().for_each(f),
+        Expr::Comprehension(c) => {
+            f(&c.body);
+            c.clauses.iter().for_each(f);
+        }
+        Expr::IfClause(i) => f(&i.cond),
+        Expr::ForClause(c) => {
+            f(&c.vars);
+            f(&c.x);
+        }
+        Expr::Conditional(c) => {
+            f(&c.then);
+            f(&c.test);
+            f(&c.else_);
+        }
+        Expr::Def(d) => d.params.iter().chain(&d.body).for_each(f),
+        Expr::If(i) => {
+            f(&i.cond);
+            i.true_body.iter().chain(&i.false_body).for_each(f);
+        }
+        Expr::For(s) => {
+            f(&s.vars);
+            f(&s.x);
+            s.body.iter().for_each(f);
+        }
+        Expr::Return(r) => {
+            if let Some(e) = &r.result {
+                f(e);
+            }
+        }
+    }
+}
+
+/// Visits the statements in `stmts` and every node under them in preorder,
+/// allowing edits. `stack` holds the summaries of the enclosing nodes (for a
+/// file's statements, typically one for the file); `summarize` computes a node's
+/// summary when the walk enters it. `f` gets the node and the summaries of its
+/// ancestors, and returns whether to visit the node's children. A callback that
+/// replaces the node has the replacement's children visited.
+pub fn walk_stmts_mut<S>(
+    stmts: &mut [Expr],
+    stack: &mut Vec<S>,
+    summarize: &mut dyn FnMut(&Expr) -> S,
+    f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
+) {
+    for s in stmts {
+        walk_mut(s, stack, summarize, f);
+    }
+}
+
+/// Like [`walk_stmts_mut`], for one node.
+pub fn walk_mut<S>(
+    x: &mut Expr,
+    stack: &mut Vec<S>,
+    summarize: &mut dyn FnMut(&Expr) -> S,
+    f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
+) {
+    if !f(x, stack) {
+        return;
+    }
+    stack.push(summarize(x));
+    for_each_child_mut(x, &mut |c| walk_mut(c, stack, summarize, f));
+    stack.pop();
+}
+
+/// Calls `f` on each direct child of `x`, in buildtools' order, including a
+/// `load`'s module and names (each presented as an expression; a replacement of a
+/// different kind is ignored).
+pub fn for_each_child_mut(x: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    match x {
+        Expr::CommentBlock(_)
+        | Expr::Ident(_)
+        | Expr::TypedIdent(_)
+        | Expr::Branch(_)
+        | Expr::Literal(_)
+        | Expr::String(_) => {}
+        Expr::Load(l) => {
+            let mut module = Expr::String(Box::new(std::mem::take(&mut l.module)));
+            f(&mut module);
+            if let Expr::String(s) = module {
+                l.module = *s;
+            }
+            for i in 0..l.from.len() {
+                for ident in [&mut l.from[i], &mut l.to[i]] {
+                    let mut e = Expr::Ident(Box::new(std::mem::take(ident)));
+                    f(&mut e);
+                    if let Expr::Ident(n) = e {
+                        *ident = *n;
+                    }
+                }
+            }
+        }
+        Expr::Dot(d) => f(&mut d.x),
+        Expr::Index(i) => {
+            f(&mut i.x);
+            f(&mut i.y);
+        }
+        Expr::KeyValue(kv) => {
+            f(&mut kv.key);
+            f(&mut kv.value);
+        }
+        Expr::Slice(s) => {
+            f(&mut s.x);
+            for e in [&mut s.from, &mut s.to, &mut s.step].into_iter().flatten() {
+                f(e);
+            }
+        }
+        Expr::Paren(p) => f(&mut p.x),
+        Expr::Unary(u) => {
+            if let Some(e) = &mut u.x {
+                f(e);
+            }
+        }
+        Expr::Binary(b) => {
+            f(&mut b.x);
+            f(&mut b.y);
+        }
+        Expr::Assign(a) => {
+            f(&mut a.lhs);
+            f(&mut a.rhs);
+        }
+        Expr::Lambda(l) => l.params.iter_mut().chain(&mut l.body).for_each(f),
+        Expr::Call(c) => {
+            f(&mut c.x);
+            c.list.iter_mut().for_each(f);
+        }
+        Expr::List(l) => l.list.iter_mut().for_each(f),
+        Expr::Set(s) => s.list.iter_mut().for_each(f),
+        Expr::Tuple(t) => t.list.iter_mut().for_each(f),
+        Expr::Dict(d) => d.list.iter_mut().for_each(f),
+        Expr::Comprehension(c) => {
+            f(&mut c.body);
+            c.clauses.iter_mut().for_each(f);
+        }
+        Expr::IfClause(i) => f(&mut i.cond),
+        Expr::ForClause(c) => {
+            f(&mut c.vars);
+            f(&mut c.x);
+        }
+        Expr::Conditional(c) => {
+            f(&mut c.then);
+            f(&mut c.test);
+            f(&mut c.else_);
+        }
+        Expr::Def(d) => d.params.iter_mut().chain(&mut d.body).for_each(f),
+        Expr::If(i) => {
+            f(&mut i.cond);
+            i.true_body.iter_mut().chain(&mut i.false_body).for_each(f);
+        }
+        Expr::For(s) => {
+            f(&mut s.vars);
+            f(&mut s.x);
+            s.body.iter_mut().for_each(f);
+        }
+        Expr::Return(r) => {
+            if let Some(e) = &mut r.result {
+                f(e);
+            }
+        }
+    }
+}

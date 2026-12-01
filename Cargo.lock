@@ -585,6 +585,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bazel-starlark"
+version = "0.0.0-dev"
+dependencies = [
+ "starlark-cst",
+]
+
+[[package]]
 name = "beef"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4693,6 +4700,10 @@ dependencies = [
  "textwrap 0.11.0",
  "thiserror 2.0.18",
 ]
+
+[[package]]
+name = "starlark-cst"
+version = "0.0.0-dev"
 
 [[package]]
 name = "starlark_derive"
