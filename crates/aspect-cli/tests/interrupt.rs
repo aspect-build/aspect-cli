@@ -257,7 +257,7 @@ def _impl(ctx):
     print("child ended with signal %s" % status.signal)
     return 128 + status.signal if status.signal != None else 0
 
-waiting = task(summary = "Test fixture.", implementation = _impl)
+waiting = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 fn assert_default_ending(stderr: &str, code: i32) {
@@ -334,7 +334,7 @@ def _impl(ctx):
         pass
     return 0
 
-ignores = task(summary = "Test fixture.", implementation = _impl)
+ignores = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(IGNORES, "ignores");
     run.signal(libc::SIGTERM);
@@ -375,7 +375,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-grouped = task(summary = "Test fixture.", implementation = _impl)
+grouped = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#
     );
     let run = Run::start(&source, "grouped");
@@ -411,7 +411,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-sleeper = task(summary = "Test fixture.", implementation = _impl)
+sleeper = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(SLEEPER, "sleeper");
     let sleep_pid = run.announced_pid();
@@ -446,7 +446,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-shell = task(summary = "Test fixture.", implementation = _impl)
+shell = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#
     );
     let run = Run::start(&source, "shell");
@@ -491,7 +491,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-sleeper = task(summary = "Test fixture.", implementation = _impl)
+sleeper = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 /// Checks `sleep_pid` went before draining the run's stderr, which the
@@ -542,7 +542,7 @@ def _impl(ctx):
     child.wait()
     return 0
 
-sleeper = task(summary = "Test fixture.", implementation = _impl)
+sleeper = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(SLOW_DEFER, "sleeper");
     let sleep_pid = run.announced_pid();
@@ -580,7 +580,7 @@ def _impl(ctx):
     print("got %r" % answer)
     return 0
 
-prompt = task(summary = "Test fixture.", implementation = _impl)
+prompt = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start_with_stdin(PROMPT, "prompt");
     run.signal(libc::SIGINT);
@@ -602,7 +602,7 @@ def _impl(ctx):
         pass
     return 0
 
-stubborn = task(summary = "Test fixture.", implementation = _impl)
+stubborn = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(STUBBORN, "stubborn");
     run.signal(libc::SIGINT);
@@ -630,7 +630,7 @@ def _impl(ctx):
             return 0
     return 1
 
-owner = task(summary = "Test fixture.", implementation = _impl)
+owner = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(OWNER, "owner");
     run.signal(libc::SIGINT);
@@ -650,7 +650,7 @@ def _impl(ctx):
     print("ready")
     return 130
 
-exits = task(summary = "Test fixture.", implementation = _impl)
+exits = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = Run::start(EXITS, "exits").finish_recorded();
     assert_eq!(status.code(), Some(130), "{stderr}");
@@ -670,7 +670,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return 8
 
-quits = task(summary = "Test fixture.", implementation = _impl)
+quits = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
@@ -769,7 +769,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return conclusion
 
-late = task(summary = "Test fixture.", implementation = _impl)
+late = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(LATE, &["late"], "");
     assert_eq!(status.code(), Some(1), "{stderr}");
@@ -802,7 +802,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return ph.update("failed", "build interrupted", final = True, exit_code = 8)
 
-early = task(summary = "Test fixture.", implementation = _impl)
+early = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(EARLY, &["early"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -836,7 +836,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return phases.new(ctx, {}).update("failed", "test interrupted", final = True, exit_code = 8)
 
-two = task(summary = "Test fixture.", implementation = _impl)
+two = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(TWO, &["two"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -954,7 +954,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return ph.update("failed", "interrupted", final = True, exit_code = 8)
 
-again = task(summary = "Test fixture.", implementation = _impl)
+again = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(AGAIN, &["again"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -997,7 +997,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return 8
 
-twoopen = task(summary = "Test fixture.", implementation = _impl)
+twoopen = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     const ONE_OPEN: &str = r#"
 load("@aspect//private/lib/lifecycle.axl", "phases")
@@ -1011,7 +1011,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     return 8
 
-oneopen = task(summary = "Test fixture.", implementation = _impl)
+oneopen = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(TWO_OPEN, &["twoopen"], "");
     assert_eq!(status.code(), Some(8), "{stderr}");
@@ -1066,7 +1066,7 @@ def _impl(ctx):
     ctx.cancellation.root.cancel()
     fail("boom")
 
-boom = task(summary = "Test fixture.", implementation = _impl)
+boom = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = run_observed(BOOM, &["boom"], "");
     assert_ne!(status.code(), Some(0), "{stderr}");
@@ -1097,7 +1097,7 @@ def _impl(ctx):
     print("ready")
     return 1
 
-late = task(summary = "Test fixture.", implementation = _impl)
+late = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let (status, stderr, record) = Run::start(LATE, "late").finish_recorded();
     assert_eq!(status.code(), Some(1), "{stderr}");
@@ -1132,7 +1132,7 @@ def _impl(ctx):
     supervisor.restart()
     return supervisor.run(watch.new(ctx), lambda batch: None)
 
-watching = task(summary = "Test fixture.", implementation = _impl)
+watching = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
     let run = Run::start(WATCH, "watching");
     let target_pid = run.announced_pid();
@@ -1467,7 +1467,7 @@ def _impl(ctx):
     ctx.hooks.post_task(_slow)
     return 0
 
-hooked = task(summary = "Test fixture.", implementation = _impl)
+hooked = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 /// Ctrl+C during a post-task hook, after the body has ended, changes no

@@ -895,12 +895,14 @@ def _test_restart(ctx):
 
 def _ctx_of(written = None):
     """A task context for the feature's hooks: its stdin a terminal, its
-    stderr written to `written`, no output kept to dump."""
+    stderr written to `written`, an entry in the history but no output kept
+    to dump."""
     return struct(
         cancellation = struct(root = struct(cancelled = False)),
         std = struct(
             io = struct(stdin = struct(is_tty = True), stderr = struct(is_tty = False, write = lambda text, copy = True: (written if written != None else []).append(text)), linked = None),
             term = struct(dump_output = lambda max_lines = 0, older = "": False),
+            history = struct(entry = lambda: "/h/live"),
             excerpt = None,
         ),
         task = struct(id = "live", kind = "build"),

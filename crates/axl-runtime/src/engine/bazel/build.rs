@@ -1319,7 +1319,7 @@ fn private_temp_path() -> PathBuf {
 
 /// This Bazel invocation's folder in the task invocation's history, created,
 /// or `None` when it cannot be, said once per run (or the task keeps none,
-/// quietly: `keep_history = False`): a history that cannot be
+/// quietly: no `keep_history = True`): a history that cannot be
 /// written never fails a build. Its logs go to the temp dir instead: the
 /// execution and workspace logs, where Bazel can still upload a recorded one,
 /// and the console's raw log. The profile is left to Bazel.
@@ -3351,7 +3351,7 @@ def _impl(ctx):
     if seen != {SCENARIO_ENTRIES}: return 2
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             asked = asked.to_str().unwrap(),
         );
@@ -3385,7 +3385,7 @@ def _impl(ctx):
     build.wait()
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#
         .replace("SCRATCH", scratch.path().to_str().unwrap());
         run_task_with_history(&script, history.path());
@@ -3456,7 +3456,7 @@ def _impl(ctx):
         fail("kept for another output")
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#
         .replace("SCRATCH", scratch.path().to_str().unwrap());
         run_task_with_history(&script, history.path());
@@ -3481,7 +3481,7 @@ def _impl(ctx):
     build.wait()
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#
         .replace("SCRATCH", scratch.path().to_str().unwrap());
         run_task_with_history(&script, history.path());
@@ -3549,7 +3549,7 @@ def _impl(ctx):
     ).wait()
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#
         .replace("SCRATCH", scratch.path().to_str().unwrap());
         run_task_with_history(&script, history.path());
@@ -3632,7 +3632,7 @@ def _impl(ctx):
     build.wait()
     return 0 if seen == 2 else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             sink = sink.to_str().unwrap(),
             rc_file = rc_file.display(),
@@ -3721,7 +3721,7 @@ def _impl(ctx):
     ).wait()
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             scratch = scratch.path().display(),
         );
@@ -3786,7 +3786,7 @@ def _impl(ctx):
     ).wait()
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             scratch = scratch.path().display(),
             asked = asked.display(),
@@ -3835,7 +3835,7 @@ def _impl(ctx):
     if seen != 2: return 2
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             asked = asked.to_str().unwrap(),
         );
@@ -3874,7 +3874,7 @@ def _impl(ctx):
     if started != [live[0]] or len(started) != 1: return 6
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#;
         run_task_with_history(script, history.path());
     }
@@ -3916,7 +3916,7 @@ def _impl(ctx):
         if not build.wait().success: return 1
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             asked = asked.to_str().unwrap(),
             json = json.to_str().unwrap(),
@@ -3978,7 +3978,7 @@ def _impl(ctx):
     if seen != {SCENARIO_ENTRIES}: return 4
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             asked_profile = asked_profile.to_str().unwrap(),
             asked_log = asked_log.to_str().unwrap(),
@@ -4005,7 +4005,7 @@ def _impl(ctx):
     build = ctx.bazel.build(flags = ["--profile={asked}"], stderr = None)
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             asked = asked.to_str().unwrap(),
         );
@@ -4034,34 +4034,63 @@ def _impl(ctx):
     )
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             history.path(),
         );
         assert_only_records(history.path(), "nothing recorded");
     }
 
-    /// A task that keeps no history (`keep_history = False`) leaves nothing
-    /// in it, though it runs Bazel: no entry, no build's folder, no prune.
+    /// A task that keeps no history, by default or with `keep_history =
+    /// False`, leaves nothing in it, though it runs Bazel: no entry, no
+    /// build's folder, no prune, and `ctx.std.history.entry()` is None.
     #[cfg(unix)]
     #[test]
     fn a_task_that_keeps_no_history_leaves_nothing_in_it() {
+        for kwarg in ["", ", keep_history = False"] {
+            let history = tempfile::tempdir().unwrap();
+            run_task_with_history(
+                &format!(
+                    r#"
+def _impl(ctx):
+    if ctx.std.history.entry() != None: return 2
+    build = ctx.bazel.build(flags = ["//..."], stderr = None)
+    return 0 if build.wait().success else 1
+
+Test = task(implementation = _impl{kwarg})
+"#
+                ),
+                history.path(),
+            );
+            let left: Vec<_> = std::fs::read_dir(history.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert!(left.is_empty(), "{kwarg:?}: {left:?}");
+        }
+    }
+
+    /// A task that opts in (`keep_history = True`) keeps its entry, its
+    /// record in it, which `ctx.std.history.entry()` names while it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_task_that_opts_in_keeps_its_entry() {
         let history = tempfile::tempdir().unwrap();
         run_task_with_history(
             r#"
 def _impl(ctx):
+    entry = ctx.std.history.entry()
+    if entry == None: return 2
+    if not ctx.std.fs.exists(entry + "/task.json"): return 3
     build = ctx.bazel.build(flags = ["//..."], stderr = None)
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl, keep_history = False)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             history.path(),
         );
-        let left: Vec<_> = std::fs::read_dir(history.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
+        let entry = only_invocation(history.path());
+        assert!(entry.join("task.json").is_file(), "{}", entry.display());
     }
 
     /// Bazel refuses a second log format, so a caller's JSON or binary log
@@ -4084,7 +4113,7 @@ def _impl(ctx):
     )
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
                 log = dir.path().join("exec.log").display(),
             );
@@ -4110,7 +4139,7 @@ def _impl(ctx):
     )
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             history.path(),
         );
@@ -4578,7 +4607,7 @@ def _impl(ctx):
         if not build.wait().success: return 1
     return 0
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             history.path(),
         );
@@ -4663,7 +4692,7 @@ def _impl(ctx):
     build = ctx.bazel.build(rc = ctx.bazel.parse_rc(startup_flags = ["--ignore_all_rc_files"], flags = []), flags = ["--scenario=execlog_beyond_capacity"], stderr = None)
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
             history.path(),
         );
@@ -4689,7 +4718,7 @@ def _impl(ctx):
     )
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
                 cwd = cwd.path().to_str().unwrap(),
             ),
@@ -4721,7 +4750,7 @@ def _impl(ctx):
     )
     return 0 if build.wait().success else 1
 
-Test = task(implementation = _impl)
+Test = task(implementation = _impl, keep_history = True)
 "#,
                 asked = asked.to_str().unwrap(),
             ),

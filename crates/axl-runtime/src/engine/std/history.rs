@@ -2,7 +2,8 @@
 //! `task.json`; see `engine::task_record`), newest first (`list`, `get`),
 //! how many it keeps (`census`, which reads them all once for `list` to
 //! answer from), a run's kept output read back (`read_output`), and the
-//! current run's links.
+//! current run's entry (`entry`, None for a task that keeps no history)
+//! and links.
 //!
 //! A record is handed out as a dict, its command line redacted, with keys of
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
@@ -402,8 +403,8 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// its command line redacted, with `dir` (the entry's folder), `outcome`,
     /// and each build's `build_events` (its kept stream, for
     /// `bazel.build_events.read`) where its folder has one. The current
-    /// run's own record is among them, `running`, unless its task keeps no
-    /// history (`task(keep_history = False)`). Once `census()` has read the
+    /// run's own record is among them, `running`, when its task keeps a
+    /// history (`task(keep_history = True)`). Once `census()` has read the
     /// history, the records come from that read, each checked again.
     fn list<'v>(
         #[allow(unused)] this: values::Value<'v>,
@@ -592,6 +593,22 @@ fn history_methods(registry: &mut MethodsBuilder) {
         let root = RuntimeEnv::from_eval(eval)?.history.root().to_path_buf();
         Ok(NoneOr::from_option(
             located(&root, link).map(|p| p.to_string_lossy().into_owned()),
+        ))
+    }
+
+    /// The folder of this run's entry in the history, as a record's `dir`
+    /// names it; None when it keeps none: its task does not set
+    /// `task(keep_history = True)`, or the history could not be written.
+    /// What points a reader at `aspect history show` checks it first.
+    fn entry<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<String>> {
+        Ok(NoneOr::from_option(
+            RuntimeEnv::from_eval(eval)?
+                .history
+                .entry()
+                .map(|dir| dir.to_string_lossy().into_owned()),
         ))
     }
 

@@ -622,9 +622,10 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   features footer in `--help`. Set it on tasks that report to CI status surfaces, where
     ///   naming the invocation matters. The flags are accepted either way; default `False`.
     /// - `keep_history`: whether a run keeps an entry in the task history (`aspect
-    ///   history`): its record, output and builds' files; default `True`. With `False` the
-    ///   run writes nothing there, its builds' logs going to the temp dir. A task that
-    ///   only reads the history sets it `False`.
+    ///   history`): its record, output and builds' files; default `False`, when the run
+    ///   writes nothing there, its builds' logs going to the temp dir. Set it `True` on a
+    ///   task whose runs people come back to, as the builtin Bazel tasks do (`build`,
+    ///   `test`, `run`, `lint`, `format`, `gazelle`, `delivery`).
     ///
     /// ## Traits
     ///
@@ -671,7 +672,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = String::new())] kind: String,
         #[starlark(require = named)] traits: Option<Value<'v>>,
         #[starlark(require = named, default = false)] show_task_options: bool,
-        #[starlark(require = named, default = true)] keep_history: bool,
+        #[starlark(require = named, default = false)] keep_history: bool,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let friendly_kind = resolve_task_metadata("task", &kind, &group.items, friendly_kind)?;
@@ -792,6 +793,29 @@ reporting_alias = reporting.alias()
         assert!(shown("reporting"));
         assert!(!shown("plain_alias"));
         assert!(shown("reporting_alias"));
+    }
+
+    #[test]
+    fn keep_history_defaults_off_and_is_inherited_by_aliases() {
+        let kept = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+kept = task(implementation = _impl, keep_history = True)
+declined = task(implementation = _impl, keep_history = False)
+plain_alias = plain.alias()
+kept_alias = kept.alias()
+"#,
+            )
+            .with_value(symbol, |v| {
+                super::try_as_task(v).expect("a task").keep_history()
+            })
+        };
+        assert!(!kept("plain"));
+        assert!(kept("kept"));
+        assert!(!kept("declined"));
+        assert!(!kept("plain_alias"));
+        assert!(kept("kept_alias"));
     }
 
     #[test]

@@ -652,16 +652,17 @@ def _clock(state: dict) -> int:
     clock = state.get("clock")
     return clock() if clock != None else state.get("now_ms", 0)
 
-def replay_lines(state: dict, tty: bool) -> list:
+def replay_lines(state: dict, tty: bool, kept: bool = True) -> list:
     """The console as the screen showed it, for the scrollback once the
     screen is gone: every line it kept, Bazel's labels coloured on a
     terminal, the CLI's own as it wrote them (unmarked), after a line
-    counting the oldest it did not keep; not what the task wrote before the
+    counting the oldest it did not keep, with where the rest is when the
+    run is `kept` in the history; not what the task wrote before the
     screen was taken (`seeded`), which the main screen shows already."""
     out = []
     not_kept = state.get("dropped", 0) - state.get("seed_trimmed", 0)
     if not_kept > 0:
-        out.append(_counts("… %d older lines not kept: aspect history show for all of it", not_kept))
+        out.append(_counts("… %d older lines not kept" + (": aspect history show for all of it" if kept else ""), not_kept))
     for line in state["log"][state.get("seeded", 0):]:
         out.append(state.get("colour_of", {}).get(line, line) if tty else line)
     return out

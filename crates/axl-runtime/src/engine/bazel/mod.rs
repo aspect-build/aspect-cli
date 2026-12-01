@@ -1737,7 +1737,7 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// Name a path per attempt if every attempt's log has to survive.
     ///
     /// Bazel writes the log into the task invocation's history (a temp file
-    /// when the history cannot be written); the CLI copies it to every compact
+    /// when the task keeps none or the history cannot be written); the CLI copies it to every compact
     /// path, and to one the command line or an rc file names. An earlier run's
     /// file at a copy's path is removed, so a build that writes no log leaves
     /// none there. A copy that cannot be written fails `build.wait()`, naming
@@ -1754,8 +1754,9 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// Recording needs the build's `rc`, since Bazel's own rc files could name
     /// a log path no flag shows, and Bazel 7.4 or later, and is skipped beside
     /// an `--execution_log_binary_file` or `--execution_log_json_file`, since
-    /// Bazel takes one format at a time. Without a history that
-    /// can be written the log goes to a temp file, where Bazel still uploads it.
+    /// Bazel takes one format at a time. For a task that keeps no history
+    /// (`task(keep_history = True)` not set), or one that cannot be written,
+    /// the log goes to a temp file, where Bazel still uploads it.
     fn record() -> anyhow::Result<ExecLogSink> {
         Ok(ExecLogSink::Record)
     }

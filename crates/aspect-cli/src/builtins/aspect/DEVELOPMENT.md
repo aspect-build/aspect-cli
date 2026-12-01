@@ -1017,6 +1017,7 @@ When writing a new task, feature, or library, sanity-check:
 - [ ] Call `ph.setup(subject, kind, ...)` on a `phases.new(ctx, data)` handle as the FIRST thing in `_impl`. It emits the Setup phase mark (the first `task_update`, which inits the status surfaces and renders their first body from `kind` + `data`), resolves Bazel flags, and runs `health_check` (a failed check concludes the surface and fails the task).
 - [ ] Iterate `bazel_trait.build_start` / `build_event` / `build_end` so features fire (BK section markers, artifact upload).
 - [ ] No `traits = [...]` in the `task(...)` call (`task()` rejects it); `ctx.traits[T]` works for any trait. Add the task to the definition comment of each trait whose hooks it fires.
+- [ ] Set `keep_history = True` in the `task(...)` call when people will want to look back on its runs (`aspect history`), as a Bazel build or test task does. Leave it off otherwise: by default a run keeps nothing in the task history.
 - [ ] Emit a terminal `task_update` with `final=True` and a terminal `status` (`"passed"` / `"failed"` / `"warning"` / `"aborted"`) on every `return` path, and return the `TaskConclusion` it hands back. There is no separate `task_complete` hook.
 - [ ] If a feature subscribes to `bazel_trait.build_event`, your BES loop must call those hooks per event — otherwise `_on_build_event` callbacks never run.
 - [ ] For tasks that retry the bazel invocation, create a fresh `iterator()` handle per attempt — handles are single-use. The same applies to `bazel_exec_log.open(...)`.

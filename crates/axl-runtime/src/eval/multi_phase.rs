@@ -903,8 +903,8 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         }
         let task_id = task_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let env = &self.loader.env;
-        // A task that keeps no history (`keep_history = False`) writes
-        // nothing there, its builds' logs going to the temp dir.
+        // Only a task that opts in (`keep_history = True`) writes to the
+        // history; any other's builds' logs go to the temp dir.
         if task.keep_history() {
             env.history.begin_task(
                 &task_id,

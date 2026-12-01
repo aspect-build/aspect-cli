@@ -123,6 +123,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
 test = task(
     show_task_options = True,
+    keep_history = True,
     summary = "Run Bazel tests. Wraps `bazel test` with retries, remote cache/BES wiring, and CI status reporting.",
     description = "Run Bazel tests. Wraps `bazel test` with retries, remote cache/BES wiring, and CI status reporting.\n\nSee also: `aspect cache diff` lists only the test targets affected by the current working tree, and can run them via its --exec flag.",
     args = {

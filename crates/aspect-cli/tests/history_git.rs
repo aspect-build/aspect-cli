@@ -22,7 +22,7 @@ def _impl(ctx):
     sleep(1000)
     return 0
 
-nap = task(summary = "Test fixture.", implementation = _impl)
+nap = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
 "#;
 
 /// [`base_env`] with git confined to `root`, and the task history in it.

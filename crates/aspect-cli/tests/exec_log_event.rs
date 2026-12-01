@@ -48,7 +48,7 @@
 mod common;
 
 use common::{aspect_cli, base_env, basil_bin};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -990,6 +990,65 @@ fn a_task_id_already_in_the_history_is_refused() {
         stderr.contains("already used by an earlier run") && stderr.contains(id),
         "{stderr}"
     );
+}
+
+/// The builtin `build` opts in to the task history and keeps its record; a
+/// repo's own task that builds keeps nothing there unless it sets
+/// `keep_history = True`, and its failure summary names no `aspect history
+/// show`.
+#[test]
+fn only_a_task_that_opts_in_keeps_a_history() {
+    let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
+    let history = case.dir.path().join(HISTORY);
+    let entries = || -> Vec<PathBuf> {
+        std::fs::read_dir(&history)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let task = |name: &str, kwarg: &str| {
+        format!(
+            "def _impl(ctx):\n    return 0 if ctx.bazel.build(\"//...\").wait().success else 1\n\n{name} = task(implementation = _impl, summary = \"x\"{kwarg})\n"
+        )
+    };
+    std::fs::write(
+        case.dir.path().join(".aspect/own.axl"),
+        task("own", "") + &task("kept", ", keep_history = True"),
+    )
+    .expect("own.axl");
+
+    let own = case.raw(&["own"]);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(
+        entries(),
+        Vec::<PathBuf>::new(),
+        "a task that does not opt in"
+    );
+    assert!(!stderr.contains("aspect history show"), "{stderr}");
+
+    for (args, kind) in [(&["build", "//..."][..], "build"), (&["kept"][..], "kept")] {
+        let before = entries().len();
+        let out = case.raw(args);
+        assert!(
+            out.status.success(),
+            "{kind}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let now = entries();
+        assert_eq!(now.len(), before + 1, "{kind}: one more entry");
+        let recorded = now.iter().any(|dir| {
+            std::fs::read_to_string(dir.join("task.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|r| r["task"]["kind"] == kind)
+        });
+        assert!(recorded, "{kind}: a task.json naming it in {now:?}");
+    }
 }
 
 /// The caller's own binary execution log, beside a hook: Bazel takes one log

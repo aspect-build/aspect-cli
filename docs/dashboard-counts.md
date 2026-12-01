@@ -311,7 +311,8 @@ It has a `── Failures (N) ──` section when anything failed, a
 `── Other errors from Bazel ──` section when Bazel wrote errors no entry claims
 (on a passing build too), for a build Bazel was interrupted in a
 `■ Bazel was interrupted (exit 8)` line after both, then on every build the
-counts line and `All of it: aspect history show <id>`.
+counts line and, for a task that keeps a history (`task(keep_history = True)`,
+seen by `ctx.std.history.entry()`), `All of it: aspect history show <id>`.
 
 ### Entries
 
@@ -380,7 +381,8 @@ remote cache`.
 
 Past `--console:recap-max` entries (10 by default; `console_settings.recap_max`), the
 heading says `Failures (first 10 of 14)` and the rest are counted:
-`… and 4 more failures · aspect history show <id>`.
+`… and 4 more failures · aspect history show <id>`, or `… and 4 more failures`
+for a run the history keeps no entry of.
 
 ### Console ties
 

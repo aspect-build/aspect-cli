@@ -485,7 +485,9 @@ def _report(state: dict, task_ctx):
     output since the screen was taken, as `output.ansi` keeps it
     (`ctx.std.term.dump_output`), else the console as the screen showed
     it (`replay_lines`), then the failures, the counts and where the
-    rest is (`report_lines`): the live run's, whatever was shown last."""
+    rest is (`report_lines`): the live run's, whatever was shown last.
+    Neither names `aspect history show` for a run the history keeps no
+    entry of (`std.history.entry()`)."""
     err = task_ctx.std.io.stderr
     run = state
     if state.get("live") != None:
@@ -495,10 +497,11 @@ def _report(state: dict, task_ctx):
     # The task's output as a run without the screen leaves it, from
     # output.ansi; the console as the screen showed it without one. Both
     # are in output.log already: not copied again.
+    shown_id = task_ctx.task.id if task_ctx.std.history.entry() else ""
     if not task_ctx.std.term.dump_output(max_lines = _MAX_LOG, older = _older(task_ctx)):
-        for line in _replay_lines(run, err.is_tty):
+        for line in _replay_lines(run, err.is_tty, kept = bool(shown_id)):
             err.write(line + "\n", copy = False)
-    for line in _report_lines(run, task_ctx.task.id, err.is_tty, replayed = True, linked = task_ctx.std.io.linked, excerpt = task_ctx.std.excerpt, max_entries = console_settings.recap_max(task_ctx)):
+    for line in _report_lines(run, shown_id, err.is_tty, replayed = True, linked = task_ctx.std.io.linked, excerpt = task_ctx.std.excerpt, max_entries = console_settings.recap_max(task_ctx)):
         err.write(line + "\n")
     gone = sorted(run.get("silenced_tips", {}).keys())
     if gone:

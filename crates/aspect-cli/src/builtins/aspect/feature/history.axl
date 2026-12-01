@@ -1,9 +1,10 @@
 """What each task invocation's history keeps of its builds' logs.
 
 The task history (`aspect/history/` in the user cache, or
-`$ASPECT_HISTORY_DIR`) keeps every build's execution log, profile and build
-event stream already, and the task's whole output as it was shown, its
-secret flag values redacted: `output.log` plain, for editors, `grep` and
+`$ASPECT_HISTORY_DIR`), for a task that keeps one (`task(keep_history =
+True)`, as `aspect build` and `aspect test` do), keeps every build's
+execution log, profile and build event stream already, and the task's
+whole output as it was shown, its secret flag values redacted: `output.log` plain, for editors, `grep` and
 agents, and `output.ansi` with its colour kept, for a pager that shows it
 (`less -R`). A child the task spawns (`ctx.std.process.command`) is kept:
 its stdout and stderr are piped through the CLI, unless it is marked

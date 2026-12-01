@@ -670,7 +670,7 @@ fn a_build_keeps_its_console_and_its_logs_in_one_folder() {
     build.wait()
     return 0
 
-both = task(implementation = _impl)
+both = task(implementation = _impl, keep_history = True)
 "#,
             scratch = scratch.path().display()
         )
