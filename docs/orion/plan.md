@@ -62,7 +62,8 @@ self-contained AXL module from the start, so moving it to its ruleset later is a
 plus a publish.
 
 ```
-crates/orion-buildfile/   lossless BUILD/.bzl parser and build.Format-identical printer
+crates/starlark-cst/      lossless Starlark parser, concrete syntax tree, build.Format-
+                          identical printer; shared with formatting outside Orion
 crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/toml,
                           native extractors (go, c preprocessor, js), content cache
 crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
@@ -79,7 +80,7 @@ Why separate crates:
 
 - `axl-runtime` already dominates compile time, and tree-sitter grammars and oxc are
   heavy.
-- `orion-buildfile` and `orion-core` have no Starlark dependency, so they test fast and
+- `starlark-cst` and `orion-core` have no starlark-rust dependency, so they test fast and
   in isolation.
 
 ## The `aspect orion` task
@@ -124,7 +125,7 @@ Rules:
      `build_file_name` and `generation_mode`.
    - It computes which directories are *updated* and which are only *indexed*, from
      `--recursive`, `--index` and the positional directories, with v2's four walk modes.
-3. **Parse** the existing BUILD files with `orion-buildfile`.
+3. **Parse** the existing BUILD files with `starlark-cst`.
 4. **Configure,** top-down. Each directory's config is its parent's, plus its own
    directives, interpreted by each language's directive schema and optional
    `configure` hook. A config is immutable once built.
@@ -193,9 +194,12 @@ Gazelle's `KindInfo` semantics, reimplemented:
 
 A language that needs full control supplies `resolve`.
 
-### `orion-buildfile`
+### `starlark-cst`
 
-A port of `bazelbuild/buildtools/build` (Apache 2.0) to Rust.
+A port of `bazelbuild/buildtools/build` and `tables` (Apache 2.0) to Rust. It is not
+Orion-specific: it also serves a buildifier-style formatter and any other tool that
+reads or rewrites BUILD, `.bzl`, `MODULE.bazel` or `.axl` files without losing
+comments or layout.
 
 **Parser.** Lossless:
 
@@ -210,7 +214,9 @@ fixes (`warn`) and `.buildifier.json` table overrides are out of scope. Gazelle'
 attribute ordering (by `tables.NamePriority`) happens in its rule sync, before
 `build.Format`, and is part of `orion-core`'s merge.
 
-**Edit API.** Used by merge and `fix`: rules, attributes, comments, loads.
+**Generic edits:** statements, call arguments, list entries and comments. The
+Gazelle-specific layer over it (rules, attributes, loads, `# keep`, attribute ordering on
+sync), the counterpart of Gazelle's `rule` package, lives in `orion-core`.
 
 **Oracle.**
 
@@ -239,7 +245,7 @@ attribute ordering (by `tables.NamePriority`) happens in its rule sync, before
 | `js_module` | the oxc visitor lifted from aspect-gazelle |
 | `proto_file` | package, imports, options, services |
 | `python_module` | imports, `if __name__` main detection, comment annotations |
-| `starlark_loads` | load statements, via `orion-buildfile` |
+| `starlark_loads` | load statements, via `starlark-cst` |
 
 **Cache.**
 
@@ -510,7 +516,7 @@ Orion, so every tier-2 case is fast and runs locally.
   gazelle_cc);
 - the aspect-gazelle prebuilt (JS, Kotlin, orion);
 - a `build.Format` program at each reference's vendored buildtools commit, for the
-  `orion-buildfile` oracle.
+  `starlark-cst` oracle.
 
 These are the only reference builds. Repos in the corpus never build their own
 generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
@@ -560,7 +566,7 @@ tier-2 and tier-3 case.
 
 **Language order.**
 
-1. `orion-buildfile` formatter parity
+1. `starlark-cst` formatter parity
 2. core: Gazelle `tests/`, orion fixtures
 3. visibility
 4. proto
@@ -609,7 +615,7 @@ Done by hand, not by the loop.
 3. Fixture importer and the imported tier-1 suites, with `NOTICE`.
 4. Harness, corpus manifest and scoreboard. Running against a stub engine, it reports
    0% with grouped failures, which proves the pipeline end to end.
-5. `orion-buildfile` skeleton and its `build.Format` oracle, so the loop can start there.
+5. `starlark-cst` skeleton and its `build.Format` oracle, so the loop can start there.
 6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
    and `Evaluator`. If it fails, generate runs on one thread and the API stays pure, so
    parallelism can come later without an API change.
