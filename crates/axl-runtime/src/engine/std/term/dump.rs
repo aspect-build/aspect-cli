@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::fd::{STALL_LIMIT, writable, write_patiently};
 
 /// The dump's line for the older lines it leaves out (`{n}` their count),
-/// naming the task to show them, as the Dashboard's own release does.
+/// naming the task to show them, as a screen's release with a dump does.
 pub(super) fn older_lines_note() -> String {
     let id = crate::out::output_ansi_path()
         .as_deref()

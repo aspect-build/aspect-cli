@@ -112,8 +112,8 @@ fn lock_until<T>(m: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T>> {
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// How long, in microseconds, `key(reading = True)` has waited for a key
-/// in this process: a screen its caller says is up for its reader (the
-/// Dashboard's finished screen, its countdown), never one that polls keys
+/// in this process: a screen its caller says is up for its reader (a
+/// finished screen held until it is left), never one that polls keys
 /// while it works ([`reader_wait`]).
 static READER_WAIT_US: AtomicU64 = AtomicU64::new(0);
 

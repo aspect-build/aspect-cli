@@ -29,7 +29,7 @@
 //! given as two arguments (`--remote_header` `Authorization: Bearer <token>`),
 //! as a command line typed at a shell can be; and a flag carried in another's
 //! value (`--bazel-flag=--remote_header=…`) is redacted as itself. For a
-//! screen that shows the flags (the Dashboard's Invocation tab, through
+//! screen that shows the flags (the terminal UI's Details tab, through
 //! `bazel.redact_flags`), [`redact_shown_args`] also hides what any setting
 //! named like a secret holds (`--define=API_TOKEN=…`), which the stream
 //! keeps for its backend.

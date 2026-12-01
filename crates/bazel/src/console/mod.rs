@@ -238,7 +238,7 @@ pub enum Stage {
     /// and naming the raw log itself ([`report::Summary::log_named_elsewhere`]).
     RecapInSummary,
     /// [`report::ErrorCollector`], at the chain's front, for the failure
-    /// summary and the Dashboard ([`processors::Observations::collected_errors`]): one
+    /// summary and the terminal UI ([`processors::Observations::collected_errors`]): one
     /// however many stages ask for it.
     CollectErrors,
     /// [`processors::CollapseRepeats`].

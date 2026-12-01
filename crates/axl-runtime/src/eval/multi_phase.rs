@@ -1156,7 +1156,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
 
         // How long the task ran, for its record and its closing line alike:
         // to here, its post-task hooks and defers in, but for the time a
-        // screen waited for its reader (the Dashboard's finished screen).
+        // screen waited for its reader (a finished screen held until left).
         // Reads the phases off the heap-allocated TaskInfo too, any phase
         // still active when `_impl` returned closed so the breakdown is whole.
         let (elapsed, phases) = {

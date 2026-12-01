@@ -445,7 +445,7 @@ pub const MAX_HELD_LINE_BYTES: usize = 64 * 1024;
 /// [`CollectedErrors::froms_not_kept`]: super::processors::CollectedErrors::froms_not_kept
 pub const MAX_FROM_BYTES: usize = 16 * 1024 * 1024;
 
-/// Collects, for the task's failure summary and the Dashboard, what ties
+/// Collects, for the task's failure summary and the terminal UI, what ties
 /// Bazel's console to its build events, each record as Bazel wrote it with
 /// its line ending ([`Block`]), so the summary's exact ties hold however
 /// long the console is:

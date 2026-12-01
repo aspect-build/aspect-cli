@@ -1080,8 +1080,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Mark the child interactive: it may prompt, so it gets the real
-    /// terminal on stdin, stdout and stderr. While a full screen (the
-    /// Dashboard) holds the terminal, the screen is given back for it as
+    /// terminal on stdin, stdout and stderr. While a full screen the task
+    /// took (`ctx.std.term.take()`) holds the terminal, it is given back for it as
     /// it starts and taken again as its wait ends. Its output is then the
     /// terminal's alone: a muted `▹ <program> runs interactively` line and
     /// `▹ … ran interactively (exit N, 1.2s); its output is in the

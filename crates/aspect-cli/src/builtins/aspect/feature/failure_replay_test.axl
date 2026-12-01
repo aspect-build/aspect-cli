@@ -124,7 +124,7 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
     # The actions' measured kinds and what was evaluated only add up to
     # Bazel's own done count, its last `[n / m]`: never less, and never
     # more but on Bazel 7 and 8, which leave a runfiles middleman they count
-    # among the hits out of `[n / m]` (docs/dashboard-counts.md, Known
+    # among the hits out of `[n / m]` (docs/tui-counts.md, Known
     # limits).
     split = action_split(dict(state, building = False))
     if split["final"]:
