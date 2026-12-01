@@ -346,7 +346,7 @@ def _pump(s: dict, child: dict, now_ms: int, history, clean):
             # However it then exited (Bazel's 8, an interrupt's 130), the
             # user stopped it: interrupted, as the failure summary reads a
             # cancelled run (`cancelled`), not a failure.
-            s.update(stopped = True, phase = "Stopped by you", cancelled = True)
+            s.update(stopped = True, phase = "Cancelled", cancelled = True)
         elif code == 0:
             s["phase"] = "Done"
         else:
@@ -569,7 +569,8 @@ def hand_over(state: dict, ctx, record: dict):
     mine = b["history"].get(task_id)
     stopped = code == 130 or status.signal == 2 or (mine != None and outcome(mine) == "cancelled")
     if stopped:
-        ended = "■ stopped by you"
+        # As every surface says a cancelled run.
+        ended = "■ cancelled"
     elif code == 0:
         ended = "✔ done"
     else:

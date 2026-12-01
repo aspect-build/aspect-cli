@@ -1347,7 +1347,7 @@ def _test_child(ctx):
     pump_child(state, 25100)
     _eq("but not past a moment after the exit", child_running(state), False)
     _eq("and is interrupted, not failed, for the failure summary", state.get("cancelled"), True)
-    _eq("a run the user stopped reads so, whatever it exited with", (state["stopped"], phase_status(state), _visible(render(state, 140, 30)).split("\n")[0].strip().startswith("■ aspect")), (True, ["stopped by you"], True))
+    _eq("a run the user stopped reads cancelled, whatever it exited with", (state["stopped"], phase_status(state), _visible(render(state, 140, 30)).split("\n")[0].strip().startswith("■ aspect")), (True, ["cancelled"], True))
     _eq("stopped, nothing left to cancel", (state["cancelling"], "cancelling" in keys_row(state, 140), "Ctrl+C" in keys_row(state, 140)), (False, False, False))
     _eq("its pinned row in the list's words", "■ cancelled" in _visible(render(dict(state, mode = "history"), 140, 20)), True)
     _eq("a pane with nothing finished says so", "nothing finished before the stop" in _visible(render(dict(state, critical = "0.03s", panes = True), 140, 30)), True)
