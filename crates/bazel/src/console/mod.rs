@@ -344,11 +344,6 @@ pub struct Config {
     /// Where a pipeline that [`Stage::alters`] the console keeps its raw log
     /// ([`Config::keeps_log`]); None keeps none.
     pub log: Option<log::Place>,
-    /// Whether the end of the console names the raw log and keeps a file of
-    /// each collapsed kind beside it. False for a log in a temp folder that
-    /// is deleted when the task ends, where a path named would open nothing:
-    /// the log is still written, for the task to read while it runs.
-    pub log_named: bool,
     /// How report lines are set apart from bazel's.
     pub style: Style,
     /// Capture through a pseudo-terminal rather than a pipe: for a terminal
@@ -398,7 +393,6 @@ impl Config {
             mode,
             stages,
             log: None,
-            log_named: true,
             style,
             pty: mode == Mode::Pty,
             output: Output::AsWritten,
@@ -659,14 +653,16 @@ impl Config {
         if let Some(linker) = self.linker(&written) {
             chain.push(Box::new(links::Links::new(linker).under_pty(pty)));
         }
-        if let Some(l) = &log
-            && self.log_named
-        {
+        if let Some(l) = &log {
             stats.keep_groups(l.path());
         }
+        let log_use = log.as_ref().map(|l| LogUse {
+            stats: stats.clone(),
+            cut: l.cut(),
+            summarized: self.summarized(),
+        });
         let alters = self.keeps_log();
         let state = match (&log, &self.log) {
-            _ if !self.log_named => RawLogState::Off,
             (Some(l), _) => RawLogState::Kept(l.path().to_path_buf(), l.cut()),
             (None, Some(_)) if alters => RawLogState::Failed,
             _ => RawLogState::Off,
@@ -692,11 +688,32 @@ impl Config {
             observations,
             events,
             log,
+            log_use,
             shape,
             feed,
             links_written: written,
             notes,
         }
+    }
+}
+
+/// What the console made of its raw log, read once it has ended: whether
+/// a reader needs the log afterwards.
+#[derive(Debug, Clone)]
+pub struct LogUse {
+    stats: Arc<Stats>,
+    cut: Arc<std::sync::atomic::AtomicU8>,
+    summarized: bool,
+}
+
+impl LogUse {
+    /// Whether the console hid lines only the log has, named the log itself
+    /// (as it does unless a failure summary names it), or wrote it cut short.
+    pub fn needed(&self) -> bool {
+        !self.summarized
+            || self.stats.hidden() > 0
+            || log::Cut::from_code(self.cut.load(std::sync::atomic::Ordering::Relaxed))
+                != log::Cut::None
     }
 }
 
@@ -708,6 +725,8 @@ pub struct Pipeline {
     pub events: Option<mpsc::Receiver<HeldLine>>,
     /// The raw log, for the forwarder to write.
     pub log: Option<log::RawLog>,
+    /// What the console made of the raw log, when there is one.
+    pub log_use: Option<LogUse>,
     /// [`Config::shape`], for the forwarder.
     pub shape: forward::Shape,
     /// What is shown, for a caller drawing its own screen: with
@@ -1313,38 +1332,6 @@ mod tests {
                 log.display(),
                 group.display()
             )
-        );
-    }
-
-    /// A log not to be named (one in a temp folder removed when the task
-    /// ends) is still written, but the end of the console names neither it
-    /// nor a file of a collapsed kind, and keeps none beside it.
-    #[test]
-    fn an_unnamed_log_is_written_but_not_named() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = Config::new(
-            Mode::Pipe,
-            vec![Stage::collapse_similar(vec!["WARNING".into()], []).unwrap()],
-            Style::default(),
-        )
-        .with_log(log::Place::In(dir.path().to_path_buf()));
-        config.log_named = false;
-        let input = b"WARNING: /ws/a/BUILD:1:1: target '//a:a' is deprecated\n\
-                      WARNING: /ws/b/BUILD:1:1: target '//b:b' is deprecated\n\
-                      INFO: Build completed successfully\n";
-        let (out, _) = run(&config, input);
-        let files: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert_eq!(files.len(), 1, "the log alone: {files:?}");
-        assert_eq!(std::fs::read(&files[0]).unwrap(), coloured(input));
-        assert_eq!(
-            out,
-            "WARNING: /ws/a/BUILD:1:1: target '//a:a' is deprecated\n\
-             INFO: Build completed successfully\n\
-             INFO: Aspect hid 1 console line\n  \
-             1 more like: WARNING: /ws/a/BUILD:1:1: target '//a:a' is deprecated\n"
         );
     }
 

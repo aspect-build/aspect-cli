@@ -890,9 +890,12 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         })?;
 
         let heap = self.heap();
-        // A task ID names one run: one already in this machine's history is
-        // refused. A generated one is fresh by construction.
+        // A task ID names one run in the history: one already there is
+        // refused to a task that keeps a history. A task that keeps none
+        // makes no entry for an ID to clash with, so its ID is not checked.
+        // A generated one is fresh by construction.
         if let Some(id) = &task_id
+            && task.keep_history()
             && let Some(earlier) = self.loader.env.history.earlier_run(id)
         {
             return Err(EvalError::UnknownError(anyhow!(

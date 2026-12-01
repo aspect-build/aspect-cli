@@ -1,3 +1,4 @@
+use crate::engine::temp_console;
 use crate::errln;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -861,6 +862,9 @@ struct Console {
     observations: Arc<Observations>,
     events: Option<std::sync::mpsc::Receiver<HeldLine>>,
     log: Option<std::path::PathBuf>,
+    /// What the console made of its raw log, for deciding whether a temp
+    /// one stays.
+    log_use: Option<bazel::console::LogUse>,
     /// The client's pid once spawned, 0 before. The console's stream ends
     /// when every writer has closed or, for a writer the client left behind,
     /// a quiet window after the client exits, and at most
@@ -946,6 +950,7 @@ impl Console {
         // The copy and the write under one turn of stderr's target.
         pipeline.shape.hold = Some(axl_types::terminal::hold_stderr);
         let log = pipeline.log.as_ref().map(|l| l.path().to_path_buf());
+        let log_use = pipeline.log_use.clone();
         let feed = pipeline.feed.clone();
         let notes = pipeline.notes.clone();
         let forwarder = Forwarder::spawn_reported(
@@ -1009,6 +1014,7 @@ impl Console {
                 observations: pipeline.observations,
                 events: pipeline.events,
                 log,
+                log_use,
                 client,
                 abandon,
                 gone,
@@ -1085,6 +1091,16 @@ pub struct Build {
     /// Bazel's raw log, when the `output` processor changes what is shown.
     #[allocative(skip)]
     console_log: Option<std::path::PathBuf>,
+
+    /// What the console made of its raw log ([`bazel::console::LogUse`]).
+    #[allocative(skip)]
+    console_log_use: Option<bazel::console::LogUse>,
+
+    /// The temp folder of the raw log of a build in a task that keeps no
+    /// history, which `wait()` decides on and which is removed, if decided
+    /// to go, when the build is dropped.
+    #[allocative(skip)]
+    console_temp: Option<TempConsole>,
 
     /// Tells the console's gate the client is gone once `wait()` reaps it.
     #[allocative(skip)]
@@ -1302,10 +1318,22 @@ pub(crate) fn workspace_of(directory: Option<&str>) -> Option<PathBuf> {
 /// A fresh temp folder readable by this user alone, for a file there is no
 /// history folder for: an execution log holds command lines and environment
 /// variables, a raw console what a stage redacted. An execution log's is left
-/// in place, as Bazel may upload it after the client exits; a raw console's is
-/// removed when the task ends ([`History::remove_at_end`]).
+/// in place, as Bazel may upload it after the client exits; a raw console's,
+/// in a task that keeps no history, unless its build needs it kept
+/// ([`temp_console`]).
 fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
     crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), prefix).ok()
+}
+
+/// A temp console folder ([`temp_console::TempLog`]), removed when dropped
+/// if decided to go.
+#[derive(Debug)]
+struct TempConsole(Arc<temp_console::TempLog>);
+
+impl Drop for TempConsole {
+    fn drop(&mut self) {
+        self.0.remove_if_decided();
+    }
 }
 
 /// A fresh path for an execution log there is no history folder for
@@ -1321,9 +1349,11 @@ fn private_temp_path() -> PathBuf {
 /// This Bazel invocation's folder in the task invocation's history, created,
 /// or `None` when it cannot be, said once per run (or the task keeps none,
 /// quietly: no `keep_history = True`): a history that cannot be
-/// written never fails a build. Its logs go to the temp dir instead: the
-/// execution and workspace logs, where Bazel can still upload a recorded one,
-/// and the console's raw log. The profile is left to Bazel.
+/// written never fails a build. Its logs go to the temp dir instead, and stay
+/// there, as the warning says: the execution and workspace logs, where Bazel
+/// can still upload a recorded one, and the console's raw log. The profile is
+/// left to Bazel. A task that keeps none has its console's raw log removed
+/// at its end unless its build needs it ([`temp_console`]).
 fn history_dir(history: &History) -> Option<PathBuf> {
     history
         .next_bazel_dir()
@@ -1527,18 +1557,19 @@ impl Build {
         // The console's raw log stays there too, with the files of what its
         // stages folded beside it; without a folder, in a private temp one,
         // and with neither, none: never at a name another user could take.
-        // A temp one is for the task to read while it runs, removed when it
-        // ends, so the console names neither it nor files beside it.
+        // A task that keeps no history has `wait()` decide whether its temp
+        // folder stays ([`temp_console`]).
+        let mut console_temp = None;
         let console = console.map(|mut config| {
             config.relay_cap = bazel::console::report::relay_cap(&flags, verb);
             if config.keeps_log() {
-                let dir = match &history_dir {
-                    Some(dir) => Some(dir.clone()),
-                    None => private_temp_dir("aspect-console-").inspect(|dir| {
-                        history.remove_at_end(dir.clone());
-                        config.log_named = false;
-                    }),
-                };
+                let dir = history_dir.clone().or_else(|| {
+                    private_temp_dir(temp_console::PREFIX).inspect(|dir| {
+                        if history.keeps_none() {
+                            console_temp = Some(TempConsole(temp_console::register(dir.clone())));
+                        }
+                    })
+                });
                 config.log = dir.map(|dir| {
                     bazel::console::log::Place::At(dir.join(bazel::console::log::FILE_NAME))
                 });
@@ -1776,6 +1807,7 @@ impl Build {
             console_links_written,
             console_events,
             console_log,
+            console_log_use,
             console_feed,
             console_notes,
         ) = match console {
@@ -1792,11 +1824,12 @@ impl Build {
                     Some(console.links_written),
                     console.events,
                     console.log,
+                    console.log_use,
                     console.feed,
                     Some(console.notes),
                 )
             }
-            None => (None, None, None, None, None, None, None, None),
+            None => (None, None, None, None, None, None, None, None, None),
         };
         let build_event_stream =
             Unstarted::new(bes_file, pids.gate(), file_sinks, max_message_bytes);
@@ -2019,6 +2052,8 @@ impl Build {
             console_observations,
             console_links_written,
             console_log,
+            console_log_use,
+            console_temp,
             console_gone,
             console_events: RefCell::new(console_events),
             hook_error: RefCell::new(None),
@@ -2101,6 +2136,13 @@ impl<'v> values::StarlarkValue<'v> for Build {
                 Some(path) => heap.alloc_str(&path.to_string_lossy()).to_value(),
                 None => Value::new_none(),
             }),
+            // Whether `output_log` stays once the task ends, for naming it:
+            // one in the history does; a temp one (a task that keeps no
+            // history) unless `wait()` found its build passed with nothing
+            // hidden, which is removed then. False with no log.
+            "output_log_kept" => Some(Value::new_bool(
+                self.console_log.is_some() && self.console_temp.as_ref().is_none_or(|t| t.0.kept()),
+            )),
             // The client's exit code once `wait()` has it (the `output_end`
             // hooks run after), None before or for a signal.
             "exit_code" => Some(match self.exited.get() {
@@ -2119,6 +2161,7 @@ impl<'v> values::StarlarkValue<'v> for Build {
                 | "output_fatal_line"
                 | "output_idle_ms"
                 | "output_log"
+                | "output_log_kept"
                 | "exit_code"
         )
     }
@@ -2423,6 +2466,11 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
             build.release_frames_screen();
         })?;
         build.exited.set(status.code);
+        if let Some(temp) = &build.console_temp {
+            let used = build.console_log_use.as_ref();
+            temp.0
+                .decide(used.is_some_and(|u| u.needed() || !status.success));
+        }
         if let Some(console) = &console
             && build.console_observations.is_some()
             && !build.console_ended.replace(true)

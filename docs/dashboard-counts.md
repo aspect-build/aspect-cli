@@ -312,7 +312,8 @@ It has a `── Failures (N) ──` section when anything failed, a
 (on a passing build too), for a build Bazel was interrupted in a
 `■ Bazel was interrupted (exit 8)` line after both, then on every build the
 counts line and, for a task that keeps a history (`task(keep_history = True)`,
-seen by `ctx.std.history.entry()`), `All of it: aspect history show <id>`.
+seen by `ctx.std.history.entry()`, `failures.history_id`), `All of it: aspect
+history show <id>`.
 
 ### Entries
 
@@ -437,8 +438,9 @@ land here. What the collector's caps left out is counted on a line of its own.
 with an entry that is no test's and no pattern's; `blocked` the blocked targets;
 the tests' counts are the Tests row's (`summary_counts`). It starts with
 `interrupted · ` where `BuildFinished` says `INTERRUPTED` or the task was
-cancelled. The raw log is named only for a run the history keeps: a task that keeps
-none has its raw log in a temp folder removed when the task ends.
+cancelled. The raw log is named when it is kept (`build.output_log_kept`): always in
+the history; for a task that keeps none, in a temp folder kept when the build
+failed or the console hid lines, and otherwise removed when the task ends.
 
 ### The Failures tab
 

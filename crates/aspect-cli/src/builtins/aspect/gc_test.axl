@@ -14,7 +14,7 @@ the read-only directories Bazel leaves under `bazel-out/`, and it must not
 follow the execroot's symlinks out into the user's checkout.
 """
 
-load("@aspect//gc.axl", "testonly_action", "testonly_collect", "testonly_decide", "testonly_document", "testonly_failure", "testonly_move_to_trash", "testonly_outcome", "testonly_own_base", "testonly_plan", "testonly_policy_entry", "testonly_policy_from_args", "testonly_preflight", "testonly_question", "testonly_reap", "testonly_remove_tree", "testonly_running_servers", "testonly_scan_download_cache", "testonly_select", "testonly_shows_output_base", "testonly_stop", "testonly_summary", "testonly_swept", "testonly_unrecognized_root", "testonly_usage_error", "testonly_why")
+load("@aspect//gc.axl", "testonly_action", "testonly_collect", "testonly_decide", "testonly_document", "testonly_failure", "testonly_move_to_trash", "testonly_outcome", "testonly_own_base", "testonly_plan", "testonly_policy_entry", "testonly_policy_from_args", "testonly_preflight", "testonly_question", "testonly_reap", "testonly_remove_tree", "testonly_running_servers", "testonly_scan_download_cache", "testonly_scan_temp_consoles", "testonly_select", "testonly_shows_output_base", "testonly_stop", "testonly_summary", "testonly_swept", "testonly_unrecognized_root", "testonly_usage_error", "testonly_why")
 load("./private/lib/output_bases.axl", "output_bases")
 load("./private/lib/output_bases_fixtures.axl", fx = "fixtures")
 load("./private/lib/wrapper.axl", "find_workspace_root")
@@ -155,6 +155,27 @@ def _test_download_cache_honours_a_recent_atime(ctx):
 def _test_no_download_cache_is_nothing_to_do(ctx):
     tmp = ctx.std.fs.mkdtemp(prefix = "aspect-gc-nocas")
     _eq("empty", testonly_scan_download_cache(ctx, tmp, fx.now_us()), (0, []))
+
+def _test_temp_consoles_go_by_age(ctx):
+    """Only the CLI's own temp console folders, and only those last written
+    before the cutoff, by the newest of the folder's and its files' times."""
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-gc-consoles")
+    old = tmp + "/aspect-console-old"
+    fresh = tmp + "/aspect-console-fresh"
+    stranger = tmp + "/someone-elses"
+    for d in [old, fresh, stranger]:
+        ctx.std.fs.create_dir_all(d)
+        ctx.std.fs.write(d + "/console.log", "x" * 2048)
+        fx.backdate(ctx, d)
+    ctx.std.process.command("touch").args([fresh + "/console.log"]).stdout("null").stderr("null").spawn().wait()
+    found = testonly_scan_temp_consoles(ctx, tmp, fx.now_us() - 7 * fx.DAY_US)
+    _eq("only the old one of ours", [e.path for e in found], [old])
+    _eq("sized from its files", found[0].kb, 2)
+    _eq("no temp dir is nothing to do", testonly_scan_temp_consoles(ctx, tmp + "/missing", fx.now_us()), [])
+    plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], consoles = found)
+    _eq("listed in the action", testonly_action(plan, False), "remove 1 temp console log folder")
+    outcome = testonly_collect(ctx, False, plan, False)
+    _eq("removed", (outcome.consoles, ctx.std.fs.exists(old), ctx.std.fs.exists(fresh)), (1, False, True))
 
 def _test_remove_tree_clears_read_only_directories(ctx):
     tmp = ctx.std.fs.mkdtemp(prefix = "aspect-gc-rm")
@@ -665,6 +686,7 @@ _UNIT_TESTS = [
     _test_download_cache_prunes_by_last_use,
     _test_download_cache_honours_a_recent_atime,
     _test_no_download_cache_is_nothing_to_do,
+    _test_temp_consoles_go_by_age,
     _test_remove_tree_clears_read_only_directories,
     _test_policy_from_args,
     _test_policy_entry_reports_the_flags_units,

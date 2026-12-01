@@ -123,10 +123,10 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   Bazel's `ERROR:` lines that tie to no entry exactly are listed under
   `── Other errors from Bazel ──`, on a passing build too. Every build
   then ends with one line of counts (`193 built, 1 failed · 47 tests
-  passed, 2 failed`) and, for a task that keeps a history, `· Bazel's raw
-  log: <path>` on it and `All of it: aspect history show <id>`. Under the
-  Dashboard the summary goes to the scrollback only, when the screen is
-  left;
+  passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
+  kept: `build.output_log_kept`) and, for a task that keeps a history,
+  `All of it: aspect history show <id>`. Under the Dashboard the summary
+  goes to the scrollback only, when the screen is left;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -140,9 +140,10 @@ in the task's history, which the end of the console names (a link on a
 terminal), with how many messages were hidden and, for each kind collapsed, a
 file beside the log holding all of them. They are kept and pruned with the
 rest of the history. A task that keeps no history (`task(keep_history =
-True)` not set) has its raw log in a temp folder instead, read by the
-failure summary and the Dashboard while it runs and removed when it ends:
-neither it nor any file of a collapsed kind is named.
+True)` not set) has its raw log in a temp folder instead (`aspect-console-*`),
+kept and named the same way when the build failed or the console hid lines,
+else removed when the task ends and named nowhere. `aspect gc` removes the
+kept ones a week old.
 
 On a terminal, the URLs in Bazel's console and the failure summary, and the
 paths that name a file that exists (`src/a.cc:3:4` links to `src/a.cc` at
@@ -313,7 +314,7 @@ def _console_impl(ctx: FeatureContext):
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, task_ctx.task.id if task_ctx.std.history.entry() else "", err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx)):
+        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept):
             err.write(line + "\n")
         summary[0] = None
 
@@ -424,7 +425,7 @@ Console = feature(
         ),
         "recap_max": args.int(
             default = RECAP_MAX,
-            description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history show` has all).",
+            description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history show` has all, for a task that keeps a history).",
         ),
         "collapse": args.string_list(
             description = "A regex; Bazel messages whose first line it matches collapse into the first of them, whatever their severity. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",

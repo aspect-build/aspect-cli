@@ -698,7 +698,7 @@ def report_lines(state: dict, task_id: str, tty: bool, replayed: bool = False, l
             out.append("  %s~%s %s  %s%s" % (yellow, reset, rec["label"], _failure_detail(state, rec, flaky_note = False), ("  " + path) if path else ""))
     for label, url in results_pages(state["bes_base"], state["bazel_uuid"], state["update"]):
         out.append("%s: %s" % (label, _link(url, url) if tty else url))
-    return out + _failure_summary(state, task_id, tty, state.get("log_path", ""), linked, excerpt, state["cols"], state.get("bazel_exit"), max_entries = max_entries)
+    return out + _failure_summary(state, task_id, tty, state.get("log_path", ""), linked, excerpt, state["cols"], state.get("bazel_exit"), max_entries = max_entries, log_named = state.get("log_kept", True))
 
 dashboard_log = namespace(
     add_lines = add_lines,

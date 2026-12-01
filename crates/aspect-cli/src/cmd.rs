@@ -2325,7 +2325,7 @@ fn task_option_args() -> [ClapArg; 5] {
             .long("task:id")
             .value_name("UUID")
             .value_parser(parse_task_uuid)
-            .help("A UUID uniquely identifying this task invocation. Auto-generated if not set."),
+            .help("A UUID uniquely identifying this task invocation. Auto-generated if not set. A task that keeps a history (`task(keep_history = True)`) refuses one an earlier run in it used."),
         ClapArg::new("task:timing-summary")
             .long("task:timing-summary")
             .value_name("LEVEL")

@@ -562,7 +562,13 @@ def _last_words(state: dict) -> list:
         words = [l for l in tail if not l.startswith(("[", "INFO: ", "WARNING: ", "Loading", "Analyzing", "Computing", "Starting local Bazel server", "Extracting Bazel installation", "  "))]
     return words[-_EXCERPT_LINES:]
 
-def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None) -> list:
+def history_id(task_ctx) -> str:
+    """The task ID `aspect history show` takes for this run: its own, when
+    the history keeps an entry of it (`std.history.entry()`), else `""`,
+    which names no `aspect history show`."""
+    return task_ctx.task.id if task_ctx.std.history.entry() else ""
+
+def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True) -> list:
     """The end of a build's console, the same with the Dashboard or without:
     a `── Failures (N) ──` rule when anything failed, then an entry for each
     failure Bazel's build events report (`failure_entries`, its heading and
@@ -594,13 +600,14 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
 
     Past `max_entries` entries (`_SUMMARY_MAX` when None), and as many of
     Bazel's other errors, `… and N more failures · aspect history show
-    <id>`; then the counts, Bazel's raw log (`log_path`), and where
-    the rest is. A `task_id` of `""`, a run the history keeps no entry of
-    (`ctx.std.history.entry()`), names no `aspect history show`, nor the raw
-    log, which is read but removed when the task ends. Every line
-    goes through `linked` (`ctx.std.io.linked`) when given, so its paths
-    are links as the CLI's own lines on that terminal are. The `mono` theme (`NO_COLOR` too) draws `x` and `|` for
-    `✗` and `│`."""
+    <id>`; then the counts, Bazel's raw log (`log_path`, unless not
+    `log_named`: `build.output_log_kept` false, a temp log removed when the
+    task ends), and where the rest is. A `task_id` of `""`, a run the
+    history keeps no entry of (`ctx.std.history.entry()`), names no
+    `aspect history show`. Every line goes through `linked`
+    (`ctx.std.io.linked`) when given, so its paths are links as the CLI's
+    own lines on that terminal are. The `mono` theme (`NO_COLOR` too) draws
+    `x` and `|` for `✗` and `│`."""
     max_entries = max_entries or _SUMMARY_MAX
     bold = _c("strong") if tty else ""
     red = _c("error") if tty else ""
@@ -688,7 +695,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     froms_not_kept = (state.get("collected_errors") or {}).get("froms_not_kept", 0) or 0
     if froms_not_kept:
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
-    raw = (" · Bazel's raw log: " + log_path) if log_path and task_id else ""
+    raw = (" · Bazel's raw log: " + log_path) if log_path and log_named else ""
     out.append(summary_counts(state) + raw)
     if task_id:
         out.append("All of it: aspect history show %s" % task_id)
@@ -696,6 +703,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
 
 failures = namespace(
     counted = counted,
+    history_id = history_id,
     FLAKY_NOTE = FLAKY_NOTE,
     entry_text = entry_text,
     excerpt_rows = excerpt_rows,

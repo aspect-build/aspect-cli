@@ -70,21 +70,27 @@ impl Run {
     /// Start `task` from `source` and wait for its `ready` line. The line may
     /// carry `pid=<n>`, the child the task spawned.
     fn start(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::null(), false)
+        Self::launch(source, task, Stdio::null(), false, false)
+    }
+
+    /// [`Run::start`] with basil as Bazel and the temp dir the run's own
+    /// `tmp` ([`Run::temp_consoles`]).
+    fn start_building(source: &str, task: &str) -> Self {
+        Self::launch(source, task, Stdio::null(), false, true)
     }
 
     /// As [`Run::start`], with SIGHUP inherited ignored, as `nohup` starts a
     /// program.
     fn start_ignoring_hangup(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::null(), true)
+        Self::launch(source, task, Stdio::null(), true, false)
     }
 
     /// [`Run::start`] with stdin an open pipe nothing ever writes to.
     fn start_with_stdin(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::piped(), false)
+        Self::launch(source, task, Stdio::piped(), false, false)
     }
 
-    fn launch(source: &str, task: &str, stdin: Stdio, ignore_hangup: bool) -> Self {
+    fn launch(source: &str, task: &str, stdin: Stdio, ignore_hangup: bool, building: bool) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
         let aspect = dir.path().join(".aspect");
@@ -101,11 +107,18 @@ impl Run {
                 });
             }
         }
-        let mut child = command
+        command
             .arg(task)
             .current_dir(dir.path())
             .env_clear()
-            .envs(base_env())
+            .envs(base_env());
+        if building {
+            std::fs::create_dir(dir.path().join("tmp")).expect("tmp");
+            command
+                .env("BAZEL_REAL", basil_bin())
+                .env("TMPDIR", dir.path().join("tmp"));
+        }
+        let mut child = command
             .env(
                 "ASPECT_CREDENTIALS_FILE",
                 dir.path().join("credentials.json"),
@@ -181,6 +194,19 @@ impl Run {
     /// it, say what the CLI and its children were doing, kill them, and fail.
     fn finish(mut self) -> (ExitStatus, String) {
         self.drain()
+    }
+
+    /// [`Run::finish`], with the temp console folders the run left in its
+    /// own temp dir ([`Run::start_building`]).
+    fn finish_with_temp_consoles(mut self) -> (ExitStatus, String, Vec<String>) {
+        let (status, stderr) = self.drain();
+        let left = std::fs::read_dir(self.dir.path().join("tmp"))
+            .expect("the run's tmp")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("aspect-console-"))
+            .collect();
+        (status, stderr, left)
     }
 
     /// [`Run::finish`], with the record the task history kept of the run.
@@ -1483,4 +1509,77 @@ fn a_signal_during_a_post_task_hook_leaves_the_outcome_alone() {
         (Some(0), false),
         "{stderr}"
     );
+}
+
+/// A task without history whose build passed with nothing hidden has its
+/// temp console folder removed however the run ends: cancelled by Ctrl+C or
+/// SIGTERM, which its end still runs for, or by the second Ctrl+C, the
+/// backstop that exits without ending the task. A build the signal cut off
+/// did not pass, so its folder stays.
+#[test]
+fn a_signal_leaves_no_temp_console_of_a_passed_build() {
+    const PASSED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=success"])
+    build.wait()
+    if build.output_log_kept: fail("a passing build's temp log is kept")
+    print("ready")
+    for _tick in sleep_iter(50):
+        if ctx.args.stops and ctx.cancellation.root.cancelled:
+            return 1
+    return 0
+
+passed = task(summary = "Test fixture.", implementation = _impl, args = {"stops": args.boolean(default = True)})
+"#;
+    for (signals, stops, code) in [
+        (&[libc::SIGINT][..], true, 1),
+        (&[libc::SIGTERM][..], true, 1),
+        (&[libc::SIGINT, libc::SIGINT][..], false, 130),
+    ] {
+        let source = PASSED.replace(
+            "default = True",
+            if stops {
+                "default = True"
+            } else {
+                "default = False"
+            },
+        );
+        let run = Run::start_building(&source, "passed");
+        for (i, &signal) in signals.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            run.signal(signal);
+        }
+        let (status, stderr, left) = run.finish_with_temp_consoles();
+        assert_eq!(status.code(), Some(code), "{signals:?}: {stderr}");
+        if !stops {
+            assert!(
+                stderr.contains("exiting with code 130"),
+                "the backstop: {stderr}"
+            );
+        }
+        assert_eq!(left, Vec::<String>::new(), "{signals:?}: {stderr}");
+    }
+}
+
+/// A Ctrl+C that cuts a build off keeps its temp console folder: the build
+/// did not pass, so its raw log may hold what went wrong.
+#[test]
+fn a_build_a_signal_cut_off_keeps_its_temp_console() {
+    const CUT: &str = r#"
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"])
+    print("ready")
+    build.wait()
+    return 0
+
+cut = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start_building(CUT, "cut");
+    run.signal(libc::SIGINT);
+    let (_status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(left.len(), 1, "{stderr}");
 }

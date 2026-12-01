@@ -1,6 +1,7 @@
 """`aspect history`: the tasks run on this machine, from the task history's
 records (`ctx.std.history`), newest first. A task keeps a record when it opts
-in with `task(keep_history = True)`, as the builtin Bazel tasks do.
+in with `task(keep_history = True)`, as the builtins that run builds do
+(the builtins README lists them).
 
     aspect history list [--kind=build] [--outcome=failed] [--branch=main] [--workspace=.] [--builds] [--limit=20] [--output=json]
     aspect history show <task-id> [--output=json]

@@ -992,6 +992,31 @@ fn a_task_id_already_in_the_history_is_refused() {
     );
 }
 
+/// A task that keeps no history is not checked against it: an ID an earlier
+/// kept run used is no clash, since the task makes no entry under it.
+#[test]
+fn a_task_without_history_may_reuse_a_kept_runs_task_id() {
+    let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
+    std::fs::write(
+        case.dir.path().join(".aspect/own.axl"),
+        "def _impl(ctx):\n    return 0\n\nown = task(implementation = _impl, summary = \"x\")\n",
+    )
+    .expect("own.axl");
+    let flag = "--task:id=9a9c7d0e-1111-4222-8333-444455556666";
+    let first = case.raw(&["build", flag, "//..."]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = case.raw(&["own", flag]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+}
+
 /// The builtin `build` opts in to the task history and keeps its record; a
 /// repo's own task that builds keeps nothing there unless it sets
 /// `keep_history = True`, and its failure summary names no `aspect history

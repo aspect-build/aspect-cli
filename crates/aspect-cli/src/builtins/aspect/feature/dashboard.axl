@@ -44,6 +44,7 @@ load("../private/lib/aspect_flags.axl", "publish_all_actions_unless_sent_out")
 load("../private/lib/bazel_results.axl", "bes_get")
 load("../private/lib/console_settings.axl", "console_settings")
 load("../private/lib/failure_records.axl", "failure_records")
+load("../private/lib/failures.axl", "failures")
 load("../private/lib/results_pages.axl", "results_pages")
 load("../private/lib/term_text.axl", "term_text")
 load("../private/lib/tips.axl", "SURFACE_DASHBOARD", "collect_tips_sorted", "silence_tip", "unsilence_tip")
@@ -333,6 +334,7 @@ def _end(state: dict, task_ctx, build):
     # Failures list tie Bazel's lines from (`console_ties`).
     live = _live_of(state)
     live["log_path"] = build.output_log or ""
+    live["log_kept"] = build.output_log_kept
     live["collected_errors"] = build.output_collected_errors()
     screen = state["screen"]
     if screen == None or not screen.held:
@@ -477,8 +479,10 @@ def _post(state: dict, task_ctx, outcome):
 testonly_post = _post
 
 def _older(task_ctx):
-    """The dump's line for the lines it leaves out."""
-    return "… {n} older lines: aspect history show " + task_ctx.task.id
+    """The dump's line for the lines it leaves out, naming where they are
+    for a run the history keeps."""
+    shown_id = failures.history_id(task_ctx)
+    return "… {n} older lines" + (": aspect history show " + shown_id if shown_id else "")
 
 def _report(state: dict, task_ctx):
     """What the scrollback keeps once the screen is gone: the task's
@@ -497,7 +501,7 @@ def _report(state: dict, task_ctx):
     # The task's output as a run without the screen leaves it, from
     # output.ansi; the console as the screen showed it without one. Both
     # are in output.log already: not copied again.
-    shown_id = task_ctx.task.id if task_ctx.std.history.entry() else ""
+    shown_id = failures.history_id(task_ctx)
     if not task_ctx.std.term.dump_output(max_lines = _MAX_LOG, older = _older(task_ctx)):
         for line in _replay_lines(run, err.is_tty, kept = bool(shown_id)):
             err.write(line + "\n", copy = False)

@@ -16,7 +16,7 @@ mod common;
 
 use common::{aspect_cli, base_env, basil_bin};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -651,63 +651,140 @@ cancelled = task(implementation = _impl)
     );
 }
 
+/// The temp console folders a run left in `tmp`.
+fn temp_consoles(tmp: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(tmp)
+        .expect("tmp")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("aspect-console-")
+        })
+        .collect()
+}
+
+/// `aspect <task> <args>` in a fresh workspace holding `source`, its temp dir
+/// a scratch `tmp` of its own: the output, and the temp console folders left.
+fn run_in_scratch_tmp(
+    source: &str,
+    task: &str,
+    args: &[&str],
+) -> (std::process::Output, Vec<PathBuf>, tempfile::TempDir) {
+    let dir = workspace("fixture.axl", |_| source.to_string());
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir(&tmp).expect("tmp");
+    let out = aspect(dir.path(), task)
+        .args(args)
+        .env("TMPDIR", &tmp)
+        .output()
+        .expect("running aspect");
+    let left = temp_consoles(&tmp);
+    (out, left, dir)
+}
+
 /// A task that keeps no history has its build's raw console log in a temp
-/// folder it can read while it runs, removed when it ends, however it ends:
-/// passing, failing, or with an error. Nothing names the log.
+/// folder it reads while it runs, a post-task hook included. A build that
+/// passed with nothing hidden has it removed when the task ends, however the
+/// task ends (passing, failing, with an error), and named nowhere; one that
+/// failed, or whose console hid lines, keeps it and names it as a kept log is.
 #[test]
-fn a_task_without_history_leaves_no_temp_console_behind() {
-    for (ending, want) in [
-        ("return 0", Some(0)),
-        ("return 3", Some(3)),
-        ("fail(\"boom\")", None),
-    ] {
-        let dir = workspace("fixture.axl", |_| {
-            format!(
-                r#"def _impl(ctx):
-    # A stage that can drop a line, so Bazel's raw log is kept.
-    processor = bazel.output.processor(display = "lines", stages = [bazel.output.drop(["^never matches$"])])
-    build = ctx.bazel.build(flags = ["--scenario=stderr_chatter"] + processor.flags, output = processor)
+fn a_task_without_history_keeps_a_temp_console_only_when_it_is_needed() {
+    const PLAIN: &str = r#"
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=" + ctx.args.scenario])
     build.wait()
     log = build.output_log
     if log == None or "/aspect-console-" not in log or not ctx.std.fs.exists(log):
         return 9
-    {ending}
 
-plain = task(implementation = _impl)
-"#
-            )
-        });
-        let tmp = dir.path().join("tmp");
-        std::fs::create_dir(&tmp).expect("tmp");
-        let out = aspect(dir.path(), "plain")
-            .env("TMPDIR", &tmp)
-            .output()
-            .expect("running aspect");
+    def _read(ctx, outcome):
+        ctx.std.fs.read_to_string(log)
+        print("HOOK READ %s" % ctx.std.fs.exists(log))
+
+    ctx.hooks.post_task(_read)
+    if ctx.args.ending == "error":
+        fail("boom")
+    return 3 if ctx.args.ending == "failure" else 0
+
+plain = task(implementation = _impl, summary = "x", args = {
+    "scenario": args.string(default = "success"),
+    "ending": args.string(default = "ok"),
+})
+"#;
+    for (scenario, ending, kept) in [
+        ("success", "ok", false),
+        ("success", "failure", false),
+        ("success", "error", false),
+        ("nonzero_exit", "ok", true),
+        ("stderr_chatter", "ok", true),
+    ] {
+        let case = format!("{scenario}/{ending}");
+        let (out, left, _dir) = run_in_scratch_tmp(
+            PLAIN,
+            "plain",
+            &[
+                &format!("--scenario={scenario}"),
+                &format!("--ending={ending}"),
+            ],
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
+        let want = match ending {
+            "ok" => Some(0),
+            "failure" => Some(3),
+            _ => None,
+        };
         match want {
-            Some(code) => assert_eq!(out.status.code(), Some(code), "{ending}: {stderr}"),
+            Some(code) => assert_eq!(out.status.code(), Some(code), "{case}: {stderr}"),
             None => assert!(
                 !out.status.success() && stderr.contains("boom"),
-                "{ending}: {stderr}"
+                "{case}: {stderr}"
             ),
         }
-        let left: Vec<_> = std::fs::read_dir(&tmp)
-            .expect("tmp")
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("aspect-console-"))
-            .collect();
-        assert_eq!(left, Vec::<String>::new(), "{ending}");
-        assert!(!stderr.contains("raw log"), "{ending}: {stderr}");
         assert!(
-            !dir.path().join("history").exists()
-                || std::fs::read_dir(dir.path().join("history"))
-                    .unwrap()
-                    .next()
-                    .is_none(),
-            "{ending}: nothing in the history"
+            stderr.contains("HOOK READ True"),
+            "{case}: a post-task hook reads the log: {stderr}"
         );
+        if kept {
+            assert_eq!(left.len(), 1, "{case}: {stderr}");
+            let named = format!("Bazel's raw log: {}", left[0].join("console.log").display());
+            assert!(stderr.contains(&named), "{case}: names {named}: {stderr}");
+        } else {
+            assert_eq!(left, Vec::<PathBuf>::new(), "{case}: {stderr}");
+            assert!(!stderr.contains("raw log"), "{case}: {stderr}");
+        }
     }
+}
+
+/// A task that keeps a history whose build folder cannot be made (a file
+/// where the history's `bazel` folder goes) writes its raw log to a temp
+/// folder, says so, names it, and leaves it there, with its record's
+/// `aspect history show`.
+#[test]
+fn an_unwritable_history_keeps_and_names_its_temp_console() {
+    const BLOCKED: &str = r#"
+def _impl(ctx):
+    ctx.std.fs.write(ctx.std.history.entry() + "/bazel", "in the way")
+    build = ctx.bazel.build(flags = ["--scenario=nonzero_exit"])
+    build.wait()
+    if not build.output_log_kept: return 9
+    return 0
+
+blocked = task(implementation = _impl, summary = "x", keep_history = True)
+"#;
+    let (out, left, _dir) = run_in_scratch_tmp(BLOCKED, "blocked", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("could not create a history folder"),
+        "{stderr}"
+    );
+    assert_eq!(left.len(), 1, "kept: {stderr}");
+    let named = format!("Bazel's raw log: {}", left[0].join("console.log").display());
+    assert!(stderr.contains(&named), "names {named}: {stderr}");
+    assert!(stderr.contains("aspect history show "), "{stderr}");
 }
 
 /// One build both captures its console and keeps its logs: the console's

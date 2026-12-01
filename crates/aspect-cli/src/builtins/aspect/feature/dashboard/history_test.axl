@@ -935,7 +935,7 @@ def _test_routing(ctx):
     testonly_hooks.spawn(state, None, struct(type = struct(cache_hit = False, runner = "darwin-sandbox", outputs = []), id = 0))
     _eq("so does an execution log's spawn", (state["live"]["counts"]["spawns"], state["counts"]["spawns"]), (1, 0))
     feed = {"lines": ["INFO: live frame"], "progress": ["Building"], "dropped": 0}
-    build = struct(output_feed = lambda: feed, output_log = "/out/console.log", output_collected_errors = lambda: [], output_fatal = True)
+    build = struct(output_feed = lambda: feed, output_log = "/out/console.log", output_log_kept = True, output_collected_errors = lambda: [], output_fatal = True)
     testonly_hooks.frame(state, _ctx_of(), build)
     _eq("a build's frame", ("INFO: live frame" in state["live"]["log"], "INFO: live frame" in state["log"], state["live"]["phase"]), (True, False, "Building"))
     testonly_hooks.attempt_end(state, _ctx_of(), 3)

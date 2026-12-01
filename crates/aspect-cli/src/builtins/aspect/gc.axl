@@ -21,6 +21,11 @@ run left. It also prunes download-cache entries unused for
 orphans at once, the idle cutoffs to turn their rule off. Everything removed is
 re-creatable: a pruned base costs a cold build, a pruned download one re-fetch.
 
+It also removes the CLI's own temp console folders (`aspect-console-*` in the
+temp dir) last written more than `TEMP_CONSOLE_MAX_AGE_DAYS` (7) days ago: the
+raw console logs of builds in tasks that keep no history, which a build keeps
+when it hid lines or failed, and which a crash or a SIGKILL can leave.
+
 Nothing is deleted without saying so first: what will go is listed in full, then
 confirmed on the terminal. `--force` answers for you and is **required** off a
 terminal, so a `gc` wired into CI or a cron has to state that it deletes rather
@@ -36,9 +41,9 @@ is never removed: it cannot be confirmed idle or stopped.
 
 Naming bases — `aspect gc <hash>...` — overrides the rules: it removes those
 bases outright, whatever their state, stopping a running server first, and
-leaves the download cache alone. `--all` does the same for every base under the
+leaves the download cache and the temp console folders alone. `--all` does the same for every base under the
 root, trash and `aspect worktree` pool slots included, while the download cache
-keeps its idle rule; the slots' checkouts, leases and registries are left as
+and the temp console folders keep their age rules; the slots' checkouts, leases and registries are left as
 they are, so a slot just starts cold. Neither touches `install/` or
 `cache/repos/v1/contents`. Since `--all` takes bases without a rule vouching for
 them, it also wants evidence in each that Bazel made it (`_OUTPUT_BASE_MARKERS`),
@@ -69,6 +74,14 @@ _CacheEntry = record(
     kb = field(int),
 )
 
+# The temp folder a build's raw console log goes to when its task keeps no
+# history, as `axl_runtime::engine::temp_console::PREFIX` names it.
+_TEMP_CONSOLE_PREFIX = "aspect-console-"
+
+# How long a temp console folder stays: one a build kept (it hid lines, or
+# failed), or one a crash or a SIGKILL left, is swept once this old.
+TEMP_CONSOLE_MAX_AGE_DAYS = 7
+
 # What a run found, and what it would remove. `sizes` maps each removal's path
 # to its `du` size in KB.
 _Plan = record(
@@ -86,6 +99,8 @@ _Plan = record(
     unrecognized = field(list, default = []),
     # The path of the current workspace's own base, when it is a removal.
     own = field(str, default = ""),
+    # Temp console folders older than `TEMP_CONSOLE_MAX_AGE_DAYS`.
+    consoles = field(list, default = []),
 )
 
 _Outcome = record(
@@ -103,6 +118,9 @@ _Outcome = record(
     results = field(dict, default = {}),
     # Paths of the bases whose Bazel server was stopped to remove them.
     stopped = field(list, default = []),
+    # Temp console folders removed, and what they held.
+    consoles = field(int, default = 0),
+    consoles_kb = field(int, default = 0),
 )
 
 # What `_reap` did with a base. `_HELD` is a skip `_reap` has already warned
@@ -168,6 +186,34 @@ def _scan_download_cache(ctx: TaskContext, root: str, cutoff_us: int) -> tuple:
             if used < cutoff_us:
                 stale.append(_CacheEntry(path = path, kb = kb))
     return (seen, stale)
+
+def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int) -> list:
+    """The temp console folders in `temp` last written before `cutoff_us`,
+    each a `_CacheEntry`: a folder's last write is the newest of its own and
+    its files' mtimes, the raw log being written while its build runs."""
+    if not ctx.std.fs.exists(temp):
+        return []
+    old = []
+    for entry in ctx.std.fs.read_dir(temp):
+        if not entry.is_dir or not entry.path.startswith(_TEMP_CONSOLE_PREFIX):
+            continue
+        path = temp + "/" + entry.path
+        used, size = output_bases.mtime_us(ctx, path), 0
+        err, files = catch(ctx.std.fs.read_dir, path)
+        for f in (files or []) if err == None else []:
+            err, meta = catch(ctx.std.fs.metadata, path + "/" + f.path)
+            if err == None:
+                used = max(used, meta.modified or 0)
+                size += meta.size
+        if used < cutoff_us:
+            old.append(_CacheEntry(path = path, kb = (size + 1023) // 1024))
+    return old
+
+def _consoles(n: int) -> str:
+    return pluralize(n, "temp console log folder")
+
+def _consoles_kb(plan) -> int:
+    return output_bases.total_kb([e.kb for e in plan.consoles])
 
 def _remove_tree(ctx: TaskContext, path: str) -> str:
     """`remove_tree` for callers holding a `ctx`."""
@@ -403,6 +449,13 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
         elif not _remove_tree(ctx, e.path):
             pruned += 1
             pruned_kb += e.kb
+    if plan.consoles:
+        output_bases.say(streaming, "  removing %s…" % _consoles(len(plan.consoles)))
+    consoles, consoles_kb = 0, 0
+    for e in plan.consoles:
+        if not _remove_tree(ctx, e.path):
+            consoles += 1
+            consoles_kb += e.kb
     return _Outcome(
         reaped = reaped,
         reaped_kb = reaped_kb,
@@ -413,6 +466,8 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
         cache_skipped = cache_skipped,
         results = results,
         stopped = stopped,
+        consoles = consoles,
+        consoles_kb = consoles_kb,
     )
 
 def _failure(plan, outcome):
@@ -424,6 +479,9 @@ def _failure(plan, outcome):
     failed_entries = len(plan.stale) - outcome.pruned - outcome.cache_skipped
     if failed_entries:
         failed.append(_entries(failed_entries))
+    failed_consoles = len(plan.consoles) - outcome.consoles
+    if failed_consoles:
+        failed.append(_consoles(failed_consoles))
     if not failed:
         return None
     return TaskConclusion(exit_code = 1, message = " and ".join(failed) + " could not be removed")
@@ -492,10 +550,16 @@ def _print_plan(streaming: bool, plan, policy, now_us: int, home: str, everythin
             output_bases.fmt_elapsed(policy.download_cache_max_idle_us),
             fmt_kb(_stale_kb(plan)),
         ))
+    if plan.consoles:
+        say(streaming, "  %s older than %d days, %s" % (
+            _consoles(len(plan.consoles)),
+            TEMP_CONSOLE_MAX_AGE_DAYS,
+            fmt_kb(_consoles_kb(plan)),
+        ))
 
 def _summary(outcome, failed: bool) -> str:
     """The closing line of a run that removed things."""
-    line = "reclaimed " + output_bases.fmt_kb(outcome.reaped_kb + outcome.pruned_kb)
+    line = "reclaimed " + output_bases.fmt_kb(outcome.reaped_kb + outcome.pruned_kb + outcome.consoles_kb)
     if outcome.stopped:
         line += "; stopped " + _servers_phrase(len(outcome.stopped))
     used = outcome.skipped - outcome.held
@@ -544,10 +608,17 @@ def _document(root: str, dry_run: bool, policy: dict, plan, outcome, everything:
             "skipped": outcome.cache_skipped,
             "freed_kb": outcome.pruned_kb,
         },
-        "reclaimable_kb": _removal_kb(plan) + stale_kb,
+        "temp_console_logs": {
+            "max_age_days": TEMP_CONSOLE_MAX_AGE_DAYS,
+            "old": len(plan.consoles),
+            "old_kb": _consoles_kb(plan),
+            "removed": outcome.consoles,
+            "freed_kb": outcome.consoles_kb,
+        },
+        "reclaimable_kb": _removal_kb(plan) + stale_kb + _consoles_kb(plan),
         "reaped": outcome.reaped,
         "skipped": outcome.skipped,
-        "freed_kb": outcome.reaped_kb + outcome.pruned_kb,
+        "freed_kb": outcome.reaped_kb + outcome.pruned_kb + outcome.consoles_kb,
     }
 
 def _action(plan, everything: bool, sized: bool = False) -> str:
@@ -571,13 +642,18 @@ def _action(plan, everything: bool, sized: bool = False) -> str:
         if sized:
             part += " (" + fmt_kb(_stale_kb(plan)) + ")"
         parts.append(part)
+    if plan.consoles:
+        part = "remove " + _consoles(len(plan.consoles))
+        if sized:
+            part += " (" + fmt_kb(_consoles_kb(plan)) + ")"
+        parts.append(part)
     return " and ".join(parts)
 
 def _decide(plan, everything: bool, dry_run: bool, force: bool, is_tty: bool) -> tuple:
     """`(verdict, refusal)`: `confirm.decide` for `plan`, and the conclusion to
     return for `NEEDS_FORCE`, else None."""
     verdict = confirm.decide(
-        has_work = len(plan.removals) + len(plan.stale) > 0,
+        has_work = len(plan.removals) + len(plan.stale) + len(plan.consoles) > 0,
         dry_run = dry_run,
         force = force,
         is_tty = is_tty,
@@ -590,7 +666,7 @@ def _question(plan, everything: bool) -> str:
     """The confirmation put to the terminal."""
     if everything:
         return _capitalize(_action(plan, True, sized = True)) + "?"
-    return _capitalize(_action(plan, False)) + ", freeing " + output_bases.fmt_kb(_removal_kb(plan) + _stale_kb(plan)) + "?"
+    return _capitalize(_action(plan, False)) + ", freeing " + output_bases.fmt_kb(_removal_kb(plan) + _stale_kb(plan) + _consoles_kb(plan)) + "?"
 
 def _preflight(args) -> tuple:
     """`(policy, refusal)` from the arguments alone, before anything is read
@@ -647,6 +723,7 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
     if policy.download_cache_max_idle_us and not requested:
         say(streaming, "  scanning the Bazel download cache…")
         cache_entries, stale = _scan_download_cache(ctx, root, cutoff_us)
+    consoles = [] if requested else _scan_temp_consoles(ctx, ctx.std.env.temp_dir(), now_us - TEMP_CONSOLE_MAX_AGE_DAYS * output_bases.DAY_US)
     servers = _running_servers(ctx, removals, bool(requested) or everything)
     plan = _Plan(
         bases = bases,
@@ -658,9 +735,10 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
         servers = servers,
         unrecognized = unrecognized,
         own = _own_base(ctx, [b for b in removals if b.path in servers]),
+        consoles = consoles,
     )
     _print_plan(streaming, plan, policy, now_us, ctx.std.env.home_dir(), everything)
-    reclaimable = _removal_kb(plan) + _stale_kb(plan)
+    reclaimable = _removal_kb(plan) + _stale_kb(plan) + _consoles_kb(plan)
 
     verdict, refusal = _decide(plan, everything, ctx.args.dry_run, ctx.args.force, ctx.std.io.stdin.is_tty)
     if refusal:
@@ -687,7 +765,7 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.output == "json":
         return failure or 0
 
-    if not removals and not stale:
+    if not removals and not stale and not consoles:
         print("  nothing to reclaim")
     elif ctx.args.dry_run:
         stopping = " and stop " + _servers_phrase(len(plan.servers)) if plan.servers else ""
@@ -705,9 +783,11 @@ gc = task(
 
 Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
 
+It also removes the CLI's temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history.
+
 An output base is removed when its workspace is gone (once it has not been used in `--orphan-grace-hours`), or when it has not been used in `--base-max-idle-days`. A download-cache entry is removed when it has not been used in `--download-cache-max-idle-days`. Everything removed is re-creatable: a cold build, or one re-fetch.
 
-Naming output bases — `aspect gc <hash>...` — removes those instead, whatever their state: a running server in one is stopped first, and a process `ps` cannot identify as that server makes the removal fail rather than happen under it. The download cache is not pruned then. Everything named is still listed and confirmed like any other removal.
+Naming output bases (`aspect gc <hash>...`) removes those instead, whatever their state: a running server in one is stopped first, and a process `ps` cannot identify as that server makes the removal fail rather than happen under it. The download cache and the temp console folders are not pruned then. Everything named is still listed and confirmed like any other removal.
 
 `--all` removes every output base under the output user root instead, whatever its state, stopping each running server first the same way. See `--all` for what it leaves alone.
 
@@ -771,6 +851,7 @@ testonly_reap = _reap
 testonly_remove_tree = _remove_tree
 testonly_running_servers = _running_servers
 testonly_scan_download_cache = _scan_download_cache
+testonly_scan_temp_consoles = _scan_temp_consoles
 testonly_select = _select
 testonly_shows_output_base = _shows_output_base
 testonly_stop = _stop

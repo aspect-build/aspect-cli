@@ -418,6 +418,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         Ok(result) => result,
         Err(err) => {
             axl_runtime::engine::release_terminal();
+            axl_runtime::engine::temp_console::remove_decided();
             panic!("{:?}", err)
         }
     };
@@ -851,6 +852,8 @@ fn install_signal_watcher() {
         }
         axl_runtime::engine::release_terminal();
         axl_runtime::engine::finish_forwarders();
+        // The task does not end, so remove what its end would have.
+        axl_runtime::engine::temp_console::remove_decided();
         errln!("aspect-cli: exiting with code {}", kind.exit_code());
         std::process::exit(i32::from(kind.exit_code()));
     });

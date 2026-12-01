@@ -53,6 +53,7 @@ pub mod task_info;
 pub mod task_map;
 pub mod task_record;
 pub mod telemetry;
+pub mod temp_console;
 pub mod trait_map;
 pub mod util;
 
