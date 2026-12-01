@@ -230,9 +230,10 @@ def pump_child(state: dict, now_ms: int):
     if child["done"]:
         child["ended_ms"] = clock(state)
 
-    # One the user stopped reads so in the list, once it is no longer
-    # pinned.
-    if child["done"] and child["asked"] > 0 and child.get("task_id"):
+    # One the user stopped that then failed reads so in the list, once it
+    # is no longer pinned.
+    run = state["live"] if state.get("live") != None else state
+    if child["done"] and run.get("stopped") and child.get("task_id"):
         state["browser"].setdefault("stopped", {})[child["task_id"]] = True
 
 def _take_events(s: dict, child: dict) -> bool:
@@ -342,10 +343,11 @@ def _pump(s: dict, child: dict, now_ms: int, history, clean):
         if child.get("task_id"):
             child["after"] = history.get(child["task_id"])
         s.update(ended = True, cancelling = False, progress = [], verdict = code == 0, exit_code = code)
-        if child["asked"] > 0:
-            # However it then exited (Bazel's 8, an interrupt's 130), the
-            # user stopped it: interrupted, as the failure summary reads a
-            # cancelled run (`cancelled`), not a failure.
+        if child["asked"] > 0 and code != 0 and outcome(child.get("after") or {}) != "error":
+            # Stopped by the user, then failed (Bazel's 8, an interrupt's
+            # 130), other than by an error: cancelled, as every surface
+            # reads a cancelled run, and interrupted, not failed, for the
+            # failure summary (`cancelled`). One that exited 0 passed.
             s.update(stopped = True, phase = "Cancelled", cancelled = True)
         elif code == 0:
             s["phase"] = "Done"

@@ -1336,7 +1336,7 @@ def _test_child(ctx):
 
     # What it left behind flooding its output never holds the run open:
     # a stop cuts the drain a moment after the exit.
-    flooded, _ = _fake_child(record, code = 0)
+    flooded, _ = _fake_child(record, code = 130)
     flooded["out"] = struct(poll = lambda timeout_ms = 0, limit = 10000: ["y"] * limit, ended = False, close = lambda: None)
     flooded["events"] = followed
     state["child"] = flooded
@@ -1347,13 +1347,33 @@ def _test_child(ctx):
     pump_child(state, 25100)
     _eq("but not past a moment after the exit", child_running(state), False)
     _eq("and is interrupted, not failed, for the failure summary", state.get("cancelled"), True)
-    _eq("a run the user stopped reads cancelled, whatever it exited with", (state["stopped"], phase_status(state), _visible(render(state, 140, 30)).split("\n")[0].strip().startswith("■ aspect")), (True, ["cancelled"], True))
+    _eq("a run the user stopped that then failed reads cancelled", (state["stopped"], phase_status(state), _visible(render(state, 140, 30)).split("\n")[0].strip().startswith("■ aspect")), (True, ["cancelled"], True))
     _eq("stopped, nothing left to cancel", (state["cancelling"], "cancelling" in keys_row(state, 140), "Ctrl+C" in keys_row(state, 140)), (False, False, False))
     _eq("its pinned row in the list's words", "■ cancelled" in _visible(render(dict(state, mode = "history"), 140, 20)), True)
     _eq("a pane with nothing finished says so", "nothing finished before the stop" in _visible(render(dict(state, critical = "0.03s", panes = True), 140, 30)), True)
     narrow_pane = _visible(render(dict(state, critical = "0.03s", panes = True), 40, 30))
     _eq("shorter where the pane is narrow", ("nothing finished" in narrow_pane, "nothing finished before" in narrow_pane), (True, False))
-    state.update(ended = False, stopped = False)
+    state.update(ended = False, stopped = False, cancelled = False)
+
+    # One the user stopped that exited 0 anyway passed, as every surface
+    # reads a cancelled run that exits 0.
+    passed, _ = _fake_child(record, code = 0)
+    passed["events"] = followed
+    state["child"] = passed
+    interrupt_child(state)
+    pump_child(state, 30000)
+    _eq("a run the user stopped that exited 0 passed", (state.get("stopped"), state.get("cancelled"), state["phase"], state["verdict"], phase_status(state) == ["cancelled"]), (False, False, "Done", True, False))
+    _eq("its pinned row ok", "✔ ok" in _visible(render(dict(state, mode = "history"), 140, 20)), True)
+    state.update(ended = False)
+
+    # In the list, a run the user stopped here reads cancelled unless its
+    # record says it passed or ended in an error.
+    marked = _history_state(ctx, [_record("pass0000", "ok"), _record("fail0000", "failed"), _record("errr0000", "error")], standalone = True)
+    marked["browser"]["stopped"] = {"pass0000": True, "fail0000": True, "errr0000": True}
+    history_records(marked)
+    rows = [_visible(r) for r in table_rows(marked, history_rows(marked), 140, -1)]
+    said = lambda id: [w for w in ("✔ ok", "■ cancelled", "✗ error") if [r for r in rows if id in r and w in r]]
+    _eq("stopped here: passed, failed, errored", (said("pass0000"), said("fail0000"), said("errr0000")), (["✔ ok"], ["■ cancelled"], ["✗ error"]))
 
     # Done once it exited and both streams ended.
     done, _ = _fake_child(record, out = [_bridged({"t": "end", "log": "/h/c/bazel/1/console.log"})], code = 3)

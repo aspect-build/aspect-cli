@@ -442,10 +442,11 @@ def _pinned_took(state: dict, live: dict) -> str:
 def _status_text(record: dict, stopped: bool = False) -> tuple:
     """A run's status column and its role: `✔ ok`, `✗ exit 1`, `✗ error`,
     `■ cancelled`, `◌ running`; `■ cancelled` too for one the user stopped
-    on this screen (`stopped`), whatever it exited with."""
-    if stopped:
-        return "■ cancelled", "warning"
+    on this screen (`stopped`) unless its record says it passed or ended
+    in an error, as every surface reads a cancelled run."""
     ended = outcome(record)
+    if stopped and ended not in ("ok", "error"):
+        return "■ cancelled", "warning"
     if ended == "ok":
         return "✔ ok", "success"
     if ended in ("cancelled", "abandoned"):
