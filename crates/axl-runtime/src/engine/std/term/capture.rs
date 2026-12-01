@@ -97,7 +97,7 @@ impl Redirect {
                             Ok(n) => {
                                 keep(&mut written.lock().unwrap(), &buf[..n]);
                                 if copies {
-                                    crate::out::copy_only(&buf[..n]);
+                                    crate::out::copy_std(fd, &buf[..n]);
                                 }
                                 capture.write(source, &buf[..n]);
                             }
@@ -184,7 +184,7 @@ impl Redirect {
                             return;
                         }
                         if let Ok(false) = write_std_unit(fd == 2, bytes) {
-                            crate::out::copy_only(bytes);
+                            crate::out::copy_std(fd, bytes);
                         }
                     };
                     loop {

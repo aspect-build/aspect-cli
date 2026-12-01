@@ -408,13 +408,14 @@ pub(crate) fn suspend() -> bool {
     true
 }
 
-/// `bytes` (output.ansi's, which keeps colour, not links) with their links
-/// made again as the CLI's own lines make them, as OSC 8 links only: a
-/// screen opens a link itself, so no URL is written out beside it, even
-/// where the terminal shows them as text.
+/// `bytes` (output.ansi's, which keeps colour, not links, its `unlinked`
+/// text marked) with their links made again as the CLI's own lines make
+/// them, as OSC 8 links only: a screen opens a link itself, so no URL is
+/// written out beside it, even where the terminal shows them as text.
+/// Without the marks either way.
 fn relinked(bytes: &[u8]) -> Vec<u8> {
     if !crate::out::terminal_links() {
-        return bytes.to_vec();
+        return bazel::console::links::strip_unlinked(bytes).into_owned();
     }
     let text = String::from_utf8_lossy(bytes);
     let mut out = String::with_capacity(text.len() + 64);
@@ -800,9 +801,10 @@ fn term_methods(registry: &mut MethodsBuilder) {
     /// without writing it on a screen: for a line the terminal alone shows,
     /// written while a screen holds it, which the scrollback the screen
     /// leaves (`dump_output`) then has in its place. With the screen given
-    /// back (a prompt), or none, it is written to stderr too. Decided, written
-    /// and copied under stderr's turn, which every screen switch holds: the
-    /// copy lands on the side of a dump that matches where the text went.
+    /// back (a prompt), or none, it is written to stderr too, without
+    /// `unlinked`'s markers, which its copy keeps. Decided, written and
+    /// copied under stderr's turn, which every screen switch holds: the copy
+    /// lands on the side of a dump that matches where the text went.
     fn keep_output<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] text: &str,
@@ -810,8 +812,9 @@ fn term_methods(registry: &mut MethodsBuilder) {
         let _turn = axl_types::terminal::turn(2);
         if !ROUTER.is_set() {
             use std::io::Write as _;
-            let _ = std::io::stderr().write_all(text.as_bytes());
-            axl_types::terminal::wrote(2, text.as_bytes());
+            let shown = bazel::console::links::strip_unlinked(text.as_bytes());
+            let _ = std::io::stderr().write_all(&shown);
+            axl_types::terminal::wrote(2, &shown);
         }
         crate::out::copy_only(text.as_bytes());
         Ok(NoneType)

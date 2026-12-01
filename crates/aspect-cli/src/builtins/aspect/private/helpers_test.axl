@@ -1,7 +1,7 @@
 """Smoke test for the `@aspect//helpers.axl` public facade.
 
-The facade is a thin re-export of helpers a user `config.axl` hook needs
-to rebuild the built-in click-through links. This test loads every
+The facade is a thin re-export of helpers user AXL needs to rebuild the
+built-in click-through links or leave a path unlinked. This test loads every
 re-exported symbol *through the facade* (not the implementation modules)
 and exercises each enough to prove the re-export resolves to the real
 function — guarding against a re-export that silently drops or renames a
@@ -12,7 +12,8 @@ Run with:
   aspect dev test-helpers
 """
 
-load("@aspect//helpers.axl", "aspect_web_ui_url", "detect_build_url", "detect_ci_host", "file_uri_to_path", "render_bes_url")
+load("@aspect//helpers.axl", "aspect_web_ui_url", "detect_build_url", "detect_ci_host", "file_uri_to_path", "render_bes_url", "unlinked")
+load("./lib/ansi.axl", "ansi")
 
 def _eq(label, got, want):
     if got != want:
@@ -51,6 +52,10 @@ def _test_impl(ctx):
             env.remove_var(name)
         else:
             env.set_var(name, prior)
+
+    # unlinked is the implementation's, and its markers are all it adds.
+    _eq("helpers: unlinked", unlinked("src/a.cc"), ansi.unlinked("src/a.cc"))
+    _eq("helpers: unlinked stripped", ansi.strip(unlinked("src/a.cc")), "src/a.cc")
 
     print("helpers.axl facade: OK")
     return 0

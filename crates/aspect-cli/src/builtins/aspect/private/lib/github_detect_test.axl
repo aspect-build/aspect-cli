@@ -18,6 +18,7 @@ Covers:
   - `ASPECT_GITHUB_TOKEN` and the API base: the explicit token in place of a
     mint, `resolve_api_base` precedence, Enterprise repo detection, the
     github.com-only gate, and binding every token to the repository's host.
+  - `changed_files_listing_lines`: every path in the listing `unlinked`.
 
 Most cases are env- and event-file-driven, so they stub `std` with a
 fake env (dict-backed), a fake fs (path → content dict) and a process
@@ -34,10 +35,12 @@ Run with:
   aspect dev test-github-detect
 """
 
+load("./ansi.axl", "ansi")
 load("./auth_fakes.axl", "fake_auth")
 load("./git_scratch.axl", "git_run", "write_output_rewriting_diff_config")
 load(
     "./github.axl",
+    "changed_files_listing_lines",
     "detect_ci_base_ref",
     "detect_commit_sha",
     "detect_github_pr",
@@ -181,7 +184,38 @@ def _expect_event(label, vars, files, expected):
     got = read_github_event(_fake_std(vars, files))
     _eq(label, got, expected)
 
+def _test_changed_files_listing():
+    """Every path in the changed-files listing is `unlinked`: both rows of
+    a rename, the skipped files, and bare filenames."""
+    u = ansi.unlinked
+    _eq(
+        "changed-files listing - counted rows",
+        changed_files_listing_lines({
+            "source": "test",
+            "files": [
+                {"file": "new.txt", "previous_filename": "old.txt", "status": "renamed", "additions": 1, "deletions": 2},
+                {"file": "mod.txt", "status": "modified", "additions": 3, "deletions": 4},
+            ],
+            "skipped": [{"file": "stale.txt", "status": "modified", "additions": 0, "deletions": 0}],
+        }, False),
+        [
+            "Detecting changed files via test",
+            "Changed files:",
+            "  " + u("mod.txt") + " [+3 / -4] (changed)",
+            "  " + u("new.txt") + " [+1] (added)",
+            "  " + u("old.txt") + " [-2] (deleted)",
+            "  " + u("stale.txt") + " [+0 / -0] (changed)",
+        ],
+    )
+    _eq(
+        "changed-files listing - bare filenames",
+        changed_files_listing_lines({"source": "git", "files": ["b.txt", "a.txt"], "skipped": []}, False),
+        ["Detecting changed files via git", "Changed files:", "  " + u("a.txt"), "  " + u("b.txt")],
+    )
+
 def _test_impl(ctx):
+    _test_changed_files_listing()
+
     # ── GitHub PR — pull_request event ──────────────────────────────
     # actions/checkout v6 default: synthesized merge commit at
     # refs/pull/N/merge; pull_request.head.sha in event payload is the
