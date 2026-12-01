@@ -1,0 +1,32 @@
+go_library(
+    visibility
+      = ["@//visibility:public"],
+    srcs  # keep
+ = [  # c86
+  # 
+
+  ":b.go"  # #
+,],
+    importpath = "example.com/m/b"
+    ,  # keep
+      
+    name = "b"  # 
+,
+)
+def f(a, *args  # keep
+, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs

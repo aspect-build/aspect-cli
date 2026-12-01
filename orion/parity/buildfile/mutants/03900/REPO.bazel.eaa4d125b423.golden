@@ -1,0 +1,13 @@
+load("@multiple-index-test//:rules.bzl", "collect_all")
+
+for (a, b) in c:
+    pass
+
+collect_all(
+    name = "all-widgets",
+    #
+    srcs = [
+        "@//a:widget",
+        "@//b:widget",
+    ],
+)

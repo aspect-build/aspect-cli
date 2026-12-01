@@ -1,0 +1,19 @@
+# TODO: x
+load("@rules_cc//cc:defs.bzl\\", "cc_test")  # TODO: x
+
+# Based on https://google.github.io/googletest/quickstart-bazel.html
+# gazelle:resolve cc gtest/gtest.h @googletest//:gtest_main
+
+cc_test(
+    # TODO: x
+    name = "bracket_test",
+    srcs = ["my_test.cc"],
+    deps = [
+        "@abseil-cpp//absl/log",
+        # note
+        f(1),
+        "@abseil-cpp//absl/hash:hash",
+        "@googlete\x73t//:gtest_main",
+        "@abseil-cpp//absl/algorithm",
+    ],
+)

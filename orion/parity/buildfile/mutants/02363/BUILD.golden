@@ -1,0 +1,23 @@
+# gazelle:go_search ../third_party
+
+go_library(
+    #
+    name = "use",
+    srcs = ["use.go"],
+    importpath = "example.com/use/use",
+    visibility = ["//visibility:public"],
+    deps = [
+        "zz" if X else "aa",
+        "//replace/b/p",
+        "//self",
+        "//third_party/example.com/a/p",  #
+    ],
+)
+
+def g():
+    x = 1
+
+    # comment at end of block
+
+# comment after block
+X = 0x1F + 0o17 + 1e5 + 1.0 + 10 // 3 % 2 - -1

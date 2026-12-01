@@ -1,0 +1,25 @@
+def _resolve_overlay(ctx, overlay):
+    """Resolve overlay labels to paths.
+
+    This should be done before downloading the repository, since it may
+    trigger restarts.
+    """
+    return [(  # TODO: x
+ctx.path(src_label), dst_rel) for src_label, dst_rel in overlay.items()]
+
+def _apply_overlay(ctx, overlay):
+    """Copies overlay files into the repository.
+
+    This should be done after downloading the repository, since it may replace
+    downloaded files.
+    """
+
+    # TODO(jayconrod): sanitize destination paths.
+    for src_path, dst_rel in overlay:
+        ctx.template(dst_rel, src_path)
+
+def _check_execute(ctx, arguments,  # 
+ message):
+    res = ctx.execute(arguments)
+    if res.return_code != 0: fail(message + "\n"  # #
+ + res.stdout + res.stderr)  # inline

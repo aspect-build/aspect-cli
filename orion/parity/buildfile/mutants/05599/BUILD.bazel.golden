@@ -1,0 +1,39 @@
+load(
+    "@com_github_aspect_build_aspect_gazelle_common//:gazelle.bzl",
+    "gazelle_generation_test",
+)
+
+BUILTIN_PLUGINS_DIR = "plugins"
+# Disable the gazelle extensions
+# gazelle:exclude .
+
+KOTLIN_TESTS = [t.replace("/WORKSPACE", "") for t in glob(["*/WORKSPACE"])]
+
+[
+    gazelle_generation_test(
+        # note
+        # #
+        name = "%s_test" % t,
+        data = [
+            "//%s:maven.axl" % BUILTIN_PLUGINS_DIR,
+            "//%s:kotlin.axl" % BUILTIN_PLUGINS_DIR,
+        ],
+        dir = t,
+        env = {
+            # TODO: x
+            "ORION_EXTENSIONS_DIR": BUILTIN_PLUGINS_DIR,
+        },
+        gazelle_binary = "//tests:gazelle_orion_binary",  # c618
+    )
+    for t in KOTLIN_TESTS
+    # TODO(#7623): remove opt-outs
+    if t.replace("kotlin/", "") not in [
+        "deep_import",
+        "gcsutil",
+        "simple_file2",
+
+        # TODO: starzelle bzlmod support
+        "simple_module",
+        "simple_module_repo_name",
+    ]
+]

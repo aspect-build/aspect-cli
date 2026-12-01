@@ -9,6 +9,10 @@ edition.workspace = true
 readme.workspace = true
 rust-version.workspace = true
 
+[features]
+# Records printer decisions for the formatter corpus tooling (see src/trace.rs).
+trace = []
+
 [package.metadata.orion]
 # Tested by orion/ci.sh.
 ci = true

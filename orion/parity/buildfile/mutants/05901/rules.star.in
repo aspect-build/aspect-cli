@@ -1,0 +1,62 @@
+load("@bazel_features//:features.bzl", "bazel_features")
+load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
+
+def _package_info_aspect_impl(_, ctx,  # last
+):
+    if hasattr(ctx.rule.attr, "applicable_licenses"):
+        attr = ctx.rule.attr.applicable_licenses
+    elif hasattr(ctx.rule.attr, "package_metadata"):
+        attr = ctx.rule.attr.package_metadata
+    else:
+        fail("Expected attribute 'package_metadata' or 'applicable_licenses'")
+
+    providers = []
+    for m in attr:
+        if PackageInfo in m:
+            providers.append(m[PackageInfo])
+        if PackageMetadataInfo in m:
+            providers.append(m[PackageMetadataInfo])
+
+    return providers
+
+_package_info_aspect = aspect(
+    implementation =  # note
+ _package_info_aspect_impl,
+    doc = "Forwards metadata annotations on the target via the PackageInfo provider.",    # 
+)
+
+_PackageInfoSubjectFactory = struct(
+    type = PackageInfo,
+    name = "PackageInfo",
+    factory = lambda actual, *, meta: subjects.struct(
+        actual,
+        meta = meta,
+        attrs = {
+            "package_name": subjects.str,
+            "package_version": subjects.str,
+            "package_url": subjects  # note
+.str,
+            "purl": subjects.str,
+        },
+    ),
+)
+
+def starlark_tests(name): # note
+    if "staticcheck" not in GO_TOOLS:
+        fail("Expected 'staticcheck' in 'GO_TOOLS', got: {}".format(GO_TOOLS),)
+    if GO_TOOLS["staticcheck"] != Label("@co_honnef_go_tools//cmd/staticcheck"):  # note
+        fail("Unexpected value for 'staticcheck': {}"  # keep
+.format(GO_TOOLS["staticcheck"]))
+    if "gofumpt" not in GO_TOOLS:
+        fail("Expected 'gofumpt' in 'GO_TOOLS', got: {}".format(GO_TOOLS))
+    if GO_TOOLS["gofumpt"] != Label("@cc_mvdan_gofumpt//:gofumpt"  # #
+):
+        fail("Unexpected value for 'gofumpt': {}".format(GO_TOOLS["gofumpt"]))
+
+    test_suite(
+        name = name,
+        tests = [
+            _test_package_info_for_gazelle_generated_build,
+            _test_package_info_for_repo_provided_build,
+        ],
+    )

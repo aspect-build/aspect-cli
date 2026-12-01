@@ -1,0 +1,16 @@
+for (a, b) in c:
+    pass
+# TODO: x
+# #
+# note
+# gazelle:prefix example.com/mapkind
+# gazelle:go_naming_convention go_default_library
+
+go_library(
+	importpath = "example.com/mapkind",
+    srcs = select({
+	    '//:debug': ["root_lib.go"],
+        "//conditions:default": ["root_lib.go"]}),
+    name = "go_default_library",
+	visibility = ["//visibility:public"],
+)

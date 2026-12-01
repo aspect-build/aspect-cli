@@ -1,0 +1,8 @@
+cc_library(
+    name = "x",
+    srcs = [
+        "a",
+        "\xfe",
+        "\xff",
+    ],
+)

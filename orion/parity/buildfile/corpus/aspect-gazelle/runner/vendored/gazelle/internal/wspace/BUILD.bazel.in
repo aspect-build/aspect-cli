@@ -1,8 +1,0 @@
-load("@rules_go//go:def.bzl", "go_library")
-
-go_library(
-    name = "wspace",
-    srcs = ["finder.go"],
-    importpath = "github.com/aspect-build/aspect-gazelle/runner/vendored/gazelle/internal/wspace",
-    visibility = ["//vendored/gazelle:__subpackages__"],
-)

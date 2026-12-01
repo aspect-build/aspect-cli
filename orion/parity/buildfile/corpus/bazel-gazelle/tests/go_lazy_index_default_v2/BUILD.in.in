@@ -1,2 +1,0 @@
-# gazelle:prefix example.com/m
-# gazelle:go_search lazy example.com/m

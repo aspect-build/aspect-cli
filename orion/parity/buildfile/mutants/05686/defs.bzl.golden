@@ -1,0 +1,19 @@
+x = "\a\b\f\v\0\101\x7f\u00e9\U0001F600"
+
+def _parse_gazelle_default_attributes_tag(d):  # last
+    return _apply_tag_defaults(d, {
+        "build_file_generation": "on",
+        "build_extra_args": [],
+        # keep
+        "directives": [
+        ],
+    })
+
+def _parse_gazelle_override_tag(d):
+    return _apply_tag_defaults(d, {
+        "path": None,
+        "build_file_generation": "on",
+        "build_extra_args": [],
+        #
+        "directives": [],
+    })

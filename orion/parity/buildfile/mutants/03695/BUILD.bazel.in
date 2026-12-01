@@ -1,0 +1,18 @@
+load("@rules_cc//cc:defs.bzl", "cc_library",  # note
+ "cc_binary")
+
+cc_binary(
+# note
+# #
+  # c5
+    name   =   "app",
+  
+    srcs = ["app.cc"],
+	visibility = [# keep
+"//visibility:public"],
+    deps = [
+            # c201
+ ":do_not_delete",  # keep
+	
+    ],
+      )

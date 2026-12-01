@@ -1,0 +1,10 @@
+npm_package(
+    name = "pkg",
+    # c1
+    srcs = [
+        "package.json",
+        r":testing_api",
+        ":tsc",
+    ],
+    visibility = ["""//:__pkg__"""],
+)

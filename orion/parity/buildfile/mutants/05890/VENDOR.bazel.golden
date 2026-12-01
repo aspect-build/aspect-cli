@@ -1,0 +1,4 @@
+bazel_dep(
+    version = "",
+    name = "grpc",
+)

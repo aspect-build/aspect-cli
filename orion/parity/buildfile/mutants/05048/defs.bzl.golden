@@ -1,0 +1,7 @@
+"Define linter aspects"  # TODO: x
+
+load(
+    # c41
+    "@aspect_rules_lint//lint:shellcheck.bzl",  # note
+    "lint_shellcheck_aspect",
+)  # keep

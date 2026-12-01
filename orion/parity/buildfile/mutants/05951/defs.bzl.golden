@@ -1,0 +1,15 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")  # c0
+
+ts_project(
+    name = "b1",
+    srcs = [
+        # c128
+        "lib-b1.ts",
+    ] + glob(
+        # note
+        [
+            #
+            "*.h",
+        ],  # note
+    ),
+)

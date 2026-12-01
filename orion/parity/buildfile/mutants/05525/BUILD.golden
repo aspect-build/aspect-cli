@@ -1,0 +1,22 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "_my_simple_rule_naming_directives_tests",
+    testonly = True,
+    # c92
+    srcs = ["main.spec.ts"],
+    deps = [":_my_simple_rule_naming_directives"],  # note
+)
+
+Z = {
+    k: v  # c260
+    for
+        k,  # #
+        v,
+     in {
+        # TODO: x
+        "b": 1,
+        "a": 2,
+    }  # note
+        .items()
+}  # note

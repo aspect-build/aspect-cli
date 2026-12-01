@@ -1,0 +1,6 @@
+X = 0x1F + 0o17 + 1e5 + 1.0 + 10 // 3 % 2 - -1
+
+bazel_dep(
+    name = "grp\242c\t",
+    version = "\\",
+)  # keep

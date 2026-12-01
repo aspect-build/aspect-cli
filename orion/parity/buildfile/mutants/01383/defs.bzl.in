@@ -1,0 +1,12 @@
+
+func(
+  # #
+)
+load(
+        "//private:bar.bzl"
+          # TODO: x
+,
+    # TODO: x
+ "func"
+    # #
+) 

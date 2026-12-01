@@ -1,0 +1,9 @@
+"""
+    
+Test sample code.
+"""
+
+def func(
+        # note
+):
+    pass

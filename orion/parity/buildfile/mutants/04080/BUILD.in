@@ -1,0 +1,18 @@
+
+
+go_library(
+    name = "bar",
+    srcs = ["bar.go"],
+    importpath = "bar",
+    visibility = ["//visibility:public"],
+    deps = ["//foo"],
+)
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+for (a, b) in c:
+    pass
+call(
+    1,
+    *ARGS,
+    **KWARGS
+)
+

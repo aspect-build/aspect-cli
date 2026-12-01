@@ -1,2 +1,0 @@
-# This is a Bazel workspace for the Gazelle test data.
-workspace(name = "ts_project_no_declaration_dir")

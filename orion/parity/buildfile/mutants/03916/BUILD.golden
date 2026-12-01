@@ -1,0 +1,15 @@
+for (a, b) in c:
+    pass
+
+D = {
+    "b": 1,  # b
+    # before a
+    "a": 2,
+}
+
+ts_config(
+    name = "tsconfig",
+    src = ":tsconfig.json",
+    visibility = ["//language/js/tests/tsconfig_paths/overwriter:__subpackages__"],
+    deps = ["@//:tsconfig"],
+)

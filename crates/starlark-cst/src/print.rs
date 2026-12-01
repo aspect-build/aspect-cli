@@ -8,6 +8,7 @@
 
 use crate::quote::{is_correct_escaping, quote, unquote};
 use crate::syntax::*;
+use crate::trace;
 
 const NESTED_INDENTATION: i32 = 4;
 const LIST_INDENTATION: i32 = 4;
@@ -98,7 +99,7 @@ fn op_prec(op: &str) -> i32 {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SeqMode {
     Call,
     List,
@@ -261,8 +262,20 @@ impl<'a> Printer<'a> {
             if i < stmts.len() - 1 {
                 self.newline();
             }
-            if i + 1 < stmts.len() && !self.compact_stmt(stmt, &stmts[i + 1]) {
-                self.newline();
+            if i + 1 < stmts.len() {
+                let compact = self.compact_stmt(stmt, &stmts[i + 1]);
+                trace::event(|| {
+                    format!(
+                        "statements {:?} level0={} {}>{} compact={compact}",
+                        self.opts.style,
+                        self.level == 0,
+                        stmt.kind_name(),
+                        stmts[i + 1].kind_name()
+                    )
+                });
+                if !compact {
+                    self.newline();
+                }
             }
         }
     }
@@ -616,16 +629,19 @@ impl<'a> Printer<'a> {
                         token = format!("r\"{}\"", &token[2..token.len() - 1]);
                     }
                 }
+                trace::event(|| format!("string raw single={}", v.token.ends_with('\'')));
                 self.print(&token);
                 return;
             }
             if (v.token.starts_with('"') || v.value.contains(&b'"'))
                 && is_correct_escaping(&v.token)
             {
+                trace::event(|| "string token".to_string());
                 self.print(&v.token);
                 return;
             }
         }
+        trace::event(|| format!("string quote triple={}", v.triple_quote));
         self.print(&quote(&v.value, v.triple_quote));
     }
 
@@ -760,7 +776,17 @@ impl<'a> Printer<'a> {
         }
         self.depth += 1;
 
-        if self.use_compact_mode(start, &args, end, mode, force_compact, force_multi_line) {
+        let compact =
+            self.use_compact_mode(start, &args, end, mode, force_compact, force_multi_line);
+        trace::event(|| {
+            format!(
+                "seq {:?} {mode:?} level0={} empty={} compact={compact}",
+                self.opts.style,
+                self.level == 0,
+                args.is_empty()
+            )
+        });
+        if compact {
             for (i, x) in args.iter().enumerate() {
                 if i > 0 {
                     self.print(", ");

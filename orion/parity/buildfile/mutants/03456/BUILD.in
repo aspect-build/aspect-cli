@@ -1,0 +1,49 @@
+def f(a, *
+args
+    , b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+    # c2
+    # keep
+# gazelle:prefix example.com/use
+
+go_library(
+    name = "use"
+,
+    srcs = select({
+        "//conditions:default": ["use.go"],
+        ":other": ["use.go"]}),
+        # 
+    importpath = "example.com/use",
+    visibility = ["@//visibility:public"],
+    deps
+     = [
+        "@gazelle//label",
+        
+
+"@gazelle//v2/label"
+    ,
+    ] + select({ ":opt": ["@gazelle//v2/label", "@gazelle//label"], "//conditions:default": [
+        "@gazelle//label",
+        
+
+"@gazelle//v2/label"
+    ,
+    ]})
+        ,
+)

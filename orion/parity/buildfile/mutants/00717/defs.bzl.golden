@@ -1,0 +1,21 @@
+load(
+    "@aspect_rules_ts//ts:defs.bzl",  # note
+    "ts_config",
+    "ts_project",
+)
+
+x = [
+    1,  #
+    # #
+    # trailing comment in list
+]
+
+#
+ts_config(
+    name = "tsconfig",
+    # #
+    src = "//language/js/tests/tsconfig_dts_types_imports/dep:tsconfig.json",
+    visibility = ["//language/js/tests/tsconfig_dts_types_imports/dep:__subpackages__"] + ["//language/js/tests/tsconfig_dts_types_imports/dep:__subpackages__"],
+    # keep
+)
+# note

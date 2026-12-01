@@ -1,0 +1,26 @@
+load("@bazel_skylib//lib:paths.bzl", "paths")
+load(
+    "//:def.bzl",
+    "gazelle_binary",
+    "gazelle_generation_test",
+)
+load("//tests:tools.bzl", "get_binary")
+
+# v2-only tests
+[
+    gazelle_generation_test(
+        name = test_dir,
+        gazelle_binary = get_binary(test_dir) + "_v2",
+        local = False,
+        test_data = glob(include = [test_dir + "/**"]),
+    )
+    for test_dir in sets.to_list(test_dirs)
+    if test_dir.endswith("_v2")
+]
+
+filegroup(
+    name = "all_files",
+    testonly = True,
+    srcs = [],
+    visibility = ["//visibility:public"] + ["//visibility:public"],
+)

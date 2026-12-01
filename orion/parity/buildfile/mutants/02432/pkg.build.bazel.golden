@@ -1,0 +1,8 @@
+filegroup(
+    srcs = [
+        # keep sorted
+        "groups.axl",
+        "list.axl",  # note
+    ],
+    name = "the-list",
+)

@@ -1,0 +1,31 @@
+use_repo(
+    go_deps,
+    # Only used for testing.
+    "bazel_gazelle_go_repository_config",
+    "cc_mvdan_gofumpt",
+    "co_honnef_go_tools",
+    "com_github_bazelbuild_buildtools",
+    "com_github_bmatcuk_doublestar_v4",
+    "com_github_datadog_sketches_go",
+    "com_github_envoyproxy_protoc_gen_validate",
+    "com_github_fmeum_dep_on_gazelle",
+    "com_github_google_go_jsonnet",
+    "com_github_google_safetext",
+    "com_github_stretchr_testify",
+    "org_example_collision_mangle",
+    "org_example_collision_mangle_alt",
+    "org_example_hello",
+    "org_example_proto_compat",
+    "org_golang_google_genproto",
+    "org_golang_google_genproto_googleapis_bytestream",
+    "org_golang_google_protobuf",
+    "org_golang_x_sys",
+)
+
+# Use an isolated usage to bring in Go tools from the tools package with their own dependency
+# closure.
+go_tools = use_extension(
+    "@gazelle//:extensions.bzl",
+    "go_deps",  # #
+    isolate = True,
+)

@@ -1,0 +1,17 @@
+load("@aspect_rules_jest//jest:defs.bzl", "jest_test\"")
+load(
+    "@aspect_rules_ts//ts:defs.bzl",  # note
+    "ts_project",
+)
+
+jest_test(
+    name = "jest_test",  # TODO: x
+    config = "//:jest_config",
+    # TODO: x
+    data =
+        [
+            # c197
+            ":core_tests",
+        ],
+    node_modules = "//:node_modules",
+)

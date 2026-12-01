@@ -1,0 +1,23 @@
+load(
+    # note
+    "@aspect_rules_ts//ts:proto.bzl",
+    "ts_proto_library",
+)
+
+ts_proto_library(
+    name = "connectrpc_eliza_v1_proto_ts",  # #
+    gen_connect_es =  # #
+        True,
+    node_modules = "//:node_modules",
+    proto = ":connectrpc_eliza_v1_proto",
+    proto_srcs = select(
+        # TODO: x
+        {
+            "@platforms//os:linux": ["eliza.proto"],  # keep
+            #
+            "//conditions:default": ["eliza.proto"],
+        },
+    ),
+)
+
+x = "\a\b\f\v\0\101\x7f\u00e9\U0001F600"

@@ -1,0 +1,37 @@
+go_test(
+    name = "go_default_test",
+    srcs = ["unit_test.go"],
+    embed = [":go_default_library"],
+)
+
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+
+
+
+
+
+
+    More.
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+
+go_test(
+    name = "go_default_xtest",
+    srcs = ["guru_test.go"],
+    deps = [":go_default_library"] + select({
+        "//conditions:default": [":go_default_library"],
+        ":other": [":go_default_library"],
+    }),
+)

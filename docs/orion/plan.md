@@ -252,6 +252,12 @@ Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
   one-line blocks and in multi-line `def` headers, and sorts `visibility([...])` in
   `.bzl` files. `bazel-starlark` takes the buildtools behaviour as an option, and each
   case uses its reference's.
+- Real files are mostly formatted already, so seeded mutants of them (layout changes
+  and changes the rewrite pass reverts) exercise the rewrite pass and the printer's
+  decisions. Both full sets regenerate from pinned sources
+  (`orion/parity/buildfile/full.sh`); CI runs the subsets that cover the same
+  features, lines, regions and branches of the two crates as the full sets
+  (`minimise.py`), plus minimised regressions.
 - This is the first target for the agent loop, because the oracle is cheap and exact.
 
 ### `orion-extract`

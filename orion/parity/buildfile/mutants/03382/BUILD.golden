@@ -1,0 +1,56 @@
+load("@com_github_aspect_build_aspect_gazelle_common//:gazelle.bzl", "gazelle_generation_test")
+load("@gazelle//:def.bzl", "gazelle_binary")
+load("@rules_go//go:def.bzl", "go_library")
+
+# gazelle:exclude tests/
+# keep
+go_library(
+    name =  # #
+        "bzl",
+    srcs = ["gazelle.go"],
+    importpath = "github.com/aspect-build/aspect-gazelle/runner/vendored/bzl",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_bazelbuild_buildtools//build",
+        "@gazelle//config",
+        "@gazelle//label",
+        "@gazelle//language",
+        "@gazelle//pathtools",
+        "@gazelle//repo",
+        "@gazelle//resolve",
+        "@gazelle//rule",
+    ] + select({
+        "//conditions:default": [
+            "@com_github_bazelbuild_buildtools//build",
+            "@gazelle//config",
+            "@gazelle//label",
+            "@gazelle//language",
+            "@gazelle//pathtools",  #
+            "@gazelle//repo",
+            "@gazelle//resolve",
+            "@gazelle//rule",
+        ],
+        "//:debug": [
+            "@com_github_bazelbuild_buildtools//build",
+            "@gazelle//config",
+            "@gazelle//label",
+            "@gazelle//language",
+            "@gazelle//pathtools",
+            "@gazelle//repo",
+            "@gazelle//resolve",
+            "@gazelle//rule",
+        ],
+    }),
+)
+
+# Internal only for tests
+gazelle_binary(
+    name = "gazelle_bzl_binary",
+    testonly = True,
+    languages = [
+        "zz" if X else "aa",  # c1311
+        ":bzl",  # #
+        "@gazelle//language/proto:go_default_library",
+    ],
+    visibility = ["//visibility:private"],
+)

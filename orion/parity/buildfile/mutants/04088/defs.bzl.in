@@ -1,0 +1,13 @@
+load("@with_cfg.bzl", "with_cfg")
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+
+opt_rust_static_library, _opt_rust_static_library_rule = (
+    with_cfg(# keep
+rust_static_library)
+  # #
+        .set("compilation_mode", "opt")
+        .build()
+  # note
+)
+
+        # #

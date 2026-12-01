@@ -1,0 +1,22 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+ name = "subproject",
+    srcs = [  # note
+"subproject.ts"],
+    deps = select({
+        "@platforms//os:linux"  # note
+: [  # keep
+"//:node_modules/@aspect-test/c", "//:node_modules/jquery"],
+        "//conditions:default": [
+      "//:node_modules/jquery",
+"//:node_modules/@aspect-test/c",
+    ]}),
+)
+def g():
+    x = 1
+
+    # comment at end of block
+
+# comment after block
+

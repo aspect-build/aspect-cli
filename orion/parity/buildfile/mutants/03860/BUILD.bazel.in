@@ -1,0 +1,11 @@
+ts_project(
+    name = 'remo\166ed',
+    srcs = ["main.ts"],
+    allow_js = True,
+    source_map = False,
+    declaration = False,
+    declaration = True,
+    emit_declaration_only = True,
+    resolve_json_module = False,
+    tsconfig = ":tsconfig",
+)

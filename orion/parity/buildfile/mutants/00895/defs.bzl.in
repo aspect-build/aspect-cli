@@ -1,0 +1,22 @@
+# Generate 1000 genrule targets to produce enough BEP events to overflow the pipe buffer
+[
+    genrule(
+    
+        name = "target_{}".format(i),
+        outs = ["out_{}.txt".format(i)],
+        cmd = "echo 'Generated output {}' > $@".format(i),
+    
+    
+
+    )
+    for i in range(10000)
+]
+
+# Create a target that depends on all generated targets
+
+    
+filegroup(
+    srcs = [":target_{}".format(i) for i in range(1000)],
+    
+    name = "all_targets",
+)

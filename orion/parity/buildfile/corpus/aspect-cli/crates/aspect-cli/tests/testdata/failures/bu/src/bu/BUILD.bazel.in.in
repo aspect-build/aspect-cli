@@ -1,1 +1,0 @@
-genrule(name = "ok", outs = ["ok.txt"], cmd = "touch $@")

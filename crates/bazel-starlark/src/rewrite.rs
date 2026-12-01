@@ -91,9 +91,15 @@ const REWRITES: &[(&str, RewriteFn, &[FileType])] = &[
 impl Rewriter {
     /// Applies every rewrite whose scope includes `ty`.
     pub fn rewrite(&self, f: &mut File, ty: FileType) {
-        for (_, rewrite, scope) in REWRITES {
+        let opts = crate::print_options(ty);
+        for (name, rewrite, scope) in REWRITES {
             if scope.contains(&ty) {
+                let before = trace::active().then(|| starlark_cst::print_file(f, &opts));
                 rewrite(f, ty, self);
+                if let Some(before) = before {
+                    let changed = before != starlark_cst::print_file(f, &opts);
+                    trace::event(|| format!("rewrite {ty:?} {name} changed={changed}"));
+                }
             }
         }
     }

@@ -1,0 +1,49 @@
+# Target platforms for cross-compiling the gazelle binary (and its cgo-linked
+# Rust JS parser, //crates/js-parser) into the release distribution binaries.
+#
+# The linux_* distribution platforms target musl (static, portable across any
+# Linux incl. Alpine, no glibc version floor); darwin_* stay native. The exec
+# platform stays the native glibc/PIE host: the musl Rust toolchain forces
+# pie:off but proc-macro cdylibs need PIE, so exec can't be musl.
+
+# Linux distribution targets, one per CPU: static musl. They extend rules_go's
+# linux_<cpu>_cgo platforms (inheriting os/cpu/cgo_on) and add three musl
+# constraints: @llvm//constraints/libc:musl + pie:off select the musl LLVM C/C++
+# toolchain, and @rules_rs//rs/platforms/constraints:musl selects the musl Rust
+# toolchain (rules_rs's linux_libc setting defaults to glibc, so musl must be
+# opted into explicitly or rustc builds the parser against the glibc std).
+# buildifier: leave-alone
+[
+    platform(
+        name =  #
+            "linux_%s" % cpu,
+        constraint_values = [
+            "@rules_rs//rs/platforms/constraints:musl",
+            "@llvm//constraints/libc:musl",
+            "@llvm//constraints/pie:off",
+        ],
+        parents = ["@rules_go//go/toolchain:linux_%s_cgo" % cpu],
+        visibility = ["//visibility:public"],
+    )
+    for cpu in [
+        "amd64",
+        "arm64",
+    ]
+]
+
+# macOS distribution targets: native cgo, no libc constraint needed.
+[
+    platform(
+        name = "darwin_%s" % cpu,
+        parents = ["@rules_go//go/toolchain:darwin_%s_cgo" % cpu],
+        visibility =  # c1551
+            select({
+                "//conditions:default": ["//visibility:public"],
+                ":other": ["//visibility:public"],
+            }),
+    )
+    for cpu in [
+        "amd64",
+        "arm64",
+    ]
+]

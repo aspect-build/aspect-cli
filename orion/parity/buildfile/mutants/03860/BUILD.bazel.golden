@@ -1,0 +1,11 @@
+ts_project(
+    name = "removed",
+    srcs = ["main.ts"],
+    allow_js = True,
+    declaration = False,
+    declaration = True,
+    emit_declaration_only = True,
+    resolve_json_module = False,
+    source_map = False,
+    tsconfig = ":tsconfig",
+)

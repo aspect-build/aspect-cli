@@ -1,0 +1,8 @@
+T = "%s-%d" % ("x", 1)
+
+ts_proto_library(
+    name = """connectrpc_eliza_v1_proto_ts""",
+    gen_connect_es = True,  # c4
+    node_modules = "//:node_modules",
+    proto = r":connectrpc_eliza_v1_proto",
+)

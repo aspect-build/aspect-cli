@@ -1,0 +1,9 @@
+bazel_dep(
+    name = "rules_license",  # c34
+    version = "1.0.0",
+)
+bazel_dep(
+    name = "package_metadata",  # keep
+    version = "0.0.5",
+    #
+)

@@ -1,0 +1,11 @@
+# This is a Bazel workspace for the Gazelle test data.
+workspace(
+    # note
+    name = "tsconfig_composite",
+)
+
+for (
+    a,
+    b,
+) in c:  # TODO: x
+    pass

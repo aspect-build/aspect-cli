@@ -1,5 +1,0 @@
-go_repository(
-    name = "custom_repo",
-    commit = "123456",
-    importpath = "example.com/bar",
-)

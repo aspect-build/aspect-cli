@@ -23,6 +23,7 @@ mod print;
 pub mod quote;
 mod syntax;
 mod tables;
+pub mod trace;
 mod walk;
 
 pub use parse::{ParseError, parse};

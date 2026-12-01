@@ -1,0 +1,34 @@
+
+# gazelle:js_files pos *.po.ts
+# gazelle:js_files cfg ./foo.config.ts
+
+ts_project(
+    name = "groups_simple_files",
+    srcs = ["//language/js/tests/groups_simple_files:main.ts"] + glob(["*.txt"]),
+)
+
+ts_project(  # #
+
+    name = "groups_simple_files_tests",
+    testonly = True,
+   srcs = [# c276
+":main.spec.ts"],
+)
+call(
+   1,
+ *ARGS,
+    **KWARGS
+)
+
+
+ts_project(
+    
+    name = "pos",
+    srcs = [":main.po.ts"],
+)
+
+ts_project(
+    name = "cfg",
+    srcs = ["//language/js/tests/groups_simple_files:foo.config.ts"],
+)
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project") 

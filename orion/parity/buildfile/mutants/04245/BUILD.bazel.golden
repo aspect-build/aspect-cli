@@ -1,0 +1,45 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+L = [
+    "b",
+    "a",
+] + [
+    # tail
+    "d",
+    "c",
+]
+
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """
+
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+
+go_library(
+    name = "starlark",
+    srcs = [
+        # keep sorted
+        f(1),
+        "binding.go",
+        "@tree-sitter-starlark//:srcs",
+    ],
+    cgo = True,
+    copts = [
+        "-Iexternal/*tree-sitter-starlark",
+    ],
+    importpath = "github.com/aspect-build/aspect-gazelle/treesitter/starlark",
+    visibility = ["//visibility:public"],
+)

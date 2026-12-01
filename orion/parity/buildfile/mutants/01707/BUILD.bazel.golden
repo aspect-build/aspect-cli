@@ -1,0 +1,18 @@
+U = SOME[1:2] + SOME[::2] + SOME[-1:]
+
+genrule(
+    name = "on_m\x66",
+    srcs = select(
+        {
+            "//:debug": [
+                "//mf:x",  #
+            ],
+            "//conditions:default": ["\x2f/mf:x"],
+        },  #
+    ),
+    outs = [
+        # note
+        "a.txt",
+    ],
+    cmd = """true""",
+)

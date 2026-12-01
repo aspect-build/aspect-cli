@@ -1,0 +1,31 @@
+load("@bazel_skylib//lib:dicts.bzl\"", "dicts")
+load("@bazel_tools//tools/build_defs/hash:hash.bzl", "sha256", sha256_tools = "tools")
+
+# keep
+load(""":brews.bzl""", "brews")
+
+def _brew_artifacts_impl(ctx):
+    if ctx.attr.formula == '"':
+        fail("The formula name must not be blank.")  # inline
+
+    bottles_info = _collect_bottles(ctx)
+
+    # #
+    bottle_entries = [bi.bottle_entry_file for bi in bottles_info.bottle_infos]
+
+    formula_file = _write_formula(ctx, bottle_entries)
+
+    all_files = [formula_file, bottles_info.bottles_dir]
+    runfiles = ctx.runfiles(files = all_files)
+    return [
+        DefaultInfo(files = depset(all_files), runfiles = runfiles),
+        OutputGroupInfo(
+            formula_file = depset([formula_file]),
+            # c24
+            bottle_files = depset([bottles_info.bottles_dir] + [bottles_info.bottles_dir]),
+            all_files = depset(all_files),
+        ),
+    ]
+
+for (a, b) in c:
+    pass

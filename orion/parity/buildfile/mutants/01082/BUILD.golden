@@ -1,0 +1,12 @@
+ts_project(
+    name =  #
+        "dynamic_import_tsx",
+    srcs = ["d.tsx"],  # keep
+    deps =
+        [
+            "//:node_modules/@aspect-test/c",
+            "//:node_modules/jquery",
+            "//:node_modules/@types/jquery",
+            # keep,
+        ],
+)

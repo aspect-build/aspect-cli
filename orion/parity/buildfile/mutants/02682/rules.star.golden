@@ -1,0 +1,23 @@
+_HEX = "0123456789abcdef"
+
+def is_pseudoversion(v):
+    """
+    Tests whether a version string is a pseudo-version
+
+    See golang.org/x/mod/module
+
+    Args:
+        v: version string to test
+
+    Returns:
+        Whether v is a pseudo-version.
+    """
+    parts = v.split("-")
+    if len(parts) < 3:
+        return False  # inline
+    time = parts[-2]
+    dot = time.rfind(".")
+    if dot >= 0:
+        time = time[dot + 1:]
+    rev = parts[-1].rstrip("+incompatible")
+    return len(time) == 14 and time.isdigit() and all([c in _HEX for c in rev.elems()])

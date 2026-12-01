@@ -1,0 +1,26 @@
+bazel_dep(
+    name =
+        "apple_support",
+    version = "2.11.0",  # note
+)
+bazel_dep(name = "rules_cc", version = "0.2.27")
+
+E = []  # empty
+
+G = {
+}
+
+H = [
+    # empty with comment
+]
+
+bazel_dep(
+    name = "rules_foreign_cc",
+    version = "0.17.0",
+)
+
+BUILD_ALL_CONTENT = """filegroup(name = "all_srcs", srcs = glob(["**"], exclude=[]
+), visibility = ["//visibility:public"]
+    )"""
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")

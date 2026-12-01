@@ -1,0 +1,12 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "dynamic_import",
+    srcs = ["d.ts"],
+    deps = [
+        "zz" if X else "aa",
+        "//:node_modules/@types/jquery",
+        "//:node_modules/jquery",
+        "//:node_modules/@aspect-test/c",
+    ],
+)

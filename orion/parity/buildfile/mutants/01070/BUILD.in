@@ -1,0 +1,32 @@
+cc_library(
+    name = "lib",
+    srcs = ["//scripts/prepare_test_repo/testdata:lib.cc"],
+)
+
+cc_binary(
+    
+    name = "app", # #
+    # keep
+        srcs = select({
+        ":opt": ["app.cc"  # c172
+],
+        "//conditions:default": ["app.cc"]}),
+    deps = ["//scripts/prepare_test_repo/testdata:lib"],
+)
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """
+    if a:
+        pass    # #
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+

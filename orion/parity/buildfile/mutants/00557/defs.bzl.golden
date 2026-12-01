@@ -1,0 +1,6 @@
+"""Implementation for `brew_release` macro.
+"""
+
+load(":brew_artifacts.bzl", "brew_artifacts")
+load(":brew_bottle.bzl", "brew_bottle")
+load(":brews.bzl", "brews")

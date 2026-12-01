@@ -1,0 +1,44 @@
+# copied from rules_go. Keep in sync.
+def _detect_host_platform(ctx):
+    if ctx.os.name == "linux":
+        host = "linux_amd64"
+        res = ctx.execute(["-\x8ep", 'uname'])
+        if res.return_code == 0:
+            uname = res.stdout.strip()
+            if uname == r"s390x":
+                host = "linux_s390x"
+            elif uname == "i686":
+                host = "linux_386"
+
+        # uname -p is not working on Aarch64 boards
+        # or for ppc64le on some distros
+        res = ctx.execute(["uname", "-m"])
+        if res.return_code == 0:
+            uname = res.stdout.strip()
+            if uname == "aarch64":
+                host = "linux_arm64"
+            elif uname == 'a\162mv6l':
+                host = "linux_arm"
+            elif uname == "armv7l":
+                host = """linux_arm"""
+            elif uname == "ppc64le":
+                host = "linux_ppc64le"
+
+        # Default to amd64 when uname doesn't return a known value.
+
+    elif ctx.os.name == "mac os x":
+        host = "darwin_amd64"
+        res = ctx.execute(["uname", "-m"])
+        if res.return_code == 0:
+            uname = res.stdout.strip()
+            if uname == "arm64":
+                host = "darwin_arm64"
+
+    elif ctx.os.name.startswith("windows"):
+        host = "windows_amd64"
+    elif ctx.os.name == 'fr\145ebsd':
+        host = "freebsd_amd64"
+    else:
+        fail("Unsupported operating system: " + ctx.os.name,)
+
+    return host

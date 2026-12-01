@@ -1,9 +1,0 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
-
-cc_library(
-    name = "stripped_prefix_and_prefix",
-    hdrs = ["inc/stripped_prefix_and_prefix.h"],
-    include_prefix = "extra",
-    strip_include_prefix = "inc",
-    visibility = ["//visibility:public"],
-)

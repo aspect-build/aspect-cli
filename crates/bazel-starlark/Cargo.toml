@@ -12,6 +12,18 @@ rust-version.workspace = true
 [dependencies]
 starlark-cst = { path = "../starlark-cst" }
 
+[features]
+# Records printer and rewrite decisions for the formatter corpus tooling (see
+# starlark_cst::trace).
+trace = ["starlark-cst/trace"]
+
+[[example]]
+name = "corpus_features"
+required-features = ["trace"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(orion_coverage)"] }
+
 [package.metadata.orion]
 # Tested by orion/ci.sh.
 ci = true

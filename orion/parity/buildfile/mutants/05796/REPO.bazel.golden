@@ -1,0 +1,47 @@
+load("@com_github_aspect_build_aspect_gazelle_common//:gazelle.bzl", "gazelle_generation_test")
+
+﻿load("@gazelle//:def.bzl", "gazelle_binary")
+
+BUILTIN_PLUGINS_DIR = "plugins"
+
+# Disable the gazelle extensions
+# gazelle:ignore
+# gazelle:generation_mode update_only
+
+# bzl plugin tests
+BZL_TESTS = [t.replace("/WORKSPACE", "") for t in glob(["bzl/*/WORKSPACE"])]
+
+[
+    gazelle_generation_test(
+        env = {
+            "ORION_EXTENSIONS_DIR": BUILTIN_PLUGINS_DIR,
+        },
+        data = [
+            "//%s:bzl.axl" % BUILTIN_PLUGINS_DIR,  # c514
+        ],
+        dir = t,
+        name = "%s_test" % t.replace("bzl/", "bzl-"),
+        gazelle_binary = ":gazelle_orion_binary",
+    )
+    for t in BZL_TESTS
+    # TODO: remove opt-outs
+    if t.replace("bzl/", "") not in [
+        "bazel_tools",
+        "defaultvisibility",
+        "empty",
+        "external",
+        "multidir",
+        "tests",
+        "relative_import",
+    ]
+]
+
+# Internal only for tests
+gazelle_binary(
+    name = "gazelle_orion_binary",
+    languages = [
+        "//:orion",
+    ],
+    testonly = True,
+    visibility = [":__subpackages__"],
+)

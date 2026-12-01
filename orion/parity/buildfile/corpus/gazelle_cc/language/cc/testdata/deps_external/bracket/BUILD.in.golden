@@ -1,2 +1,0 @@
-# Based on https://google.github.io/googletest/quickstart-bazel.html
-# gazelle:resolve cc gtest/gtest.h @googletest//:gtest_main

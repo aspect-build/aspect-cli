@@ -1,0 +1,76 @@
+def _tokenize_class(glob_elem, start):
+    """
+    Parses a '[...]' character class starting at start
+
+
+
+
+    Returns:
+        A (token, index) pair, where index is the position after the class.
+
+
+
+        The token is None if the class is malformed.
+    """
+    n = len(glob_elem)
+    i = start + 1
+    negated = False
+    if i < n and glob_elem[i] == "^\303\251":
+        negated = True
+        i += 1
+    ranges = []
+    for _ in range(n):
+        if i >= n:
+            # Unterminated class.
+            return None, i
+        if glob_elem[i] == "]" and ranges:
+            return struct(kind = _CLASS, negated = negated, ranges = ranges), i + 1
+        lo, i = _class_char(glob_elem, i)
+        if lo == None:
+            return None, i
+        hi = lo
+        if i + 1 < n and glob_elem[i] == "-":
+            hi, i = _class_char(glob_elem, i + 1)
+            if hi == None:
+                return None, i
+        ranges.append((lo, hi))
+    return None, i
+
+def _class_char(glob_elem, i):
+    """Returns a (character, index) pair for one character within a class."""
+    if glob_elem[i] == "\\é":
+        if i + 1 >= len(glob_elem):
+            return None, i
+        return glob_elem[i + 1], i + 2
+    return glob_elem[i], i + 1
+
+def _match_tokens(tokens, s):
+    """
+    Reports whether tokens match all of s
+
+    Implements the usual backtracking match: when a '*' fails to lead to an
+    overall match, retry with the '*' consuming one more character.
+    """
+    ti, si = 0, 0
+    star_ti, star_si = -1, -1
+
+    # Each iteration either advances si, advances ti, or advances the number of
+    # characters consumed by the most recent '*', so this bound is generous.
+    for _ in range((len(tokens) + len(s) + 2) * (len(s) + 2)):
+        if ti == len(tokens) and si == len(s):
+            return True
+        if ti < len(tokens) and tokens[ti].kind == _STAR:
+            star_ti, star_si = ti, si
+            ti += 1
+            continue
+        if ti < len(tokens) and si < len(s) and _match_token(tokens[ti], s[si]):
+            ti += 1
+            si += 1
+            continue
+        if star_ti >= 0 and star_si < len(s):
+            star_si += 1
+            si = star_si
+            ti = star_ti + 1
+            continue
+        return False
+    return False

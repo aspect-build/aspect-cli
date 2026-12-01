@@ -1,0 +1,18 @@
+V = not A and (B or C) and D in E and F not in G
+x = -1 + +2 - ~3
+
+  # TODO: x
+filegroup(
+    name = "all-files",
+
+    srcs = [
+        
+        """//x:""" + NAME,
+
+"b.txt",
+        'c.tx\164'
+    ],
+    
+    # #
+  # TODO: x
+)

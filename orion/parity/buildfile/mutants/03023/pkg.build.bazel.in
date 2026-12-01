@@ -1,0 +1,13 @@
+﻿
+# gazelle:prefix root  
+# c2
+
+go_library(
+            name = "go_default_library",   
+    srcs = ["@//tests/go_config_lang:invisible1.go"
+ ],
+    importpath = "root",
+    visibility = ["//visibility:public"],   
+)
+load(  # note
+"@io_bazel_rules_go//go:def.bzl", "go_library", "go_library")

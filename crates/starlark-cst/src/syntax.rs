@@ -584,6 +584,41 @@ impl Expr {
         }
     }
 
+    /// The name of the node's variant, such as `Call` or `List`.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Expr::CommentBlock(_) => "CommentBlock",
+            Expr::Ident(_) => "Ident",
+            Expr::TypedIdent(_) => "TypedIdent",
+            Expr::Branch(_) => "Branch",
+            Expr::Literal(_) => "Literal",
+            Expr::String(_) => "String",
+            Expr::Call(_) => "Call",
+            Expr::Dot(_) => "Dot",
+            Expr::Comprehension(_) => "Comprehension",
+            Expr::ForClause(_) => "ForClause",
+            Expr::IfClause(_) => "IfClause",
+            Expr::KeyValue(_) => "KeyValue",
+            Expr::Dict(_) => "Dict",
+            Expr::List(_) => "List",
+            Expr::Set(_) => "Set",
+            Expr::Tuple(_) => "Tuple",
+            Expr::Unary(_) => "Unary",
+            Expr::Binary(_) => "Binary",
+            Expr::Assign(_) => "Assign",
+            Expr::Paren(_) => "Paren",
+            Expr::Slice(_) => "Slice",
+            Expr::Index(_) => "Index",
+            Expr::Lambda(_) => "Lambda",
+            Expr::Conditional(_) => "Conditional",
+            Expr::Load(_) => "Load",
+            Expr::Def(_) => "Def",
+            Expr::Return(_) => "Return",
+            Expr::For(_) => "For",
+            Expr::If(_) => "If",
+        }
+    }
+
     /// The identifier's name, if the node is an identifier.
     pub fn as_ident(&self) -> Option<&str> {
         match self {

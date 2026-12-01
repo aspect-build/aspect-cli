@@ -1,0 +1,10 @@
+filegroup(
+   name = "other1",
+   
+  srcs = glob(["""**/*.fµo¹o	"""]),
+ )
+
+filegroup(
+    srcs = glob(["**/*\x2efoo\\"] + ["""**/*.foo"""]),
+    name = """other2	""",
+)

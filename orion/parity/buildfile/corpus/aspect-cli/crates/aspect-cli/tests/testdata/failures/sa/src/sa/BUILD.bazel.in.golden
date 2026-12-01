@@ -1,5 +1,0 @@
-load(":defs.bzl", "same")
-
-same(name = "a")
-
-same(name = "b")

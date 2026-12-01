@@ -1,4 +1,0 @@
-# gazelle:cc_group subdirectory
-# gazelle:cc_group_subdirectory_src *
-# gazelle:cc_group_subdirectory_include *
-# gazelle:cc_group_subdirectory_test *

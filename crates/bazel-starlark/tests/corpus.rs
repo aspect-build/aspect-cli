@@ -1,20 +1,30 @@
 //! The formatter parity corpus in `orion/parity/buildfile/`: every case formats an
-//! input and compares the bytes with a golden produced by buildtools.
+//! input and compares the bytes with what buildtools' `build.Format` produces.
 //!
-//! Two suites:
+//! Suites:
 //!
 //! - `buildtools/testdata`: buildtools' own `build/testdata` pairs, run the way its
 //!   `print_test.go` runs them (each golden is idempotent under the parsers its name
 //!   allows, each `.in` formats to its goldens, BUILD goldens survive `.bzl`
 //!   formatting and `.bzl` goldens format to BUILD goldens, `.error` files fail to
 //!   parse), including the flags its tests set for `.stripslashes.` and `050.` cases.
-//! - `corpus`: real files, each `<name>.in` with a `<name>.golden` settled once by
-//!   `settle.sh` with the Go oracle. The parser is chosen from `<name>` as
-//!   `build.Parse` chooses it.
+//! - `corpus` (real files), `mutants` (real files mutated to undo what the formatter
+//!   does) and `regressions` (minimised reproductions of fixed port bugs): sets
+//!   described by their `manifest.tsv` (see `orion/parity/buildfile/sets.py`). A
+//!   case `<name>` formats `<name>.in`, parsed as `build.Parse` parses `<name>`, and
+//!   compares it with its golden, or with the input itself when buildtools leaves it
+//!   unchanged. Goldens of buildtools commits other than the default are reported
+//!   but not gating, since the port formats as the default commit.
 //!
-//! `passing.txt` is a ratchet: every case listed there must pass, everything else is
-//! reported without failing the test. Run with `ORION_UPDATE_PASSING=1` to rewrite
-//! the list from the cases that pass now. No Go runs here.
+//! The committed `corpus` and `mutants` are subsets of full sets that
+//! `orion/parity/buildfile/full.sh` regenerates from pinned sources; with
+//! `ORION_BUILDFILE_SETS` pointing at them the test runs the full sets instead.
+//! Mutants are also counted per mutation kind and file type.
+//!
+//! `passing.txt` is a ratchet: every case listed there must exist and pass,
+//! everything else is reported without failing the test. Run with
+//! `ORION_UPDATE_PASSING=1` (on the committed sets) to rewrite the list from the
+//! gating cases that pass now. No Go runs here.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -42,8 +52,25 @@ enum Check {
 
 struct Case {
     id: String,
+    /// Whether the ratchet covers the case: false for goldens of a buildtools
+    /// commit whose behaviours the port does not offer yet.
+    gating: bool,
+    /// The mutation kinds of a mutant, for the report.
+    kinds: Vec<String>,
     check: Check,
 }
+
+/// The buildtools commit `bazel-starlark` formats as; goldens of other commits are
+/// reported without gating.
+const DEFAULT_COMMIT: &str = "2eb4fccefb52";
+
+/// The generated sets, real files and mutants: under `ORION_BUILDFILE_SETS` when set
+/// (the full sets that `orion/parity/buildfile/full.sh` generates), otherwise the
+/// committed subsets.
+const SETS: [&str; 2] = ["corpus", "mutants"];
+
+/// Hand-written sets, always the committed ones.
+const FIXED_SETS: [&str; 1] = ["regressions"];
 
 /// The outcome of a failing case: a category for grouping and a detail.
 struct Failure {
@@ -74,6 +101,8 @@ fn buildtools_cases() -> Vec<Case> {
         let id = format!("buildtools/{suite}/{input}->{golden}@{}", ty_name(ty));
         cases.push(Case {
             id,
+            gating: true,
+            kinds: Vec::new(),
             check: Check::Format {
                 input: dir.join(input),
                 golden: dir.join(golden),
@@ -131,6 +160,8 @@ fn buildtools_cases() -> Vec<Case> {
         for ty in bzl_types {
             cases.push(Case {
                 id: format!("buildtools/error/{n}@{}", ty_name(ty)),
+                gating: true,
+                kinds: Vec::new(),
                 check: Check::SyntaxError {
                     input: dir.join(n),
                     ty,
@@ -141,47 +172,61 @@ fn buildtools_cases() -> Vec<Case> {
     cases
 }
 
-fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries {
-        let p = e.unwrap().path();
-        if p.is_dir() {
-            collect_inputs(&p, out);
-        } else if p.extension().is_some_and(|x| x == "in") {
-            out.push(p);
-        }
-    }
+/// The buildtools commit that settled a manifest row, from its module version.
+fn commit_of(version: &str) -> &str {
+    version.rsplit('-').next().unwrap_or(version)
 }
 
-fn corpus_cases() -> Vec<Case> {
-    let dir = root().join("corpus");
-    let mut inputs = Vec::new();
-    collect_inputs(&dir, &mut inputs);
-    inputs.sort();
-    inputs
-        .into_iter()
-        .map(|input| {
-            let rel = input
-                .strip_prefix(&dir)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            let name = rel[..rel.len() - 3].to_string();
-            Case {
-                id: format!("corpus/{name}"),
-                check: Check::Format {
-                    golden: dir.join(format!("{name}.golden")),
-                    input,
-                    ty: file_type(&name),
-                    name,
-                    strip_slashes: false,
-                    shorten: false,
-                },
-            }
-        })
-        .collect()
+/// The cases of a set directory, one per row of its `manifest.tsv` (see
+/// `orion/parity/buildfile/sets.py`). Rows settled by the default buildtools commit
+/// are `<set>/<case>`; rows of another commit are `<set>/<case>@<commit>` and are
+/// not gating.
+fn set_cases(sets: &Path, set: &str) -> Vec<Case> {
+    let dir = sets.join(set);
+    let manifest = std::fs::read_to_string(dir.join("manifest.tsv"))
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.join("manifest.tsv").display()));
+    let mut cases = Vec::new();
+    for line in manifest.lines() {
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [name, expect, version, _seed, kinds] = fields[..] else {
+            panic!("malformed manifest row {line:?}");
+        };
+        let commit = commit_of(version);
+        let default = commit == DEFAULT_COMMIT;
+        let input = dir.join(format!("{name}.in"));
+        let golden = match (expect, default) {
+            ("unchanged", _) => input.clone(),
+            ("golden", true) => dir.join(format!("{name}.golden")),
+            ("golden", false) => dir.join(format!("{name}.{commit}.golden")),
+            _ => panic!("unknown expectation in {line:?}"),
+        };
+        let id = if default {
+            format!("{set}/{name}")
+        } else {
+            format!("{set}/{name}@{commit}")
+        };
+        cases.push(Case {
+            id,
+            gating: default,
+            kinds: if kinds == "-" {
+                Vec::new()
+            } else {
+                kinds.split(',').map(str::to_string).collect()
+            },
+            check: Check::Format {
+                input,
+                golden,
+                ty: file_type(name),
+                name: name.to_string(),
+                strip_slashes: false,
+                shorten: false,
+            },
+        });
+    }
+    cases
 }
 
 /// The first line where `got` and `want` differ, for the failure report.
@@ -248,6 +293,42 @@ fn run(case: &Case) -> Result<(), Failure> {
     }
 }
 
+/// The file type a report groups a case under: its parser, refined by the file
+/// names whose parser differs between buildtools commits.
+fn type_label(case: &Case) -> String {
+    let Check::Format { name, ty, .. } = &case.check else {
+        return String::new();
+    };
+    let base = name.rsplit('/').next().unwrap_or(name);
+    match base {
+        "REPO.bazel" | "VENDOR.bazel" => format!("default ({base})"),
+        b if b.ends_with(".build.bazel") => "default (*.build.bazel)".to_string(),
+        _ => ty_name(*ty).to_string(),
+    }
+}
+
+/// Prints pass counts per mutation kind and per file type for the cases of `set`.
+fn report_groups(set: &str, cases: &[Case], passed: &BTreeSet<String>) {
+    let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut by_type: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for c in cases.iter().filter(|c| c.id.starts_with(set) && c.gating) {
+        let ok = usize::from(passed.contains(&c.id));
+        for k in &c.kinds {
+            let e = by_kind.entry(k.clone()).or_default();
+            e.0 += ok;
+            e.1 += 1;
+        }
+        let e = by_type.entry(type_label(c)).or_default();
+        e.0 += ok;
+        e.1 += 1;
+    }
+    for (what, map) in [("kind", &by_kind), ("file type", &by_type)] {
+        for (k, (ok, total)) in map {
+            eprintln!("    {set} {what} {k}: {ok}/{total} pass");
+        }
+    }
+}
+
 #[test]
 fn formatter_corpus() {
     let started = Instant::now();
@@ -259,8 +340,15 @@ fn formatter_corpus() {
         .map(str::to_string)
         .collect();
 
+    let full = std::env::var_os("ORION_BUILDFILE_SETS").map(PathBuf::from);
+    let sets_dir = full.clone().unwrap_or_else(root);
     let mut cases = buildtools_cases();
-    cases.extend(corpus_cases());
+    for set in SETS {
+        cases.extend(set_cases(&sets_dir, set));
+    }
+    for set in FIXED_SETS {
+        cases.extend(set_cases(&root(), set));
+    }
 
     let mut passed: BTreeSet<String> = BTreeSet::new();
     let mut failures: Vec<(String, Failure)> = Vec::new();
@@ -284,11 +372,26 @@ fn formatter_corpus() {
         }
     }
 
-    for suite in ["buildtools/", "corpus/"] {
-        let total = cases.iter().filter(|c| c.id.starts_with(suite)).count();
-        let ok = passed.iter().filter(|c| c.starts_with(suite)).count();
-        eprintln!("{suite}: {ok}/{total} pass");
+    for suite in ["buildtools/", "corpus/", "mutants/", "regressions/"] {
+        for gating in [true, false] {
+            let ids: Vec<&String> = cases
+                .iter()
+                .filter(|c| c.id.starts_with(suite) && c.gating == gating)
+                .map(|c| &c.id)
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let ok = ids.iter().filter(|id| passed.contains(**id)).count();
+            let note = if gating {
+                ""
+            } else {
+                " (other buildtools commits, not gating)"
+            };
+            eprintln!("{suite}: {ok}/{} pass{note}", ids.len());
+        }
     }
+    report_groups("mutants/", &cases, &passed);
     let mut by_category: std::collections::BTreeMap<String, Vec<&(String, Failure)>> =
         Default::default();
     for f in &failures {
@@ -302,11 +405,16 @@ fn formatter_corpus() {
     }
     eprintln!("ran {} cases in {:.2?}", cases.len(), started.elapsed());
 
+    let gating: BTreeSet<&String> = cases.iter().filter(|c| c.gating).map(|c| &c.id).collect();
     if std::env::var_os("ORION_UPDATE_PASSING").is_some() {
+        assert!(
+            full.is_none(),
+            "ORION_UPDATE_PASSING lists the committed sets; unset ORION_BUILDFILE_SETS"
+        );
         let mut text = String::from(
             "# Cases that pass and must keep passing; regenerate with ORION_UPDATE_PASSING=1.\n",
         );
-        for id in &passed {
+        for id in passed.iter().filter(|id| gating.contains(id)) {
             text.push_str(id);
             text.push('\n');
         }
@@ -315,13 +423,27 @@ fn formatter_corpus() {
         return;
     }
 
-    let newly: Vec<&String> = passed.difference(&listed).collect();
+    let newly: Vec<&String> = passed
+        .iter()
+        .filter(|id| gating.contains(id) && !listed.contains(*id))
+        .collect();
     if !newly.is_empty() {
         eprintln!(
             "{} cases pass that passing.txt does not list; run with ORION_UPDATE_PASSING=1 to add them",
             newly.len()
         );
     }
+    let ids: BTreeSet<&String> = cases.iter().map(|c| &c.id).collect();
+    let missing: Vec<&String> = listed.iter().filter(|id| !ids.contains(id)).collect();
+    assert!(
+        missing.is_empty(),
+        "cases listed in passing.txt do not exist:\n{}",
+        missing
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     let regressed: Vec<&String> = listed.iter().filter(|id| !passed.contains(*id)).collect();
     assert!(
         regressed.is_empty(),

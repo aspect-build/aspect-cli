@@ -1,0 +1,16 @@
+for (a, b) in c:
+    pass
+
+go_test(
+    name = "convert-go-deps-test-case_test",
+    srcs = ["convert_test.go"],
+    data = ["//tests/bzlmod/go_deps:test_cases"],
+    embed = [":convert-go-deps-test-case_lib"],
+    # Doesn't work in WORKSPACE mode, seems to pick a different Go version.
+    tags = [] if GAZELLE_IS_BAZEL_MODULE else ["manual"],
+    deps = [
+        # c366
+        "@io_bazel_rules_go//go/runfiles",
+        "@com_github_google_go_cmp//cmp"  # keep, SOME_LIST,
+    ],
+)

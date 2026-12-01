@@ -1,0 +1,7 @@
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["@aspect_go_treesitter_grammars//patches:go-tree-sitter-abi15.patch"],
+   
+    path = "github.com/smacker/go-tree-sitter",
+)
+use_repo(go_deps, my_alias = "some_repo", "com_github_smacker_go_tree_sitter")
