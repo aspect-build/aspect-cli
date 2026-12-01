@@ -1642,24 +1642,41 @@ def config(ctx):
     /// goes to a temp folder of its own, never straight into the shared
     /// temp dir, and the build goes on. A task that keeps a history keeps
     /// that folder after it ends, and names the log (`output_log_kept`).
+    ///
+    /// The folder is in the process's temp dir: setting `TMPDIR` here would
+    /// move every other test's running in this binary. The task notes the
+    /// log's path first thing, and a guard removes its folder however the
+    /// test ends.
     #[test]
     fn a_raw_log_without_a_history_goes_to_a_private_temp_folder() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(log) = std::fs::read_to_string(&self.0)
+                    && let Some(dir) = std::path::Path::new(&log).parent()
+                    && dir.to_string_lossy().contains("/aspect-console-")
+                {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().join("not-a-dir");
         std::fs::write(&root, "").unwrap();
         let noted = scratch.path().join("log-path");
+        let _cleanup = Cleanup(noted.clone());
         let script = format!(
             r#"
 def _impl(ctx):
     processor = bazel.output.processor(display = "lines", stages = [bazel.output.rewrite("hunter2", "***")])
     build = ctx.bazel.build(flags = ["--scenario=stderr_chatter"], output = processor)
-    if not build.wait().success: return 1
     log = build.output_log
+    if log != None: ctx.std.fs.write("{noted}", log)
+    if not build.wait().success: return 1
     if log == None or not log.endswith("/console.log"): return 2
     if "/aspect-console-" not in log: return 3
     if "password=hunter2 leaked" not in ctx.std.fs.read_to_string(log): return 4
     if not build.output_log_kept: return 5
-    ctx.std.fs.write("{noted}", log)
     return 0
 Test = task(implementation = _impl, keep_history = True)
 "#,
@@ -1676,7 +1693,6 @@ Test = task(implementation = _impl, keep_history = True)
         assert_eq!(exit, Some(0));
         let log = std::path::PathBuf::from(std::fs::read_to_string(&noted).unwrap());
         assert!(log.is_file(), "kept after the task: {}", log.display());
-        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
     }
 
     /// Held lines go to the hooks in order until one answers; one no hook

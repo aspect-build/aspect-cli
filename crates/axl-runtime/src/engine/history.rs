@@ -2,11 +2,11 @@
 //! under the history root, named `<start>-<task-id>` where `<start>` is the UTC
 //! start time as `YYYYMMDDTHHMMSSmmmZ`, so the names alone list the history in
 //! order. A task ID names one run, so an explicit one already here is
-//! refused to a task that keeps a history (see [`History::earlier_run`]). A task that keeps a history
-//! (`task(keep_history = True)`) has its entry made when it starts, holding
-//! its record, `task.json` (see [`task_record`]): what ran, where, how it
-//! ended, and each of its Bazel invocations, with a summary of each one's
-//! build event stream; and its output, `output.log` and `output.ansi` (see
+//! refused to a task that keeps a history (see [`History::earlier_run`]).
+//! A task that keeps a history (`task(keep_history = True)`) has its entry
+//! made when it starts, holding its record, `task.json` (see
+//! [`task_record`]): what ran, where, how it ended, and each of its Bazel
+//! invocations, with a summary of each one's build event stream; and its output, `output.log` and `output.ansi` (see
 //! [`crate::out::keep_output`]). A subfolder per Bazel invocation that keeps
 //! a file (`bazel/<n>`, counting only those) is made at its spawn.
 //!
@@ -604,7 +604,7 @@ impl History {
     /// its closing line says, the screen held for its reader left out) and
     /// how it ended, with the summaries of its builds whose streams are
     /// over (one never waited for may not be). The temp console folders
-    /// decided to go are removed ([`super::temp_console::remove_decided`]).
+    /// not to be kept are removed ([`super::temp_console::end`]).
     pub fn end_task(
         &self,
         duration: Duration,
@@ -619,7 +619,7 @@ impl History {
         if let Some(generation) = self.output.lock().unwrap().take() {
             crate::out::flush_output(generation);
         }
-        super::temp_console::remove_decided();
+        super::temp_console::end();
         let Some(file) = self.task_record.lock().unwrap().take() else {
             return;
         };

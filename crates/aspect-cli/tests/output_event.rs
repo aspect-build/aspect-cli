@@ -758,6 +758,24 @@ plain = task(implementation = _impl, summary = "x", args = {
     }
 }
 
+/// A build never waited for is never decided on: at the end of the task its
+/// temp console folder goes unless its console named the log or hid lines,
+/// as nothing else pointed at it.
+#[test]
+fn a_build_never_waited_for_leaves_no_temp_console() {
+    const UNWAITED: &str = r#"
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=success"])
+    return 0
+
+unwaited = task(implementation = _impl, summary = "x")
+"#;
+    let (out, left, _dir) = run_in_scratch_tmp(UNWAITED, "unwaited", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(left, Vec::<PathBuf>::new(), "{stderr}");
+}
+
 /// A task that keeps a history whose build folder cannot be made (a file
 /// where the history's `bazel` folder goes) writes its raw log to a temp
 /// folder, says so, names it, and leaves it there, with its record's

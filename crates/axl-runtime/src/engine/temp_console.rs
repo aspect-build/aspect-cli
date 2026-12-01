@@ -4,20 +4,27 @@
 //!
 //! The task and its hooks read a log while the task runs (`build.output_log`,
 //! the failure summary). Once `wait()` has a build's outcome it decides
-//! ([`TempLog::decide`]): a build that failed, or whose console hid lines
-//! or named the log itself ([`bazel::console::LogUse::needed`]), keeps its
-//! folder, named as a kept log is; any other is removed when the build is
-//! dropped or the task ends ([`remove_decided`]), and named nowhere. A folder
-//! not decided (a build never waited for, or cut off by a signal) is kept.
+//! ([`TempLog::decide`]): a build that failed, or whose console hid lines,
+//! named the log itself or wrote it cut short
+//! ([`bazel::console::LogUse::needed`]), keeps its folder, named as a kept
+//! log is. A task with its own `bazel.output.processor` and no failure
+//! summary has the console name the log, so it keeps its folder on every
+//! build. Any other folder is removed when the build is dropped or the task
+//! ends ([`end`]), and named nowhere. One never decided (a build never
+//! waited for) is removed at the end too unless its console needed it.
 //!
 //! The list is the process's own, so the signal backstop that exits without
-//! ending the task removes the decided folders too. What a crash, a SIGKILL
-//! or a kept folder leaves is swept by `aspect gc` once older than its age
-//! limit.
+//! ending the task removes the folders decided to go ([`at_backstop`]) and
+//! names the undecided ones, a build it cut off, which it keeps. A panic
+//! unwinding out of the task runs [`end`] in a build that unwinds; release
+//! builds abort on a panic, and what that, a SIGKILL or a kept folder
+//! leaves is swept by `aspect gc` once older than its age limit.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+
+use bazel::console::LogUse;
 
 /// The name every temp console folder starts with.
 pub const PREFIX: &str = "aspect-console-";
@@ -31,12 +38,20 @@ const REMOVE: u8 = 2;
 pub struct TempLog {
     dir: PathBuf,
     state: AtomicU8,
+    /// What its console made of the log, once the build spawned.
+    used: Mutex<Option<LogUse>>,
 }
 
 impl TempLog {
     /// The folder.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Note what the build's console made of the log, for a folder still
+    /// undecided when the task ends.
+    pub fn set_use(&self, used: LogUse) {
+        *self.used.lock().unwrap() = Some(used);
     }
 
     /// Keep the folder past the task, or have it removed.
@@ -65,43 +80,90 @@ static LOGS: Mutex<Vec<Arc<TempLog>>> = Mutex::new(Vec::new());
 
 /// Note `dir`, a temp console folder, undecided.
 pub fn register(dir: PathBuf) -> Arc<TempLog> {
-    let log = Arc::new(TempLog {
-        dir,
-        state: AtomicU8::new(UNDECIDED),
-    });
+    let log = undecided(dir);
     LOGS.lock().unwrap().push(log.clone());
     log
 }
 
-/// Remove every folder decided to go, and forget every decided one: at the
-/// end of the task, and from the signal backstop before it exits.
-pub fn remove_decided() {
-    LOGS.lock().unwrap().retain(|log| {
+fn undecided(dir: PathBuf) -> Arc<TempLog> {
+    Arc::new(TempLog {
+        dir,
+        state: AtomicU8::new(UNDECIDED),
+        used: Mutex::new(None),
+    })
+}
+
+/// The task has ended: remove every folder decided to go, and every one
+/// still undecided that its console did not need, and forget them all.
+pub fn end() {
+    end_of(std::mem::take(&mut *LOGS.lock().unwrap()));
+}
+
+fn end_of(logs: Vec<Arc<TempLog>>) {
+    for log in logs {
+        if log.state.load(Ordering::SeqCst) == UNDECIDED {
+            let needed = log
+                .used
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(LogUse::needed);
+            log.decide(needed);
+        }
         log.remove_if_decided();
-        log.state.load(Ordering::SeqCst) == UNDECIDED
-    });
+    }
+}
+
+/// The signal backstop is exiting without ending the task: remove every
+/// folder decided to go, and give back the raw logs of the undecided ones,
+/// builds it cut off, which stay, for it to name.
+pub fn at_backstop() -> Vec<PathBuf> {
+    backstop_of(std::mem::take(&mut *LOGS.lock().unwrap()))
+}
+
+fn backstop_of(logs: Vec<Arc<TempLog>>) -> Vec<PathBuf> {
+    let mut kept = vec![];
+    for log in logs {
+        if log.state.load(Ordering::SeqCst) == UNDECIDED {
+            kept.push(log.dir.join(bazel::console::log::FILE_NAME));
+        }
+        log.remove_if_decided();
+    }
+    kept
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A decided folder goes or stays as decided; at the end an undecided
+    /// one goes, and at the backstop it stays and is named. On lists of
+    /// their own, as the process's is shared with every test running tasks.
     #[test]
-    fn only_a_folder_decided_to_go_is_removed() {
+    fn folders_go_or_stay_as_decided() {
         let scratch = tempfile::tempdir().unwrap();
         let made = |name: &str| {
             let dir = scratch.path().join(name);
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join("console.log"), "raw").unwrap();
-            register(dir)
+            undecided(dir)
         };
-        let (gone, kept, undecided) = (made("gone"), made("kept"), made("undecided"));
+        let (gone, kept, open) = (made("gone"), made("kept"), made("undecided"));
         gone.decide(false);
         kept.decide(true);
-        assert!(!gone.kept() && kept.kept() && undecided.kept());
-        remove_decided();
+        assert!(!gone.kept() && kept.kept() && open.kept());
+        end_of(vec![gone.clone(), kept.clone(), open.clone()]);
         assert!(!gone.dir().exists());
         assert!(kept.dir().exists());
-        assert!(undecided.dir().exists());
+        assert!(!open.dir().exists(), "nothing named it");
+
+        let (gone, cut) = (made("gone-2"), made("cut"));
+        gone.decide(false);
+        assert_eq!(
+            backstop_of(vec![gone.clone(), cut.clone()]),
+            [cut.dir().join("console.log")]
+        );
+        assert!(!gone.dir().exists());
+        assert!(cut.dir().exists(), "a build the backstop cut off stays");
     }
 }

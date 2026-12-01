@@ -624,8 +624,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// - `keep_history`: whether a run keeps an entry in the task history (`aspect
     ///   history`): its record, output and builds' files; default `False`, when the run
     ///   writes nothing there, its builds' logs going to the temp dir. Set it `True` on a
-    ///   task whose runs people come back to, as the builtins that run builds do (the
-    ///   builtins README lists them).
+    ///   task whose runs people come back to, as the builtins the builtins README lists do.
     ///
     /// ## Traits
     ///

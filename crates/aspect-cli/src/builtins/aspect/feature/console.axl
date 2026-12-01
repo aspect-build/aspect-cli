@@ -142,8 +142,10 @@ file beside the log holding all of them. They are kept and pruned with the
 rest of the history. A task that keeps no history (`task(keep_history =
 True)` not set) has its raw log in a temp folder instead (`aspect-console-*`),
 kept and named the same way when the build failed or the console hid lines,
-else removed when the task ends and named nowhere. `aspect gc` removes the
-kept ones a week old.
+named the log itself or cut it short (a task with its own processor and no
+failure summary has it named, so kept, on every build), else removed when
+the task ends and named nowhere. `aspect gc` removes the kept ones a week
+old.
 
 On a terminal, the URLs in Bazel's console and the failure summary, and the
 paths that name a file that exists (`src/a.cc:3:4` links to `src/a.cc` at

@@ -418,7 +418,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         Ok(result) => result,
         Err(err) => {
             axl_runtime::engine::release_terminal();
-            axl_runtime::engine::temp_console::remove_decided();
+            // Only reached where a panic unwinds; a release build aborts on
+            // one, leaving its temp console folders to `aspect gc`.
+            axl_runtime::engine::temp_console::end();
             panic!("{:?}", err)
         }
     };
@@ -852,8 +854,11 @@ fn install_signal_watcher() {
         }
         axl_runtime::engine::release_terminal();
         axl_runtime::engine::finish_forwarders();
-        // The task does not end, so remove what its end would have.
-        axl_runtime::engine::temp_console::remove_decided();
+        // The task does not end, so remove what its end would have, and name
+        // the raw logs of the builds it cut off, which stay.
+        for log in axl_runtime::engine::temp_console::at_backstop() {
+            errln!("Bazel's raw log: {}", log.display());
+        }
         errln!("aspect-cli: exiting with code {}", kind.exit_code());
         std::process::exit(i32::from(kind.exit_code()));
     });

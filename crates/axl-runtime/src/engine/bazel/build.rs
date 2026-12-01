@@ -2052,7 +2052,11 @@ impl Build {
             console_observations,
             console_links_written,
             console_log,
-            console_log_use,
+            console_log_use: console_log_use.inspect(|used| {
+                if let Some(temp) = &console_temp {
+                    temp.0.set_use(used.clone());
+                }
+            }),
             console_temp,
             console_gone,
             console_events: RefCell::new(console_events),
@@ -2138,8 +2142,10 @@ impl<'v> values::StarlarkValue<'v> for Build {
             }),
             // Whether `output_log` stays once the task ends, for naming it:
             // one in the history does; a temp one (a task that keeps no
-            // history) unless `wait()` found its build passed with nothing
-            // hidden, which is removed then. False with no log.
+            // history) unless `wait()` found its build passed and its console
+            // hid nothing, named nothing itself and wrote it whole
+            // ([`bazel::console::LogUse::needed`]), which is removed then.
+            // False with no log.
             "output_log_kept" => Some(Value::new_bool(
                 self.console_log.is_some() && self.console_temp.as_ref().is_none_or(|t| t.0.kept()),
             )),

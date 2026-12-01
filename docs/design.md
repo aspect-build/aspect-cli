@@ -117,7 +117,7 @@ Use `name = "explicit-name"` to override the derived command name. Command names
 
 | Field | Effect |
 |---|---|
-| `keep_history` | Whether a run keeps an entry in the task history (`aspect history`): its record, its output and its builds' files. Default `False`: the run writes nothing there and its builds' logs go to the temp dir. Set it `True` on a task whose runs people come back to, as the builtins that run builds do (listed in [the builtins README](../crates/aspect-cli/src/builtins/aspect/README.md#history)). |
+| `keep_history` | Whether a run keeps an entry in the task history (`aspect history`): its record, its output and its builds' files. Default `False`: the run writes nothing there and its builds' logs go to the temp dir. Set it `True` on a task whose runs people come back to, as the builtins [the builtins README](../crates/aspect-cli/src/builtins/aspect/README.md#history) lists do. |
 
 #### CLI arguments
 

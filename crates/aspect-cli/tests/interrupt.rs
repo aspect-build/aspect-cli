@@ -1565,10 +1565,11 @@ passed = task(summary = "Test fixture.", implementation = _impl, args = {"stops"
     }
 }
 
-/// A Ctrl+C that cuts a build off keeps its temp console folder: the build
-/// did not pass, so its raw log may hold what went wrong.
+/// A build a Ctrl+C interrupted, which Bazel ends with exit 8, failed, so
+/// `wait()` keeps its temp console folder: its raw log may hold what went
+/// wrong.
 #[test]
-fn a_build_a_signal_cut_off_keeps_its_temp_console() {
+fn a_build_a_ctrl_c_interrupted_keeps_its_temp_console() {
     const CUT: &str = r#"
 def _impl(ctx):
     build = ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"])
@@ -1582,4 +1583,39 @@ cut = task(summary = "Test fixture.", implementation = _impl)
     run.signal(libc::SIGINT);
     let (_status, stderr, left) = run.finish_with_temp_consoles();
     assert_eq!(left.len(), 1, "{stderr}");
+}
+
+/// The backstop exits without ending the task, so a build it cut off, never
+/// decided on, keeps its temp console folder, and the backstop names its raw
+/// log, the one line that points at it.
+#[test]
+fn the_backstop_names_the_raw_log_of_a_build_it_cut_off() {
+    const UNWAITED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=success"])
+    print("ready")
+    for _tick in sleep_iter(50):
+        pass
+    return 0
+
+unwaited = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let run = Run::start_building(UNWAITED, "unwaited");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal(libc::SIGINT);
+    let (status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert_eq!(left.len(), 1, "kept: {stderr}");
+    let named = "Bazel's raw log: ";
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with(named))
+        .unwrap_or_else(|| panic!("no raw log named: {stderr}"));
+    assert!(
+        line.contains(&left[0]) && line.ends_with("/console.log"),
+        "{line}"
+    );
 }

@@ -24,7 +24,10 @@ re-creatable: a pruned base costs a cold build, a pruned download one re-fetch.
 It also removes the CLI's own temp console folders (`aspect-console-*` in the
 temp dir) last written more than `TEMP_CONSOLE_MAX_AGE_DAYS` (7) days ago: the
 raw console logs of builds in tasks that keep no history, which a build keeps
-when it hid lines or failed, and which a crash or a SIGKILL can leave.
+when it failed or its console hid lines, named the log or cut it short, and
+which a crash, an abort or a SIGKILL can leave. Only this user's: a shared
+`/tmp` holds other users', and a folder it cannot read is left alone. One it
+cannot remove is warned of and fails nothing, or it would fail every run.
 
 Nothing is deleted without saying so first: what will go is listed in full, then
 confirmed on the terminal. `--force` answers for you and is **required** off a
@@ -39,11 +42,12 @@ orphan's server is stopped before its base is removed: nothing can use it. A
 base whose possible server `ps` cannot identify, as on an image without procps,
 is never removed: it cannot be confirmed idle or stopped.
 
-Naming bases — `aspect gc <hash>...` — overrides the rules: it removes those
+Naming bases (`aspect gc <hash>...`) overrides the rules: it removes those
 bases outright, whatever their state, stopping a running server first, and
-leaves the download cache and the temp console folders alone. `--all` does the same for every base under the
-root, trash and `aspect worktree` pool slots included, while the download cache
-and the temp console folders keep their age rules; the slots' checkouts, leases and registries are left as
+leaves the download cache and the temp console folders alone. `--all` does
+the same for every base under the root, trash and `aspect worktree` pool
+slots included, while the download cache and the temp console folders keep
+their age rules; the slots' checkouts, leases and registries are left as
 they are, so a slot just starts cold. Neither touches `install/` or
 `cache/repos/v1/contents`. Since `--all` takes bases without a rule vouching for
 them, it also wants evidence in each that Bazel made it (`_OUTPUT_BASE_MARKERS`),
@@ -187,21 +191,31 @@ def _scan_download_cache(ctx: TaskContext, root: str, cutoff_us: int) -> tuple:
                 stale.append(_CacheEntry(path = path, kb = kb))
     return (seen, stale)
 
-def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int) -> list:
+def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int, uid: int | None = None) -> list:
     """The temp console folders in `temp` last written before `cutoff_us`,
     each a `_CacheEntry`: a folder's last write is the newest of its own and
-    its files' mtimes, the raw log being written while its build runs."""
+    its files' mtimes, the raw log being written while its build runs.
+
+    Only this user's (`uid`, the process's own when None): a shared `/tmp`
+    holds other users' too, which this run could not remove and has no
+    business removing. A folder it cannot read is left out as well."""
     if not ctx.std.fs.exists(temp):
         return []
+    uid = uid if uid != None else ctx.std.env.uid()
     old = []
     for entry in ctx.std.fs.read_dir(temp):
         if not entry.is_dir or not entry.path.startswith(_TEMP_CONSOLE_PREFIX):
             continue
         path = temp + "/" + entry.path
-        used, size = output_bases.mtime_us(ctx, path), 0
+        err, meta = catch(ctx.std.fs.symlink_metadata, path)
+        if err != None or meta.uid != uid:
+            continue
         err, files = catch(ctx.std.fs.read_dir, path)
-        for f in (files or []) if err == None else []:
-            err, meta = catch(ctx.std.fs.metadata, path + "/" + f.path)
+        if err != None:
+            continue
+        used, size = meta.modified or 0, 0
+        for f in files:
+            err, meta = catch(ctx.std.fs.symlink_metadata, path + "/" + f.path)
             if err == None:
                 used = max(used, meta.modified or 0)
                 size += meta.size
@@ -453,7 +467,10 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
         output_bases.say(streaming, "  removing %s…" % _consoles(len(plan.consoles)))
     consoles, consoles_kb = 0, 0
     for e in plan.consoles:
-        if not _remove_tree(ctx, e.path):
+        err = _remove_tree(ctx, e.path)
+        if err:
+            warn(ctx.std, printable("could not remove " + e.path + ": " + err))
+        else:
             consoles += 1
             consoles_kb += e.kb
     return _Outcome(
@@ -471,7 +488,10 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
     )
 
 def _failure(plan, outcome):
-    """The conclusion for a run that could not remove everything, or None."""
+    """The conclusion for a run that could not remove everything, or None.
+    A temp console folder that could not be removed is warned of in
+    `_collect` and fails nothing: it is no Bazel state, and failing would
+    fail every later run while it stays."""
     failed = []
     failed_bases = len(plan.removals) - outcome.reaped - outcome.skipped
     if failed_bases:
@@ -479,9 +499,6 @@ def _failure(plan, outcome):
     failed_entries = len(plan.stale) - outcome.pruned - outcome.cache_skipped
     if failed_entries:
         failed.append(_entries(failed_entries))
-    failed_consoles = len(plan.consoles) - outcome.consoles
-    if failed_consoles:
-        failed.append(_consoles(failed_consoles))
     if not failed:
         return None
     return TaskConclusion(exit_code = 1, message = " and ".join(failed) + " could not be removed")
@@ -783,7 +800,7 @@ gc = task(
 
 Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
 
-It also removes the CLI's temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history.
+It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history. One it cannot remove is warned of without failing the run.
 
 An output base is removed when its workspace is gone (once it has not been used in `--orphan-grace-hours`), or when it has not been used in `--base-max-idle-days`. A download-cache entry is removed when it has not been used in `--download-cache-max-idle-days`. Everything removed is re-creatable: a cold build, or one re-fetch.
 
@@ -835,6 +852,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
 
 # Exposed for gc_test.axl; not part of the task's surface.
 testonly_action = _action
+testonly_cache_entry = _CacheEntry
 testonly_collect = _collect
 testonly_decide = _decide
 testonly_document = _document
