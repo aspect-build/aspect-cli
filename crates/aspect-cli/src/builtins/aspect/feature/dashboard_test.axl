@@ -1253,10 +1253,10 @@ def _impl(ctx: TaskContext) -> int:
     add_lines(kept, ["INFO: 1,204 processes: 1,000 remote cache hit, 3 disk cache hit, 200 internal, 1 darwin-sandbox."])
     _eq("the cache tally is read", kept["cache"], (1003, 1004))
 
-    # The Actions rows count actions, one unit with the bar's: what ran
-    # and what a cache served from the execution log while the build runs,
-    # the rest of the done count unclassified; the tests' cache hits from
-    # their results, in Bazel's word.
+    # The Actions rows count actions, one unit with the bar's: what Bazel
+    # evaluated, then what ran and what a cache served from the execution
+    # log while the build runs, then what runs and is pending; the tests'
+    # cache hits from their results, in Bazel's word.
     count_spawn(kept["counts"], struct(cache_hit = True, runner = "remote cache hit", outputs = [struct(type = 1)]))
     count_spawn(kept["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = 2)]))
     count_event(kept["counts"], "test_result", struct(label = "//t:a"), struct(cached_locally = True, execution_info = None))
@@ -1265,7 +1265,7 @@ def _impl(ctx: TaskContext) -> int:
         count_event(kept["counts"], "test_summary", struct(label = label), struct(overall_status = "passed"))
     kept["progress"] = ["[5 / 9] 2 actions running"]
     drawn = _visible(render(kept, 140, 30))
-    for want in ["Actions  1 ran · 1 cache hit (50%)", "         ─ 2 running · 2 pending", "         █ 1 ok", "         ▓ 1 remote cache", "         3 unclassified", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
+    for want in ["Actions  5 of 9 evaluated", "         1 ran · 1 cache hit (50%)", "         1 ok", "         1 remote cache", "         2 running · 2 pending", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
         if want not in drawn:
             fail("render: %r should be drawn:\n%s" % (want, drawn))
     _eq("no spawns row in Results", ("spawns" in drawn, "test runs" in drawn, "Cached " in drawn), (False, False, False))
@@ -1273,12 +1273,12 @@ def _impl(ctx: TaskContext) -> int:
     many["counts"].update(spawns = 1452, spawn_hits = 58, test_runs = 1500, test_cached = 1200, configured = 12345, built = 12000)
     many["counts"]["log_kinds"] = {"ran": 1394, "disk": 58, "remote": 0}
     shown = _visible(render(many, 140, 30))
-    _eq("counts with thousands separators", ["12,345 configured" in shown, "12,000 built" in shown], [True, True])
-    _eq("whole counts, what runs and is pending too", ["1,394 ran · 58 cache hits (4%)" in shown, "▓ 58 disk cache" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
+    _eq("counts with thousands separators", ["12,345 analyzed" in shown, "12,000 built" in shown], [True, True])
+    _eq("whole counts, what runs and is pending too", ["3,830 of 8,563 evaluated" in shown, "1,394 ran · 58 cache hits" in shown, "58 disk cache" in shown, "16 running" in shown and "4,717 pending" in shown, "unclassified" in shown], [True, True, True, True, False])
     many["counts"].update(test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 9, tests_failed = 6)
     _eq("the Tests row's cached count", "Tests    9 passed, 6 failed (9 cached)" in _visible(render(many, 140, 30)), True)
     _eq("no part there is none of", ("Tests    9 passed (9 cached)  " in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)), "0 failed" in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)).split("Tests")[1].split("\n")[0]), (True, False))
-    _eq("narrow, the same", "Tests   ✗6 ✓9 (9 cached)" in _visible(render(many, 76, 30)), True)
+    _eq("narrow, in words too, flowed", ("Tests   6 failed" in _visible(render(many, 76, 30)), "         9 passed (9 cached)" in _visible(render(many, 76, 30))), (True, True))
 
     # The finished test targets every run of which a cache gave, counted.
     for got, want in [((0, 0), ""), ((0, 7), ""), ((1, 300), " (1 cached)"), ((300, 300), " (300 cached)"), ((9, 3), " (3 cached)")]:
@@ -1306,7 +1306,7 @@ def _impl(ctx: TaskContext) -> int:
     grown = _screen(ctx, ["x"], progress = ["[30 / 41] 3 / 4 tests; 1 action running", "    Testing //t:ok2; 0s darwin-sandbox"])
     grown["counts"].update(testing = True, tests_passed = 4, test_targets = {"//t:ok%d" % i: True for i in range(6)})
     _eq("a total smaller than what is done", test_progress(grown), (1, 0))
-    _eq("no `0 pending` drawn", _visible(tests_text(test_progress(grown))), "─ 1 running")
+    _eq("no `0 pending` drawn", _visible(tests_text(test_progress(grown))), "1 running")
     for rows in [["Testing //t:ok2; 0s"], ["[30 / 41] 1 action running", "    Testing //t:ok2; 0s darwin-sandbox"], []]:
         quiet = dict(grown, progress = rows)
         _eq("no total from Bazel, no pending: %r" % rows, (test_progress(quiet) or (0, None))[1], None)
@@ -1318,10 +1318,10 @@ def _impl(ctx: TaskContext) -> int:
     t = _screen(ctx, ["x"], progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:s (shard 1 of 3); 2s darwin-sandbox", "    Testing //t:s (shard 2 of 3); 2s darwin-sandbox", "    Testing //t:r (run 2 of 3); 1s darwin-sandbox", "    Testing //t:a; 0s darwin-sandbox", "    Compiling x.cc; 1s darwin-sandbox"])
     t["counts"].update(testing = True, tests_passed = 2, tests_failed = 1, test_targets = {"//t:%d" % i: True for i in range(9)})
     _eq("running and pending", test_progress(t), (3, 3))
-    _eq("in words", _visible(tests_text(test_progress(t))), "─ 3 running · 3 pending")
+    _eq("in words", _visible(tests_text(test_progress(t))), "3 running · 3 pending")
     drawn = [r.partition("││ ")[2].rstrip(" │\r") for r in _visible(render(t, 140, 30)).split("\n") if "││ " in r]
     at = [i for i, r in enumerate(drawn) if r.startswith("Tests")][0]
-    _eq("on a row under Tests", drawn[at:at + 2], ["Tests    2 passed, 1 failed", "         ─ 3 running · 3 pending"])
+    _eq("on a row under Tests", drawn[at:at + 2], ["Tests    2 passed, 1 failed", "         3 running · 3 pending"])
     _eq("while it analyses, no pending", test_progress(dict(t, progress = ["Analyzing: 9 targets (1 packages loaded)", "[40 / 52] 4 actions running", "    Testing //t:a; 0s darwin-sandbox"])), (1, None))
     _eq("not a test build", test_progress(dict(t, counts = dict(t["counts"], testing = False))), None)
     _eq("nothing at the end", test_progress(dict(t, building = False)), None)
@@ -1329,7 +1329,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a target with its result in is not running", test_progress(dict(t, counts = dict(t["counts"], tests_passed = 3, test_finished = {"//t:a": True}))), (2, 3))
     _eq("a scheduled one waits", test_progress(dict(t, progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:a; 0s darwin-sandbox", "    [Sched] Testing //t:b; 2s"])), (1, 5))
     metrics = "\n".join([_visible(l) for l in metrics_lines(kept)])
-    if "      darwin-sandbox      1\n" not in metrics or "  ▓ remote cache          1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
+    if "    darwin-sandbox        1\n" not in metrics or "  remote cache            1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
         fail("metrics: actions by the execution log:\n" + metrics)
     for line, want in [
         ("INFO: 1 process: 1 internal.", (0, 0)),
@@ -1998,13 +1998,14 @@ def _impl(ctx: TaskContext) -> int:
     _eq("flaky drawn as such", (rows[0].startswith(_role("warning") + "~"), "flaky, passed on a later attempt" in rows[0]), (True, True))
     _eq("a timeout says how long", "test · timed out after 4.0s" in rows[1], True)
 
-    # The finished screen's slowest actions and critical path.
+    # The finished screen's slowest actions; the critical path in Metrics.
     timed = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False)
     note_progress(timed, ["[1 / 3] 2 actions running", "    Compiling a.cc; 3s local", "    Linking b; 1s local"])
     note_progress(timed, ["[2 / 3] 1 action running", "    Compiling a.cc; 9s local"])
     add_lines(timed, ["INFO: Elapsed time: 12.0s, Critical Path: 9.2s"])
     _eq("the slowest, not the critical path", slowest_rows(timed), ["Compiling a.cc; 9s", "Linking b; 1s"])
-    _eq("the critical path in the Results pane", "Critical path 9.2s" in _visible(render(dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = []), 120, 30)), True)
+    done = dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = [])
+    _eq("the critical path in Metrics alone, not Results", ("Critical path" in _visible(render(done, 120, 30)), "critical path 9.2s" in " ".join([" ".join(_visible(l).split()) for l in metrics_lines(done)])), (False, True))
     timed.update(ended = True, progress = [])
     _eq("shown once the build is done", "Slowest" in _visible(render(timed, 100, 30)), True)
     for i in range(8):

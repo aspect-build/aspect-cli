@@ -601,19 +601,19 @@ impl DisplayMode {
         }
     }
 
-    /// The user's own `--curses`, when `flags` give one, else `self`; plain
-    /// lines whatever it says when they turned progress off
-    /// (`--noshow_progress`), as the capture asks Bazel for it and its
+    /// The user's own `--curses`, when `flags` give one for `command`,
+    /// else `self`; plain lines whatever it says when they turned progress
+    /// off (`--noshow_progress`), as the capture asks Bazel for it and its
     /// curses UI would show what they turned off. Not for `None`: a feature
     /// drawing the screen itself has it.
-    pub(crate) fn unless_user_chose(self, flags: &[String]) -> DisplayMode {
+    pub(crate) fn unless_user_chose(self, flags: &[String], command: &str) -> DisplayMode {
         if self == DisplayMode::None {
             return self;
         }
-        if user_choice(flags, "show_progress") == Some(false) {
+        if user_choice(flags, "show_progress", command) == Some(false) {
             return DisplayMode::Lines;
         }
-        match user_choice(flags, "curses") {
+        match user_choice(flags, "curses", command) {
             Some(true) => DisplayMode::Curses,
             Some(false) => DisplayMode::Lines,
             None => self,
@@ -622,24 +622,38 @@ impl DisplayMode {
 }
 
 /// The user's own choice of a tri-state flag such as `--curses` or `--color`
-/// in `flags`, the last one given: the bare flag, `--no<name>`, or a value
-/// as Bazel's converter reads it ([`bazel::rc::parse_bool`]); None when
-/// unset or `auto`.
-pub(crate) fn user_choice(flags: &[String], name: &str) -> Option<bool> {
-    let mut choice = None;
-    for f in flags {
-        let Some(rest) = f.strip_prefix("--") else {
-            continue;
-        };
-        if rest == name {
-            choice = Some(true);
-        } else if rest.strip_prefix("no") == Some(name) {
-            choice = Some(false);
-        } else if let Some(v) = rest.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
-            choice = bazel::rc::parse_bool(v);
-        }
+/// in `flags` for `command`, the last word on it as Bazel takes it
+/// ([`bazel::rc::last_word`]: the command line over an rc entry the CLI
+/// restated as `--default_override`, a command's section over `common`, the
+/// last of each): the bare flag, `--no<name>`, or a value as Bazel's
+/// converter reads it ([`bazel::rc::bool_token`]); None when unset or
+/// `auto`.
+pub(crate) fn user_choice(flags: &[String], name: &str, command: &str) -> Option<bool> {
+    let flag = format!("--{name}");
+    bazel::rc::last_word(flags, command, |token| {
+        bazel::rc::bool_token(token, &flag).map(|word| word.ok())
+    })
+    .flatten()
+}
+
+/// The user's own `--show_progress_rate_limit` in `flags` for `command`, as
+/// Bazel takes it ([`bazel::rc::last_flag_value`]: the command line over an
+/// rc entry, `--config` expansions included, the last of each), in seconds;
+/// None for none, or for a value that is no number of seconds.
+pub(crate) fn user_progress_rate(flags: &[String], command: &str) -> Option<Duration> {
+    bazel::rc::last_flag_value(flags, "--show_progress_rate_limit", command)
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+}
+
+/// Pace `config`'s plain lines to the user's `--show_progress_rate_limit` in
+/// `user_flags` for `command`, the flags before the capture's own
+/// (`bazel::console::PROGRESS_RATE_FLAG` among them), so the status line a
+/// user sees comes no more often than they asked.
+pub(crate) fn pace_to_user(config: &mut Config, user_flags: &[String], command: &str) {
+    if let Some(rate) = user_progress_rate(user_flags, command) {
+        config.pace_status(rate);
     }
-    choice
 }
 
 /// The errors `observations` collected for the failure summary, as AXL
@@ -762,7 +776,8 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
     ///   colour: `NO_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR` and `TERM` as
     ///   clap reads them, on a terminal or a CI log that renders it.
     /// * `progress` - In plain lines, show Bazel's status line (`[n / m] …`)
-    ///   every few seconds. Default True; the agent profile passes False.
+    ///   every few seconds, or at the user's own `--show_progress_rate_limit`
+    ///   where that is rarer. Default True; the agent profile passes False.
     ///
     /// **Example**
     ///
@@ -1198,7 +1213,7 @@ BazelTrait = trait(
     shown = bazel.output.processor(display = "curses")
     lines = bazel.output.processor(display = "lines")
     if shown.display != "curses" or "--curses=yes" not in shown.flags: fail("shown %r %r" % (shown.display, shown.flags))
-    if lines.display != "lines" or lines.flags != ["--isatty=0", "--curses=yes", "--color=yes", "--show_progress"]: fail("flags %r" % (lines.flags,))
+    if lines.display != "lines" or lines.flags != ["--isatty=0", "--curses=yes", "--color=yes", "--show_progress", "--show_progress_rate_limit=0.2"]: fail("flags %r" % (lines.flags,))
     if "--color=yes" in bazel.output.processor(color = False).flags: return 5
     if lines.intercepts: return 3
     if not bazel.output.processor(stages = [bazel.output.intercept({"s": "x"})]).intercepts: return 4
@@ -1342,45 +1357,185 @@ BazelTrait = trait(
         );
     }
 
+    /// The user's `--show_progress_rate_limit`, the last given, either
+    /// spelling; one that is no number of seconds is none.
+    #[test]
+    fn the_users_progress_rate_is_their_last_flag() {
+        let flags = |fs: &[&str]| fs.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let rate = |fs: &[&str]| super::user_progress_rate(&flags(fs), "build");
+        assert_eq!(rate(&[]), None);
+        assert_eq!(
+            rate(&[
+                "--show_progress_rate_limit=1",
+                "--show_progress_rate_limit=60"
+            ]),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            rate(&["--show_progress_rate_limit", "0.5"]),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            rate(&[
+                "--show_progress_rate_limit=60",
+                "--show_progress_rate_limit=-1"
+            ]),
+            None
+        );
+        assert_eq!(rate(&["--show_progress_rate_limitx=3"]), None);
+        // Plain lines keep the user's rate where it is rarer than their own.
+        use bazel::console::{Config, Mode, Output, report::Style};
+        let mut config = Config::new(Mode::Pty, vec![], Style::default());
+        config.output = Output::Lines {
+            status_every: Some(super::STATUS_EVERY),
+        };
+        super::pace_to_user(
+            &mut config,
+            &flags(&["--show_progress_rate_limit=60"]),
+            "build",
+        );
+        assert_eq!(
+            config.output,
+            Output::Lines {
+                status_every: Some(Duration::from_secs(60))
+            }
+        );
+    }
+
+    /// The command flags an rc file and the caller's `flags` resolve to for
+    /// `command`, as the CLI passes them to Bazel: rc entries restated as
+    /// `--default_override` tokens, `--config` expanded, the caller's
+    /// literal. No system or home rc is read.
+    fn resolved(rc: &str, flags: &[&str], command: &str) -> Vec<String> {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join(".bazelrc"), rc).unwrap();
+        let caller: Vec<bazel::rc::RcOption> = flags
+            .iter()
+            .map(|f| bazel::rc::RcOption {
+                value: f.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let rc = bazel::rc::Bazelrc::new(ws.path(), &["--nosystem_rc", "--nohome_rc"], &caller)
+            .expect("the rc parses");
+        rc.resolve_for_command(command).expect("it resolves").1
+    }
+
+    /// A rate or a choice an rc gives counts as Bazel takes it: `common`, a
+    /// config `--config` pulls in, a command's own section over `common`,
+    /// and the command line over all of them.
+    #[test]
+    fn the_users_rc_rate_and_choices_count() {
+        let rate = |rc: &str, flags: &[&str], command: &str| {
+            super::user_progress_rate(&resolved(rc, flags, command), command)
+        };
+        let secs = |n| Some(Duration::from_secs(n));
+        assert_eq!(
+            rate("common --show_progress_rate_limit=60\n", &[], "build"),
+            secs(60)
+        );
+        assert_eq!(
+            rate(
+                "common:ci --show_progress_rate_limit=60\n",
+                &["--config=ci"],
+                "build"
+            ),
+            secs(60),
+            "a config the command line asks for"
+        );
+        assert_eq!(
+            rate("common:ci --show_progress_rate_limit=60\n", &[], "build"),
+            None,
+            "a config nobody asked for"
+        );
+        let sections = "common --show_progress_rate_limit=10\ntest --show_progress_rate_limit=30\n";
+        assert_eq!(
+            rate(sections, &[], "test"),
+            secs(30),
+            "a command's own section over common"
+        );
+        assert_eq!(
+            rate(sections, &[], "build"),
+            secs(10),
+            "another command's section not at all"
+        );
+        assert_eq!(
+            rate(
+                "common --show_progress_rate_limit=60\n",
+                &["--show_progress_rate_limit=2"],
+                "build"
+            ),
+            secs(2),
+            "the command line over the rc"
+        );
+        let choice = |rc: &str, flags: &[&str], name: &str| {
+            super::user_choice(&resolved(rc, flags, "build"), name, "build")
+        };
+        assert_eq!(choice("common --curses=no\n", &[], "curses"), Some(false));
+        assert_eq!(
+            choice("common:ci --color=no\n", &["--config=ci"], "color"),
+            Some(false)
+        );
+        assert_eq!(choice("build --nocolor\n", &[], "color"), Some(false));
+        assert_eq!(
+            choice("common --curses=no\n", &["--curses=yes"], "curses"),
+            Some(true)
+        );
+        assert_eq!(
+            choice("common --color=yes\n", &["--color=auto"], "color"),
+            None,
+            "auto on the command line is no choice, whatever the rc says"
+        );
+        use crate::engine::bazel::output::DisplayMode;
+        assert_eq!(
+            DisplayMode::Auto.unless_user_chose(
+                &resolved("common --noshow_progress\n", &[], "build"),
+                "build"
+            ),
+            DisplayMode::Lines,
+            "an rc's --noshow_progress"
+        );
+    }
+
     /// The user's `--curses` picks what is shown, but not over `none`.
     #[test]
     fn the_users_curses_wins_over_all_but_none_and_noshow_progress_over_it() {
         let flags = |f: &str| vec![f.to_string()];
         use crate::engine::bazel::output::DisplayMode;
         assert_eq!(
-            DisplayMode::Auto.unless_user_chose(&flags("--curses=yes")),
+            DisplayMode::Auto.unless_user_chose(&flags("--curses=yes"), "build"),
             DisplayMode::Curses
         );
         assert_eq!(
-            DisplayMode::Curses.unless_user_chose(&flags("--nocurses")),
+            DisplayMode::Curses.unless_user_chose(&flags("--nocurses"), "build"),
             DisplayMode::Lines
         );
         assert_eq!(
-            DisplayMode::Lines.unless_user_chose(&[]),
+            DisplayMode::Lines.unless_user_chose(&[], "build"),
             DisplayMode::Lines
         );
         assert_eq!(
-            DisplayMode::None.unless_user_chose(&flags("--curses=yes")),
+            DisplayMode::None.unless_user_chose(&flags("--curses=yes"), "build"),
             DisplayMode::None
         );
         // Bazel's own spellings of a boolean.
         assert_eq!(
-            super::user_choice(&flags("--show_progress=f"), "show_progress"),
+            super::user_choice(&flags("--show_progress=f"), "show_progress", "build"),
             Some(false)
         );
         assert_eq!(
-            super::user_choice(&flags("--curses=Y"), "curses"),
+            super::user_choice(&flags("--curses=Y"), "curses", "build"),
             Some(true)
         );
         // No progress wanted: plain lines, as Bazel's curses UI would draw it.
         let mut no_progress = flags("--curses=yes");
         no_progress.extend(flags("--noshow_progress"));
         assert_eq!(
-            DisplayMode::Auto.unless_user_chose(&no_progress),
+            DisplayMode::Auto.unless_user_chose(&no_progress, "build"),
             DisplayMode::Lines
         );
         assert_eq!(
-            DisplayMode::None.unless_user_chose(&no_progress),
+            DisplayMode::None.unless_user_chose(&no_progress, "build"),
             DisplayMode::None
         );
     }
@@ -1776,12 +1931,20 @@ Test = task(implementation = _impl, keep_history = True)
 
     /// `output_start` hooks add stages to each build as it starts; a build
     /// whose stdout the task redirects gets no processing at all: no hooks,
-    /// no stages, and none of the capture's flags.
+    /// no stages, and none of the capture's flags. One that renders plain
+    /// lines has the capture's `--show_progress_rate_limit=0.2` after the
+    /// user's own, so it wins.
     #[test]
     fn start_hooks_add_stages_and_a_redirected_stdout_turns_processing_off() {
         let argv_log = tempfile::NamedTempFile::new().unwrap();
-        // SAFETY: process-wide, as in build.rs's argv tests; a concurrent
-        // test's basil lines are told apart by the marker below.
+        // Under the lock build.rs's argv tests hold, which set and clear the
+        // same process-wide variable.
+        let _serial = super::super::build::tests::EXECLOG_BASIL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // SAFETY: process-wide, serialized by `EXECLOG_BASIL` against the
+        // other tests that set it; a concurrent test's basil lines are told
+        // apart by the markers below.
         unsafe { std::env::set_var("BASIL_ARGV_LOG", argv_log.path()) };
         let exit = run_with_trait(
             "",
@@ -1803,18 +1966,39 @@ Test = task(implementation = _impl, keep_history = True)
     both = ctx.bazel.build(flags = ["--scenario=stderr_chatter"], stdio = ctx.std.io)
     if not both.wait().success: return 6
     if len(calls) != 1 or both.output_matches(): return 7
+    paced = ctx.bazel.build(flags = ["--scenario=stderr_chatter", "--show_progress_rate_limit=60", "--define=probe=paced"], output = bazel.output.processor(display = "lines"))
+    if not paced.wait().success: return 8
     return 0"#,
         )
         .expect("run_task");
+        // SAFETY: as where it was set.
+        unsafe { std::env::remove_var("BASIL_ARGV_LOG") };
         assert_eq!(exit, Some(0));
         let argv = std::fs::read_to_string(argv_log.path()).unwrap();
         let line = argv
             .lines()
             .find(|l| l.contains("probe=redirected-stdout"))
             .unwrap_or_else(|| panic!("no redirected build in:\n{argv}"));
-        for flag in ["--color=yes", "--curses=yes", "--isatty"] {
+        for flag in [
+            "--color=yes",
+            "--curses=yes",
+            "--isatty",
+            "--show_progress_rate_limit=0.2",
+        ] {
             assert!(!line.contains(flag), "{flag} in {line}");
         }
+        // A console the CLI renders: its rate after the user's, so it wins.
+        let paced = argv
+            .lines()
+            .find(|l| l.contains("probe=paced"))
+            .unwrap_or_else(|| panic!("no paced build in:\n{argv}"));
+        let user = paced
+            .find("--show_progress_rate_limit=60")
+            .expect("the user's rate");
+        let ours = paced
+            .find("--show_progress_rate_limit=0.2")
+            .expect("the capture's rate");
+        assert!(user < ours, "{paced}");
     }
 
     /// The end hooks run once per build: a second `wait()`, or one from an

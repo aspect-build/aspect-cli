@@ -13,8 +13,6 @@ load("../../private/lib/term_text.axl", "term_text")
 _fit = term_text.fit
 _text_width = term_text.text_width
 _tab_extras = failures.tab_extras
-_REMAINDER_LEGEND = dashboard_actions.REMAINDER_LEGEND
-_REMAINDER_NOTE = dashboard_actions.REMAINDER_NOTE
 _built = dashboard_actions.built
 _clock = dashboard_log.clock
 _FILTERS = dashboard_log.FILTERS
@@ -779,8 +777,9 @@ _ROW_CONSOLE = ["esc", "o", "q", "h", "]", "ctrl-f", "n", "e", "pageup", "K", "a
 
 def help_rows(state: dict, width: int = 0) -> list:
     """The `?` overlay's rows, grouped (`_KEY_GROUPS`), the keys that do not
-    apply now left out, then what the actions' glyphs are (`_actions_key`,
-    in rows of `width` cells); on the History screen, its own group alone."""
+    apply now left out, then what the actions', the tests' and the
+    targets' words are (`_wrapped_key`, `_key_rows`, in rows of
+    `width` cells); on the History screen, its own group alone."""
     rows = []
     for group in (["History"] if _history_open(state) else _KEY_GROUPS):
         entries = [k for k in KEYS if k.group == group and k.help != None and k.shown(state)]
@@ -790,32 +789,38 @@ def help_rows(state: dict, width: int = 0) -> list:
         rows += ["  " + _fit(k.help[0], 20) + " " + k.help[1] for k in entries]
     if _history_open(state):
         return rows
-    return rows + _actions_key(width) + _key_rows("Tests", _TESTS_KEY, width)
+    return rows + _wrapped_key("Actions", _ACTIONS_KEY, width) + _key_rows("Tests", _TESTS_KEY, width) + _wrapped_key("Targets", _TARGETS_KEY, width)
 
-# What the bar's and the Actions rows' glyphs and words are, for the `?`
-# overlay, a line each: the remainder's both words, whichever the build's
-# outcome draws, since `skipped` says what it holds beyond `up to date`.
+# What the bar and the Actions rows' words are, for the `?` overlay, a
+# line each; the Targets counts after them. The rows draw no glyphs: the
+# bar keys no kinds.
 _ACTIONS_KEY = [
-    "  R ran · H cache hits (P%): the Actions headline, what was executed (ok + failed) and what a cache gave (action cache + disk cache + remote cache), the cache hit rate; ~ while estimated",
-    "█ ok: executed this build and succeeded, locally, sandboxed, in a worker or remotely",
-    "╳ failed: executed this build and failed (test failures are under Tests)",
-    "▒ action cache: outputs Bazel's action cache on this machine said were still valid. Live, it is estimated (~)",
-    "▓ disk cache / remote cache: outputs from the --disk_cache directory, or from the remote cache (including a remote executor's cached result)",
-] + ["○ %s: %s" % (words, holds) for words, holds in _REMAINDER_LEGEND] + ["  " + _REMAINDER_NOTE] + [
-    "░ internal: Bazel bookkeeping with no command (runfiles trees, file writes, workspace status)",
-    "  unclassified (┈ on the bar): done, but not said how, ran or a cache hit. Live the count settles into the kinds as Bazel reports them; at the end what remains is what Bazel's counts didn't attribute, some staying without every action's events (a remote cache, a --bes_backend, --dashboard:actions=failed)",
-    "─ not done: running or pending",
-    "N actions (the bar's count, its progress alone; N of T at the end where a failed build stopped short of Bazel's total): what Bazel checked this build. Targets whose inputs didn't change are left out of this count, so it isn't the whole graph",
-    "P%: the cache hit rate, cache hits ÷ (ran + cache hits); internal, up-to-date, skipped and unclassified actions are in neither",
-    "The groups and parts don't overlap: they add up to the total actions.",
+    "█ ░ the bar: Bazel's progress, its done count (█) of its total (N of T actions; + while it analyses), N actions at the end",
+    "N evaluated: every action Bazel evaluated this build, its own count; untouched ones it had no need to check are left out, so it isn't the whole graph. N of T while that count is short of Bazel's total, the bar's pair: live, or a build that stopped before its end. ≥N where the kinds below outnumber Bazel's count, which missed its end",
+    "R ran · H cache hits (P%): what was executed (ok + failed) and what a cache gave (action cache + disk cache + remote cache), the cache hit rate; live of the hits seen so far, the action cache's coming at the end",
+    "ok: executed this build and succeeded, locally, sandboxed, in a worker or remotely (green, as passed and built are)",
+    "failed: executed this build and failed (red, as in Targets and Tests; test failures are under Tests)",
+    "action cache: outputs Bazel's action cache on this machine said were still valid, known at the end",
+    "disk cache / remote cache: outputs from the --disk_cache directory, or from the remote cache (including a remote executor's cached result)",
+    "internal: Bazel bookkeeping with no command (runfiles trees, file writes, workspace status)",
+    "other: executed, in no runner of Bazel's counts",
+    "evaluated only: evaluated by Bazel but neither run, taken from a cache, nor internal: unchanged, blocked by a failure, or made by an identical action. What is left of N once the kinds are taken, at the end",
+    "running · pending: what is not done yet, of the bar's total",
+    "P%: the cache hit rate, cache hits ÷ (ran + cache hits); internal, other and evaluated-only actions are in neither",
 ]
 
-def _actions_key(width: int) -> list:
-    """The `?` overlay's rows saying what the actions' glyphs and words
-    are: a heading, then a line each, wrapped to `width` cells (whole
-    without a width)."""
-    rows = ["Actions"]
-    for part in _ACTIONS_KEY:
+# What the Targets counts are, for the `?` overlay.
+_TARGETS_KEY = [
+    "analyzed: the targets Bazel analysed for the patterns given, as its Analyzed N targets line counts them",
+    "configured (Metrics): every target analysed for the build, from all repositories, once per configuration, source files included, as Bazel's Analyzed line counts them (aspects apart)",
+]
+
+def _wrapped_key(title: str, parts: list, width: int) -> list:
+    """The `?` overlay's rows saying what `title`'s words are
+    (`_ACTIONS_KEY`, `_TARGETS_KEY`): the heading, then a line each,
+    wrapped to `width` cells (whole without a width)."""
+    rows = [title]
+    for part in parts:
         lines = [""]
         for word in part.split(" "):
             if width and lines[-1] and _text_width(lines[-1] + " " + word) > width - (2 if len(lines) == 1 else 4):
@@ -825,7 +830,7 @@ def _actions_key(width: int) -> list:
     return rows
 
 # What the Tests row says past its counts (`test_progress`, `tests_cached_text`).
-_TESTS_KEY = ["─ running · pending: test targets", "(N cached): every run from a cache"]
+_TESTS_KEY = ["running · pending: test targets", "(N cached): every run from a cache"]
 
 def _key_rows(title: str, parts: list, width: int) -> list:
     """`title`, then `parts` as many to a row of `width` cells as fit (all

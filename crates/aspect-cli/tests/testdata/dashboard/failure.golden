@@ -1,6 +1,6 @@
  ✗ aspect build · 0s
 ┌─ Running (0) ─────────────────────────────────────────────┐┌─ Results ───────────────────────────┐
-│                                                           ││ Targets  0 configured               │
+│                                                           ││ Targets  0 analyzed                 │
 │                                                           ││          0 built, 1 failed          │
 │                                                           ││                                     │
 │                                                           ││                                     │

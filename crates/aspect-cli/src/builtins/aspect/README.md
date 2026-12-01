@@ -379,30 +379,36 @@ What it shows:
 - **Build panes**, while a build runs (`p` folds and opens them; each ended
   build folds to a row; in Metrics or Details, `<`/`>` picks the build the
   bar, Results and those tabs show):
-  - a bar of the build's actions, one glyph per kind, its label the
-    progress alone, `3,830 of 8,563+ actions` while it runs and `8,590
-    actions` at its end (`53 of 60 actions` where it stopped short), from
-    Bazel's own count;
+  - a bar of the build's progress, solid: Bazel's done count `█` in the
+    theme's progress colour, the rest of its total `░` muted (the glyphs
+    alone tell them apart without colour), its label `3,830 of 8,563+
+    actions` while it runs and `8,590 actions` at its end (`53 of 60
+    actions` where it stopped short);
   - the actions running now, yellow past a minute and red past five, then
     the slowest once the build has ended;
-  - Results: targets, tests (`7 passed (5 cached)`, running and pending), the
-    actions under a headline, `R ran · H cache hits (P%)`, P the cache hit
-    rate, hits ÷ (ran + hits) (`~` while the action cache is estimated), with
-    what runs and is pending under it while the build runs, then `█ ok · ╳
-    failed`, a row for each cache kind with hits (`▒ action cache`, `▓ disk
-    cache`, `▓ remote cache`, their counts in one column), `○ up to date` or
-    `○ skipped`, `░ internal` and `N unclassified` (no glyph; `┈` on the bar),
-    adding up to Bazel's own count, and the critical path. The `○` actions are
-    `up to date` where the build succeeded or failed only its tests, `skipped`
-    once anything else failed, since they can then hold actions whose input
-    failed. `?` explains every glyph.
+  - Results: targets (`192 analyzed`, as Bazel's `Analyzed N targets` counts
+    them; Metrics adds every target configured for the build), tests (`7
+    passed (5 cached)`, running and pending), and the actions: `N
+    evaluated`, Bazel's own count of the actions it evaluated (`N of T
+    evaluated` while it is short of Bazel's total: live, or where the build
+    stopped early), then what Bazel measured, `R ran · H cache hits (P%)` (P
+    the cache hit rate, hits ÷ (ran + hits), live of the hits seen so far),
+    `36 ok · 1 failed`, a row for each cache kind with hits (`action cache`,
+    `disk cache`, `remote cache`, their counts in one column), `internal`,
+    and at the end `N evaluated only`, what Bazel evaluated but neither ran,
+    took from a cache, nor counted internal (unchanged, blocked by a
+    failure, or made by an identical action); while it runs, what runs and
+    is pending. No part has a glyph; what went well (built, passed, ok) is
+    green and what failed red in all three groups, where they count any. `?`
+    explains every word.
 - **Tabs**, numbered: Console (the task's whole output, colours kept, each
   successful action's output folded to a count), Failures (one row per
   entry of the failure summary, its excerpt under it; Enter opens its log,
   `]`/`[` steps the rows, `}`/`{` the attempts, shards and runs; `a` lists
   the actions that wrote output), Metrics (each kind of action with what
   makes it up a level in: runners, the action cache's misses, internal
-  mnemonics), Details (the invocation as the Aspect Web UI's Details tab
+  mnemonics; targets, tests and timings, the critical path among them),
+  Details (the invocation as the Aspect Web UI's Details tab
   lays it out: status, times, directories, workspace status, the explicit
   command line, and the parsed startup and command options an rc file or
   the CLI gave, not those Bazel set itself; secrets redacted), and

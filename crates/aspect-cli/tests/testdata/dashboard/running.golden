@@ -1,10 +1,10 @@
  ⠋ aspect build · 12s                                                             2 actions running
- ┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈─────────────────────────────────────────────────────── 3 of 9 actions
+ ████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 3 of 9 actions
 ┌─ Running (2) ─────────────────────────────────────────────┐┌─ Results ───────────────────────────┐
-│ Compiling src/a.cc; 3s                                    ││ Targets  0 configured               │
+│ Compiling src/a.cc; 3s                                    ││ Targets  0 analyzed                 │
 │ Linking //app:bin; 1s                                     ││          0 built, 0 failed          │
-│                                                           ││ Actions  3 unclassified             │
-│                                                           ││          ─ 2 running · 4 pending    │
+│                                                           ││ Actions  3 of 9 evaluated           │
+│                                                           ││          2 running · 4 pending      │
 │                                                           ││                                     │
 │                                                           ││                                     │
 │                                                           ││                                     │

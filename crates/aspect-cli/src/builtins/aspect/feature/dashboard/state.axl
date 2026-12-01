@@ -80,7 +80,6 @@ def attempt_state(now_ms: int) -> dict:
         bazel_uuid = "",
         exec_log_read = False,
         done_total = None,
-        settled = 0,
     )
 
 def _clear_build(state: dict) -> None:
@@ -93,7 +92,7 @@ def _clear_build(state: dict) -> None:
 
 # What a build has of its own, which the next build (or a retried attempt)
 # starts afresh; the console and what is open in it are the task's.
-_PER_BUILD = ["fails", "outputs", "selected", "picked", "cache", "last_attempts", "spread", "test_counts", "counts", "inv", "closing", "closing_tail", "closing_cut", "slowest", "spawn_slowest", "critical", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "settled", "excerpts"]
+_PER_BUILD = ["fails", "outputs", "selected", "picked", "cache", "last_attempts", "spread", "test_counts", "counts", "inv", "closing", "closing_tail", "closing_cut", "slowest", "spawn_slowest", "critical", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "excerpts"]
 
 def new_build(state: dict, now_ms: int) -> None:
     """Start the next build (or a retried attempt) in the task's screen: its
