@@ -95,6 +95,31 @@ pub fn test_history_dir() -> std::path::PathBuf {
     run_dir().join("history")
 }
 
+/// The entries of the task history at `root`, one per run kept, in every
+/// workspace's folder (named by its root's MD5, in hex), in no order.
+#[allow(dead_code)]
+pub fn history_entries(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let dirs = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    dirs(root)
+        .into_iter()
+        .filter(|f| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .flat_map(|f| dirs(&f))
+        .collect()
+}
+
 /// `HOME` as the test process had it before [`isolate_writes`] gave the
 /// tests a scratch one: for the tools a test runs itself (cargo), not for a
 /// CLI under test.
@@ -202,8 +227,8 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     // background sets its own.
     env.insert("COLORFGBG".into(), "15;0".into());
     env.insert("TERM".into(), "xterm-256color".into());
-    // A task that keeps a history (`keep_history = True`) writes its record
-    // to the test's own, not the user's. A test that reads the history names
+    // A task that keeps a history (any but `keep_history = False`) writes
+    // its record to the test's own, not the user's. A test that reads the history names
     // its own after this.
     env.insert(
         "ASPECT_HISTORY_DIR".into(),

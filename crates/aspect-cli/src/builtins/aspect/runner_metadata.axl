@@ -31,4 +31,5 @@ runner_metadata = task(
     summary = "Print the Aspect Workflows runner metadata.",
     description = "Print the Aspect Workflows runner metadata table — cloud/region/instance, cache and storage paths, warming status, and the cloud bootstrap-logs command. This is the same table shown during a task's Setup phase; this command runs just that step. Off a Workflows runner there is nothing to show, so it prints an informational line and exits 0.",
     implementation = _impl,
+    keep_history = False,
 )

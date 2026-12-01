@@ -137,7 +137,7 @@ fn a_spawned_clis_history_is_the_test_processs_own() {
     std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
     std::fs::write(
         dir.path().join(".aspect/tasks.axl"),
-        "def _impl(ctx):\n    return 0\n\nguarded = task(implementation = _impl, summary = \"x\", keep_history = True)\n",
+        "def _impl(ctx):\n    return 0\n\nguarded = task(implementation = _impl, summary = \"x\")\n",
     )
     .expect("tasks.axl");
     let status = Command::new(aspect_cli())
@@ -149,10 +149,9 @@ fn a_spawned_clis_history_is_the_test_processs_own() {
     let history = common::test_history_dir();
     assert!(history.starts_with(common::scratch_root()), "{history:?}");
     let here = std::fs::canonicalize(dir.path()).expect("canonical");
-    let recorded = std::fs::read_dir(&history)
-        .expect("the test's history")
-        .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+    let recorded = common::history_entries(&history)
+        .into_iter()
+        .filter_map(|e| std::fs::read_to_string(e.join("task.json")).ok())
         .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .any(|t| {
             t["cwd"]
@@ -184,7 +183,7 @@ def _impl(ctx):
     ctx.hooks.post_task(_slow)
     return 3
 
-held = task(implementation = _impl, summary = "Test fixture.", keep_history = True)
+held = task(implementation = _impl, summary = "Test fixture.")
 "#
         ),
     )
@@ -202,10 +201,9 @@ held = task(implementation = _impl, summary = "Test fixture.", keep_history = Tr
         .output()
         .expect("running the CLI");
     assert_eq!(output.status.code(), Some(3), "{output:?}");
-    let record: serde_json::Value = std::fs::read_dir(&history)
-        .expect("the history")
-        .flatten()
-        .find_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+    let record: serde_json::Value = common::history_entries(&history)
+        .into_iter()
+        .find_map(|e| std::fs::read_to_string(e.join("task.json")).ok())
         .map(|t| serde_json::from_str(&t).expect("task.json"))
         .expect("a task.json");
     assert_eq!(record["status"], "ended", "{record}");

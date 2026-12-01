@@ -1,0 +1,474 @@
+"""What the task history shows, with no rendering: the query a list makes
+(`query`, `query_for`), each run as a row (`row`) and where it ran
+(`places`), how it ended (`outcome`, as the runtime decides it), what an
+empty list says (`empty`), a run named by its ID or the start of one
+(`resolve`), and the Aspect workspaces the history keeps runs of
+(`workspaces`). `aspect history list` and `show` (history.axl), the
+Dashboard's History screen (feature/dashboard/history.axl) and the TUI lay
+these out and decide nothing of their own; history_records.axl holds the
+text layout the CLI shares (local times, a run's lines), and the screen its
+columns.
+
+The runtime reads the records (`ctx.std.history`): `list` filters them,
+`census` counts them, and each record comes with the `outcome` the runtime
+gives it, its cancel rule applied (a cancelled run that exits 0 is `ok`).
+"""
+
+load("./history_settings.axl", "history_settings")
+load("./worktree_layout.axl", "slot_name")
+
+# The word a query's `workspace` takes for every workspace, as
+# `aspect history list --workspace` takes it; the runtime's own is
+# `ctx.std.history.ALL`, which `scope` passes on.
+ALL = "all"
+
+# How a run can end, as `outcome` names it.
+OUTCOMES = ["ok", "failed", "error", "cancelled", "running", "abandoned"]
+
+# The most runs an ambiguous start of an ID is said to match, by ID.
+_MATCHES_SHOWN = 10
+
+def scope(history, workspace: str | None) -> str | None:
+    """The `workspace` `history.list` and `census` take for a query's
+    (`history`, `ctx.std.history`): None (or "" or `.`) the current run's
+    Aspect workspace; `ALL`, or the runtime's own `history.ALL`, every one;
+    else a directory, resolved there to the Aspect workspace it is in, as
+    the CLI finds its own root (a directory named `all` is `./all`)."""
+    if workspace in (None, "", "."):
+        return None
+    if workspace in (ALL, history.ALL):
+        return history.ALL
+    return workspace
+
+def query(history, default: dict, workspace: str | None = None, all_tasks: bool = False, kind: str = "", builds: bool = False, outcome: str = "all", branch: str = "", limit: int = 20) -> dict:
+    """The `history.list` keyword arguments for a list (`history`,
+    `ctx.std.history`): of `workspace` (`scope`); the runs of `kind` (a task
+    as typed after `aspect`, `worktree add`, or its kind) or, with `builds`,
+    those that started Bazel, when either is given; else every run with
+    `all_tasks`, else `default`'s, the default listing
+    (`history_settings.default_filter`: the runs that started Bazel, or
+    those of `default_tasks`); those that ended `outcome` (`all` for any) on
+    git `branch` ("" for any); at most `limit`."""
+    if kind or builds:
+        chosen = {"kind": kind or None, "builds": builds}
+    elif all_tasks:
+        chosen = {}
+    else:
+        chosen = dict(default)
+    return chosen | {
+        "workspace": scope(history, workspace),
+        "outcome": None if outcome == "all" else outcome,
+        "branch": branch or None,
+        "limit": limit,
+    }
+
+def query_for(ctx, **options) -> dict:
+    """`query` of `ctx.std.history`, with the default listing `ctx`'s config
+    gives (`history_settings.default_filter`)."""
+    return query(ctx.std.history, history_settings.default_filter(ctx), **options)
+
+def asked(kind: str = "", builds: bool = False, outcome: str = "all", branch: str = "") -> bool:
+    """Whether a query asks for only some runs beyond the default listing."""
+    return bool(kind or builds or outcome != "all" or branch)
+
+def outcome(record: dict) -> str:
+    """How a run ended, one of `OUTCOMES`, as the runtime decides it: the
+    `outcome` `ctx.std.history` gives each record, its cancel rule applied.
+    A record with none (a live run told of some other way) is read by the
+    same rule: `running` or `abandoned` by its `status`, `error` for an
+    error, `ok` for exit 0 (a cancelled run that exits 0 too), `cancelled`
+    for a non-zero exit once cancelled, else `failed`."""
+    if record.get("outcome"):
+        return record["outcome"]
+    if record.get("status") in ("running", "abandoned"):
+        return record["status"]
+    if record.get("error"):
+        return "error"
+    if not record.get("exit_code"):
+        return "ok"
+    return "cancelled" if record.get("cancelled") else "failed"
+
+def outcome_text(record: dict) -> str:
+    """`outcome` in a word or two, `failed` spelled `exit <n>`."""
+    word = outcome(record)
+    return "exit %d" % (record.get("exit_code") or 0) if word == "failed" else word
+
+def stamp_ms(stamp: str) -> int | None:
+    """A record's UTC timestamp (`2026-11-21T15:39:39.143Z`) as milliseconds
+    since 1970, or None for one it cannot read."""
+    date, _, time = stamp.rstrip("Z").partition("T")
+    parts = date.split("-")
+    clock, _, fraction = time.partition(".")
+    hms = clock.split(":")
+    if len(parts) != 3 or len(hms) != 3 or not all([p.isdigit() for p in parts + hms]):
+        return None
+    y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
+
+    # Days from the civil date (Howard Hinnant's days_from_civil).
+    y -= 1 if m <= 2 else 0
+    era = y // 400
+    yoe = y - era * 400
+    doy = (153 * (m + (-3 if m > 2 else 9)) + 2) // 5 + d - 1
+    days = era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+    ms = int((fraction + "000")[:3]) if fraction.isdigit() else 0
+    return ((days * 24 + int(hms[0])) * 60 + int(hms[1])) * 60000 + int(hms[2]) * 1000 + ms
+
+def duration(ms: int) -> str:
+    """A duration, `850ms`, `12.3s` or `4m05s`."""
+    if ms < 1000:
+        return "%dms" % ms
+    if ms < 60000:
+        return "%d.%ds" % (ms // 1000, ms % 1000 // 100)
+    s = ms // 1000
+    return "%dm%s%ds" % (s // 60, "0" if s % 60 < 10 else "", s % 60)
+
+def took(record: dict) -> str:
+    """A run's duration (`duration`); empty while it runs."""
+    ms = record.get("duration_ms")
+    return duration(ms) if ms != None else ""
+
+def task_name(record: dict) -> str:
+    """A run's task as typed after `aspect`: its groups, then its kind
+    (`build`, `worktree add`)."""
+    task = record.get("task", {})
+    return " ".join(task.get("group", []) + [task.get("kind", "")])
+
+def command(record: dict) -> str:
+    """A run's command line, redacted, without the program."""
+    argv = record.get("argv", [])
+    return " ".join(["aspect"] + argv[1:]) if argv else ""
+
+def _folder(dir: str) -> str:
+    """The workspace folder an entry's folder (`dir`) is in."""
+    return dir[:dir.rfind("/")] if "/" in dir else ""
+
+def _under(path: str, root: str) -> str | None:
+    """`path` relative to `root` ("" for `root` itself), or None outside it."""
+    path, root = path.rstrip("/"), root.rstrip("/")
+    if path == root:
+        return ""
+    if root and path.startswith(root + "/"):
+        return path[len(root) + 1:]
+    return None
+
+def _total(summaries: list, key: str) -> int:
+    """The sum of `key` over build `summaries`, one without it as 0."""
+    total = 0
+    for summary in summaries:
+        total += summary.get(key) or 0
+    return total
+
+def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
+    """A run as a list shows it, from its `record` (`ctx.std.history`), the
+    time now `now_ms` (ms since 1970) and the workspaces by folder
+    (`folders`, `by_folder(workspaces(...))`, for its root, name and
+    repository):
+
+    - `id`, `short_id` (enough for `show`), `task` (as typed), `words`, its
+      command line after the program, redacted, as typed (an alias as
+      such), `args` (those after the task's), `command` (all of it, from
+      `aspect`), and `patterns`, its builds' target patterns, each once, in
+      order;
+    - `name`, the invocation's own name (`--task:name`, else a generated
+      one);
+    - `outcome`, `outcome_text`, `exit_code`, `cancelled`, `conclusion` and
+      `error` (as its record says them, "" for none);
+    - `started` (UTC), `started_ms`, `ended_ms`, `duration_ms` (so far, for
+      a run still going), `took` (`…` after it while it runs), `age_ms`;
+    - `counts`: `builds` (its Bazel invocations), `targets_built`,
+      `targets_failed`, `tests_passed` and `tests_failed` over them;
+    - `links` (results pages, each a `label` and a `url`);
+    - `branch`, `commit` and `dirty` (None where not told); `cwd`;
+      `workspace`, its Aspect workspace's root, the history's key
+      (the record's own root without `folders`); `workspace_name`, how a list
+      names it (`workspaces`); `bazel_workspace`, the Bazel workspace it ran
+      in (the record's `workspace`, else its `cwd`); `sub`, that Bazel
+      workspace under the Aspect one ("" for the same, or one outside it);
+      `repo`;
+    - `builds` (whether it started Bazel), `dir`, `evicted` (its files
+      pruned) and `evicted_ms` (when, None for files kept)."""
+    word = outcome(record)
+    words = record.get("argv", [])[1:]
+    typed = task_name(record)
+    args = words[len([w for w in typed.split(" ") if w]):]
+    patterns = []
+    for build in record.get("bazel", []) or []:
+        for p in build.get("patterns", []) or []:
+            if type(p) == "string" and p not in patterns:
+                patterns.append(p)
+    started_ms = stamp_ms(record.get("started", ""))
+    duration_ms = record.get("duration_ms")
+    shown = took(record)
+    if word == "running" and started_ms != None and now_ms >= started_ms:
+        duration_ms = now_ms - started_ms
+        shown = duration(duration_ms) + "…"
+    bazel_workspace = record.get("workspace") or record.get("cwd", "")
+    git = record.get("git") or {}
+    summaries = [b.get("summary") or {} for b in record.get("bazel", []) or []]
+    folder = (folders or {}).get(_folder(record.get("dir", ""))) or {}
+    workspace = folder.get("root") or bazel_workspace
+    return {
+        "id": record.get("task", {}).get("id", ""),
+        "short_id": record.get("task", {}).get("id", "")[:8],
+        "task": typed,
+        "words": words,
+        "args": args,
+        "command": command(record),
+        "patterns": patterns,
+        "name": record.get("task", {}).get("name", ""),
+        "outcome": word,
+        "outcome_text": outcome_text(record),
+        "exit_code": record.get("exit_code"),
+        "cancelled": word == "cancelled",
+        "conclusion": record.get("conclusion") or "",
+        "error": record.get("error") or "",
+        "started": record.get("started", ""),
+        "started_ms": started_ms,
+        "ended_ms": stamp_ms(record.get("ended") or ""),
+        "duration_ms": duration_ms,
+        "took": shown,
+        "age_ms": now_ms - started_ms if started_ms != None else None,
+        "counts": {
+            "builds": len(summaries),
+            "targets_built": _total(summaries, "targets_built"),
+            "targets_failed": _total(summaries, "targets_failed"),
+            "tests_passed": _total(summaries, "tests_passed"),
+            "tests_failed": _total(summaries, "tests_failed"),
+        },
+        "links": [{"label": l.get("label", ""), "url": l.get("url", "")} for l in record.get("links", []) or []],
+        "branch": git.get("branch"),
+        "commit": git.get("commit"),
+        "dirty": git.get("dirty"),
+        "cwd": record.get("cwd", ""),
+        "workspace": workspace,
+        "workspace_name": folder.get("name") or workspace.rstrip("/").rpartition("/")[2],
+        "bazel_workspace": bazel_workspace,
+        "sub": _under(bazel_workspace, workspace) or "",
+        "repo": folder.get("repo"),
+        "builds": bool(record.get("bazel")),
+        "dir": record.get("dir", ""),
+        "evicted": bool(record.get("evicted")),
+        "evicted_ms": stamp_ms(record.get("evicted") or "") if record.get("evicted") else None,
+    }
+
+def places(rows: list, every: bool) -> list | None:
+    """Where each of `rows` (`row`s) ran, for a list's workspace column, or
+    None where the list needs none: in a list of every workspace's runs, its
+    workspace's name with the Bazel sub-workspace under it when one applies
+    (`proj`, `proj/e2e`); in one workspace's list with any run in a Bazel
+    sub-workspace, the sub-workspace (`e2e`, `.` for the Aspect workspace's
+    own root), so the column does not come and go with which runs are
+    listed."""
+    if every:
+        return [r["workspace_name"] + ("/" + r["sub"] if r["sub"] else "") for r in rows]
+    if [r for r in rows if r["sub"]]:
+        return [r["sub"] or "." for r in rows]
+    return None
+
+def _runs(n: int) -> str:
+    return "%d run%s" % (n, "" if n == 1 else "s")
+
+# The hint `empty` gives by default, `%s` how many runs it lists.
+CLI_HINT = "--all-tasks lists %s"
+
+def empty(default: dict, runs: int, where: str, all_tasks: bool = False, asked: bool = False, unseen: list = [], hint: str = CLI_HINT, asked_what: str = "", every: bool = False) -> dict:
+    """What an empty list in `where` (a workspace's root, `this workspace`,
+    `any workspace`) says, where `runs` runs are kept in all: `reason`,
+    `match` (`asked`, a filter beyond the default listing, matched none),
+    `none` (none kept, or none at all asked for with `all_tasks`) or
+    `hidden` (the default listing, `default`, left the `runs` out);
+    `shown`, what the default listing shows in words; `hidden`, how many
+    runs it left out; `unseen`, the default tasks no run anywhere is a run
+    of (`unseen_tasks` with every workspace), said for a default listing but
+    in a list of `every` workspace, where "anywhere" says nothing more;
+    `asked_what`, what was asked in words, any `%s` in it the default
+    listing's (`runs` with `all_tasks`, which every task's runs make) and
+    `%%` a `%` (`failed %s`; `_fill`), for a filter's line
+    (`No failed runs of deploy in ...`; "" says only that none match;
+    `asked_words` builds one from a query's filters, its text escaped);
+    `hint`, how to list them, `hint` with the count in its `%s` (the CLI's
+    flag by default; a screen gives its keys), None but for `hidden`; and
+    `text`, the line to show."""
+    shown = "runs of " + ", ".join(default["tasks"]) if default.get("tasks") else "runs that started Bazel"
+    never = " (no run of %s anywhere)" % ", ".join(unseen) if unseen and not asked and not all_tasks and not every else ""
+    if asked:
+        what = _fill(asked_what, "runs" if all_tasks else shown)
+        text = "No %s in %s." % (what, where) if what else "No runs match in %s." % where
+        return {"reason": "match", "shown": shown, "hidden": 0, "hint": None, "unseen": [], "text": text}
+    if all_tasks or not runs:
+        return {"reason": "none", "shown": shown, "hidden": 0, "hint": None, "unseen": unseen, "text": "No runs in %s%s." % (where, never)}
+    said = hint % _runs(runs)
+    return {
+        "reason": "hidden",
+        "shown": shown,
+        "hidden": runs,
+        "hint": said,
+        "unseen": unseen,
+        "text": "No %s in %s%s; %s." % (shown, where, never, said),
+    }
+
+def _escaped(text: str) -> str:
+    """`text`, given by a user, as a template `_fill` reads: its `%` as `%%`."""
+    return text.replace("%", "%%")
+
+def _fill(template: str, shown: str) -> str:
+    """`template` with each `%s` as `shown` and each `%%` as `%`, read a
+    character at a time rather than `%`-formatted, so a `%` of a user's
+    (a branch `feature/50%-off`) never takes an argument or fails."""
+    out = []
+    skip = False
+    for i in range(len(template)):
+        if skip:
+            skip = False
+            continue
+        c = template[i]
+        nxt = template[i + 1] if i + 1 < len(template) else ""
+        if c == "%" and nxt == "s":
+            out.append(shown)
+            skip = True
+        elif c == "%" and nxt == "%":
+            out.append("%")
+            skip = True
+        else:
+            out.append(c)
+    return "".join(out)
+
+def asked_words(kind: str = "", builds: bool = False, outcome: str = "all", branch: str = "") -> str:
+    """What a query's filters (as `query` takes them) ask for in words, as
+    `empty` takes them (`asked_what`): the runs of `kind`, or those that
+    started Bazel with `builds`, else the default listing's (`%s`), those
+    that ended `outcome` first and on `branch` after (`cancelled %s on
+    main`); the user's text in it escaped (`_escaped`)."""
+    what = ("runs of " + _escaped(kind)) if kind else ("runs that started Bazel" if builds else "%s")
+    if outcome != "all":
+        what = _escaped(outcome) + " " + what
+    if branch:
+        what += " on " + _escaped(branch)
+    return what
+
+def unseen_tasks(history, default: dict, workspace: str | None = None) -> list:
+    """The tasks the default listing (`default`) names that no run in
+    `workspace`'s history (`scope`; `ALL` for every workspace's) is a run
+    of: likely misspelled, a task being named as typed after `aspect`."""
+    return [t for t in default.get("tasks", []) if not history.list(limit = 1, workspace = scope(history, workspace), tasks = [t])]
+
+def resolve(history, id: str) -> dict:
+    """The run `id` names in any workspace (`history.get`: its task ID, the
+    start of one, or its entry's folder's name): `found`, `record` (with
+    `record`), `none`, `ambiguous` (with `matches`, the task IDs the start
+    of one names, newest first), `newer` (a newer aspect wrote it; with
+    `dir` and `cli_version`), `unreadable` (with `dir`) or `empty` (no ID
+    given); and, but for a record, `error`, the line the CLI prints, an
+    ambiguous start's naming `_MATCHES_SHOWN` of its matches at most."""
+    if not id.strip():
+        return {"found": "empty", "error": "give a run's task ID, or the start of one"}
+    got = history.get(id)
+    if got == None:
+        return {"found": "none", "error": "no run %s in the history at %s." % (id, history.root())}
+    if got.get("ambiguous"):
+        matches = got["matches"]
+        named = ", ".join(matches[:_MATCHES_SHOWN])
+        if len(matches) > _MATCHES_SHOWN:
+            named += " …and %d more" % (len(matches) - _MATCHES_SHOWN)
+        return {"found": "ambiguous", "matches": matches, "error": "%s is the start of %d runs' IDs; give more of one: %s" % (id, len(matches), named)}
+    if got.get("newer"):
+        version = (" (%s)" % got["cli_version"]) if got.get("cli_version") else ""
+        return {"found": "newer", "dir": got.get("dir", ""), "cli_version": got.get("cli_version", ""), "error": "run %s was written by a newer aspect%s; upgrade to read it · files: %s" % (id, version, got.get("dir", ""))}
+    if got.get("unreadable"):
+        return {"found": "unreadable", "dir": got.get("dir", ""), "error": "run %s's record does not read (task.json damaged, or not written yet) · files: %s" % (id, got.get("dir", ""))}
+    return {"found": "record", "record": got}
+
+def _endings(roots: list) -> dict:
+    """Each of `roots` (paths) by the shortest ending of it (folders from the
+    right) no other of them shares, its whole path where every ending is
+    shared: each path's endings counted once, so it takes one pass over
+    their folders."""
+    shared = {}
+    split = {}
+    for root in roots:
+        if root in split:
+            continue
+        parts = [p for p in root.split("/") if p]
+        split[root] = parts
+        for k in range(1, len(parts) + 1):
+            ending = "/".join(parts[-k:])
+            shared[ending] = shared.get(ending, 0) + 1
+    named = {}
+    for root, parts in split.items():
+        named[root] = root
+        for k in range(1, len(parts) + 1):
+            ending = "/".join(parts[-k:])
+            if shared[ending] == 1:
+                named[root] = ending
+                break
+    return named
+
+def workspaces(history, repo: str | None = None, read = None, dirs: list | None = None) -> list:
+    """The Aspect workspaces the history keeps runs of
+    (`history.workspaces`), the one used most recently first, only `repo`'s
+    (any checkout of a git repository, or its common git directory) when
+    given, and only the folders `dirs` names (those a list's runs came from,
+    `folders_of`) when given, which alone are read; each with `name`, how a
+    list calls it, told apart from the others listed: a worktree slot's as
+    the pool names it (`aspect-cli·9c1239a4`, `slot_name`, with `read` to
+    read a slot's `.git`) where no other has the same, else the shortest
+    ending of its root no other's shares ("" for a folder whose
+    `workspace.json` names no root, which `row` then names by its runs'
+    workspace); `gone`, whether its root is gone, is the runtime's."""
+    listed = history.workspaces(repo = repo, dirs = dirs) if dirs != None else history.workspaces(repo = repo)
+    roots = [w.get("root") or "" for w in listed]
+    slots = [slot_name(r, read) if r else None for r in roots]
+    slot_count = {}
+    for slot in slots:
+        if slot != None:
+            slot_count[slot] = slot_count.get(slot, 0) + 1
+    endings = _endings([r for r in roots if r])
+    named = []
+    for w, root, slot in zip(listed, roots, slots):
+        if slot != None and slot_count[slot] == 1:
+            name = slot
+        elif root:
+            name = endings[root]
+        else:
+            name = ""
+        named.append(w | {"name": name})
+    return named
+
+def folders_of(records: list) -> list:
+    """The workspaces' folders `records` (`history.list`'s) are in, each
+    once, for `workspaces(dirs = ...)`."""
+    seen = {}
+    for r in records:
+        seen[_folder(r.get("dir", ""))] = True
+    return [f for f in seen if f]
+
+def by_folder(listed: list) -> dict:
+    """`workspaces`' list by each one's folder, as `row` takes it."""
+    return {w["dir"]: w for w in listed}
+
+# The library, as renderers load it.
+history_query = struct(
+    ALL = ALL,
+    CLI_HINT = CLI_HINT,
+    OUTCOMES = OUTCOMES,
+    asked = asked,
+    asked_words = asked_words,
+    by_folder = by_folder,
+    command = command,
+    duration = duration,
+    empty = empty,
+    folders_of = folders_of,
+    outcome = outcome,
+    outcome_text = outcome_text,
+    places = places,
+    query = query,
+    query_for = query_for,
+    resolve = resolve,
+    row = row,
+    scope = scope,
+    stamp_ms = stamp_ms,
+    task_name = task_name,
+    took = took,
+    unseen_tasks = unseen_tasks,
+    workspaces = workspaces,
+)

@@ -3,8 +3,11 @@
 //! its own kept in the history, and no `--mouse` flag. On a terminal, a
 //! signal ends it with the shell's code for that signal. `aspect history list`
 //! and `show` print only what they show, and say when a newer aspect wrote a
-//! run they cannot read, or its record does not read; `list --workspace`
-//! takes a root however it is spelled.
+//! run they cannot read, or its record does not read; `list` reads the
+//! workspace it runs in, or the directory's folder outside one, `--workspace`
+//! takes a directory in a workspace however it is spelled, `--workspace=all`
+//! reads every one, an empty list says why, and `show` finds a run in any,
+//! or names the runs a start of IDs is ambiguous between.
 
 mod common;
 
@@ -34,23 +37,39 @@ fn run_in(
 }
 
 /// A scratch folder, a workspace (a `MODULE.aspect`) or not, with a history
-/// folder of its own, `seed` given it to put entries in.
+/// of its own, `seed` given the history's folder for the scratch folder's
+/// runs to put entries in.
 fn scratch(workspace: bool, seed: impl FnOnce(&std::path::Path)) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temp dir");
     if workspace {
         std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
     }
-    std::fs::create_dir(dir.path().join("history")).expect("history");
-    seed(&dir.path().join("history"));
+    let folder = folder_of(dir.path(), dir.path());
+    std::fs::create_dir_all(&folder).expect("history");
+    seed(&folder);
     dir
+}
+
+/// The folder of `workspace`'s runs in the history of the scratch folder
+/// `dir`.
+fn folder_of(dir: &std::path::Path, workspace: &std::path::Path) -> std::path::PathBuf {
+    let root = std::fs::canonicalize(workspace).expect("canonical");
+    dir.join("history")
+        .join(axl_runtime::engine::history::folder_name(&root))
 }
 
 /// `aspect history <args>` run in `dir` ([`scratch`]), with piped stdio.
 fn history_in(dir: &std::path::Path, args: &[&str]) -> Output {
+    history_of(dir, dir, args)
+}
+
+/// [`history_in`] run in `cwd`, reading the history of the scratch folder
+/// `dir`.
+fn history_of(dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> Output {
     Command::new(aspect_cli())
         .arg("history")
         .args(args)
-        .current_dir(dir)
+        .current_dir(cwd)
         .env_clear()
         .envs(base_env())
         .env("ASPECT_HISTORY_DIR", dir.join("history"))
@@ -75,10 +94,9 @@ fn browse_off_a_terminal_is_refused_quietly_and_keeps_no_run() {
         !stderr.contains("history browse task"),
         "no verdict line after browse:\n{stderr}"
     );
-    let kept: Vec<_> = std::fs::read_dir(dir.path().join("history"))
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().join("task.json").exists())
+    let kept: Vec<_> = common::history_entries(&dir.path().join("history"))
+        .into_iter()
+        .filter(|e| e.join("task.json").exists())
         .collect();
     assert!(
         kept.is_empty(),
@@ -109,7 +127,7 @@ fn show_names_a_run_a_newer_aspect_wrote() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let want = format!(
         "run 00000000-0000-0000-0000-000000000005 was written by a newer aspect (2099.1.0); upgrade to read it · files: {}",
-        dir.path().join("history").join(NEWER).display()
+        folder_of(dir.path(), dir.path()).join(NEWER).display()
     );
     assert!(stderr.contains(&want), "{stderr}");
 }
@@ -125,8 +143,8 @@ fn list_counts_runs_a_newer_aspect_wrote_and_prints_only_its_list() {
         "{stderr}"
     );
     assert!(
-        stdout.starts_with("No runs match in the history at "),
-        "{stdout}"
+        stdout.starts_with("No runs that started Bazel in "),
+        "the filter, in words: {stdout}"
     );
     assert!(
         !stderr.contains("history list task"),
@@ -134,14 +152,15 @@ fn list_counts_runs_a_newer_aspect_wrote_and_prints_only_its_list() {
     );
 }
 
-/// A run of `aspect build` in the scratch workspace (the history folder's
-/// parent, its links resolved, as the CLI records its root).
-fn seed_run(history: &std::path::Path) {
+/// A run of `aspect build` in the scratch workspace (the history's parent,
+/// its links resolved, as the CLI records its root), in its folder.
+fn seed_run(folder: &std::path::Path) {
+    let history = folder.parent().unwrap();
     let workspace = std::fs::canonicalize(history.parent().unwrap()).expect("workspace");
-    let entry = history.join("20261102T000000000Z-00000000-0000-0000-0000-000000000006");
+    let entry = folder.join("20261102T000000000Z-00000000-0000-0000-0000-000000000006");
     std::fs::create_dir(&entry).expect("entry");
     let record = format!(
-        r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "00000000-0000-0000-0000-000000000006", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "//..."], "argv_redacted": true, "cwd": {ws:?}, "workspace": {ws:?}, "started": "2026-11-02T00:00:00.000Z", "ended": "2026-11-02T00:00:01.000Z", "duration_ms": 1000, "exit_code": 0}}"#,
+        r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "00000000-0000-0000-0000-000000000006", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "//..."], "argv_redacted": true, "cwd": {ws:?}, "workspace": {ws:?}, "started": "2026-11-02T00:00:00.000Z", "ended": "2026-11-02T00:00:01.000Z", "duration_ms": 1000, "exit_code": 0, "bazel": [{{"command": "build", "patterns": ["//..."], "flags": [], "started": "2026-11-02T00:00:00.000Z"}}]}}"#,
         ws = workspace.to_string_lossy()
     );
     std::fs::write(entry.join("task.json"), record).expect("task.json");
@@ -177,14 +196,269 @@ fn list_takes_a_workspace_however_it_is_spelled() {
             "--workspace={workspace}: {stdout}{stderr}"
         );
     }
-    for filter in ["--workspace=/nowhere", "--kind=test"] {
-        let output = history_in(dir.path(), &["list", filter]);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.starts_with("No runs match in the history at "),
-            "{filter}: {stdout}"
+    std::fs::create_dir_all(dir.path().join("a/b")).expect("subdirectory");
+    let sub = history_in(
+        dir.path(),
+        &["list", &format!("--workspace={}/a/b", dir.path().display())],
+    );
+    let stdout = String::from_utf8_lossy(&sub.stdout);
+    assert!(stdout.contains("00000000"), "a subdirectory: {stdout}");
+    let nowhere = history_in(dir.path(), &["list", "--workspace=/nowhere"]);
+    let stdout = String::from_utf8_lossy(&nowhere.stdout);
+    assert_eq!(stdout, "No runs in /nowhere.\n");
+    let test = history_in(dir.path(), &["list", "--kind=test"]);
+    let stdout = String::from_utf8_lossy(&test.stdout);
+    let root = std::fs::canonicalize(dir.path()).expect("canonical");
+    assert_eq!(stdout, format!("No runs of test in {}.\n", root.display()));
+    for branch in ["feature/50%-off", "50%s", "fix%d"] {
+        let output = history_in(dir.path(), &["list", &format!("--branch={branch}")]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!(
+                "No runs that started Bazel on {branch} in {}.\n",
+                root.display()
+            ),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
+    let every = history_in(dir.path(), &["list", "--all-tasks", "--branch=fix%d"]);
+    assert_eq!(
+        String::from_utf8_lossy(&every.stdout),
+        format!("No runs on fix%d in {}.\n", root.display()),
+        "--all-tasks names no default listing: {}",
+        String::from_utf8_lossy(&every.stderr)
+    );
+}
+
+/// `list` reads one workspace at a time: the one it runs in, another by
+/// `--workspace`, or every one with `--workspace=all`, each line then naming
+/// its workspace; `show` finds a run in any.
+#[test]
+fn list_reads_one_workspace_and_show_any() {
+    let dir = scratch(true, seed_run);
+    let other = tempfile::tempdir().expect("temp dir");
+    let other = other.path();
+    let elsewhere = history_of(dir.path(), other, &["list"]);
+    let stdout = String::from_utf8_lossy(&elsewhere.stdout);
+    let here = std::fs::canonicalize(other).expect("canonical");
+    assert_eq!(stdout, format!("No runs in {}.\n", here.display()));
+    for args in [
+        &["list", "--workspace=all"][..],
+        &["list", &format!("--workspace={}", dir.path().display())],
+        &["show", "00000000-0000-0000-0000-000000000006"],
+    ] {
+        let output = history_of(dir.path(), other, args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("00000000") || stdout.contains("//..."),
+            "{args:?}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let every = history_of(dir.path(), other, &["list", "--workspace=all"]);
+    let root = std::fs::canonicalize(dir.path()).expect("canonical");
+    let name = root.file_name().unwrap().to_string_lossy().into_owned();
+    let line = String::from_utf8_lossy(&every.stdout).into_owned();
+    assert!(
+        line.contains(&format!("  {name}  build")),
+        "a workspace column, named: {line}"
+    );
+}
+
+/// A run of task `kind` in `group`, ID `00000000-0000-0000-0000-<id>`,
+/// started at `stamp`, that started no build, in `folder`.
+fn seed_task(folder: &std::path::Path, id: &str, group: &[&str], kind: &str, stamp: &str) {
+    let task_id = format!("00000000-0000-0000-0000-{id}");
+    let entry = folder.join(format!("{stamp}-{task_id}"));
+    std::fs::create_dir(&entry).expect("entry");
+    let argv: Vec<&str> = ["aspect"]
+        .into_iter()
+        .chain(group.iter().copied())
+        .chain([kind])
+        .collect();
+    let record = serde_json::json!({
+        "schema": 1, "status": "ended", "cli_version": "",
+        "task": {"id": task_id, "name": kind, "kind": kind, "group": group},
+        "pid": 1, "argv": argv, "argv_redacted": true, "cwd": "/w",
+        "started": "2026-11-03T00:00:00.000Z", "ended": "2026-11-03T00:00:01.000Z",
+        "duration_ms": 1000, "exit_code": 0,
+    });
+    std::fs::write(entry.join("task.json"), record.to_string()).expect("task.json");
+}
+
+/// By default `list` shows the runs that started Bazel, or those of the
+/// tasks the History feature's `default_tasks` names, from the command line
+/// or `config.axl`; `--all-tasks` every run; `--kind` a task as typed. A
+/// default task no run anywhere is a run of is said only when the list is
+/// empty, in what it says, never above a list or in its JSON.
+#[test]
+fn list_shows_the_default_runs_unless_asked_for_all_tasks() {
+    let dir = scratch(true, |folder| {
+        seed_run(folder);
+        seed_task(
+            folder,
+            "00000000000a",
+            &["worktree"],
+            "add",
+            "20261103T000000000Z",
+        );
+    });
+    let ids = |args: &[&str]| -> Vec<String> {
+        let output = history_in(dir.path(), args);
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|l| l.starts_with("0000"))
+            .map(|l| l[..8].to_owned())
+            .collect()
+    };
+    assert_eq!(ids(&["list"]), ["00000000"], "the build only");
+    assert_eq!(ids(&["list", "--all-tasks"]).len(), 2, "every run");
+    let json = |args: &[&str]| -> String {
+        let output = history_in(dir.path(), args);
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let grouped = json(&["list", "--kind=worktree add", "--output=json"]);
+    assert!(
+        grouped.contains("0000000a") && !grouped.contains("000000000006"),
+        "--kind as typed: {grouped}"
+    );
+    let named = json(&[
+        "list",
+        "--history:default-tasks=worktree add",
+        "--output=json",
+    ]);
+    assert!(
+        named.contains("0000000a") && !named.contains("000000000006"),
+        "{named}"
+    );
+    std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        "load(\"@aspect//feature/history.axl\", \"History\")\n\ndef config(ctx: ConfigContext):\n    ctx.features[History].args.default_tasks = [\"worktree add\", \"deplyo\"]\n",
+    )
+    .expect("config.axl");
+    let configured = history_in(dir.path(), &["list", "--output=json"]);
+    let stdout = String::from_utf8_lossy(&configured.stdout);
+    let stderr = String::from_utf8_lossy(&configured.stderr);
+    assert!(
+        stdout.contains("0000000a") && !stdout.contains("000000000006"),
+        "from config.axl: {stdout}{stderr}"
+    );
+    assert!(
+        !(stdout.to_string() + &stderr).contains("deplyo"),
+        "{stdout}{stderr}"
+    );
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        "load(\"@aspect//feature/history.axl\", \"History\")\n\ndef config(ctx: ConfigContext):\n    ctx.features[History].args.default_tasks = [\"deplyo\"]\n",
+    )
+    .expect("config.axl");
+    let unseen = history_in(dir.path(), &["list"]);
+    let root = std::fs::canonicalize(dir.path()).expect("canonical");
+    assert_eq!(
+        String::from_utf8_lossy(&unseen.stdout),
+        format!(
+            "No runs of deplyo in {} (no run of deplyo anywhere); --all-tasks lists 2 runs.\n",
+            root.display()
+        )
+    );
+}
+
+/// An empty default listing says what it hid, and how many runs
+/// `--all-tasks` lists.
+#[test]
+fn an_empty_default_listing_says_why() {
+    let dir = scratch(true, |folder| {
+        seed_task(
+            folder,
+            "00000000000b",
+            &["worktree"],
+            "add",
+            "20261103T000000000Z",
+        );
+    });
+    let output = history_in(dir.path(), &["list"]);
+    let root = std::fs::canonicalize(dir.path()).expect("canonical");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "No runs that started Bazel in {}; --all-tasks lists 1 run.\n",
+            root.display()
+        )
+    );
+}
+
+/// A run in an Aspect workspace's Bazel sub-workspace is filed with the
+/// workspace's own: one folder, which `list` reads from either.
+#[test]
+fn a_bazel_sub_workspaces_runs_go_with_its_aspect_workspace() {
+    let dir = scratch(true, |_| {});
+    std::fs::create_dir_all(dir.path().join("e2e")).expect("e2e");
+    std::fs::write(dir.path().join("e2e/MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
+    std::fs::write(
+        dir.path().join(".aspect/tasks.axl"),
+        "def _impl(ctx):\n    return 0\n\nnoop = task(implementation = _impl, summary = \"x\")\n",
+    )
+    .expect("tasks.axl");
+    for cwd in [dir.path().to_path_buf(), dir.path().join("e2e")] {
+        let out = Command::new(aspect_cli())
+            .arg("noop")
+            .current_dir(&cwd)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+            .env("HOME", dir.path().join("home"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("aspect noop");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let entries = common::history_entries(&dir.path().join("history"));
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.parent() == Some(folder_of(dir.path(), dir.path()).as_path())),
+        "one folder, the Aspect workspace's: {entries:?}"
+    );
+    let listed = history_of(
+        dir.path(),
+        &dir.path().join("e2e"),
+        &["list", "--all-tasks"],
+    );
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(stdout.matches(" noop ").count(), 2, "{stdout}");
+    let mut places: Vec<&str> = stdout
+        .lines()
+        .map(|l| l.split("  ").filter(|c| !c.is_empty()).nth(4).unwrap_or(""))
+        .collect();
+    places.sort();
+    assert_eq!(
+        places,
+        [".", "e2e"],
+        "each run's Bazel sub-workspace: {stdout}"
+    );
+}
+
+/// The start of several runs' IDs is refused, naming them.
+#[test]
+fn show_names_the_runs_an_ambiguous_start_matches() {
+    let (output, _dir) = run_with(&["show", "00000000-0000"], |folder| {
+        seed_run(folder);
+        seed_task(folder, "00000000000c", &[], "deploy", "20261103T000000000Z");
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("00000000-0000 is the start of 2 runs' IDs; give more of one: 00000000-0000-0000-0000-00000000000c, 00000000-0000-0000-0000-000000000006"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -205,16 +479,15 @@ fn list_counts_newer_runs_only_among_those_it_went_through() {
     assert!(stderr.contains(note), "{stderr}");
 }
 
+/// Outside any workspace or git repository, `list` reads the folder of the
+/// directory it runs in.
 #[test]
-fn list_of_this_workspace_outside_one_is_an_error() {
+fn list_outside_a_workspace_reads_its_directorys_runs() {
     let (output, _dir) = run_in(false, &["list", "--workspace=."], seed_run);
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("--workspace=. names the workspace you are in, and "),
-        "{stderr}"
-    );
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stdout.contains("00000000"), "{stdout}{stderr}");
 }
 
 #[test]
@@ -228,7 +501,7 @@ fn show_says_a_record_does_not_read() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let want = format!(
         "run 00000000-0000-0000-0000-000000000007's record does not read (task.json damaged, or not written yet) · files: {}",
-        dir.path().join("history").join(entry).display()
+        folder_of(dir.path(), dir.path()).join(entry).display()
     );
     assert!(stderr.contains(&want), "{stderr}");
 }
@@ -308,13 +581,22 @@ fn on_a_pty() -> (
     std::sync::mpsc::Receiver<Vec<u8>>,
     tempfile::TempDir,
 ) {
+    on_a_pty_in(scratch(true, |_| {}))
+}
+
+/// [`on_a_pty`] in the scratch folder `dir` ([`scratch`]).
+#[cfg(unix)]
+fn on_a_pty_in(
+    dir: tempfile::TempDir,
+) -> (
+    std::process::Child,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    tempfile::TempDir,
+) {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
 
-    let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
-    std::fs::create_dir(dir.path().join("history")).expect("history");
     let (mut master, mut slave) = (0, 0);
     // SAFETY: openpty fills the two descriptors it returns.
     let rc = unsafe {
@@ -388,6 +670,44 @@ fn exit_within(child: &mut std::process::Child, secs: u64) -> std::process::Exit
     }
 }
 
+/// What the History screen on `got` shows once its header is drawn, waited
+/// for at most a minute.
+#[cfg(unix)]
+fn first_screen(got: &std::sync::mpsc::Receiver<Vec<u8>>) -> String {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !String::from_utf8_lossy(&seen).contains("aspect history") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no History screen:\n{}",
+            String::from_utf8_lossy(&seen)
+        );
+        if let Ok(chunk) = got.recv_timeout(std::time::Duration::from_millis(200)) {
+            seen.extend(chunk);
+        }
+    }
+    String::from_utf8_lossy(&seen).into_owned()
+}
+
+/// Outside any workspace, `browse` opens on every workspace's runs.
+#[cfg(unix)]
+#[test]
+fn browse_outside_a_workspace_lists_every_workspace() {
+    let (mut child, got, _dir) = on_a_pty_in(scratch(false, seed_run));
+    let mut screen = first_screen(&got);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !screen.contains("1 run kept") && std::time::Instant::now() < deadline {
+        if let Ok(chunk) = got.recv_timeout(std::time::Duration::from_millis(200)) {
+            screen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let status = exit_within(&mut child, 30);
+    assert!(screen.contains("1 run kept"), "{screen}");
+    assert_eq!(status.code(), Some(130));
+}
+
 /// Signalled, the screen leaves with 128 plus the signal's number by the
 /// shell's convention: 130 for SIGINT, 143 for SIGTERM and for a hangup.
 #[cfg(unix)]
@@ -430,14 +750,13 @@ fn read_output_says_why_a_kept_console_does_not_open() {
     print("read %r" % (ctx.std.history.read_output(record) != None))
     return 0
 
-reader = task(implementation = _impl, summary = "x")
+reader = task(implementation = _impl, summary = "x", keep_history = False)
 "#;
     let dir = scratch(true, seed_run);
     std::fs::create_dir_all(dir.path().join(".aspect")).expect(".aspect");
     std::fs::write(dir.path().join(".aspect/reader.axl"), task).expect("reader.axl");
-    let entry = dir
-        .path()
-        .join("history/20261102T000000000Z-00000000-0000-0000-0000-000000000006");
+    let entry = folder_of(dir.path(), dir.path())
+        .join("20261102T000000000Z-00000000-0000-0000-0000-000000000006");
     let run = |dir: &std::path::Path| {
         let out = Command::new(aspect_cli())
             .arg("reader")

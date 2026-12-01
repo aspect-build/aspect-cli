@@ -50,8 +50,8 @@ def _dumpsplice(ctx):
     child.wait()
     return 0
 
-partial = task(keep_history = True, implementation = _partial, summary = "A child's partial lines.")
-dumpsplice = task(keep_history = True, implementation = _dumpsplice, summary = "A dump while a child writes stderr.")
+partial = task(implementation = _partial, summary = "A child's partial lines.")
+dumpsplice = task(implementation = _dumpsplice, summary = "A dump while a child writes stderr.")
 
 def _tstpdump(ctx):
     screen = ctx.std.term.take()
@@ -63,7 +63,7 @@ def _tstpdump(ctx):
     screen.release()
     return 0
 
-tstpdump = task(keep_history = True, implementation = _tstpdump, summary = "Ctrl+Z's dump while the task prints.")
+tstpdump = task(implementation = _tstpdump, summary = "Ctrl+Z's dump while the task prints.")
 
 def _swapstall(ctx):
     big = ctx.std.process.command("sh").args(["-c", "awk 'BEGIN{for(i=0;i<4000;i++) printf \"N%06d-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n\", i}'"]).spawn()
@@ -77,7 +77,7 @@ def _swapstall(ctx):
     ctx.std.io.stderr.write("WAITED-%s\n" % st.code)
     return 0
 
-swapstall = task(keep_history = True, implementation = _swapstall, summary = "A screen taken and given back while stdout takes nothing.")
+swapstall = task(implementation = _swapstall, summary = "A screen taken and given back while stdout takes nothing.")
 
 def _inhtstp(ctx):
     screen = ctx.std.term.take()
@@ -88,7 +88,7 @@ def _inhtstp(ctx):
     child.wait()
     return 0
 
-inhtstp = task(keep_history = True, implementation = _inhtstp, summary = "A child given the CLI's stdout under a screen, across Ctrl+Z.")
+inhtstp = task(implementation = _inhtstp, summary = "A child given the CLI's stdout under a screen, across Ctrl+Z.")
 
 def _tstpstall(ctx):
     screen = ctx.std.term.take()
@@ -98,7 +98,7 @@ def _tstpstall(ctx):
     screen.release()
     return 0
 
-tstpstall = task(keep_history = True, implementation = _tstpstall, summary = "Ctrl+Z while a release replays to a stdout nobody reads.")
+tstpstall = task(implementation = _tstpstall, summary = "Ctrl+Z while a release replays to a stdout nobody reads.")
 
 def _batches(ctx):
     return ctx.std.process.command("sh").args(["-c", "i=0; while [ $i -lt 100 ]; do awk -v b=$i 'BEGIN{for(j=0;j<30;j++) printf \"N%06d-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n\", b*30+j}'; i=$((i+1)); sleep 0.05; done"]).stdout("inherit").spawn()
@@ -117,7 +117,7 @@ def _retake(ctx):
     ctx.std.io.stderr.write("WAITED-%s\n" % child.wait().code)
     return 0
 
-retake = task(keep_history = True, implementation = _retake, summary = "A child given the CLI's stdout across two screens.")
+retake = task(implementation = _retake, summary = "A child given the CLI's stdout across two screens.")
 
 def _fgslow(ctx):
     a = ctx.std.term.take()
@@ -128,7 +128,7 @@ def _fgslow(ctx):
     ctx.std.io.stderr.write("WAITED-%s\n" % child.wait().code)
     return 0
 
-fgslow = task(keep_history = True, implementation = _fgslow, summary = "A child given the CLI's stdout across Ctrl+Z.")
+fgslow = task(implementation = _fgslow, summary = "A child given the CLI's stdout across Ctrl+Z.")
 
 def _gt_release(ctx):
     screen = ctx.std.term.take()
@@ -179,7 +179,7 @@ def _handoff(ctx):
     screen.release()
     return 0
 
-handoff = task(keep_history = True, implementation = _handoff, summary = "An interactive child after an answer the screen asked for came late.")
+handoff = task(implementation = _handoff, summary = "An interactive child after an answer the screen asked for came late.")
 
 def _isigkept(ctx):
     screen = ctx.std.term.take()
@@ -195,7 +195,7 @@ def _isigkept(ctx):
     screen.release()
     return 3
 
-isigkept = task(keep_history = True, implementation = _isigkept, summary = "Interrupts off, then an interactive child: Ctrl+C is still a key.")
+isigkept = task(implementation = _isigkept, summary = "Interrupts off, then an interactive child: Ctrl+C is still a key.")
 
 def _heldpost(ctx, outcome):
     screen = ctx.std.term.take()
@@ -207,7 +207,7 @@ def _heldscreen(ctx):
     ctx.hooks.post_task(_heldpost)
     return 0
 
-heldscreen = task(keep_history = True, implementation = _heldscreen, summary = "A post-task hook holding a screen up for its reader.")
+heldscreen = task(implementation = _heldscreen, summary = "A post-task hook holding a screen up for its reader.")
 
 def _pollscreen(ctx):
     screen = ctx.std.term.take()
@@ -217,7 +217,7 @@ def _pollscreen(ctx):
     screen.release()
     return 0
 
-pollscreen = task(keep_history = True, implementation = _pollscreen, summary = "A screen that polls keys while it works.")
+pollscreen = task(implementation = _pollscreen, summary = "A screen that polls keys while it works.")
 
 def _exitgrand(ctx):
     screen = ctx.std.term.take()
@@ -240,8 +240,8 @@ def _dashgap(ctx):
     child.wait()
     return 0
 
-exitgrand = task(keep_history = True, implementation = _exitgrand, summary = "A screen held at exit while a grandchild floods stderr.")
-dashgap = task(keep_history = True, implementation = _dashgap, summary = "A release that dumps while a child writes stderr.")
+exitgrand = task(implementation = _exitgrand, summary = "A screen held at exit while a grandchild floods stderr.")
+dashgap = task(implementation = _dashgap, summary = "A release that dumps while a child writes stderr.")
 
 def _givenback(ctx):
     screen = ctx.std.term.take()
@@ -264,7 +264,7 @@ def _splitcli(ctx):
     ctx.std.io.stderr.write("CLITAIL\n")
     return 0
 
-givenback = task(keep_history = True, implementation = _givenback, summary = "A screen released while given back to an interactive child.")
+givenback = task(implementation = _givenback, summary = "A screen released while given back to an interactive child.")
 
 def _pretake(ctx):
     ctx.std.io.stderr.write("PRETAKE-")
@@ -288,7 +288,7 @@ def _prompt(ctx):
     screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     return 0
 
-pretake = task(keep_history = True, implementation = _pretake, summary = "A line begun before the take, ended under the screen.")
+pretake = task(implementation = _pretake, summary = "A line begun before the take, ended under the screen.")
 
 def _pretakeolder(ctx):
     ctx.std.io.stderr.write("PRETAKE-")
@@ -323,7 +323,7 @@ def _secretcut(ctx):
     screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     return 0
 
-pretakeolder = task(keep_history = True, implementation = _pretakeolder, summary = "A line begun before the take, older lines left out of the dump.")
+pretakeolder = task(implementation = _pretakeolder, summary = "A line begun before the take, older lines left out of the dump.")
 
 def _childafter(ctx):
     ctx.std.io.stderr.write("CLIHEAD-")
@@ -414,23 +414,23 @@ def _errfile(ctx):
     ctx.std.io.stderr.write("-CLITAIL\n")
     return 0
 
-inherit = task(keep_history = True, implementation = _inherit, summary = "An inherited child's partial after the CLI's, before a take.")
-stdoutcat = task(keep_history = True, implementation = _stdoutcat, summary = "A child's stdout partial through a pipe to the terminal.")
-errfile = task(keep_history = True, implementation = _errfile, summary = "The CLI's partial when stderr is a file.")
-childafter = task(keep_history = True, implementation = _childafter, summary = "A child's partial after the CLI's, on one row, before a take.")
-childfirst = task(keep_history = True, implementation = _childfirst, summary = "The CLI's partial after a child's, on one row, before a take.")
-stdoutpiped = task(keep_history = True, implementation = _stdoutpiped, summary = "The CLI's stdout partial and a child's on stderr's row.")
-latedump = task(keep_history = True, implementation = _latedump, summary = "A dump after the release, a child's partial written between.")
-pretakeout = task(keep_history = True, implementation = _pretakeout, summary = "A stdout line begun before the take, ended under the screen.")
-secretcut = task(keep_history = True, implementation = _secretcut, summary = "A secret written in two parts, a Ctrl+Z between.", args = {"token": args.string(secret = True)})
-prompt = task(keep_history = True, implementation = _prompt, summary = "A question asked under a screen and answered.")
-splitcli = task(keep_history = True, implementation = _splitcli, summary = "A CLI line unended when its screen is released with a dump.")
+inherit = task(implementation = _inherit, summary = "An inherited child's partial after the CLI's, before a take.")
+stdoutcat = task(implementation = _stdoutcat, summary = "A child's stdout partial through a pipe to the terminal.")
+errfile = task(implementation = _errfile, summary = "The CLI's partial when stderr is a file.")
+childafter = task(implementation = _childafter, summary = "A child's partial after the CLI's, on one row, before a take.")
+childfirst = task(implementation = _childfirst, summary = "The CLI's partial after a child's, on one row, before a take.")
+stdoutpiped = task(implementation = _stdoutpiped, summary = "The CLI's stdout partial and a child's on stderr's row.")
+latedump = task(implementation = _latedump, summary = "A dump after the release, a child's partial written between.")
+pretakeout = task(implementation = _pretakeout, summary = "A stdout line begun before the take, ended under the screen.")
+secretcut = task(implementation = _secretcut, summary = "A secret written in two parts, a Ctrl+Z between.", args = {"token": args.string(secret = True)})
+prompt = task(implementation = _prompt, summary = "A question asked under a screen and answered.")
+splitcli = task(implementation = _splitcli, summary = "A CLI line unended when its screen is released with a dump.")
 
-gt_release = task(keep_history = True, implementation = _gt_release, summary = "Golden: take and release.")
-gt_exit = task(keep_history = True, implementation = _gt_exit, summary = "Golden: a screen held at exit.")
-gt_hold = task(keep_history = True, implementation = _gt_hold, summary = "Golden: Ctrl+Z and fg under a screen.")
-gt_fail = task(keep_history = True, implementation = _gt_fail, summary = "Golden: a task failing under a screen.")
-gt_signal = task(keep_history = True, implementation = _gt_signal, summary = "Golden: Ctrl+C under a screen.")
+gt_release = task(implementation = _gt_release, summary = "Golden: take and release.")
+gt_exit = task(implementation = _gt_exit, summary = "Golden: a screen held at exit.")
+gt_hold = task(implementation = _gt_hold, summary = "Golden: Ctrl+Z and fg under a screen.")
+gt_fail = task(implementation = _gt_fail, summary = "Golden: a task failing under a screen.")
+gt_signal = task(implementation = _gt_signal, summary = "Golden: Ctrl+C under a screen.")
 def _releasestall(ctx):
     child = ctx.std.process.command("sh").args(["-c", "head -c 300000 /dev/zero | tr '\\0' x; echo"]).spawn()
     sleep(800)
@@ -443,16 +443,16 @@ def _releasestall(ctx):
     child.wait()
     return 0
 
-takestall = task(keep_history = True, implementation = _takestall, summary = "A screen taken while stdout takes nothing.")
-releasestall = task(keep_history = True, implementation = _releasestall, summary = "A dump while a forwarder is stalled on stdout.")
-interactive = task(keep_history = True, implementation = _interactive, summary = "An interactive child.")
+takestall = task(implementation = _takestall, summary = "A screen taken while stdout takes nothing.")
+releasestall = task(implementation = _releasestall, summary = "A dump while a forwarder is stalled on stdout.")
+interactive = task(implementation = _interactive, summary = "An interactive child.")
 
 def _stdoutlinks(ctx):
     ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
     print("PRINT-LINE .aspect/tasks.axl")
     return 0
 
-stdoutlinks = task(keep_history = True, implementation = _stdoutlinks, summary = "A path written to stdout, then printed.")
+stdoutlinks = task(implementation = _stdoutlinks, summary = "A path written to stdout, then printed.")
 
 def _dumpunlinked(ctx):
     screen = ctx.std.term.take()
@@ -466,7 +466,7 @@ def _dumpunlinked(ctx):
     screen.release(replay_stderr = False, dump_lines = 50)
     return 0
 
-dumpunlinked = task(keep_history = True, implementation = _dumpunlinked, summary = "Paths printed, unlinked, and written under a screen, then dumped.")
+dumpunlinked = task(implementation = _dumpunlinked, summary = "Paths printed, unlinked, and written under a screen, then dumped.")
 
 def _writeunlinked(ctx):
     ctx.std.io.stdout.write("OUT " + unlinked("a.txt") + "\n")
@@ -474,7 +474,7 @@ def _writeunlinked(ctx):
     print("PRINT " + unlinked("a.txt"))
     return 0
 
-writeunlinked = task(keep_history = True, implementation = _writeunlinked, summary = "Unlinked text written to each stream.")
+writeunlinked = task(implementation = _writeunlinked, summary = "Unlinked text written to each stream.")
 "#;
 
 /// Run `aspect <task>` in a scratch workspace with stdin and stdout not a
@@ -497,14 +497,10 @@ fn run(task: &str) -> (Output, String) {
         .stdin(Stdio::null())
         .output()
         .unwrap_or_else(|e| panic!("running `aspect {task}`: {e}"));
-    let log = std::fs::read_dir(&history)
-        .ok()
-        .and_then(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path().join("output.log"))
-                .find(|p| p.exists())
-        })
+    let log = common::history_entries(&history)
+        .into_iter()
+        .map(|e| e.join("output.log"))
+        .find(|p| p.exists())
         .map(|p| std::fs::read_to_string(p).expect("output.log"))
         .unwrap_or_default();
     (output, log)
@@ -821,14 +817,10 @@ fn unread_fifo(dir: &std::path::Path) -> (std::fs::File, std::fs::File) {
 /// The task's `output.log` under a scratch workspace's history.
 #[cfg(unix)]
 fn output_log(dir: &std::path::Path) -> String {
-    std::fs::read_dir(dir.join("history"))
-        .ok()
-        .and_then(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path().join("output.log"))
-                .find(|p| p.exists())
-        })
+    common::history_entries(&dir.join("history"))
+        .into_iter()
+        .map(|e| e.join("output.log"))
+        .find(|p| p.exists())
         .map(|p| String::from_utf8_lossy(&std::fs::read(p).expect("output.log")).into_owned())
         .unwrap_or_default()
 }
@@ -1664,10 +1656,9 @@ fn a_screen_held_for_its_reader_is_not_in_the_recorded_duration() {
     let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, bytes)| bytes).collect();
     let text = plain(&String::from_utf8_lossy(&raw));
     assert!(status.success(), "{status:?}: {text:?}");
-    let record: serde_json::Value = std::fs::read_dir(dir.path().join("history"))
-        .expect("the history")
-        .flatten()
-        .find_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+    let record: serde_json::Value = common::history_entries(&dir.path().join("history"))
+        .into_iter()
+        .find_map(|e| std::fs::read_to_string(e.join("task.json")).ok())
         .map(|t| serde_json::from_str(&t).expect("task.json"))
         .expect("a task.json");
     let took = record["duration_ms"].as_u64().expect("duration_ms");
@@ -1692,10 +1683,9 @@ fn a_screen_polling_keys_while_it_works_keeps_its_time() {
     let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, bytes)| bytes).collect();
     let text = plain(&String::from_utf8_lossy(&raw));
     assert!(status.success(), "{status:?}: {text:?}");
-    let record: serde_json::Value = std::fs::read_dir(dir.path().join("history"))
-        .expect("the history")
-        .flatten()
-        .find_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+    let record: serde_json::Value = common::history_entries(&dir.path().join("history"))
+        .into_iter()
+        .find_map(|e| std::fs::read_to_string(e.join("task.json")).ok())
         .map(|t| serde_json::from_str(&t).expect("task.json"))
         .expect("a task.json");
     let took = record["duration_ms"].as_u64().expect("duration_ms");
@@ -2265,12 +2255,9 @@ fn a_dump_links_print_and_console_output_only() {
             "apple={apple}: whole and unlinked: {split:?}"
         );
         let mut read = 0;
-        for entry in std::fs::read_dir(dir.path().join("history"))
-            .expect("history")
-            .flatten()
-        {
+        for entry in common::history_entries(&dir.path().join("history")) {
             for name in ["output.log", "output.ansi"] {
-                if let Ok(kept) = std::fs::read(entry.path().join(name)) {
+                if let Ok(kept) = std::fs::read(entry.join(name)) {
                     let kept = String::from_utf8_lossy(&kept);
                     assert!(!kept.contains("aspect:"), "a marker kept in {name}");
                     assert!(

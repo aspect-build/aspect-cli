@@ -1163,9 +1163,7 @@ mod tests {
         let logs = tempfile::tempdir().expect("temp dir");
         let root = logs.path().to_path_buf();
         let body = body.replace("HISTORY", &root.display().to_string());
-        let script = format!(
-            "def _impl(ctx):\n{body}\nTest = task(implementation = _impl, keep_history = True)\n"
-        );
+        let script = format!("def _impl(ctx):\n{body}\nTest = task(implementation = _impl)\n");
         crate::test::with_timeout(Duration::from_secs(60), move || {
             crate::test::eval(&script)
                 .with_fake_bazel()
@@ -1195,7 +1193,7 @@ BazelTrait = trait(
         let root = logs.path().to_path_buf();
         let body = body.replace("HISTORY", &root.display().to_string());
         let script = format!(
-            "{TRAIT}\n{prelude}\ndef _impl(ctx):\n    t = ctx.traits[BazelTrait]\n{body}\nTest = task(implementation = _impl, keep_history = True)\n"
+            "{TRAIT}\n{prelude}\ndef _impl(ctx):\n    t = ctx.traits[BazelTrait]\n{body}\nTest = task(implementation = _impl)\n"
         );
         crate::test::with_timeout(Duration::from_secs(60), move || {
             crate::test::eval(&script)
@@ -1833,7 +1831,7 @@ def _impl(ctx):
     if "password=hunter2 leaked" not in ctx.std.fs.read_to_string(log): return 4
     if not build.output_log_kept: return 5
     return 0
-Test = task(implementation = _impl, keep_history = True)
+Test = task(implementation = _impl)
 "#,
             noted = noted.display()
         );
