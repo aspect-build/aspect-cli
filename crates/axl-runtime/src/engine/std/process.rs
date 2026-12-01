@@ -9,6 +9,14 @@
 //! outlive the CLI sets its own stdout and stderr and leads its own group
 //! (`process_group(0)`); one backgrounded by an unmarked child keeps its pipe,
 //! and dies when it writes once the CLI, after a bounded wait, has gone.
+//!
+//! A child aspect-cli spawned with `bridge()` reports to this process on a
+//! pipe of its own (see [`crate::engine::std::bridge`]), read through
+//! `Child.bridge()`, and leads a process group of its own. One the CLI
+//! started ahead of need for the TUI ([`prespawn_bridged`]) is taken with
+//! `prespawned()`, or ended unseen ([`discard_prespawned`]). `exec()`
+//! replaces this process with the command, the terminal given back to it
+//! and the task's record ended first.
 
 use std::cell::{Cell, RefCell};
 use std::process;
@@ -44,6 +52,7 @@ use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
 use starlark::values::typing::StarlarkNever;
 
+use super::bridge;
 use super::stream;
 use crate::engine::cancellation::{Signals, Token};
 use crate::engine::children::{self, Bound};
@@ -86,6 +95,10 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bridge: Cell::new(None),
+            bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
+            bridge_env: Cell::new(false),
+            exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         })
     }
@@ -122,6 +135,38 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
         let code =
             u8::try_from(code).map_err(|_| anyhow!("exit code must be 0..=255, got {code}"))?;
         Err(TaskExit::new(code, message.into_option().map(str::to_owned)).into())
+    }
+
+    /// The bridged child aspect-cli the CLI started ahead of need for the
+    /// command the TUI was opened for (`--tui`, or `"tui":
+    /// "always"`), as a `std.process.Child`, once; None when there is none,
+    /// after the first call, or when `cancellation` (`ctx.cancellation.root`
+    /// by default) is already cancelled, which ends the child unseen.
+    ///
+    /// It runs the command line typed, `--tui` taken out, as
+    /// `Command.bridge(cols, rows)` with `process_group(0)` would start it
+    /// while a screen is held: in the directory the CLI started in, stdin
+    /// from `/dev/null`, stdout and stderr piped, leading a process group of
+    /// its own with no controlling terminal. `bridge()`, `stdout()`,
+    /// `stderr()`, `interrupt()`, `wait()`, `try_wait()` and the rest work
+    /// as for a spawned child.
+    ///
+    /// Until this call it waits, having run no task and written no record.
+    /// This call tells it to go on at once and binds it to `cancellation` as
+    /// `spawn()` binds a child. Stopped before its own signal handlers are
+    /// in place (an `interrupt()` right after this call), it ends by that
+    /// signal with no record and no bridge message; later, it stops as any
+    /// run does.
+    fn prespawned<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = NoneOr::None)] cancellation: NoneOr<&'v Token>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<Child>> {
+        let signals = Env::from_eval(eval)?.signals.clone();
+        Ok(NoneOr::from_option(adopt_prespawned(
+            &signals,
+            cancellation.into_option(),
+        )))
     }
 
     /// The absolute path `command(name)` would run, or `None` when no `PATH`
@@ -198,12 +243,42 @@ pub struct Command {
     #[allocative(skip)]
     added_env: RefCell<Vec<String>>,
     /// Whether this spawn drops the controlling terminal, read by the one
-    /// `pre_exec` closure the command gets ([`Command::unmarked`]).
+    /// `pre_exec` closure the command gets ([`Command::install_pre_exec`]).
     #[allocative(skip)]
     no_tty: Arc<std::sync::atomic::AtomicBool>,
+    /// The screen size a bridged child is told (`bridge()`), as columns
+    /// and rows.
+    #[allocative(skip)]
+    bridge: Cell<Option<(u16, u16)>>,
+    /// The bridge's write end for this spawn, -1 for none, which the same
+    /// closure puts on the child's [`bridge::FD`].
+    #[allocative(skip)]
+    bridge_fd: Arc<std::sync::atomic::AtomicI32>,
+    /// Whether a spawn set [`bridge::VAR`] on the command, for the next
+    /// to take back.
+    #[allocative(skip)]
+    bridge_env: Cell<bool>,
+    /// Whether the closure is for `exec()`: the signal mask emptied and
+    /// [`EXEC_RESET`]'s signals at their default.
+    #[allocative(skip)]
+    exec_reset: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the command has its `pre_exec` closure
+    /// ([`Command::install_pre_exec`]).
     #[allocative(skip)]
     pre_exec_set: Cell<bool>,
 }
+
+/// The signals `exec()` puts back to their default in the command it
+/// becomes.
+#[cfg(unix)]
+const EXEC_RESET: [libc::c_int; 6] = [
+    libc::SIGINT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGTSTP,
+    libc::SIGQUIT,
+    libc::SIGPIPE,
+];
 
 /// How an unmarked child's output reaches the CLI ([`forward`]).
 enum Forward {
@@ -235,6 +310,10 @@ impl Command {
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bridge: Cell::new(None),
+            bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
+            bridge_env: Cell::new(false),
+            exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         }
     }
@@ -291,35 +370,69 @@ impl Command {
         let colour = !interactive && !chosen.stdout && crate::color::stdout_supports_color();
         set_colour(&mut cmd, &mut self.added_env.borrow_mut(), colour);
 
-        // One closure for the command's life, which reads at each fork
-        // whether this spawn drops the terminal.
         #[cfg(unix)]
         {
             self.no_tty.store(
                 !interactive && crate::engine::std::term::screen_holds_terminal(),
                 std::sync::atomic::Ordering::SeqCst,
             );
-            if !self.pre_exec_set.replace(true) {
-                let no_tty = self.no_tty.clone();
-                // SAFETY: only async-signal-safe calls between fork and exec.
-                // Dropping the controlling terminal leaves the process groups
-                // as they are, so cancellation reaches the child as before.
-                unsafe {
-                    cmd.pre_exec(move || {
-                        if no_tty.load(std::sync::atomic::Ordering::SeqCst) {
-                            let fd =
-                                libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
-                            if fd >= 0 {
-                                libc::ioctl(fd, libc::TIOCNOTTY as _);
-                                libc::close(fd);
-                            }
-                        }
-                        Ok(())
-                    });
-                }
-            }
+            self.install_pre_exec(&mut cmd);
         }
         Ok(forward)
+    }
+
+    /// Give the command its one `pre_exec` closure, once for its life, which
+    /// reads at each fork what this spawn or exec asks: whether the child
+    /// drops the controlling terminal ([`Command::no_tty`]), the bridge's
+    /// write end to put on [`bridge::FD`] ([`Command::bridge_fd`]), and, for
+    /// `exec()`, the signal mask emptied and [`EXEC_RESET`]'s signals at
+    /// their default ([`Command::exec_reset`]).
+    #[cfg(unix)]
+    fn install_pre_exec(&self, cmd: &mut process::Command) {
+        if self.pre_exec_set.replace(true) {
+            return;
+        }
+        let no_tty = self.no_tty.clone();
+        let bridge_fd = self.bridge_fd.clone();
+        let exec_reset = self.exec_reset.clone();
+        // SAFETY: only async-signal-safe calls between fork (or the exec's
+        // last moment) and exec. Dropping the controlling terminal leaves the
+        // process groups as they are, so cancellation reaches the child as
+        // before.
+        unsafe {
+            cmd.pre_exec(move || {
+                if exec_reset.load(std::sync::atomic::Ordering::SeqCst) {
+                    let mut empty: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut empty);
+                    libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+                    for signo in EXEC_RESET {
+                        libc::signal(signo, libc::SIG_DFL);
+                    }
+                }
+                if no_tty.load(std::sync::atomic::Ordering::SeqCst) {
+                    let fd = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+                    if fd >= 0 {
+                        libc::ioctl(fd, libc::TIOCNOTTY as _);
+                        libc::close(fd);
+                    }
+                }
+                // The bridge's write end on its descriptor, left open
+                // across the exec: `dup2` onto itself would keep its
+                // close-on-exec flag, so that case clears it instead.
+                let fd = bridge_fd.load(std::sync::atomic::Ordering::SeqCst);
+                if fd >= 0 {
+                    let placed = if fd == bridge::FD {
+                        libc::fcntl(fd, libc::F_SETFD, 0)
+                    } else {
+                        libc::dup2(fd, bridge::FD)
+                    };
+                    if placed < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
     }
 
     /// The command for a marker line: its executable's name only, as an
@@ -361,6 +474,12 @@ impl Command {
         // `bg` are the shell's as for the CLI. One leading its own group is
         // not in the foreground; a process meant to outlive the CLI is not
         // interactive.
+        if self.interactive.get() && self.bridge.get().is_some() {
+            return Err(anyhow!(
+                "command {}: a bridged child leads its own process group, so it cannot be `interactive(True)`",
+                self.describe()
+            ));
+        }
         if self.interactive.get() && self.process_group.get().is_some() {
             return Err(anyhow!(
                 "command {}: `interactive(True)` runs the child in the CLI's own process group, so it cannot take `process_group(...)`; a process meant to outlive the CLI sets its own stdout and stderr instead",
@@ -370,6 +489,7 @@ impl Command {
         // Interactive only where there is a terminal to give it: without one
         // (CI) it runs as any other child, piped and copied.
         let interactive = self.interactive.get() && has_terminal();
+        let bridge_pipe = self.bridge_pipe()?;
         let plan = self.streams(interactive)?;
         let marked = interactive.then(|| {
             let summary = self.summary();
@@ -399,7 +519,16 @@ impl Command {
             cmd.stdout(Stdio::null());
             cmd.stderr(Stdio::null());
         }
+        // The child has its copy of the bridge's write end; this process's
+        // goes, so the read end ends with the child.
+        let bridge_read = bridge_pipe.map(|(read, _write)| read);
+        self.bridge_fd
+            .store(-1, std::sync::atomic::Ordering::SeqCst);
         let (mut child, bound) = match spawned {
+            Ok((child, bound)) if bridge_read.is_some() => {
+                bound.mark_bridged();
+                (child, bound)
+            }
             Ok(spawned) => spawned,
             Err(e) => {
                 if marked.as_ref().is_some_and(|(_, _, suspended)| *suspended) {
@@ -429,7 +558,193 @@ impl Command {
             bound,
             forwarders: RefCell::new(forwarders),
             interactive: RefCell::new(marked),
+            bridged: bridge_read.is_some(),
+            bridge: RefCell::new(bridge_read),
         })
+    }
+
+    /// For a spawn with `bridge()`: a pipe whose write end the child gets on
+    /// [`bridge::FD`] ([`Command::streams`]' closure), both ends closed on
+    /// exec here, and [`bridge::VAR`] naming this process, the descriptor
+    /// and the screen size. Without, the variable a spawn of this command
+    /// set taken back, and no descriptor passed.
+    fn bridge_pipe(&self) -> anyhow::Result<Option<(std::io::PipeReader, std::io::PipeWriter)>> {
+        let mut cmd = self.inner.borrow_mut();
+        let Some((cols, rows)) = self.bridge.get() else {
+            if self.bridge_env.replace(false) {
+                cmd.env_remove(bridge::VAR);
+            }
+            self.bridge_fd
+                .store(-1, std::sync::atomic::Ordering::SeqCst);
+            return Ok(None);
+        };
+        #[cfg(not(unix))]
+        {
+            let _ = (cols, rows, &mut cmd);
+            return Err(anyhow!(
+                "command {}: `bridge()` needs a Unix system",
+                self.describe()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let (read, write) = std::io::pipe()?;
+            cmd.env(
+                bridge::VAR,
+                bridge::offer_value(process::id(), cols, rows, false),
+            );
+            self.bridge_env.set(true);
+            self.bridge_fd
+                .store(write.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+            Ok(Some((read, write)))
+        }
+    }
+
+    /// `exec()`: the terminal given back (a held screen released), what
+    /// stdout and stderr buffer written, and this process replaced by the
+    /// command with the CLI's own stdin, stdout and stderr, an empty signal
+    /// mask, and SIGINT, SIGTERM, SIGHUP, SIGTSTP, SIGQUIT and SIGPIPE at
+    /// their default. Returns only when the exec fails, with this process's
+    /// signal dispositions and mask as they were.
+    #[cfg(unix)]
+    fn exec_replacing(&self) -> anyhow::Error {
+        use std::io::Write;
+        if self.bridge.get().is_some() {
+            return anyhow!(
+                "command {}: `exec()` replaces this process, so it takes no `bridge()`",
+                self.describe()
+            );
+        }
+        crate::engine::std::term::release_all();
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        self.no_tty
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.bridge_fd
+            .store(-1, std::sync::atomic::Ordering::SeqCst);
+        let mut cmd = self.inner.borrow_mut();
+        if self.bridge_env.replace(false) {
+            cmd.env_remove(bridge::VAR);
+        }
+        cmd.stdin(Stdio::inherit());
+        cmd.stdout(Stdio::inherit());
+        cmd.stderr(Stdio::inherit());
+        // SAFETY: reading the current dispositions and this thread's mask
+        // into zeroed values of their types.
+        let (saved, mask) = unsafe {
+            let mut saved: [libc::sigaction; EXEC_RESET.len()] = std::mem::zeroed();
+            for (signo, old) in EXEC_RESET.iter().zip(saved.iter_mut()) {
+                libc::sigaction(*signo, std::ptr::null(), old);
+            }
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
+            (saved, mask)
+        };
+        self.install_pre_exec(&mut cmd);
+        self.exec_reset
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = cmd.exec();
+        self.exec_reset
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(cmd);
+        // SAFETY: putting back exactly what was read above.
+        unsafe {
+            for (signo, old) in EXEC_RESET.iter().zip(saved.iter()) {
+                libc::sigaction(*signo, old, std::ptr::null_mut());
+            }
+            libc::pthread_sigmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
+        }
+        anyhow!("failed to exec command {}: {err}", self.describe())
+    }
+
+    /// `exec()` in a run the TUI shows: the program run as this process's
+    /// child in its process group, with its streams and signal
+    /// dispositions as an exec would leave them, `started` once it runs
+    /// (the record ended, the TUI told), then waited for, and this process
+    /// ended as it ended: its exit code, or the signal that killed it
+    /// raised again. Returns only when the program cannot start, having
+    /// called nothing.
+    #[cfg(unix)]
+    fn hand_over_bridged(&self, started: impl FnOnce()) -> anyhow::Error {
+        use std::io::Write;
+        use std::os::unix::process::ExitStatusExt;
+        if self.bridge.get().is_some() {
+            return anyhow!(
+                "command {}: `exec()` replaces this process, so it takes no `bridge()`",
+                self.describe()
+            );
+        }
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        self.no_tty
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.bridge_fd
+            .store(-1, std::sync::atomic::Ordering::SeqCst);
+        let mut cmd = self.inner.borrow_mut();
+        if self.bridge_env.replace(false) {
+            cmd.env_remove(bridge::VAR);
+        }
+        cmd.stdin(Stdio::inherit());
+        cmd.stdout(Stdio::inherit());
+        cmd.stderr(Stdio::inherit());
+        self.install_pre_exec(&mut cmd);
+        self.exec_reset
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let spawned = cmd.spawn();
+        self.exec_reset
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(cmd);
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) => return anyhow!("failed to exec command {}: {err}", self.describe()),
+        };
+        bridge::set_handed_over(child.id() as i32);
+        started();
+
+        // Its end seen but not reaped (`WNOWAIT`), so its pid stays its own
+        // while the run decides who ends it: the program, or a stop that
+        // is ending it (and the process) already.
+        loop {
+            // SAFETY: waitid fills `info`, zeroed, for this process's child.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                break;
+            }
+        }
+        if !bridge::handed_over_ended() {
+            loop {
+                std::thread::park();
+            }
+        }
+        let status = loop {
+            match child.wait() {
+                Ok(status) => break status,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => std::process::exit(1),
+            }
+        };
+        // Reaped: its pid is free for another process, which nothing may
+        // signal now.
+        bridge::set_handed_over(0);
+        if let Some(signal) = status.signal() {
+            // SAFETY: this process ends here by the program's own signal.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+            std::process::exit(128 + signal);
+        }
+        std::process::exit(status.code().unwrap_or(1));
     }
 
     fn try_status(
@@ -787,6 +1102,100 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         Ok(this)
     }
 
+    /// Spawn the child, an aspect-cli, as a bridged child of this process:
+    /// it reports to it on a pipe of its own (its fd 3, named in
+    /// `ASPECT_BRIDGE` with this process's pid and the screen size `cols` by
+    /// `rows` it shows the run in), which `Child.bridge()` reads, one JSON
+    /// message a line. The child heeds it only as this process's child. It
+    /// leads a process group of its own (`process_group(0)`, unless one was
+    /// given), so a SIGINT to it as a terminal's reaches its run alone; so it
+    /// cannot be `interactive(True)`. Unix only: spawning so elsewhere fails.
+    fn bridge<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = pos)] cols: i32,
+        #[starlark(require = pos)] rows: i32,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
+        let size = |n: i32, what: &str| {
+            u16::try_from(n)
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| anyhow!("bridge(): {what} must be 1 to 65535, got {n}"))
+        };
+        cmd.bridge
+            .set(Some((size(cols, "cols")?, size(rows, "rows")?)));
+        if cmd.process_group.get().is_none() {
+            #[cfg(unix)]
+            cmd.inner.borrow_mut().process_group(0);
+            cmd.process_group.set(Some(0));
+        }
+        Ok(this)
+    }
+
+    /// Replace this process with the command, as a shell's `exec` does (or
+    /// fzf's `become`): a held screen released first, so the terminal is as
+    /// the user's shell left it, what stdout and stderr buffer written, then
+    /// the command run in this process's place with the CLI's own stdin,
+    /// stdout and stderr (the terminal), its arguments, environment and
+    /// directory, no signal blocked and SIGINT, SIGTERM, SIGHUP, SIGTSTP,
+    /// SIGQUIT and SIGPIPE at their default. Nothing after it runs: no
+    /// defer, hook or closing line. A task that keeps history has its
+    /// output files written out and its record ended first, as a run that
+    /// handed over: no exit code, its outcome `replaced` and its closing
+    /// line `replaced by <program> (exec)`. Returns only by failing, when
+    /// the exec does (no such program; the record then running again), or
+    /// for a command with `bridge()`. Unix only.
+    ///
+    /// In a run the TUI shows (a bridged child), the program does not take
+    /// this process's place: it runs as this process's child, in its
+    /// process group, with the same streams and signal dispositions, and
+    /// this process waits for it and exits with its code (or by its
+    /// signal). The TUI's Ctrl+C reaches it as the group's, a SIGTERM to
+    /// this process is passed on to it, and one still running after the
+    /// stop's grace (or a second signal) is killed with what is left in the
+    /// run's process group, the run ending with the signal's code; the
+    /// watch that stops a run once the TUI is gone stops it too (a SIGINT,
+    /// then the same after three seconds).
+    /// Once the program started, the TUI gets the CLI's lines left and
+    /// `replaced` (`bridge::before_exec`); one that fails to start sends
+    /// neither, and the task goes on.
+    fn exec<'v>(
+        this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
+        #[cfg(unix)]
+        {
+            let history = Env::from_eval(eval)?.history.clone();
+            // `exec_replacing` refuses a bridged command before anything.
+            let ending = cmd.bridge.get().is_none();
+            if bridge::accepted().is_some() {
+                let summary = cmd.summary();
+                return Err(cmd.hand_over_bridged(|| {
+                    if ending {
+                        history.end_for_exec(&format!("replaced by {summary} (exec)"));
+                    }
+                    bridge::before_exec();
+                }));
+            }
+            if ending {
+                history.end_for_exec(&format!("replaced by {} (exec)", cmd.summary()));
+            }
+            let err = cmd.exec_replacing();
+            if ending {
+                history.exec_failed();
+            }
+            return Err(err);
+        }
+        #[cfg(not(unix))]
+        let _ = eval;
+        #[cfg(not(unix))]
+        return Err(anyhow!(
+            "command {}: `exec()` needs a Unix system",
+            cmd.describe()
+        ));
+    }
+
     /// Configuration for the child process's standard input (stdin) handle.
     ///
     /// Unset, it is `"null"`, or for a child marked `interactive(True)` on a
@@ -903,6 +1312,158 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     }
 }
 
+/// A bridged child started ahead of need ([`prespawn_bridged`]), until
+/// the TUI takes it ([`adopt_prespawned`]) or it is let go
+/// ([`discard_prespawned`]).
+struct Prespawned {
+    child: process::Child,
+    bridge: std::io::PipeReader,
+    /// Where it waits for its go-ahead ([`bridge::GO_FD`]).
+    go: std::io::PipeWriter,
+}
+
+static PRESPAWNED: std::sync::Mutex<Option<Prespawned>> = std::sync::Mutex::new(None);
+
+/// Start `program` with `args` as a bridged child of this process before it
+/// knows whether it will show the run, so the child's start-up runs beside
+/// its own: in this process's directory and environment, stdin from
+/// `/dev/null`, stdout and stderr piped, the bridge on [`bridge::FD`]
+/// ([`bridge::VAR`] naming a `cols` by `rows` screen), leading a process
+/// group of its own with no controlling terminal, so nothing of it reaches
+/// the terminal. It waits on [`bridge::GO_FD`] before it runs its task or
+/// writes a record: [`adopt_prespawned`] lets it go on,
+/// [`discard_prespawned`] ends it. Once; a second is refused.
+#[cfg(unix)]
+pub fn prespawn_bridged(
+    program: &std::path::Path,
+    args: &[std::ffi::OsString],
+    cols: u16,
+    rows: u16,
+) -> std::io::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let mut slot = PRESPAWNED.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.is_some() {
+        return Err(std::io::Error::other("a child was already started ahead"));
+    }
+    // Both child ends above the descriptors they go to, so placing one
+    // never closes the other.
+    let above = |fd: OwnedFd| -> std::io::Result<OwnedFd> {
+        // SAFETY: F_DUPFD_CLOEXEC of a descriptor this process owns; the
+        // copy is owned once checked.
+        let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        if copy < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+    };
+    let (bridge_read, bridge_write) = std::io::pipe()?;
+    let (go_read, go_write) = std::io::pipe()?;
+    let bridge_write = above(bridge_write.into())?;
+    let go_read = above(go_read.into())?;
+    let (out_fd, go_fd) = (bridge_write.as_raw_fd(), go_read.as_raw_fd());
+    let mut cmd = process::Command::new(program);
+    cmd.args(args)
+        .env(
+            bridge::VAR,
+            bridge::offer_value(process::id(), cols, rows, true),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            let fd = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+            if fd >= 0 {
+                libc::ioctl(fd, libc::TIOCNOTTY as _);
+                libc::close(fd);
+            }
+            if libc::dup2(out_fd, bridge::FD) < 0 || libc::dup2(go_fd, bridge::GO_FD) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    drop((bridge_write, go_read));
+    *slot = Some(Prespawned {
+        child,
+        bridge: bridge_read,
+        go: go_write,
+    });
+    Ok(())
+}
+
+/// The child [`prespawn_bridged`] started, told to go on and bound to
+/// `cancellation` (else as `spawn()` binds by default), as the
+/// `std.process.Child` AXL handles; None when there is none or it was
+/// taken, and None when that token is already cancelled, the child then
+/// ended unseen ([`end_unseen`]) rather than started only to be stopped.
+fn adopt_prespawned(signals: &Arc<Signals>, cancellation: Option<&Token>) -> Option<Child> {
+    use std::io::Write;
+    let taken = PRESPAWNED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()?;
+    let parent = match cancellation {
+        Some(token) => token.inner().clone(),
+        None => signals.default_binding(),
+    };
+    if parent.is_cancelled() {
+        end_unseen(taken);
+        return None;
+    }
+    let Prespawned {
+        child,
+        bridge,
+        mut go,
+    } = taken;
+    let pid = child.id();
+    let bound = children::bind(
+        signals,
+        &parent,
+        pid,
+        Some(pid as i32),
+        children::Kind::Process,
+    );
+    bound.mark_bridged();
+    // A child that already ended (a parse error) reads nothing: no error.
+    let _ = go.write_all(bridge::GO);
+    Some(Child {
+        inner: RefCell::new(Some(child)),
+        bound,
+        forwarders: RefCell::new(vec![]),
+        interactive: RefCell::new(None),
+        bridged: true,
+        bridge: RefCell::new(Some(bridge)),
+    })
+}
+
+/// End the child [`prespawn_bridged`] started, if nobody took it
+/// ([`end_unseen`]). Whether there was one.
+pub fn discard_prespawned() -> bool {
+    let Some(taken) = PRESPAWNED.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        return false;
+    };
+    end_unseen(taken);
+    true
+}
+
+/// End `taken`, a child started ahead that was never told to go on: its
+/// go-ahead pipe closed, so it runs nothing, its group killed, and it
+/// reaped, all without a word.
+fn end_unseen(taken: Prespawned) {
+    let Prespawned {
+        mut child,
+        bridge,
+        go,
+    } = taken;
+    drop((go, bridge));
+    signal::kill(Target::Group(child.id() as i32));
+    let _ = child.wait();
+}
+
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<std.process.Child>")]
 pub struct Child {
@@ -919,6 +1480,12 @@ pub struct Child {
     /// screen: for the line after it, and to take the screen again.
     #[allocative(skip)]
     interactive: RefCell<Option<(String, std::time::Instant, bool)>>,
+    /// Whether it was spawned with `bridge()`.
+    #[allocative(skip)]
+    bridged: bool,
+    /// The bridge's read end, until `bridge()` takes it.
+    #[allocative(skip)]
+    bridge: RefCell<Option<std::io::PipeReader>>,
 }
 
 impl Child {
@@ -930,6 +1497,8 @@ impl Child {
             bound,
             forwarders: RefCell::new(vec![]),
             interactive: RefCell::new(None),
+            bridged: false,
+            bridge: RefCell::new(None),
         }
     }
 
@@ -1108,6 +1677,24 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
         ))?;
 
         Ok(stream::Writable::from(child_stdin))
+    }
+
+    /// The bridge a child spawned with `bridge()` reports on, to read with
+    /// `poller()`: one JSON message a line. Once: a second call fails, as
+    /// does one for a child spawned without it.
+    fn bridge<'v>(this: values::Value<'v>) -> anyhow::Result<stream::Readable> {
+        let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
+        if !child.bridged {
+            return Err(anyhow!(
+                "the child has no bridge: spawn it with `bridge(cols, rows)`"
+            ));
+        }
+        let pipe = child
+            .bridge
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| anyhow!("the child's bridge was already taken"))?;
+        Ok(stream::Readable::from(pipe))
     }
 
     /// Returns the OS-assigned process identifier associated with this child.
@@ -1486,6 +2073,71 @@ t = task(implementation = _impl)
         assert!(err.contains("cannot take `process_group(...)`"), "{err}");
     }
 
+    /// A bridged child gets the bridge's write end on fd 3 and
+    /// `ASPECT_BRIDGE` naming this process, the descriptor and the size; the
+    /// read end is `bridge()`'s, once. A spawn without `bridge()` has
+    /// neither, nor does a reuse of the command after it.
+    #[cfg(unix)]
+    #[test]
+    fn a_bridged_child_writes_on_fd_3() {
+        let script = r#"
+def _impl(ctx):
+    cmd = ctx.std.process.command("sh").args(["-c", 'echo "$ASPECT_BRIDGE" >&3; echo on-3 >&3'])
+    child = cmd.bridge(120, 40).stdout("null").spawn()
+    child.wait()
+    got = child.bridge().read_to_string()
+    want = '{"pid":%d,"fd":3,"cols":120,"rows":40}\non-3\n' % ctx.std.process.id()
+    if got != want:
+        fail("got %r, want %r" % (got, want))
+    plain = ctx.std.process.command("sh").args(["-c", 'test -z "$ASPECT_BRIDGE" && ! { true >&3; } 2>/dev/null']).spawn()
+    if plain.wait().code != 0:
+        fail("a plain child has a bridge")
+    return 0
+
+t = task(implementation = _impl)
+"#;
+        assert_eq!(
+            crate::test::eval(script).run_task(0).expect("runs"),
+            Some(0)
+        );
+        for (body, want) in [
+            (
+                r#"child = ctx.std.process.command("true").spawn()
+    child.wait()
+    child.bridge()"#,
+                "the child has no bridge",
+            ),
+            (
+                r#"child = ctx.std.process.command("true").bridge(80, 24).spawn()
+    child.wait()
+    child.bridge()
+    child.bridge()"#,
+                "already taken",
+            ),
+            (
+                r#"ctx.std.process.command("true").bridge(0, 24)"#,
+                "cols must be 1 to 65535",
+            ),
+            (
+                r#"ctx.std.process.command("/nonexistent/program").exec()"#,
+                "failed to exec command /nonexistent/program",
+            ),
+            (
+                r#"ctx.std.process.command("true").bridge(80, 24).exec()"#,
+                "takes no `bridge()`",
+            ),
+        ] {
+            let script = format!(
+                "def _impl(ctx):\n    {body}\n    return 0\n\nt = task(implementation = _impl)\n"
+            );
+            let err = format!(
+                "{:#}",
+                crate::test::eval(&script).run_task(0).expect_err(want)
+            );
+            assert!(err.contains(want), "{want}: {err}");
+        }
+    }
+
     /// A command spawned twice decides each spawn afresh, its exit polled
     /// with `try_wait` as well as waited.
     #[test]
@@ -1572,6 +2224,10 @@ t = task(implementation = _impl)
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bridge: Cell::new(None),
+            bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
+            bridge_env: Cell::new(false),
+            exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         };
         cmd.inner.borrow_mut().args([
@@ -1603,6 +2259,10 @@ t = task(implementation = _impl)
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bridge: Cell::new(None),
+            bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
+            bridge_env: Cell::new(false),
+            exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         };
         cmd.inner
@@ -1617,6 +2277,138 @@ t = task(implementation = _impl)
         assert!(!err_msg.contains("fake-secret-key"));
     }
 
+    /// A failed `exec()` leaves nothing of itself on the command: its
+    /// signal reset is off again for a later spawn, and a second attempt
+    /// reuses the one closure rather than stacking another.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_exec_leaves_the_command_as_it_was() {
+        let cmd = Command::from_std(
+            process::Command::new("/nonexistent/program___axl_test"),
+            false,
+        );
+        for _ in 0..2 {
+            let err = cmd.exec_replacing().to_string();
+            assert!(err.contains("failed to exec"), "{err}");
+            assert!(!cmd.exec_reset.load(std::sync::atomic::Ordering::SeqCst));
+            assert!(cmd.pre_exec_set.get());
+        }
+        assert!(cmd.try_spawn(&Signals::new(), NoneOr::None).is_err());
+    }
+
+    /// A child started ahead waits for its go-ahead: taken, it gets it and
+    /// reports on its bridge, its stdout and stderr its own, in a group of
+    /// its own; let go instead, it reads the pipe's end, is killed and
+    /// reaped, and nothing is left to take. Taken and interrupted at once,
+    /// it is stopped and waited for as any child; taken with its token
+    /// already cancelled, it is not taken but ended unseen, never told to
+    /// go on. One test, as there is one slot.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_started_ahead_waits_to_be_taken() {
+        use std::io::Read;
+        let sh = std::path::Path::new("/bin/sh");
+        let script = |s: &str| vec![std::ffi::OsString::from("-c"), s.into()];
+        prespawn_bridged(
+            sh,
+            &script(
+                r#"read go <&4; echo "$go $ASPECT_BRIDGE" >&3; echo out; echo err >&2; [ "$(ps -o pgid= -p $$ | tr -d ' ')" = "$$" ] && echo leads >&3"#,
+            ),
+            80,
+            24,
+        )
+        .unwrap();
+        assert!(
+            prespawn_bridged(sh, &script("true"), 80, 24).is_err(),
+            "one at a time"
+        );
+        let signals = Signals::new();
+        let child = adopt_prespawned(&signals, None).expect("the child");
+        assert!(adopt_prespawned(&signals, None).is_none(), "taken once");
+        let mut bridge = String::new();
+        child
+            .bridge
+            .borrow_mut()
+            .take()
+            .unwrap()
+            .read_to_string(&mut bridge)
+            .unwrap();
+        let mut inner = child.inner.borrow_mut().take().unwrap();
+        let (mut out, mut err) = (String::new(), String::new());
+        inner
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        inner
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert!(inner.wait().unwrap().success());
+        let (go, rest) = bridge.split_once(' ').unwrap();
+        assert_eq!(go, "go");
+        let offer = bridge::parse(rest.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            (offer.pid, offer.cols, offer.rows, offer.go),
+            (process::id() as i32, 80, 24, Some(bridge::GO_FD))
+        );
+        assert!(bridge.ends_with("leads\n"), "{bridge}");
+        assert_eq!((out.as_str(), err.as_str()), ("out\n", "err\n"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("ran");
+        prespawn_bridged(
+            sh,
+            &script(&format!(
+                "read go <&4 && echo ran > {}; sleep 30",
+                mark.display()
+            )),
+            80,
+            24,
+        )
+        .unwrap();
+        let pid = PRESPAWNED.lock().unwrap().as_ref().unwrap().child.id();
+        assert!(discard_prespawned());
+        assert!(!discard_prespawned(), "nothing left");
+        assert!(!mark.exists(), "it ran");
+        // SAFETY: a probe of a pid this test started and reaped.
+        assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0, "reaped");
+
+        crate::test::default_sigint();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_runtime = rt.enter();
+        prespawn_bridged(sh, &script("read go <&4 && exec sleep 30"), 80, 24).unwrap();
+        let child = adopt_prespawned(&signals, None).expect("the child");
+        let target = child.target().unwrap().expect("a child going");
+        signal::interrupt(target);
+        let status = child
+            .wait(Some(Duration::from_secs(20)))
+            .unwrap()
+            .expect("stopped within 20s");
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+
+        prespawn_bridged(
+            sh,
+            &script(&format!("read go <&4 && echo ran > {}", mark.display())),
+            80,
+            24,
+        )
+        .unwrap();
+        let pid = PRESPAWNED.lock().unwrap().as_ref().unwrap().child.id();
+        let cancelled = tokio_util::sync::CancellationToken::new();
+        cancelled.cancel();
+        let token = Token::new(cancelled, signals.clone());
+        assert!(adopt_prespawned(&signals, Some(&token)).is_none());
+        assert!(!discard_prespawned(), "ended, not left to take");
+        assert!(!mark.exists(), "it was told to go on");
+        // SAFETY: a probe of a pid this test started and reaped.
+        assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0, "reaped");
+    }
+
     #[test]
     fn describe_excludes_args_and_env_vars() {
         let cmd = Command {
@@ -1626,6 +2418,10 @@ t = task(implementation = _impl)
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
             no_tty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bridge: Cell::new(None),
+            bridge_fd: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
+            bridge_env: Cell::new(false),
+            exec_reset: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pre_exec_set: Cell::new(false),
         };
         cmd.inner

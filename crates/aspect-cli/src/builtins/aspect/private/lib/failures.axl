@@ -569,7 +569,7 @@ def history_id(task_ctx) -> str:
     return task_ctx.task.id if task_ctx.std.history.entry() else ""
 
 def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True) -> list:
-    """The end of a build's console, the same with the Dashboard or without:
+    """The end of a build's console, the same in the TUI or without it:
     a `── Failures (N) ──` rule when anything failed, then an entry for each
     failure Bazel's build events report (`failure_entries`, its heading and
     excerpt `entry_text`'s): a heading (`✗ //pkg:t  Genrule · exit 1`: the

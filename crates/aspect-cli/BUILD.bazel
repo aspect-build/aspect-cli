@@ -175,18 +175,30 @@ rust_test(
     ],
 )
 
+# The TUI from the runtime's side: bridged children, `--tui`, its
+# internal command; and the task history it reads.
 rust_test(
-    name = "history_browse_test",
-    srcs = ["tests/history_browse.rs"] + INTEGRATION_TEST_COMMON_SRCS,
-    crate_root = "tests/history_browse.rs",
-    data = [":aspect-cli"],
+    name = "tui_test",
+    size = "large",
+    srcs = ["tests/tui.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/tui.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
     },
+    # Its pseudo-terminal sessions each run the TUI and a child CLI; run
+    # alone, not beside the rest of //... loading the machine.
+    tags = ["exclusive"],
     deps = [
         "//crates/axl-runtime",
         "@crates//:libc",
+        "@crates//:serde_json",
         "@crates//:tempfile",
+        "@crates//:vt100",
     ],
 )
 
@@ -426,6 +438,7 @@ rust_test(
     deps = [
         "//crates/axl-runtime",
         "@crates//:libc",
+        "@crates//:serde_json",
         "@crates//:tempfile",
     ],
 )

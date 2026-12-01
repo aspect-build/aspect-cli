@@ -1,7 +1,9 @@
 //! `ctx.std.history`: the task history's records of past runs (each entry's
 //! `task.json`; see `engine::task_record`), newest first (`list`, `get`),
 //! how many it keeps (`census`, which reads them all once for `list` to
-//! answer from), a run's kept output read back (`read_output`), and the
+//! answer from), a run's kept output read back (`read_output`), a run as a
+//! command to run it again (`command`, its arguments never handed back)
+//! and those arguments as shown, redacted (`command_line`), and the
 //! current run's entry (`entry`, None for a task that keeps no history)
 //! and links.
 //!
@@ -20,6 +22,7 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
+use starlark::values::list::UnpackList;
 use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{
     self, NoSerialize, ProvidesStaticType, StarlarkValue, Value, starlark_value,
@@ -319,18 +322,21 @@ fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_j
 
 /// Whether a record saying `running` is of a run no longer going (a crash's).
 fn abandoned(dir: &std::path::Path, record: &TaskRecord) -> bool {
+    if record.status != "running" || record.pid == std::process::id() {
+        return false;
+    }
     let written = std::fs::metadata(dir.join(crate::engine::task_record::FILE_NAME))
         .and_then(|m| m.modified())
         .ok();
-    record.status == "running"
-        && record.pid != std::process::id()
-        && !crate::engine::task_record::still_running(record, written)
+    !crate::engine::task_record::still_running(record, written)
 }
 
 /// How a run ended, in a word: `ok`, `failed` (a non-zero exit, not
 /// cancelled), `error` (an error ended it), `cancelled` (a non-zero exit once
 /// the run was cancelled, by the verdict's rule; a cancelled run that exits 0
-/// is `ok`), `running` or `abandoned` (`abandoned`, read by the caller). The
+/// is `ok`), `replaced` (it became another command, `Command.exec()`, whose
+/// exit code it never saw), `running` or `abandoned` (`abandoned`, read by
+/// the caller). The
 /// record stores the raw cancel reading, so this applies its own copy of the
 /// rule (`Outcome::cancelled` applies the runtime's); `aspect history` shows
 /// this one.
@@ -340,6 +346,8 @@ fn outcome_of(record: &TaskRecord, abandoned: bool) -> &'static str {
     }
     if !record.error.is_empty() {
         "error"
+    } else if record.handed_over {
+        "replaced"
     } else if record.exit_code.unwrap_or(0) == 0 {
         "ok"
     } else if record.cancelled {
@@ -376,8 +384,107 @@ fn output_tail(mut file: std::fs::File, max: u64) -> std::io::Result<(Vec<u8>, u
     Ok((bytes, from + start as u64))
 }
 
+/// A run's command line as typed (`argv`, the program first) as arguments to
+/// run it again: without the program; before a `--`, without the flags
+/// `drop` names (`--x` takes `--x`, `--x=…` and `--x:…`; an entry with `=`
+/// only that flag exactly) and the argument after each `drop_with_value`
+/// names written without `=`.
+fn again_args(argv: &[String], drop: &[String], drop_with_value: &[String]) -> Vec<String> {
+    let args = argv.get(1..).unwrap_or_default();
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let dropped = |arg: &str| {
+        drop.iter().any(|d| {
+            if d.contains('=') {
+                arg == d
+            } else {
+                arg == d || arg.starts_with(&format!("{d}=")) || arg.starts_with(&format!("{d}:"))
+            }
+        })
+    };
+    let mut out = vec![];
+    let mut skip = false;
+    for arg in &args[..end] {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if dropped(arg) {
+            skip = drop_with_value.iter().any(|d| d == arg);
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out.extend(args[end..].iter().cloned());
+    out
+}
+
 /// The outcomes `list` filters by.
-const OUTCOMES: &[&str] = &["ok", "failed", "error", "cancelled", "running", "abandoned"];
+const OUTCOMES: &[&str] = &[
+    "ok",
+    "failed",
+    "error",
+    "cancelled",
+    "replaced",
+    "running",
+    "abandoned",
+];
+
+/// The records `list` and `count` keep: of task `kind`, that ended
+/// `outcome`, run on git `branch` and in `workspace` (its root, as
+/// [`workspace_root`] resolves it), each when given, and with `builds` only
+/// those that started Bazel.
+struct RecordFilter {
+    kind: Option<String>,
+    outcome: Option<String>,
+    branch: Option<String>,
+    workspace: Option<String>,
+    builds: bool,
+}
+
+impl RecordFilter {
+    /// The filter, an unknown `outcome` refused.
+    fn new(
+        kind: NoneOr<String>,
+        outcome: NoneOr<String>,
+        branch: NoneOr<String>,
+        workspace: NoneOr<String>,
+        builds: bool,
+    ) -> anyhow::Result<RecordFilter> {
+        let outcome = outcome.into_option();
+        if let Some(o) = &outcome
+            && !OUTCOMES.contains(&o.as_str())
+        {
+            anyhow::bail!(
+                "unknown outcome {o:?}; the outcomes are {}",
+                OUTCOMES.join(", ")
+            );
+        }
+        Ok(RecordFilter {
+            kind: kind.into_option(),
+            outcome,
+            branch: branch.into_option(),
+            workspace: workspace.into_option().map(|w| workspace_root(&w)),
+            builds,
+        })
+    }
+
+    /// Whether `record` is kept, `gone` saying whether it was abandoned.
+    fn keeps(&self, record: &TaskRecord, gone: bool) -> bool {
+        self.kind.as_ref().is_none_or(|k| &record.task.kind == k)
+            && self
+                .outcome
+                .as_ref()
+                .is_none_or(|o| outcome_of(record, gone) == o)
+            && self
+                .branch
+                .as_ref()
+                .is_none_or(|b| record.git.as_ref().and_then(|g| g.branch.as_ref()) == Some(b))
+            && self
+                .workspace
+                .as_ref()
+                .is_none_or(|w| record.workspace.as_ref() == Some(w))
+            && (!self.builds || !record.bazel.is_empty())
+    }
+}
 
 #[starlark_module]
 fn history_methods(registry: &mut MethodsBuilder) {
@@ -395,12 +502,12 @@ fn history_methods(registry: &mut MethodsBuilder) {
 
     /// The records of past runs, newest first: at most `limit` of them, only
     /// those of task `kind`, those that ended `outcome` (`ok`, `failed`,
-    /// `error`, `cancelled`, `running`, `abandoned`), those run on git
-    /// `branch` and those run in `workspace` (a path to its root, resolved as
-    /// `std.env.bazel_root_dir()` gives it: absolute, from the current
-    /// directory, links resolved, no trailing `/`), when given, and with `builds`,
-    /// only those that started Bazel. Each is a dict, as `task.json` has it,
-    /// its command line redacted, with `dir` (the entry's folder), `outcome`,
+    /// `error`, `cancelled`, `replaced`, `running`, `abandoned`), those run
+    /// on git `branch` and those run in `workspace` (a path to its root,
+    /// resolved as `std.env.bazel_root_dir()` gives it: absolute, from the
+    /// current directory, links resolved, no trailing `/`), when given, and
+    /// with `builds`, only those that started Bazel. Each is a dict, as
+    /// `task.json` has it, its command line redacted, with `dir` (the entry's folder), `outcome`,
     /// and each build's `build_events` (its kept stream, for
     /// `bazel.build_events.read`) where its folder has one. The current
     /// run's own record is among them, `running`, when its task keeps a
@@ -416,37 +523,15 @@ fn history_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] builds: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<Value<'v>>> {
-        let workspace = workspace.into_option().map(|w| workspace_root(&w));
+        let filter = RecordFilter::new(kind, outcome, branch, workspace, builds)?;
         let history = RuntimeEnv::from_eval(eval)?.history.clone();
-        let (kind, wanted, branch) = (
-            kind.into_option(),
-            outcome.into_option(),
-            branch.into_option(),
-        );
-        if let Some(o) = &wanted
-            && !OUTCOMES.contains(&o.as_str())
-        {
-            anyhow::bail!(
-                "unknown outcome {o:?}; the outcomes are {}",
-                OUTCOMES.join(", ")
-            );
-        }
         // Whether each record kept is abandoned, read once, so its filter,
         // `status` and `outcome` agree.
         let seen = std::cell::RefCell::new(std::collections::HashMap::new());
         let records = history.records(limit as usize, |dir, r| {
             let gone = abandoned(dir, r);
-            let keep = kind.as_ref().is_none_or(|k| &r.task.kind == k)
-                && wanted.as_ref().is_none_or(|o| outcome_of(r, gone) == o)
-                && branch
-                    .as_ref()
-                    .is_none_or(|b| r.git.as_ref().and_then(|g| g.branch.as_ref()) == Some(b))
-                && workspace
-                    .as_ref()
-                    .is_none_or(|w| r.workspace.as_ref() == Some(w))
-                && (!builds || !r.bazel.is_empty());
             seen.borrow_mut().insert(dir.to_path_buf(), gone);
-            keep
+            filter.keeps(r, gone)
         });
         let seen = seen.into_inner();
         Ok(records
@@ -456,6 +541,29 @@ fn history_methods(registry: &mut MethodsBuilder) {
                 eval.heap().alloc(shown(dir, record, gone))
             })
             .collect())
+    }
+
+    /// How many records `list()` would give with the same filters and no
+    /// limit, counted without making them: from `census()`'s read of the
+    /// history, which it makes when none was made yet (and, as `census()`
+    /// does, a record rewritten since read again).
+    fn count<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = NoneOr::None)] kind: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] outcome: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] branch: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] workspace: NoneOr<String>,
+        #[starlark(require = named, default = false)] builds: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<i32> {
+        let filter = RecordFilter::new(kind, outcome, branch, workspace, builds)?;
+        let scan = RuntimeEnv::from_eval(eval)?.history.scan();
+        let n = scan
+            .records
+            .iter()
+            .filter(|(dir, r)| filter.keeps(r, abandoned(dir, r)))
+            .count();
+        Ok(i32::try_from(n).unwrap_or(i32::MAX))
     }
 
     /// How many runs the history keeps, as a dict: `runs`, those with a
@@ -612,6 +720,37 @@ fn history_methods(registry: &mut MethodsBuilder) {
         ))
     }
 
+    /// The run with task ID `id` (or whose entry's folder is named `id`)
+    /// as a command to run it again: this CLI's own binary with the run's
+    /// arguments as typed, not redacted, which the command never hands back
+    /// (`std.process.Command`, ready for `current_dir`, streams and
+    /// `spawn`). Before a `--` (the CLI's flags, not Bazel's arguments), the
+    /// flags `drop` names are left out (`--x` takes `--x`, `--x=…`, `--x:…`;
+    /// an entry with `=` only that flag exactly), and so is the argument after
+    /// each one `drop_with_value` names, written without `=`. None when the run is not kept, or its
+    /// record's command line was redacted on disk (once its files were
+    /// pruned), as running that would pass the redactions on.
+    fn command<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] id: &str,
+        #[starlark(require = named, default = UnpackList::default())] drop: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] drop_with_value: UnpackList<
+            String,
+        >,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneOr<crate::engine::std::process::Command>> {
+        let history = RuntimeEnv::from_eval(eval)?.history.clone();
+        let Some((_, record)) = history.record(id).filter(|(_, r)| !r.argv_redacted) else {
+            return Ok(NoneOr::None);
+        };
+        let args = again_args(&record.argv, &drop.items, &drop_with_value.items);
+        let mut cmd = std::process::Command::new(std::env::current_exe()?);
+        cmd.args(args);
+        Ok(NoneOr::Other(
+            crate::engine::std::process::Command::from_std(cmd, false),
+        ))
+    }
+
     /// Add a link to this run's record: a results page, say, which a history
     /// list then shows. A link already there is not added twice.
     fn link<'v>(
@@ -649,6 +788,13 @@ mod tests {
             (ended(Some(8), "", true), "cancelled"),
             (ended(Some(0), "", true), "ok"),
             (ended(None, "boom", true), "error"),
+            (
+                TaskRecord {
+                    handed_over: true,
+                    ..ended(None, "", false)
+                },
+                "replaced",
+            ),
         ] {
             assert_eq!(outcome_of(&record, false), want, "{record:?}");
         }
@@ -847,6 +993,77 @@ mod tests {
         let above = top.path().join("above");
         std::os::unix::fs::symlink(&root, &above).unwrap();
         assert_eq!(shown(&format!("{}/e/out.log", above.display())), want);
+    }
+
+    /// A dropped flag with a bare form (`--screen:stay`) takes a value
+    /// only after `=`: the word after it is the command's own, kept; one
+    /// that takes a value apart (`--screen:actions`) takes it along.
+    #[test]
+    fn a_dropped_flag_with_a_bare_form_leaves_the_next_word() {
+        let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let drop = v(&["--screen", "--bridge"]);
+        let with_value = v(&["--screen:actions"]);
+        assert_eq!(
+            super::again_args(
+                &v(&[
+                    "/bin/aspect",
+                    "build",
+                    "--screen:stay",
+                    "//x",
+                    "--screen:stay=failure",
+                    "--screen:actions",
+                    "failed",
+                    "//y"
+                ]),
+                &drop,
+                &with_value,
+            ),
+            v(&["build", "//x", "//y"])
+        );
+    }
+
+    /// A run's arguments to run it again: the program and the dropped
+    /// flags left out before a `--`, Bazel's arguments after it as they
+    /// were.
+    #[test]
+    fn a_runs_arguments_again() {
+        let v = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let drop = v(&["--screen", "--bridge"]);
+        let with_value = v(&["--screen:actions"]);
+        assert_eq!(
+            super::again_args(
+                &v(&[
+                    "/bin/aspect",
+                    "test",
+                    "--screen:actions",
+                    "all",
+                    "--screen",
+                    "//a",
+                    "--",
+                    "--screen"
+                ]),
+                &drop,
+                &with_value,
+            ),
+            v(&["test", "//a", "--", "--screen"])
+        );
+        assert_eq!(
+            super::again_args(
+                &v(&[
+                    "/bin/aspect",
+                    "build",
+                    "--screen",
+                    "--bridge:enabled=true",
+                    "--screen:enabled=false",
+                    "//a"
+                ]),
+                &v(&["--bridge", "--screen:enabled=false"]),
+                &[],
+            ),
+            v(&["build", "--screen", "//a"]),
+            "an exact entry drops that flag alone"
+        );
+        assert_eq!(super::again_args(&[], &drop, &[]), Vec::<String>::new());
     }
 
     /// A long output is read from its first whole line in the limit, a line

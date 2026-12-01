@@ -351,6 +351,11 @@ fn parse_key(bytes: &[u8]) -> (Option<String>, usize) {
         [ESC, ESC, b'[' | b'O', d @ (b'A' | b'B' | b'C' | b'D'), ..] => {
             (Some(format!("alt-{}", arrow(*d))), 4)
         }
+        // Ctrl with ← or →, a word at a time at a prompt; with ↑ or ↓ it is
+        // skipped below.
+        [ESC, b'[', b'1', b';', b'5', d @ (b'C' | b'D'), ..] => {
+            (Some(format!("ctrl-{}", arrow(*d))), 6)
+        }
         // Shift+arrows as other terminals send them: older xterm's
         // `ESC [ 2 <dir>` and `ESC O 2 <dir>`, rxvt's `ESC [ a`…`d`.
         [ESC, b'[' | b'O', b'2', d @ (b'A' | b'B' | b'C' | b'D'), ..] => {
@@ -366,6 +371,7 @@ fn parse_key(bytes: &[u8]) -> (Option<String>, usize) {
         [ESC, b'[', b'4' | b'8', b'~', ..] => named("end", 4),
         [ESC, b'[', b'5', b'~', ..] => named("pageup", 4),
         [ESC, b'[', b'6', b'~', ..] => named("pagedown", 4),
+        [ESC, b'[', b'3', b'~', ..] => named("delete", 4),
         // A mouse report (`mouse(True)`): SGR's `ESC [ < b ; x ; y M` (or
         // `m`, a release), or the legacy `ESC [ M` and three bytes, each
         // offset by 32, from a terminal without SGR ([`mouse_key`]).
@@ -558,9 +564,17 @@ mod tests {
         );
         assert_eq!(k(b"\x1b[5~"), (Some("pageup".into()), 4), "Fn+up on a Mac");
         assert_eq!(k(b"\x1b[Z"), (Some("shift-tab".into()), 3), "Shift+Tab");
+        assert_eq!(k(b"\x1b[1;5D"), (Some("ctrl-left".into()), 6));
+        assert_eq!(
+            k(b"\x1b[1;5B"),
+            (None, 6),
+            "Ctrl+Down is no key of a screen"
+        );
+        assert_eq!(k(b"\x1b[3~x"), (Some("delete".into()), 4));
+        assert_eq!(k(b"\x1b\x7f"), (Some("alt-backspace".into()), 2));
         assert_eq!(k("é".as_bytes()), (Some("é".into()), 2));
         assert_eq!(
-            k(b"\x1b[1;5Cz"),
+            k(b"\x1b[1;6Cz"),
             (None, 6),
             "an unknown sequence is skipped whole"
         );

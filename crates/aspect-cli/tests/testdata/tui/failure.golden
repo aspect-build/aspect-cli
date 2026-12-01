@@ -1,0 +1,30 @@
+ ✗ aspect build · 0s
+┌─ Slowest seen ────────────────────────────────────────────┐┌─ Results ───────────────────────────┐
+│ nothing ran                                               ││ Targets  0 analyzed                 │
+│                                                           ││          0 built, 1 failed          │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+└───────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
+┌─ Console  Failures ✗1  Metrics  Details  Tips ─────────────────────────────────────── following ─┐
+│ INFO: Analyzed 3 targets (12 packages loaded).                                                   │
+│ INFO: Found 3 targets...                                                                         │
+│ src/a.cc:3:1: warning: unused variable                                                           │
+│ Building...                                                                                      │
+│ ERROR: Build did NOT complete successfully                                                       │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Esc runs · q quit · Tab next tab · / find · e filter · PgUp PgDn ⇧↑↓ u d page · ? keys

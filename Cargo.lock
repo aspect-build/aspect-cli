@@ -211,6 +211,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+ "vt100",
 ]
 
 [[package]]

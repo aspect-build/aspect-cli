@@ -35,6 +35,11 @@ use super::task_context::TaskContext;
 
 pub const MAX_TASK_GROUPS: usize = 5;
 
+/// The long flag no task arg may take: `--tui` is the CLI's own, taken
+/// off the command line before Clap sees it, so such an arg could never be
+/// set there.
+pub const RESERVED_LONG: &str = "tui";
+
 pub trait TaskLike<'v> {
     /// Full arg map (CLI-exposed + Custom).
     fn args(&self) -> &SmallMap<String, Arg>;
@@ -51,6 +56,15 @@ pub trait TaskLike<'v> {
     /// Whether a run keeps an entry in the task history (the
     /// `keep_history=` kwarg).
     fn keep_history(&self) -> bool;
+    /// Whether it needs the terminal to itself (the `terminal=` kwarg): it
+    /// prompts, or hands the terminal to a program, so it never runs under
+    /// a screen that holds it.
+    fn terminal(&self) -> bool;
+    /// Whether it is one of the CLI's internal tasks, as registered
+    /// (`TaskMap::insert_internal`): run by the CLI itself, never by name.
+    fn internal(&self) -> bool {
+        false
+    }
     fn group(&self) -> &Vec<String>;
     /// The task kind — the command being run (e.g. `build`, `test`, `lint`),
     /// derived from the snake_case export variable (or the `kind=` kwarg).
@@ -138,15 +152,23 @@ pub struct Task<'v> {
     pub(super) friendly_kind: RefCell<String>,
     pub(super) show_task_options: bool,
     pub(super) keep_history: bool,
+    pub(super) terminal: bool,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
     /// Mutable override store for `ctx.tasks["k"].args.foo = ...`.
     /// Always points to an `Arguments` value on the same heap.
     pub(super) overrides: Value<'v>,
+    /// Registered as one of the CLI's internal tasks ([`TaskLike::internal`]).
+    #[allocative(skip)]
+    pub(super) internal: std::cell::Cell<bool>,
 }
 
 impl<'v> Task<'v> {
+    /// Mark it one of the CLI's internal tasks ([`TaskLike::internal`]).
+    pub fn mark_internal(&self) {
+        self.internal.set(true);
+    }
     pub fn implementation(&self) -> values::Value<'v> {
         self.r#impl
     }
@@ -195,15 +217,20 @@ impl<'v> Task<'v> {
             friendly_kind: RefCell::new(frozen.friendly_kind.clone()),
             show_task_options: frozen.show_task_options,
             keep_history: frozen.keep_history,
+            terminal: frozen.terminal,
             group: frozen.group.clone(),
             kind: RefCell::new(frozen.kind.clone()),
             path: frozen.path.clone(),
             overrides,
+            internal: std::cell::Cell::new(false),
         }
     }
 }
 
 impl<'v> TaskLike<'v> for Task<'v> {
+    fn internal(&self) -> bool {
+        self.internal.get()
+    }
     fn args(&self) -> &SmallMap<String, Arg> {
         &self.args
     }
@@ -221,6 +248,9 @@ impl<'v> TaskLike<'v> for Task<'v> {
     }
     fn keep_history(&self) -> bool {
         self.keep_history
+    }
+    fn terminal(&self) -> bool {
+        self.terminal
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -302,6 +332,7 @@ impl<'v> values::Freeze for Task<'v> {
             friendly_kind: self.friendly_kind.into_inner(),
             show_task_options: self.show_task_options,
             keep_history: self.keep_history,
+            terminal: self.terminal,
             group: self.group,
             kind: self.kind.into_inner(),
             path: self.path,
@@ -321,6 +352,7 @@ pub struct FrozenTask {
     pub(super) friendly_kind: String,
     pub(super) show_task_options: bool,
     pub(super) keep_history: bool,
+    pub(super) terminal: bool,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -372,6 +404,9 @@ impl<'v> TaskLike<'v> for FrozenTask {
     }
     fn keep_history(&self) -> bool {
         self.keep_history
+    }
+    fn terminal(&self) -> bool {
+        self.terminal
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -447,8 +482,9 @@ fn resolve_task_metadata(
 }
 
 /// Build a fresh `Task<'v>` that aliases `base`. The alias shares the base's
-/// `implementation` callable and `show_task_options` setting
-/// (all properties of the shared implementation) and inherits nothing else —
+/// `implementation` callable and its `show_task_options`, `keep_history` and
+/// `terminal` settings (all properties of the shared implementation) and
+/// inherits nothing else:
 /// `kind`, `group`, `summary`, `description`, and `friendly_kind` come from
 /// the alias's own kwargs. An empty `kind` defers naming to `export_as`.
 ///
@@ -503,10 +539,12 @@ fn build_alias<'v>(
         friendly_kind: RefCell::new(friendly_kind),
         show_task_options: base.show_task_options(),
         keep_history: base.keep_history(),
+        terminal: base.terminal(),
         group,
         kind: RefCell::new(kind),
         path: Env::current_script_path(eval)?,
         overrides,
+        internal: std::cell::Cell::new(false),
     })
 }
 
@@ -625,6 +663,10 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///   history`): its record, output and builds' files; default `False`, when the run
     ///   writes nothing there, its builds' logs going to the temp dir. Set it `True` on a
     ///   task whose runs people come back to, as the builtins the builtins README lists do.
+    /// - `terminal`: whether the task needs the terminal to itself: it prompts its user,
+    ///   or hands the terminal to a program it runs (`aspect run`). Such a task never runs
+    ///   as a child of a screen that holds the terminal (the TUI): the TUI gives it the
+    ///   terminal instead. Default `False`.
     ///
     /// ## Traits
     ///
@@ -672,6 +714,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named)] traits: Option<Value<'v>>,
         #[starlark(require = named, default = false)] show_task_options: bool,
         #[starlark(require = named, default = false)] keep_history: bool,
+        #[starlark(require = named, default = false)] terminal: bool,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
         let friendly_kind = resolve_task_metadata("task", &kind, &group.items, friendly_kind)?;
@@ -693,6 +736,14 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
                 return Err(anyhow::anyhow!(
                     "task arg {:?}: `long` override may not contain ':'; \
                      namespaced overrides (e.g. \"feature:flag\") are only valid for feature args",
+                    arg_name,
+                ));
+            }
+            if cli_arg.cli_long(&arg_name).as_deref() == Some(RESERVED_LONG) {
+                return Err(anyhow::anyhow!(
+                    "task arg {:?}: `--{RESERVED_LONG}` is the CLI's own flag, taken off \
+                     the command line before any task sees it; name the arg otherwise \
+                     or give it another `long`",
                     arg_name,
                 ));
             }
@@ -727,10 +778,12 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             friendly_kind: RefCell::new(friendly_kind),
             show_task_options,
             keep_history,
+            terminal,
             group: group.items,
             kind: RefCell::new(kind),
             path: Env::current_script_path(eval)?,
             overrides,
+            internal: std::cell::Cell::new(false),
         })
     }
 }
@@ -815,6 +868,27 @@ kept_alias = kept.alias()
         assert!(!kept("declined"));
         assert!(!kept("plain_alias"));
         assert!(kept("kept_alias"));
+    }
+
+    #[test]
+    fn terminal_defaults_off_and_is_inherited_by_aliases() {
+        let needs = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+prompts = task(implementation = _impl, terminal = True)
+plain_alias = plain.alias()
+prompts_alias = prompts.alias()
+"#,
+            )
+            .with_value(symbol, |v| {
+                super::try_as_task(v).expect("a task").terminal()
+            })
+        };
+        assert!(!needs("plain"));
+        assert!(needs("prompts"));
+        assert!(!needs("plain_alias"));
+        assert!(needs("prompts_alias"));
     }
 
     #[test]
@@ -1128,6 +1202,34 @@ aliased = base.alias(group = ["a", "b", "c", "d", "e", "f"])
 "#,
             "group levels",
         );
+    }
+
+    /// An arg the command line would set as `--tui` fails at load, by
+    /// its name or its `long`; one set only from config, or positional,
+    /// loads.
+    #[test]
+    fn a_task_arg_on_the_tui_flag_fails() {
+        for args in [
+            "{\"tui\": args.boolean()}",
+            "{\"tui\": args.string()}",
+            "{\"watch\": args.boolean(long = \"tui\")}",
+        ] {
+            assert_eval_err_contains(
+                &format!("base = task(implementation = _impl, args = {args})\n"),
+                "`--tui` is the CLI's own flag",
+            );
+        }
+        for args in [
+            "{\"tui\": args.boolean(config_only = True)}",
+            "{\"tui\": args.positional()}",
+            "{\"tui_mode\": args.string()}",
+        ] {
+            eval_snippet(&format!(
+                "base = task(implementation = _impl, args = {args})\n"
+            ))
+            .check()
+            .unwrap_or_else(|e| panic!("{args}: {e}"));
+        }
     }
 
     /// Any `traits` value fails, an empty list included.

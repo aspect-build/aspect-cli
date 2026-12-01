@@ -466,4 +466,5 @@ run = task(
         ),
     } | bazel_flags.args("the build") | bazel_announce.args("the build") | bes_args(),
     implementation = _run_impl,
+    terminal = True,
 )

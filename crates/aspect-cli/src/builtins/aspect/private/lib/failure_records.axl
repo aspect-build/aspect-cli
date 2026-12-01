@@ -152,7 +152,7 @@ def counted_internal(payload) -> bool | None:
     failed finalizing (`failure_detail`'s `ACTION_OUTPUTS_NOT_CREATED`,
     `ACTION_FINALIZATION_FAILURE`), which it counts under the runner its
     spawn ran in; None when it said nothing. Only where not every action's
-    events say it (the Dashboard's `action_split`)."""
+    events say it (the TUI's `action_split`)."""
     category = bes_get(bes_get(payload, "failure_detail", None), "category", None)
     if category == None:
         return None
@@ -293,7 +293,7 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
 
 def collect_event(state: dict, event) -> None:
     """Gather one build event into `state` as the failure summary and the
-    Failures list read it, the same in the plain console, the Dashboard and
+    Failures list read it, the same in the plain console, the TUI and
     the replay test: the invocation's own events (`_INVOCATION_KINDS`; the
     canonical command line, `canonical_command_line`, and the target
     patterns, `patterns`, from their events' ids: those of the event
@@ -624,6 +624,25 @@ def count_spawn(counts: dict, spawn) -> None:
         kinds[was] -= 1
         kinds["ran"] += 1
 
+# The slowest spawns a build keeps (`note_spawn_time`).
+SLOWEST_KEPT = 50
+
+def note_spawn_time(state: dict, spawn) -> None:
+    """Keep `spawn`, from the execution log, among the build's slowest by
+    wall time (its execution's, else its whole time), when it ran, locally
+    or remotely: a cache hit's time is its fetch, not the work, and one that
+    did not execute has none. The `SLOWEST_KEPT` longest are kept."""
+    if bes_get(spawn, "cache_hit", False) or "cache hit" in str(bes_get(spawn, "runner", "") or ""):
+        return
+    metrics = bes_get(spawn, "metrics")
+    ms = bes_get(metrics, "execution_wall_time_ms") or bes_get(metrics, "total_time_ms") or 0
+    if ms <= 0:
+        return
+    timed = state.setdefault("spawn_slowest", [])
+    timed.append((ms, str(bes_get(spawn, "mnemonic", "") or "action"), str(bes_get(spawn, "target_label", "") or "")))
+    if len(timed) > 2 * SLOWEST_KEPT:
+        state["spawn_slowest"] = sorted(timed, key = lambda t: -t[0])[:SLOWEST_KEPT]
+
 def note_log_file(counts: dict, id: int, file) -> None:
     """Keep an execution log file's path by its id where it is under a
     test's logs (`testlogs/`), where a test's spawns' first outputs meet
@@ -926,11 +945,14 @@ failure_records = namespace(
     log_path = _log_path,
     log_paths = log_paths,
     MAX_LOG_BYTES = _MAX_LOG_BYTES,
+    new_counts = new_counts,
     testonly_new_counts = new_counts,
     new_state = new_state,
     testonly_note_blocked = note_blocked,
     testonly_note_event = note_event,
     note_log_file = note_log_file,
+    note_spawn_time = note_spawn_time,
+    SLOWEST_KEPT = SLOWEST_KEPT,
     testonly_output_of = output_of,
     own_labels = _own_labels,
     plain_text = _plain_text,

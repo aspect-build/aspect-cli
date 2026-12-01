@@ -1,0 +1,30 @@
+ ✗ aspect build · 0s
+┌─ Slowest seen ────────────────────────────────────────────┐┌─ Results ───────────────────────────┐
+│ nothing ran                                               ││ Targets  0 analyzed                 │
+│                                                           ││          0 built, 1 failed          │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+│                                                           ││                                     │
+└───────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
+┌─ Console  Failures ✗1 ▹ //pkg:broken ▹ Genrule  Metrics  Details  Tips ──── the end · following ─┐
+│ ── stderr ──                                                                                     │
+│ ERROR: broken                                                                                    │
+│ ── stdout ──                                                                                     │
+│ some out                                                                                         │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Esc back · q quit · ] [ next/prev failure · / find · e filter · PgUp PgDn ⇧↑↓ u d page · ? keys

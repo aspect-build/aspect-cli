@@ -575,6 +575,13 @@ impl History {
             .or_else(|| self.only_run_starting(id))
     }
 
+    /// The task's command line as its record keeps it: the program first,
+    /// each secret flag's value redacted ([`task_record::redact_argv`]).
+    pub fn shown_command_line(&self) -> Vec<String> {
+        let (argv, secret_flags, value_shorts) = &*self.command_line.lock().unwrap();
+        task_record::redact_argv(argv, secret_flags, value_shorts)
+    }
+
     /// The values the task's secret flags were given on its command line.
     fn secret_values(&self) -> Vec<String> {
         let (argv, secret_flags, value_shorts) = &*self.command_line.lock().unwrap();
@@ -636,6 +643,54 @@ impl History {
         {
             prune_records(&self.root, self.retention, current);
         }
+    }
+
+    /// The task is about to become another command (`Command.exec()`),
+    /// whose process this one turns into: its builds summarized, its output
+    /// files written out whole, and its record ended as a run that handed
+    /// over (`handed_over`, no exit code, as the command's own is never
+    /// known here) with `conclusion` saying to what, kept open in case the
+    /// exec fails ([`exec_failed`](Self::exec_failed)); the temp console
+    /// folders not to be kept removed, as the task's end would
+    /// ([`super::temp_console::end`]). Nothing else for a run that keeps no
+    /// record.
+    pub fn end_for_exec(&self, conclusion: &str) {
+        for slot in self.slots.lock().unwrap().iter() {
+            slot.summarize(true);
+        }
+        if let Some(generation) = *self.output.lock().unwrap() {
+            crate::out::flush_output(generation);
+        }
+        // As the task's end would: no end follows an exec that succeeds.
+        super::temp_console::end();
+        let Some(file) = self.task_record.lock().unwrap().clone() else {
+            return;
+        };
+        let duration = file.started().elapsed().unwrap_or_default();
+        file.update(|r| {
+            r.status = "ended".into();
+            r.ended = Some(task_record::timestamp(SystemTime::now()));
+            r.duration_ms = Some(duration.as_millis() as u64);
+            r.exit_code = None;
+            r.handed_over = true;
+            r.conclusion = conclusion.to_owned();
+        });
+    }
+
+    /// The exec [`end_for_exec`](Self::end_for_exec) ended the record for
+    /// failed, so the task goes on: its record running again.
+    pub fn exec_failed(&self) {
+        let Some(file) = self.task_record.lock().unwrap().clone() else {
+            return;
+        };
+        file.update(|r| {
+            r.status = "running".into();
+            r.ended = None;
+            r.duration_ms = None;
+            r.exit_code = None;
+            r.handed_over = false;
+            r.conclusion.clear();
+        });
     }
 
     /// Whether this is the first folder the history could not create, so a

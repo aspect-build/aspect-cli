@@ -84,6 +84,9 @@ pub(crate) struct Stop {
     exited: AtomicBool,
     /// The stop sequence ran to its end.
     finished: AtomicBool,
+    /// A bridged child aspect-cli (`Command.bridge()`), which runs its own
+    /// stop ladder once asked: [`Signals::has_live_bridged`].
+    bridged: AtomicBool,
 }
 
 impl Stop {
@@ -114,6 +117,10 @@ impl Stop {
 
     pub(crate) fn is_bazel(&self) -> bool {
         self.kind == Kind::Bazel
+    }
+
+    pub(crate) fn is_bridged(&self) -> bool {
+        self.bridged.load(Ordering::SeqCst)
     }
 
     /// The backstop's graceful rung for a child the cancel never reached (one
@@ -268,6 +275,12 @@ impl Bound {
         self.stop.exited()
     }
 
+    /// The child is a bridged aspect-cli, which stops itself on its own
+    /// ladder once asked ([`Signals::has_live_bridged`]).
+    pub fn mark_bridged(&self) {
+        self.stop.bridged.store(true, Ordering::SeqCst);
+    }
+
     /// The child has been reaped. Its pid may be reused from here, so nothing
     /// is sent to it alone again; a group it led is still stopped as a whole.
     pub fn mark_exited(&self) {
@@ -297,6 +310,7 @@ pub fn bind(
         signals: signals.clone(),
         exited: AtomicBool::new(false),
         finished: AtomicBool::new(false),
+        bridged: AtomicBool::new(false),
     });
     signals.track(stop.clone());
     if let Ok(handle) = tokio::runtime::Handle::try_current() {

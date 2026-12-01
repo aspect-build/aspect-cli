@@ -30,9 +30,8 @@
 //! by AXL's `ctx.std.io` marked too (neither is ever linked), consecutive
 //! writes as one span ([`append_copy`]), and the task's files remember
 //! where the marked text is in `output.ansi`, a run of lines one span, so
-//! text read back from it in this process ([`output_ansi_since`],
-//! [`output_before_console_ansi`]) is marked again and stays unlinked when
-//! a screen's dump links it.
+//! text read back from it in this process ([`output_ansi_since`]) is
+//! marked again and stays unlinked when a screen's dump links it.
 
 /// `println!` that ignores a failed write (notably a closed pipe), and copies
 /// the line to the task's output as stdout's are ([`copy_std`]).
@@ -162,37 +161,6 @@ impl LogFile {
         let _ = self.file.write_all(&text[..cut]);
         let note = format!("\n... {} stops here: {} MiB\n", self.name, cap >> 20);
         let _ = self.file.write_all(note.as_bytes());
-    }
-
-    /// The newest `max` bytes of the file up to `end`, then `tail`, from
-    /// the start of a line when the cut leaves one, else where no escape or
-    /// character is split; and where they start, `tail` taken to follow
-    /// at `end`.
-    fn newest(&self, end: u64, tail: &[u8], max: u64) -> (u64, Vec<u8>) {
-        use std::io::{Read as _, Seek as _};
-        let want = (end + tail.len() as u64).saturating_sub(max);
-        // A little before the cut, to tell whether it is at a line's start
-        // or inside an escape.
-        let from = want.saturating_sub(32).min(end);
-        let mut text = vec![];
-        let Ok(mut file) = std::fs::File::open(&self.path) else {
-            return (end, vec![]);
-        };
-        if file.seek(std::io::SeekFrom::Start(from)).is_err()
-            || file.take(end - from).read_to_end(&mut text).is_err()
-        {
-            return (end, vec![]);
-        }
-        text.extend_from_slice(tail);
-        let at = (want - from) as usize;
-        let start = if at == 0 || text[at - 1] == b'\n' {
-            at
-        } else if let Some(i) = text[at..].iter().position(|&b| b == b'\n') {
-            at + i + 1
-        } else {
-            safe_start(&text, at)
-        };
-        (from + start as u64, text.split_off(start))
     }
 }
 
@@ -414,15 +382,6 @@ fn append_copy(buf: &mut Vec<u8>, end: &mut Option<usize>, bytes: &[u8], unlinke
     *end = Some(at);
 }
 
-/// Where Bazel's console began in each file, and what of the task's own
-/// unended line was held back then: for [`output_before_console`].
-struct ConsoleStart {
-    plain: u64,
-    ansi: u64,
-    task: Stream,
-    emitted: Style,
-}
-
 /// Where this process copies what it writes to its stdout and stderr: the
 /// task history's `output.log` and `output.ansi`; see [`keep_output`].
 struct OutputLog {
@@ -439,7 +398,6 @@ struct OutputLog {
     console: Stream,
     /// The colour `output.ansi` leaves set.
     emitted: Style,
-    console_start: Option<ConsoleStart>,
     /// Where in `output.ansi` the `unlinked` text is, sorted: the file
     /// keeps no markers, and its readers in this process put them back
     /// ([`with_unlinked`]).
@@ -716,37 +674,11 @@ pub fn output_ansi_path() -> Option<std::path::PathBuf> {
 }
 
 /// [`copy_only`] for Bazel's console as the console forwards it, whole
-/// lines: kept apart from the task's own unended line, and where the first
-/// of it begins is kept, for [`output_before_console`].
+/// lines: kept apart from the task's own unended line.
 pub fn copy_console_output(bytes: &[u8]) {
     if let Ok(mut copies) = OUTPUT.lock() {
         copies.copy(bytes, true, false);
     }
-}
-
-/// What the task wrote before Bazel's console began (all it has written,
-/// when no console has), its unended line included, as `output.log` keeps
-/// it, its newest `max` bytes from a line's start: for a screen taken once
-/// the console is under way to show the task's output from its start
-/// without Bazel's lines twice.
-pub fn output_before_console(max: u64) -> Vec<u8> {
-    before_console(max, false)
-}
-
-/// [`output_before_console`] as `output.ansi` keeps it, with its colour,
-/// its `unlinked` text marked again ([`with_unlinked`]).
-pub fn output_before_console_ansi(max: u64) -> Vec<u8> {
-    before_console(max, true)
-}
-
-fn before_console(max: u64, colour: bool) -> Vec<u8> {
-    let Ok(copies) = OUTPUT.lock() else {
-        return vec![];
-    };
-    copies
-        .log
-        .as_ref()
-        .map_or_else(Vec::new, |log| log.before_console(max, colour))
 }
 
 /// Write what the output files hold back of an unended line: the task that
@@ -779,7 +711,6 @@ impl OutputLog {
             task: Stream::default(),
             console: Stream::default(),
             emitted: Style::default(),
-            console_start: None,
             unlinked: Default::default(),
             unlinked_open: false,
         })
@@ -818,17 +749,8 @@ impl OutputLog {
         }
     }
 
-    /// [`copy_console_output`]'s copy: where the console begins marked
-    /// first, past what the task has written, with its unended line.
+    /// [`copy_console_output`]'s copy, apart from the task's own lines.
     fn push_console(&mut self, bytes: &[u8]) {
-        if self.console_start.is_none() {
-            self.console_start = Some(ConsoleStart {
-                plain: self.plain.written,
-                ansi: self.ansi.written,
-                task: self.task.clone(),
-                emitted: self.emitted,
-            });
-        }
         if !self.full() {
             self.console.pending.extend_from_slice(bytes);
             self.drain(true, false);
@@ -909,30 +831,6 @@ impl OutputLog {
                 .map(|span| tail_at + span.start as u64..tail_at + span.end as u64),
         );
         spans
-    }
-
-    /// [`output_before_console`]'s bytes, or with `colour`
-    /// [`output_before_console_ansi`]'s.
-    fn before_console(&self, max: u64, colour: bool) -> Vec<u8> {
-        let (plain_end, ansi_end, mut task, mut emitted) = match &self.console_start {
-            Some(start) => (start.plain, start.ansi, start.task.clone(), start.emitted),
-            None => (
-                self.plain.written,
-                self.ansi.written,
-                self.task.clone(),
-                self.emitted,
-            ),
-        };
-        let (plain, ansi, unlinked) =
-            render(&task.pending, &mut task.style, &mut emitted, &self.secrets);
-        match colour {
-            false => self.plain.newest(plain_end, &plain, max).1,
-            true => {
-                let (start, text) = self.ansi.newest(ansi_end, &ansi, max);
-                let spans = self.unlinked_spans(ansi_end, ansi_end, &unlinked);
-                with_unlinked(text, start, &spans)
-            }
-        }
     }
 }
 
@@ -1635,7 +1533,7 @@ pub(crate) fn set_unconfigured_link_format(
 /// `ASPECT_FILE_HYPERLINK_FORMAT` when it is a format or `auto`, else
 /// `config` (the `config.json` files' `editor`, [`config_link_format`]);
 /// `None` for `auto`.
-fn unconfigured_link_format(
+pub(crate) fn unconfigured_link_format(
     config: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Option<bazel::console::links::LinkFormat> {
     match env_link_format() {
@@ -1793,30 +1691,6 @@ pub(crate) fn links_written() -> u64 {
 fn print_link_style() -> Option<bazel::console::links::LinkStyle> {
     crate::color::console_supports_color()
         .then(|| bazel::console::links::LinkStyle::of(&crate::theme::of_process()))
-}
-
-/// `line` with its URLs and paths linked as AXL `print()`'s are, but as
-/// OSC 8 links only, no URL written out beside one: for a screen, which
-/// opens a link itself. As it is off a person's terminal; without
-/// `unlinked`'s markers either way.
-pub(crate) fn linked_for_screen(line: &str) -> String {
-    static LINKER: std::sync::LazyLock<Option<std::sync::Mutex<bazel::console::links::Linker>>> =
-        std::sync::LazyLock::new(|| {
-            let base = std::env::current_dir().ok()?;
-            Some(std::sync::Mutex::new(
-                bazel::console::links::Linker::new(vec![base])
-                    .with_files(bazel::console::links::FileLinks::none().written(false)),
-            ))
-        });
-    match LINKER.as_ref().and_then(|l| l.lock().ok()) {
-        Some(mut linker) if terminal_links() => {
-            linker.set_format(link_format());
-            String::from_utf8(linker.link_written(line.as_bytes()))
-                .unwrap_or_else(|_| line.to_string())
-        }
-        _ => String::from_utf8_lossy(&bazel::console::links::strip_unlinked(line.as_bytes()))
-            .into_owned(),
-    }
 }
 
 /// `line` with its URLs and paths linked as AXL `print()`'s are, for a line
@@ -2643,40 +2517,5 @@ mod output_log_tests {
         copies.copy(b"second\n", false, false);
         assert_eq!(files(&first).0, "banner\nfirst\nconclusion\n");
         assert_eq!(files(&second).0, "-> Running second\nsecond\n");
-    }
-
-    /// What the task wrote before Bazel's console began, its unended line
-    /// included, and none of the console; all of it with no console.
-    #[test]
-    fn the_output_before_the_console() {
-        let (_dir, mut log) = open_log(&[]);
-        let coloured: &[u8] = b"\x1b[32mone\x1b[0m\ntwo, unended";
-        log.push(coloured);
-        assert_eq!(log.before_console(1 << 20, false), b"one\ntwo, unended");
-        assert_eq!(log.before_console(1 << 20, true), coloured);
-        log.push_console(b"INFO: from bazel\n");
-        log.push(b" and ended\n");
-        assert_eq!(log.before_console(1 << 20, false), b"one\ntwo, unended");
-        assert_eq!(log.before_console(1 << 20, true), coloured);
-        assert_eq!(log.before_console(7, false), b"unended", "its newest bytes");
-        assert_eq!(
-            log.before_console(18, true),
-            b"two, unended",
-            "from a line's start"
-        );
-    }
-
-    /// A cut at a line's start keeps that line; with no line's start, it
-    /// splits no escape and no character.
-    #[test]
-    fn the_newest_output_is_cut_cleanly() {
-        let (_dir, mut log) = open_log(&[]);
-        log.push(b"aaaa\nbbbb\n");
-        assert_eq!(log.before_console(5, false), b"bbbb\n");
-        let (_dir, mut log) = open_log(&[]);
-        log.push("\x1b[31mxyz\x1b[0mé".as_bytes());
-        log.flush();
-        assert_eq!(log.before_console(10, true), "xyz\x1b[0mé".as_bytes());
-        assert_eq!(log.before_console(1, true), b"");
     }
 }

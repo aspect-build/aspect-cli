@@ -13,10 +13,10 @@
 //! the screen: the CLI's own output (its lines, `print()`, diagnostics, the
 //! AXL streams, the build console) is routed to it ([`capture::ROUTER`]),
 //! and what else reaches fds 1 and 2 (a stray writer, a child that
-//! inherited them) is captured. `screen.output()` hands both to the
-//! feature, and `release()` puts the terminal back and writes them to the
-//! scrollback (the newest 8 MiB of each stream, or the task's `output.ansi`
-//! dumped), so what was printed while the screen was up is not lost.
+//! inherited them) is captured. `release()` puts the terminal back and
+//! writes them to the scrollback (the newest 8 MiB of each stream, or, given
+//! back by the runtime, the task's `output.ansi` dumped), so what was printed
+//! while the screen was up is not lost.
 //!
 //! One screen at a time, process-wide. [`release_all`] restores a screen
 //! still held when the CLI's run returns and on its forced exit; a panic
@@ -67,15 +67,13 @@ use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{self, NoSerialize, ProvidesStaticType, ValueLike, starlark_value};
 
 use capture::{
-    MAX_CAPTURED_BYTES, Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured,
-    same_file,
+    Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured, same_file,
 };
 use crash::{CRASH, install_panic_hook, remember_for_crash};
 use dump::{
-    DUMP_LINES, DUMP_WRITTEN, DUMPED, dump_output, dump_output_turned, dump_ready,
-    older_lines_note, set_dump_mark,
+    DUMP_LINES, DUMP_WRITTEN, dump_output_turned, dump_ready, older_lines_note, set_dump_mark,
 };
-use fd::{hung_up, in_foreground, size_of, tty_readable};
+use fd::{drain_output, hung_up, in_foreground, size_of, tty_readable};
 use keys::{KEY_SLICE, Keys};
 use replies::{
     BACKGROUND_WAIT, WHEEL, WHEEL_ASKED, WHEEL_KEYS_OFF, WHEEL_KEYS_ON, WHEEL_UNTOUCHED,
@@ -161,8 +159,6 @@ struct Held {
     /// screen back, so two interactive children at once share one suspend.
     suspends: usize,
     capture: Arc<Feed>,
-    /// What the task wrote before Bazel's console began, for `earlier()`.
-    earlier: Vec<u8>,
     keys: Keys,
 }
 
@@ -171,7 +167,7 @@ const FALLBACK_SIZE: (i32, i32) = (80, 24);
 
 /// The controlling terminal's size, held or not; None without one, or,
 /// unheld, while this process is in the background.
-fn terminal_size() -> Option<(i32, i32)> {
+pub fn terminal_size() -> Option<(i32, i32)> {
     if let Some(h) = HELD.lock().unwrap().as_ref() {
         return size_of(h.tty.as_raw_fd());
     }
@@ -239,9 +235,6 @@ fn take() -> anyhow::Result<u64> {
         )));
     }
     let capture = Arc::new(Feed::default());
-    // The screen shows the task's output from its start: what it wrote
-    // before Bazel's console began, handed over apart (`earlier()`).
-    let earlier = crate::out::output_before_console_ansi(MAX_CAPTURED_BYTES as u64);
     let forget_tty = || {
         mark_captured(None);
         crate::out::set_capture_copies(false);
@@ -308,7 +301,6 @@ fn take() -> anyhow::Result<u64> {
         suspended: false,
         suspends: 0,
         capture,
-        earlier,
         keys: Keys {
             pending: typed,
             ..Keys::default()
@@ -349,7 +341,7 @@ pub fn release_all() -> bool {
 
 /// Give a held screen back for a while, for something that needs
 /// the real terminal (a prompt reading stdin, an interactive child): the
-/// task's output so far dumped to it ([`dump_output`]) and stdout's captured
+/// task's output so far dumped to it ([`dump_output_turned`]) and stdout's captured
 /// lines to a stdout that is not the terminal, the main screen (the screen's
 /// own cleared first), its modes and stdout and stderr back, the capture's
 /// copies stopped, and no answer to its own queries or key typed for it left
@@ -389,9 +381,7 @@ pub(crate) fn suspend() -> bool {
         h.suspended = true;
     }
     let held = moving.holds(2);
-    if dump_output_turned(DUMP_LINES, &older_lines_note(), held) {
-        DUMPED.store(true, Ordering::SeqCst);
-    }
+    dump_output_turned(DUMP_LINES, &older_lines_note(), held);
     drop(moving);
     // After the dump: what a child still writes into a capture comes after
     // it. Stdout's lines go to a stdout that is not the terminal, as on a
@@ -406,29 +396,6 @@ pub(crate) fn suspend() -> bool {
         r.finish(false);
     }
     true
-}
-
-/// `bytes` (output.ansi's, which keeps colour, not links, its `unlinked`
-/// text marked) with their links made again as the CLI's own lines make
-/// them, as OSC 8 links only: a screen opens a link itself, so no URL is
-/// written out beside it, even where the terminal shows them as text.
-/// Without the marks either way.
-fn relinked(bytes: &[u8]) -> Vec<u8> {
-    if !crate::out::terminal_links() {
-        return bazel::console::links::strip_unlinked(bytes).into_owned();
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len() + 64);
-    for line in text.split_inclusive('\n') {
-        match line.strip_suffix('\n') {
-            Some(body) => {
-                out.push_str(&crate::out::linked_for_screen(body));
-                out.push('\n');
-            }
-            None => out.push_str(&crate::out::linked_for_screen(line)),
-        }
-    }
-    out.into_bytes()
 }
 
 /// Ctrl+Z (SIGTSTP) while a screen holds the terminal: the screen is given
@@ -564,7 +531,7 @@ pub(crate) fn resume() {
 }
 
 /// [`release_all`] for `held`: the task's output since the screen was
-/// taken written from `output.ansi` ([`dump_output`]) when there is one to
+/// taken written from `output.ansi` ([`dump_output_turned`]) when there is one to
 /// write, else what was captured replayed. Whether one was held.
 fn release_dumping(held: Option<Held>, order: &mut Order) -> bool {
     let was = held.is_some();
@@ -589,7 +556,7 @@ fn release_dumping(held: Option<Held>, order: &mut Order) -> bool {
 ///
 /// With `dump` (its newest lines, and the line saying how many older ones
 /// it left out), the task's output since the screen was taken is dumped
-/// ([`dump_output`]) right after the main screen comes back, before any
+/// ([`dump_output_turned`]) right after the main screen comes back, before any
 /// replay, with `order` and every target giving the descriptors back took
 /// still held: no line written meanwhile shows both live and in the dump,
 /// nor before it. A target given up on there (a writer stalled on it) is
@@ -615,15 +582,18 @@ fn release(
     let _ = held.tty.write_all(wheel_restore());
     let _ = held.tty.flush();
     WHEEL.store(WHEEL_UNTOUCHED, Ordering::SeqCst);
-    // Keys typed but never read go too: the shell would run them.
-    let _ = termios::tcsetattr(&held.tty, SetArg::TCSAFLUSH, &held.saved_termios);
+    // The mouse off reaches the terminal before unread input is dropped, so
+    // no report it sent before then is left for the shell; bounded, since a
+    // terminal that hung up (its window closed) never drains. Keys typed but
+    // never read go too: the shell would run them.
+    drain_output(held.tty.as_raw_fd(), RELEASE_DRAIN);
+    let _ = termios::tcflush(&held.tty, termios::FlushArg::TCIFLUSH);
+    let _ = termios::tcsetattr(&held.tty, SetArg::TCSANOW, &held.saved_termios);
     CRASH.store(std::ptr::null_mut(), Ordering::SeqCst);
     mark_captured(None);
     let all_held = moving.holds(2);
-    if let Some((max_lines, older)) = dump
-        && dump_output_turned(max_lines, older, all_held)
-    {
-        DUMPED.store(true, Ordering::SeqCst);
+    if let Some((max_lines, older)) = dump {
+        dump_output_turned(max_lines, older, all_held);
     }
     drop(moving);
     let one_file = match (&held.stdout, &held.stderr) {
@@ -650,6 +620,10 @@ fn release(
     }
     held.capture.drain().colours
 }
+
+/// The longest `release` waits for the terminal to send what it wrote
+/// ([`drain_output`]) before it drops unread input and sets the modes.
+const RELEASE_DRAIN: Duration = Duration::from_millis(100);
 
 /// What takes the terminal for the screen: the alternate screen
 /// (`?1049h`), no wrapping (`?7l`), the cursor hidden (`?25l`), bracketed
@@ -690,9 +664,9 @@ fn synchronized(frame: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a feed drained, as `[line, links, coloured]` a line: what
-/// `screen.output()` and `screen.earlier()` hand out.
-fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
+/// What a feed drained, as `[line, links, coloured, seq]` a line: what a
+/// bridged child's `ctx.std.bridge.cli_lines()` hands out.
+pub(crate) fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
     serde_json::json!(
         got.lines
             .into_iter()
@@ -730,9 +704,8 @@ fn generation_of(this: values::Value) -> anyhow::Result<u64> {
 #[starlark_module]
 pub(crate) fn register_globals(globals: &mut GlobalsBuilder) {
     /// The most lines a screen's dump writes when the runtime writes it (a
-    /// suspend, a release at exit) and `dump_output`'s default: a screen
-    /// that keeps its own log keeps as many, so the dump and the screen
-    /// show the same lines.
+    /// suspend, a release at exit): a screen that keeps its own log keeps
+    /// as many, so the dump and the screen show the same lines.
     const dump_lines: i32 = DUMP_LINES as i32;
 
     /// How many cells a terminal draws `text` in: a wide character (`✅`,
@@ -779,48 +752,7 @@ fn term_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(terminal_size()))
     }
 
-    /// Write to stderr, once a screen is given back, the task's
-    /// output since it was taken, as the task's `output.ansi` keeps it
-    /// (redacted, its colour kept, its links made again): the scrollback a
-    /// run without the screen would have. Its newest `max_lines`, after a
-    /// line `older` gives (`{n}` the count left out). Written in chunks, no
-    /// child's stderr lines between them, and given up after 2s of stderr
-    /// taking nothing; not copied to the output files, which hold it. Whether it wrote: once
-    /// per screen, never without the task's files (the history off), when
-    /// the screen's own lines are the fallback; true too when the screen's
-    /// `release(dump_lines = …)`, or a suspend still in force, wrote it.
-    fn dump_output<'v>(
-        #[allow(unused)] this: values::Value<'v>,
-        #[starlark(require = named, default = DUMP_LINES as i32)] max_lines: i32,
-        #[starlark(require = named, default = "")] older: &str,
-    ) -> anyhow::Result<bool> {
-        Ok(dump_output(max_lines.max(1) as usize, older))
-    }
-
-    /// Keep `text` in the task's output files (`output.log`, `output.ansi`)
-    /// without writing it on a screen: for a line the terminal alone shows,
-    /// written while a screen holds it, which the scrollback the screen
-    /// leaves (`dump_output`) then has in its place. With the screen given
-    /// back (a prompt), or none, it is written to stderr too, without
-    /// `unlinked`'s markers, which its copy keeps. Decided, written and
-    /// copied under stderr's turn, which every screen switch holds: the copy
-    /// lands on the side of a dump that matches where the text went.
-    fn keep_output<'v>(
-        #[allow(unused)] this: values::Value<'v>,
-        #[starlark(require = pos)] text: &str,
-    ) -> anyhow::Result<NoneType> {
-        let _turn = axl_types::terminal::turn(2);
-        if !ROUTER.is_set() {
-            use std::io::Write as _;
-            let shown = bazel::console::links::strip_unlinked(text.as_bytes());
-            let _ = std::io::stderr().write_all(&shown);
-            axl_types::terminal::wrote(2, &shown);
-        }
-        crate::out::copy_only(text.as_bytes());
-        Ok(NoneType)
-    }
-
-    /// How many URLs the scrollback a screen left (`dump_output`) has
+    /// How many URLs the scrollback a screen left (its dump) has
     /// written out beside its links, as a terminal that shows no link (the
     /// macOS Terminal) has them: a build's console wrote none out while the
     /// screen held the terminal. 0 elsewhere.
@@ -901,23 +833,23 @@ fn screen_methods(registry: &mut MethodsBuilder) {
 
     /// The next key typed, by name, waiting up to `timeout_ms` (default 0,
     /// not at all); None when none was, or the terminal is gone (closed, a
-    /// hangup, which the task's cancellation says). A printable character is itself;
-    /// otherwise `up`, `down`, `left`, `right`, `shift-up`, `shift-down`,
-    /// `shift-left`, `shift-right`, `alt-up`, `alt-down`, `alt-left`,
-    /// `alt-right` (xterm's Alt, or Option as Meta), `pageup`, `pagedown`,
-    /// `home`, `end`, `enter`, `tab`, `shift-tab`, `backspace`, `esc`,
-    /// `ctrl-<letter>`,
-    /// `alt-<key>` (where the terminal sends Alt as Meta, and for an Esc
-    /// typed just before a key), `alt-backspace`, `paste:<text>` (pasted text: bracketed
-    /// paste is on while the screen is held; a long paste comes as several,
-    /// the last maybe empty), `wheel-up` and
-    /// `wheel-down` (the mouse's wheel, once `mouse(True)`), and its left
-    /// button's `mouse-press:<col>:<row>`, `mouse-move:<col>:<row>` (the
-    /// pointer moved, no button held), `mouse-drag:<col>:<row>` (moved
-    /// while held) and `mouse-release:<col>:<row>`, from 0 at the top left
-    /// (its other buttons are skipped), or `ctrl-@`,
-    /// `ctrl-\`, `ctrl-]`, `ctrl-^`, `ctrl-_`. A key it does not
-    /// know (a function key) is skipped. With `reading`, the wait is the
+    /// hangup, which the task's cancellation says). A printable character
+    /// is itself; otherwise `up`, `down`, `left`, `right`, `shift-up`,
+    /// `shift-down`, `shift-left`, `shift-right`, `alt-up`, `alt-down`,
+    /// `alt-left`, `alt-right` (xterm's Alt, or Option as Meta),
+    /// `ctrl-left`, `ctrl-right` (Ctrl with ↑ or ↓ is skipped), `pageup`,
+    /// `pagedown`, `home`, `end`, `enter`, `tab`, `shift-tab`, `backspace`,
+    /// `delete`, `esc`, `ctrl-<letter>`, `alt-<key>` (where the terminal
+    /// sends Alt as Meta, and for an Esc typed just before a key),
+    /// `alt-backspace`, `paste:<text>` (pasted text: bracketed paste is on
+    /// while the screen is held; a long paste comes as several, the last
+    /// maybe empty), `wheel-up` and `wheel-down` (the mouse's wheel, once
+    /// `mouse(True)`), and its left button's `mouse-press:<col>:<row>`,
+    /// `mouse-move:<col>:<row>` (the pointer moved, no button held),
+    /// `mouse-drag:<col>:<row>` (moved while held) and
+    /// `mouse-release:<col>:<row>`, from 0 at the top left (its other
+    /// buttons are skipped), or `ctrl-@`, `ctrl-\`, `ctrl-]`, `ctrl-^`,
+    /// `ctrl-_`. A key it does not know (a function key) is skipped. With `reading`, the wait is the
     /// screen held up for its reader (a finished screen, nothing left to
     /// do but read it): the task's recorded duration and its closing line
     /// leave it out ([`reader_wait`]). Any other wait, a screen polling keys
@@ -959,38 +891,6 @@ fn screen_methods(registry: &mut MethodsBuilder) {
         }
     }
 
-    /// The lines the process wrote to its stdout and stderr since the last
-    /// call, each as `[line, links, coloured, seq]`: `line` with its escape
-    /// sequences stripped, `links` its OSC 8 links (`print()` links URLs and
-    /// paths) as `[start, end, url]` by character, as `output_feed()` gives
-    /// a build's, `coloured` the same text with its colour kept, and `seq`
-    /// its place in the order lines arrived, counted with `output_feed()`'s
-    /// `seqs`, so a screen showing both keeps that order. The CLI's own
-    /// lines, `print()` and diagnostics, which `release()` also writes to
-    /// the scrollback.
-    fn output<'v>(
-        this: values::Value<'v>,
-        heap: values::Heap<'v>,
-    ) -> anyhow::Result<values::Value<'v>> {
-        let got = with_held(this, |h| Ok(h.capture.drain()))?;
-        Ok(heap.alloc(lines_linked_and_coloured(got)))
-    }
-
-    /// What the task wrote before Bazel's console began, as `[line, links,
-    /// coloured, seq]` like `output()`, its links made again (the banner's URL
-    /// among them): for a screen that shows the task's output from its
-    /// start, before any of Bazel's lines. Once: a second call gives none.
-    fn earlier<'v>(
-        this: values::Value<'v>,
-        heap: values::Heap<'v>,
-    ) -> anyhow::Result<values::Value<'v>> {
-        let bytes = with_held(this, |h| Ok(std::mem::take(&mut h.earlier)))?;
-        let feed = Feed::default();
-        feed.write(Source::Stderr, &relinked(&bytes));
-        feed.finish(Source::Stderr);
-        Ok(heap.alloc(lines_linked_and_coloured(feed.drain())))
-    }
-
     /// Give the terminal back: its modes, the main screen, and the process's
     /// stdout and stderr, to which everything captured is then written:
     /// stderr's only with `replay_stderr`, for a screen that writes what it
@@ -998,16 +898,9 @@ fn screen_methods(registry: &mut MethodsBuilder) {
     /// too only where stdout is not the terminal, and the lines the
     /// captures still held as they stopped are returned, with their colour,
     /// for the screen to add. A no-op once released, returning none.
-    ///
-    /// With `dump_lines` above 0, the scrollback (`dump_output`, its newest
-    /// `dump_lines` after the line `older` gives) is written as part of the
-    /// release, nothing else written between the main screen coming back
-    /// and it; a later `dump_output` then says it was written.
     fn release<'v>(
         this: values::Value<'v>,
         #[starlark(require = named, default = true)] replay_stderr: bool,
-        #[starlark(require = named, default = 0)] dump_lines: i32,
-        #[starlark(require = named, default = "")] older: &str,
     ) -> anyhow::Result<Vec<String>> {
         let generation = generation_of(this)?;
         // No forwarder writes while the screen goes and its capture is
@@ -1017,8 +910,7 @@ fn screen_methods(registry: &mut MethodsBuilder) {
         if held.as_ref().is_some_and(|h| h.generation == generation) {
             let mine = held.take();
             drop(held);
-            let dump = (dump_lines > 0 && dump_ready()).then_some((dump_lines as usize, older));
-            return Ok(release(mine, replay_stderr, dump, &mut order));
+            return Ok(release(mine, replay_stderr, None, &mut order));
         }
         Ok(vec![])
     }
@@ -1117,6 +1009,19 @@ fn screen_methods(registry: &mut MethodsBuilder) {
             let set = if enabled { MOUSE_ON } else { MOUSE_OFF };
             gone_is_fine(h.tty.write_all(set).and_then(|()| h.tty.flush()))
         })
+    }
+
+    /// Whether a paste is still coming: its start read, its end not yet, so
+    /// more `paste:` keys follow; False once it has ended, or the screen no
+    /// longer holds the terminal.
+    #[starlark(attribute)]
+    fn pasting<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
+        let generation = generation_of(this)?;
+        Ok(HELD
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| h.generation == generation && h.keys.in_paste))
     }
 
     /// Whether this screen still holds the terminal.

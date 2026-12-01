@@ -2,7 +2,7 @@
 
 Recorded Bazel output for every failure shape the Failures summary has to handle, on Bazel
 **7.7.3, 8.9.0 and 9.3.3**. `aspect dev test-failure-replay` feeds each recording through the
-failure summary and the Dashboard's Failures tab and compares the result with `<ver>.golden`
+failure summary and the Failures tab of the TUI's run view and compares the result with `<ver>.golden`
 (`--update` rewrites them; `--case=<name>` replays one case). The replay needs no Bazel.
 
 ## Refreshing

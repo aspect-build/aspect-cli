@@ -2,7 +2,7 @@
 when it started (in local time, `when`; a record's stamps are UTC) and how
 long it took, its command line and its parts (`command_parts`), a line of
 it for a list (`list_lines`) and the whole of it (`show_lines`), for
-`aspect history` and the Dashboard's History screen.
+`aspect history` and the TUI's runs list.
 """
 
 load("@std//time.axl", "local_offset_s")
@@ -120,9 +120,29 @@ def took(record) -> str:
     return duration(ms) if ms != None else ""
 
 def command(record) -> str:
-    """A run's command line, redacted, without the program."""
+    """A run's command line, redacted, without the program (`_shown_args`)."""
+    return " ".join(["aspect"] + _shown_args(record)) if record.get("argv", []) else ""
+
+def _shown_args(record) -> list:
+    """A run's arguments as shown: without the program, or a `--task:id`
+    naming the run's own ID (`--task:id=<id>` or `--task:id <id>`), which
+    says nothing the record's ID does not."""
     argv = record.get("argv", [])
-    return " ".join(["aspect"] + argv[1:]) if argv else ""
+    if not argv:
+        return []
+    args = argv[1:]
+    end = args.index("--") if "--" in args else len(args)
+    own = record.get("task", {}).get("id", "")
+    kept = []
+    skip = False
+    for i, arg in enumerate(args[:end]):
+        if skip:
+            skip = False
+        elif own and arg == "--task:id" and i + 1 < end and args[i + 1] == own:
+            skip = True
+        elif not own or arg != "--task:id=" + own:
+            kept.append(arg)
+    return kept + args[end:]
 
 def task_name(record) -> str:
     """`<group> <kind>`, as typed."""
@@ -134,8 +154,8 @@ def command_parts(record) -> tuple:
     redacted, in two: the task as typed and the patterns its builds were
     given (`bazel[].patterns`), each once, in order; then every other word,
     in order (its flags and their values). A run that started no build is
-    all label."""
-    words = record.get("argv", [])[1:]
+    all label. As `command` shows it (`_shown_args`)."""
+    words = _shown_args(record)
     if not record.get("bazel"):
         return (" ".join(words), [])
     path = len([w for w in task_name(record).split(" ") if w])
@@ -215,8 +235,8 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
     lines = [
         "Task      %s (%s)" % (task_name(record), task.get("name", "")),
         "ID        %s" % task.get("id", ""),
-        "Command   %s" % command(record),
     ]
+    lines.append("Command   %s" % command(record))
     ended = [outcome(record)]
     if took(record):
         ended.append(took(record))

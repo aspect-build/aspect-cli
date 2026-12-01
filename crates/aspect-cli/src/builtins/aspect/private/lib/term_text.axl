@@ -1,6 +1,6 @@
 """Text for a terminal: the cells it takes (`text_width`, `fit`), the rows
 it wraps to (`wrap_line`, `wrap_words`), escape sequences, links, colours by
-role, and counts as the Dashboard and the failure summary write them."""
+role, and counts as the TUI and the failure summary write them."""
 
 load("@std//theme.axl", "theme")
 

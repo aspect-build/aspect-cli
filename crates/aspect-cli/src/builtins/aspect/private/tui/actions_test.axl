@@ -1,0 +1,1097 @@
+"""Tests for the TUI's actions (`actions.axl`): the bar, the
+Actions rows and Metrics, one unit throughout, against real builds' counts.
+
+Run with:
+  aspect dev test-tui-actions
+"""
+
+load("@std//theme.axl", "theme")
+load("./actions.axl", "screen_actions")
+load("./keys.axl", "screen_keys")
+load("./render.axl", "screen_render")
+load("./runs.axl", "screen_runs")
+load("./testing.axl", "screen_testing")
+load("../lib/failure_records.axl", "failure_records")
+load("../lib/term_text.axl", "term_text")
+load("../lib/test_theme.axl", "test_theme")
+
+action_bar = screen_actions.testonly_action_bar
+bar_label = screen_actions.testonly_bar_label
+action_counts = screen_actions.action_counts
+action_parts = screen_actions.testonly_action_parts
+action_results = screen_actions.action_results
+action_split = screen_actions.action_split
+actions_text = screen_actions.actions_text
+evaluated_count = screen_actions.evaluated_count
+rate_text = screen_actions.rate_text
+evaluated_text = screen_actions.evaluated_text
+analysing = screen_actions.testonly_analysing
+bep_progress = failure_records.testonly_bep_progress
+build_progress = screen_actions.testonly_build_progress
+count_event = failure_records.testonly_count_event
+count_spawn = failure_records.count_spawn
+fold_build = screen_runs.fold_build
+help_rows = screen_keys.help_rows
+on_key = screen_keys.on_key
+hit_count = screen_actions.testonly_hit_count
+hit_percent = screen_actions.testonly_hit_percent
+metrics_lines = screen_render.testonly_metrics_lines
+new_counts = failure_records.testonly_new_counts
+note_event = failure_records.testonly_note_event
+note_log_file = failure_records.note_log_file
+note_progress = screen_actions.note_progress
+render = screen_render.render
+running_actions = screen_actions.running_actions
+shares = screen_actions.testonly_shares
+short_count = term_text.short_count
+status_row = screen_actions.testonly_status_row
+count_rows = screen_actions.count_rows
+text_width = term_text.text_width
+_ActionFailure = failure_records.ActionFailure
+_visible = screen_testing.visible
+_eq = screen_testing.eq
+_screen = screen_testing.screen
+_role = screen_testing.role
+_REUSED = screen_testing.REUSED
+_SUCCESS = screen_testing.SUCCESS
+
+# BuildMetrics' action summaries of real Bazel 9.3.3 builds, from their BEP:
+# `big` a --keep_going test of 9,301 actions with failures and blocked
+# targets, `kg` a small one with a broken genrule, `ok` a successful one.
+# Bazel 9's DIGEST_MISMATCH (7), newer than the CLI's protos, reads as its
+# number.
+_BIG = struct(action_summary = struct(
+    actions_executed = 6990,
+    runner_count = [struct(name = "total", count = 6990), struct(name = "internal", count = 4390), struct(name = "darwin-sandbox", count = 3200, exec_kind = "Local")],
+    action_cache_statistics = struct(hits = 611, misses = 6990, miss_details = [struct(reason = "DIFFERENT_DEPS"), struct(reason = "NOT_CACHED", count = 4107), struct(reason = "UNCONDITIONAL_EXECUTION", count = 447), struct(reason = "DIGEST_MISMATCH", count = 2436)]),
+    action_data = [struct(mnemonic = "Genrule", actions_executed = 4000), struct(mnemonic = "SourceSymlinkManifest", actions_executed = 683), struct(mnemonic = "ExecutableSymlink", actions_executed = 620), struct(mnemonic = "RepoMappingManifest", actions_executed = 602), struct(mnemonic = "TestRunner", actions_executed = 600), struct(mnemonic = "RunfilesTree", actions_executed = 484), struct(mnemonic = "BazelWorkspaceStatusAction", actions_executed = 1), struct(mnemonic = "FileWrite", actions_executed = None)],
+    actions_created = 9500,
+))
+
+_KG = struct(action_summary = struct(
+    actions_executed = 6,
+    runner_count = [struct(name = "total", count = 6), struct(name = "internal", count = 5), struct(name = "darwin-sandbox", count = 2, exec_kind = "Local")],
+    action_cache_statistics = struct(hits = 4, misses = 6),
+    action_data = [struct(mnemonic = "RepoMappingManifest", actions_executed = 1), struct(mnemonic = "SourceSymlinkManifest", actions_executed = 1), struct(mnemonic = "TestRunner", actions_executed = 1), struct(mnemonic = "BazelWorkspaceStatusAction", actions_executed = 1), struct(mnemonic = "ExecutableSymlink", actions_executed = 1), struct(mnemonic = "Genrule", actions_executed = 1), struct(mnemonic = "FileWrite", actions_executed = None), struct(mnemonic = "RunfilesTree", actions_executed = None)],
+))
+
+_OK = struct(action_summary = struct(
+    actions_executed = 2,
+    runner_count = [struct(name = "total", count = 2), struct(name = "internal", count = 1), struct(name = "darwin-sandbox", count = 1, exec_kind = "Local")],
+    action_cache_statistics = struct(misses = 2),
+))
+
+_FAILURE = struct(exit_code = struct(name = "BUILD_FAILURE", code = 1))
+
+# action_data of the cc builds (`build --keep_going //cc:all`).
+_CC_DATA = [("CppModuleMap", 6), ("CppCompile", 3), ("RepoMappingManifest", 1), ("CppArchive", 1), ("SymlinkTree", 1), ("CppLink", 1), ("SourceSymlinkManifest", 1), ("BazelWorkspaceStatusAction", 1), ("RunfilesTree", 1)]
+
+# Real Bazel 9.3.3 runs on a pty, from their BEP (build_events.binpb in the
+# task history, decoded with protoc): exit, the last `[done / total]` Bazel
+# drew (None: never), BuildMetrics' action_summary (actions executed and
+# created, runner_count, action cache hits and misses, action_data's
+# executed mnemonics), and the type of each action_completed event saying
+# an action failed, as the stream posted them.
+_REAL = {
+    # test //t:all, one sh_test failing: "13 processes: 11 internal, 4 darwin-sandbox".
+    "failing test": ("TESTS_FAILED", (13, 13), 13, 17, [("internal", 11), ("darwin-sandbox", 4)], 0, 13, [("SymlinkTree", 2), ("RepoMappingManifest", 2), ("SourceSymlinkManifest", 2), ("TestRunner", 2), ("ExecutableSymlink", 2), ("RunfilesTree", 2), ("BazelWorkspaceStatusAction", 1)], []),
+    # build --keep_going //:all, three genrules failing.
+    "keep_going": ("BUILD_FAILURE", (45, 45), 45, 45, [("internal", 4), ("darwin-sandbox", 41)], 0, 45, [("Genrule", 44), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn", "Genrule:spawn", "Genrule:spawn"]),
+    # build --nokeep_going //:all after it: the rest built before, nothing new analysed.
+    "nokeep_going incremental": ("BUILD_FAILURE", (45, 45), 4, 0, [("internal", 4)], 0, 4, [("Genrule", 3), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn", "Genrule:spawn"]),
+    # build --nokeep_going //big:all: the rest of 2,001 cancelled.
+    "nokeep_going big": ("BUILD_FAILURE", (1831, 2001), 4, 2001, [("internal", 4)], 1827, 4, [("Genrule", 3), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn", "Genrule:spawn", "Genrule:spawn"]),
+    # build //anal:all //:ok1, an analysis failure.
+    "analysis failure": ("BUILD_FAILURE", (3, 3), 1, 1, [("internal", 1)], 0, 1, [("BazelWorkspaceStatusAction", 1)], []),
+    # build --keep_going //infos:all, a BUILD file that does not parse.
+    "loading failure, no count": ("BUILD_FAILURE", None, 1, 0, [("internal", 1)], 0, 1, [("BazelWorkspaceStatusAction", 1)], []),
+    # test --keep_going //t:all //:all, cached but for a test and a disk hit.
+    "tests and genrules, a disk hit": ("BUILD_FAILURE", (52, 52), 5, 50, [("disk cache hit", 1), ("internal", 4), ("darwin-sandbox", 1)], 47, 5, [("Genrule", 3), ("TestRunner", 1), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn", "Genrule:spawn", "Genrule:spawn"]),
+    # build //infos:all with a new --action_env.
+    "success": ("SUCCESS", (14, 14), 14, 13, [("internal", 1), ("darwin-sandbox", 13)], 0, 14, [("Genrule", 13), ("BazelWorkspaceStatusAction", 1)], []),
+    # build --keep_going //cc:all, a cc_library failing to compile:
+    # "16 processes: 12 internal, 4 darwin-sandbox" (CppModuleMap among them).
+    "cc failure": ("BUILD_FAILURE", (17, 17), 16, 23, [("internal", 12), ("darwin-sandbox", 4)], 0, 16, _CC_DATA, ["CppCompile:spawn"]),
+    # The same after bazel clean, cold: one done past the summary, all new.
+    "cold cc failure": ("BUILD_FAILURE", (17, 17), 16, 24, [("internal", 12), ("darwin-sandbox", 4)], 0, 16, _CC_DATA, ["CppCompile:spawn"]),
+    # build --keep_going //mn:all //:ok4: 25 mnemonics, action_data's top 20 only.
+    "25 mnemonics": ("BUILD_FAILURE", (53, 53), 53, 52, [("internal", 2), ("darwin-sandbox", 51)], 0, 53, [("Mn%d" % i, 2) for i in range(20)], ["MnBad:spawn"]),
+    # build --nokeep_going //:bad //:slow and three more: one failed, the slow one cancelled.
+    "nokeep_going cancelled": ("BUILD_FAILURE", (6, 6), 6, 5, [("internal", 3), ("darwin-sandbox", 3)], 0, 6, [("Genrule", 5), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn"]),
+    # build --keep_going //noout:all: a genrule's spawn succeeds, its output
+    # never made: "7 processes: 1 internal, 6 darwin-sandbox".
+    "missing output": ("BUILD_FAILURE", (7, 7), 7, 7, [("internal", 1), ("darwin-sandbox", 6)], 0, 7, [("Genrule", 6), ("BazelWorkspaceStatusAction", 1)], ["Genrule:execution"]),
+    # Two of them: more failed than internal.
+    "two missing outputs": ("BUILD_FAILURE", (8, 8), 8, 8, [("internal", 1), ("darwin-sandbox", 7)], 0, 8, [("Genrule", 7), ("BazelWorkspaceStatusAction", 1)], ["Genrule:execution", "Genrule:execution"]),
+    # build --keep_going //two:all //silent:all: three spawns failing.
+    "three failing spawns": ("BUILD_FAILURE", (4, 4), 4, 0, [("internal", 4)], 0, 4, [("Genrule", 3), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn", "Genrule:spawn", "Genrule:spawn"]),
+    # build --keep_going //tool:all: a failing tool and its user, one done past the summary.
+    "failing tool": ("BUILD_FAILURE", (9, 9), 8, 9, [("internal", 3), ("darwin-sandbox", 5)], 0, 8, [("Genrule", 7), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn", "Genrule:spawn"]),
+    # build --keep_going //dc:all with a warm disk cache, one failing.
+    "disk cache, one failing": ("BUILD_FAILURE", (8, 8), 8, 8, [("disk cache hit", 6), ("internal", 2)], 0, 8, [("Genrule", 7), ("BazelWorkspaceStatusAction", 1)], ["Genrule:spawn"]),
+    # build --keep_going //kinds:all: internal kinds action_data does not
+    # name (UnresolvedSymlink), and one genrule's output never made.
+    "unnamed kinds, missing output": ("BUILD_FAILURE", (10, 10), 10, 10, [("internal", 6), ("darwin-sandbox", 4)], 0, 10, [("Genrule", 4), ("UnresolvedSymlink", 3), ("FileWrite", 2), ("BazelWorkspaceStatusAction", 1)], ["Genrule:execution"]),
+    # build --keep_going //trunc:all: action_data cut to the top 20.
+    "truncated kinds, missing output": ("BUILD_FAILURE", (45, 45), 45, 45, [("internal", 2), ("darwin-sandbox", 43)], 0, 45, [("Mn%d" % i, 2) for i in range(20)], ["Genrule:execution"]),
+    # build --nokeep_going //nk:all: a missing output, the rest cancelled.
+    "nokeep_going, missing output": ("BUILD_FAILURE", (7, 7), 7, 7, [("internal", 3), ("darwin-sandbox", 4)], 0, 7, [("Genrule", 6), ("BazelWorkspaceStatusAction", 1)], ["Genrule:execution"]),
+    # build --keep_going --spawn_strategy=standalone //ui:all: a C++ file
+    # including an undeclared header: "6 processes: 3 internal, 3 local".
+    "undeclared inclusion": ("BUILD_FAILURE", (7, 7), 6, 10, [("internal", 3), ("local", 3)], 0, 6, [("Genrule", 3), ("CppModuleMap", 1), ("BazelWorkspaceStatusAction", 1), ("CppCompile", 1)], ["CppCompile:cpp_compile:UNDECLARED_INCLUSIONS"]),
+    # build --keep_going //sym:all: a symlink to a file not executable:
+    # "5 processes: 2 internal, 3 darwin-sandbox" (Bazel 7.7.1 to 9.3.3).
+    "symlink input": ("BUILD_FAILURE", (5, 5), 5, 5, [("internal", 2), ("darwin-sandbox", 3)], 0, 5, [("Genrule", 3), ("BazelWorkspaceStatusAction", 1), ("ExecutableSymlink", 1)], ["ExecutableSymlink:symlink_action:EXECUTABLE_INPUT_IS_NOT"]),
+    # test --keep_going //tb:all, a test's dependency failing: the last
+    # frame caught [2 / 2]; Bazel went on to [13 / 13].
+    "test build failure, early frame": ("BUILD_FAILURE", (2, 2), 11, 19, [("internal", 10), ("darwin-sandbox", 2)], 0, 11, [("RepoMappingManifest", 2), ("SymlinkTree", 2), ("SourceSymlinkManifest", 2), ("ExecutableSymlink", 1), ("Genrule", 1), ("TestRunner", 1), ("BazelWorkspaceStatusAction", 1), ("RunfilesTree", 1)], ["Genrule:spawn"]),
+}
+
+# The last `progress` event's stderr of a `_REAL` build whose last frame
+# caught an early count.
+_REAL_PROGRESS = {
+    "test build failure, early frame": "\r\x1b[1A\x1b[K\x1b[32m[13 / 13]\x1b[0m no actions running\n",
+}
+
+def _real(ctx, name):
+    """A finished build's screen state from `_REAL[name]`, its failed
+    actions and its last progress event (`_REAL_PROGRESS`) taken in from
+    their events as the feature takes them."""
+    exit, done_total, executed, created, runners, hits, misses, data, failed = _REAL[name]
+    st = _screen(ctx, ["x"], building = False, ended = True, done_total = (done_total[0], done_total[1], False) if done_total else None, inv = {
+        "build_finished": struct(exit_code = struct(name = exit, code = 0 if exit == "SUCCESS" else 1)),
+        "build_metrics": struct(action_summary = struct(
+            actions_executed = executed,
+            actions_created = created,
+            runner_count = [struct(name = "total", count = executed)] + [struct(name = n, count = k) for n, k in runners],
+            action_cache_statistics = struct(hits = hits, misses = misses),
+            action_data = [struct(mnemonic = m, actions_executed = k) for m, k in data],
+        )),
+    })
+    for i, kind in enumerate(failed):
+        _fail_event(st, kind, i)
+    if name in _REAL_PROGRESS:
+        _progress_event(st, _REAL_PROGRESS[name])
+    return st
+
+def _progress_event(st, stderr):
+    """A `progress` event whose stderr is `stderr`, as Bazel's console wrote it."""
+    note_event(st, "progress", struct(opaque_count = 1), struct(stderr = stderr, stdout = ""), False)
+
+def _failed_records(n):
+    """`n` failed genrules as the Failures list has them."""
+    return [{"kind": "action", "label": "//x:f%d" % i, "detail": "Genrule", "files": [], "output": "", "success": False} for i in range(n)]
+
+def _failed_counts(counts: dict, n: int) -> dict:
+    """`counts` with `n` failed genrules' events tallied (`action_failures`)."""
+    return dict(counts, action_failures = [_ActionFailure(output = "bazel-out/f%d" % i, counted_internal = True, mnemonic = "Genrule") for i in range(n)])
+
+# The code a decoded failure's category had, where a fixture names only it.
+_CODES = {"spawn": "NON_ZERO_EXIT", "execution": "ACTION_OUTPUTS_NOT_CREATED"}
+
+def _fail_event(st, kind, i):
+    """An `action_completed` event saying action `i` failed, `kind` its
+    mnemonic, its failure_detail's category and that's code
+    (`CppCompile:cpp_compile:UNDECLARED_INCLUSIONS`; a `spawn` one's
+    `NON_ZERO_EXIT`, an `execution` one's `ACTION_OUTPUTS_NOT_CREATED`
+    unless named), as the decoded events have them."""
+    parts = kind.split(":")
+    mnemonic = parts[0]
+    how = parts[1] if len(parts) > 1 else ""
+    code = parts[2] if len(parts) > 2 else _CODES.get(how, "")
+    category = struct(code = code, spawn_exit_code = 1) if how == "spawn" else struct(code = code)
+    detail = struct(message = "failed", category = category) if how else None
+    event_id = struct(label = "//x:f%d" % i, primary_output = "bazel-out/f%d" % i, configuration = None)
+    payload = struct(success = False, type = mnemonic, stderr = None, stdout = None, failure_detail = detail)
+    count_event(st["counts"], "action_completed", event_id, payload, False)
+    note_event(st, "action_completed", event_id, payload, False)
+
+def _commas(n):
+    """`n` with commas between its thousands."""
+    digits = str(n)
+    out = ""
+    for i in range(len(digits)):
+        if i and (len(digits) - i) % 3 == 0:
+            out += ","
+        out += digits[i]
+    return out
+
+def _split_of(split):
+    """`split`'s counts there are any of, its done count and total always,
+    what it evaluated where that is at least more (`evaluated_count`)."""
+    out = {k: split[k] for k in ("done", "total", "ran", "local", "disk", "remote", "internal", "other", "failed", "evaluated_only") if split[k] or k in ("done", "total")}
+    n, at_least = evaluated_count(split)
+    if at_least:
+        out.update(evaluated = n)
+    return out
+
+def _actions_tests(ctx):
+    """The build's actions in one unit: the bar, Results and Metrics."""
+
+    # Cells shared out in proportion, every part there is any of seen.
+    _eq("shares sum to the width", shares([1, 2, 3, 4], 20), [2, 4, 6, 8])
+    _eq("largest remainders", shares([1, 1, 1], 10), [4, 3, 3])
+    _eq("a part there is any of gets a cell", shares([1, 9998, 1], 10), [1, 8, 1])
+    _eq("nothing", shares([0, 0], 5), [0, 0])
+
+    # Mid-build with only the execution log: ran and the disk and remote
+    # hits are its actions, what it has reported and no more, nothing
+    # worked out from Bazel's count; the count is what was evaluated.
+    mid = _screen(ctx, ["x"], progress = ["[3,830 / 8,563] 16 actions running"])
+    mid["counts"]["log_kinds"] = {"ran": 200, "disk": 1000, "remote": 100}
+    split = action_split(mid)
+    _eq("mid-build split", _split_of(split), dict(done = 3830, total = 8563, ran = 200, disk = 1000, remote = 100))
+    _eq("no cache hits named while it runs", actions_text(split), ["3,830 actions", "3,830"])
+    _eq("its rows: evaluated, what was reported, then what is not done", [_visible(r) for r in action_results(split, 60, 8)], ["3,830 of 8,563 evaluated · 200 ran · 1,100 cache hits (85%)", "200 ok", "1,000 disk cache", "  100 remote cache", "16 running · 4,717 pending"])
+
+    # An action is its spawns: a hit where every one was, else ran; one
+    # with no output a spawn of its own.
+    tally = new_counts()
+    for out, hit, runner in [(7, True, "disk cache hit"), (8, False, "darwin-sandbox"), (8, True, "disk cache hit"), (9, True, "remote cache hit"), (9, True, "remote cache hit"), (None, False, "worker")]:
+        count_spawn(tally, struct(cache_hit = hit, runner = runner, outputs = [struct(type = out)] if out != None else []))
+    _eq("by action", tally["log_kinds"], {"ran": 2, "disk": 1, "remote": 1})
+
+    # A test's spawns, test-setup's first output not created (by its path)
+    # and generate-xml's created (by its file's id): one action, keyed by
+    # the path; another file's id is its own.
+    test = new_counts()
+    note_log_file(test, 55, struct(path = "bazel-out/k8-fastbuild/testlogs/t/a/test.xml"))
+    note_log_file(test, 56, struct(path = "bazel-out/k8-fastbuild/bin/t/a.o"))
+    count_spawn(test, struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/k8-fastbuild/testlogs/t/a/test.xml")]))
+    count_spawn(test, struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = 55)]))
+    _eq("a test's two spawns are one action", (test["log_kinds"]["ran"], sorted(test["log_files"].keys())), (1, [55]))
+    _eq("spawns still counted", (tally["spawns"], tally["spawn_hits"]), (6, 4))
+    retried = new_counts()
+    for hit in [False, False]:
+        count_spawn(retried, struct(cache_hit = hit, runner = "darwin-sandbox", mnemonic = "TestRunner", outputs = [struct(type = 4)]))
+    _eq("a retried test's attempts, one action's spawns", retried["log_kinds"]["ran"], 1)
+
+    # A warm server's rerun (Bazel 9.3.3, `test` of six failing and passing
+    # tests again, nothing changed): `[13 / 13]` for 9 executed (5 ran, 3
+    # TestRunner actions Bazel failed itself, the workspace status) and 4
+    # action cache hits, which its graph counts as cleaned keys: evaluated,
+    # unchanged. They are the hits, never a part of their own.
+    warm = _screen(ctx, ["x"], building = False, ended = True, exec_log_read = True, done_total = (13, 13, False), inv = {"build_finished": struct(exit_code = struct(name = "TESTS_FAILED", code = 3)), "build_metrics": struct(action_summary = struct(
+        actions_executed = 9,
+        runner_count = [struct(name = "total", count = 9), struct(name = "disk cache hit", count = 5), struct(name = "internal", count = 4), struct(name = "darwin-sandbox", count = 5)],
+        action_cache_statistics = struct(hits = 4, misses = 9),
+    ), build_graph_metrics = struct(built_values = [struct(skyfunction_name = "ACTION_EXECUTION", count = 9)], cleaned_values = [struct(skyfunction_name = "ACTION_EXECUTION", count = 4)]))})
+    count_event(warm["counts"], "action_completed", struct(label = "//t:ws", primary_output = "bazel-out/stable-status.txt", configuration = None), struct(success = True, type = "BazelWorkspaceStatusAction", command_line = []))
+    for i in range(5):
+        count_event(warm["counts"], "action_completed", struct(label = "//t:r", primary_output = "bazel-out/k8/testlogs/t/r/run_%d_of_5/test.log" % (i + 1), configuration = None), struct(success = True, type = "TestRunner", command_line = ["test-setup.sh"]))
+        count_spawn(warm["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/k8/testlogs/t/r/run_%d_of_5/test.xml" % (i + 1))]))
+    for shard in (1, 2, 3):
+        count_spawn(warm["counts"], struct(cache_hit = True, runner = "disk cache hit", outputs = [struct(type = "bazel-out/k8/testlogs/t/pshard/shard_%d_of_3/test.xml" % shard)]))
+        runner_id = struct(label = "//t:pshard", primary_output = "bazel-out/k8/testlogs/t/pshard/shard_%d_of_3/test.log" % shard, configuration = None)
+        runner_payload = struct(success = False, type = "TestRunner", stderr = None, stdout = None, failure_detail = struct(message = "Sharding requested"))
+        count_event(warm["counts"], "action_completed", runner_id, runner_payload)
+    _eq("a warm rerun: the cleaned keys are the hits, the parts Bazel's count", _split_of(action_split(warm)), dict(done = 13, total = 13, ran = 5, local = 4, internal = 1, failed = 3))
+    _eq("its cache hits: the action cache's", [_visible(r) for r in action_results(action_split(warm), 200, 8)], ["13 evaluated · 8 ran · 4 cache hits (33%)", "5 ok · 3 failed", "4 action cache", "1 internal"])
+
+    # Final: BuildMetrics' exact split, as real builds gave it. A large one:
+    # 2,000 genrules failed (Failures lists each), 611 action cache hits.
+    big = _screen(ctx, ["x"], building = False, ended = True, fails = _failed_records(2000), counts = _failed_counts(new_counts(), 2000), done_total = (9301, 9301, False), inv = {"build_finished": _FAILURE, "build_metrics": _BIG})
+    _eq("a real failed build's split", _split_of(action_split(big)), dict(done = 9301, total = 9301, ran = 2600, local = 611, internal = 2390, failed = 2000, evaluated_only = 1700))
+
+    # Real Bazel 9.3.3 builds (`_REAL`): the action cache is the
+    # action cache's hits; failed are the actions the event stream says
+    # failed (a test's too, where Bazel failed it), taken out of the internal
+    # ones Bazel counts them among; what the done count has past the parts
+    # is blocked where actions failed (Bazel counts done what needed one
+    # and never ran), else other.
+    for name, want in [
+        ("failing test", dict(done = 13, total = 13, ran = 2, internal = 11)),
+        ("keep_going", dict(done = 45, total = 45, ran = 41, internal = 1, failed = 3)),
+        ("nokeep_going incremental", dict(done = 45, total = 45, internal = 2, failed = 2, evaluated_only = 41)),
+        ("nokeep_going big", dict(done = 1831, total = 2001, local = 1827, internal = 1, failed = 3)),
+        ("analysis failure", dict(done = 3, total = 3, internal = 1, evaluated_only = 2)),
+        ("loading failure, no count", dict(done = 1, total = 1, internal = 1)),
+        ("tests and genrules, a disk hit", dict(done = 52, total = 52, local = 47, disk = 1, internal = 1, failed = 3)),
+        ("success", dict(done = 14, total = 14, ran = 13, internal = 1)),
+        ("cc failure", dict(done = 17, total = 17, ran = 4, internal = 11, failed = 1, evaluated_only = 1)),
+        ("cold cc failure", dict(done = 17, total = 17, ran = 4, internal = 11, failed = 1, evaluated_only = 1)),
+        ("disk cache, one failing", dict(done = 8, total = 8, disk = 6, internal = 1, failed = 1)),
+        ("undeclared inclusion", dict(done = 7, total = 7, ran = 3, internal = 2, failed = 1, evaluated_only = 1)),
+    ]:
+        _eq("real: " + name, _split_of(action_split(_real(ctx, name))), want)
+
+    # Runners that account for fewer spawned actions than were executed (5
+    # of the 7 not internal) and a failed action Bazel counts among its
+    # internal ones, as it counts a failed genrule (`keep_going` above): the
+    # 2 no runner has are other, the failure comes out of internal alone,
+    # since the spawned actions (executed less internal) never held it.
+    short = _screen(ctx, ["x"], building = False, ended = True, done_total = (10, 10, False), inv = {
+        "build_finished": _FAILURE,
+        "build_metrics": struct(action_summary = struct(
+            actions_executed = 10,
+            runner_count = [struct(name = "total", count = 10), struct(name = "internal", count = 3), struct(name = "darwin-sandbox", count = 5)],
+            action_cache_statistics = struct(hits = 0, misses = 10),
+        )),
+    })
+    _fail_event(short, "Genrule:spawn", 0)
+    _eq("runners short, a failure counted internal", _split_of(action_split(short)), dict(done = 10, total = 10, ran = 5, internal = 2, failed = 1, other = 2))
+
+    # The same failure, its outputs not created, counted under its runner:
+    # it comes out of what ran, and the other 2 stay.
+    unmade = _screen(ctx, ["x"], building = False, ended = True, done_total = (10, 10, False), inv = short["inv"])
+    _fail_event(unmade, "Genrule:execution", 0)
+    _eq("runners short, a failure counted under its runner", _split_of(action_split(unmade)), dict(done = 10, total = 10, ran = 4, internal = 3, failed = 1, other = 2))
+
+    # What Bazel evaluated past the kinds it measured reads `evaluated
+    # only` whatever the outcome: a passing warm rebuild (Bazel 9.3.3,
+    # `[4 / 4]`: one ran, one action cache hit, one internal, one evaluated
+    # alone), the same failing only its tests, a failed leaf with nothing
+    # blocked (a warm `test //...` with a failing standalone genrule), and
+    # a failure that blocked a target. The lead is Bazel's evaluated count,
+    # and Metrics' rows say the same.
+    warm_incr = _screen(ctx, ["x"], building = False, ended = True, done_total = (4, 4, False), inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 2,
+        runner_count = [struct(name = "total", count = 2), struct(name = "internal", count = 1), struct(name = "darwin-sandbox", count = 1)],
+        action_cache_statistics = struct(hits = 1, misses = 2),
+    ))})
+    _eq("evaluated, the measured kinds, then evaluated only", [_visible(r) for r in action_results(action_split(warm_incr), 200, 8)], ["4 evaluated · 1 ran · 1 cache hit (50%)", "1 ok", "1 action cache", "1 internal · 1 evaluated only"])
+    tests_only = dict(warm_incr, inv = dict(warm_incr["inv"], build_finished = struct(exit_code = struct(name = "TESTS_FAILED", code = 3))))
+    blocked = _real(ctx, "cc failure")
+    failure_records.testonly_note_blocked(blocked, struct(kind = "target_completed", id = struct(label = "//cc:app"), payload = struct(success = False), children = [struct(id = struct(label = "//cc:lib"))]))
+    _eq("a target blocked", list(failure_records.blocked_targets(blocked).keys()), ["//cc:app"])
+    for name, st in [("a passing warm rebuild", warm_incr), ("a test-only failure", tests_only), ("a failed leaf, nothing blocked", _real(ctx, "cc failure")), ("a target blocked", blocked)]:
+        rows = " ".join([_visible(r) for r in action_results(action_split(st), 200)])
+        metrics = [" ".join(_visible(l).split()) for l in metrics_lines(st, 200)]
+        _eq("evaluated only: " + name, ("1 evaluated only" in rows, "skipped" in rows), (True, False))
+        _eq("Metrics' rows: " + name, ([l for l in metrics if l.startswith("evaluated ")][0].split(" · ")[0], "evaluated only 1" in metrics), ("evaluated %s actions" % action_split(st)["done"], True))
+    _eq("no glyph before a part; narrow, evaluated only goes whole", ["evaluated only" in " ".join([_visible(r) for r in action_results(action_split(warm_incr), room, 8)]) for room in (13, 20)], [False, True])
+    _eq("ok green and failed red, where they count any", (_role("success") + "1 ok" + theme.reset in action_results(action_split(warm_incr), 200, 8)[1], [r for r in action_results(action_split(_real(ctx, "keep_going")), 200, 8) if _role("error") + "3 failed" + theme.reset in r] != []), (True, True))
+    zero = count_rows("Tests", [("error", 0, "failed"), ("success", 0, "passed")], 40)
+    _eq("a zero count in no role", (zero, _visible(zero[0])), (["Tests   0 failed · 0 passed"], "Tests   0 failed · 0 passed"))
+
+    # The bar is Bazel's progress alone, solid: what is done `█` in the
+    # theme's progress role, what is not `░` muted; the glyphs alone tell
+    # them apart without colour. The kinds are the Actions rows'.
+    drawn = _visible(action_bar(action_split(warm_incr), 20))
+    _eq("one fill, no kinds", (drawn, [g for g in "▓▒╳○┈━─".elems() if g in drawn]), ("█" * 20, []))
+    _eq("what is not done", _visible(action_bar(dict(action_split(warm_incr), done = 3, total = 4), 20)), "█" * 15 + "░" * 5)
+    coloured = action_bar(dict(action_split(warm_incr), done = 3, total = 4), 20)
+    _eq("done in the progress role, the rest muted", (_role("progress") + "█" * 15 in coloured, _role("muted") + "░" * 5 in coloured), (True, True))
+
+    # The parts sum to Bazel's count, failed is the stream's failed actions, as
+    # decoded; and the label's count and % agree with them.
+    for name in _REAL:
+        st = _real(ctx, name)
+        split = action_split(st)
+        _eq("failed is the stream's failed actions: " + name, split["failed"], len(_REAL[name][8]))
+        _eq("the parts sum to the done count: " + name, split["ran"] + split["local"] + split["disk"] + split["remote"] + split["internal"] + split["failed"] + split["evaluated_only"] + split["other"], split["done"])
+        _eq("the count alone: " + name, actions_text(split)[0], _commas(split["done"]) + (" action" if split["done"] == 1 else " actions"))
+        rates = rate_text(split)
+        if rates:
+            _eq("the folded row's text the headline past its lead: " + name, rates[0], _visible(action_results(split, 200, 12)[0]).partition(" · ")[2])
+        _eq("the rate never beside the count: " + name, [r for r in rates + [l for l in metrics_lines(st, 200) if "%)" in l] if "actions (" in _visible(r)], [])
+
+    # The %: the cache hit rate, the hits of what ran and the hits, to the
+    # nearest, never 0% for some nor 100% while anything ran.
+    pct = lambda hits, ran, failed: hit_percent(dict(local = hits, disk = 0, remote = 0, ran = ran, failed = failed, done = 0))
+    _eq("7 ran, 10 hits", pct(10, 7, 0), 59)
+    _eq("what failed ran too", pct(10, 5, 2), 59)
+    _eq("some is never 0%", pct(1, 9301, 0), 1)
+    _eq("one run is never 100%", pct(9300, 1, 0), 99)
+    _eq("none, nothing run", (pct(0, 10, 0), pct(10, 0, 0)), (0, 100))
+    _eq("nothing run or hit, no %", pct(0, 0, 0), None)
+    rate = dict(local = 6, disk = 4, remote = 0, ran = 7, failed = 0, internal = 500, evaluated_only = 2000, other = 3, done = 2520)
+    _eq("internal, other and evaluated only in neither term (hits of the done count would say 1%)", hit_percent(rate), 59)
+    _eq("the final headline text and its narrow forms", rate_text(dict(action_split(big), local = 3148, ran = 5000, internal = 0, other = 0, failed = 0, done = 8590)), ["5,000 ran · 3,148 cache hits (39%)", "5,000 ran · 3,148 cache hits", "5,000 ran · 3,148 hits", "5.0k ran · 3.1k hits"])
+
+    # Bazel's last count from the event stream's progress, not a frame's.
+    late = _real(ctx, "test build failure, early frame")
+    for text in ["\x1b[32m[1 / 2]\x1b[0m 1 action running\n", "\r\x1b[1A\x1b[K\x1b[32m[2 / 2]\x1b[0m no actions running\n", "(10:00:00) \x1b[32m[5 / 7]\x1b[0m 2 actions running\n\r\x1b[1A\x1b[K\x1b[32m[13 / 13]\x1b[0m no actions running\n"]:
+        _progress_event(late, text)
+    _eq("the stream's last count", build_progress(late), (13, 13, False))
+    _eq("its split", _split_of(action_split(late)), dict(done = 13, total = 13, ran = 1, internal = 9, failed = 1, evaluated_only = 2))
+    _eq("a frame's while the build runs", build_progress(dict(late, building = True, progress = ["[3 / 9] 1 action running"])), (3, 9, False))
+
+    # Ended, the newest count is the larger, whichever wrote it: the last
+    # progress event can come before Bazel's last status line, a frame
+    # miss the last redraw.
+    newest = _screen(ctx, ["x"], building = False, bep_done_total = (34, 44), done_total = (44, 44, False))
+    _eq("the last frame's count newer than the stream's", build_progress(newest), (44, 44, False))
+    _eq("the stream's newer than the last frame's", build_progress(dict(newest, bep_done_total = (44, 44), done_total = (34, 44, False))), (44, 44, False))
+    _eq("no count in it", bep_progress("Analyzing: 3 targets\n"), None)
+
+    # The stream cut short (a remote cache unreachable: "Unable to write
+    # all BEP events", exit 34), no BuildMetrics, as a real run had it:
+    # "4 processes: 4 internal", three genrules failed, no spawn logged:
+    # what was reported, evaluated past it with no remainder.
+    cut = _screen(ctx, ["x"], building = False, ended = True, done_total = (4, 4, False), inv = {"build_finished": struct(exit_code = struct(name = "REMOTE_ERROR", code = 34))})
+    for i in range(3):
+        _fail_event(cut, "Genrule:remote_execution:CAPABILITIES_QUERY_FAILURE", i)
+    split = action_split(cut)
+    _eq("cut short: the known failures", [split[k] for k in ("final", "ran", "evaluated_only", "failed", "done")], [False, 0, 0, 3, 4])
+    _eq("drawn as failed", [_visible(r) for r in action_results(split, 60)], ["4 evaluated · 3 ran", "3 failed"])
+    _eq("not while it runs", action_split(dict(cut, building = True, progress = ["[4 / 4] no actions running"]))["failed"], 0)
+
+    # The same run with every action asked for: each event names a local
+    # file the dead cache would get, and Bazel's stream stopped after
+    # `configuration`. So with a remote cache the build gets failed ones
+    # only (`publish_all_actions_unless_sent_out`): nothing measured.
+    early = _screen(ctx, ["x"], building = False, ended = True, done_total = (4, 4, False), all_actions = False, inv = {"build_finished": struct(exit_code = struct(name = "REMOTE_ERROR", code = 34))})
+    split = action_split(early)
+    _eq("cut after configuration", [split[k] for k in ("final", "ran", "evaluated_only", "failed", "done")], [False, 0, 0, 0, 4])
+    _eq("drawn as evaluated alone", [_visible(r) for r in action_results(split, 40)], ["4 evaluated"])
+
+    # Every action published (the default), live: a run of //dc:all
+    # //two:all posted 14 executed actions: the workspace status with no
+    # command line (internal), ten genrules a disk cache served, three
+    # that failed. Live, the events and the execution log tell them apart;
+    # nothing is worked out from Bazel's count past them, and the split
+    # converges on BuildMetrics'.
+    live = _screen(ctx, ["x"], progress = ["[14 / 14] no actions running"], inv = {"options_parsed": struct(cmd_line = ["--disk_cache=/c"], explicit_cmd_line = [])})
+
+    def _action(st, i, mnemonic, ok, command):
+        payload = struct(success = ok, type = mnemonic, command_line = ["/bin/bash", "-c", "x"] if command else [], stderr = None, stdout = None, failure_detail = None if ok else struct(message = "x", category = struct(code = "NON_ZERO_EXIT", spawn_exit_code = 1)))
+        event_id = struct(label = "//dc:a%d" % i, primary_output = "bazel-out/a%d" % i, configuration = None)
+        count_event(st["counts"], "action_completed", event_id, payload)
+        note_event(st, "action_completed", event_id, payload, False)
+
+    _action(live, 0, "BazelWorkspaceStatusAction", True, False)
+    for i in range(1, 11):
+        _action(live, i, "Genrule", True, True)
+        count_spawn(live["counts"], struct(cache_hit = True, runner = "disk cache hit", outputs = [struct(type = i)]))
+
+    # Bazel's count past the events: evaluated, no part of its own; running
+    # Bazel's, pending the rest of the shown total (`_reported`).
+    ahead = dict(live, progress = ["[21 / 30] 3 actions running"])
+    told = action_split(ahead)
+    _eq("live: what was reported, no more", _split_of(told), dict(done = 21, total = 30, disk = 10, internal = 1))
+    _eq("the parts: Bazel's running, the rest of its total pending", [(p.words, p.count) for p in action_parts(told) if p.count], [("disk cache", 10), ("internal", 1), ("running", 3), ("pending", 6)])
+    _eq("the rate of the hits seen so far, what runs last", [_visible(r) for r in action_results(told, 90, 8)], ["21 of 30 evaluated · 10 cache hits (100%)", "10 disk cache", "1 internal", "3 running · 6 pending"])
+    _eq("pending from the counter alone, whatever was reported", [p.count for p in action_parts(dict(told, disk = 400)) if p.key in ("running", "pending")], [3, 6])
+    _eq("a hit-less live cache hidden", "remote" in _visible(" ".join(action_results(told, 90))), False)
+    _eq("no remainder while it runs", (told["evaluated_only"], "○" in _visible(" ".join(action_results(told, 90, 8)))), (0, False))
+    _eq("none running: no `0 running`", "0 running" in _visible(" ".join(action_results(dict(told, running_now = 0), 90))), False)
+
+    # The execution log late: an action that spawned is ran until its entry
+    # says a cache served it.
+    late_log = _screen(ctx, ["x"], progress = ["[11 / 14] 3 actions running"])
+    _action(late_log, 0, "BazelWorkspaceStatusAction", True, False)
+    for i in range(1, 11):
+        _action(late_log, i, "Genrule", True, True)
+    early = action_split(late_log)
+    _eq("before the log: ran", [early[k] for k in ("ran", "disk", "internal", "local")], [10, 0, 1, 0])
+    for i in range(6):
+        count_spawn(late_log["counts"], struct(cache_hit = True, runner = "disk cache hit", outputs = [struct(type = i)]))
+    _eq("as entries arrive: disk", [action_split(late_log)[k] for k in ("ran", "disk", "internal", "local")], [4, 6, 1, 0])
+    behind = action_split(dict(late_log, progress = ["[8 / 14] 3 actions running"]))
+    _eq("events ahead of the count stay as reported, the count raised to them", [behind[k] for k in ("ran", "disk", "internal", "local", "done", "total")], [4, 6, 1, 0, 11, 14])
+
+    # Bazel's counter can lag the events far behind, its total too: one
+    # count drives the bar, its label, the lead and pending. Done is the
+    # larger of the counter's and the kinds reported, the total at least
+    # that and what runs, pending the rest, never below 0; no `≥` live.
+    _eq("the live lead never under its parts", evaluated_count(behind), (11, False))
+    _eq("its rows", [_visible(r) for r in action_results(behind, 60, 8)], ["11 of 14 evaluated · 4 ran · 6 cache hits (60%)", "4 ok", "6 disk cache", "1 internal", "3 running"])
+    lagging = _screen(ctx, ["x"], progress = ["[1 / 2] 1 action running", "    Executing genrule //p:g0; 1s"])
+    lagging["counts"]["log_kinds"] = {"ran": 100, "disk": 0, "remote": 0}
+    lagging["counts"]["actions_internal"] = 1
+    lagging["counts"]["actions_seen"] = 101
+    early_lag = action_split(lagging)
+    _eq("the counter far behind: done and total from what was reported", (early_lag["done"], early_lag["total"], evaluated_count(early_lag)), (101, 102, (101, False)))
+    _eq("the bar and the lead agree", (bar_label(lagging, early_lag, 140), _visible(action_results(early_lag, 60, 8)[0]).split(" · ")[0]), ("101 of 102 actions", "101 of 102 evaluated"))
+    _eq("nothing pending past what runs", [(p.key, p.count) for p in action_parts(early_lag) if p.key in ("running", "pending")], [("running", 1), ("pending", 0)])
+    _eq("the bar full but for what runs", _visible(action_bar(early_lag, 102)), "█" * 101 + "░")
+    for row in ["[117 / 202] 8 actions running", "[150 / 202] 8 actions running", "[201 / 202] 1 action running"]:
+        mid_lag = dict(lagging, progress = [row])
+        mid_lag["counts"] = dict(lagging["counts"], log_kinds = {"ran": 123, "disk": 0, "remote": 0}, actions_seen = 124)
+        sp = action_split(mid_lag)
+        undone = {p.key: p.count for p in action_parts(sp) if p.key in ("running", "pending")}
+        _eq("done + running + pending is the shown total at %s" % row, sp["done"] + undone.get("running", 0) + undone.get("pending", 0), sp["total"])
+        _eq("and the bar's label says it at %s" % row, bar_label(mid_lag, sp, 140), "%s of %s actions" % (_commas(sp["done"]), _commas(sp["total"])))
+
+    for i in range(11, 14):
+        _action(live, i, "Genrule", False, True)
+    mid_split = action_split(live)
+    _eq("live, every action published", [mid_split[k] for k in ("ran", "disk", "internal", "failed", "local", "done")], [0, 10, 1, 3, 0, 14])
+    live.update(building = False, ended = True, done_total = (14, 14, False), inv = dict(live["inv"], build_finished = _FAILURE, build_metrics = struct(action_summary = struct(
+        actions_executed = 14,
+        actions_created = 13,
+        runner_count = [struct(name = "total", count = 14), struct(name = "disk cache hit", count = 10), struct(name = "internal", count = 4)],
+        action_cache_statistics = struct(hits = 0, misses = 14),
+    ))))
+    live["exec_log_read"] = True
+    end = action_split(live)
+    _eq("converges on BuildMetrics' split", [end[k] for k in ("ran", "disk", "internal", "failed", "local", "done")], [mid_split[k] for k in ("ran", "disk", "internal", "failed", "local", "done")])
+    _eq("the final action cache at 0: hidden", "action cache" in _visible(" ".join(action_results(end, 90))), False)
+    _eq("the ? key: the action cache", "action cache: outputs Bazel's action cache on this machine said were still valid" in " ".join(help_rows(dict(live, all_actions = True), 300)), True)
+
+    # A test Bazel failed itself (a sharded test whose runner never touched
+    # TEST_SHARD_STATUS_FILE, `LOCAL_TEST_PREREQ_UNMET`), as Bazel 9.3.3
+    # ran `test //tx:tnoshard` (`shard_count = 2`) to `[8 / 8]`: its two
+    # TestRunner actions failed, their spawns in the execution log by the
+    # `test.xml` beside their `test.log` (one not created, one created) and
+    # among `runner_count`'s 8 internal; 6 successful spawnless actions.
+    noshard = _screen(ctx, ["x"], building = False, ended = True, exec_log_read = True, done_total = (8, 8, False), inv = {"build_finished": _FAILURE, "build_metrics": struct(action_summary = struct(
+        actions_executed = 8,
+        actions_created = 13,
+        runner_count = [struct(name = "total", count = 8), struct(name = "internal", count = 8)],
+        action_cache_statistics = struct(hits = 0, misses = 8),
+    ))})
+    for i in range(6):
+        _action(noshard, 20 + i, "SymlinkTree", True, False)
+    shards = "bazel-out/darwin_arm64-fastbuild/testlogs/tx/tnoshard/shard_%d_of_2/"
+    note_log_file(noshard["counts"], 8, struct(path = shards % 2 + "test.xml"))
+    count_spawn(noshard["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = shards % 1 + "test.xml")]))
+    count_spawn(noshard["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = 8)]))
+    for shard in (1, 2):
+        runner_id = struct(label = "//tx:tnoshard", primary_output = shards % shard + "test.log", configuration = None)
+        runner_payload = struct(success = False, type = "TestRunner", stderr = None, stdout = None, failure_detail = struct(message = "Testing //tx:tnoshard (shard %d of 2) failed: Sharding requested" % shard))
+        count_event(noshard["counts"], "action_completed", runner_id, runner_payload)
+        note_event(noshard, "action_completed", runner_id, runner_payload, False)
+    _eq("a test Bazel failed itself: ╳, out of ran and internal, the parts Bazel's count", _split_of(action_split(noshard)), dict(done = 8, total = 8, internal = 6, failed = 2))
+
+    # The bar is the actions' progress alone: a build that failed with no
+    # action failed has a not-done cell only where Bazel's done count is
+    # short of its total, so a test failure's is full.
+    for name in ["failing test", "analysis failure", "loading failure, no count"]:
+        split = action_split(_real(ctx, name))
+        _eq("not done only where short of the total: " + name, "░" in _visible(action_bar(split, 40)), split["total"] > split["done"])
+    _eq("a test failure's bar is full", "░" in _visible(action_bar(action_split(_real(ctx, "failing test")), 40)), False)
+    _eq("a success's bar is full", "░" in _visible(action_bar(action_split(_real(ctx, "success")), 40)), False)
+
+    # Without the execution log, runner_count's spawns: a spawn more than
+    # its action (dynamic execution, a retried test) goes to other.
+    def _runners(executed, runners, stats = True, logged = None):
+        st = _screen(ctx, ["x"], building = False, done_total = (executed, executed, False), exec_log_read = logged != None, inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+            actions_executed = executed,
+            runner_count = [struct(name = "total", count = executed)] + [struct(name = n, count = k) for n, k in runners],
+            action_cache_statistics = struct(hits = 0, misses = executed) if stats else None,
+        ))})
+        if logged != None:
+            st["counts"]["log_kinds"] = logged
+        return action_split(st)
+
+    _eq("dynamic: the cache's, the rest ran", [_runners(10, [("remote cache hit", 10), ("linux-sandbox", 10)])[k] for k in ("ran", "remote", "other")], [0, 10, 0])
+    _eq("retried test attempts beside cache hits", [_runners(10, [("disk cache hit", 3), ("darwin-sandbox", 12)])[k] for k in ("ran", "disk", "other")], [7, 3, 0])
+    _eq("the execution log's actions where it was read", [_runners(10, [("disk cache hit", 3), ("darwin-sandbox", 12)], logged = {"ran": 7, "disk": 3, "remote": 0})[k] for k in ("ran", "disk", "other")], [7, 3, 0])
+    logged = _runners(10, [("disk cache hit", 3), ("darwin-sandbox", 12)], logged = {"ran": 7, "disk": 3, "remote": 0})
+    _eq("logged actions never more than executed", logged["ran"] + logged["disk"] + logged["remote"] + logged["internal"] <= 10, True)
+    _eq("an action cache hit runner without the statistics", _runners(9, [("action cache hit", 7), ("linux-sandbox", 9)], stats = False)["local"], 7)
+    kg = _screen(ctx, ["x"], building = False, fails = _failed_records(1), counts = _failed_counts(new_counts(), 1), done_total = (11, 11, False), inv = {"build_finished": _FAILURE, "build_metrics": _KG})
+    _eq("a real small one", _split_of(action_split(kg)), dict(done = 11, total = 11, ran = 1, local = 4, internal = 4, failed = 1, evaluated_only = 1))
+    ok = _screen(ctx, ["x"], building = False, done_total = (2, 2, False), inv = {"build_finished": _SUCCESS, "build_metrics": _OK})
+    _eq("a real successful one", _split_of(action_split(ok)), dict(done = 2, total = 2, ran = 1, internal = 1))
+
+    # A failed action's spawn is in the execution log too, by its output
+    # not created (Bazel 9.3.3, //mix:pass //mix:bad //mix:afterbad):
+    # `[14 / 14]` for 9 ran, a failed genrule filed under `internal`, 2
+    # action cache hits, 1 internal and the blocked target's action evaluated only.
+    mix = _screen(ctx, ["x"], building = False, ended = True, exec_log_read = True, done_total = (14, 14, False), inv = {"build_finished": _FAILURE, "build_metrics": struct(action_summary = struct(
+        actions_executed = 11,
+        actions_created = 13,
+        runner_count = [struct(name = "total", count = 11), struct(name = "internal", count = 2), struct(name = "darwin-sandbox", count = 9)],
+        action_cache_statistics = struct(hits = 2, misses = 10),
+    ), build_graph_metrics = struct(built_values = [struct(skyfunction_name = "ACTION_EXECUTION", count = 14)]))})
+    for i in range(9):
+        count_spawn(mix["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = 100 + i)]))
+    _fail_event(mix, "Genrule:spawn", 0)
+    count_spawn(mix["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/f0")]))
+    _eq("a failed action's logged spawn is failed, not ran too", _split_of(action_split(mix)), dict(done = 14, total = 14, ran = 9, local = 2, internal = 1, failed = 1, evaluated_only = 1))
+    mix["all_actions"] = False
+    _eq("with only failures published too", _split_of(action_split(mix)), dict(done = 14, total = 14, ran = 9, local = 2, internal = 1, failed = 1, evaluated_only = 1))
+
+    # Two targets' identical actions (Bazel 9.3.3, //mix:sa1 //mix:sa2):
+    # `[3 / 3]`, one ran, the other's outputs shared, and nothing else says
+    # so: it is evaluated only.
+    shared = _screen(ctx, ["x"], building = False, ended = True, done_total = (3, 3, False), inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 2,
+        runner_count = [struct(name = "total", count = 2), struct(name = "internal", count = 1), struct(name = "darwin-sandbox", count = 1)],
+        action_cache_statistics = struct(hits = 0, misses = 1),
+    ), build_graph_metrics = struct(built_values = [struct(skyfunction_name = "ACTION_EXECUTION", count = 3)]))})
+    _eq("a shared action is evaluated only", _split_of(action_split(shared)), dict(done = 3, total = 3, ran = 1, internal = 1, evaluated_only = 1))
+
+    # Kinds past Bazel's count (its counter missed its tail): every kind as
+    # counted, nothing evaluated only, evaluated their sum and at least
+    # that; the bar's progress Bazel's count, full.
+    _eq("parts past Bazel's count: evaluated their sum, over", _split_of(action_split(dict(ok, done_total = (1, 3, True)))), dict(done = 1, total = 1, ran = 1, internal = 1, evaluated = 2))
+    over = action_split(dict(ok, done_total = (1, 1, False)))
+    _eq("over the total: nothing evaluated only", over["evaluated_only"], 0)
+    _eq("over the total: the parts as counted, ≥ their sum evaluated", [_visible(r) for r in action_results(over, 60)], ["≥2 evaluated · 1 ran", "1 ok", "1 internal"])
+    _eq("over the total: Metrics", [" ".join(_visible(l).split()) for l in metrics_lines(dict(ok, done_total = (1, 1, False)), 200)][1].split(" · ")[0], "evaluated ≥2 actions")
+    _eq("over the total: the bar full, its label Bazel's count", (_visible(action_bar(over, 20)), actions_text(over)[0]), ("█" * 20, "1 action"))
+    cached = _screen(ctx, ["x"], building = False, ended = True, done_total = (8563, 8563, False), inv = {"build_finished": _SUCCESS, "build_metrics": _REUSED, "options_parsed": struct(cmd_line = ["--disk_cache=/c", "--remote_cache=grpc://c"], explicit_cmd_line = [])})
+    final = action_split(cached)
+
+    # Built something, so a run that ended keeps its panes.
+    for st in (big, cached):
+        st["counts"]["configured"] = 3
+    _eq("a cached build's split", _split_of(final), dict(done = 8563, total = 8563, ran = 105, local = 7359, disk = 40, remote = 600, internal = 459))
+    _eq("its count, and its rate beside what ran and hit", (actions_text(final)[0], rate_text(final)[0]), ("8,563 actions", "105 ran · 7,999 cache hits (99%)"))
+    _eq("one action, internal: nothing run or hit, no rate", (actions_text(dict(final, ran = 0, local = 0, disk = 0, remote = 0, internal = 1, done = 1)), rate_text(dict(final, ran = 0, local = 0, disk = 0, remote = 0, internal = 1, done = 1))), (["1 action", "1"], []))
+
+    # The bar: Bazel's done count of its total, nothing else.
+    _eq("final bar", _visible(action_bar(final, 40)), "█" * 40)
+    _eq("mid-build bar: done of the total, in proportion", _visible(action_bar(action_split(mid), 50)), "█" * 22 + "░" * 28)
+    _eq("what is not done muted", _role("muted") + "░" in action_bar(action_split(mid), 50), True)
+    _eq("a failed build's, full where Bazel counted all of it done", _visible(action_bar(action_split(big), 60)), "█" * 60)
+
+    # Analysing: Bazel's status line under its `Analyzing:` line, a `+`
+    # after the total; the status line is no running action.
+    both = ["Analyzing: 8000 targets (1 packages loaded, 3879 targets configured)", "[12 / 28] 16 actions, 15 running", "    Executing genrule //x:g0; 0s darwin-sandbox"]
+    _eq("the status line under Analyzing", status_row(both), 1)
+    _eq("still analysing", analysing(both), True)
+    _eq("its running actions", running_actions(both), ["Executing genrule //x:g0; 0s darwin-sandbox"])
+    _eq("its counts", action_counts(both), (15, 16))
+    meld = _screen(ctx, ["x"], progress = both)
+    _eq("analysing: more to come", build_progress(meld), (12, 28, True))
+    rows = _visible(render(meld, 140, 30)).split("\n")
+    _eq("the bar's +", rows[1].rstrip(" \r").endswith(" 12 of 28+ actions"), True)
+    _eq("the header has Bazel's status", rows[0].rstrip(" \r").endswith("Analyzing: 8000 targets (1 packages loaded, 3879 targets configured) · 16 actions, 15 running"), True)
+    _eq("narrower, shortened", _visible(render(meld, 100, 30)).split("\n")[0].rstrip(" \r").endswith("analyzing · 16 actions, 15 running"), True)
+    _eq("zoomed, the count's +", _visible(render(dict(meld, zoom = True), 100, 30)).split("\n")[0].rstrip(" \r").endswith("12 of 28+ actions done"), True)
+    note_progress(meld, both)
+    meld.update(building = False, progress = [])
+    _eq("never analysing once it ended", build_progress(meld), (12, 28, False))
+
+    # No execution log to read (the caller's own): only what was evaluated,
+    # what runs and what is pending; at the end BuildMetrics' split.
+    own_inv = {"options_parsed": struct(cmd_line = ["--execution_log_binary_file=/tmp/x.binlog"], explicit_cmd_line = [])}
+    blind = _screen(ctx, ["x"], progress = ["[3,830 / 8,563] 16 actions running"], inv = own_inv)
+    blind["counts"].update(spawns = 0)
+    _eq("no log: what runs and what is pending", [(p.count, p.words, p.role, p.how) for p in action_parts(action_split(blind))], [(16, "running", "", ""), (4717, "pending", "", "")])
+
+    # While it runs, what is not done is the rest of the shown total
+    # (`_reported`): the actions running now (the Running pane's count)
+    # and the rest pending; at the end both are gone.
+    def _sums(st):
+        sp = action_split(dict(st, building = True))
+        total = 0
+        for p in action_parts(sp):
+            if p.key in ("running", "pending"):
+                total += p.count
+        return (total, sp["total"] - sp["done"])
+
+    for st in (mid, blind, meld):
+        got, want = _sums(st)
+        _eq("running and pending are what is not done", got, want)
+    over = dict(mid, progress = ["[8,560 / 8,590] 200 actions running"])
+    _eq("more running than not done: the total holds them", _sums(over)[0], _sums(over)[1])
+    _eq("all of it running", [(p.count, p.key) for p in action_parts(action_split(dict(over, building = True))) if p.key in ("running", "pending")], [(200, "running"), (0, "pending")])
+    lag = dict(mid, progress = ["[8,560 / 8,590] no actions running"])
+    _eq("none running: all pending", [(p.count, p.key) for p in action_parts(action_split(dict(lag, building = True))) if p.key in ("running", "pending")], [(0, "running"), (30, "pending")])
+    _eq("its sum", _sums(lag)[0], _sums(lag)[1])
+    drawn = _visible(render(dict(mid, building = True), 140, 30))
+    _eq("drawn, running and pending on one row", "16 running · 4,717 pending" in drawn, True)
+    _eq("none at the end", [p for p in action_parts(action_split(cached)) if p.key in ("running", "pending")], [])
+    _eq("the ? key names it", any(["running · pending: what is not done yet" in r for r in help_rows(mid, 100)]), True)
+    shown = _visible(render(blind, 140, 30))
+    _eq("no log: evaluated, and the bar", ("Actions  3,830 of 8,563 evaluated" in shown, "█" * 10 in shown), (True, True))
+    blind.update(building = False, ended = True, inv = dict(own_inv, build_finished = _SUCCESS, build_metrics = _REUSED), done_total = (8563, 8563, False))
+    _eq("no log, at the end: BuildMetrics' split, unconfigured caches hidden", [p.key for p in action_parts(action_split(blind))], ["ran", "local", "disk", "remote", "internal"])
+
+    # The Actions rows: ran, the cache hits as one group with their total
+    # and `▓` once, then failed and internal; `local` under 100 columns;
+    # at 60 the hits on a row of their own after ran and failed, internal
+    # last; whole counts unless nothing else fits, then the whole row's.
+    measured = dict(final, ran = 5705, local = 2836, disk = 300, remote = 12, internal = 33, failed = 4, other = 0, done = 8890, total = 8890)
+
+    # The Actions rows as designed, at the 140-column Results' room: the
+    # headline (what ran, then the cache hits and their share, `~` live),
+    # what runs under it while the build runs, ok and failed, a cache kind
+    # to a row with its digits in one column (one kind too), then the rest.
+    designed = dict(done = 0, total = 0, more = False, counted = True, known = True, final = True, ran = 0, local = 0, disk = 0, remote = 0, internal = 0, other = 0, failed = 0, evaluated_only = 0, failed_build = True, running = False, running_now = 0)
+    for name, split, want in [
+        ("a failed build", dict(designed, ran = 31, failed = 1, local = 8495, disk = 1, internal = 31, done = 8559, total = 8559), [
+            "8,559 evaluated",
+            "32 ran · 8,496 cache hits (99%)",
+            "31 ok · 1 failed",
+            "8,495 action cache",
+            "    1 disk cache",
+            "31 internal",
+        ]),
+        ("every kind", dict(designed, ran = 409, failed = 3, local = 2836, disk = 300, remote = 1204, evaluated_only = 49, internal = 33, other = 7, done = 4841, total = 4841), [
+            "4,841 evaluated",
+            "412 ran · 4,340 cache hits (91%)",
+            "409 ok · 3 failed",
+            "2,836 action cache",
+            "  300 disk cache",
+            "1,204 remote cache",
+            "33 internal · 7 other",
+            "49 evaluated only",
+        ]),
+        ("live", dict(designed, final = False, running = True, failed_build = False, ran = 1, failed = 1, disk = 832, internal = 2, running_now = 1, done = 2215, total = 5289), [
+            "2,215 of 5,289 evaluated",
+            "2 ran · 832 cache hits (99%)",
+            "1 ok · 1 failed",
+            "832 disk cache",
+            "2 internal",
+            "1 running · 3,073 pending",
+        ]),
+    ]:
+        _eq("designed: %s" % name, [_visible(r) for r in action_results(split, 33, 8)], want)
+    _eq("the headline what ran first, then the hits; a count of none left out", [_visible(r) for r in action_results(dict(designed, local = 5, internal = 1, done = 6, total = 6), 33, 8)][0], "6 evaluated · 5 cache hits (100%)")
+    _eq("nothing ran or hit: the lead, then its parts", [_visible(r) for r in action_results(dict(designed, failed_build = False, internal = 3, done = 3, total = 3), 33, 8)], ["3 evaluated", "3 internal"])
+
+    # The Actions rows of a real build at each Results room: the headline
+    # whole (its share at the end), then a cache kind to a row, their
+    # counts in one column; where narrower, the headline sheds its share,
+    # then `cache `, then goes a piece to a row with counts in thousands;
+    # short of rows, the cache rows fold into its total first, after what
+    # the drop order takes before. Every row at the value's column.
+    every_row = ["5,709 ran · 3,148 cache hits (36%)", "5,705 ok · 4 failed", "2,836 action cache", "  300 disk cache", "   12 remote cache", "33 internal"]
+    for room, rows, want in [
+        (35, 8, ["8,890 evaluated"] + every_row),
+        (89, 8, ["8,890 evaluated · " + every_row[0]] + every_row[1:]),
+        (26, 8, ["8,890 evaluated", "5,709 ran · 3,148 hits"] + every_row[1:]),
+        (26, 4, ["8,890 evaluated", "5,709 ran · 3,148 hits", "5,705 ok · 4 failed"]),
+        (19, 8, ["8,890 evaluated", "5,709 ran", "3,148 hits", "5,705 ok · 4 failed", "2,836 action cache", "  300 disk cache", "   12 remote cache"]),
+        (19, 5, ["8,890 evaluated", "5,709 ran", "3,148 hits", "5,705 ok · 4 failed"]),
+    ]:
+        _eq("a real build's Actions rows at %d cells, %d rows" % (room, rows), [_visible(r) for r in action_results(measured, room, rows)], want)
+    _eq("no lead-in and no indent but the cache rows' aligned counts", [r for room in (89, 26, 19) for r in action_results(measured, room, 8) if (r.startswith(" ") and "cache" not in r) or ":" in _visible(r)], [])
+    for room in range(26, 90):
+        _eq("no row wider than %d" % room, [text_width(_visible(r)) <= room for r in action_results(measured, room, 4)], [True for r in action_results(measured, room, 4)])
+
+    # Out of room (Results at 60 columns, 17 cells, five rows): internal
+    # goes first, then a cache with no hits, then counts in thousands, then
+    # whole parts; ran, failed, evaluated only, the hits' total and what is not
+    # done stay, and nothing is cut in half.
+    jammed = dict(measured, ran = 30, local = 0, disk = 0, remote = 0, failed = 5, evaluated_only = 10, internal = 1, done = 46, total = 46)
+    got = [_visible(r) for r in action_results(jammed, 17, 5)]
+
+    # Short terminals: the drop order, failed last; the headline's what
+    # ran goes with ok, so failed keeps a row.
+    probe = dict(done = 0, total = 0, more = False, counted = True, known = True, final = True, ran = 0, local = 0, disk = 0, remote = 0, internal = 0, other = 0, failed = 0, evaluated_only = 0, failed_build = True, running = False, running_now = 0)
+    zero = dict(probe, done = 32, total = 32, failed = 16, evaluated_only = 15, internal = 1)
+    big9 = dict(probe, done = 9301, total = 9301, ran = 5705, local = 2836, disk = 300, failed = 4, evaluated_only = 411, internal = 33)
+    for split, room, rows, want in [
+        (zero, 13, 2, ["32 evaluated", "16 failed"]),
+        (zero, 30, 1, ["16 failed"]),
+        (zero, 60, 1, ["16 failed"]),
+        (zero, 60, 3, ["32 evaluated · 16 ran", "16 failed", "1 internal · 15 evaluated only"]),
+        (big9, 13, 2, ["9.3k", "4 failed"]),
+        (big9, 30, 1, ["4 failed"]),
+        (big9, 35, 2, ["9,301 evaluated", "4 failed"]),
+        (big9, 35, 4, ["9,301 evaluated", "5,709 ran · 3,136 cache hits (35%)", "5,705 ok · 4 failed", "411 evaluated only"]),
+    ]:
+        _eq("drop order at %d cells, %d rows" % (room, rows), [_visible(r) for r in action_results(split, room, rows)], want)
+
+    # Live, with the build's `memory`: a part gone stays gone while the
+    # pane's size holds, and one kept doesn't go for a digit (r51m_live60:
+    # running and a part took turns).
+    memory = {"room": 26, "rows": 2, "widest": {}, "dropped": 0, "build": 1}
+    flicker = dict(probe, final = False, running = True, failed_build = False, done = 2000, total = 2420, ran = 150, disk = 1840, running_now = 4)
+    seen = []
+    for ran, disk in [(150, 1840), (148, 1850), (152, 1846), (149, 1851), (151, 1852)]:
+        shown = [_visible(r) for r in action_results(dict(flicker, ran = ran, disk = disk, done = ran + disk + 10), 26, 2, memory = memory)]
+        kinds = [w for r in shown for w in ("evaluated", "ran", "hits", "disk cache", "running", "pending") if (" " + w) in r]
+        if not seen or seen[-1] != kinds:
+            seen.append(kinds)
+    _eq("no part comes and goes as counts move", len(seen), 1)
+    ended = dict(flicker, final = True, running = False, running_now = 0, total = 2000, done = 2000, disk = 1850)
+    _eq("the end ignores the live drop memory", action_results(ended, 26, 2, memory = dict(memory, dropped = 9)), action_results(ended, 26, 2))
+    two_kinds = dict(flicker, disk = 1540, remote = 300)
+    _eq("two hit kinds fold into the headline's total before any goes", [_visible(r) for r in action_results(two_kinds, 30, 5)], ["2,000 of 2,420 evaluated", "150 ran · 1,840 cache hits", "150 ok", "4 running"])
+
+    live_short = dict(probe, final = False, running = True, failed_build = False, done = 2411, total = 2420, ran = 210, disk = 2200, failed = 2, running_now = 3)
+    _eq("a short terminal keeps the lead and failed over a hit", [_visible(r) for r in action_results(live_short, 40, 2)], ["2,411 of 2,420 evaluated · 212 ran", "210 ok · 2 failed"])
+    _eq("one row: failed over the lead", [_visible(r) for r in action_results(live_short, 40, 1)], ["2 failed"])
+
+    _eq("a group's parts under its header; internal first, then words", got, ["46 evaluated", "35 ran", "30 ok · 5 failed", "1 internal", "10 evaluated only"])
+    _eq("a row more, every part", [_visible(r) for r in action_results(jammed, 17, 6)], ["46 evaluated", "35 ran", "30 ok · 5 failed", "1 internal", "10 evaluated only"])
+    _eq("a row fewer, ok and what ran", [_visible(r) for r in action_results(jammed, 17, 4)], ["46 evaluated", "35 ran", "30 ok · 5 failed", "10 evaluated only"])
+    _eq("a headline too wide for its row, evaluated only left: its hits go by the drop order, not a piece to a row", [_visible(r) for r in action_results(dict(jammed, local = 1234, done = 1280, total = 1280), 12, 6)], ["1.2k", "5 failed"])
+
+    # Narrowing: the headline sheds its share, then `cache `, then counts
+    # go to thousands, then parts go by the drop order; it goes a piece to
+    # a row only with nothing under the caches left.
+    _eq("the narrow order, under the lead", [[_visible(r) for r in action_results(big9, room, 8)][:2] for room in (40, 30, 25, 21)], [["9,301 evaluated", "5,709 ran · 3,136 cache hits (35%)"], ["9,301 evaluated", "5,709 ran · 3,136 cache hits"], ["9,301 evaluated", "5,709 ran · 3,136 hits"], ["9.3k evaluated", "5.7k ran · 3.1k hits"]])
+    _eq("then the drop order, evaluated only kept over the hits", [_visible(r) for r in action_results(big9, 19, 8)], ["9,301 evaluated", "5,709 ran", "5,705 ok · 4 failed", "411 evaluated only"])
+    mostly_evaluated_only = dict(probe, done = 2550, total = 2550, ran = 7, local = 6, disk = 4, internal = 500, evaluated_only = 2000, other = 3, failed_build = False)
+    _eq("the headline's rate with internal, other and evaluated only present", [_visible(r) for r in action_results(mostly_evaluated_only, 40, 8)][:2], ["2,550 evaluated", "7 ran · 10 cache hits (59%)"])
+    live_rate = dict(mostly_evaluated_only, final = False, running = True, local = 0, other = 0, evaluated_only = 0, total = 2600, running_now = 2)
+    _eq("live, the rate of the hits seen so far (no action cache hit known yet)", [_visible(r) for r in action_results(live_rate, 50, 8)][:2], ["2,550 of 2,600 evaluated", "7 ran · 4 cache hits (36%)"])
+    remote_live = dict(live_rate, ran = 15, disk = 0, remote = 5599, done = 6000, total = 9000)
+    _eq("live as the remote cache serves", [_visible(r) for r in action_results(remote_live, 60, 8)][0], "6,000 of 9,000 evaluated · 15 ran · 5,599 cache hits (99%)")
+    _eq("narrow, the live rate shed first", [_visible(r) for r in action_results(remote_live, 30, 8)][:2], ["6,000 of 9,000 evaluated", "15 ran · 5,599 cache hits"])
+
+    # The lead names Bazel's total whenever its count differs, the pair the
+    # bar reads: live; at the end of a build that finished, the count
+    # alone; at the end of one that stopped short of its total, the pair
+    # still (what never ran). Narrow, ` evaluated` goes before the pair's
+    # counts go to thousands.
+    _eq("live, the pair", evaluated_text(dict(remote_live, done = 8601, total = 8613)), "8,601 of 8,613 evaluated")
+    _eq("while Bazel analyses, its +", evaluated_text(dict(remote_live, done = 8601, total = 8613, more = True)), "8,601 of 8,613+ evaluated")
+    finished = action_split(cached)
+    _eq("a finished build, the count alone", (evaluated_text(finished), bar_label(cached, finished, 140)), ("8,563 evaluated", "8,563 actions"))
+    stopped = _real(ctx, "nokeep_going big")
+    stopped_split = action_split(stopped)
+    _eq("a build that stopped short, the pair at the end too, as the bar", (evaluated_text(stopped_split), bar_label(stopped, stopped_split, 140)), ("1,831 of 2,001 evaluated", "1,831 of 2,001 actions"))
+    _eq("and in Metrics", [" ".join(_visible(l).split()) for l in metrics_lines(stopped, 200)][1].split(" · ")[0], "evaluated 1,831 of 2,001 actions")
+    pair_live = dict(remote_live, done = 8601, total = 8613, ran = 15, remote = 5599)
+    _eq("narrow, ` evaluated` sheds before the counts", [[_visible(r) for r in action_results(pair_live, room, 8)][0] for room in (60, 24, 15, 13)], ["8,601 of 8,613 evaluated · 15 ran · 5,599 cache hits (99%)", "8,601 of 8,613 evaluated", "8,601 of 8,613", "8.6k of 8.6k"])
+    _eq("≥ where the kinds outnumber the count, no total", evaluated_text(dict(designed, ran = 3, done = 2, total = 5)), "≥3 evaluated")
+    _eq("a piece to a row with nothing under the caches", [_visible(r) for r in action_results(dict(big9, evaluated_only = 0, done = 8890, total = 8890), 19, 8)], ["8,890 evaluated", "5,709 ran", "3,136 hits", "5,705 ok · 4 failed", "2,836 action cache", "  300 disk cache"])
+    _eq("no label with no hit left", any(["hits" in _visible(r) for r in action_results(dict(jammed, final = False, local = 0), 17, 5)]), False)
+    _eq("never cut in half", [("…" in r, text_width(r) <= 17) for r in got], [(False, True)] * len(got))
+    live_jam = dict(jammed, final = False, running = True, running_now = 4, total = 62, internal = 1, local = 0, evaluated_only = 0)
+    _eq("live, what runs last", [_visible(r) for r in action_results(dict(live_jam, disk = 7), 90, 8)], ["46 of 62 evaluated · 35 ran · 7 cache hits (17%)", "30 ok · 5 failed", "7 disk cache", "1 internal", "4 running · 12 pending"])
+    got = [_visible(r) for r in action_results(live_jam, 17, 3)]
+    _eq("live: running stays, pending goes first", ["4 running" in " ".join(got), "12 pending" in " ".join(got), any(["…" in r or text_width(r) > 17 for r in got])], [True, False, False])
+
+    _eq("a cache with no hits hidden at the end", [_visible(r) for r in action_results(dict(measured, remote = 0), 89, 8) if "cache" in r and "hits" not in r], ["2,836 action cache", "  300 disk cache"])
+    _eq("the action cache with none hidden too", [_visible(r) for r in action_results(dict(measured, local = 0), 89, 8) if "cache" in r and "hits" not in r], ["300 disk cache", " 12 remote cache"])
+    _eq("each cache row its own glyph, remote's too", [_visible(r) for r in action_results(dict(measured, disk = 0), 89, 8) if "cache" in r and "hits" not in r], ["2,836 action cache", "   12 remote cache"])
+    _eq("the cache rows named as the legend names them, their digits in one column", [_visible(r) for r in action_results(measured, 89, 8) if "cache" in r and "hits" not in r], ["2,836 action cache", "  300 disk cache", "   12 remote cache"])
+    _eq("one cache kind still a row of its own", [_visible(r) for r in action_results(dict(measured, local = 0, remote = 0), 89, 8)][:3], ["8,890 evaluated · 5,709 ran · 300 cache hits (5%)", "5,705 ok · 4 failed", "300 disk cache"])
+
+    # What of Bazel's executed actions no runner has is `other`: no glyph,
+    # muted, a part of its own at the end; never on the bar. Internal's own
+    # `other` in Metrics is apart from it.
+    unkinded = _screen(ctx, ["x"], building = False, done_total = (10, 10, False), inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 10,
+        runner_count = [struct(name = "total", count = 10), struct(name = "internal", count = 2), struct(name = "disk cache hit", count = 3)],
+    ))})
+    end_rows = [_visible(r) for r in action_results(action_split(unkinded), 89, 4)]
+    _eq("the end's other in Results, no glyph", [r for r in end_rows if "other" in r][0].split(" · ")[-1], "5 other")
+    _eq("muted", (_role("muted") + "5 other" + theme.reset) in " ".join(action_results(action_split(unkinded), 89, 4)), True)
+    _eq("never on the bar", _visible(action_bar(action_split(unkinded), 40)), "█" * 40)
+    _eq("no ▌ anywhere", any(["▌" in _visible(r) for r in [render(unkinded, 140, 40)] + metrics_lines(unkinded) + help_rows(unkinded, 200)]), False)
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(unkinded)]
+    at = lines.index("other 5")
+    _eq("and in Metrics, no glyph, with its note", lines[at + 1], "executed, in no runner of Bazel's counts")
+    unsaid = _screen(ctx, ["x"], building = False, ended = True, done_total = (4, 4, False), all_actions = False, inv = {"build_finished": struct(exit_code = struct(name = "REMOTE_ERROR", code = 34))})
+    live_lines = [" ".join(_visible(l).split()) for l in metrics_lines(unsaid)]
+    _eq("nothing measured: in Metrics what was evaluated alone", [l for l in live_lines[1:live_lines.index("Tests")] if l], ["evaluated 4 actions"])
+    _eq("other at the end only where there is some", "other" in _visible(" ".join(action_results(measured, 89, 2))), False)
+    _eq("no glyph; ok green, failed red", (_role("success") + "5,705 ok" + theme.reset) in action_results(measured, 89, 2)[1] and (_role("error") + "4 failed" + theme.reset) in action_results(measured, 89, 2)[1], True)
+    _eq("the headline in normal weight: evaluated, what ran, then the cache hits", action_results(measured, 89, 2)[0], "8,890 evaluated · 5,709 ran · 3,148 cache hits (36%)")
+    _eq("the groups and the rest add up to the actions", measured["ran"] + measured["failed"] + measured["local"] + measured["disk"] + measured["remote"] + measured["internal"], measured["done"] - measured["evaluated_only"] - measured["other"])
+    _eq("k", [short_count(n) for n in (526, 1999, 48123, 1250000)], ["526", "1.9k", "48k", "1.2M"])
+    greg_screen = dict(cached, fails = _failed_records(4), counts = _failed_counts(cached["counts"], 4), done_total = (8483, 8483, False), inv = {"build_finished": _FAILURE, "build_metrics": struct(action_summary = struct(
+        actions_executed = 5649,
+        runner_count = [struct(name = "total", count = 5649), struct(name = "internal", count = 37), struct(name = "linux-sandbox", count = 5612)],
+        action_cache_statistics = struct(hits = 2834, misses = 5649),
+        action_data = [struct(mnemonic = "Genrule", actions_executed = 5616), struct(mnemonic = "SourceSymlinkManifest", actions_executed = 33)],
+    ))})
+    _eq("the same numbers", _split_of(action_split(greg_screen)), dict(done = 8483, total = 8483, ran = 5612, local = 2834, internal = 33, failed = 4))
+    for cols in [140, 100, 60]:
+        drawn = _visible(render(greg_screen, cols, 30)).split("\n")
+        rows = [r.partition("││ ")[2].rstrip(" │\r") for r in drawn if "││ " in r]
+        at = [i for i, r in enumerate(rows) if r.startswith("Actions")][0]
+        want = {
+            140: ["Actions  8,483 evaluated", "         5,616 ran · 2,834 cache hits", "         5,612 ok · 4 failed", "         2,834 action cache", "         33 internal"],
+            100: ["Actions  8,483 evaluated", "         5,616 ran · 2,834 hits", "         5,612 ok · 4 failed", "         2,834 action cache", "         33 internal"],
+            60: ["Actions  8.4k evaluated", "         5.6k ran", "         2.8k hits", "         5.6k ok", "         4 failed"],
+        }[cols]
+        _eq("Results' Actions rows at %d columns" % cols, rows[at:at + len(want)], want)
+        _eq("its label at %d columns, the progress alone" % cols, drawn[1].rstrip(" \r").endswith(" 8,483 actions"), True)
+
+    # A finished build whose done count stopped short of Bazel's total (a
+    # failed one, its bar ending in not-done cells) says of how many, as
+    # its progress did; one with every action done the count alone.
+    short = dict(greg_screen, done_total = (8483, 8500, False))
+    bar_at = lambda st, cols: _visible(render(st, cols, 30)).split("\n")[1].rstrip(" \r")
+    _eq("a finished build short of its total: its not-done cells, the label of how many", (bar_at(short, 140).endswith(" 8,483 of 8,500 actions"), "░" in bar_at(short, 140)), (True, True))
+    _eq("narrow, as its progress said it", bar_at(short, 40).endswith(" 8,483/8,500"), True)
+    _eq("every action done: the count alone, no not-done cell", (bar_at(greg_screen, 140).endswith(" 8,483 actions"), "░" in bar_at(greg_screen, 140)), (True, False))
+    for cols in range(40, 61, 2):
+        drawn = _visible(render(greg_screen, cols, 36)).split("\n")
+        right = [r.split("││ ")[1].rstrip(" │\r") if "││ " in r else "" for r in drawn]
+        at = [i for i, r in enumerate(right) if r.startswith("Actions")][0]
+        block = [r for r in right[at:at + 6] if r.startswith(" ") or r.startswith("Actions")]
+        _eq("no action part cut at %d columns" % cols, [r for r in block if "…" in r], [])
+
+    # The Targets row, narrow: whole parts, thousands where whole counts
+    # don't fit, then a second row; never a part cut (r49m_tg50, tg58).
+    for configured, built_n, failed_n, blocked_n in [(2411, 2410, 1, 1), (24310, 24000, 12, 298)]:
+        many_targets = dict(greg_screen, fails = _failed_records(failed_n), counts = dict(greg_screen["counts"], configured = configured, built = built_n, failed = failed_n + blocked_n, failures = ["//x:f%d" % i for i in range(failed_n)] + ["//x:b%d" % i for i in range(blocked_n)], failed_labels = {}), root_causes = {"//x:b%d" % i: ["//x:f0"] for i in range(blocked_n)}, logged_index = None, blocked_cache = None, listed_cache = None)
+        for cols in range(40, 101, 3):
+            drawn = _visible(render(many_targets, cols, 36)).split("\n")
+            right = [r.split("││ ")[1].rstrip(" │\r") if "││ " in r else "" for r in drawn]
+            rows = [r for r in right if r.startswith("Targets")]
+            at = right.index(rows[0]) if rows else -1
+            block = right[at:at + 2] if at >= 0 else []
+            _eq("Targets whole at %d columns, %d configured" % (cols, configured), [r for r in block if "…" in r], [])
+    rows_of = lambda w: [_visible(r) for r in count_rows("Targets", [("error", 12, "failed"), ("success", 24000, "built"), ("", 298, "blocked"), ("", 24310, "analyzed")], w)]
+    _eq("count_rows: one row, then flowed in thousands, then the label apart", [rows_of(w) for w in (80, 40, 18)], [["Targets 12 failed · 24,000 built · 298 blocked · 24,310 analyzed"], ["Targets 12 failed · 24k built", "        298 blocked · 24k analyzed"], ["Targets", " 12 failed", " 24k built", " 298 blocked", " 24k analyzed"]])
+    wide_meld = dict(meld, building = True, progress = [both[0], "[3,830 / 8,563] 16 actions, 15 running"])
+    _eq("the bar's label at 140 columns", _visible(render(wide_meld, 140, 30)).split("\n")[1].rstrip(" \r").endswith(" 3,830 of 8,563+ actions"), True)
+    _eq("and at 40", _visible(render(wide_meld, 40, 30)).split("\n")[1].rstrip(" \r").endswith(" 3,830/8,563+"), True)
+
+    # Without colour, the bar's glyphs keep done and not done apart.
+    _eq("two glyphs", len({g: 1 for g in ("█", "░")}), 2)
+
+    # Metrics: the evaluated count and its cache hits, each kind with what
+    # makes it up a level in, the action cache's misses under it and their
+    # reasons a level more, its hits said once; no note under it, and no
+    # rows of spawns or actions created.
+    drawn = [_visible(l) for l in metrics_lines(big)]
+    lines = [" ".join(l.split()) for l in drawn]
+    for want in ["evaluated 9,301 actions · 4,600 ran · 611 cache hits (12%)", "evaluated only 1,700", "ok 2,600", "darwin-sandbox 3,200", "action cache 611", "internal 2,390", "SourceSymlinkManifest 683", "failed 2,000", "misses 6,990", "not cached 4,107", "digest mismatch 2,436"]:
+        _eq("Metrics has %r" % want, any([l.startswith(want) for l in lines]), True)
+
+    # Narrow, the evaluated row's count goes first, then the headline
+    # sheds as it does; the rate never follows the count.
+    done_row = [_visible(l) for l in metrics_lines(big) if _visible(l).strip().startswith("evaluated ")][0]
+    lead = done_row.index("9,301")
+    _eq("Metrics' evaluated row narrowing", [[_visible(l)[lead:] for l in metrics_lines(big, lead + room) if _visible(l).strip().startswith("evaluated ")][0] for room in (60, 40, 26, 20)], ["9,301 actions · 4,600 ran · 611 cache hits (12%)", "4,600 ran · 611 cache hits (12%)", "4,600 ran · 611 cache hits", "4,600 ran · 611 hits"])
+    _eq("Genrule is no internal kind", any(["Genrule" in l for l in lines]), False)
+    _eq("the misses right under the action cache, no block of their own", (lines.index("misses 6,990") - lines.index("action cache 611"), len([l for l in lines if l.startswith("action cache")])), (1, 1))
+    _eq("no note, spawns or actions created", [l for l in lines if "still valid" in l or l.startswith("spawns") or l.startswith("actions created")], [])
+    indent = lambda text: [len(l) - len(l.lstrip(" ")) for l in drawn if l.strip().startswith(text)][0]
+    _eq("each level a step in: a kind, what makes it up, a miss's reason", [indent(t) for t in ("ok ", "darwin-sandbox", "action cache", "misses", "not cached", "internal", "SourceSymlinkManifest")], [2, 4, 2, 4, 6, 2, 4])
+    _eq("every count in one column", len({l.rstrip().rfind(" "): 1 for l in drawn if l.strip().startswith(("ok ", "darwin-sandbox", "misses", "not cached", "SourceSymlinkManifest"))}), 1)
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(cached)]
+    _eq("remote and disk hits apart, a row each", ["disk cache 40" in lines, "remote cache 600" in lines, [l for l in lines if "cache hit " in l]], [True, True, []])
+
+    # A cache's hits on one row, its spawns beside them only where they
+    # are another number: the execution log's 2 actions from 4 spawns.
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(_real(ctx, "disk cache, one failing"))]
+    _eq("disk hits, as many spawns: one row", [l for l in lines if l.startswith("disk cache") or "cache hit " in l], ["disk cache 6"])
+    multi = _screen(ctx, ["x"], building = False, done_total = (10, 10, False), exec_log_read = True, inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 10,
+        runner_count = [struct(name = "total", count = 12), struct(name = "disk cache hit", count = 4), struct(name = "darwin-sandbox", count = 8)],
+    ))})
+    multi["counts"]["log_kinds"] = {"ran": 8, "disk": 2, "remote": 0}
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(multi)]
+    _eq("disk hits and their spawns on one row", [l for l in lines if l.startswith("disk cache") or "cache hit " in l], ["disk cache 2 from 4 spawns"])
+
+    # The failed actions' spawns by runner, from the execution log; one it
+    # has no spawn of adds none.
+    failing = _real(ctx, "keep_going")
+    count_spawn(failing["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/f0")]))
+    count_spawn(failing["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = "bazel-out/f0")]))
+    count_spawn(failing["counts"], struct(cache_hit = False, runner = "linux-sandbox", outputs = [struct(type = "bazel-out/f1")]))
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(failing)]
+    at = lines.index("failed 3")
+    _eq("the failed actions' runners under them, their spawns' number", lines[at + 1:at + 3], ["darwin-sandbox 2", "linux-sandbox 1"])
+    mid["counts"]["runners"] = {"darwin-sandbox": 200, "remote cache hit": 1100}
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(mid)]
+    _eq("mid-build Metrics", ["evaluated 3,830 of 8,563 actions" in lines, "darwin-sandbox 200" in lines, [l for l in lines if "unclassified" in l or "action cache" in l]], [True, True, []])
+
+    # Metrics: one spawn, long mnemonics in the column, no kind there is
+    # none of, and the internal kinds said to be some where they don't sum.
+    lone = _screen(ctx, ["x"], building = False, done_total = (2, 2, False), inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = struct(
+        actions_executed = 2,
+        runner_count = [struct(name = "total", count = 2), struct(name = "internal", count = 1), struct(name = "a-remarkably-long-runner-name-here", count = 1)],
+        action_cache_statistics = struct(misses = 2),
+        action_data = [struct(mnemonic = "Symlink", actions_executed = 0)],
+    ))})
+    lines = [_visible(l) for l in metrics_lines(lone)]
+    _eq("one spawn", any(["a-remarkably-long-runner-name-here 1" == " ".join(l.split()) for l in lines]), True)
+    counts_at = [l.rfind(" ") for l in lines if l.startswith("  ok ") or "a-remarkably-long" in l]
+    _eq("in one column", len(counts_at) == 2 and counts_at[0] == counts_at[1], True)
+    _eq("no disk row; the action cache's for its misses alone", [" ".join(l.split()) for l in lines if l.startswith("  disk cache") or l.startswith("  action cache") or "misses" in l], ["action cache 0", "misses 2"])
+    _eq("internal kinds partial: the rest other", [" ".join(l.split()) for l in lines if l.strip().startswith("other")], ["other 1"])
+
+    # Results on a short terminal, no row of the failures (Targets, Actions
+    # and the Failures tab say them); the tests' running and pending stay.
+    short = dict(greg_screen, critical = "Linking //app:bin 4.1s", counts = dict(greg_screen["counts"], test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 1400, tests_failed = 100, tests_flaky = 3, tests_skipped = 12), fails = _failed_records(4))
+    for height in [20, 24, 26, 30]:
+        rows = [r.partition("││ ")[2].rstrip(" │\r") for r in _visible(render(short, 80, height)).split("\n") if "││ " in r]
+        _eq("no Failed row at %d rows" % height, any([r.startswith("Failed") or r.startswith("✗4 ") for r in rows]), False)
+    for cols in [140, 100, 60]:
+        _eq("no Tests row without test targets at %d" % cols, any([("Tests " in r) for r in _visible(render(greg_screen, cols, 30)).split("\n") if "││" in r or "┃│" in r]), False)
+    _eq("the tests' cached count, Bazel's word", "(9 cached)" in _visible(render(short, 140, 30)), True)
+
+    # The Tests row's running and pending, live: beside its counts where
+    # they fit, else on the row under them, never dropped.
+    testing = dict(mid, building = True, counts = dict(mid["counts"], testing = True, tests_passed = 7, tests_cached = 5, test_targets = {"//t:%d" % i: True for i in range(12)}), progress = ["[3,830 / 8,563] 7 / 12 tests; 16 actions running", "    Testing //t:0; 1s darwin-sandbox", "    Testing //t:1; 1s darwin-sandbox", "    Testing //t:2; 1s darwin-sandbox"])
+    for cols in [140, 100, 60]:
+        drawn = _visible(render(testing, cols, 30))
+        _eq("the tests' running and pending at %d" % cols, ("7 passed (5 cached)" in drawn, "3 running · 2 pending" in drawn or ("3 running " in drawn and "         2 pending" in drawn)), (True, True))
+
+    # The `?` overlay's key, a line each, wrapped to the width.
+    for width in range(36, 101, 4):
+        rows = help_rows(greg_screen, width)
+        key = rows[rows.index("Actions"):]
+        _eq("the key at %d" % width, [text_width(r) <= width for r in key if r not in ("Actions", "Tests", "Targets")], [True for r in key if r not in ("Actions", "Tests", "Targets")])
+    keyed = " ".join([" ".join(r.split()) for r in help_rows(greg_screen, 300)])
+    for want in [
+        "█ ░ the bar: Bazel's progress, its done count (█) of its total",
+        "N evaluated: every action Bazel evaluated this build, its own count",
+        "R ran · H cache hits (P%): what was executed (ok + failed) and what a cache gave",
+        "ok: executed this build and succeeded",
+        "action cache: outputs Bazel's action cache on this machine said were still valid, known at the end",
+        "disk cache / remote cache:",
+        "other: executed, in no runner of Bazel's counts",
+        "evaluated only: evaluated by Bazel but neither run, taken from a cache, nor internal: unchanged, blocked by a failure, or made by an identical action.",
+        "failed: executed this build and failed (red, as in Targets and Tests; test failures are under Tests)",
+        "internal: Bazel bookkeeping",
+        "running · pending: what is not done yet, of the bar's total",
+        "P%: the cache hit rate, cache hits ÷ (ran + cache hits); internal, other and evaluated-only actions are in neither",
+        "configured (Metrics): every target analysed for the build, from all repositories, once per configuration, source files included, as Bazel's Analyzed line counts them (aspects apart)",
+    ]:
+        _eq("keyed: %r" % want, want in keyed, True)
+    keys = help_rows(greg_screen, 100)
+    _eq("the Tests row keyed", keys[keys.index("Tests"):keys.index("Tests") + 2], ["Tests", "  running · pending: test targets · (N cached): every run from a cache"])
+    _eq("no kind glyphs keyed", [k for k in keys if [g for g in "┈▓▒╳○━".elems() if g in k] or "unclassified" in k or "estimated" in k], [])
+
+    # Before Bazel counts, the bar says what it is doing; the header no
+    # word of its own.
+    early = _visible(render(_screen(ctx, ["x"], progress = []), 100, 30)).split("\n")
+    _eq("starting once", (early[0].count("starting"), early[1].rstrip(" \r").endswith("starting")), (0, True))
+
+    # A folded build picked with `<`/`>` has its own bar.
+    two = _screen(ctx, ["x"], task = "lint", building = False, ended = True, done_total = (2, 2, False), inv = {"build_finished": _SUCCESS, "build_metrics": _OK})
+    fold_build(two, 0)
+    two.update(done_total = (8563, 8563, False), inv = {"build_finished": _SUCCESS, "build_metrics": _REUSED})
+    fold_build(two, 0)
+    two.update(panes = True, tab = "metrics")
+    bar_of = lambda st: [r for r in _visible(render(st, 140, 30)).split("\n") if len(r) > 1 and list(r.elems())[1] in "█▓▒░╳━─"][0].rstrip(" \r")
+    _eq("the newest build's bar, its progress alone", bar_of(two).endswith(" 8,563 actions"), True)
+    two["picked_build"] = 0
+    _eq("the picked build's", bar_of(two).endswith(" 2 actions"), True)
+
+    # So does the Results pane: two builds in one task, each with its own
+    # targets and actions; the newest's until `<` picks the first.
+    picks = _screen(ctx, ["x"], task = "lint", building = False, ended = True, counts = dict(new_counts(), configured = 3, built = 3), done_total = (2, 2, False), inv = {"build_finished": _SUCCESS, "build_metrics": _OK})
+    fold_build(picks, 0)
+    picks.update(counts = dict(new_counts(), configured = 5, built = 5), done_total = (8563, 8563, False), inv = {"build_finished": _SUCCESS, "build_metrics": _REUSED})
+    fold_build(picks, 0)
+    picks.update(panes = True, tab = "metrics")
+    results_of = lambda st: " ".join([r.rpartition("││")[2] for r in _visible(render(st, 140, 30)).split("\n") if "││" in r])
+    newest = results_of(picks)
+    _eq("Results: the newest build's", ("Targets  5 analyzed" in newest, "105 ok" in newest, "Targets  3 analyzed" in newest), (True, True, False))
+    on_key(picks, "<", 10)
+    first = results_of(picks)
+    _eq("Results: the picked build's", ("Targets  3 analyzed" in first, "1 ok" in first, "Targets  5 analyzed" in first), (True, True, False))
+
+    # Targets: Results the ones analysed for the patterns (Bazel's
+    # `Analyzed N targets`, its `TargetConfigured` events); Metrics those
+    # too, then every target configured for the build and the packages
+    # loaded, from BuildMetrics, then built, failed and blocked.
+    targets = _screen(ctx, ["x"], building = False, ended = True, counts = dict(new_counts(), configured = 192, built = 190), done_total = (2, 2, False), inv = {"build_finished": _SUCCESS, "build_metrics": struct(action_summary = _OK.action_summary, target_metrics = struct(targets_configured = 58341, targets_configured_not_including_aspects = 58335), package_metrics = struct(packages_loaded = 12))})
+    _eq("Results: analyzed", "Targets  192 analyzed" in _visible(render(targets, 140, 30)), True)
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(targets)]
+    at = lines.index("Targets")
+    _eq("Metrics' Targets: configured as Bazel's Analyzed line counts it, aspects and the workspace status apart", lines[at + 1:at + 7], ["analyzed 192", "configured 58,335", "packages loaded 12", "built 190", "failures 0", "blocked 0"])
+    older = dict(targets, inv = dict(targets["inv"], build_metrics = struct(action_summary = _OK.action_summary, target_metrics = struct(targets_configured = 58341))))
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(older)]
+    _eq("without that count, the total stands in", "configured 58,341" in lines, True)
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(dict(targets, inv = {}, building = True))]
+    _eq("no BuildMetrics yet: analyzed alone", lines[lines.index("Targets") + 1:lines.index("Targets") + 3], ["analyzed 192", "built 190"])
+    _eq("the ? key says what configured counts", any(["configured (Metrics): every target analysed for the build, from all repositories, once per configuration, source files included" in " ".join(r.split()) for r in [" ".join(help_rows(targets, 300))]]), True)
+
+    # Every row of the screen as wide as it, from 40 to 200 columns, while
+    # the build runs and at its end.
+    for name, st in [("analysing", dict(meld, building = True, progress = both)), ("final", cached), ("failed", big), ("four kinds", greg_screen), ("testing", testing), ("tests cached", dict(greg_screen, counts = dict(greg_screen["counts"], test_runs = 1500, test_cached = 1200, tests_cached = 1200, tests_passed = 1400, tests_failed = 100, tests_flaky = 3))), ("no log", dict(blind, building = True, ended = False, progress = ["[3,830 / 8,563] 16 actions running"]))]:
+        for cols in list(range(40, 201, 7)) + [60, 80, 100, 140, 200]:
+            frame = render(st, cols, 30)
+            body = frame[frame.find("\x1b[H") + 3:]
+            drawn = [_visible(r) for r in body.split("\r\n")]
+            bad = [(i, text_width(r)) for i, r in enumerate(drawn) if text_width(r) != cols]
+            if bad:
+                fail("%s at %d columns: rows not as wide as the frame: %r\n%s" % (name, cols, bad, "\n".join(drawn)))
+
+def _impl(ctx: TaskContext) -> int:
+    # The glyphs these compare are the default theme's, whatever the caller's.
+    rerun = test_theme.rerun_in_default_theme(ctx, ["dev", "test-tui-actions"])
+    if rerun != None:
+        return rerun
+    _actions_tests(ctx)
+    print("actions_test.axl: OK")
+    return 0
+
+tui_actions_tests = task(
+    summary = "Run the tests of the TUI's actions.",
+    kind = "test-tui-actions",
+    group = ["dev"],
+    implementation = _impl,
+)

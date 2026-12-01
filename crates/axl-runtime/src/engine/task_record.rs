@@ -82,10 +82,15 @@ pub struct TaskRecord {
     pub ended: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// The task's exit code; absent while it runs, and for a task that
-    /// failed with an error (`error`).
+    /// The task's exit code; absent while it runs, for a task that failed
+    /// with an error (`error`), and for one that handed over
+    /// (`handed_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u8>,
+    /// Whether the task became another command (`Command.exec()`), whose
+    /// exit code is that command's own and so is not known here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed_over: bool,
     /// The line the task ended on (`Successful build`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub conclusion: String,
@@ -485,6 +490,11 @@ impl RecordFile {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// When the record began, as the task's start.
+    pub fn started(&self) -> SystemTime {
+        self.started
     }
 
     /// The task's secret flag values, which its record and output redact.

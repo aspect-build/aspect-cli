@@ -1,5 +1,5 @@
 """Replays recorded Bazel failures through the failure summary and the
-Dashboard's Failures tab, and compares each with its golden.
+Failures tab of the TUI's run view, and compares each with its golden.
 
 Run with:
   aspect dev test-failure-replay [--update] [--case=<name>]
@@ -22,21 +22,21 @@ hold no path of this machine. `--update` rewrites the
 goldens; review the diff.
 """
 
-load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
-load("@aspect//feature/dashboard/render.axl", "dashboard_render")
-load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
 load("../private/lib/term_text.axl", "term_text")
+load("../private/tui/actions.axl", "screen_actions")
+load("../private/tui/render.axl", "screen_render")
+load("../private/tui/runs.axl", "screen_runs")
 
 ANSI = term_text.ANSI
-new_state = dashboard_state.new_state
+new_state = screen_runs.new_state
 bep_progress = failure_records.testonly_bep_progress
 collect_event = failure_records.collect_event
 failure_entries = failures.failure_entries
 failure_summary = failures.failure_summary
-action_split = dashboard_actions.action_split
-failure_rows = dashboard_render.testonly_failure_rows
+action_split = screen_actions.action_split
+failure_rows = screen_render.testonly_failure_rows
 
 _FIXTURES = "crates/aspect-cli/tests/testdata/failures"
 
@@ -84,8 +84,8 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
     raw = fs.read_to_string(folder + "/" + prefix + ".console") if fs.exists(folder + "/" + prefix + ".console") else ""
     state.update(building = False, ended = True, collected_errors = bazel.output._collected_errors(raw, stdout = prefix.endswith(".merged")))
 
-    # Bazel's last `[n / m]`, as the Dashboard's last frame notes it: each
-    # of the pty's lines (CRLF) as Bazel last drew it.
+    # Bazel's last `[n / m]`, as a run view's last frame notes it: each of
+    # the pty's lines (CRLF) as Bazel last drew it.
     last = bep_progress(raw.replace("\r\n", "\n"))
     if last:
         state["done_total"] = (last[0], last[1], False)
@@ -133,8 +133,8 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
             parts += split[key]
         if parts < split["done"] or (parts > split["done"] and prefix.startswith("9.")):
             fail("%s/%s: the actions' parts add up to %d of %d" % (case, prefix, parts, split["done"]))
-        if dashboard_actions.evaluated_count(split) != (max(parts, split["done"]), parts > split["done"]):
-            fail("%s/%s: %r evaluated for %d parts of %d" % (case, prefix, dashboard_actions.evaluated_count(split), parts, split["done"]))
+        if screen_actions.evaluated_count(split) != (max(parts, split["done"]), parts > split["done"]):
+            fail("%s/%s: %r evaluated for %d parts of %d" % (case, prefix, screen_actions.evaluated_count(split), parts, split["done"]))
     return "\n".join([l.replace(files, "${OUTPUT_BASE}") for l in out]) + "\n"
 
 def _prefixes(names: list) -> list:

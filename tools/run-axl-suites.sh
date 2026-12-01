@@ -49,12 +49,14 @@ trap 'rm -f "$SUITES"' EXIT
 # Rough seconds per suite on a CI runner, colour reruns included. A table
 # rather than an associative array, which macOS's bash 3.2 lacks.
 SUITE_SECONDS='
-test-dashboard 158
-test-cache-selection 90
-test-github-features 82
-test-gitlab-features 67
-test-worktree 62
-test-dashboard-actions 60
+test-tui 260
+test-tui-prompt 210
+test-tui-runs 205
+test-cache-selection 140
+test-github-features 100
+test-gitlab-features 86
+test-tui-actions 76
+test-worktree 70
 test-failure-replay 46
 test-gc 27
 test-fix-patch 19
@@ -95,7 +97,7 @@ while read -r suite; do
 done <"$SUITES"
 
 COLOUR_SUITES=(
-    test-dashboard
+    test-tui
     test-failure-replay
 )
 for suite in "${COLOUR_SUITES[@]}"; do

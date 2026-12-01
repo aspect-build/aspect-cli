@@ -1,0 +1,32 @@
+"""The Aspect terminal UI, the full-screen app: an internal task. A bare
+`aspect` on a terminal opens it, and `aspect <task> … --tui` opens it
+running that command (`main.rs` decides; `"tui": "auto"` in
+`~/.aspect/config.json` opens it for a command without `--tui`). It takes no name from a repository's
+tasks, shows no header or verdict around its screen, and keeps no history
+of its own: each run it starts is a child that keeps its own.
+
+The app is `private/tui/app.axl`'s.
+"""
+
+load("../tui/app.axl", "screen_app")
+
+def _tui_impl(ctx: TaskContext) -> int:
+    # `main.rs` opens it only on a terminal the screen takes; one that
+    # changed since (resized under 40x12) is refused.
+    why, detail = screen_app.refusal_reason(ctx.std)
+    if why or not ctx.std.io.stdin.is_tty:
+        ctx.std.io.stderr.write("error: the Aspect terminal UI needs an interactive terminal of at least 40x12%s; aspect --help lists the tasks\n" % ((" (" + detail + ")") if detail else ""))
+        return 1
+    return screen_app.run_app(ctx, list(ctx.args.command))
+
+tui = task(
+    kind = "tui",
+    summary = "The Aspect terminal UI: a prompt over the runs list, where each command runs live, followed, and past runs open as they ran.",
+    keep_history = False,
+    implementation = _tui_impl,
+    args = {
+        "command": args.trailing_var_args(
+            description = "The command to run at once, as typed after `aspect`.",
+        ),
+    },
+)

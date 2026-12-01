@@ -1,0 +1,328 @@
+"""The Aspect terminal UI: one full-screen app over the task history, in three
+layers: the prompt (prompt.axl) › the runs list (runs_list.axl) › a run
+(render.axl's tabs: Results, Metrics, Details, Console). Every run it shows
+live is a child `aspect-cli` reporting over a bridge (child.axl).
+
+`run_app` is the internal task's body (`private/task/tui.axl`): it
+starts the command it was given at once (`aspect build … --tui`)
+before anything else, takes the terminal (`refusal_reason` says when it
+cannot), and runs the loop: a frame drawn, then the keys typed since, the
+first waited for, the child's output taken in between. Leaving, it gives
+the terminal back and writes to the scrollback a line for each run it
+started, then the failure summary of the last one if it failed
+(`_scrollback`).
+
+Exit codes: a TUI opened for a command exits with that run's code
+once left, whatever ran after it, and told to stop too once that run
+ended; a bare `aspect`'s exits 0, but for a signal (SIGINT 130, SIGTERM
+or a hangup 143: the run going asked to stop once and waited for first);
+`q` with a run going stops it first and leaves with its code.
+"""
+
+load("@std//time.axl", "monotonic", "now_ms", "sleep")
+load("./child.axl", "screen_child")
+load("./keys.axl", "screen_keys")
+load("./log.axl", "screen_log")
+load("./prompt.axl", "close_shell", "draw_shell", "new_shell", "shell_frame", "shell_key", "shell_page", "start_describe")
+load("./render.axl", "screen_render")
+load("./runs.axl", "screen_runs")
+load("./runs_list.axl", "screen_list")
+load("../lib/agent.axl", "under_agent")
+load("../lib/console_settings.axl", "console_settings")
+load("../lib/history_records.axl", "command_parts", "duration")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+load("../lib/tips.axl", "silence_tip", "unsilence_tip")
+
+_c = term_text.c
+_RESET = term_text.RESET
+
+# The smallest terminal the screen draws in; `main.rs`'s check says the
+# same.
+_MIN_COLS = 40
+
+_MIN_ROWS = 12
+
+# How long into a run the TUI polls its keys quickly, until its first line
+# of Bazel's.
+_FAST_WAIT_MS = 5000
+
+# The most of its console's last lines the scrollback keeps of a failed run
+# that started no build.
+_ERROR_LINES = 20
+
+def refusal_reason(std) -> tuple:
+    """Whether the TUI can take this terminal, `(why, detail)`: `("", "")`
+    when it can; else `tty` (stdout or stderr is no terminal), `ci`,
+    `agent` (a coding agent is running this: the screen would wait for
+    keys nobody types), `term` (`TERM` is `dumb`, or `not set`), `size`
+    (the terminal is under 40x12, `WxH`), or `unsized` (no size to read)."""
+    io = std.io
+    if not (io.stdout.is_tty and io.stderr.is_tty):
+        return ("tty", "")
+    if std.env.var("CI"):
+        return ("ci", "")
+    if under_agent(std):
+        return ("agent", "")
+    term = std.env.var("TERM") or ""
+    if term in ("", "dumb"):
+        return ("term", "dumb" if term else "not set")
+    size = std.term.size()
+    if size == None:
+        return ("unsized", "")
+    if size[0] < _MIN_COLS or size[1] < _MIN_ROWS:
+        return ("size", "%dx%d, under %dx%d" % (size[0], size[1], _MIN_COLS, _MIN_ROWS))
+    return ("", "")
+
+def run_app(ctx, command: list) -> int:
+    """The TUI until it is left, `command` (the words after `aspect`)
+    started at once when given; the caller has made sure the terminal is
+    one the screen takes. Its exit code (see the module docs)."""
+
+    # The run the TUI was opened for was started ahead of it, and waits to
+    # be taken: taken first of all, so it starts its task at once.
+    # Not when told to stop already: left untaken, the CLI discards it
+    # before it runs anything.
+    prespawned = ctx.std.process.prespawned(cancellation = ctx.cancellation.new()) if command and not ctx.cancellation.root.cancelled else None
+    screen = ctx.std.term.take()
+    screen.interrupts(False)
+    state = screen_list.standalone_state(ctx, screen)
+    state["prespawned"] = prespawned
+    state["silencer"] = lambda id, on: silence_tip(ctx, id) if on else unsilence_tip(ctx, id)
+
+    # The command first, before the prompt asks `aspect describe` for
+    # completion, so the two do not start side by side.
+    state["shell"] = new_shell(ctx, prefetch = not command)
+    state["draw"] = lambda: _draw_now(state)
+    if command:
+        record = dict(screen_child.typed_record(["aspect"] + command, state["shell"]["cwd"]), prespawned = prespawned != None)
+        state["shell"]["queue"].append(record)
+        state["opened_for"] = record
+        state["shell"]["welcome"] = False
+        state["exit_with_run"] = True
+    else:
+        screen_list.open_history(state)
+    screen.wheel_keys(True)
+    screen.mouse(True)
+    code = _loop(ctx, state)
+    close_shell(state)
+    if state["screen"].held:
+        state["screen"].release()
+
+    # A terminal that hung up (its window closed) takes no scrollback; the
+    # exit code is the signal's all the same.
+    catch(_scrollback, state, ctx)
+    return code
+
+def _loop(ctx, state: dict) -> int:
+    """The frames until the TUI is left; its exit code."""
+    drawn = None
+    described = state["shell"]["pending"] != {}
+    for _ in range(1 << 30):
+        if ctx.cancellation.root.cancelled:
+            return _stop(ctx, state)
+        now = int(monotonic() * 1000)
+
+        # The clock the runs list and the headers tell a run's age by.
+        state["browser"]["now_ms"] = now_ms()
+        screen_child.pump_child(state, now)
+        _note_ended(state)
+        shell_frame(state, ctx, now)
+        if state.get("leave_for") != None:
+            return _become(ctx, state, state.pop("leave_for"))
+        if state.get("quit") and not screen_child.child_running(state):
+            if state.get("stopped_to_quit"):
+                return _run_code(state)
+            return _run_code(state, first = True) if state.get("exit_with_run") else 0
+        if not described and (not screen_child.child_running(state) or state.get("frames", 0) > 20):
+            # Completion's task list, once the first run is under way.
+            start_describe(state["shell"])
+            described = True
+        cols, rows = state["screen"].size()
+        frame = draw_shell(state, cols, rows)
+        if frame != drawn or state.get("drawn") == None:
+            state["screen"].write(frame)
+            drawn = frame
+            state["drawn"] = frame
+        state["frames"] = state.get("frames", 0) + 1
+        page = shell_page(state, cols, rows)
+
+        # The keys typed since the last frame, the first waited for: a
+        # moment until a run's first line of Bazel's, so it shows at once,
+        # for its first few seconds at most.
+        child = state.get("child")
+        starting = screen_child.child_running(state) and not child.get("bazel_seen") and now_ms() - child["started_ms"] < _FAST_WAIT_MS
+        wait = 20 if starting else 100
+        for i in range(16):
+            key = state["screen"].key(timeout_ms = wait if i == 0 else 0)
+            if key == None:
+                break
+            running = screen_child.child_running(state)
+            if shell_key(state, key, page):
+                # Left on purpose (Ctrl+D, `exit`, Ctrl+C twice at an idle
+                # prompt): with the run's code when opened for one.
+                return _run_code(state, first = True) if state.get("exit_with_run") else 0
+            if state.get("quit") and running:
+                state["stopped_to_quit"] = True
+            if state.get("quit") or state["shell"]["queue"] and not screen_child.child_running(state):
+                break
+    return 0
+
+def _run_code(state: dict, first = False) -> int:
+    """The exit code of the run the TUI started last, or with `first` the
+    one it was opened for: 128 + its signal for one a signal ended, as a
+    shell gives; 0 for none."""
+    ended = state.get("ended_runs") or []
+    if not ended:
+        return 0
+    run = ended[0] if first else ended[-1]
+    if type(run["code"]) == "int":
+        return run["code"]
+    return 128 + run["signal"] if type(run.get("signal")) == "int" else 1
+
+def _stop(ctx, state: dict) -> int:
+    """Told to stop (SIGINT, SIGTERM, a hangup): nothing more queued, the
+    screen given back, the run going asked to stop once and waited for,
+    and kept for the scrollback (`_note_ended`). The run's own code when
+    the TUI was opened for it and it ended, as a plain run told to stop
+    exits with its own; else the signal's."""
+    state["shell"]["queue"] = []
+    close_shell(state)
+
+    # The run the TUI was opened for, taken but not yet started as a run:
+    # started all the same, so it is asked to stop and waited for as any.
+    if state.get("prespawned") != None and state.get("child") == None:
+        record = [r for r in [state.get("opened_for")] if r != None]
+        if record:
+            screen_child.run_again(state, ctx, record[0], int(monotonic() * 1000))
+    screen_child.stopping_child(state)
+    if state["screen"].held:
+        state["screen"].release()
+    for _ in range(1 << 30):
+        if not screen_child.child_running(state):
+            break
+        screen_child.pump_child(state, int(monotonic() * 1000))
+        sleep(50)
+    _note_ended(state)
+    if state.get("exit_with_run") and state.get("ended_runs"):
+        return _run_code(state, first = True)
+    return ctx.cancellation.exit_code or 130
+
+def _note_ended(state: dict) -> None:
+    """Keep each run the TUI started, once it ended, for the scrollback:
+    its command, how it ended (`✔ ok`, `✗ exit 1`, `■ cancelled`) and how
+    long it took; and point its failures at the history's copies of their
+    logs (`keep_logs`)."""
+    child = state.get("child")
+    if child == None or not child["done"] or child.get("noted"):
+        return
+    child["noted"] = True
+    if child.get("terminal"):
+        return
+    run = state["live"] if state.get("live") != None else state
+
+    # Its failures read from the history's copies of their logs, as the
+    # run reads once reopened.
+    screen_list.keep_logs(dict(run, read = state["read"], fs = state.get("fs")), child.get("after"))
+    run.update(excerpts = {}, entries_cache = None, ties_cache = None)
+    code = run.get("exit_code")
+    signal = run.get("signal") if type(run.get("signal")) == "int" else None
+    if signal != None and code == None:
+        # Its record has no word for it: the list and the header say so
+        # from here, for this session.
+        screen_list.note_signalled(state, child.get("task_id") or "", signal)
+    ended_by = ("ended by signal %d" % signal) if signal != None else "ended by a signal"
+    if run.get("cancelled"):
+        words, role = "■ cancelled", "warning"
+    elif run.get("replaced"):
+        words, role = "↪ replaced" + ((" · exit %d" % code) if code not in (0, None) else (" · " + ended_by if signal != None else "")), "muted"
+    elif code == 0:
+        words, role = "✔ ok", "success"
+    else:
+        words, role = ("✗ exit %d" % code if code != None else "✗ " + ended_by), "error"
+    after = child.get("after") or {}
+    took = duration(after["duration_ms"]) if type(after.get("duration_ms")) == "int" else ""
+    label = command_parts(after if after.get("argv") else child["record"])[0]
+
+    # A run that started no build fails with its own error, which the
+    # scrollback gives as a plain run does: its console's last lines.
+    # Not the echo of its command, which its line names already.
+    log = run.get("log", [])
+    if log and run.get("echo") != None and log[0] == run["echo"]:
+        log = log[1:]
+    tail = [] if run.get("builds") else [l for l in log if type(l) == "string" and l.strip()][-_ERROR_LINES:]
+    state.setdefault("ended_runs", []).append({
+        "words": words,
+        "role": role,
+        "label": printable(label, keep = ""),
+        "took": took,
+        # Only a run with a record of its own (a task that keeps none has
+        # an ID all the same) is named for `aspect history show`.
+        "id": (child.get("task_id") or "") if child.get("after") != None else "",
+        "code": code,
+        "signal": signal,
+        "tail": tail,
+    })
+
+def _scrollback(state: dict, ctx) -> None:
+    """What the scrollback keeps once the screen is gone: a line for each
+    run the TUI started (`✗ exit 1 · build //app · 12.3s · aspect
+    history show 1a2b3c4d`, the last only for a run with a record), then,
+    when the last one failed, what a plain run would have left: its
+    failure summary (`report_lines`), or for a run that started no build,
+    its console's last lines, its error among them."""
+    err = ctx.std.io.stderr
+    ended = state.get("ended_runs") or []
+    tty = err.is_tty
+    for e in ended:
+        parts = [e["label"]] + ([e["took"]] if e["took"] else []) + (["aspect history show " + e["id"][:8]] if e["id"] else [])
+        head = (_c(e["role"]) + e["words"] + _RESET) if tty else e["words"]
+        err.write(head + " · " + " · ".join(parts) + "\n")
+    if not ended or ended[-1]["code"] == 0 or ended[-1]["words"][0] in ("■", "↪"):
+        return
+    if ended[-1]["tail"]:
+        for line in ended[-1]["tail"]:
+            err.write(line + "\n")
+        return
+    run = dict(state)
+    if state.get("live") != None:
+        screen_runs.show_run(run, state["live"])
+    lines = screen_log.report_lines(run, ended[-1]["id"], tty, replayed = True, linked = ctx.std.io.linked, excerpt = ctx.std.excerpt, max_entries = console_settings.recap_max(ctx))
+    for line in lines:
+        err.write(line + "\n")
+
+def _become(ctx, state: dict, record: dict) -> int:
+    """A run that said it needs the terminal (`aspect run`, `init`, ...):
+    the terminal given back, the earlier runs' lines written, then this
+    process becomes it (`child.axl`'s `become`), its exit code the one
+    TUI ends with, a TUI opened for a command too. Commands still
+    queued are dropped, and said so. One that cannot start says why, and
+    exits 1."""
+    queued = state["shell"]["queue"]
+    state["shell"]["queue"] = []
+    close_shell(state)
+    if state["screen"].held:
+        state["screen"].release()
+    catch(_scrollback, state, ctx)
+    if queued:
+        ctx.std.io.stderr.write("aspect: %d queued command%s dropped: %s needs the terminal\n" % (len(queued), "" if len(queued) == 1 else "s", printable(command_parts(record)[0], keep = "")))
+    why = screen_child.become(state, ctx, record)
+    ctx.std.io.stderr.write("aspect: cannot run %s: %s\n" % (printable(command_parts(record)[0], keep = ""), why))
+    return 1
+
+def _draw_now(state: dict) -> None:
+    """`draw_now` for the TUI: the screen with its prompt."""
+    screen = state.get("screen")
+    if screen == None:
+        return
+    cols, rows = screen.size()
+    screen.write(draw_shell(state, cols, rows))
+    state["drawn"] = None
+
+screen_app = namespace(
+    refusal_reason = refusal_reason,
+    run_app = run_app,
+    testonly_note_ended = _note_ended,
+    testonly_scrollback = _scrollback,
+    testonly_stop = _stop,
+)

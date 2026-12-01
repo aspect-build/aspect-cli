@@ -813,6 +813,7 @@ Naming output bases (`aspect gc <hash>...`) removes those instead, whatever thei
 
 Without either, it never touches a running Bazel server whose workspace still exists, or anything beside the output bases that is not named like one (`install/`, `cache/`), and never treats an `aspect worktree` pool slot as orphaned; an idle one still goes by idle time. `aspect output-bases` lists every base and its state, read-only.""",
     implementation = _gc_impl,
+    terminal = True,
     args = {
         "output_user_root": output_bases.output_user_root_arg(),
         "base_max_idle_days": _period_arg(

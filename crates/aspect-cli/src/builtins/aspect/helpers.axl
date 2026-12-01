@@ -25,7 +25,7 @@ there for full semantics):
         `env`. From `lib/bazel_results.axl`.
   - `unlinked(text) -> str`
         `text` that `print()` never links, nor writes a URL beside, the
-        `--dashboard` scrollback included: a long list of paths, or a path
+        TUI's scrollback included: a long list of paths, or a path
         that is data rather than a place to open. Of AXL's writers only
         `print()` links; its markers are invisible, and the stream writers
         (`print()`, `ctx.std.io.stdout` and `stderr`) drop them, while

@@ -184,6 +184,14 @@ impl Signals {
         !self.alive().is_empty()
     }
 
+    /// Whether a bridged child (`Command.bridge()`, a run the TUI shows)
+    /// is still alive, its whole group: one asked to stop runs its own
+    /// ladder, as long as this process's, which the backstop waits out
+    /// rather than cutting it short.
+    pub fn has_live_bridged(&self) -> bool {
+        self.alive().iter().any(|s| s.is_bridged())
+    }
+
     /// What the OS asked for, if it did.
     pub fn kind(&self) -> Option<Kind> {
         self.kind.get().copied()

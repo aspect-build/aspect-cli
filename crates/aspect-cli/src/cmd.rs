@@ -118,9 +118,35 @@ pub struct Dispatch {
     matches: ArgMatches,
 }
 
+/// What an internal task's command is named (`__tui`): no task's kind can
+/// start so, so it takes no name from a repository's tasks.
+pub const INTERNAL_COMMAND_PREFIX: &str = "__";
+
 impl<'a, 'v> Cmd<'a, 'v> {
-    /// Build the full root Clap command (`aspect`) with all task subcommands.
+    /// The tasks a user can name: all but the CLI's internal ones
+    /// (`TaskLike::internal`, as registered by `TaskMap::insert_internal`),
+    /// which the CLI runs itself, never by a name a user types. The same
+    /// task a repository loads and registers as its own is the repository's.
+    fn named_tasks(&self) -> Vec<&'v dyn TaskLike<'v>> {
+        self.tasks
+            .iter()
+            .copied()
+            .filter(|t| !t.internal())
+            .collect()
+    }
+
+    /// Build the full root Clap command (`aspect`) with all task subcommands
+    /// a user can name.
+    #[cfg(test)]
     pub fn build(&self, version: &str) -> Result<Command, CmdError> {
+        self.build_with(version, false)
+    }
+
+    /// The full root Clap command (`aspect`) with every task subcommand a
+    /// user can name, and with `internal` the internal tasks too, hidden,
+    /// each under [`INTERNAL_COMMAND_PREFIX`] and its kind, for `main` to
+    /// select (never there otherwise, so no suggestion names one).
+    pub fn build_with(&self, version: &str, internal: bool) -> Result<Command, CmdError> {
         let reserved = shorthand_reserved(&self.tasks, &self.features);
         let feature_blocks: Vec<FeatureBlock> = self
             .features
@@ -134,6 +160,20 @@ impl<'a, 'v> Cmd<'a, 'v> {
         for (idx, task) in self.tasks.iter().enumerate() {
             let label = defined_in_label(task.path(), self.aspect_root, self.modules);
             let task_cmd = task_command(idx, *task, &label, &feature_blocks, &cli_header);
+            if task.internal() {
+                if !internal {
+                    continue;
+                }
+                let name = format!("{INTERNAL_COMMAND_PREFIX}{}", task.kind());
+                tree.insert_at(
+                    &name,
+                    &[],
+                    &[],
+                    &label,
+                    task_cmd.name(name.clone()).hide(true),
+                )?;
+                continue;
+            }
             tree.insert(*task, &label, task_cmd)?;
         }
 
@@ -155,6 +195,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
                     .help("Print version"),
             )
             .args(task_option_args().map(|arg| arg.global(true).hide(true)))
+            .arg(tui_arg())
             .subcommand(
                 // `feature` is not a task: its parsing exists only so `main`
                 // can route to `Cmd::print_feature_help`. Disable clap's auto
@@ -227,7 +268,17 @@ impl<'a, 'v> Cmd<'a, 'v> {
         tree.attach(root, version)
     }
 
-    /// Walk the parsed matches to the deepest subcommand and extract task ids + uuids.
+    /// Whether task `task_id` declares an argument of its own that the
+    /// parser takes as `--<long>` (`output` for `--output`), so the flag is
+    /// the task's rather than one it forwards (to Bazel).
+    pub fn task_takes_flag(&self, task_id: usize, long: &str) -> bool {
+        self.tasks.get(task_id).is_some_and(|task| {
+            task.cli_args()
+                .into_iter()
+                .any(|(name, arg)| long_flag(Scope::Task, name, arg) == long)
+        })
+    }
+
     /// The flag spellings whose values are secrets (`args.string(secret =
     /// True)`) on task `task_id`'s command line: its own args' and every
     /// feature's, long and short, as the parser takes them, for redacting a
@@ -356,6 +407,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
         Ok(())
     }
 
+    /// Walk the parsed matches to the deepest subcommand and extract task ids + uuids.
     pub fn dispatch(&self, matches: ArgMatches) -> Result<Dispatch, CmdError> {
         let leaf = deepest_subcommand(&matches).ok_or(CmdError::NoTaskSelected)?;
         let task_id = *leaf
@@ -416,11 +468,11 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// than it is piped into another program, and diffs of it are useful.
     pub fn print_describe(&self, version: &str, task: Option<&str>) -> ExitCode {
         let doc = match task {
-            None => describe_index(version, &self.tasks, &self.features),
+            None => describe_index(version, &self.named_tasks(), &self.features),
             Some(name) => {
                 let full = describe_json(
                     version,
-                    &self.tasks,
+                    &self.named_tasks(),
                     &self.features,
                     self.aspect_root,
                     self.modules,
@@ -463,6 +515,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
         let mut blocks: Vec<(&dyn FeatureLike<'_>, FeatureBlock)> = self
             .features
             .iter()
+            .filter(|f| !internal_feature(**f))
             .filter_map(|f| feature_block(*f, &reserved).map(|b| (*f, b)))
             .collect();
         blocks.sort_by(|(a, _), (b, _)| a.name().cmp(&b.name()));
@@ -477,7 +530,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
             }
             Some(name) => match blocks.iter().find(|(f, _)| f.name() == name) {
                 Some((feat, block)) => {
-                    let coverage = shorthand_coverage(block, &self.tasks);
+                    let coverage = shorthand_coverage(block, &self.named_tasks());
                     render_feature_detail(
                         version,
                         *feat,
@@ -1513,7 +1566,7 @@ struct FeatureBlock {
 }
 
 /// Long flags (without `--`) no feature's shorthand may take on any task: the
-/// CLI's own (`--help`, `--version`, the `--task:*` options), every feature
+/// CLI's own (`--help`, `--version`, `--tui`, the `--task:*` options), every feature
 /// arg's long flag, which a `long` override can leave unprefixed, and every
 /// spelling a task's pre-command passthrough bucket forwards (Bazel's startup
 /// options). The last is global rather than per task because the router
@@ -1523,7 +1576,7 @@ fn shorthand_reserved(
     tasks: &[&dyn TaskLike<'_>],
     features: &[&dyn FeatureLike<'_>],
 ) -> HashSet<String> {
-    let mut reserved: HashSet<String> = ["help", "version"].map(str::to_owned).into();
+    let mut reserved: HashSet<String> = ["help", "version", "tui"].map(str::to_owned).into();
     reserved.extend(
         task_option_args()
             .iter()
@@ -1645,6 +1698,17 @@ fn typed_shorthand(prefix: &str, matches: &ArgMatches) -> Option<bool> {
         return None;
     }
     matches.get_one::<bool>(&id).copied()
+}
+
+/// Whether `feat` is an internal switch of the builtins (defined under
+/// `private/feature/`, as the History screen's `Bridge` is), which only
+/// the CLI itself sets: left out of `aspect feature` and `aspect describe`,
+/// its flags parsed as any feature's.
+fn internal_feature(feat: &dyn FeatureLike<'_>) -> bool {
+    feat.path()
+        .to_string_lossy()
+        .replace('\\', "/")
+        .contains("/private/feature/")
 }
 
 fn feature_block(feat: &dyn FeatureLike<'_>, reserved: &HashSet<String>) -> Option<FeatureBlock> {
@@ -1901,7 +1965,7 @@ fn describe_index(
     json!({
         "aspect_cli_version": version,
         "commands": commands,
-        "features": features.iter().map(|f| f.name()).collect::<Vec<_>>(),
+        "features": features.iter().filter(|f| !internal_feature(**f)).map(|f| f.name()).collect::<Vec<_>>(),
         "next": {
             "task_detail": "aspect describe '<command without the leading `aspect `>' — e.g. aspect describe 'cache diff'",
             "feature_detail": "aspect describe 'feature <name>' - e.g. aspect describe 'feature console'",
@@ -2057,6 +2121,7 @@ fn describe_json(
     let reserved = shorthand_reserved(tasks, features);
     let described_features: Vec<serde_json::Value> = features
         .iter()
+        .filter(|feat| !internal_feature(**feat))
         .filter_map(|feat| {
             let block = feature_block(*feat, &reserved)?;
             let (shorthand, unavailable) = shorthand_coverage(&block, tasks);
@@ -2304,6 +2369,20 @@ const GENERIC_OPTIONS_HEADING: &str = "Options";
 /// and stay out of the root and group help. Every task command declares them
 /// again (clap does not propagate a global over an arg the subcommand already
 /// has), which is where `show_task_options` decides whether `--help` lists them.
+/// `--tui[=true|false]` as `--help` lists it, on the root and on each
+/// task. `main` takes the flag off the command line before Clap parses it
+/// (`strip_tui`), so this is never matched; it is here to be listed.
+fn tui_arg() -> ClapArg {
+    ClapArg::new("tui")
+        .long("tui")
+        .value_name("true|false")
+        .num_args(0..=1)
+        .require_equals(true)
+        .default_missing_value("true")
+        .hide_possible_values(true)
+        .help("Run in the Aspect terminal UI (experimental)")
+}
+
 fn task_option_args() -> [ClapArg; 5] {
     [
         ClapArg::new("task:name")
@@ -2450,6 +2529,10 @@ fn task_command(
         }
     }
 
+    // Not on a task that needs the terminal, which `--tui` cannot show.
+    if !task.internal() && !task.terminal() {
+        cmd = cmd.arg(tui_arg().help_heading(GENERIC_OPTIONS_HEADING));
+    }
     cmd = cmd.arg(
         ClapArg::new("help")
             .short('h')
@@ -2498,7 +2581,7 @@ fn claimed_by_task(task: &dyn TaskLike<'_>) -> HashSet<String> {
 /// that shows its task options. Empty when neither applies.
 fn help_footer(task: &dyn TaskLike<'_>) -> String {
     const FEATURES: &str = "Features add CI reporting and artifact integrations \
-         (GitHub, Buildkite, GitLab, CircleCI, telemetry) and the dashboard. Their flags are accepted here \
+         (GitHub, Buildkite, GitLab, CircleCI, telemetry). Their flags are accepted here \
          but hidden; run `aspect feature` to list them.";
     passthrough_notes(task)
         .into_iter()
@@ -2932,6 +3015,9 @@ mod tests {
         }
         fn keep_history(&self) -> bool {
             true
+        }
+        fn terminal(&self) -> bool {
+            false
         }
         fn group(&self) -> &Vec<String> {
             &self.group
@@ -4081,7 +4167,8 @@ mod tests {
             .unwrap_or_else(|| panic!("no generic options heading: {help}"));
         assert_eq!(
             tail,
-            "  -h, --help  Print help\n\
+            "      --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+               -h, --help                Print help\n\
              \n\
              Set in .aspect/config.axl:\n      \
                    value_flags\n          \
@@ -4110,8 +4197,9 @@ mod tests {
             tail,
             "      --recipient <recipient>  [default: world]\n\
              \n\
-             Options:\n  \
-               -h, --help  Print help\n",
+             Options:\n      \
+                   --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+               -h, --help                Print help\n",
         );
     }
 

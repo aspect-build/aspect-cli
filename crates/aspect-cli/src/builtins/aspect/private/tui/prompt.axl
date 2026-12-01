@@ -1,0 +1,1187 @@
+"""The TUI's prompt: a line at the foot of the screen, where a command
+typed runs as a child run (`child.axl`), shown above it, followed.
+
+The prompt has the keys (`shell_key`) until Esc gives them to the screen
+above; Esc on the runs list, or `:` anywhere, gives them back. At the
+prompt, Enter runs the line (`aspect` before it may be left out; `exit` or
+`quit` leaves; `history` shows the runs list), or a paste of several
+commands, held until it (`pasted_commands`); Tab completes the word before
+the cursor (`complete_word`): a task's name, its flags and a feature's, a
+flag's values, and a `//` target from the workspace's packages and their
+BUILD files' `name`s; ↑↓ recall what was typed here, then the history's
+command lines (as `aspect history list` shows them, redacted: one recalled
+and run unedited runs as typed, through `ctx.std.history.command`), newest
+first; `r` on a run puts its command here the same way, to edit, its
+folder kept (the prompt names the folder a command runs in, as a shell's
+does: the TUI's, else that one in the warning colour, until the line is
+cleared or a command from here recalled); Ctrl+C
+clears the line, stops the run going (a SIGINT to its group, as a
+terminal's), or, pressed twice at an empty line with nothing going,
+leaves, as Ctrl+D at an empty line does; PageUp/PageDown, Shift+↑↓,
+Alt+↑↓, the wheel and the mouse act on the screen above; the rest edit the
+line (`line_edit.axl`).
+
+One run goes at a time, since Bazel locks its output base per command: a
+command typed while one goes waits in a queue, and `shell_frame` starts
+the next once it ends. A task that needs the terminal says so as it
+starts; the TUI then gives the terminal to it (`leave_for`).
+
+What the CLI's surface is (its tasks, their flags, the features'), for
+completion alone, comes from `aspect describe`, run once each for the index
+and each task or feature completed (`_described`); one that failed is
+asked again with the next command.
+"""
+
+load("@std//time.axl", "monotonic")
+load("./child.axl", "screen_child")
+load("./keys.axl", "screen_keys")
+load("./line_edit.axl", "edit_key", "line_row", "line_text", "new_line", "open_quote", "replace_range", "set_text", "shown_text", "split_words", "word_at_cursor")
+load("./render.axl", "screen_render")
+load("./runs_list.axl", "screen_list")
+load("../lib/bazel_ignores.axl", "bazel_ignores")
+load("../lib/history_records.axl", "command")
+load("../lib/term_text.axl", "term_text")
+
+child_running = screen_child.child_running
+home_short = screen_child.home_short
+interrupt_child = screen_child.interrupt_child
+run_again = screen_child.run_again
+typed_record = screen_child.typed_record
+open_history = screen_list.open_history
+dispatch = screen_keys.on_key
+page_of = screen_render.page_of
+render = screen_render.render
+fit = term_text.fit
+text_width = term_text.text_width
+
+_DIM = "\x1b[2m"
+
+_BOLD = "\x1b[1m"
+
+_RESET = "\x1b[0m"
+
+# The rows under the screen above: the status and the prompt.
+_ROWS = 2
+
+# How many of the history's runs ↑ recalls.
+_RECALL_LIMIT = 200
+
+# How long a first Ctrl+C that would stop a run waits for the second.
+_STOP_MS = 2000
+
+# How long what was dropped is said once the run has stopped.
+_SAID_MS = 4000
+
+# What the prompt says until the first command is typed, the first that
+# fits.
+_WELCOME = [
+    "aspect · type a command (build //…, test …) · help lists the tasks · Esc the runs above · ^D leaves",
+    "type a command (build //…) · help lists the tasks · Esc the runs above · ^D leaves",
+    "type a command (build //…) · help lists the tasks · ^D leaves",
+    "type a command · help · ^D leaves",
+]
+
+# The keys at the prompt, as the `?` overlay lists them.
+PROMPT_HELP = [
+    ("Enter", "run the line (`aspect` before it optional), shown above, followed"),
+    ("Tab", "complete a task, a flag, a value, a // target"),
+    ("↑ ↓  ^P ^N", "recall what was typed, then the history's commands"),
+    ("Esc  :", "keys to the screen above, and back"),
+    ("history", "show the list of runs"),
+    ("^C", "clear the line; stop the run going; leave (twice)"),
+    ("^D  exit", "leave, with no run going"),
+]
+
+# The Alt keys the line editor has (`line_edit.axl`). At the prompt Alt with
+# ↑ or ↓ goes to the screen above (`_SCREEN_KEYS`) and any other is nothing;
+# with the screen's keys, an Alt key is an Esc and a key read together.
+_EDITOR_ALT_KEYS = ["alt-b", "alt-f", "alt-d", "alt-backspace", "alt-left", "alt-right"]
+
+# The keys at the prompt that go to the screen above, besides the mouse's:
+# none of them edits the line, nor undoes what a first Ctrl+C armed.
+_SCREEN_KEYS = ["pageup", "pagedown", "shift-up", "shift-down", "wheel-up", "wheel-down", "alt-up", "alt-down", "ctrl-l"]
+
+def new_shell(ctx, prefetch = True) -> dict:
+    """The prompt's state, the line empty, for a shell run by `ctx`: run in
+    its working directory, its targets those of its Bazel workspace. With
+    `prefetch`, the CLI's surface (`aspect describe`) is asked for at once,
+    while nothing needs it yet."""
+    exe = ctx.std.env.current_exe()
+    cwd = ctx.std.env.current_dir()
+
+    # The modifier that selects text while the screen has the mouse.
+    select = {"iTerm.app": "⌥", "Apple_Terminal": "fn"}.get(ctx.std.env.var("TERM_PROGRAM") or "", "⇧")
+
+    def start(what):
+        proc = (
+            ctx.std.process.command(exe)
+                .args(["describe"] + ([what] if what else []))
+                .current_dir(cwd)
+                .stdin("null")
+                .stdout("piped")
+                .stderr("null")
+                .spawn()
+        )
+        return {"proc": proc, "out": proc.stdout().poller(), "lines": []}
+
+    def finish(pending):
+        lines = pending["lines"]
+        for _ in range(_DESCRIBE_POLLS):
+            if ctx.cancellation.root.cancelled or pending["out"].ended:
+                break
+            lines += pending["out"].poll(timeout_ms = 100)
+        if not pending["out"].ended:
+            # Not answered yet: it goes on, taken once it has.
+            return None
+        lines += pending["out"].poll()
+        if not pending["proc"].wait().success:
+            return {}
+        return describe_document(lines)
+
+    return {
+        "line": new_line(),
+        "focus": "prompt",
+        "queue": [],
+        "typed": [],
+        "recall": None,
+        "recall_at": -1,
+        "draft": "",
+        "note": "",
+        "welcome": True,
+        "help": PROMPT_HELP + [(select + "+drag", "select text while the screen has the mouse")],
+        "choices": [],
+        "ctrl_c": None,
+        "running": False,
+        "cwd": cwd,
+        "exe": exe,
+        "root": ctx.std.env.bazel_root_dir(),
+        "fs": ctx.std.fs,
+        # A stand-in that answers at once, for tests; else each is asked
+        # for (`start`) and waited for (`finish`).
+        "describe": None,
+        "start": start,
+        "finish": finish,
+        "pending": {"": start("")} if prefetch else {},
+        "waited": {},
+        "described": {},
+        "failed": {},
+    }
+
+def start_describe(shell: dict) -> None:
+    """Ask for the CLI's surface (`aspect describe`) for completion, unless
+    it was asked for already."""
+    if "" not in shell["pending"] and "" not in shell["described"] and shell["describe"] == None:
+        shell["pending"][""] = shell["start"]("")
+
+def close_shell(state: dict):
+    """As the TUI is left: every `aspect describe` still asked for
+    (`shell["pending"]`, the prefetch or a retry) killed and waited for,
+    rather than left running past the TUI."""
+    shell = state.get("shell")
+    if shell == None:
+        return
+    for pending in shell["pending"].values():
+        pending["proc"].kill()
+        pending["proc"].wait()
+    shell["pending"] = {}
+
+def describe_document(lines: list) -> dict:
+    """The document `aspect describe` printed as `lines`: its JSON, from the
+    last `{` alone on a line (the document's own objects inside it are
+    indented) to the `}` that ends the output, as a `config.axl` may write
+    lines of its own to stdout before it, a JSON object among them; `{}`
+    when there is none."""
+    start = [i for i, line in enumerate(lines) if line == "{"][-1:]
+    if not start or lines[-1] != "}":
+        return {}
+    return json.decode("\n".join(lines[start[0]:]))
+
+# How many tenths of a second a key that needs `aspect describe` (Tab)
+# waits for it, once: past that, or once the task is told to stop, it goes
+# on in the background and counts as nothing until it has answered.
+_DESCRIBE_POLLS = 30
+
+def _store(shell: dict, what: str, doc: dict):
+    """`aspect describe <what>`'s answer: its document, or, with none (it
+    failed, or printed none), a failure (`failed`) until the next command
+    (`retry_failed`)."""
+    shell["pending"].pop(what, None)
+    shell["waited"].pop(what, None)
+    if doc:
+        shell["described"][what] = doc
+    else:
+        shell["failed"][what] = True
+
+def _described(shell: dict, what: str) -> dict:
+    """`aspect describe <what>` (the index for ""), once, for a key (Tab):
+    what was asked for ahead (`new_shell`'s `prefetch`, a retry) or now,
+    waited for at most `_DESCRIBE_POLLS` tenths of a second the first time,
+    the screen standing still meanwhile (keys typed then are read after it;
+    a stop ends it). Not answered by then, it goes on (`waited`), taken once
+    it has, and counts as nothing meanwhile, so a describe that never
+    answers costs one wait, not one a key; one that failed counts as
+    nothing until the next command (`retry_failed`)."""
+    if what in shell["described"]:
+        return shell["described"][what]
+    if what in shell["failed"]:
+        return {}
+    pending = shell["pending"].get(what)
+    if pending != None and what in shell["waited"] and not _drained(pending):
+        return {}
+    if pending == None and shell["describe"] != None:
+        doc = shell["describe"](what)
+        if doc == None:
+            shell["pending"][what] = shell["start"](what)
+    else:
+        if pending == None:
+            pending = shell["start"](what)
+            shell["pending"][what] = pending
+        doc = shell["finish"](pending)
+    if doc == None:
+        shell["waited"][what] = True
+        return {}
+    _store(shell, what, doc)
+    return shell["described"].get(what, {})
+
+def retry_failed(shell: dict):
+    """The describes that failed asked for again, in the background, for
+    the next that needs one."""
+    for what in shell["failed"].keys():
+        if shell["describe"] == None and what not in shell["pending"]:
+            shell["pending"][what] = shell["start"](what)
+            shell["waited"][what] = True
+    shell["failed"] = {}
+
+def _drained(pending: dict) -> bool:
+    """Whether the describe `pending` has answered: what it wrote so far
+    taken into its `lines`, without waiting, as a poller learns its stream
+    ended only by being polled."""
+    pending["lines"] += pending["out"].poll()
+    return pending["out"].ended
+
+def _paths(shell: dict) -> list:
+    """Every task's command words, `["history", "list"]` for `aspect
+    history list`."""
+    return [c["command"].split(" ")[1:] for c in _described(shell, "").get("commands", []) if c.get("command", "").startswith("aspect ")]
+
+def _command_words(words: list) -> list:
+    """The words naming the task in a command line's `words`: after the
+    flags before it, up to the next flag."""
+    out = []
+    for w in words:
+        if w.startswith("-"):
+            if out:
+                break
+            continue
+        out.append(w)
+    return out
+
+def command_path(shell: dict, words: list):
+    """The longest task path that starts `words`' command words, or None."""
+    named = _command_words(words)
+    best = None
+    for path in _paths(shell):
+        if len(path) <= len(named) and named[:len(path)] == path and (best == None or len(path) > len(best)):
+            best = path
+    return best
+
+def _strip(words: list) -> list:
+    """`words` without the `aspect` that may start a line."""
+    words = list(words)
+    if words and words[0] == "aspect":
+        words = words[1:]
+    return words
+
+def _flags(doc: dict) -> list:
+    """A described task's or feature's flags, as `(flag, type, values)`."""
+    out = []
+    for a in doc.get("args", []) + doc.get("flags", []):
+        if a.get("flag"):
+            out.append((a["flag"], a.get("type", ""), a.get("allowed_values") or []))
+    return out
+
+def _flag_candidates(shell: dict, path, word: str) -> list:
+    """What a flag `word` completes to: a flag of the task at `path` or of a
+    feature, or, past its `=`, one of its values."""
+    flags = _flags(_described(shell, " ".join(path))) if path != None else []
+    features = _described(shell, "").get("features", [])
+    if word.startswith("--") and ":" in word:
+        name = word[2:].partition(":")[0]
+        if name in features:
+            flags += _flags(_described(shell, "feature " + name))
+    if "=" in word:
+        name, _, value = word.partition("=")
+        for flag, kind, values in flags:
+            if flag == name:
+                values = ["true", "false"] if kind == "boolean" else values
+                return [name + "=" + v for v in values if v.startswith(value)]
+        return []
+    out = [flag + ("" if kind == "boolean" else "=") for flag, kind, _ in flags]
+    out += ["--%s:" % f for f in features]
+    if path != None:
+        out.append("--help")
+
+    # A feature's `--<name>:` already typed is no candidate; a whole flag
+    # typed is, beside the longer ones it starts.
+    return [c for c in out if c.startswith(word) and not (c == word and c.endswith(":"))]
+
+def _listing(shell: dict, package: str) -> list:
+    """The entries of `package`'s directory in the workspace, sorted, but
+    those `.bazelignore` and `REPO.bazel`'s `ignore_directories` leave out;
+    none when it is not one that can be read (gone, a file, no
+    permission)."""
+    path = shell["root"] + ("/" + package if package else "")
+    err, entries = catch(shell["fs"].try_read_dir, path, types = [std.io.Error])
+    if err != None:
+        return []
+    if shell.get("ignored") == None:
+        fs = shell["fs"]
+        shell["ignored"] = (bazel_ignores.read_bazelignore(fs, shell["root"]), bazel_ignores.read_repo_bazel(fs, shell["root"]))
+    prefixes, patterns = shell["ignored"]
+    kept = [e for e in entries if not bazel_ignores.is_ignored(path + "/" + e.path, prefixes, patterns, is_directory = e.is_dir)]
+    return sorted(kept, key = lambda e: e.path)
+
+def _build_file(shell: dict, package: str, listing: list):
+    """The BUILD file of `package`, whose directory lists as `listing`, or
+    None."""
+    names = [e.path for e in listing if not e.is_dir]
+    for name in ("BUILD.bazel", "BUILD"):
+        if name in names:
+            return shell["root"] + "/" + package + ("/" if package else "") + name
+    return None
+
+def _target_names(text: str) -> list:
+    """The `name = "…"` a BUILD file gives its targets, in order; not one
+    a format string or a template makes (a `%` or a `{` in it)."""
+    out = []
+    for line in text.split("\n"):
+        for start in ("name = \"", "name=\""):
+            at = line.find(start)
+            if at >= 0 and (at == 0 or line[at - 1] in " \t(,"):
+                name = line[at + len(start):].partition("\"")[0]
+                if name and "%" not in name and "{" not in name and name not in out:
+                    out.append(name)
+    return out
+
+def _target_candidates(shell: dict, word: str) -> list:
+    """What a `//` target `word` completes to: past a `:`, the package's
+    targets (`all` first); else its directories, the package's own `:` and
+    `/...` when it is one."""
+    rest = word[2:]
+    if [s for s in rest.partition(":")[0].split("/") if s in (".", "..")]:
+        # Nothing outside the workspace, nor two names for one package.
+        return []
+    if ":" in rest:
+        package, _, name = rest.partition(":")
+        package = package.rstrip("/")
+        build = _build_file(shell, package, _listing(shell, package))
+        text = shell["fs"].read_to_string_if_complete(build) if build != None else None
+        if text == None:
+            return []
+        names = ["all"] + _target_names(text)
+        return ["//%s:%s" % (package, n) for n in names if n.startswith(name)]
+    at = rest.rfind("/")
+    parent = rest[:at] if at >= 0 else ""
+    base = rest[at + 1:]
+    listing = _listing(shell, parent)
+    if parent and not listing:
+        return []
+    out = []
+    if not base:
+        out.append("//" + parent + ("/..." if parent else "..."))
+        if _build_file(shell, parent, listing) != None:
+            out.append("//" + parent + ":")
+    for entry in listing:
+        name = entry.path
+        if entry.is_dir and not entry.is_symlink and not name.startswith(".") and not name.startswith("bazel-") and name.startswith(base):
+            out.append("//" + parent + ("/" if parent else "") + name + "/")
+    return out
+
+def candidates(shell: dict, before: list, word: str) -> list:
+    """What `word` completes to after the words `before` it on the line: a
+    task's next command word, a flag (`_flag_candidates`), or a target
+    (`_target_candidates`)."""
+    bang = not before and word.startswith("!")
+    words = _strip(before)
+    if bang:
+        word = word[1:]
+    path = command_path(shell, words)
+    named = _command_words(words)
+    if word.startswith("-"):
+        # Past a `--`, what is typed is Bazel's, not the CLI's flags.
+        if "--" in words:
+            return []
+        return _flag_candidates(shell, path, word) if path != None or named else []
+    if word.startswith("//"):
+        return _target_candidates(shell, word) if path != None else []
+    if path != None and len(named) >= len(path):
+        return []
+    out = []
+    for p in _paths(shell):
+        if len(p) > len(named) and p[:len(named)] == named and p[len(named)].startswith(word) and p[len(named)] not in out:
+            out.append(p[len(named)])
+    return [("!" if bang else "") + c for c in sorted(out)]
+
+def _common(words: list) -> str:
+    """The longest start all of `words` share."""
+    first = words[0]
+    n = len(first)
+    for w in words[1:]:
+        for i in range(n):
+            if i >= len(w) or w[i] != first[i]:
+                n = i
+                break
+        n = min(n, len(w))
+    return first[:n]
+
+def complete_word(shell: dict):
+    """Complete the word before the cursor (`candidates`): one candidate in
+    its place, a space after unless it goes on (`/`, `:`, `=`); several,
+    their common start, or, when that adds nothing, them, listed on the
+    status row. Candidates that spell the word another way replace it with
+    their common start too."""
+    line = shell["line"]
+    start, word = word_at_cursor(line)
+    before, why = split_words(line_text(line)[:start] if start else "")
+    if why != None:
+        return
+    found = candidates(shell, before, word)
+    shell["choices"] = []
+    if not found and shell["failed"]:
+        _say(shell, "the task list could not be read (`aspect describe` failed): nothing completes", "no task list: nothing completes")
+        return
+    if not found and shell["waited"]:
+        _say(shell, "the task list has not answered yet (`aspect describe`): Tab again in a moment", "task list not ready: Tab again")
+        return
+    if not found:
+        shell["note"] = "nothing completes " + (word or "here")
+        return
+    if len(found) == 1:
+        done = found[0]
+        at = line["cursor"]
+        spaced = at < len(line["chars"]) and line["chars"][at] == " "
+        replace_range(line, start, at, done + ("" if done[-1] in "/:=" or spaced else " "))
+        if spaced:
+            line["cursor"] += 1
+        return
+    common = _common(found)
+    if not common.startswith(word) and not word.startswith(common):
+        # The candidates spell the word another way (`//app/:` as `//app:`).
+        replace_range(line, start, line["cursor"], common)
+        shell["choices"] = found
+    elif len(common) > len(word):
+        replace_range(line, start, line["cursor"], common)
+    else:
+        shell["choices"] = found
+
+def _recalled(state: dict) -> list:
+    """What ↑ steps through: the lines typed here, newest first, then the
+    runs the history keeps in the scope the runs list shows (this
+    workspace, or every one), each once, as `(text, record)`: a run's command
+    line as `aspect history list` shows it, without `aspect` (redacted),
+    and its record, so it runs as typed when recalled unedited
+    (`_submit`); a line typed here has none, but for one that ran such a
+    run again."""
+    shell = state["shell"]
+    out = []
+    seen = {}
+    for text, record in reversed(shell["typed"]):
+        if text not in seen:
+            seen[text] = True
+            out.append((text, record))
+    b = state["browser"]
+    workspace = b["workspace"] if b["here"] and b["workspace"] else None
+    for record in b["history"].list(limit = _RECALL_LIMIT, workspace = workspace):
+        if record.get("task", {}).get("id") == b["exclude"]:
+            continue
+        text = command(record).removeprefix("aspect").strip()
+        if text and text not in seen:
+            seen[text] = True
+            out.append((text, record))
+    return out
+
+def _recall(state: dict, step: int):
+    """Step `step` through what was typed and run (`_recalled`), the line
+    being typed coming back past the newest. An entry edited keeps its edit
+    while the line is not run, as readline's history does."""
+    shell = state["shell"]
+    if shell["recall"] == None:
+        shell["recall"] = _recalled(state)
+        shell["recall_at"] = -1
+    at = max(-1, min(len(shell["recall"]) - 1, shell["recall_at"] + step))
+    if at == shell["recall_at"]:
+        return
+    if shell["recall_at"] == -1:
+        shell["draft"] = line_text(shell["line"])
+    else:
+        # An entry edited keeps its edit, and is then the line typed: it
+        # runs as it reads, not as the history's run did.
+        text, record = shell["recall"][shell["recall_at"]]
+        edited = line_text(shell["line"])
+        shell["recall"][shell["recall_at"]] = (edited, record if edited == text else None)
+    shell["recall_at"] = at
+    if at == -1:
+        # Back to the line being typed: it runs here.
+        shell.pop("line_cwd", None)
+    set_text(shell["line"], shell["draft"] if at == -1 else shell["recall"][at][0])
+
+def enqueue(state: dict, record: dict):
+    """Run `record` (as `run_again` takes it) once the run going, and those
+    queued before it, end."""
+    state["shell"]["queue"].append(record)
+
+def put_on_line(state: dict, record: dict) -> None:
+    """`r` on a run: its command on the line, to edit, as `aspect history
+    list` shows it, and the prompt given the keys. Run unedited, it runs as
+    it was typed (`_submit`); edited or not, in the folder it ran in, which
+    the prompt names (`line_cwd`, `_prompt_head`)."""
+    shell = state["shell"]
+    text = command(record).removeprefix("aspect").strip()
+    shell["recall"] = [(text, record)]
+    shell["recall_at"] = 0
+    shell["draft"] = ""
+    shell["line_cwd"] = record.get("cwd", "") or shell["cwd"]
+    shell["welcome"] = False
+    set_text(shell["line"], text)
+    shell["focus"] = "prompt"
+    shell["choices"] = []
+
+def _submit(state: dict) -> bool:
+    """Run the line (see the module docs); whether it leaves."""
+    shell = state["shell"]
+    text = line_text(shell["line"])
+    words, why = split_words(text)
+    if why != None:
+        shell["note"] = why
+        return False
+    if not words:
+        return False
+    retry_failed(shell)
+    words = _strip(words)
+    cwd = shell.get("line_cwd") or shell["cwd"]
+
+    # A run of the history's, recalled (or put here by `r`) and not edited:
+    # its command as typed, secrets and all, which the line shown has
+    # redacted.
+    entry = shell["recall"][shell["recall_at"]] if shell["recall"] != None and shell["recall_at"] >= 0 else None
+    again = entry[1] if entry != None and entry[1] != None and entry[0] == text else None
+    if again == None and "<REDACTED>" in text:
+        _say(shell, "a secret the history redacted is in the line: recall it unedited to run it as typed, or type the secret", "a redacted secret is in the line")
+        return False
+    shell["typed"].append((text.strip(), again))
+    shell["recall"] = None
+    shell["recall_at"] = -1
+    shell["welcome"] = False
+    shell.pop("line_cwd", None)
+    set_text(shell["line"], "")
+    if not words:
+        return False
+    if again != None:
+        enqueue(state, dict(again, cwd = cwd))
+        return False
+    if words in (["exit"], ["quit"]):
+        return _may_leave(state)
+    if words == ["history"]:
+        open_history(state)
+        return False
+    enqueue(state, typed_record(["aspect"] + words, cwd))
+    return False
+
+def pasted_commands(text: str) -> list:
+    """The commands a paste of several lines holds: a line ending in a
+    backslash goes on in the next, as does one with a quote still open (its
+    line break a space); blank lines hold none. Each line is read once, the
+    quote it leaves open carried to the next, so a paste with a stray
+    apostrophe is as quick as any."""
+    out = []
+    pending = []
+    quote = ""
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        joined = line.endswith("\\")
+        if joined:
+            line = line[:-1]
+        pending.append(line)
+        quote = open_quote((" " if len(pending) > 1 else "") + line, quote)
+        if joined or quote:
+            continue
+        command = " ".join(pending).strip()
+        if command:
+            out.append(command)
+        pending = []
+    command = " ".join(pending).strip()
+    if command:
+        out.append(command)
+    return out
+
+def _paste_lines(state: dict, text: str):
+    """A paste of several lines at the prompt, as bracketed paste means it:
+    not run, but held (`shell["batch"]`, its commands, `pasted_commands`)
+    until Enter runs them in turn or Esc drops them. A paste of one line is
+    typed into the line as it is, its control characters spaces; one
+    command over several lines (a backslash's continuation, an open quote),
+    as joined."""
+    shell = state["shell"]
+    if "\n" not in text and "\r" not in text:
+        edit_key(shell["line"], "paste:" + text)
+        return
+    commands = pasted_commands(text)
+    if len(commands) <= 1:
+        edit_key(shell["line"], "paste:" + (commands[0] if commands else ""))
+        return
+    shell["batch"] = commands
+
+def _view_open(state: dict) -> bool:
+    """Whether the screen above has something of its own open that Esc
+    closes first: the keys, and on a run the search bar, a tab other than
+    the console, a log."""
+    if state.get("help"):
+        return True
+    if state.get("mode") == "history":
+        return False
+    return state["search"]["open"] or state.get("tab", "console") != "console" or state["view"] != None
+
+def shell_key(state: dict, key: str, page: int) -> bool:
+    """A key for the shell (see the module docs); whether it leaves. `page`
+    is how far the screen above pages."""
+    shell = state["shell"]
+    if key.startswith("paste:") and shell["focus"] == "prompt":
+        # A long or slow paste comes as several: held until the terminal
+        # has sent its end (`screen.pasting`), then taken whole.
+        shell["paste_buf"] = shell.get("paste_buf", "") + key[len("paste:"):]
+        if not _pasting(state):
+            flush_paste(state)
+        return False
+    flush_paste(state)
+    if key.startswith("mouse-") or key.startswith("wheel-") or (shell["focus"] == "prompt" and key in _SCREEN_KEYS):
+        # The pointer reports its every move: neither it nor a key that
+        # only moves the screen above undoes what a first Ctrl+C armed.
+        _screen_key(state, key, page)
+        return False
+    if key != "ctrl-c":
+        shell["ctrl_c"] = None
+    if key == "ctrl-c":
+        # The completions listed go with any Ctrl+C.
+        shell["choices"] = []
+        now = int(monotonic() * 1000)
+        if shell["focus"] == "prompt" and line_text(shell["line"]):
+            # A fresh line, as readline's: recall starts over from it.
+            set_text(shell["line"], "")
+            shell["recall"] = None
+            shell["recall_at"] = -1
+            shell.pop("line_cwd", None)
+        elif child_running(state) or shell["queue"]:
+            _ctrl_c_stops(state)
+        elif shell.get("stopped_ms") != None and now - shell["stopped_ms"] <= _STOP_MS:
+            # One more of a stop's presses, not the first of two that leave.
+            pass
+        elif shell["ctrl_c"] != None and now - shell["ctrl_c"] <= _STOP_MS:
+            return True
+        else:
+            shell["ctrl_c"] = now
+            _say(shell, "Ctrl+C again, Ctrl+D or exit leaves" if shell["focus"] == "prompt" else "Ctrl+C again leaves", "Ctrl+C again leaves")
+            shell["note_until"] = now + _STOP_MS
+        return False
+    shell["note"] = ""
+    shell["note_until"] = None
+    searching = shell["focus"] == "view" and state.get("mode") != "history" and state["search"]["open"]
+    if key.startswith("alt-") and shell["focus"] == "prompt" and key not in _EDITOR_ALT_KEYS:
+        # An Alt key the editor has no use for (readline's Alt+R): nothing,
+        # rather than Esc and the key, which would act on the screen above
+        # (`r` running a past build again).
+        return False
+    if key in ("alt-left", "alt-right") and shell["focus"] == "view":
+        # Alt with an arrow is one key, and none of the screen's.
+        return False
+    if key.startswith("alt-") and key not in ("alt-up", "alt-down") and not (searching and key in ("alt-c", "alt-w", "alt-backspace")) and shell["focus"] == "view":
+        # An Esc typed just before a key reads as Alt with it: the two keys.
+        if shell_key(state, "esc", page):
+            return True
+        return shell_key(state, key[len("alt-"):], page)
+    if shell["focus"] == "view":
+        if (key == ":" and not searching) or (key == "esc" and state.get("mode") == "history" and not _view_open(state) and state.get("q_ms") == None):
+            # The keys overlay is the screen's: it goes with its keys.
+            state["help"] = False
+            shell["focus"] = "prompt"
+        else:
+            _screen_key(state, key, page)
+        return False
+    if key == "esc":
+        if shell.get("batch"):
+            shell.pop("batch")
+        elif shell["choices"]:
+            shell["choices"] = []
+        else:
+            shell["focus"] = "view"
+        return False
+    if key == "?" and not shell["line"]["chars"]:
+        # The keys overlay, the prompt's own among them; the screen takes
+        # the keys while it is open, and gives them back as it closes.
+        state["help"] = True
+        state["help_top"] = 0
+        shell["focus"] = "view"
+        shell["help_from_prompt"] = True
+        return False
+    if key == "ctrl-d" and not shell["line"]["chars"]:
+        return _may_leave(state)
+    shell["choices"] = []
+    if key == "enter" and shell.get("batch") and not shell["line"]["chars"]:
+        for text in shell.pop("batch"):
+            set_text(shell["line"], text)
+            if _submit(state):
+                return True
+        return False
+    if key == "enter":
+        return _submit(state)
+    if key == "tab":
+        complete_word(shell)
+    elif key in ("up", "ctrl-p"):
+        _recall(state, 1)
+    elif key in ("down", "ctrl-n"):
+        _recall(state, -1)
+    else:
+        edit_key(shell["line"], key)
+        if not line_text(shell["line"]):
+            # A line cleared runs here.
+            shell.pop("line_cwd", None)
+    return False
+
+def _screen_key(state: dict, key: str, page: int):
+    """`key` for the screen above (`dispatch_view`): the keys back at the
+    prompt when the screen would leave, or when the `?` overlay opened at
+    the prompt has closed."""
+    shell = state["shell"]
+    if dispatch_view(state, key, page):
+        shell["focus"] = "prompt"
+    if shell.get("help_from_prompt") and not state.get("help"):
+        shell["help_from_prompt"] = False
+        shell["focus"] = "prompt"
+
+def _may_leave(state: dict) -> bool:
+    """Whether `exit` or Ctrl+D leaves: with nothing going nor queued; else
+    said what holds the shell, and what clears it."""
+    shell = state["shell"]
+    running = child_running(state)
+    if running:
+        _say(shell, "a run is going: Ctrl+C stops it", "Ctrl+C stops it")
+    elif shell["queue"]:
+        _say(shell, "%d queued: Ctrl+C drops them" % len(shell["queue"]), "Ctrl+C drops them")
+    else:
+        return True
+
+    # Said a moment, and only while what it says holds (`shell_frame`).
+    shell["leave_note"] = shell["note"]
+    shell["leave_held"] = (running, len(shell["queue"]))
+    shell["note_until"] = int(monotonic() * 1000) + _SAID_MS
+    return False
+
+def _ctrl_c_stops(state: dict):
+    """Ctrl+C with a run going (or queued) and nothing on the line: the run
+    going stopped as a terminal's Ctrl+C would (a SIGINT to its group, its
+    Bazel's own escalation for a second and third), and the queue dropped
+    (`stopped_ms`, so a Ctrl+C just after it does not count toward
+    leaving)."""
+    shell = state["shell"]
+    now = int(monotonic() * 1000)
+    shell["stopped_ms"] = now
+    running = child_running(state)
+    dropped = len(shell["queue"]) + (shell.get("dropped", 0) if running else 0)
+    shell["queue"] = []
+    interrupt_child(state)
+    if running:
+        # Counted over every press until the run has stopped.
+        shell["dropped"] = dropped
+        _say(shell, "stopping" + (" · %d queued dropped" % dropped if dropped else ""), "stopping")
+    else:
+        shell["note"] = "%d queued dropped" % dropped
+        shell["note_until"] = now + _SAID_MS
+
+def dispatch_view(state: dict, key: str, page: int) -> bool:
+    """`key` for the screen above (`on_key`'s): a run's command it puts on
+    the line (`r`, `put`) put there; whether it would leave."""
+    leave = dispatch(state, key, page)
+    if key == "w":
+        # The list's scope is recall's: read anew at the next ↑.
+        state["shell"]["recall"] = None
+        state["shell"]["recall_at"] = -1
+    put = state.pop("put", None)
+    if put != None:
+        put_on_line(state, put)
+    return leave
+
+def _pasting(state: dict) -> bool:
+    """Whether the terminal is still sending a paste (`screen.pasting`)."""
+    screen = state.get("screen")
+    return screen != None and screen.pasting
+
+def flush_paste(state: dict):
+    """Take in the paste the prompt has gathered (`_paste_lines`), whole."""
+    text = state["shell"].pop("paste_buf", None)
+    if text != None:
+        _paste_lines(state, text)
+
+def shell_frame(state: dict, ctx, now_ms: int):
+    """Each frame: a paste the terminal has finished sending taken in; once
+    the run going ends, the runs list read anew, and the next queued run
+    started; a run that said it needs the terminal left for (`leave_for`,
+    which the app's loop gives the terminal to)."""
+    shell = state["shell"]
+    if shell.get("paste_buf") != None and not _pasting(state):
+        flush_paste(state)
+    running = child_running(state)
+    if shell["running"] and not running:
+        state["browser"]["records"] = None
+        child = state["child"]
+        if child.get("terminal"):
+            state["leave_for"] = child["record"]
+            return
+        if shell["note"].startswith("stopping"):
+            # What was dropped stays said, for a moment.
+            shell["note"] = shell["note"].partition(" · ")[2]
+            shell["note_until"] = now_ms + _SAID_MS
+        shell["dropped"] = 0
+    if shell["note"] and shell["note"] == shell.get("leave_note") and shell.get("leave_held") != (running, len(shell["queue"])):
+        # A refused Ctrl+D's note, once what it said no longer holds.
+        shell["note"] = ""
+        shell["note_until"] = None
+    if shell.get("note_until") != None and now_ms > shell["note_until"]:
+        shell["note"] = ""
+        shell["note_until"] = None
+    shell["running"] = running
+    if running or not shell["queue"]:
+        return
+    record = shell["queue"].pop(0)
+    why = run_again(state, ctx, record, now_ms)
+    shell["running"] = child_running(state)
+    if why != None:
+        shell["note"] = "cannot run it: " + why
+
+def shell_page(state: dict, cols: int, rows: int) -> int:
+    """How far the scroll keys page the screen above, `cols` by `rows`."""
+    return page_of(state, cols, max(1, rows - _ROWS))
+
+def _queued_text(state: dict, short = False) -> str:
+    """`1 queued: build //app:server`, `3 queued: version (+2)`; `short`,
+    `3 queued`."""
+    queue = state["shell"]["queue"]
+    if short:
+        return "%d queued" % len(queue)
+    more = len(queue) - 1
+    return "%d queued: %s%s" % (len(queue), _command_text(queue[0]), (" (+%d)" % more) if more else "")
+
+def _command_text(record: dict) -> str:
+    """A queued run's command without `aspect`, as typed or as the history
+    shows it."""
+    typed = record.get("typed")
+    return " ".join(typed[1:]) if typed != None else command(record).removeprefix("aspect ")
+
+def _queued_cut(state: dict, room: int) -> str:
+    """`_queued_text` in `room` cells: whole, else the first command cut
+    with `…` (its task kept whole), else "" for the count alone."""
+    whole = _queued_text(state)
+    if text_width(whole) <= room:
+        return whole
+    queue = state["shell"]["queue"]
+    head = "%d queued: " % len(queue)
+    more = (" (+%d)" % (len(queue) - 1)) if len(queue) > 1 else ""
+    command = _command_text(queue[0])
+    left = room - text_width(head + more)
+    if left < text_width(command.split(" ")[0]) + 2:
+        return ""
+    return head + fit(command, left).rstrip(" ") + more
+
+def _keys_forms(state: dict, last = True) -> list:
+    """The prompt's keys on the status row, from all to none of the middle
+    ones (`Esc screen` and then `Enter run` the last to go), each ending in
+    the key that clears what holds the shell, unless not `last` (a note
+    says it already): `^C stop` with a run going, `^C drops them` with runs
+    only queued, else `^D leave`. With a paste held, the keys that act on
+    it instead."""
+    shell = state["shell"]
+    if shell.get("batch"):
+        return ["Enter runs them in turn · Esc drops them"] * 2 + ["Enter runs them · Esc drops them"] * 2 + ["Enter runs · Esc drops"] * 2
+    if not last:
+        tail = []
+    elif child_running(state):
+        tail = ["^C stop"]
+    elif shell["queue"]:
+        tail = ["^C drops them"]
+    else:
+        tail = ["^D leave"]
+    middle = [
+        ["Enter run", "Tab complete", "↑ recall", "Esc screen"],
+        ["Enter run", "Tab complete", "Esc screen"],
+        ["Enter run", "Esc screen"],
+        ["Enter run"],
+        [],
+    ]
+    return [" · ".join(m + tail) for m in middle]
+
+# The parts of the status row, in the order drawn (`_status_row`).
+_PARTS = ["state", "queue", "batch", "note", "choices", "keys"]
+
+# The order the status row's room goes in (`_allocate`): a step is a part
+# and its level, a form of it from the shortest (1) up. The last key (or
+# the way back to the prompt, or a held paste's keys); the run's state,
+# short (`▶`);
+# the note, short, else cut; Tab's completions, as many as fit; a held
+# paste's count (the keys left act on it); the queue's count; the note,
+# long;
+# `Enter run`, then `Esc screen`; the state, the queue's command and the
+# paste, long; the middle keys last.
+_PRIORITY = [
+    ("keys", 1),
+    ("state", 1),
+    ("note", 2),
+    ("note", 1),
+    ("choices", 1),
+    ("batch", 1),
+    ("queue", 1),
+    ("note", 3),
+    ("keys", 2),
+    ("keys", 3),
+    ("state", 2),
+    ("queue", 2),
+    ("batch", 2),
+    ("keys", 4),
+    ("keys", 5),
+    ("keys", 6),
+]
+
+def _choices_fit(choices: list, room: int) -> str:
+    """Tab's completions in `room` cells: all of them where they fit, two
+    spaces apart; else as many as fit beside `+N more` for the rest; ""
+    for no room."""
+    whole = "  ".join(choices)
+    if text_width(whole) <= room:
+        return whole
+    out = ""
+    shown = 0
+    for c in choices:
+        rest = len(choices) - shown - 1
+        tried = out + ("  " if out else "") + c
+        if text_width(tried + (("  +%d more" % rest) if rest else "")) > room:
+            break
+        out = tried
+        shown += 1
+    rest = len(choices) - shown
+    if rest:
+        out += ("  " if out else "") + "+%d more" % rest
+    return out if text_width(out) <= room else ""
+
+# `_PRIORITY` where the note would not fit beside the run's `▶`: the note
+# first, as it says why Enter did nothing.
+_PRIORITY_NOTE_FIRST = [("keys", 1), ("note", 2), ("note", 1), ("state", 1)] + _PRIORITY[4:]
+
+def _greedy(levels: dict, order: list, cols: int, priority: list, cap = None, widths = None) -> tuple:
+    """Each part's form in `cols` cells, taken in `priority`'s order, each
+    the longest that still fits beside those taken before, none above its
+    level in `cap` nor, made for the room, wider than in `widths`, where
+    given: `(texts, levels, whole)`, `whole` when no form was left out for
+    want of room."""
+    taken = {}
+    at = {}
+    whole = True
+
+    def row(parts):
+        return " " + " · ".join([parts[k] for k in order if parts.get(k)])
+
+    for part, level in priority:
+        forms = levels.get(part)
+        if forms == None or level > len(forms) or at.get(part, 0) >= level:
+            continue
+        if cap != None and level > cap.get(part, 0):
+            continue
+        form = forms[level - 1]
+        if type(form) != "string":
+            others = {k: v for k, v in taken.items() if k != part and v}
+            room = cols - text_width(row(others)) - (3 if others else 0)
+            form = form(min(room, widths.get(part, room)) if widths != None else room)
+        if not form:
+            whole = False
+            continue
+        tried = dict(taken)
+        tried[part] = form
+        if text_width(row(tried)) <= cols:
+            taken = tried
+            at[part] = level
+        else:
+            whole = False
+    return taken, at, whole
+
+def _allocate(levels: dict, order: list, cols: int) -> str:
+    """The status row in `cols` cells: each part's forms (`levels`, from
+    the shortest up; one that is a function makes its form for the room
+    left, or "" for none that fits) taken by priority (`_greedy`; the note
+    before the run's `▶` where it would not fit beside it), then drawn in
+    `order`; no part's form longer than at any wider row, so the row
+    narrows steadily. The shell opens at 40 columns or more; narrower, a
+    part may be cut."""
+
+    def pick(width, cap = None, widths = None):
+        got = _greedy(levels, order, width, _PRIORITY, cap, widths)
+        if "note" in levels and "note" not in got[1]:
+            got = _greedy(levels, order, width, _PRIORITY_NOTE_FIRST, cap, widths)
+        return got
+
+    # Each part's level, and width, no greater than in any wider row: the
+    # widths up to one where every form fits whole.
+    cap = None
+    widths = None
+    for width in range(cols, cols + 512):
+        texts, at, whole = pick(width)
+        if cap == None:
+            cap = at
+            widths = {p: text_width(t) for p, t in texts.items()}
+        else:
+            cap = {p: min(cap.get(p, 0), at.get(p, 0)) for p in levels}
+            widths = {p: min(widths.get(p, 0), text_width(texts.get(p, ""))) for p in levels}
+        if whole:
+            break
+    taken = pick(cols, cap, widths)[0]
+    return fit(" " + " · ".join([taken[k] for k in order if taken.get(k)]), cols)
+
+def _say(shell: dict, note: str, short: str):
+    """Say `note` on the status row, `short` where it is narrow
+    (`shell["short_note"]`, kept with the note it is the short form of)."""
+    shell["note"] = note
+    shell["short_note"] = (note, short)
+
+def _short_note(shell: dict, note: str) -> str:
+    """The short form `_say` gave the note now said, else the note."""
+    said = shell.get("short_note")
+    return said[1] if said != None and said[0] == shell["note"] else note
+
+# The least a note is cut to rather than dropped (`_cut_words`).
+_LEAST_CUT = 12
+
+def _cut_words(note: str, room: int) -> str:
+    """`note` in `room` cells: whole, else as many of its words as fit with
+    `…` after them, else cut by cells (`fit`: a note of no spaces, a long
+    path), at least `_LEAST_CUT` cells either way; else "", as a cut that
+    says less is no use."""
+    if text_width(note) <= room:
+        return note
+    if room < _LEAST_CUT:
+        return ""
+    words = note.split(" ")
+    kept = ""
+    for i in range(len(words)):
+        tried = " ".join(words[:i + 1])
+        if text_width(tried + "…") > room:
+            break
+        kept = tried
+    cut = kept.rstrip(" ,:·") + "…" if kept else ""
+    if text_width(cut) < _LEAST_CUT:
+        # No word fits: as many characters as do.
+        cut = ""
+        for c in note.elems():
+            if text_width(cut + c + "…") > room:
+                break
+            cut += c
+        cut = cut + "…" if cut else ""
+    return cut if text_width(cut) >= _LEAST_CUT else ""
+
+def _status_row(state: dict, cols: int) -> str:
+    """The row over the prompt: what goes on (the run, the queue, a paste
+    held), what was
+    said, the completions, else the keys (`_keys_forms`), or with the
+    screen's keys how to give them back. Until the first command, the
+    widest of `_WELCOME` that fits. In `cols` cells, its room given by
+    priority (`_allocate`)."""
+    shell = state["shell"]
+
+    # Ctrl+D or `exit` refused: its note says what holds the shell, in
+    # place of the run, the queue and the key that clears it.
+    holding = shell["note"] != "" and shell["note"] == shell.get("leave_note")
+
+    levels = {}
+    if not holding and child_running(state):
+        levels["state"] = ["▶", "▶ running"]
+    if shell["queue"] and not holding:
+        levels["queue"] = [_queued_text(state, short = True), lambda room: _queued_cut(state, room)]
+    if shell.get("batch"):
+        n = len(shell["batch"])
+        levels["batch"] = ["%d pasted" % n, "%d commands pasted" % n]
+    note = shown_text(shell["note"]) if shell["note"] else ""
+    if note:
+        short = shown_text(_short_note(shell, shell["note"]))
+        levels["note"] = [lambda room: _cut_words(short, room), short, note]
+    if shell["choices"]:
+        # Tab's completions in the keys' place.
+        choices = [shown_text(c) for c in shell["choices"]]
+        levels["choices"] = [lambda room: _choices_fit(choices, room)]
+        return _allocate(levels, _PARTS, cols)
+    if shell["focus"] == "view" and state["search"]["open"]:
+        levels["keys"] = ["Esc closes the bar", "keys: screen · Esc closes the bar"]
+    elif shell["focus"] == "view":
+        levels["keys"] = ["Esc prompt", "keys: screen · Esc prompt", "keys: screen · Esc or : prompt"]
+    elif shell["welcome"] and not levels:
+        fits = [w for w in _WELCOME if text_width(" " + w) <= cols]
+        return fit(" " + (fits[0] if fits else _WELCOME[-1]), cols)
+    else:
+        levels["keys"] = list(reversed(_keys_forms(state, last = not holding)))
+    return _allocate(levels, _PARTS, cols)
+
+# The least of the prompt's row left for the line, however long the folder
+# before it.
+_LINE_ROOM = 20
+
+def cut_folder(folder: str, room: int) -> str:
+    """`folder` in `room` cells: whole where it fits, else cut from its
+    left at a `/` (`…/repo/app`), else its last characters after `…`; ""
+    for less than two cells."""
+    if text_width(folder) <= room:
+        return folder
+    if room < 2:
+        return ""
+    parts = folder.split("/")
+    for i in range(1, len(parts)):
+        tail = "…/" + "/".join(parts[i:])
+        if parts[i] and text_width(tail) <= room:
+            return tail
+    kept = ""
+    for c in reversed(folder.elems()):
+        if text_width("…" + c + kept) > room:
+            break
+        kept = c + kept
+    return "…" + kept
+
+def _prompt_head(state: dict, cols: int) -> tuple:
+    """What the prompt's row starts with, as a shell's prompt does: the
+    folder the line runs in, home as `~` (where the TUI runs, else, in the
+    warning colour, the folder `r` put back with the command), and `›`;
+    bold while the prompt has the keys, dim while the screen has them. The
+    folder is cut from its left (`cut_folder`) to leave the line
+    `_LINE_ROOM` cells, and goes where not even `…` fits. With its width."""
+    shell = state["shell"]
+    style = _BOLD if shell["focus"] == "prompt" else _DIM
+    where = shell.get("line_cwd") or shell["cwd"]
+    folder = cut_folder(home_short(state, where), cols - _LINE_ROOM - 3)
+    after = _RESET if shell["focus"] == "prompt" else _RESET + _DIM
+    if not folder:
+        return style + "› " + after, 2
+    width = text_width(folder) + 3
+    if where != shell["cwd"]:
+        folder = term_text.c("warning") + folder + _RESET + style
+    return style + folder + " › " + after, width
+
+def draw_shell(state: dict, cols: int, rows: int) -> str:
+    """The whole screen: what `draw` shows, over the status row and the
+    prompt; on a screen too short for all three, the prompt, and the status
+    row when there is room for it."""
+    shell = state["shell"]
+    above = rows - _ROWS
+    out = render(state, cols, above) if above >= 1 else "\x1b[H\x1b[J"
+    head, width = _prompt_head(state, cols)
+    foot = [head + line_row(shell["line"], max(1, cols - width), cursor = shell["focus"] == "prompt") + _RESET]
+    if rows >= 2:
+        foot.insert(0, _DIM + _status_row(state, cols) + _RESET)
+    out += "\x1b[%d;1H" % max(1, rows - len(foot) + 1) + "\r\n".join(["\x1b[K" + r for r in foot])
+    return out
+
+# For the tests.
+prompt_testing = namespace(
+    choices_fit = _choices_fit,
+    cut_folder = cut_folder,
+    target_names = _target_names,
+)

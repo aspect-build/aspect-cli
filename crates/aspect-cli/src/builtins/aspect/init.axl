@@ -264,6 +264,7 @@ init = task(
     kind = "init",
     summary = "Scaffold a new Bazel project from the Aspect Workflows template.",
     implementation = _impl,
+    terminal = True,
     args = {
         "directory": args.positional(minimum = 0, maximum = 1, description = "Project name, which is also the output directory. Use '.' to scaffold into the current directory. Required off a TTY; prompts interactively when omitted."),
         "preset": args.string(default = "", description = "Preset to scaffold (prompts if omitted)."),

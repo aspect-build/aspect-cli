@@ -9,6 +9,8 @@
 //!   long each held line took from basil's write to the CLI's output, say the
 //!   drain happened.
 //! * A cancelled build still forwards what Bazel prints while it winds down.
+//! * A console nothing shows gives Bazel a PTY only where there is a size
+//!   for it.
 
 #![cfg(unix)]
 
@@ -858,4 +860,161 @@ both = task(implementation = _impl, keep_history = True)
             .join("actions/pkg/broken/Genrule-1.stderr")
             .is_file()
     );
+}
+
+/// A console nothing shows (`display = "none"`) with no terminal anywhere
+/// and no `COLUMNS` and `LINES`, as on CI, gives Bazel a pipe, not a PTY
+/// with no size; with `COLUMNS` and `LINES` (a full screen running the task
+/// as its child), a PTY of that size.
+#[test]
+fn a_hidden_console_with_no_terminal_is_piped() {
+    use std::os::unix::process::CommandExt;
+    let dir = workspace("hidden.axl", |root| {
+        let report = root.join("feed.txt");
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def _impl(ctx):
+    t = ctx.traits[BazelTrait]
+    t.output_display = "none"
+    seen = []
+    t.output_frame.append(lambda ctx, build: seen.extend(build.output_feed()["lines"]))
+    build = ctx.bazel.build(flags = ["--scenario=stderr_kind"])
+    build.wait()
+    ctx.std.fs.write("{report}", "\n".join(seen))
+    return 0
+
+hidden = task(implementation = _impl, summary = "x")
+"#,
+            report = report.display()
+        )
+    });
+    let feed = |sized: bool| {
+        let mut cmd = aspect(dir.path(), "hidden");
+        if sized {
+            cmd.env("COLUMNS", "91").env("LINES", "17");
+        }
+        // SAFETY: setsid in the child before exec: a session of its own,
+        // with no controlling terminal.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let out = cmd.output().expect("aspect hidden");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        std::fs::read_to_string(dir.path().join("feed.txt")).unwrap_or_default()
+    };
+    let plain = feed(false);
+    assert!(plain.contains("stderr: not a terminal"), "{plain}");
+    let sized = feed(true);
+    assert!(sized.contains("stderr: a terminal of 91x17"), "{sized}");
+}
+
+/// `aspect build` in a fresh workspace as the TUI's bridged child would run
+/// it, basil playing `scenario`, the TUI's screen 91x17: its stdout and
+/// stderr, what it sent on the bridge, and its `output.ansi`.
+fn bridged_build(scenario: &str) -> (String, String, String) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let dir = workspace("config.axl", |_| {
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario={scenario}")
+"#
+        )
+    });
+    let (mut read, write) = std::io::pipe().expect("pipe");
+    let fd = write.as_raw_fd();
+    let mut cmd = Command::new(aspect_cli());
+    cmd.args(["build", "//..."])
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("BAZEL_REAL", basil_bin())
+        .env(
+            "ASPECT_CREDENTIALS_FILE",
+            dir.path().join("credentials.json"),
+        )
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .env(
+            "ASPECT_BRIDGE",
+            format!(
+                r#"{{"pid": {}, "fd": 3, "cols": 91, "rows": 17}}"#,
+                std::process::id()
+            ),
+        )
+        .stdin(Stdio::null())
+        .process_group(0);
+    // SAFETY: only dup2 and fcntl, async-signal-safe, between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if fd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0);
+            } else {
+                libc::dup2(fd, 3);
+            }
+            Ok(())
+        });
+    }
+    let child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("aspect build");
+    drop(cmd);
+    drop(write);
+    let messages = std::thread::spawn(move || {
+        let mut got = String::new();
+        let _ = std::io::Read::read_to_string(&mut read, &mut got);
+        got
+    });
+    let output = child.wait_with_output().expect("wait");
+    let messages = messages.join().expect("bridge reader");
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{out}\n{messages}");
+    let ansi = std::fs::read_dir(dir.path().join("history"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("output.ansi"))
+        .find(|p| p.exists())
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .expect("output.ansi");
+    (out, messages, ansi)
+}
+
+/// A build run as the TUI's bridged child keeps the same record as any run:
+/// its `output.ansi` has Bazel's console lines, and none of the bridge's
+/// messages, which go to the TUI alone, on the bridge, never its stdout.
+#[test]
+fn a_bridged_runs_record_has_its_console_and_no_bridge_messages() {
+    let (out, messages, ansi) = bridged_build("stderr_chatter");
+    let exit = messages
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .next_back();
+    assert_eq!(
+        exit,
+        Some(serde_json::json!({"t": "exit", "code": 0, "cancelled": false})),
+        "{messages}"
+    );
+    assert!(!out.contains(r#""t":"#), "{out}");
+    assert!(ansi.contains("Analyzed 1 target"), "{ansi}");
+    assert!(!ansi.contains(r#""t":"#), "{ansi}");
+}
+
+/// A bridged child's Bazel has a PTY of the size its bridge names.
+#[test]
+fn a_bridged_childs_bazel_has_the_screens_size() {
+    let (_, _, ansi) = bridged_build("stderr_kind");
+    assert!(ansi.contains("stderr: a terminal of 91x17"), "{ansi}");
 }

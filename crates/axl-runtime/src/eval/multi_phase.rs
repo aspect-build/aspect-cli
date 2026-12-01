@@ -38,6 +38,13 @@ use crate::eval::outcome::{Ending, Outcome};
 use crate::eval::task::FrozenTaskModuleLike;
 use crate::module::Mod;
 
+/// The module the CLI's own tasks come from (`@aspect//`).
+const BUILTIN_MODULE: &str = "aspect";
+
+/// Where in the CLI's own module its internal tasks are defined: run by the
+/// CLI itself, never by name (`TaskMap::insert_internal`).
+const INTERNAL_TASKS_DIR: &str = "private/task/";
+
 /// `(open, reset)` for `role` of `palette` on a console line, both empty when
 /// color is off or the role has no styling. The opening "Running" line takes
 /// `highlight`, as AXL's phase lines do, and the closing verdict
@@ -446,7 +453,10 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
                 )));
             }
         }
-        self.register_tasks(&frozen, symbols.iter().map(String::as_str))
+        let internal = !scope.is_root()
+            && scope.name == BUILTIN_MODULE
+            && label.starts_with(INTERNAL_TASKS_DIR);
+        self.register_tasks_as(&frozen, symbols.iter().map(String::as_str), internal)
     }
 
     /// Thaw `symbols` out of `frozen` and insert them into the shared
@@ -461,6 +471,18 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         &self,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
+    ) -> Result<(), EvalError> {
+        self.register_tasks_as(frozen, symbols, false)
+    }
+
+    /// [`Self::register_tasks`], `internal` ones apart
+    /// ([`TaskMap::insert_internal`]): the CLI's own under
+    /// [`INTERNAL_TASKS_DIR`].
+    fn register_tasks_as<'s>(
+        &self,
+        frozen: &FrozenModule,
+        symbols: impl IntoIterator<Item = &'s str>,
+        internal: bool,
     ) -> Result<(), EvalError> {
         let heap = self.heap();
         let task_map = self
@@ -481,7 +503,12 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             thawed.push(Task::from_frozen(frozen_value, heap));
         }
         for live_task in thawed {
-            task_map.insert(heap.alloc(live_task));
+            if internal {
+                live_task.mark_internal();
+                task_map.insert_internal(heap.alloc(live_task));
+            } else {
+                task_map.insert(heap.alloc(live_task));
+            }
         }
         Ok(())
     }
@@ -528,12 +555,16 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// Snapshot of all tasks discovered in Phase 1 (plus any added during Phase 2 via
     /// `ctx.tasks.add(...)`), borrowed as `&dyn TaskLike` so callers don't have to
     /// downcast `Value`s themselves.
+    /// Every task: those `ctx.tasks` holds, then the CLI's internal ones
+    /// ([`Self::internal_task_count`] of them, last).
     pub fn tasks(&self) -> Vec<&'v dyn TaskLike<'v>> {
-        self.tasks
+        let map = self
+            .tasks
             .downcast_ref::<TaskMap>()
-            .expect("self.tasks is a TaskMap")
-            .values()
+            .expect("self.tasks is a TaskMap");
+        map.values()
             .into_iter()
+            .chain(map.internal_values())
             .map(|v| -> &'v dyn TaskLike<'v> {
                 if let Some(t) = v.downcast_ref::<Task<'v>>() {
                     return t;
@@ -549,14 +580,25 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// The command path of every task in [`Self::tasks`], sorted: what a
     /// `task_presets` or `task_templates` key is checked against.
     pub fn task_paths(&self) -> Vec<String> {
+        let visible = self.tasks().len() - self.internal_task_count();
         let mut paths: Vec<String> = self
             .tasks()
             .into_iter()
+            .take(visible)
             .map(|t| task_command_path(t.group(), &t.kind()))
             .collect();
         paths.sort();
         paths.dedup();
         paths
+    }
+
+    /// How many of [`Self::tasks`] are the CLI's internal ones, at its end.
+    pub fn internal_task_count(&self) -> usize {
+        self.tasks
+            .downcast_ref::<TaskMap>()
+            .expect("self.tasks is a TaskMap")
+            .internal_values()
+            .len()
     }
 
     /// Snapshot of all features discovered in Phase 1, borrowed as `&dyn FeatureLike`.
@@ -727,6 +769,27 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             path: task_command_path(task.group(), &task.kind()),
         };
         let host = Host::of(&self.loader.env).map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
+        let internal = task_index >= self.tasks().len() - self.internal_task_count();
+        if internal {
+            // An internal task's own screen is all it shows, whatever the
+            // `Console` feature's config says, or whether it can be read;
+            // but what a link to a file opens is the user's, as for any task.
+            let editor = (self.loader.env.config_editor)();
+            match self
+                .features()
+                .into_iter()
+                .find(|f| f.name() == CONSOLE_FEATURE)
+            {
+                Some(feature) => {
+                    console_value::link_format_only(&args_builder(feature, self.heap()), editor)
+                }
+                None => crate::out::set_unconfigured_link_format(editor),
+            }
+            let console =
+                Console::silent(identity, host).with_palette(&self.loader.env.theme.get());
+            diag::set_verbose(console.verbosity());
+            return Ok(Arc::new(console));
+        }
         let console = match self
             .features()
             .into_iter()
@@ -845,6 +908,57 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
                 })?;
         }
 
+        Ok(())
+    }
+
+    /// Drop the hooks registered around the task so far (`ctx.hooks`, from
+    /// config files and features), so phase 4 runs only those the task body
+    /// registers itself. For an internal task (the TUI): a repository's
+    /// hooks are for the tasks it runs, which run them in their own
+    /// processes.
+    pub fn drop_task_hooks(&self) {
+        self.hooks_value
+            .downcast_ref::<TaskHooks>()
+            .expect("hooks_value is a TaskHooks")
+            .clear();
+    }
+
+    /// Record the task `task_index` as stopped before it started, as a stop
+    /// would end it (ended, cancelled, exit 130), without running anything of
+    /// it: no hook, no body, no Bazel. For a bridged run whose TUI was
+    /// gone before it began, so nothing would watch it. Nothing for a task
+    /// that keeps no history.
+    pub fn record_unstarted(
+        &mut self,
+        task_index: usize,
+        task_name: String,
+        task_id: Option<String>,
+    ) -> Result<(), EvalError> {
+        let task = *self.tasks().get(task_index).ok_or_else(|| {
+            EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
+        })?;
+        if !task.keep_history() {
+            return Ok(());
+        }
+        let env = &self.loader.env;
+        env.history.begin_task(
+            &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            HistoryTaskStart {
+                name: task_name,
+                kind: task.kind(),
+                group: task.group().clone(),
+                cli_version: env.cli_version.clone(),
+                workspace: Some(env.bazel_root_dir.clone()),
+                git_root: env.git_root_dir.clone(),
+            },
+        );
+        env.history.end_task(
+            std::time::Duration::ZERO,
+            Some(130),
+            String::new(),
+            String::new(),
+            true,
+        );
         Ok(())
     }
 

@@ -4,11 +4,11 @@ in with `task(keep_history = True)`, as the builtins the README lists do.
 
     aspect history list [--kind=build] [--outcome=failed] [--branch=main] [--workspace=.] [--builds] [--limit=20] [--output=json]
     aspect history show <task-id> [--output=json]
-    aspect history browse
 
 `list` gives a run a line: the start of its task ID (enough for `show`),
 when it started (local time), how it ended (`ok`, `exit
-<n>`, `error`, `cancelled`, `running`, or `abandoned` for one whose process
+<n>`, `error`, `cancelled`, `running`, `replaced` for one that handed its
+process over to another command (`exec`), or `abandoned` for one whose process
 is gone without writing its end), how long it took, the task, and its
 command line, redacted; runs a newer CLI recorded are counted on stderr.
 `show` gives one run whole: its command line, where it ran (the directory,
@@ -18,37 +18,20 @@ holding the run's files, or when a prune removed them. `--output=json`
 prints the records as `task.json` has them, redacted, times in UTC, for a
 script. Both print only that: no header or verdict line around it.
 
-`browse` is the Dashboard's History screen on a full screen of its own
-(`feature/dashboard/history.axl`): the runs that started Bazel, in this
-workspace when run inside one (`f` and `w` widen it), where Enter opens a
-run as the dashboard showed it, read back from the build events and output
-the history kept. Ctrl+C leaves it with exit code 130, a signal with the
-shell's code for it (143 for SIGTERM or a hangup).
+The Aspect terminal UI (a bare `aspect` on a terminal) lists the same runs
+full-screen and opens one as it ran (`private/tui/`).
 
 `aspect history` does not opt in, so its own runs are not kept.
 """
 
-load("@aspect//feature/dashboard/history.axl", "dashboard_history")
-load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
-load("@aspect//feature/dashboard/render.axl", "dashboard_render")
-load("@aspect//feature/dashboard/state.axl", "dashboard_state")
-load("@aspect//feature/dashboard.axl", "refusal_reason")
 load("./private/lib/history_records.axl", "kept_reader", "list_lines", "show_lines")
-
-_open_history = dashboard_history.open_history
-_standalone_state = dashboard_history.standalone_state
-_workspace_of = dashboard_history.workspace_of
-_on_key = dashboard_keys.on_key
-_draw_now = dashboard_render.draw_now
-_page_of = dashboard_render.page_of
-_render = dashboard_render.render
 
 def _workspace_arg(ctx: TaskContext) -> str | None:
     """`--workspace`'s root: `.` this workspace's ("" outside one), a path
     as given (`list` resolves it as the CLI does its own root), None for
     none (every workspace's runs)."""
     if ctx.args.workspace == ".":
-        return _workspace_of(ctx.std)
+        return ctx.std.env.bazel_root_dir() if ctx.std.env.in_bazel_workspace() else ""
     return ctx.args.workspace or None
 
 def _filtered(ctx: TaskContext) -> bool:
@@ -131,59 +114,6 @@ def _show_impl(ctx: TaskContext) -> int:
         out.write(line + "\n")
     return 0
 
-def _browse_refusal(std) -> str:
-    """Why `aspect history browse` does not take this terminal, and what a
-    script reads instead; "" when it does. As the Dashboard refuses one
-    (`refusal_reason`), stdin a terminal too, for the keys."""
-    why, detail = refusal_reason(std)
-    if why in ("tty", "unsized") or not std.io.stdin.is_tty:
-        return "aspect history browse needs a terminal on stdin and stdout; for a script: aspect history list --output=json"
-    if why == "ci":
-        return "aspect history browse is interactive and this is CI; aspect history list --output=json prints the runs"
-    if why == "agent":
-        return "aspect history browse is interactive and a coding agent is running this; aspect history list --output=json prints the runs"
-    if why == "term":
-        return "aspect history browse: TERM is %s; aspect history list prints the runs" % detail
-    if why == "size":
-        return "aspect history browse: the terminal is %s; aspect history list prints the runs" % detail
-    return ""
-
-def _browse_impl(ctx: TaskContext) -> int:
-    why = _browse_refusal(ctx.std)
-    if why:
-        ctx.std.io.stderr.write("error: " + why + "\n")
-        return 1
-    screen = ctx.std.term.take()
-    screen.interrupts(False)
-    state = _standalone_state(ctx, screen)
-    screen.wheel_keys(True)
-    screen.mouse(True)
-    state["draw"] = lambda: _draw_now(state)
-    _open_history(state)
-    code = 0
-    drawn = None
-    for _ in range(1 << 30):
-        if ctx.cancellation.root.cancelled:
-            # Asked to stop (SIGINT, SIGTERM, SIGHUP): the shell's code for it.
-            code = ctx.cancellation.exit_code or 130
-            break
-        if not screen.held:
-            break
-        cols, rows = screen.size()
-        frame = _render(state, cols, rows)
-        if frame != drawn or state.get("drawn") == None:
-            screen.write(frame)
-            drawn = frame
-            state["drawn"] = frame
-        key = screen.key(timeout_ms = 250)
-        if key == "ctrl-c":
-            code = 130
-            break
-        if key != None and _on_key(state, key, _page_of(state, cols, rows)):
-            break
-    screen.release()
-    return code
-
 _OUTPUT = args.string(
     default = "text",
     values = ["text", "json"],
@@ -200,8 +130,8 @@ history_list = task(
         "kind": args.string(default = "", description = "Only runs of this task kind (`build`, `test`)."),
         "outcome": args.string(
             default = "all",
-            values = ["all", "ok", "failed", "error", "cancelled", "running", "abandoned"],
-            description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit, not cancelled), `error`, `cancelled` (a non-zero exit once the run was cancelled, as by Ctrl+C or SIGTERM), `running`, or `abandoned` (its process gone without writing its end).",
+            values = ["all", "ok", "failed", "error", "cancelled", "running", "replaced", "abandoned"],
+            description = "Only runs that ended so (`all` by default): `ok`, `failed` (a non-zero exit, not cancelled), `error`, `cancelled` (a non-zero exit once the run was cancelled, as by Ctrl+C or SIGTERM), `running`, `replaced` (its process handed over to another command, which keeps its own record), or `abandoned` (its process gone without writing its end).",
         ),
         "branch": args.string(default = "", description = "Only runs on this git branch."),
         "workspace": args.string(default = "", description = "Only runs in this workspace: its root, or `.` for the one you are in."),
@@ -221,14 +151,4 @@ history_show = task(
         "id": args.positional(minimum = 1, maximum = 1, description = "The run's task ID, or enough of its start to name only it."),
         "output": _OUTPUT,
     },
-)
-
-testonly_browse_refusal = _browse_refusal
-
-history_browse = task(
-    kind = "browse",
-    group = ["history"],
-    summary = "Browse the task history full-screen, and open a run as the dashboard showed it.",
-    description = "Browse the task history full-screen: this workspace's builds and tests, newest first (`f` builds, failed builds, all runs; `w` every workspace). Enter opens a run as the dashboard showed it: console, failures, kept logs, metrics. `?` lists the keys. Needs a terminal; for scripts, `aspect history list --output=json`.",
-    implementation = _browse_impl,
 )

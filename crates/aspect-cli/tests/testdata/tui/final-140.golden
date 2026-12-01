@@ -1,0 +1,30 @@
+ ✔ aspect build · 0s
+ ████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████ 8,563 actions
+┌─ Slowest seen ─────────────────────────────────────────────────────────────────────────────┐┌─ Results ──────────────────────────────────┐
+│                                                                                            ││ Targets  3 analyzed                        │
+│                                                                                            ││          3 built, 0 failed                 │
+│                                                                                            ││ Tests    15 passed (9 cached)              │
+│                                                                                            ││ Actions  8,563 evaluated                   │
+│                                                                                            ││          105 ran · 7,999 cache hits (99%)  │
+│                                                                                            ││          105 ok                            │
+│                                                                                            ││          7,359 action cache                │
+│                                                                                            ││             40 disk cache                  │
+│                                                                                            ││            600 remote cache                │
+│                                                                                            ││          459 internal                      │
+└────────────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────┘
+┌─ Console  Failures  Metrics  Details  Tips ────────────────────────────────────────────────────────────────────────────────── following ─┐
+│ INFO: Analyzed 3 targets (12 packages loaded).                                                                                           │
+│ INFO: Found 3 targets...                                                                                                                 │
+│ src/a.cc:3:1: warning: unused variable                                                                                                   │
+│ Building...                                                                                                                              │
+│ INFO: Build completed successfully, 8563 total actions                                                                                   │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Esc runs · q quit · / find · e filter · PgUp PgDn ⇧↑↓ u d page · K J top/end · z zoom · w cut · ? keys

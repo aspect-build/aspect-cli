@@ -25,19 +25,16 @@ use super::arguments::Arguments;
 use super::template::json_to_minijinja;
 
 /// The built-in tasks with a preset of their own, by command path, as if
-/// `task_presets` named them: `aspect history browse` is its full screen
-/// alone, and `aspect history list` and `show` print only what they show
-/// (for a script to read), with no header or verdict around either. A
+/// `task_presets` named them: `aspect history list` and `show` print only
+/// what they show (for a script to read), with no header or verdict around
+/// either. A
 /// `task_presets` entry for
 /// the task, by its command path or its kind, replaces one; a
 /// `task_templates` entry's slots beat it, as they beat any task's preset.
 /// Here rather than as the `Console` arg's default, which an `args.custom`
 /// dict cannot have.
-const BUILTIN_TASK_PRESETS: &[(&str, &str)] = &[
-    ("history browse", "silent"),
-    ("history list", "silent"),
-    ("history show", "silent"),
-];
+const BUILTIN_TASK_PRESETS: &[(&str, &str)] =
+    &[("history list", "silent"), ("history show", "silent")];
 
 /// Resolve the surface for `task` on `host` from the `Console` feature's
 /// merged `args`.
@@ -175,6 +172,33 @@ fn file_hyperlink_format(
         Some(chosen) => Ok(chosen),
         None => arg(),
     }
+}
+
+/// Set what links to files open for the process from the `Console`
+/// feature's merged `args`, as [`from_feature_args`] does, and nothing
+/// else: for a task whose console is not the feature's (an internal task's
+/// silent one). An arg or env value that cannot be used falls back to what
+/// the environment and `config.json` say, quietly.
+pub fn link_format_only(
+    args: &Arguments<'_>,
+    config_editor: Option<Option<bazel::console::links::LinkFormat>>,
+) {
+    crate::out::set_link_format(link_format_or_unconfigured(
+        args,
+        crate::out::env_link_format(),
+        config_editor,
+    ));
+}
+
+/// [`file_hyperlink_format`], else, when that cannot be used, what the
+/// environment and `config.json` say (`crate::out::unconfigured_link_format`).
+fn link_format_or_unconfigured(
+    args: &Arguments<'_>,
+    env: Option<Result<Option<bazel::console::links::LinkFormat>, String>>,
+    config_editor: Option<Option<bazel::console::links::LinkFormat>>,
+) -> Option<bazel::console::links::LinkFormat> {
+    file_hyperlink_format(args, env, config_editor.clone())
+        .unwrap_or_else(|_| crate::out::unconfigured_link_format(config_editor))
 }
 
 /// The `verbose` arg: `None` for `auto` or unset, so the preset decides.
@@ -387,32 +411,32 @@ args = {{"templates": templates, "task_presets": task_presets, "task_templates":
         })
     }
 
-    /// `aspect history browse` takes its built-in preset (`silent`: no
-    /// header or verdict), unless the user's own entry for it, by kind or
-    /// command path, says otherwise.
+    /// `aspect history list` takes its built-in preset (`silent`: no header
+    /// or verdict), unless the user's own entry for it, by kind or command
+    /// path, says otherwise; so does `show`.
     #[test]
-    fn browse_takes_its_builtin_preset_unless_the_user_names_it() {
-        let browse = TaskIdentity {
-            kind: "browse".into(),
+    fn history_takes_its_builtin_preset_unless_the_user_names_it() {
+        let list = TaskIdentity {
+            kind: "list".into(),
             group: vec!["history".into()],
-            name: "browse".into(),
-            path: "history browse".into(),
+            name: "list".into(),
+            path: "history list".into(),
         };
-        let at = |code: &str, slot| render_as(code, slot, &browse).unwrap();
+        let at = |code: &str, slot| render_as(code, slot, &list).unwrap();
         assert_eq!(at("", Slot::Verdict), "");
         assert_eq!(at("", Slot::Header), "");
         assert_eq!(
             at(
-                r#"task_templates = {"browse": {"verdict": "V {{ text }}"}}"#,
+                r#"task_templates = {"list": {"verdict": "V {{ text }}"}}"#,
                 Slot::Verdict
             ),
             "V x"
         );
         assert_ne!(
-            at(r#"task_presets = {"history browse": "full"}"#, Slot::Header),
+            at(r#"task_presets = {"history list": "full"}"#, Slot::Header),
             ""
         );
-        assert_ne!(at(r#"task_presets = {"browse": "full"}"#, Slot::Header), "");
+        assert_ne!(at(r#"task_presets = {"list": "full"}"#, Slot::Header), "");
         for (kind, path) in [("list", "history list"), ("show", "history show")] {
             let task = TaskIdentity {
                 kind: kind.into(),
@@ -677,6 +701,33 @@ task_templates = {"check": {"progress": "mine"}}"#;
             }
             file_hyperlink_format(&args, env, user)
         })
+    }
+
+    /// An internal task's console is silent, but what a link to a file
+    /// opens is still the `config.axl`'s (`link_format_only`), and one that
+    /// cannot be used falls back to the environment's.
+    #[test]
+    fn a_silent_console_still_takes_the_configs_link_format() {
+        let format = |name| Some(LinkFormat::parse(name).unwrap());
+        let chosen = |value: &str, env| {
+            crate::test::eval(&format!("value = {value:?}")).with_value("value", |bound| {
+                let args = Arguments::new();
+                args.insert("file_hyperlink_format".into(), bound);
+                args.mark_configured("file_hyperlink_format".into());
+                link_format_or_unconfigured(&args, env, None)
+            })
+        };
+        assert_eq!(chosen("zed", None), format("zed"), "the config's");
+        assert_eq!(
+            chosen("zed", Some(Ok(format("idea")))),
+            format("idea"),
+            "env first"
+        );
+        assert_eq!(
+            chosen("zed", Some(Err("bad".into()))),
+            crate::out::unconfigured_link_format(None),
+            "an env that cannot be used falls back"
+        );
     }
 
     #[test]

@@ -125,8 +125,8 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   then ends with one line of counts (`193 built, 1 failed · 47 tests
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
   kept: `build.output_log_kept`) and, for a task that keeps a history,
-  `All of it: aspect history show <id>`. Under the Dashboard the summary
-  goes to the scrollback only, when the screen is left;
+  `All of it: aspect history show <id>`. Under the TUI the summary goes
+  to the scrollback only, when the screen is left;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -291,7 +291,7 @@ def _console_impl(ctx: FeatureContext):
 
     # The failure summary at the end of each build's console: every failure
     # once with what Bazel said of it, the counts, Bazel's raw log and where
-    # the rest is. Not under the Dashboard (`output_display` `none`), which
+    # the rest is. Not under the TUI (`output_display` `none`), which
     # shows failures in its own tab and puts the summary in the scrollback.
     summary = [None]
 
@@ -304,7 +304,7 @@ def _console_impl(ctx: FeatureContext):
         failure_records.collect_event(summary[0], event)
 
     # The summary lists as many failures as the recap would repeat errors,
-    # with or without the Dashboard.
+    # with or without the TUI.
     console_settings.set_recap_max(ctx, ctx.args.recap_max)
 
     def _summarize(task_ctx, build):

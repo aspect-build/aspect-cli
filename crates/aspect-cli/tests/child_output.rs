@@ -7,6 +7,7 @@
 //! screen's dump of the task's output is never spliced with a child's.
 //! What the CLI writes to stdout is never linked, while `print()` on
 //! stderr is, and a screen's dump links again only what `print()` linked.
+//! A child's output a poller read to its end is closed.
 
 mod common;
 
@@ -43,15 +44,11 @@ def _dumpsplice(ctx):
     screen = ctx.std.term.take()
     for i in range(400):
         print("DUMPLINE-%d-abcdefghijklmnopqrstuvwxyz0123456789" % i)
-    child = ctx.std.process.command("sh").args(["-c", "i=0; while [ $i -lt 20000 ]; do echo CHILDERR$i-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz >&2; i=$((i+1)); done"]).spawn()
-    sleep(50)
-    screen.release()
-    ctx.std.term.dump_output(max_lines = 500, older = "OLDER {n}")
-    child.wait()
+    ctx.std.process.command("sh").args(["-c", "(i=0; while [ $i -lt 20000 ]; do echo CHILDERR$i-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz >&2; i=$((i+1)); done) & sleep 0.05"]).spawn().wait()
     return 0
 
 partial = task(keep_history = True, implementation = _partial, summary = "A child's partial lines.")
-dumpsplice = task(keep_history = True, implementation = _dumpsplice, summary = "A dump while a child writes stderr.")
+dumpsplice = task(keep_history = True, implementation = _dumpsplice, summary = "The exit's dump while a grandchild writes stderr.")
 
 def _tstpdump(ctx):
     screen = ctx.std.term.take()
@@ -227,21 +224,7 @@ def _exitgrand(ctx):
     ctx.std.process.command("sh").args(["-c", "(i=0; while [ $i -lt 3000 ]; do echo GAPLINE$i >&2; i=$((i+1)); sleep 0.002; done) & sleep 0.2"]).spawn().wait()
     return 0
 
-def _dashgap(ctx):
-    screen = ctx.std.term.take()
-    screen.write("FRAME")
-    print("DURING")
-    child = ctx.std.process.command("sh").args(["-c", "i=0; while [ $i -lt 200 ]; do awk -v b=$i 'BEGIN{for(j=0;j<100;j++) printf \"GAPLINE%d\\n\", b*100+j}' >&2; i=$((i+1)); sleep 0.01; done"]).spawn()
-    sleep(150)
-    screen.release(replay_stderr = False, dump_lines = 20000, older = "OLDER {n}")
-    sleep(100)
-    if not ctx.std.term.dump_output(older = "OLDER {n}"):
-        fail("the release's dump not said")
-    child.wait()
-    return 0
-
 exitgrand = task(keep_history = True, implementation = _exitgrand, summary = "A screen held at exit while a grandchild floods stderr.")
-dashgap = task(keep_history = True, implementation = _dashgap, summary = "A release that dumps while a child writes stderr.")
 
 def _givenback(ctx):
     screen = ctx.std.term.take()
@@ -250,8 +233,7 @@ def _givenback(ctx):
     child = ctx.std.process.command("sh").args(["-c", "sleep 0.5"]).interactive(True).spawn()
     sleep(200)
     print("WHILE-GIVEN-BACK")
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
-    print("DUMPED-SAID=%s" % ctx.std.term.dump_output(older = "OLDER {n}"))
+    screen.release(replay_stderr = False)
     child.wait()
     return 0
 
@@ -260,7 +242,6 @@ def _splitcli(ctx):
     screen.write("FRAME")
     ctx.std.io.stderr.write("CLIHEAD-")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     ctx.std.io.stderr.write("CLITAIL\n")
     return 0
 
@@ -273,7 +254,6 @@ def _pretake(ctx):
     screen.write("FRAME")
     print("INSCREEN")
     sleep(100)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     ctx.std.io.stderr.write("END\n")
     return 0
 
@@ -285,21 +265,9 @@ def _prompt(ctx):
     ctx.std.io.stdin.read(64)
     print("ANSWERED")
     sleep(100)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     return 0
 
 pretake = task(keep_history = True, implementation = _pretake, summary = "A line begun before the take, ended under the screen.")
-
-def _pretakeolder(ctx):
-    ctx.std.io.stderr.write("PRETAKE-")
-    sleep(50)
-    screen = ctx.std.term.take()
-    screen.write("FRAME")
-    for i in range(1, 5):
-        print("L%d" % i)
-    sleep(100)
-    screen.release(replay_stderr = False, dump_lines = 2, older = "OLDER {n}")
-    return 0
 
 def _pretakeout(ctx):
     ctx.std.io.stdout.write("PRETAKE-")
@@ -308,7 +276,6 @@ def _pretakeout(ctx):
     screen.write("FRAME")
     ctx.std.io.stdout.write("INSCREEN\n")
     sleep(100)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     ctx.std.io.stderr.write("END\n")
     return 0
 
@@ -320,10 +287,8 @@ def _secretcut(ctx):
     sleep(2500)
     ctx.std.io.stderr.write(token[4:] + "\n")
     sleep(100)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     return 0
 
-pretakeolder = task(keep_history = True, implementation = _pretakeolder, summary = "A line begun before the take, older lines left out of the dump.")
 
 def _childafter(ctx):
     ctx.std.io.stderr.write("CLIHEAD-")
@@ -334,7 +299,6 @@ def _childafter(ctx):
     screen.write("FRAME")
     print("INSCREEN")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     child.wait()
     ctx.std.io.stderr.write("-CLITAIL\n")
     return 0
@@ -347,7 +311,6 @@ def _childfirst(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     child.wait()
     ctx.std.io.stderr.write("-CLITAIL\n")
     return 0
@@ -360,23 +323,8 @@ def _stdoutpiped(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     child.wait()
     ctx.std.io.stdout.write("42\n")
-    return 0
-
-def _latedump(ctx):
-    ctx.std.io.stderr.write("PRE-")
-    sleep(50)
-    screen = ctx.std.term.take()
-    screen.write("FRAME")
-    ctx.std.io.stderr.write("IN\n")
-    sleep(200)
-    screen.release(replay_stderr = False)
-    child = ctx.std.process.command("sh").args(["-c", "printf 'CHILD50PCT' >&2; sleep 1.5; printf -- '-CHILDDONE\\n' >&2"]).spawn()
-    sleep(500)
-    ctx.std.term.dump_output(older = "OLDER {n}")
-    child.wait()
     return 0
 
 def _inherit(ctx):
@@ -387,7 +335,6 @@ def _inherit(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     ctx.std.io.stderr.write("-CLITAIL\n")
     return 0
 
@@ -399,7 +346,6 @@ def _stdoutcat(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     child.wait()
     ctx.std.io.stderr.write("-CLITAIL\n")
     return 0
@@ -410,7 +356,6 @@ def _errfile(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     sleep(200)
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     ctx.std.io.stderr.write("-CLITAIL\n")
     return 0
 
@@ -420,11 +365,10 @@ errfile = task(keep_history = True, implementation = _errfile, summary = "The CL
 childafter = task(keep_history = True, implementation = _childafter, summary = "A child's partial after the CLI's, on one row, before a take.")
 childfirst = task(keep_history = True, implementation = _childfirst, summary = "The CLI's partial after a child's, on one row, before a take.")
 stdoutpiped = task(keep_history = True, implementation = _stdoutpiped, summary = "The CLI's stdout partial and a child's on stderr's row.")
-latedump = task(keep_history = True, implementation = _latedump, summary = "A dump after the release, a child's partial written between.")
 pretakeout = task(keep_history = True, implementation = _pretakeout, summary = "A stdout line begun before the take, ended under the screen.")
 secretcut = task(keep_history = True, implementation = _secretcut, summary = "A secret written in two parts, a Ctrl+Z between.", args = {"token": args.string(secret = True)})
 prompt = task(keep_history = True, implementation = _prompt, summary = "A question asked under a screen and answered.")
-splitcli = task(keep_history = True, implementation = _splitcli, summary = "A CLI line unended when its screen is released with a dump.")
+splitcli = task(keep_history = True, implementation = _splitcli, summary = "A CLI line begun and ended under a screen held at exit.")
 
 gt_release = task(keep_history = True, implementation = _gt_release, summary = "Golden: take and release.")
 gt_exit = task(keep_history = True, implementation = _gt_exit, summary = "Golden: a screen held at exit.")
@@ -438,11 +382,32 @@ def _releasestall(ctx):
     screen.write("FRAME")
     sleep(300)
     ctx.std.io.stderr.write("RELEASING\n")
-    screen.release(replay_stderr = False, dump_lines = 500, older = "OLDER {n}")
     ctx.std.io.stderr.write("-CLITAIL\n")
-    child.wait()
     return 0
 
+def _polled(ctx):
+    counts = []
+    for i in range(12):
+        proc = ctx.std.process.command("sh").args(["-c", "echo out; echo err >&2"]).stdout("piped").stderr("piped").spawn()
+        out = proc.stdout().poller()
+        err = proc.stderr().poller()
+        for _ in range(500):
+            out.poll()
+            err.poll()
+            if out.ended and err.ended:
+                break
+            sleep(10)
+        proc.wait()
+        if i in (1, 11):
+            # This process's open descriptors, once each poller's thread let go.
+            sleep(100)
+            count = 'if [ -d /proc/$PPID/fd ]; then ls /proc/$PPID/fd; else lsof -p $PPID; fi | wc -l > fds.txt'
+            ctx.std.process.command("sh").args(["-c", count]).spawn().wait()
+            counts.append(int(ctx.std.fs.read_to_string("fds.txt").strip()))
+    print("FDS %d %d" % (counts[0], counts[1]))
+    return 0
+
+polled = task(keep_history = True, implementation = _polled, summary = "Children's output polled, again and again.")
 takestall = task(keep_history = True, implementation = _takestall, summary = "A screen taken while stdout takes nothing.")
 releasestall = task(keep_history = True, implementation = _releasestall, summary = "A dump while a forwarder is stalled on stdout.")
 interactive = task(keep_history = True, implementation = _interactive, summary = "An interactive child.")
@@ -463,7 +428,6 @@ def _dumpunlinked(ctx):
     ctx.std.io.stderr.write("STDERR-LINE .aspect/tasks.axl\n")
     ctx.std.process.command("sh").args(["-c", "echo CHILD-LINE .aspect/tasks.axl >&2"]).spawn().wait()
     ctx.std.process.command("sh").args(["-c", "printf 'caf\\303'; sleep .3; printf '\\251 \\033[3'; sleep .3; printf '1mred\\033[0m SPLIT-LINE .aspect/tasks.axl\\n'"]).stdout("inherit").spawn().wait()
-    screen.release(replay_stderr = False, dump_lines = 50)
     return 0
 
 dumpunlinked = task(keep_history = True, implementation = _dumpunlinked, summary = "Paths printed, unlinked, and written under a screen, then dumped.")
@@ -833,7 +797,7 @@ fn output_log(dir: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-/// A release's dump while a child's forwarder is stalled on a stdout FIFO
+/// The exit's dump while a child's forwarder is stalled on a stdout FIFO
 /// nobody reads, stderr the terminal: giving the descriptors back gives up
 /// on stdout's target, and the dump, holding stderr's, follows the main
 /// screen's return at once rather than waiting on its own turn.
@@ -1651,7 +1615,7 @@ fn interrupts_stay_off_across_a_suspend() {
 }
 
 /// A post-task hook that holds a screen up for its reader (waiting for a
-/// key with `reading = True`, as the Dashboard's finished screen does) is
+/// key with `reading = True`, as a screen waiting on its reader does) is
 /// not the task's time: its record and its closing line leave the wait out,
 /// and only that.
 #[cfg(unix)]
@@ -1815,17 +1779,16 @@ fn the_exit_dump_shows_each_line_once_and_first() {
     assert_once_in_order("the exit's scrollback", &gaplines(&text));
 }
 
-/// A screen's own release with a dump (as the Dashboard leaves), a child
-/// writing stderr all the while: the dump is part of the release, nothing
-/// shown twice or ahead of it, and a later dump_output says it was written.
+/// The exit's dump made to wait between reading the task's output and
+/// writing it, so a writer it does not hold off would land in between, a
+/// grandchild writing stderr all the while: nothing shown twice or ahead of
+/// it.
 #[cfg(unix)]
 #[test]
-fn a_release_that_dumps_shows_each_line_once_and_first() {
+fn a_slow_dump_shows_each_line_once_and_first() {
     use std::time::Duration;
-    // A dump made to wait between reading the task's output and writing it,
-    // so a writer it does not hold off lands in between.
     let (mut child, chunks, _dir) =
-        on_a_pty_with("dashgap", None, &[("ASPECT_TEST_DUMP_DELAY_MS", "100")]);
+        on_a_pty_with("exitgrand", None, &[("ASPECT_TEST_DUMP_DELAY_MS", "100")]);
     let status = wait_bounded(&mut child, 60, &chunks);
     std::thread::sleep(Duration::from_millis(200));
     let mut text = String::new();
@@ -1833,14 +1796,11 @@ fn a_release_that_dumps_shows_each_line_once_and_first() {
         text.push_str(&String::from_utf8_lossy(&bytes));
     }
     assert!(status.success(), "{status:?}: {}", plain(&text));
-    let lines = gaplines(&text);
-    assert_once_in_order("the release's scrollback", &lines);
-    assert_eq!(lines.len(), 20000, "every line");
+    assert_once_in_order("the slow dump's scrollback", &gaplines(&text));
 }
 
 /// A screen released while given back (an interactive child spawned and not
-/// waited on): the suspend dumped already, so the release's dump is said
-/// to be written, and nothing is dumped twice.
+/// waited on): the suspend dumped already, and nothing is dumped twice.
 #[cfg(unix)]
 #[test]
 fn a_screen_released_while_given_back_dumps_once() {
@@ -1854,10 +1814,6 @@ fn a_screen_released_while_given_back_dumps_once() {
     }
     let text = plain(&text);
     assert!(status.success(), "{status:?}: {text}");
-    assert!(
-        text.contains("DUMPED-SAID=True"),
-        "the suspend's dump said: {text}"
-    );
     assert_eq!(
         text.matches("BEFORE-SUSPEND").count(),
         1,
@@ -1865,8 +1821,8 @@ fn a_screen_released_while_given_back_dumps_once() {
     );
 }
 
-/// A CLI line still unended when its screen is released with a dump: the
-/// dump writes as far as it goes, and its end follows on the same line.
+/// A CLI line begun under a screen held at exit and ended after: the exit's
+/// dump has it whole.
 #[cfg(unix)]
 #[test]
 fn a_cli_line_unended_at_release_keeps_its_start() {
@@ -1971,7 +1927,7 @@ fn a_line_begun_before_the_take_loses_nothing() {
 
 /// A question the task asked under the screen, answered at the prompt the
 /// screen gave the terminal back for: the answer's row stays as typed, and
-/// the release's dump writes the task's line as the files have it, on a row
+/// the exit's dump writes the task's line as the files have it, on a row
 /// of its own. Nothing lost, no row erased.
 #[cfg(unix)]
 #[test]
@@ -2009,25 +1965,6 @@ fn a_question_answered_at_a_prompt_loses_nothing() {
         rows.windows(2).all(|w| w[0] != w[1]),
         "a row twice: {rows:?}"
     );
-}
-
-/// A line begun before the take, and more lines under the screen than the
-/// dump writes: the note for the lines left out is a line of its own.
-#[cfg(unix)]
-#[test]
-fn the_dumps_older_note_is_a_line_of_its_own() {
-    use std::time::Duration;
-    let (mut child, chunks, _dir) = on_a_pty("pretakeolder", None);
-    let status = wait_bounded(&mut child, 60, &chunks);
-    std::thread::sleep(Duration::from_millis(200));
-    let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
-    let text = main_screen(&String::from_utf8_lossy(&raw));
-    assert!(status.success(), "{status:?}: {text}");
-    assert!(
-        !text.contains("PRETAKE-OLDER"),
-        "the note glued on: {text:?}"
-    );
-    assert!(text.lines().any(|r| r.starts_with("OLDER ")), "{text:?}");
 }
 
 /// A stdout line begun before the take, std's buffer holding it, ended under
@@ -2092,12 +2029,11 @@ fn a_secret_cut_by_a_suspend_is_redacted_in_the_history() {
 #[test]
 fn a_dump_never_erases_a_childs_unended_line() {
     use std::time::Duration;
-    let cases: [(&str, Option<Stdio>); 5] = [
+    let cases: [(&str, Option<Stdio>); 4] = [
         ("childafter", None),
         ("childfirst", None),
         ("stdoutpiped", None),
         ("stdoutpiped", Some(Stdio::null())),
-        ("latedump", None),
     ];
     for (task, stdout) in cases {
         let piped = stdout.is_some();
@@ -2299,4 +2235,22 @@ fn unlinked_text_is_written_without_its_markers() {
     );
     assert!(!err.contains('\x1b'), "{err:?}");
     assert!(!log.contains('\x1b'), "{log:?}");
+}
+
+/// A child's output a poller read to its end is closed, not kept open for as
+/// long as the task runs: a screen running child after child  holds no more descriptors after a dozen of them than after
+/// two.
+#[cfg(unix)]
+#[test]
+fn a_polled_childs_pipes_are_closed_at_their_end() {
+    let (output, _) = run("polled");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let line = stderr
+        .lines()
+        .find_map(|l| l.split_once("FDS ").map(|(_, n)| n.to_owned()))
+        .unwrap_or_else(|| panic!("no count in:\n{stderr}"));
+    let (two, twelve) = line.split_once(' ').expect("two counts");
+    let (two, twelve): (i64, i64) = (two.parse().unwrap(), twelve.trim().parse().unwrap());
+    assert!(twelve <= two, "descriptors grew from {two} to {twelve}");
 }

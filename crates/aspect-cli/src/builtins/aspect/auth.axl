@@ -383,6 +383,7 @@ login = task(
     summary = "Log in to Aspect Cloud or an Aspect Workflows deployment",
     description = "Authenticate via the browser (or a token on stdin) and store the credential. Targets Aspect Cloud by default, recording its remote cache and BES so `--remote` works straight away; pass --deployment <name> to log in to a configured Aspect Workflows deployment instead.",
     implementation = _login_impl,
+    terminal = True,
     args = {
         "with_token": args.boolean(
             default = False,
@@ -522,6 +523,7 @@ configure = task(
     summary = "Configure an Aspect Workflows deployment",
     description = "Discover a deployment's auth config and endpoints from one of its hosts and record it in ~/.aspect/config.json, then (by default) run the interactive login.",
     implementation = _configure_impl,
+    terminal = True,
     args = {
         "host": args.positional(
             description = "A deployment host or endpoint URL: its web UI, remote cache or BES (e.g. app.acme.aspect.build). Its /.well-known/oauth-protected-resource document is fetched to discover the auth config.",

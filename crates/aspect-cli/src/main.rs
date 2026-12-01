@@ -249,8 +249,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // finished surface, so it is one of the raise paths that has to
             // report what did not load on its way out.
             let cli_step = StepTimer::start("cli");
+            let argv: Vec<std::ffi::OsString> = args().to_vec();
+            let typed_internal = typed_internal_command(&argv);
+            let opening = argv.len() == 1 && opens_tui_bare(unloadable.is_empty());
             let mut root_cmd = cmd
-                .build(&cli_version)
+                .build_with(&cli_version, opening)
                 .map_err(|err| unloadable.reporting(err.into()))?;
             // Finalize the surface (this is what injects `--help`) so routing
             // sees every flag Clap knows, then let the selected task collect the
@@ -259,7 +262,19 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // forwards nothing still gets Clap's parse error.
             root_cmd.build();
             let mut cmd_for_help = root_cmd.clone();
-            let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
+            let mut argv = argv;
+            if opening {
+                argv.push(TUI_COMMAND.into());
+            }
+            if let Some(name) = typed_internal {
+                // The internal tasks are the CLI's to run, not a user's to
+                // name.
+                errln!(
+                    "error: unrecognized subcommand '{name}'\n\nFor more information, try '--help'."
+                );
+                return Ok(ExitCode::from(2));
+            }
+            let argv = cmd.route_unrecognized_flags(&root_cmd, argv);
 
             let parsed = root_cmd.try_get_matches_from_mut(argv);
             cli_step.finish();
@@ -326,7 +341,74 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 err.print().ok();
                 return Ok(ExitCode::from(err.exit_code() as u8));
             }
-            let dispatch = step("dispatch", || cmd.dispatch(matches))?;
+            let mut dispatch = step("dispatch", || cmd.dispatch(matches))?;
+
+            // A bridged child asked to run a task that needs the terminal
+            // runs nothing: the TUI gives the terminal to it instead.
+            #[cfg(unix)]
+            if bridged() && cmd.tasks[dispatch.task_id].terminal() {
+                axl_runtime::engine::bridge::refuse_for_terminal();
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            // A child started ahead of need runs its task only once the TUI
+            // takes it; let go, it runs nothing and keeps no record. It waits
+            // here, past its configs, so its start-up runs beside the TUI's.
+            #[cfg(unix)]
+            if !axl_runtime::engine::bridge::await_go() {
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            // `--tui` (or `"tui": "auto"`) runs the command as
+            // the TUI's first run, where the TUI can take the terminal,
+            // taking the child started for it ahead; else that child goes.
+            let tui_opens =
+                !cmd.tasks[dispatch.task_id].internal() && tui_takes_command(&cmd, &dispatch);
+            if !tui_opens {
+                axl_runtime::engine::discard_prespawned();
+            }
+            if tui_opens {
+                let mut with_internal = cmd
+                    .build_with(&cli_version, true)
+                    .map_err(|err| anyhow::Error::from(err))?;
+                let typed = args();
+                let mut tui_argv: Vec<std::ffi::OsString> =
+                    vec![typed[0].clone(), TUI_COMMAND.into(), "--".into()];
+                tui_argv.extend(typed[1..].iter().cloned());
+                let matches = with_internal
+                    .try_get_matches_from_mut(tui_argv)
+                    .map_err(|err| {
+                        anyhow::anyhow!("the terminal UI could not be started: {err}")
+                    })?;
+                dispatch = step("dispatch", || cmd.dispatch(matches))?;
+            }
+
+            // The task's command line for its record, as typed, without
+            // `--tui`.
+            let argv: Vec<String> = args()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            mpe.set_task_command_line(
+                argv,
+                cmd.secret_flags(dispatch.task_id),
+                cmd.value_short_flags(dispatch.task_id),
+            );
+
+            // A bridged run whose TUI was gone before it began: nothing
+            // would watch it, so nothing of it runs (no feature, no Bazel),
+            // its record ended as a stop would end it.
+            #[cfg(unix)]
+            if PARENT_GONE_AT_START.load(std::sync::atomic::Ordering::SeqCst) {
+                mpe.record_unstarted(
+                    dispatch.task_id,
+                    dispatch.task_name.clone(),
+                    dispatch.task_uuid.clone(),
+                )
+                .map_err(anyhow::Error::from)?;
+                errln!("aspect-cli: the TUI that started this run is gone; not running it");
+                return Ok(ExitCode::from(130));
+            }
 
             // Resolve the `Console` feature's templates before anything is
             // printed, so they frame the whole run. Templates it cannot use
@@ -349,18 +431,31 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             )
             .map_err(anyhow::Error::from)?;
 
-            // Phase 3: run enabled feature impls.
-            time("features", || {
-                mpe.execute_features_with_args(|f, h| dispatch.feature_args(f, h))
-            })
-            .map_err(anyhow::Error::from)?;
+            let internal_task = cmd.tasks[dispatch.task_id].internal();
+            // Phase 3: run enabled feature impls. An internal task (the TUI)
+            // runs none, and none of the hooks config files registered: its
+            // screen is all it shows, and the runs it shows are child CLIs
+            // that run their own.
+            if internal_task {
+                mpe.drop_task_hooks();
+            } else {
+                time("features", || {
+                    mpe.execute_features_with_args(|f, h| dispatch.feature_args(f, h))
+                })
+                .map_err(anyhow::Error::from)?;
+            }
 
             // Phase 3.5: install exporters from any registered via
             // `ctx.telemetry.exporters.add(...)`. Replays buffered spans
             // and logs to them before phase 4 starts emitting task traces.
             // No-op (and disables further OTel work for the rest of the run)
             // if no exporter was registered.
+            // None for an internal task: the TUI's runs are its children's
+            // to report.
             let mut exporters = mpe.drain_exporters();
+            if internal_task {
+                exporters.clear();
+            }
             // These tasks' stdout carries a protocol payload another program
             // parses, so a configured stdout telemetry sink would interleave
             // with it and corrupt it. Redirect such sinks to stderr for them;
@@ -384,13 +479,6 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             report_startup(root_span, &dispatch.task_kind);
 
             // Phase 4: execute the selected task.
-            mpe.set_task_command_line(
-                std::env::args_os()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect(),
-                cmd.secret_flags(dispatch.task_id),
-                cmd.value_short_flags(dispatch.task_id),
-            );
             let task_start = std::time::Instant::now();
             let exit = mpe.execute_tasks_with_args(
                 dispatch.task_id,
@@ -674,6 +762,314 @@ fn runs_without_tasks(subcommand: Option<&str>) -> bool {
     subcommand.is_some_and(|name| cmd::IDENTITY_COMMANDS.contains(&name))
 }
 
+/// The internal command (`cmd::INTERNAL_COMMAND_PREFIX`) that runs the
+/// terminal UI, the full screen that runs tasks as its children
+/// (`@aspect//private/task/tui.axl`): a bare `aspect` ([`opens_tui_bare`]), or a command it
+/// runs first ([`tui_takes_command`]), which it is given after a `--`.
+const TUI_COMMAND: &str = "__tui";
+
+/// The internal command (`cmd::INTERNAL_COMMAND_PREFIX`) `argv` names as
+/// its command (its first word that is no flag), if any: refused, as only
+/// the CLI runs one.
+fn typed_internal_command(argv: &[std::ffi::OsString]) -> Option<String> {
+    argv.iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy())
+        .find(|a| !a.starts_with('-'))
+        .filter(|a| a.starts_with(cmd::INTERNAL_COMMAND_PREFIX))
+        .map(|a| a.into_owned())
+}
+
+/// The command line, `--tui` taken out ([`strip_tui`]), and what
+/// it said, set once by `main`.
+static ARGS: std::sync::OnceLock<(Vec<std::ffi::OsString>, Option<bool>)> =
+    std::sync::OnceLock::new();
+
+/// The command line as the CLI reads it: `--tui` taken out.
+fn args() -> &'static [std::ffi::OsString] {
+    &ARGS.get().expect("main sets the arguments").0
+}
+
+/// What `--tui` said, the last of them: None when not given.
+fn tui_flag() -> Option<bool> {
+    ARGS.get().and_then(|(_, flag)| *flag)
+}
+
+/// Take `--tui`, `--tui=true` and `--tui=false` out of `argv`,
+/// anywhere after the program and before a `--`, and what the last of them
+/// said. Taken out before Clap sees them, so no task's argument and no
+/// feature's shorthand can be named so. Any other value is an error.
+fn strip_tui(
+    argv: Vec<std::ffi::OsString>,
+) -> Result<(Vec<std::ffi::OsString>, Option<bool>), String> {
+    let mut flag = None;
+    let mut out = Vec::with_capacity(argv.len());
+    let mut ours = true;
+    for (i, arg) in argv.into_iter().enumerate() {
+        if i == 0 || !ours {
+            out.push(arg);
+            continue;
+        }
+        let text = arg.to_string_lossy();
+        if text == "--" {
+            ours = false;
+        } else if text == "--tui" {
+            flag = Some(true);
+            continue;
+        } else if let Some(value) = text.strip_prefix("--tui=") {
+            flag = Some(match value {
+                "true" => true,
+                "false" => false,
+                _ => return Err("--tui takes true or false".into()),
+            });
+            continue;
+        }
+        out.push(arg);
+    }
+    Ok((out, flag))
+}
+
+/// The smallest terminal the TUI draws in.
+const SCREEN_MIN: (i32, i32) = (40, 12);
+
+/// Whether the TUI can take the terminal ([`screen_check`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScreenCheck {
+    /// It can: an interactive terminal of [`SCREEN_MIN`] at least.
+    Open,
+    /// Not here, for a reason nobody asking for it needs told: stdin,
+    /// stdout or stderr is not a terminal, `CI` is set, or the terminal
+    /// gives no size (a background job, `script`, `ssh -tt`).
+    Silent,
+    /// Not here, for the reason given, which `--tui` is told of.
+    Note(String),
+}
+
+/// [`ScreenCheck`] for this process.
+fn screen_check() -> ScreenCheck {
+    use std::io::IsTerminal;
+    screen_check_of(
+        |name| std::env::var_os(name),
+        [
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+        ],
+        axl_runtime::engine::terminal_size(),
+    )
+}
+
+/// [`ScreenCheck`] for an environment read through `var`, whether stdin,
+/// stdout and stderr are terminals, and the terminal's size: [`Silent`]
+/// first, then a [`Note`] for a coding agent running this
+/// ([`axl_runtime::agent`]), `TERM` unset or `dumb`, or a terminal under
+/// [`SCREEN_MIN`].
+///
+/// [`Silent`]: ScreenCheck::Silent
+/// [`Note`]: ScreenCheck::Note
+fn screen_check_of(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ttys: [bool; 3],
+    size: Option<(i32, i32)>,
+) -> ScreenCheck {
+    if ttys.contains(&false) || var("CI").is_some_and(|v| !v.is_empty()) {
+        return ScreenCheck::Silent;
+    }
+    let Some((cols, rows)) = size else {
+        return ScreenCheck::Silent;
+    };
+    if axl_runtime::agent::detected(&var) {
+        return ScreenCheck::Note("a coding agent is running this".into());
+    }
+    match var("TERM") {
+        None => return ScreenCheck::Note("TERM is not set".into()),
+        Some(t) if t.is_empty() => return ScreenCheck::Note("TERM is not set".into()),
+        Some(t) if t == "dumb" => return ScreenCheck::Note("TERM is dumb".into()),
+        Some(_) => {}
+    }
+    if cols < SCREEN_MIN.0 || rows < SCREEN_MIN.1 {
+        return ScreenCheck::Note(format!(
+            "the terminal is {cols}x{rows}, under {}x{}",
+            SCREEN_MIN.0, SCREEN_MIN.1
+        ));
+    }
+    ScreenCheck::Open
+}
+
+/// Whether a bare `aspect` opens the TUI: not `--tui=false` (whatever the
+/// user's `"tui"`), every file loaded (`loaded`), and a terminal the TUI
+/// can take ([`screen_check`]). Else it prints the help, after `ignored
+/// --tui: <reason>` when `--tui` asked for it on a terminal it cannot take.
+fn opens_tui_bare(loaded: bool) -> bool {
+    let flag = tui_flag();
+    if bridged() || flag == Some(false) {
+        return false;
+    }
+    match screen_check() {
+        ScreenCheck::Open => loaded,
+        ScreenCheck::Note(reason) => {
+            if flag == Some(true) {
+                errln!("ignored --tui: {reason}");
+            }
+            false
+        }
+        ScreenCheck::Silent => false,
+    }
+}
+
+/// Whether the TUI runs the task `dispatch` selected, as its first run:
+/// wanted (`--tui`, else the user's `"tui": "auto"`,
+/// [`axl_runtime::config_json::tui_mode`], for a task that keeps history),
+/// this process no bridged child, the run's output no program's
+/// ([`machine_output`]), the task not one that needs the terminal
+/// (`TaskLike::terminal`), and a terminal the TUI can take
+/// ([`screen_check`]). Else the task runs as it would without the flag:
+/// `--tui` given says why in one line (`ignored --tui: ...`) where
+/// a reason is worth telling.
+fn tui_takes_command(cmd: &Cmd<'_, '_>, dispatch: &cmd::Dispatch) -> bool {
+    use axl_runtime::config_json::{TuiMode, tui_mode};
+    let flag = tui_flag();
+    let task = cmd.tasks[dispatch.task_id];
+    let wanted = flag.unwrap_or_else(|| task.keep_history() && tui_mode() == TuiMode::Auto);
+    if bridged() || !wanted {
+        return false;
+    }
+    if let Some(why) = machine_output(cmd, dispatch) {
+        if flag.is_some() {
+            errln!("ignored --tui: {why}");
+        }
+        return false;
+    }
+    if task.terminal() {
+        if flag.is_some() {
+            let words: Vec<&str> = task
+                .group()
+                .iter()
+                .map(String::as_str)
+                .chain([dispatch.task_kind.as_str()])
+                .collect();
+            errln!(
+                "ignored --tui: aspect {} needs the terminal",
+                words.join(" ")
+            );
+        }
+        return false;
+    }
+    match screen_check() {
+        ScreenCheck::Open => true,
+        ScreenCheck::Note(reason) => {
+            if flag.is_some() {
+                errln!("ignored --tui: {reason}");
+            }
+            false
+        }
+        ScreenCheck::Silent => false,
+    }
+}
+
+/// Start the run the TUI would show for `--tui` (or `"tui": "auto"`), as
+/// its bridged child, before this process evaluates anything
+/// ([`axl_runtime::engine::prespawn_bridged`]): the child's start-up then
+/// runs beside this one's rather than after it. Only where the TUI could
+/// open for a command ([`prespawn_wanted`]). The child waits for the TUI to
+/// take it (`ctx.std.process.prespawned()`) before it runs its task, having
+/// evaluated its task files and configs meanwhile; where the TUI does not
+/// open after all, it is ended unseen, having run no task and written no
+/// record (`discard_prespawned`, in `run` and `main`). Config files
+/// therefore run in both processes whenever a child is started ahead, and
+/// a child ended unseen may be killed in the middle of them.
+#[cfg(unix)]
+fn prespawn_for_tui() {
+    if !prespawn_wanted() {
+        return;
+    }
+    let (Some((cols, rows)), Ok(exe)) = (
+        axl_runtime::engine::terminal_size(),
+        std::env::current_exe(),
+    ) else {
+        return;
+    };
+    let (Ok(cols), Ok(rows)) = (u16::try_from(cols), u16::try_from(rows)) else {
+        return;
+    };
+    if let Err(e) = axl_runtime::engine::prespawn_bridged(&exe, &args()[1..], cols, rows) {
+        tracing::debug!("could not start the TUI's run ahead: {e}");
+    }
+}
+
+/// The commands the user's `"tui": "auto"` starts a run ahead for
+/// ([`prespawn_wanted`]): builtins that keep history and leave the
+/// terminal to the TUI, which it opens for. For any other command (the
+/// repository's own tasks, `run`, `auth`, a typo) a child started ahead
+/// would as likely be ended unseen, its configs run for nothing; the TUI,
+/// should it open, starts that run itself.
+///
+/// It is not checked against `keep_history` (nothing is evaluated yet),
+/// while `"auto"` opens only for a task that keeps history
+/// ([`tui_takes_command`]): each of these must be one of the builtins that
+/// set `task(keep_history = True)` (`build`, `test`, `run`, `lint`,
+/// `format`, `gazelle` and `delivery`, as the builtins README lists them;
+/// `run` needs the terminal, and `delivery` is left to the TUI to start). A
+/// command here that keeps none would start a child ended unseen, every
+/// run; `auto_starts_a_run_ahead_only_for_tasks_that_keep_history` checks
+/// each against its builtin's declaration.
+const STARTED_AHEAD_FOR_AUTO: &[&str] = &["build", "test", "lint", "format", "gazelle"];
+
+/// Whether a run is started ahead for `command`, the first word typed: as
+/// `--tui` said (`flag`), else under `"auto"` (`auto`) for
+/// [`STARTED_AHEAD_FOR_AUTO`] alone.
+fn started_ahead_for(flag: Option<bool>, auto: bool, command: &str) -> bool {
+    flag.unwrap_or_else(|| auto && STARTED_AHEAD_FOR_AUTO.contains(&command))
+}
+
+/// Whether to start a run ahead for the TUI: the TUI may open for the
+/// command typed, as far as can be told before anything is evaluated, and
+/// is likely to. Wanted ([`started_ahead_for`]), this process no bridged
+/// child, a command typed that is no help, version or internal command, no
+/// `--output=json` (the task may take `--output` itself, which is not known
+/// yet; the TUI still opens after dispatch for one that does not, and
+/// starts its run then), and a terminal the TUI can take
+/// ([`screen_check`]).
+fn prespawn_wanted() -> bool {
+    use axl_runtime::config_json::{TuiMode, tui_mode};
+    let typed: Vec<String> = args()
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .take_while(|a| a != "--")
+        .collect();
+    let Some(command) = typed.iter().find(|a| !a.starts_with('-')) else {
+        return false;
+    };
+    !bridged()
+        && !cmd::IDENTITY_COMMANDS.contains(&command.as_str())
+        && !command.starts_with(cmd::INTERNAL_COMMAND_PREFIX)
+        && !typed
+            .iter()
+            .any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version"))
+        && !wants_json_output(typed.iter().cloned())
+        && started_ahead_for(tui_flag(), tui_mode() == TuiMode::Auto, command)
+        && screen_check() == ScreenCheck::Open
+}
+
+/// Why the run of the task `dispatch` selected writes for a program rather
+/// than a screen, if it does: `--output=json` asked of a task that takes
+/// `--output` itself (to any other, such as `build`, it is Bazel's flag),
+/// or a task whose stdout is a protocol ([`stdout_protocol_owner`]).
+fn machine_output(cmd: &Cmd<'_, '_>, dispatch: &cmd::Dispatch) -> Option<String> {
+    if cmd.task_takes_flag(dispatch.task_id, "output")
+        && wants_json_output(
+            args()
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned()),
+        )
+    {
+        return Some("--output=json writes for a program".into());
+    }
+    stdout_protocol_owner(&dispatch.task_kind).map(str::to_owned)
+}
+
 /// Whether Clap stopped to render help or the version rather than to reject
 /// the command line. `DisplayHelpOnMissingArgumentOrSubcommand` covers both a
 /// bare `aspect` and `aspect <group>` with no leaf, each of which prints that
@@ -712,6 +1108,16 @@ fn wants_json_output(args: impl IntoIterator<Item = String>) -> bool {
 }
 
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    read_bridge();
+    let args = match strip_tui(std::env::args_os().collect()) {
+        Ok(args) => args,
+        Err(message) => {
+            errln!("error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let _ = ARGS.set(args);
     axl_runtime::startup::mark_process_start();
     axl_runtime::out::copy_axl_output();
     axl_runtime::engine::route_cli_output();
@@ -733,10 +1139,33 @@ fn main() -> ExitCode {
         };
     }
 
+    #[cfg(unix)]
+    prespawn_for_tui();
+
     let result = run();
+    // A child started for the TUI that it never took runs nothing.
+    axl_runtime::engine::discard_prespawned();
     // A run that ended before its configs ran still says what was wrong
     // with the theme.
     axl_runtime::theme::flush_warnings();
+    let code = exit_code(result);
+    // The TUI gets what is left of this run's output, and its end, last.
+    #[cfg(unix)]
+    axl_runtime::engine::bridge::finish(true, exit_code_value(code));
+    code
+}
+
+/// The number `code` exits with. `ExitCode` keeps it private, but compares:
+/// every code this process exits with is made from a `u8`.
+fn exit_code_value(code: ExitCode) -> u8 {
+    (0..=u8::MAX)
+        .find(|&n| ExitCode::from(n) == code)
+        .unwrap_or(1)
+}
+
+/// The exit code `result`, the run's, ends the process with, after printing
+/// its error, if any.
+fn exit_code(result: Result<ExitCode, anyhow::Error>) -> ExitCode {
     match result {
         Ok(code) => code,
         Err(err) => {
@@ -754,7 +1183,12 @@ fn main() -> ExitCode {
             if err.downcast_ref::<ConfigError>().is_some() {
                 let message = format!("{:#}", err.root_cause());
                 errln!("error: {}", strip_error_prefix(&message));
-                if wants_json_output(std::env::args().skip(1)) {
+                if wants_json_output(
+                    args()
+                        .iter()
+                        .skip(1)
+                        .map(|a| a.to_string_lossy().into_owned()),
+                ) {
                     outln!(
                         "{}",
                         serde_json::json!({
@@ -786,6 +1220,14 @@ fn body_grace(on_ci: bool) -> Duration {
     }
 }
 
+/// The longest the body's end waits, from the signal, for a bridged child
+/// (a run the TUI shows) still stopping: its own ladder, [`body_grace`] and
+/// [`exit_drain`] from the stop the TUI asks of it a moment after the
+/// signal, so it ends its record itself rather than being killed mid-way.
+fn bridged_grace(on_ci: bool) -> Duration {
+    body_grace(on_ci) + exit_drain() + Duration::from_secs(2)
+}
+
 /// The body's grace when nothing was bound to the root at the signal: a task
 /// at a prompt or in a pure computation has nothing to wait for.
 const PROMPT_GRACE: Duration = Duration::from_secs(1);
@@ -806,9 +1248,12 @@ fn exit_drain() -> Duration {
 /// returning as the children go. This task then gives the body a deadline:
 /// [`body_grace`], or [`PROMPT_GRACE`] when nothing was bound to the root at
 /// the signal (a prompt, a pure computation), since there is nothing to wait
-/// for. Past it the body is ended at its next blocking call with 128 + the
-/// signal, hooks and defers still running. Then, or on a second signal at
-/// any point, the backstop: kill every child still alive and exit at once.
+/// for; held, while a bridged child (the TUI's run) is still stopping on its
+/// own ladder, until it is gone (and [`PROMPT_GRACE`] more, for the body to
+/// see it) or [`bridged_grace`] has passed. Past it the
+/// body is ended at its next blocking call with 128 + the signal, hooks and
+/// defers still running. Then, or on a second signal at any point, the
+/// backstop: kill every child still alive and exit at once.
 ///
 /// On CI the bazel client is never SIGKILLed: a SIGKILL landing during sandbox
 /// cleanup strands `_moved_trash_dir` and poisons the next command on the
@@ -829,15 +1274,30 @@ fn install_signal_watcher() {
         let signals = Signals::global();
         signals.record(first, origin);
         errln!("aspect-cli: {}, stopping…", first.message());
+        #[cfg(unix)]
+        if axl_runtime::engine::bridge::handed_over() > 0 {
+            stop_with_handed_over(first, signals.on_ci()).await;
+        }
 
         let grace = if signals.has_live_children() {
             body_grace(signals.on_ci())
         } else {
             PROMPT_GRACE
         };
+        let bridged_until = tokio::time::Instant::now() + bridged_grace(signals.on_ci());
+        let deadline = async {
+            tokio::time::sleep(grace).await;
+            if signals.has_live_bridged() {
+                while signals.has_live_bridged() && tokio::time::Instant::now() < bridged_until {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                // The body learns its run ended at its next look.
+                tokio::time::sleep(PROMPT_GRACE).await;
+            }
+        };
         let kind = tokio::select! {
             kind = another_signal(first) => kind,
-            _ = tokio::time::sleep(grace) => {
+            _ = deadline => {
                 // The body did not return on its own: end it, then give the
                 // exit path (hooks, defers, draining) the exit window before
                 // the backstop.
@@ -851,6 +1311,8 @@ fn install_signal_watcher() {
         // The task does not end, so remove what its end would have, but for
         // the raw logs of the builds still running, named once stopped.
         let cut_off = axl_runtime::engine::temp_console::cut_off();
+        #[cfg(unix)]
+        kill_handed_over(kind.exit_code());
         let killed = signals.kill_all(signals.on_ci());
         if killed > 0 {
             errln!("aspect-cli: killed {killed} child process(es) that were still running");
@@ -861,8 +1323,42 @@ fn install_signal_watcher() {
             errln!("Bazel's raw log: {}", log.display());
         }
         errln!("aspect-cli: exiting with code {}", kind.exit_code());
+        axl_runtime::engine::discard_prespawned();
+        #[cfg(unix)]
+        axl_runtime::engine::bridge::finish(false, kind.exit_code());
         std::process::exit(i32::from(kind.exit_code()));
     });
+}
+
+/// A stop asked of a run that handed itself over to a program (`exec()` in
+/// a bridged run; `bridge::handed_over`), which this process waits on and
+/// whose end is its own. A Ctrl+C reached the program as its group's; a
+/// SIGTERM or hangup is passed on to it as SIGTERM. The program gets
+/// [`bridged_grace`] to end; past it, or on a second signal, it is killed
+/// with what is left in the run's group, its own children among them, and
+/// the run ends with the signal's code, whatever the kill did to the
+/// program (`bridge::end_handed_over`).
+#[cfg(unix)]
+async fn stop_with_handed_over(first: SignalKind, on_ci: bool) -> ! {
+    if first == SignalKind::Terminate {
+        axl_runtime::engine::bridge::signal_handed_over(libc::SIGTERM);
+    }
+    let kind = tokio::select! {
+        kind = another_signal(first) => kind,
+        _ = tokio::time::sleep(bridged_grace(on_ci)) => first,
+    };
+    errln!("aspect-cli: exiting with code {}", kind.exit_code());
+    axl_runtime::engine::bridge::end_handed_over(kind.exit_code());
+}
+
+/// The program a run handed itself over to and what is left in the run's
+/// group killed, the run ending with `code`
+/// ([`axl_runtime::engine::bridge::end_handed_over`]), if there is one.
+#[cfg(unix)]
+fn kill_handed_over(code: u8) {
+    if axl_runtime::engine::bridge::handed_over() > 0 {
+        axl_runtime::engine::bridge::end_handed_over(code);
+    }
 }
 
 /// A repeat of the request: recorded, and the backstop's cue. A hangup is
@@ -942,15 +1438,27 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
         // children are stopped rather than left running; not under `nohup`.
         let hangup_wanted = !ignored(libc::SIGHUP);
         for signo in [libc::SIGINT, libc::SIGTERM] {
-            // SAFETY: the action only stores an integer into an atomic, which
-            // is async-signal-safe.
+            // SAFETY: the action only stores into atomics, which is
+            // async-signal-safe.
             let registered = unsafe {
                 signal_hook_registry::register_sigaction(signo, |info: &libc::siginfo_t| {
                     LAST_SENDER.store(sender_of(info), Ordering::SeqCst);
+                    STOP_ASKED.store(true, Ordering::SeqCst);
                 })
             };
             if let Err(e) = registered {
                 tracing::warn!("failed to install the signal-origin hook for {signo}: {e}");
+            }
+        }
+        if hangup_wanted {
+            // SAFETY: as above.
+            let registered = unsafe {
+                signal_hook_registry::register_sigaction(libc::SIGHUP, |_: &libc::siginfo_t| {
+                    STOP_ASKED.store(true, Ordering::SeqCst);
+                })
+            };
+            if let Err(e) = registered {
+                tracing::warn!("failed to install the stop hook for SIGHUP: {e}");
             }
         }
         let interrupt = signal(Unix::interrupt())
@@ -967,6 +1475,7 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
                     .ok()
             })
             .flatten();
+        SIGNAL_WATCHER_READY.store(true, Ordering::SeqCst);
         Mutex::new((interrupt, terminate, hangup))
     });
     let mut guard = streams.lock().await;
@@ -993,18 +1502,199 @@ async fn next_signal() -> Option<(SignalKind, SignalOrigin, bool)> {
         origin_of(
             LAST_SENDER.load(Ordering::SeqCst),
             std::process::id() as i32,
+            group_signaller(),
         )
     };
     Some((kind, origin, hangup))
 }
 
-/// Who a signal came from, by its sender's pid (`si_pid`): the terminal (0),
-/// or this process signalling its own group (a full screen's `interrupt()`),
-/// which reached the children as the terminal's Ctrl+C does; else another
-/// process.
+/// Whether this process is a bridged child of the TUI
+/// ([`axl_runtime::engine::bridge`], accepted by [`read_bridge`]).
+fn bridged() -> bool {
+    #[cfg(unix)]
+    return axl_runtime::engine::bridge::accepted().is_some();
+    #[cfg(not(unix))]
+    return false;
+}
+
+/// Whether the TUI `pid` named (in `ASPECT_BRIDGE`), not this process's
+/// parent, is already gone: this process's parent is init, or the pid names
+/// no process.
 #[cfg(unix)]
-fn origin_of(sender: i32, own_pid: i32) -> SignalOrigin {
-    if sender == 0 || sender == own_pid {
+fn parent_gone(pid: i32) -> bool {
+    // SAFETY: getppid and a null signal are plain queries.
+    unsafe {
+        libc::getppid() == 1
+            || (libc::kill(pid, 0) == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+    }
+}
+
+/// Whether a stop was asked of this process: set in the signal handler
+/// itself as a SIGINT, SIGTERM or SIGHUP arrives, so a bridged child's
+/// watcher ([`read_bridge`]) never asks a second one, however late the
+/// async watcher reads the signal.
+#[cfg(unix)]
+static STOP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process was offered a bridge by a TUI already gone when
+/// it started ([`read_bridge`]): then its task is not run at all, its record
+/// written as a stop would end it.
+#[cfg(unix)]
+static PARENT_GONE_AT_START: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's SIGINT and SIGTERM handlers are installed
+/// (`next_signal`, from [`install_signal_watcher`]), so a bridged child's
+/// own stop ([`read_bridge`]) waits for them and takes the path any stop
+/// does, its record written.
+#[cfg(unix)]
+static SIGNAL_WATCHER_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The TUI this process is the bridged child of, whose SIGINT to this
+/// process's group is the terminal's.
+#[cfg(unix)]
+fn group_signaller() -> Option<i32> {
+    axl_runtime::engine::bridge::accepted().map(|offer| offer.pid)
+}
+
+/// Read `ASPECT_BRIDGE` once and take it out of this process's environment,
+/// so nothing this process starts (a nested CLI, Bazel and the credential
+/// helper it runs) sees it, and judge it
+/// ([`axl_runtime::engine::bridge::judge`]).
+///
+/// Accepted (its parent offered it, on a descriptor that is open), this
+/// process is the TUI's bridged child: the descriptor closed on exec and the
+/// CLI's own output routed into the bridge's feed
+/// ([`axl_runtime::engine::bridge::accept`]); the screen size it was given
+/// kept as the size of Bazel's console here; its stderr written to its
+/// stdout, so whatever reads them reads one stream, in the order it was
+/// written; each build's events kept in the history flushed as they come,
+/// for the TUI following them ([`axl_runtime::engine::follow_build_events`]);
+/// and once the TUI is gone (this process is not its child now: killed, or
+/// its terminal closed) or stops reading the bridge (its read end closed),
+/// a stop asked as the TUI asks one, SIGINT to this process's group (to
+/// this process alone, should it lead none), so a run nobody watches does
+/// not go on with Bazel's output base locked. It
+/// asks at most once, and not at all when a stop was already asked: a second
+/// would be the hard stop that ends the run before its record is written.
+/// SIGINT is put back to its default first, whatever this process inherited
+/// (ignored, as by a shell's `&` job), and the watcher asks only once this
+/// process's handlers are installed ([`SIGNAL_WATCHER_READY`]), so its stop
+/// is never lost nor a kill: it takes the path any stop does.
+///
+/// A child started ahead of need ([`prespawn_for_tui`]'s, its offer
+/// naming a go-ahead descriptor) runs its task only once its parent says so
+/// (`bridge::await_go`, in `run`), and nothing when the parent lets it go.
+/// Its offer not accepted (its parent died just after starting it, or the
+/// variable is a stray one no TUI set), it runs nothing and writes no
+/// record, says so in one line on stderr and exits 130, as a run stopped
+/// before it began does
+/// ([`axl_runtime::engine::bridge::Verdict::Unwanted`]).
+///
+/// An offer with no go-ahead descriptor, by a process that is not this
+/// one's parent and is already gone ([`parent_gone`]), does not run the
+/// task at all ([`PARENT_GONE_AT_START`]), its record written as a stop
+/// would end it, rather than run until a stop lands (in the middle of
+/// starting Bazel). Any other offer is ignored.
+///
+/// Runs first in `main`, before any thread exists.
+#[cfg(unix)]
+fn read_bridge() {
+    use axl_runtime::engine::bridge::{self, Verdict};
+    let value = std::env::var(bridge::VAR).ok();
+    // SAFETY: no other thread exists yet to read the environment.
+    unsafe {
+        std::env::remove_var(bridge::VAR);
+    }
+    // SAFETY: getppid is a plain query.
+    let parent = unsafe { libc::getppid() };
+    let offer = match bridge::judge(value.as_deref(), parent, bridge::fd_open, parent_gone) {
+        Verdict::Plain => return,
+        Verdict::Unwanted => {
+            // A stray variable (a CI env file) must never read as a pass.
+            errln!(
+                "aspect-cli: ASPECT_BRIDGE offers a run to a TUI that is not this process's parent; not running it"
+            );
+            std::process::exit(130);
+        }
+        Verdict::ParentGone => {
+            PARENT_GONE_AT_START.store(true, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        Verdict::Accepted(offer) => offer,
+    };
+    bridge::accept(offer);
+    axl_runtime::engine::set_screen_size(offer.cols, offer.rows);
+    // SAFETY: dup2 of this process's own standard descriptors.
+    unsafe {
+        libc::dup2(1, 2);
+    }
+    axl_runtime::engine::follow_build_events();
+    // SAFETY: no other thread exists yet; the default action is a plain value.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+    }
+    let _ = std::thread::Builder::new()
+        .name("bridge-parent".into())
+        .spawn(move || {
+            while !SIGNAL_WATCHER_READY.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            loop {
+                // SAFETY: getppid is a plain query.
+                if bridge::reader_gone() || unsafe { libc::getppid() } != offer.pid {
+                    if !STOP_ASKED.load(std::sync::atomic::Ordering::SeqCst) {
+                        // SAFETY: a signal to this process's own group, or
+                        // to this process alone when it leads none.
+                        unsafe {
+                            let group = libc::getpgrp();
+                            if group == libc::getpid() {
+                                libc::kill(-group, libc::SIGINT);
+                            } else {
+                                libc::kill(libc::getpid(), libc::SIGINT);
+                            }
+                        }
+                    }
+                    stop_handed_over();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+}
+
+/// The program a run handed itself over to (`exec()` in a bridged run, a
+/// child of this process; `bridge::handed_over`), its TUI gone: a
+/// SIGINT, as its group's Ctrl+C would be, and where it outlasts three
+/// seconds, it and what is left in the run's group killed, the run ending
+/// with 130 (`bridge::end_handed_over`), so nothing runs on unwatched.
+/// Nothing without one.
+#[cfg(unix)]
+fn stop_handed_over() {
+    if axl_runtime::engine::bridge::handed_over() <= 0 {
+        return;
+    }
+    axl_runtime::engine::bridge::signal_handed_over(libc::SIGINT);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if !axl_runtime::engine::bridge::handed_over_running() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    axl_runtime::engine::bridge::end_handed_over(130);
+}
+
+/// Who a signal came from, by its sender's pid (`si_pid`): the terminal (0),
+/// this process signalling its own group (a full screen's `interrupt()`), or
+/// the `signaller` this process is the bridged child of (the TUI, which
+/// signals its child run's group as a terminal would): each reached the
+/// children as the terminal's Ctrl+C does; else another process.
+#[cfg(unix)]
+fn origin_of(sender: i32, own_pid: i32, signaller: Option<i32>) -> SignalOrigin {
+    if sender == 0 || sender == own_pid || signaller == Some(sender) {
         SignalOrigin::Terminal
     } else {
         SignalOrigin::Process
@@ -1129,6 +1819,16 @@ mod degrade_policy_tests {
     }
 
     /// The commands that report the CLI's own identity, and nothing else.
+    /// Every code a `u8` makes reads back as itself.
+    #[test]
+    fn an_exit_code_reads_back_as_its_number() {
+        for n in 0..=u8::MAX {
+            assert_eq!(super::exit_code_value(std::process::ExitCode::from(n)), n);
+        }
+        assert_eq!(super::exit_code_value(std::process::ExitCode::SUCCESS), 0);
+        assert_eq!(super::exit_code_value(std::process::ExitCode::FAILURE), 1);
+    }
+
     #[test]
     fn only_version_and_help_run_without_tasks() {
         assert!(runs_without_tasks(Some("version")));
@@ -1174,8 +1874,186 @@ mod signal_origin_tests {
 
     #[test]
     fn a_signal_to_our_own_group_counts_as_the_terminals() {
-        assert!(matches!(origin_of(0, 42), SignalOrigin::Terminal));
-        assert!(matches!(origin_of(42, 42), SignalOrigin::Terminal));
-        assert!(matches!(origin_of(7, 42), SignalOrigin::Process));
+        assert!(matches!(origin_of(0, 42, None), SignalOrigin::Terminal));
+        assert!(matches!(origin_of(42, 42, None), SignalOrigin::Terminal));
+        assert!(matches!(origin_of(7, 42, None), SignalOrigin::Process));
+        assert!(matches!(origin_of(7, 42, Some(7)), SignalOrigin::Terminal));
+        assert!(matches!(origin_of(8, 42, Some(7)), SignalOrigin::Process));
+    }
+}
+
+#[cfg(test)]
+mod tui_tests {
+    use super::{
+        STARTED_AHEAD_FOR_AUTO, ScreenCheck, screen_check_of, started_ahead_for, strip_tui,
+    };
+    use std::ffi::OsString;
+
+    /// Each command `"auto"` starts a run ahead for is a builtin that
+    /// keeps history (`task(keep_history = True)`), as `"auto"` opens only
+    /// for one: else its child would be ended unseen on every run. Read
+    /// from the `include_dir!` embed, as under Bazel's sandbox.
+    #[test]
+    fn auto_starts_a_run_ahead_only_for_tasks_that_keep_history() {
+        use include_dir::{Dir, include_dir};
+        static ASPECT_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/builtins/aspect");
+        for command in STARTED_AHEAD_FOR_AUTO {
+            let text = ASPECT_DIR
+                .get_file(format!("{command}.axl"))
+                .and_then(|f| f.contents_utf8())
+                .unwrap_or_else(|| panic!("no builtin {command}.axl"));
+            assert!(
+                text.contains("\n    keep_history = True,"),
+                "{command} keeps no history, so \"auto\" never opens for it"
+            );
+        }
+    }
+
+    /// `--tui` starts a run ahead for any command, `--tui=false` for
+    /// none; `"auto"` only for the builtins the TUI opens for, never for
+    /// one it would leave to run plainly, one of the repository's, or a typo.
+    #[test]
+    fn auto_starts_a_run_ahead_only_for_the_builtins_it_opens_for() {
+        for command in ["build", "test", "run", "auth", "my-task", "biuld"] {
+            assert!(started_ahead_for(Some(true), false, command), "{command}");
+            assert!(!started_ahead_for(Some(false), true, command), "{command}");
+            assert!(!started_ahead_for(None, false, command), "{command}");
+        }
+        for command in ["build", "test", "lint", "format", "gazelle"] {
+            assert!(started_ahead_for(None, true, command), "{command}");
+        }
+        for command in ["run", "auth", "init", "history", "my-task", "biuld"] {
+            assert!(!started_ahead_for(None, true, command), "{command}");
+        }
+    }
+
+    fn os(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    /// Taken out before or after the task, never after a `--`, the last
+    /// one winning; any value but true or false refused.
+    #[test]
+    fn tui_is_taken_off_the_command_line() {
+        let strip = |list: &[&str]| strip_tui(os(list));
+        assert_eq!(strip(&["aspect"]), Ok((os(&["aspect"]), None)));
+        assert_eq!(
+            strip(&["aspect", "--tui"]),
+            Ok((os(&["aspect"]), Some(true)))
+        );
+        assert_eq!(
+            strip(&["aspect", "--tui", "build", "//a"]),
+            Ok((os(&["aspect", "build", "//a"]), Some(true)))
+        );
+        assert_eq!(
+            strip(&["aspect", "build", "//a", "--tui=false"]),
+            Ok((os(&["aspect", "build", "//a"]), Some(false)))
+        );
+        assert_eq!(
+            strip(&["aspect", "--tui=false", "build", "--tui=true"]),
+            Ok((os(&["aspect", "build"]), Some(true))),
+            "the last wins"
+        );
+        assert_eq!(
+            strip(&["aspect", "run", "//a", "--", "--tui", "--tui=x"]),
+            Ok((
+                os(&["aspect", "run", "//a", "--", "--tui", "--tui=x"]),
+                None
+            )),
+            "after `--` it is the program's"
+        );
+        assert_eq!(
+            strip(&["--tui", "build"]),
+            Ok((os(&["--tui", "build"]), None)),
+            "the program is never a flag"
+        );
+        assert_eq!(
+            strip(&["aspect", "--tuis", "--tui-x"]),
+            Ok((os(&["aspect", "--tuis", "--tui-x"]), None))
+        );
+        for bad in ["--tui=", "--tui=yes", "--tui=1", "--tui=True"] {
+            assert_eq!(
+                strip(&["aspect", "build", bad]),
+                Err("--tui takes true or false".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    /// Silent off a terminal, under CI or with no size; a reason for a
+    /// coding agent, a dumb or missing TERM and a small terminal.
+    #[test]
+    fn the_screen_check_says_why_not() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let term = env(&[("TERM", "xterm-256color")]);
+        let ttys = [true, true, true];
+        assert_eq!(
+            screen_check_of(&term, ttys, Some((80, 24))),
+            ScreenCheck::Open
+        );
+        assert_eq!(
+            screen_check_of(&term, ttys, Some((40, 12))),
+            ScreenCheck::Open
+        );
+        for off in [
+            [false, true, true],
+            [true, false, true],
+            [true, true, false],
+        ] {
+            assert_eq!(
+                screen_check_of(&term, off, Some((80, 24))),
+                ScreenCheck::Silent,
+                "{off:?}"
+            );
+        }
+        assert_eq!(screen_check_of(&term, ttys, None), ScreenCheck::Silent);
+        assert_eq!(
+            screen_check_of(
+                env(&[("TERM", "xterm"), ("CI", "true")]),
+                ttys,
+                Some((80, 24))
+            ),
+            ScreenCheck::Silent
+        );
+        assert_eq!(
+            screen_check_of(env(&[("TERM", "xterm"), ("CI", "")]), ttys, Some((80, 24))),
+            ScreenCheck::Open,
+            "an empty CI is none"
+        );
+        assert_eq!(
+            screen_check_of(
+                env(&[("TERM", "xterm"), ("CLAUDECODE", "1")]),
+                ttys,
+                Some((80, 24))
+            ),
+            ScreenCheck::Note("a coding agent is running this".into())
+        );
+        assert_eq!(
+            screen_check_of(env(&[("TERM", "dumb")]), ttys, Some((80, 24))),
+            ScreenCheck::Note("TERM is dumb".into())
+        );
+        assert_eq!(
+            screen_check_of(env(&[]), ttys, Some((80, 24))),
+            ScreenCheck::Note("TERM is not set".into())
+        );
+        assert_eq!(
+            screen_check_of(env(&[("TERM", "")]), ttys, Some((80, 24))),
+            ScreenCheck::Note("TERM is not set".into())
+        );
+        assert_eq!(
+            screen_check_of(&term, ttys, Some((39, 30))),
+            ScreenCheck::Note("the terminal is 39x30, under 40x12".into())
+        );
+        assert_eq!(
+            screen_check_of(&term, ttys, Some((100, 11))),
+            ScreenCheck::Note("the terminal is 100x11, under 40x12".into())
+        );
     }
 }
