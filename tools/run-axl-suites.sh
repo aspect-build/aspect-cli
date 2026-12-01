@@ -72,7 +72,7 @@ echo "Discovered $count AXL test suites."
 # Longest first, then by name, so every shard's job deals the same way: each
 # suite to the shard with the least time so far, the lowest on a tie. A shard
 # keeps its suites in the order dealt.
-awk -v default="$DEFAULT_SECONDS" 'NR == FNR { if (NF == 2) secs[$1] = $2; next } { print (($1 in secs) ? secs[$1] : default) "\t" $1 }' \
+awk -v fallback="$DEFAULT_SECONDS" 'NR == FNR { if (NF == 2) secs[$1] = $2; next } { print (($1 in secs) ? secs[$1] : fallback) "\t" $1 }' \
     <(printf '%s\n' "$SUITE_SECONDS") "$SUITES" |
     LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 |
     awk -F '\t' -v shard="$SHARD" -v total="$TOTAL" '
