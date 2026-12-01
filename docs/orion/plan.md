@@ -242,8 +242,13 @@ Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
   `build.Format` of `x`, settled once with a small Go program linking the buildtools
   commit each reference vendors. Buildifier with lint off is equivalent at the same
   commit, but the pin is the reference's vendored commit, not a buildifier release.
-- If the references vendor different buildtools commits whose output differs on a
-  case, the case's reference wins, as for core behaviour.
+- The references vendor two buildtools commits: `2eb4fcc` (the Gazelle v2 build) and
+  `eaa4d125` (aspect-gazelle). They format differently in a few places: REPO, VENDOR
+  and `*.build.bazel` files get BUILD layout only at `eaa4d125`, which also adds newer
+  syntax (annotated assignments, `type` aliases, generic `def`), moves comments after
+  one-line blocks and in multi-line `def` headers, and sorts `visibility([...])` in
+  `.bzl` files. `bazel-starlark` takes the buildtools behaviour as an option, and each
+  case uses its reference's.
 - This is the first target for the agent loop, because the oracle is cheap and exact.
 
 ### `orion-extract`
