@@ -43,9 +43,10 @@ _UNLINKED_END = "\x1b_aspect:/unlinked\x1b\\"
 def _unlinked(text: str) -> str:
     """`text` that `print()` never links: a path that is a word to type
     (`.aspect/config.axl` in a hint), not a place to open; URLs in it too.
-    The markers are invisible, and every writer to a stream drops them;
-    `strip` takes them out of text bound anywhere else. Public as
-    `@aspect//helpers.axl`'s `unlinked`."""
+    The markers are invisible, and `print()` and `std.io.stdout` and
+    `stderr` drop them; `strip` takes them out of text bound anywhere else
+    (a file, a check run's body). Public as `@aspect//helpers.axl`'s
+    `unlinked`."""
     return _UNLINKED_START + text + _UNLINKED_END
 
 def _strip(text: str) -> str:

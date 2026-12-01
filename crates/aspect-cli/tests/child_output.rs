@@ -461,6 +461,8 @@ def _dumpunlinked(ctx):
     print("UNLINKED-LINE " + unlinked(".aspect/tasks.axl"))
     ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
     ctx.std.io.stderr.write("STDERR-LINE .aspect/tasks.axl\n")
+    ctx.std.process.command("sh").args(["-c", "echo CHILD-LINE .aspect/tasks.axl >&2"]).spawn().wait()
+    ctx.std.process.command("sh").args(["-c", "printf 'caf\\303'; sleep .3; printf '\\251 \\033[3'; sleep .3; printf '1mred\\033[0m SPLIT-LINE .aspect/tasks.axl\\n'"]).stdout("inherit").spawn().wait()
     screen.release(replay_stderr = False, dump_lines = 50)
     return 0
 
@@ -2201,10 +2203,12 @@ fn stdout_is_never_linked_where_print_is() {
 }
 
 /// A screen's dump leaves each line as linked as it was written: a path
-/// `print()`ed is linked again (its URL beside it on Terminal.app), while
-/// one in `unlinked`, and what was written to stdout or with
-/// `ctx.std.io.stderr`, are not. Neither of the task's files keeps a
-/// marker, so no reader of them shows one.
+/// `print()`ed is linked again (its URL beside it on Terminal.app), as is
+/// a child's stderr, console output the dump links itself; one in
+/// `unlinked`, and what was written to stdout or with `ctx.std.io.stderr`,
+/// are not, a child's stdout read in parts that split a character and a
+/// colour included, which reads back whole. Neither of the task's files
+/// keeps a marker, so no reader of them shows one.
 #[cfg(unix)]
 #[test]
 fn a_dump_links_only_what_print_linked() {
@@ -2230,12 +2234,21 @@ fn a_dump_links_only_what_print_linked() {
                 .unwrap_or_else(|| panic!("apple={apple}: no {tag} dumped: {dumped:?}"))
                 .to_string()
         };
-        let printed = line("PRINT-LINE");
-        assert!(
-            printed.contains(if apple { "<" } else { "\x1b]8;;vscode://file/" })
-                && printed.contains("vscode://file/"),
-            "apple={apple}: print() linked again: {printed:?}"
-        );
+        // Its URL already written beside it where the copy was made, the
+        // dump leaves a printed line as it is on Terminal.app; the child's
+        // line, linked by none before, is linked by the dump on both.
+        for tag in ["PRINT-LINE", "CHILD-LINE"] {
+            let l = line(tag);
+            let linked = if apple {
+                l.contains("<")
+            } else {
+                l.contains("\x1b]8;;vscode://file/")
+            };
+            assert!(
+                linked && l.contains("vscode://file/"),
+                "apple={apple}: {tag} linked: {l:?}"
+            );
+        }
         for tag in ["UNLINKED-LINE", "STDOUT-LINE", "STDERR-LINE"] {
             let l = line(tag);
             assert!(
@@ -2243,19 +2256,30 @@ fn a_dump_links_only_what_print_linked() {
                 "apple={apple}: {tag} unlinked, unmarked: {l:?}"
             );
         }
+        let split = line("SPLIT-LINE");
+        assert!(
+            split.contains("caf\u{e9} \x1b[31mred\x1b[0m SPLIT-LINE .aspect/tasks.axl")
+                && !split.contains("vscode://"),
+            "apple={apple}: whole and unlinked: {split:?}"
+        );
+        let mut read = 0;
         for entry in std::fs::read_dir(dir.path().join("history"))
             .expect("history")
             .flatten()
         {
             for name in ["output.log", "output.ansi"] {
                 if let Ok(kept) = std::fs::read(entry.path().join(name)) {
+                    let kept = String::from_utf8_lossy(&kept);
+                    assert!(!kept.contains("aspect:"), "a marker kept in {name}");
                     assert!(
-                        !String::from_utf8_lossy(&kept).contains("aspect:"),
-                        "a marker kept in {name}"
+                        kept.contains("SPLIT-LINE") == kept.contains("caf\u{e9} "),
+                        "the split write whole in {name}: {kept:?}"
                     );
+                    read += 1;
                 }
             }
         }
+        assert!(read >= 2, "apple={apple}: the task's files read: {read}");
     }
 }
 

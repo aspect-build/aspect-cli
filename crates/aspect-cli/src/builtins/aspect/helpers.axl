@@ -27,9 +27,10 @@ there for full semantics):
         `text` that `print()` never links, nor writes a URL beside, the
         `--dashboard` scrollback included: a long list of paths, or a path
         that is data rather than a place to open. Of AXL's writers only
-        `print()` links; its markers are invisible, and every writer
-        (`print()`, `ctx.std.io.stdout` and `stderr`) drops them. From
-        `lib/ansi.axl`.
+        `print()` links; its markers are invisible, and the stream writers
+        (`print()`, `ctx.std.io.stdout` and `stderr`) drop them, while
+        other sinks (files, JSON, a tip's body) keep them: for terminal
+        text only. From `lib/ansi.axl`.
 """
 
 load("./private/lib/ansi.axl", _ansi = "ansi")

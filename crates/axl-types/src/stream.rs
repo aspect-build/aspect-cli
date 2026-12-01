@@ -451,15 +451,17 @@ impl<'v> values::StarlarkValue<'v> for Writable {
 
 starlark_simple_value!(Writable);
 
-/// `data` written to fd 1 or 2 by `write` (std's handle, locked only once
-/// the stream's turn is held), as the hooks show it ([`shown_output`]), or
-/// to the route that takes it, and with `copy` copied as given
-/// ([`copy_output`]). How many bytes of `data` were written: all of it
-/// once all it shows is, or to a reader that has gone (see
+/// `data` written to fd 1 or 2 (std's handle, which `lock` locks only
+/// once the stream's turn is held), as the hooks show it
+/// ([`shown_output`]), or to the route that takes it, and with `copy`
+/// copied as given ([`copy_output`]). How many bytes of `data` were
+/// written: as one `write` reports, or, where the hooks took bytes out,
+/// all of it or an error, as a count of what is shown would not be one of
+/// `data`'s; all of it to a reader that has gone (see
 /// `ignore_broken_pipe`).
-fn write_std_stream(
+fn write_std_stream<W: Write>(
     fd: i32,
-    write: impl FnOnce(&[u8]) -> std::io::Result<usize>,
+    lock: impl FnOnce() -> W,
     data: &[u8],
     copy: bool,
 ) -> anyhow::Result<u32> {
@@ -471,14 +473,20 @@ fn write_std_stream(
         }
         return Ok(data.len() as u32);
     }
-    match write(&shown) {
+    let mut out = lock();
+    let written = match shown {
+        Cow::Borrowed(_) => out.write(&shown),
+        Cow::Owned(_) => out.write_all(&shown).map(|()| shown.len()),
+    };
+    match written {
         Ok(n) => {
             crate::terminal::wrote(fd, &shown[..n]);
-            let whole = n == shown.len();
+            // A short write is a borrowed one's: its count is `data`'s.
+            let written = if n == shown.len() { data } else { &data[..n] };
             if copy {
-                copy_output(if whole { data } else { &shown[..n] });
+                copy_output(written);
             }
-            Ok(if whole { data.len() } else { n } as u32)
+            Ok(written.len() as u32)
         }
         // Reported as written; see `ignore_broken_pipe`.
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
@@ -627,7 +635,7 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 let inner = borrowed
                     .as_mut()
                     .ok_or_else(|| anyhow!("stream is closed"))?;
-                write_std_stream(1, |b| inner.lock().write(b), data, copy)
+                write_std_stream(1, || inner.lock(), data, copy)
             }
             Writable::Stderr(stderr, _) => {
                 let guard = stderr.lock().unwrap();
@@ -635,7 +643,7 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 let inner = borrowed
                     .as_mut()
                     .ok_or_else(|| anyhow!("stream is closed"))?;
-                write_std_stream(2, |b| inner.lock().write(b), data, copy)
+                write_std_stream(2, || inner.lock(), data, copy)
             }
             Writable::File(file) => {
                 let mut guard = file.lock().unwrap();
@@ -772,5 +780,50 @@ mod remembered_tty_tests {
         remember_tty(None);
         assert_eq!(during, (!was.0, !was.1));
         assert_eq!((stdout_is_terminal(), stderr_is_terminal()), was);
+    }
+}
+
+#[cfg(test)]
+mod write_count_tests {
+    use super::{Cow, Write, copy_output_to, write_std_stream};
+
+    /// A writer that takes at most two bytes a `write`.
+    struct Short<'a>(&'a mut Vec<u8>);
+
+    impl Write for Short<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(2);
+            self.0.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A write counts in the bytes it was given: a short one as `write`
+    /// reports it, and one the hooks took bytes out of whole.
+    #[test]
+    fn a_write_counts_in_the_bytes_it_was_given() {
+        copy_output_to(
+            |_| {},
+            |b| match b.windows(3).any(|w| w == b"<m>") {
+                true => Cow::Owned(String::from_utf8_lossy(b).replace("<m>", "").into_bytes()),
+                false => Cow::Borrowed(b),
+            },
+        );
+        let mut sink = vec![];
+        assert_eq!(
+            write_std_stream(1, || Short(&mut sink), b"abcdef", false).unwrap(),
+            2
+        );
+        assert_eq!(sink, b"ab");
+        let mut sink = vec![];
+        assert_eq!(
+            write_std_stream(1, || Short(&mut sink), b"a<m>bcdef", false).unwrap(),
+            9
+        );
+        assert_eq!(sink, b"abcdef");
     }
 }

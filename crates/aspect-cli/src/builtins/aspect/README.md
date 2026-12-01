@@ -326,8 +326,11 @@ such link, the URL is written beside the path. A coding agent, a CI job and
 `Console` feature's `file_hyperlink_format`.
 
 What a task writes with `ctx.std.io.stdout.write` or
-`ctx.std.io.stderr.write` is never linked, in the scrollback `--dashboard`
-leaves too: stdout is for programs, which get its bytes as written.
+`ctx.std.io.stderr.write` is never linked, nor is what the CLI or Bazel
+writes to stdout, in the scrollback `--dashboard` leaves too. A child's
+output merged onto the terminal (as under `--dashboard`, where stdout and
+stderr are one) is console output, linked there like the rest of the
+console.
 
 To switch file links off (URLs stay links), set `none` in one of these. The
 first of these that is set wins, ahead of the repository's
@@ -342,8 +345,10 @@ To leave a path in a `print()` unlinked, wrap it in `unlinked` from
 every row is noise (the built-in `Changed files:` listing does), or for a
 path that is data rather than a place to open, such as a file name to type
 in a hint. `print()` never links it, in the `--dashboard` scrollback too.
-It adds invisible markers, which every writer drops, so its text is safe
-to write anywhere.
+It adds invisible markers, which `print()` and `ctx.std.io.stdout` and
+`stderr` drop; other sinks keep them (`ctx.std.fs.write`, a file or a
+child's stdin, a tip's or a comment's body, JSON), so use it only for
+terminal text.
 
 ```python
 load("@aspect//helpers.axl", "unlinked")

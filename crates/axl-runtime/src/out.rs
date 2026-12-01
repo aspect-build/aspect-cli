@@ -26,14 +26,15 @@
 //! `ansi.unlinked`'s markers ([`bazel::console::links::UNLINKED_START`])
 //! never reach a stream or those files: every writer here takes them out of
 //! what it writes. Its copy keeps them, with what is written to stdout and
-//! by AXL's `ctx.std.io` marked whole (neither is ever linked), and the
-//! task's files remember where the marked text is in `output.ansi`, so
+//! by AXL's `ctx.std.io` marked too (neither is ever linked), consecutive
+//! writes as one span ([`append_copy`]), and the task's files remember
+//! where the marked text is in `output.ansi`, a run of lines one span, so
 //! text read back from it in this process ([`output_ansi_since`],
 //! [`output_before_console_ansi`]) is marked again and stays unlinked when
 //! a screen's dump links it.
 
 /// `println!` that ignores a failed write (notably a closed pipe), and copies
-/// the line to the task's output ([`copy_only`]).
+/// the line to the task's output as stdout's are ([`copy_std`]).
 #[macro_export]
 macro_rules! outln {
     () => {{
@@ -58,7 +59,7 @@ fn write_std_copying(fd: i32, shown: &[u8], copied: &[u8]) -> std::io::Result<()
 }
 
 /// `print!` that ignores a failed write (notably a closed pipe), and copies
-/// the text to the task's output ([`copy_only`]).
+/// the text to the task's output as stdout's is ([`copy_std`]).
 #[macro_export]
 macro_rules! out {
     ($($arg:tt)*) => {{
@@ -68,7 +69,7 @@ macro_rules! out {
 }
 
 /// `eprintln!` that ignores a failed write (notably a closed pipe), and
-/// copies the line to the task's output ([`copy_only`]).
+/// copies the line to the task's output ([`write_std`]).
 #[macro_export]
 macro_rules! errln {
     () => {{
@@ -90,8 +91,9 @@ const MAX_PENDING: usize = 64 * 1024;
 const MAX_EARLY: usize = 64 * 1024;
 
 /// The most spans of `unlinked` text a task's files remember
-/// ([`OutputLog::unlinked`]); past it the oldest go, and text read back
-/// from that far up is linked as any other.
+/// ([`OutputLog::unlinked`]), each a run of unlinked lines that linked
+/// text ends, however many colours it has; past it the oldest go, and text
+/// read back from that far up is linked as any other.
 const MAX_UNLINKED_SPANS: usize = 1 << 16;
 
 /// The file a task's history keeps its output in as plain text.
@@ -263,21 +265,25 @@ struct Stream {
     /// carriage return, an escape or a secret split across writes is
     /// handled whole.
     pending: Vec<u8>,
+    /// Where in `pending` the end of the last `unlinked` copy is
+    /// ([`append_copy`]), while nothing has been copied after it.
+    unlinked_end: Option<usize>,
     /// Its colour as its last line left it.
     style: Style,
 }
 
 impl Stream {
     /// What of `pending` can be written: its whole lines, or all of it with
-    /// `all`, or, past [`MAX_PENDING`], all but its last `keep` bytes,
-    /// a secret, an escape or a character it would split held back too.
+    /// `all`, or, past [`MAX_PENDING`], all but its last `keep` bytes
+    /// (`unlinked`'s markers not counted), a secret, an escape or a
+    /// character it would split held back too.
     fn take(&mut self, secrets: &[String], all: bool) -> Option<Vec<u8>> {
         let end = match self.pending.iter().rposition(|&b| b == b'\n') {
             _ if all => self.pending.len(),
             Some(i) => i + 1,
             None if self.pending.len() > MAX_PENDING => {
                 let keep = secrets.iter().map(|s| s.len()).max().unwrap_or(1) - 1;
-                let mut at = safe_cut(&self.pending, self.pending.len() - keep);
+                let mut at = safe_cut(&self.pending, before_unmarked(&self.pending, keep));
                 for secret in secrets.iter().map(|s| s.as_bytes()) {
                     let window = at.saturating_sub(secret.len() - 1);
                     let near =
@@ -292,8 +298,86 @@ impl Stream {
             }
             None => return None,
         };
-        (end > 0).then(|| self.pending.drain(..end).collect())
+        if end == 0 {
+            return None;
+        }
+        self.unlinked_end = self.unlinked_end.and_then(|at| at.checked_sub(end));
+        Some(self.pending.drain(..end).collect())
     }
+}
+
+/// Where in `b` its last `keep` bytes that are not `unlinked`'s markers
+/// begin.
+fn before_unmarked(b: &[u8], keep: usize) -> usize {
+    use bazel::console::links::{UNLINKED_END, UNLINKED_START};
+    let mut segments = vec![];
+    let mut at = 0;
+    for (escape, seg) in bazel::console::ansi::segments(b) {
+        segments.push((
+            at,
+            escape && (seg == UNLINKED_START || seg == UNLINKED_END),
+            seg.len(),
+        ));
+        at += seg.len();
+    }
+    let mut left = keep;
+    for (at, marker, len) in segments.into_iter().rev() {
+        if marker {
+            continue;
+        }
+        if len >= left {
+            return at + len - left;
+        }
+        left -= len;
+    }
+    0
+}
+
+/// How many of `unlinked`'s spans `bytes` leaves open: a start it never
+/// ends, an end with none open ignored.
+fn open_unlinked(bytes: &[u8]) -> usize {
+    use bazel::console::links::{UNLINKED_END, UNLINKED_START};
+    let mut open = 0usize;
+    let mut i = 0;
+    while let Some(at) = bytes[i..].windows(2).position(|w| w == b"\x1b_") {
+        let rest = &bytes[i + at..];
+        if rest.starts_with(UNLINKED_START) {
+            open += 1;
+        } else if rest.starts_with(UNLINKED_END) {
+            open = open.saturating_sub(1);
+        }
+        i += at + 2;
+    }
+    open
+}
+
+/// Append a write's copy, `bytes`, to `buf`, closing the spans of
+/// `unlinked` text it leaves open, as the linker does at a record's end.
+/// With `unlinked`, as `unlinked` text: joined to the span the last
+/// unlinked copy left at `end` (its end marker taken out), so consecutive
+/// writes make one span and a character or escape split between them is
+/// whole again; its end marker goes before a character or escape the
+/// copy leaves unfinished, never inside one. `end` is where that marker
+/// is now, None after any other copy.
+fn append_copy(buf: &mut Vec<u8>, end: &mut Option<usize>, bytes: &[u8], unlinked: bool) {
+    use bazel::console::links::{UNLINKED_END, UNLINKED_START};
+    let open = open_unlinked(bytes);
+    if !unlinked {
+        *end = None;
+        buf.extend_from_slice(bytes);
+        buf.extend(UNLINKED_END.repeat(open));
+        return;
+    }
+    match end.take() {
+        Some(at) if buf[at..].starts_with(UNLINKED_END) => {
+            buf.drain(at..at + UNLINKED_END.len());
+        }
+        _ => buf.extend_from_slice(UNLINKED_START),
+    }
+    buf.extend_from_slice(bytes);
+    let at = safe_cut(buf, buf.len());
+    buf.splice(at..at, UNLINKED_END.repeat(open + 1));
+    *end = Some(at);
 }
 
 /// Where Bazel's console began in each file, and what of the task's own
@@ -326,6 +410,9 @@ struct OutputLog {
     /// keeps no markers, and its readers in this process put them back
     /// ([`with_unlinked`]).
     unlinked: std::collections::VecDeque<std::ops::Range<u64>>,
+    /// Whether what `output.ansi` has after the last of `unlinked` shows
+    /// nothing ([`shows_nothing`]), so the next span joins it.
+    unlinked_open: bool,
 }
 
 /// Where this process's output is copied: the task's files, or before
@@ -345,13 +432,17 @@ impl Copies {
     const fn new() -> Self {
         Copies {
             log: None,
-            early: Early(vec![]),
+            early: Early {
+                bytes: vec![],
+                unlinked_end: None,
+            },
         }
     }
 
     /// Copy to `log` from now on, what was written before first.
     fn keep(&mut self, mut log: OutputLog) {
-        log.push(&self.early.take());
+        let (bytes, end) = self.early.take();
+        log.push_kept(&bytes, end);
         if let Some(mut earlier) = self.log.replace(log) {
             earlier.flush();
         }
@@ -363,11 +454,14 @@ impl Copies {
         }
     }
 
-    fn copy(&mut self, bytes: &[u8], console: bool) {
+    /// Copy `bytes`, Bazel's console's with `console`, else the task's,
+    /// as `unlinked` text with `unlinked` ([`append_copy`]).
+    fn copy(&mut self, bytes: &[u8], console: bool, unlinked: bool) {
         match self.log.as_mut() {
             Some(log) if console => log.push_console(bytes),
+            Some(log) if unlinked => log.push_unlinked(bytes),
             Some(log) => log.push(bytes),
-            None => self.early.push(bytes),
+            None => self.early.push(bytes, unlinked),
         }
     }
 }
@@ -378,23 +472,37 @@ static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 /// The newest [`MAX_EARLY`] bytes written before a task's files open: the
 /// banner and the task's header, printed before its history begins.
-struct Early(Vec<u8>);
+struct Early {
+    bytes: Vec<u8>,
+    /// [`Stream::unlinked_end`] for `bytes`.
+    unlinked_end: Option<usize>,
+}
 
 impl Early {
-    fn push(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
-        if self.0.len() > MAX_EARLY {
-            let over = self.0.len() - MAX_EARLY;
-            self.0.drain(..over);
+    /// Copy `bytes` ([`append_copy`]), the oldest going past [`MAX_EARLY`]
+    /// to a line's start; a span of `unlinked` text the cut opened is
+    /// started again where what is kept begins.
+    fn push(&mut self, bytes: &[u8], unlinked: bool) {
+        append_copy(&mut self.bytes, &mut self.unlinked_end, bytes, unlinked);
+        if self.bytes.len() > MAX_EARLY {
+            let mut cut = self.bytes.len() - MAX_EARLY;
             // From a line's start, so no escape the cut split shows as text.
-            if let Some(i) = self.0.iter().position(|&b| b == b'\n') {
-                self.0.drain(..=i);
+            if let Some(i) = self.bytes[cut..].iter().position(|&b| b == b'\n') {
+                cut += i + 1;
             }
+            let open = open_unlinked(&self.bytes[..cut]);
+            let reopened = bazel::console::links::UNLINKED_START.repeat(open);
+            self.bytes.splice(..cut, reopened.iter().copied());
+            self.unlinked_end = self
+                .unlinked_end
+                .and_then(|at| at.checked_sub(cut))
+                .map(|at| at + reopened.len());
         }
     }
 
-    fn take(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
+    /// What it holds, and its [`Stream::unlinked_end`].
+    fn take(&mut self) -> (Vec<u8>, Option<usize>) {
+        (std::mem::take(&mut self.bytes), self.unlinked_end.take())
     }
 }
 
@@ -446,17 +554,19 @@ pub fn begin_early() {
     }
 }
 
-/// Copy `bytes`, as written to stdout or stderr (or kept without writing,
-/// a terminal-only tip while a screen holds the terminal), to the task's
-/// output files, a line at a time (an unended one held back, up to
-/// [`MAX_PENDING`], until it ends or [`flush_output`]); before
-/// [`keep_output`], to what it writes first. Exactly once: the CLI's own
+/// Copy `bytes`, as written to stderr (stdout's go through [`copy_std`]),
+/// or kept without writing (a terminal-only tip while a screen holds the
+/// terminal), to the task's output files, a line at a time (an unended one
+/// held back, up to [`MAX_PENDING`], until it ends or [`flush_output`]),
+/// a span of `unlinked` text they leave open closed after them
+/// ([`append_copy`]); before [`keep_output`], to what it writes first.
+/// Exactly once: the CLI's own
 /// writes by their writer, routed past a screen's capture
 /// ([`axl_types::terminal`]); what the capture reads (stray writers, a
 /// child given the CLI's stdout) by the capture.
 pub fn copy_only(bytes: &[u8]) {
     if let Ok(mut copies) = OUTPUT.lock() {
-        copies.copy(bytes, false);
+        copies.copy(bytes, false, false);
     }
 }
 
@@ -471,19 +581,18 @@ pub fn copy_std(fd: i32, bytes: &[u8]) {
 
 /// [`copy_only`] of `bytes` as `unlinked` text: written unlinked, they
 /// stay so where text read back from the task's files is linked (a
-/// screen's dump).
+/// screen's dump). Consecutive copies share one span, so a write cut
+/// anywhere, inside a character or an escape too, reads back whole
+/// ([`append_copy`]).
 pub fn copy_unlinked(bytes: &[u8]) {
-    use bazel::console::links::{UNLINKED_END, UNLINKED_START};
-    let mut marked = Vec::with_capacity(UNLINKED_START.len() + bytes.len() + UNLINKED_END.len());
-    marked.extend_from_slice(UNLINKED_START);
-    marked.extend_from_slice(bytes);
-    marked.extend_from_slice(UNLINKED_END);
-    copy_only(&marked);
+    if let Ok(mut copies) = OUTPUT.lock() {
+        copies.copy(bytes, false, true);
+    }
 }
 
 /// While a screen of its own holds the terminal its capture reads what
 /// reaches fds 1 and 2 (stray writers, a child given the CLI's stdout) and
-/// copies it ([`copy_only`]); the CLI's own writes are routed past it then,
+/// copies it ([`copy_std`]); the CLI's own writes are routed past it then,
 /// copied by their writers. A forwarder that wrote into the capture leaves
 /// its bytes to it. Off before the descriptors are put back and on only
 /// once both are captured.
@@ -547,11 +656,16 @@ impl OutputLog {
                     text.push(b'\n');
                 }
                 tails += 1;
-                let at = text.len() - (end - start) as usize;
-                for span in unlinked {
-                    add_span(&mut tail_spans, at + span.start..at + span.end);
-                }
+                let at = text.len();
                 text.extend_from_slice(&ansi);
+                let file = (end - start) as usize;
+                for span in unlinked {
+                    add_span(
+                        &mut tail_spans,
+                        &text[file..],
+                        at - file + span.start..at - file + span.end,
+                    );
+                }
             }
         }
         let spans = log.unlinked_spans(end, end, &tail_spans);
@@ -570,7 +684,7 @@ pub fn output_ansi_path() -> Option<std::path::PathBuf> {
 /// of it begins is kept, for [`output_before_console`].
 pub fn copy_console_output(bytes: &[u8]) {
     if let Ok(mut copies) = OUTPUT.lock() {
-        copies.copy(bytes, true);
+        copies.copy(bytes, true, false);
     }
 }
 
@@ -631,14 +745,39 @@ impl OutputLog {
             emitted: Style::default(),
             console_start: None,
             unlinked: Default::default(),
+            unlinked_open: false,
         })
     }
 
     /// The task's own `bytes` as written: whole lines kept, an unended one
     /// held back.
     fn push(&mut self, bytes: &[u8]) {
+        self.push_copy(bytes, false);
+    }
+
+    /// [`OutputLog::push`] as `unlinked` text ([`append_copy`]).
+    fn push_unlinked(&mut self, bytes: &[u8]) {
+        self.push_copy(bytes, true);
+    }
+
+    fn push_copy(&mut self, bytes: &[u8], unlinked: bool) {
         if !self.full() {
+            append_copy(
+                &mut self.task.pending,
+                &mut self.task.unlinked_end,
+                bytes,
+                unlinked,
+            );
+            self.drain(false, false);
+        }
+    }
+
+    /// What was copied before the files opened ([`Early::take`]), as it is.
+    fn push_kept(&mut self, bytes: &[u8], unlinked_end: Option<usize>) {
+        if !self.full() {
+            let at = self.task.pending.len();
             self.task.pending.extend_from_slice(bytes);
+            self.task.unlinked_end = unlinked_end.map(|end| at + end);
             self.drain(false, false);
         }
     }
@@ -686,15 +825,29 @@ impl OutputLog {
         self.plain.write(&plain, self.cap);
         let at = self.ansi.written;
         self.ansi.write(&ansi, self.cap);
-        for span in unlinked {
+        let mut joins = self.unlinked_open;
+        for span in &unlinked {
             let span = at + span.start as u64..(at + span.end as u64).min(self.ansi.written);
-            if span.start < span.end {
-                match self.unlinked.back_mut() {
-                    Some(last) if last.end == span.start => last.end = span.end,
-                    _ => self.unlinked.push_back(span),
-                }
+            if span.start >= span.end {
+                continue;
             }
+            match self.unlinked.back_mut() {
+                Some(last)
+                    if joins
+                        && shows_nothing(
+                            &ansi[(last.end.max(at) - at) as usize..(span.start - at) as usize],
+                        ) =>
+                {
+                    last.end = span.end
+                }
+                _ => self.unlinked.push_back(span),
+            }
+            joins = true;
         }
+        self.unlinked_open = match unlinked.last() {
+            Some(last) => shows_nothing(&ansi[last.end..]),
+            None => self.unlinked_open && shows_nothing(&ansi),
+        };
         while self.unlinked.len() > MAX_UNLINKED_SPANS {
             self.unlinked.pop_front();
         }
@@ -715,12 +868,10 @@ impl OutputLog {
             .filter(|s| s.start < end)
             .map(|s| s.start..s.end.min(end))
             .collect();
-        for span in tail {
-            add_span(
-                &mut spans,
-                tail_at + span.start as u64..tail_at + span.end as u64,
-            );
-        }
+        spans.extend(
+            tail.iter()
+                .map(|span| tail_at + span.start as u64..tail_at + span.end as u64),
+        );
         spans
     }
 
@@ -776,17 +927,26 @@ fn render(
     (plain, ansi, unlinked)
 }
 
-/// Add `span` to `spans`, sorted, joined to the last where it follows on.
-fn add_span<T: Copy + PartialEq>(spans: &mut Vec<std::ops::Range<T>>, span: std::ops::Range<T>) {
+/// Add `span` of `ansi` to `spans`, sorted, joined to the last where what
+/// is between them shows nothing ([`shows_nothing`]): one span for a run of
+/// unlinked lines, whatever colours they change through.
+fn add_span(spans: &mut Vec<std::ops::Range<usize>>, ansi: &[u8], span: std::ops::Range<usize>) {
     match spans.last_mut() {
-        Some(last) if last.end == span.start => last.end = span.end,
+        Some(last) if shows_nothing(&ansi[last.end..span.start]) => last.end = span.end,
         _ => spans.push(span),
     }
 }
 
+/// Whether `bytes` shows nothing: line ends and escapes alone.
+fn shows_nothing(bytes: &[u8]) -> bool {
+    bazel::console::ansi::segments(bytes)
+        .all(|(escape, seg)| escape || seg.iter().all(|&b| b == b'\n'))
+}
+
 /// `text`, which starts at `start` in `output.ansi`, with `unlinked`'s
 /// markers around each of `spans` (where in `output.ansi`, sorted) it
-/// holds: each span is within a line, so each line is marked on its own.
+/// holds, closed and opened again at each line's end, so each line is
+/// marked on its own for a reader that takes a line at a time.
 fn with_unlinked(text: Vec<u8>, start: u64, spans: &[std::ops::Range<u64>]) -> Vec<u8> {
     use bazel::console::links::{UNLINKED_END, UNLINKED_START};
     let end = start + text.len() as u64;
@@ -797,7 +957,14 @@ fn with_unlinked(text: Vec<u8>, start: u64, spans: &[std::ops::Range<u64>]) -> V
         let to = (span.end.min(end) - start) as usize;
         out.extend_from_slice(&text[at..from]);
         out.extend_from_slice(UNLINKED_START);
-        out.extend_from_slice(&text[from..to]);
+        for (i, line) in text[from..to].split(|&b| b == b'\n').enumerate() {
+            if i > 0 {
+                out.extend_from_slice(UNLINKED_END);
+                out.push(b'\n');
+                out.extend_from_slice(UNLINKED_START);
+            }
+            out.extend_from_slice(line);
+        }
         out.extend_from_slice(UNLINKED_END);
         at = to;
     }
@@ -1141,7 +1308,7 @@ impl Line {
                     }
                 }
                 if self.styles[style].unlinked > 0 {
-                    add_span(unlinked, from..ansi.len());
+                    add_span(unlinked, ansi, from..ansi.len());
                 }
             }
         }
@@ -1791,7 +1958,7 @@ mod tests {
         assert_eq!(lines[0], format!("x {} y", unlinked("a.cc")));
         assert_eq!(lines[1], unlinked("b.cc c.cc"), "nested, then on: {dump:?}");
         assert_eq!(lines[2], unlinked("d.cc"), "each line marked: {dump:?}");
-        assert_eq!(lines[3], format!("\x1b[31m{}\x1b[0m", unlinked("red.cc")));
+        assert_eq!(lines[3], unlinked("\x1b[31mred.cc") + "\x1b[0m");
         assert_eq!(lines[4], unlinked("tail"), "the unended line: {dump:?}");
         let dir = tempfile::tempdir().unwrap();
         let mut log = super::OutputLog::open(dir.path(), vec![]).unwrap();
@@ -1799,6 +1966,142 @@ mod tests {
         log.flush();
         let ansi = std::fs::read_to_string(dir.path().join(super::OUTPUT_ANSI)).unwrap();
         assert!(!ansi.contains("aspect:"), "never in output.ansi: {ansi:?}");
+    }
+
+    /// An `unlinked` copy of each write, as stdout's are: what it reads
+    /// back and what `output.log` keeps.
+    fn copied_unlinked(writes: &[&[u8]], secrets: &[&str]) -> (OutputLogFiles, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log =
+            super::OutputLog::open(dir.path(), secrets.iter().map(|s| s.to_string()).collect())
+                .unwrap();
+        for write in writes {
+            log.push_unlinked(write);
+        }
+        let dump = String::from_utf8(log.ansi_since(0).unwrap()).unwrap();
+        log.flush();
+        (
+            OutputLogFiles {
+                dir,
+                spans: log.unlinked.len(),
+            },
+            dump,
+        )
+    }
+
+    /// The files [`copied_unlinked`] wrote, and how many spans it kept.
+    struct OutputLogFiles {
+        dir: tempfile::TempDir,
+        spans: usize,
+    }
+
+    impl OutputLogFiles {
+        fn read(&self, name: &str) -> String {
+            String::from_utf8(std::fs::read(self.dir.path().join(name)).unwrap()).unwrap()
+        }
+    }
+
+    /// Writes that split a character and a colour between them read back
+    /// whole, in one span: no marker lands inside either.
+    #[test]
+    fn unlinked_writes_split_inside_a_character_or_an_escape_read_back_whole() {
+        let (files, dump) = copied_unlinked(
+            &[b"caf\xc3", b"\xa9 \x1b[3", b"1mred\x1b[0m src/a.cc\n"],
+            &[],
+        );
+        assert_eq!(files.read(super::OUTPUT_LOG), "caf\u{e9} red src/a.cc\n");
+        assert_eq!(
+            files.read(super::OUTPUT_ANSI),
+            "caf\u{e9} \x1b[31mred\x1b[0m src/a.cc\n"
+        );
+        assert_eq!(files.spans, 1);
+        assert_eq!(
+            dump,
+            unlinked("caf\u{e9} \x1b[31mred\x1b[0m src/a.cc") + "\n"
+        );
+    }
+
+    /// Many coloured unlinked lines are one span, so the cap counts runs of
+    /// lines, not colours, and every line reads back marked.
+    #[test]
+    fn coloured_unlinked_lines_are_one_span() {
+        let lines: Vec<String> = (0..20000)
+            .map(|i| format!("\x1b[3{}mline {i}\x1b[0m src/a.cc\n", i % 7))
+            .collect();
+        let writes: Vec<&[u8]> = lines.iter().map(|l| l.as_bytes()).collect();
+        let (files, dump) = copied_unlinked(&writes, &[]);
+        assert_eq!(files.spans, 1);
+        let read: Vec<&str> = dump.lines().collect();
+        assert_eq!(read.len(), 20000);
+        let marked = |l: &&str| {
+            matches!((l.find("\x1b_aspect:unlinked"), l.find("line")), (Some(a), Some(b)) if a < b)
+                && l.ends_with("src/a.cc\x1b_aspect:/unlinked\x1b\\")
+        };
+        assert!(
+            read.iter().all(marked),
+            "{:?}",
+            read.iter().find(|l| !marked(l))
+        );
+    }
+
+    /// A secret an unlinked write ends partway through, on an unended line
+    /// past [`MAX_PENDING`], is held back whole: its end marker does not
+    /// count as the bytes kept.
+    #[test]
+    fn a_secret_split_by_unlinked_writes_past_the_pending_limit_is_redacted() {
+        let long = "x".repeat(super::MAX_PENDING + 10);
+        let (files, _) = copied_unlinked(
+            &[format!("{long} SECR").as_bytes(), b"ET123\n"],
+            &["SECRET123"],
+        );
+        let kept = files.read(super::OUTPUT_LOG);
+        assert!(
+            !kept.contains("SECR"),
+            "redacted: {:?}",
+            &kept[kept.len() - 40..]
+        );
+        assert!(
+            kept.ends_with("<REDACTED>\n"),
+            "{:?}",
+            &kept[kept.len() - 40..]
+        );
+    }
+
+    /// A print whose `unlinked` text never ends leaves the next one linked,
+    /// as the linker leaves its next record.
+    #[test]
+    fn an_unended_unlinked_span_ends_with_its_copy() {
+        let (_, dump) = written_in_parts(
+            &[
+                (b"a \x1b_aspect:unlinked\x1b\\b.cc\n", false),
+                (b"c.cc\n", false),
+            ],
+            &[],
+        );
+        assert_eq!(dump, format!("a {}\nc.cc\n", unlinked("b.cc")).into_bytes());
+    }
+
+    /// What `Early` keeps past its limit starts its cut span again, so the
+    /// lines after the cut still read back marked.
+    #[test]
+    fn early_output_cut_inside_a_span_is_marked_again() {
+        let mut early = super::Early {
+            bytes: vec![],
+            unlinked_end: None,
+        };
+        let line = "o".repeat(99) + "\n";
+        early.push(line.repeat(2 * super::MAX_EARLY / 100).as_bytes(), true);
+        let (bytes, _) = early.take();
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = super::OutputLog::open(dir.path(), vec![]).unwrap();
+        log.push(&bytes);
+        let dump = String::from_utf8(log.ansi_since(0).unwrap()).unwrap();
+        assert!(dump.lines().count() > 100, "{}", dump.len());
+        assert!(
+            dump.lines().all(|l| l == unlinked(&"o".repeat(99))),
+            "{:?}",
+            dump.lines().find(|l| *l != unlinked(&"o".repeat(99)))
+        );
     }
 
     #[test]
@@ -2201,11 +2504,14 @@ mod output_log_tests {
     /// bytes from a line's start; taken, the next task's starts empty.
     #[test]
     fn early_output_comes_first() {
-        let mut early = Early(vec![]);
-        early.push(&vec![b'o'; super::MAX_EARLY]);
-        early.push(b"\n\x1b[1m-> Running build\x1b[0m\n");
+        let mut early = Early {
+            bytes: vec![],
+            unlinked_end: None,
+        };
+        early.push(&vec![b'o'; super::MAX_EARLY], false);
+        early.push(b"\n\x1b[1m-> Running build\x1b[0m\n", false);
         let (dir, mut log) = open_log(&[]);
-        log.push(&early.take());
+        log.push(&early.take().0);
         log.push(b"after\n");
         assert_eq!(
             files(&dir),
@@ -2214,7 +2520,7 @@ mod output_log_tests {
                 "\x1b[1m-> Running build\x1b[0m\nafter\n"
             )
         );
-        assert!(early.take().is_empty());
+        assert!(early.take().0.is_empty());
     }
 
     /// A task's files keep what is printed after it ends, until the next
@@ -2222,16 +2528,16 @@ mod output_log_tests {
     #[test]
     fn the_next_tasks_header_is_its_own() {
         let mut copies = Copies::default();
-        copies.copy(b"banner\n", false);
+        copies.copy(b"banner\n", false, false);
         let (first, one) = open_log(&[]);
         copies.keep(one);
-        copies.copy(b"first\n", false);
-        copies.copy(b"conclusion\n", false);
+        copies.copy(b"first\n", false, false);
+        copies.copy(b"conclusion\n", false, false);
         copies.begin_early();
-        copies.copy(b"-> Running second\n", false);
+        copies.copy(b"-> Running second\n", false, false);
         let (second, two) = open_log(&[]);
         copies.keep(two);
-        copies.copy(b"second\n", false);
+        copies.copy(b"second\n", false, false);
         assert_eq!(files(&first).0, "banner\nfirst\nconclusion\n");
         assert_eq!(files(&second).0, "-> Running second\nsecond\n");
     }
