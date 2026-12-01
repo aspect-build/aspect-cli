@@ -2,6 +2,7 @@
 a peek), the lists' chosen rows and the tips."""
 
 load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
+load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("../../private/lib/bazel_results.axl", "bes_get")
 load("../../private/lib/failure_records.axl", "failure_records")
 load("../../private/lib/failures.axl", "failures")
@@ -21,6 +22,8 @@ _entry_text = failures.entry_text
 _failure_detail = failures.failure_detail
 _failure_entries = failures.failure_entries
 _built = dashboard_actions.built
+_cover_console = dashboard_log.cover_console
+_uncover_console = dashboard_log.uncover_console
 
 # The lines a record's logs share in its view (`fit_logs`).
 _MAX_VIEW = 5000
@@ -151,10 +154,13 @@ def _pick(state: dict) -> str:
 
 def _keep_view(state: dict) -> None:
     """Before showing a view deeper in the shown tab's stack (a file opened
-    from a log): keep the one shown, and where it was scrolled, for Esc and
-    the breadcrumb to go back to."""
+    from a log or the Console): keep the one shown, and where it was
+    scrolled, for Esc and the breadcrumb to go back to; the Console's own
+    lines, as `cover_console` keeps them."""
     view = state["view"]
-    if view != None:
+    if view == None and state.get("tab", "console") == "console":
+        _cover_console(state)
+    elif view != None:
         back = state.setdefault("views", [])
         back.append((view, state["scroll"]))
         if len(back) > _MAX_VIEWS:
@@ -297,14 +303,19 @@ _BUILD_TABS = ["failures", "metrics", _DETAILS]
 
 def show_tab(state: dict, tab: str) -> None:
     """Show the main pane's `tab`, as it was left: each tab keeps what it
-    shows (a log or a file opened in it, its stack, its scroll). The
-    failures' list takes the keys when nothing is open over it."""
+    shows (a log or a file opened in it, its stack, its scroll; the
+    Console's own lines as `cover_console` keeps them). The failures' list
+    takes the keys when nothing is open over it."""
     shown = state.get("tab", "console")
     if shown != tab:
+        if shown == "console" and state["view"] == None:
+            _cover_console(state)
         parked = state.setdefault("parked", {})
         parked[shown] = (state["view"], state.get("views", []), state["scroll"])
         state["view"], state["views"], state["scroll"] = parked.pop(tab, (None, [], 0))
         state["search"]["back"] = -1
+        if tab == "console" and state["view"] == None:
+            _uncover_console(state)
     state["tab"] = tab
     state["focus"] = "failures" if tab == "failures" and state["view"] == None else "console"
 
@@ -371,14 +382,16 @@ def build_view(state: dict) -> dict:
 
 def back_to(state: dict, level: int) -> None:
     """The shown tab back to its `level`th view (0 its own: the list or
-    the console), as it was scrolled."""
+    the console, `uncover_console`), as it was scrolled."""
     views = state.get("views", [])
+    state["search"]["back"] = -1
     if level <= 0:
         state["view"], state["views"], state["scroll"] = None, [], 0
+        if state.get("tab", "console") == "console":
+            _uncover_console(state)
     elif level <= len(views):
         state["view"], state["scroll"] = views[level - 1]
         state["views"] = views[:level - 1]
-    state["search"]["back"] = -1
     state["focus"] = "failures" if state.get("tab") == "failures" and state["view"] == None else "console"
 
 dashboard_view = namespace(

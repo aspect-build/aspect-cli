@@ -22,6 +22,7 @@ _NOTE_MS = dashboard_log.NOTE_MS
 _search_key = dashboard_log.search_key
 _folded_to_lines = dashboard_log.folded_to_lines
 _folding = dashboard_log.folding
+_held = dashboard_log.held
 _refold = dashboard_log.refold
 _say_note = dashboard_log.say_note
 _shown_lines = dashboard_log.shown_lines
@@ -414,7 +415,7 @@ def _k_find(state: dict, key: str, page: int) -> bool:
     # filter's scroll counts only its matches, so the newest), no higher
     # than the top page, as `render` draws it.
     search = state["search"]
-    held = search["back"] >= 0 and search["mode"] == "jump" and search["pattern"] != None and state["view"] == None
+    held = _held(state) and state["view"] == None
     search["open"] = True
     if search["mode"] == "filter" and search["pattern"] != None:
         search["origin"] = 0
