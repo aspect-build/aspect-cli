@@ -18,7 +18,8 @@ then has one row per case, with one cell per commit:
 - `error` when the commit does not parse it;
 - `golden` when the output is `<name>.golden`, the default commit's output;
 - `golden:<commit>` when the output is `<name>.<commit>.golden`, which differs
-  from the default commit's.
+  from the default commit's; `<commit>` is the column's own commit, or the
+  earliest other commit with the same output, whose golden file it shares.
 
 `seed` and `kinds` are the mutator's per-case seed and its comma-separated
 mutation kinds, or `-` for a case that is not a mutant. At least one commit
@@ -188,15 +189,19 @@ def header_comments(set_dir):
     return "".join(lines)
 
 
-def store_cell(set_dir, name, data, commit, out, default_out):
+def store_cell(set_dir, name, data, commit, out, earlier):
     """The cell at `commit` of output `out` (None for a syntax error) of the
-    input `data` of case `name`, writing its golden file; `default_out` is the
-    default commit's output."""
+    input `data` of case `name`, writing its golden file unless it shares one;
+    `earlier` maps the cells of the case's other commits, the default first, to
+    their outputs."""
     if out is None:
         return "error"
     if out == data:
         return "unchanged"
-    cell = "golden" if out == default_out else "golden:" + commit
+    for cell, other in earlier:
+        if cell.startswith("golden") and other == out:
+            return cell
+    cell = "golden" if commit == DEFAULT_COMMIT else "golden:" + commit
     with open(golden_path(set_dir, name, cell), "wb") as f:
         f.write(out)
     return cell
@@ -210,9 +215,10 @@ def store_case(set_dir, name, data, results):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(data)
-    cells = {}
+    cells, earlier = {}, []
     for commit in COMMITS:
-        cells[commit] = store_cell(set_dir, name, data, commit, results[commit], results[DEFAULT_COMMIT])
+        cells[commit] = store_cell(set_dir, name, data, commit, results[commit], earlier)
+        earlier.append((cells[commit], results[commit]))
     return {"case": name, "cells": cells}
 
 
@@ -226,8 +232,8 @@ def settle_all(work, cases):
     return {c: settle(build_buildfmt(work, c), cases) for c in COMMITS}
 
 
-def default_output(set_dir, name, data, cell):
-    """The default commit's output from its cell."""
+def cell_output(set_dir, name, data, cell):
+    """The output a cell records for the input `data` of case `name`."""
     if cell == "error":
         return None
     if cell == "unchanged":
@@ -248,13 +254,17 @@ def settle_column(set_dir, commit, work=DEFAULT_WORK):
     out = settle(build_buildfmt(work, commit), names)
     for r in rows:
         name = r["case"]
-        old = r["cells"].get(commit, "")
-        if old.startswith("golden:"):
-            os.remove(golden_path(set_dir, name, old))
+        own = "golden:" + commit
+        if r["cells"].get(commit) == own:
+            os.remove(golden_path(set_dir, name, own))
         with open(os.path.join(set_dir, name + ".in"), "rb") as f:
             data = f.read()
-        default = default_output(set_dir, name, data, r["cells"][DEFAULT_COMMIT])
-        r["cells"][commit] = store_cell(set_dir, name, data, commit, out[name], default)
+        earlier = [
+            (r["cells"][c], cell_output(set_dir, name, data, r["cells"][c]))
+            for c in COMMITS
+            if c in r["cells"] and c != commit and r["cells"][c] != own
+        ]
+        r["cells"][commit] = store_cell(set_dir, name, data, commit, out[name], earlier)
     order = [c for c in COMMITS if c in set(commits) | {commit}]
     write_manifest(set_dir, order, rows, header)
     return len(rows)

@@ -307,3 +307,91 @@ fn load_symbols_keep_their_bytes() {
         "load(\"//:a.bzl\", \"a\\377\", b = \"c\\376\")\n"
     );
 }
+
+/// Every feature: buildifier v10.2.0's parser and printer.
+fn v10() -> Features {
+    Feature::ALL.into_iter().collect()
+}
+
+/// buildtools v10.2.0's `parseTests` and `TestParseError` for `cast`,
+/// `isinstance` and `...` as a value.
+#[test]
+fn cast_isinstance_and_ellipsis_values_parse() {
+    for src in [
+        "cast(value, struct[{\"name\": str}, ...])\n",
+        "isinstance(struct[{\"name\": str}, ...], value)\n",
+        "provider_field(Callable[..., bool], default = lambda x: False)\n",
+        "x = ...\n",
+    ] {
+        assert!(parse_with("test", src, v10()).is_ok(), "{src:?}");
+        assert_eq!(print_at(src, Style::Default, v10()), src);
+    }
+    for (src, want) in [
+        ("cast(foo(bar), type)", "test:1:10: syntax error near ("),
+        (
+            "isinstance(type, foo(bar))",
+            "test:1:22: syntax error near (",
+        ),
+    ] {
+        let err = parse_with("test", src, v10()).unwrap_err().to_string();
+        assert_eq!(err, want, "{src:?}");
+    }
+    // Without the feature, `cast` and `isinstance` are plain names.
+    let eaa4 = Buildtools::AtEaa4d125.features();
+    assert!(parse_with("test", "cast(foo(bar), type)\ncast = 1\n", eaa4).is_ok());
+    assert!(parse_with("test", "cast = 1\n", v10()).is_err());
+    assert!(parse_with("test", "x = ...\n", eaa4).is_err());
+}
+
+/// buildtools v10.2.0's `TestPrintDefParameterAndHeaderComments`: a comment on
+/// the final parameter stays on it, and one after the header's `:` stays there.
+#[test]
+fn final_parameter_and_header_comments_stay_apart() {
+    for param in ["x", "x = None", "x: int", "x: int = 0", "*args", "**kwargs"] {
+        for ret in ["", " -> int"] {
+            for header in ["", "  # header"] {
+                for before in ["", "\n    "] {
+                    let src =
+                        format!("def f({before}{param},  # @unused\n){ret}:{header}\n    pass\n");
+                    let want =
+                        format!("def f(\n        {param}  # @unused\n){ret}:{header}\n    pass\n");
+                    let got = print_at(&src, Style::Default, v10());
+                    assert_eq!(got, want, "{src:?}");
+                    let f = parse_with("test.bzl", &got, v10()).unwrap();
+                    let Expr::Def(def) = &f.stmts[0] else {
+                        panic!()
+                    };
+                    let suffix = &def.params[0].comments().suffix;
+                    assert_eq!(suffix.len(), 1, "{src:?}");
+                    assert_eq!(suffix[0].token, "# @unused");
+                    let colon = &def.colon.as_ref().unwrap().comments.suffix;
+                    assert_eq!(colon.len(), usize::from(!header.is_empty()), "{src:?}");
+                    assert_eq!(print_at(&got, Style::Default, v10()), got, "idempotent");
+                }
+            }
+        }
+    }
+}
+
+/// buildtools v10.2.0's `TestPrintMultipleEndOfLineComments`: further comments
+/// of the final parameter line up with it, not with the `)`.
+#[test]
+fn final_parameter_comments_line_up() {
+    let src = "def f(x: # type\n int # param\n):\n    pass\n";
+    let want = "def f(\n        x: int  # type\n        # param\n):\n    pass\n";
+    assert_eq!(print_at(src, Style::Default, v10()), want);
+    assert_eq!(print_at(want, Style::Default, v10()), want);
+}
+
+/// The features combine independently: printing a `def` whose last parameter
+/// has a comment with only `flush_comments_before_dedent` keeps buildtools
+/// 2eb4fccefb52's placement after `):` instead of breaking the header.
+#[test]
+fn flushing_before_dedent_alone_keeps_the_header_whole() {
+    let src = "def f(\n        a,\n        b):  # c\n    pass\n";
+    let flush = Features::from(Feature::FlushCommentsBeforeDedent);
+    let f = parse("test.bzl", src).unwrap();
+    let mut opts = PrintOptions::new(Style::Default);
+    opts.features = flush;
+    assert_eq!(print_file(&f, &opts), src);
+}

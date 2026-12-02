@@ -111,7 +111,7 @@ def save_ledger(ledger):
 def fetch_buildtools(work):
     repo = os.path.join(work, "buildtools.git")
     if not os.path.isdir(repo):
-        run(["git", "clone", "-q", "--bare", "--filter=blob:none", UPSTREAM, repo])
+        run(["git", "clone", "-q", "--bare", UPSTREAM, repo])
     else:
         run(["git", "-C", repo, "fetch", "-q", "--tags", "origin", "+refs/heads/*:refs/heads/*"])
     return repo
@@ -451,7 +451,9 @@ def main():
         if n.endswith(".axl") and n[:-4] not in {s["profile"] for s in ledger["synced"]} | {"profile", "profiles", "default"}
     )
     write(os.path.join(PROFILES, "profiles.axl"), render_index(names, entry["profile"]))
-    run(["cargo", "test", "-q", "-p", "bazel-starlark-profile"], env=dict(os.environ, ORION_UPDATE_PROFILES="1"))
+    run(["cargo", "test", "-q", "-p", "bazel-starlark-profile", "generated_profiles_are_up_to_date"],
+        env=dict(os.environ, ORION_UPDATE_PROFILES="1"))
+    run(["cargo", "test", "-q", "-p", "bazel-starlark-profile"])
     print("wrote profile %s for %s" % (entry["profile"], subject))
 
     if not args.no_settle:

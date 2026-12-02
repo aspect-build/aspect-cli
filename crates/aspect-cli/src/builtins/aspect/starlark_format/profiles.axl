@@ -8,11 +8,13 @@ load("./default.axl", _DEFAULT = "DEFAULT")
 load("./profile.axl", _Profile = "Profile", _Tables = "Tables", _derive = "derive")
 load("./buildtools_2eb4fccefb52.axl", _buildtools_2eb4fccefb52 = "PROFILE")
 load("./buildtools_eaa4d125b423.axl", _buildtools_eaa4d125b423 = "PROFILE")
+load("./buildifier_v10_2_0.axl", _buildifier_v10_2_0 = "PROFILE")
 load("./axl.axl", _axl = "PROFILE")
 
 profiles = namespace(
     buildtools_2eb4fccefb52 = _buildtools_2eb4fccefb52,
     buildtools_eaa4d125b423 = _buildtools_eaa4d125b423,
+    buildifier_v10_2_0 = _buildifier_v10_2_0,
     axl = _axl,
     DEFAULT = _DEFAULT,
     Profile = _Profile,

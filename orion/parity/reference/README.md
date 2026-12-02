@@ -62,7 +62,8 @@ deliberate step, never a drive-by upgrade.
 3. Run `./build.sh`. It fails, naming each mismatch, if the resolved build disagrees
    with `versions.json`. Fix the table, not the check.
 4. Run `./smoke.sh`.
-5. If either binary's buildtools commit moved, re-pin the `build.Format` oracle in
-   `buildfmt/` to it.
+5. If either binary's buildtools commit moved, sync the formatter to it with
+   `crates/starlark-cst/tools/sync.py`, which pins the `build.Format` oracle in
+   `buildfmt/` to it and generates its formatting profile.
 6. Re-settle the expected output of every tier-2 and tier-3 case against the new
    binaries, and review the resulting baseline changes.

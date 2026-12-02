@@ -9,10 +9,10 @@ fn s(items: &[&str]) -> Vec<String> {
 }
 
 /// The names of the builtin profiles.
-pub const NAMES: [&str; 3] = ["axl", "buildtools_2eb4fccefb52", "buildtools_eaa4d125b423"];
+pub const NAMES: [&str; 4] = ["axl", "buildifier_v10_2_0", "buildtools_2eb4fccefb52", "buildtools_eaa4d125b423"];
 
 /// The default profile for user-facing formatting.
-pub const DEFAULT: &str = "buildtools_2eb4fccefb52";
+pub const DEFAULT: &str = "buildifier_v10_2_0";
 
 /// The builtin profile `name`, as written.
 pub fn spec(name: &str) -> Option<ProfileSpec> {
@@ -20,12 +20,33 @@ pub fn spec(name: &str) -> Option<ProfileSpec> {
         "axl" => Some(ProfileSpec {
         name: "axl".into(),
         buildtools: "".into(),
-        features: s(&[]),
+        features: s(&["block_trailing_comments", "bzl_visibility_sort", "cast_isinstance", "clamp_negative_padding", "def_header_comments", "ellipsis_values", "final_param_comments", "flush_comments_before_dedent", "header_suffix_comments", "type_annotations", "walk_type_annotations"]),
         file_types: vec![],
         layouts: vec![],
         rewrites: vec![("listsort".into(), s(&["default"])), ("loadTop".into(), s(&["default"])), ("sameOriginLoad".into(), s(&["default"])), ("sortLoadStatements".into(), s(&["default"])), ("loadsort".into(), s(&["default"])), ("formatdocstrings".into(), s(&["default"])), ("reorderarguments".into(), s(&["default"])), ("editoctal".into(), s(&["default"])), ("editfloat".into(), s(&["default"])), ("collapseEmpty".into(), s(&["default"]))],
         keep_together: vec![],
         compact_calls: vec![],
+        tables: TablesSpec {
+            label_args: s(&["app_target", "appdir", "base_package", "build_deps", "cc_deps", "ccdeps", "common_deps", "compile_deps", "compiler", "data", "default_visibility", "dep", "deps", "deps_java", "dont_depend_on", "env_deps", "envscripts", "exported_deps", "exports", "externs_list", "files", "globals", "implementation", "implementation_deps", "implements", "includes", "interface", "jar", "jars", "javadeps", "lib_deps", "library", "malloc", "model", "mods", "module_deps", "module_target", "of", "plugins", "private_deps", "proto_deps", "proto_target", "protos", "resource", "resources", "runtime_deps", "scope", "shared_deps", "similar_deps", "source_jar", "src", "srcs", "stripped_targets", "suites", "swigdeps", "target", "target_devices", "target_platforms", "template", "test", "test_data", "test_deps", "test_srcs", "tests", "tests_deps", "tool", "tools", "visibility"]),
+            label_denylist: s(&["package_group.includes"]),
+            sortable_list_args: s(&["cc_deps", "common_deps", "compile_deps", "configs", "constraints", "data", "default_visibility", "deps", "deps_java", "exported_deps", "exports", "filegroups", "files", "hdrs", "implementation_deps", "imports", "includes", "inherits", "javadeps", "lib_deps", "module_deps", "outs", "packages", "plugin_modules", "private_deps", "proto_deps", "protos", "pubs", "resources", "runtime_deps", "shared_deps", "similar_deps", "srcs", "swig_includes", "swigdeps", "tags", "test_data", "test_deps", "test_srcs", "test_tags", "tests", "to_start_extensions", "tools", "visibility"]),
+            sortable_denylist: s(&["cc_embed_data.srcs", "genrule.outs", "genrule.srcs"]),
+            sortable_allowlist: s(&[]),
+            name_priority: vec![("archive_override.module_name".into(), -99), ("git_override.module_name".into(), -99), ("local_path_override.module_name".into(), -99), ("multiple_version_override.module_name".into(), -99), ("name".into(), -99), ("single_version_override.module_name".into(), -99), ("bazel_dep.version".into(), -98), ("gwt_name".into(), -98), ("module.version".into(), -98), ("package_name".into(), -97), ("visible_node_name".into(), -96), ("size".into(), -95), ("timeout".into(), -94), ("testonly".into(), -93), ("src".into(), -92), ("srcdir".into(), -91), ("srcs".into(), -90), ("out".into(), -89), ("outs".into(), -88), ("hdrs".into(), -87), ("has_services".into(), -86), ("include".into(), -85), ("of".into(), -84), ("baseline".into(), -83), ("destdir".into(), 1), ("exports".into(), 2), ("runtime_deps".into(), 3), ("deps".into(), 4), ("implementation".into(), 5), ("implements".into(), 6), ("alwayslink".into(), 7)],
+            strip_label_leading_slashes: false,
+            shorten_absolute_labels_to_relative: false,
+            module_overrides: s(&["archive_override", "git_override", "local_path_override", "multiple_version_override", "single_version_override"]),
+        },
+    }),
+        "buildifier_v10_2_0" => Some(ProfileSpec {
+        name: "buildifier_v10_2_0".into(),
+        buildtools: "82285db8e1af42013d863701e44735b1e07bdefe".into(),
+        features: s(&["block_trailing_comments", "bzl_visibility_sort", "cast_isinstance", "clamp_negative_padding", "def_header_comments", "ellipsis_values", "final_param_comments", "flush_comments_before_dedent", "header_suffix_comments", "type_annotations", "walk_type_annotations"]),
+        file_types: vec![("name".into(), "module.bazel".into(), "module".into()), ("suffix".into(), ".module.bazel".into(), "module".into()), ("name".into(), "repo.bazel".into(), "repo".into()), ("name".into(), "vendor.bazel".into(), "vendor".into()), ("ext".into(), ".bzl".into(), "bzl".into()), ("ext".into(), ".sky".into(), "default".into()), ("ext".into(), ".build".into(), "build".into()), ("stem".into(), "build".into(), "build".into()), ("stem_prefix".into(), "build.".into(), "build".into()), ("suffix".into(), ".build.bazel".into(), "build".into()), ("ext".into(), ".workspace".into(), "workspace".into()), ("stem".into(), "workspace".into(), "workspace".into()), ("stem_prefix".into(), "workspace.".into(), "workspace".into())],
+        layouts: vec![("build".into(), "declarative".into()), ("module".into(), "declarative".into()), ("repo".into(), "declarative".into()), ("vendor".into(), "declarative".into()), ("workspace".into(), "declarative".into())],
+        rewrites: vec![("removeParens".into(), s(&["build", "module", "repo", "vendor", "workspace"])), ("callsort".into(), s(&["build", "module", "repo", "vendor", "workspace"])), ("label".into(), s(&["build", "module", "repo", "vendor", "workspace"])), ("listsort".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("multiplus".into(), s(&["build", "module", "repo", "vendor", "workspace"])), ("loadTop".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("sameOriginLoad".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("sortLoadStatements".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("loadsort".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("useRepoPositionalsSort".into(), s(&["module"])), ("formatdocstrings".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("reorderarguments".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("editoctal".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("editfloat".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"])), ("collapseEmpty".into(), s(&["build", "bzl", "default", "module", "repo", "vendor", "workspace"]))],
+        keep_together: vec![("module".into(), s(&["bazel_deps_of_same_type", "bazel_dep_with_override", "same_extension_proxy", "consecutive_includes"]))],
+        compact_calls: vec![("module".into(), s(&["bazel_dep", "use_repo", "use_extension"]))],
         tables: TablesSpec {
             label_args: s(&["app_target", "appdir", "base_package", "build_deps", "cc_deps", "ccdeps", "common_deps", "compile_deps", "compiler", "data", "default_visibility", "dep", "deps", "deps_java", "dont_depend_on", "env_deps", "envscripts", "exported_deps", "exports", "externs_list", "files", "globals", "implementation", "implementation_deps", "implements", "includes", "interface", "jar", "jars", "javadeps", "lib_deps", "library", "malloc", "model", "mods", "module_deps", "module_target", "of", "plugins", "private_deps", "proto_deps", "proto_target", "protos", "resource", "resources", "runtime_deps", "scope", "shared_deps", "similar_deps", "source_jar", "src", "srcs", "stripped_targets", "suites", "swigdeps", "target", "target_devices", "target_platforms", "template", "test", "test_data", "test_deps", "test_srcs", "tests", "tests_deps", "tool", "tools", "visibility"]),
             label_denylist: s(&["package_group.includes"]),

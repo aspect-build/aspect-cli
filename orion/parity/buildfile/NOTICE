@@ -1,7 +1,7 @@
 The formatter parity corpus. Every golden is the output of buildtools'
 build.Format, produced by ../reference/buildfmt through the scripts here (see
 sets.py for the set layout and manifest.tsv format); each set's manifest.tsv
-records the buildtools version that settled each case.
+records the result of each case at each synced buildtools commit.
 
 buildtools/testdata/
   build/testdata of https://github.com/bazelbuild/buildtools at commit
@@ -10,6 +10,10 @@ buildtools/testdata/
 
 buildtools/testdata-eaa4d125b423/
   The same at commit eaa4d125b4237660202c4c4624863e0de67a4d44, unmodified.
+
+buildtools/testdata-82285db8e1af/
+  The same at commit 82285db8e1af42013d863701e44735b1e07bdefe (v10.2.0, now
+  https://github.com/bazel-contrib/buildtools), unmodified.
 
 corpus/
   Real Starlark files, each stored as <path>.in, with <path>.golden when

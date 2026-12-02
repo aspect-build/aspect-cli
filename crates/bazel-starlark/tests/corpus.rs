@@ -341,8 +341,8 @@ fn set_cases(
                     });
                     continue;
                 }
-                c if c.strip_prefix("golden:") == Some(commit) => {
-                    dir.join(format!("{name}.{commit}.golden"))
+                c if c.starts_with("golden:") => {
+                    dir.join(format!("{name}.{}.golden", &c["golden:".len()..]))
                 }
                 c => panic!("unknown cell {c:?} of {set}/{name} at {commit}"),
             };
