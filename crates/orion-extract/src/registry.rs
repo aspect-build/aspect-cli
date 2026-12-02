@@ -3,8 +3,8 @@
 //! an extension asks for.
 //!
 //! A [`Kind`] is either a native extractor (`go_file`, `proto_file`,
-//! `js_module`, `python_module`, `jsonc`, `yaml_document`, `pnpm_lock`,
-//! `starlark_loads`, taking no arguments) or a query kind (`regex`, `raw`,
+//! `js_module`, `python_module`, `kotlin_file`, `jsonc`, `yaml_document`,
+//! `pnpm_lock`, `starlark_loads`, taking no arguments) or a query kind (`regex`, `raw`,
 //! taking the query text, and `ast`, taking a grammar and a tree-sitter
 //! query). Adding
 //! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
@@ -155,7 +155,7 @@ pub struct Registry {
 
 impl Registry {
     /// The kinds this CLI ships: the `go_file`, `proto_file`, `js_module`,
-    /// `python_module`, `jsonc`, `yaml_document`, `pnpm_lock` and
+    /// `python_module`, `kotlin_file`, `jsonc`, `yaml_document`, `pnpm_lock` and
     /// `starlark_loads` native extractors and the `regex`, `raw` and `ast`
     /// query kinds.
     pub fn builtin() -> &'static Registry {
@@ -170,6 +170,7 @@ impl Registry {
             r.register(Arc::new(crate::json::Jsonc));
             r.register(Arc::new(crate::pnpm::PnpmLock));
             r.register(Arc::new(crate::python::PythonModule));
+            r.register(Arc::new(crate::kotlin::KotlinFile));
             r.register(Arc::new(crate::yaml::YamlDocument));
             r.register(Arc::new(crate::starlark::StarlarkLoads));
             r.register(Arc::new(crate::query::RegexKind));
@@ -261,7 +262,7 @@ mod tests {
         assert!(err.contains("orion.extract.json is not available"), "{err}");
         assert!(
             err.contains(
-                "ast, go_file, js_module, jsonc, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, yaml_document"
+                "ast, go_file, js_module, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, yaml_document"
             ),
             "{err}"
         );

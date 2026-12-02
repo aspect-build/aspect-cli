@@ -372,6 +372,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.1 pins) |
+| `kotlin_file` | package, imports (with `.*` and `as` aliases), top-level `main` detection, top-level declaration names and identifier and syntax errors, as aspect-gazelle's Kotlin parser reads them with its own tree-sitter query | version 1 over the shared `kotlin` grammar (fwcd `6b97885`, the commit aspect-gazelle pins) |
 | `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses as buildtools 2eb4fcc does whatever the case's reference, until the run's formatter profile reaches extraction |
 
 A kind's result depends on the content alone unless the kind names the part of the
@@ -729,8 +730,14 @@ Python and C++ read it to generate their `*_proto_library` rules. In Orion:
   directory's data reads that directory through the index or `ctx.dir`.
 
 **Loads.** A kind with `loaded_from` is loaded from that file, the module name mapped to
-its apparent name in `MODULE.bazel`. The symbol loaded is the kind's name up to its first
-`.`, so `selects.config_setting_group` loads `selects`.
+its apparent name in `MODULE.bazel`. Where `MODULE.bazel` gives the module no apparent
+name, the kind's `workspace_repo` names the repository instead, as aspect-gazelle's
+Kotlin `ApparentLoads` falls back to `io_bazel_rules_kotlin`
+(`orion.kind(..., loaded_from = "@rules_kotlin//kotlin:jvm.bzl", workspace_repo =
+"io_bazel_rules_kotlin")`); without one, Gazelle's own WORKSPACE names for `gazelle`,
+`protobuf` and `rules_go` apply, and any other module keeps its name. The symbol loaded
+is the kind's name up to its first `.`, so `selects.config_setting_group` loads
+`selects`.
 
 **Directives.** Every `orion.directive.*` constructor takes `gazelle_prefix` (default
 `False`). Set it to `True` only for a directive a reference generator defines, with that

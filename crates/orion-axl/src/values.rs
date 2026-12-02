@@ -23,6 +23,9 @@ pub struct KindSpec {
     pub name: String,
     /// The `.bzl` label the kind is loaded from, or `None` for a native rule.
     pub loaded_from: Option<String>,
+    /// The repository name `loaded_from`'s module is loaded under when
+    /// `MODULE.bazel` gives it no apparent name, such as its WORKSPACE name.
+    pub workspace_repo: Option<String>,
     /// Whether any existing rule of this kind matches, whatever its name.
     pub match_any: bool,
     /// Attributes whose equal values make an existing rule match.

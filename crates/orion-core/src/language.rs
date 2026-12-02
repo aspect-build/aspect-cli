@@ -5,8 +5,8 @@
 //!
 //! A kind is loaded from its `loaded_from` file, with the module name in the
 //! label mapped to the apparent name `MODULE.bazel` gives it (or, without one,
-//! to the WORKSPACE name Gazelle knows for `gazelle`, `protobuf` and
-//! `rules_go`). The symbol loaded is the kind's name up to its first `.`, so
+//! to the kind's `workspace_repo`, else the WORKSPACE name Gazelle knows for
+//! `gazelle`, `protobuf` and `rules_go`). The symbol loaded is the kind's name up to its first `.`, so
 //! a kind such as `selects.config_setting_group` loads `selects`. When two
 //! kinds share a symbol, the first language's load wins.
 
@@ -123,7 +123,7 @@ impl Languages {
     pub fn loads(&self, c: &Config) -> Vec<LoadInfo> {
         let mut loads = generic_loads();
         for lang in &self.langs {
-            for kind in &lang.kinds {
+            for (kind, spec) in lang.kinds.iter().zip(&lang.spec.kinds) {
                 let Some(from) = &kind.loaded_from else { continue };
                 if kind.name.is_empty() {
                     continue;
@@ -136,6 +136,8 @@ impl Languages {
                 let apparent = c.apparent_name(&from.repo);
                 if !apparent.is_empty() {
                     from.repo = apparent;
+                } else if let Some(repo) = &spec.workspace_repo {
+                    from.repo = repo.clone();
                 } else if let Some((_, legacy)) = LEGACY_REPO_NAMES.iter().find(|(m, _)| *m == from.repo) {
                     from.repo = (*legacy).to_owned();
                 }

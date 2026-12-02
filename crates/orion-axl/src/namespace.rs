@@ -143,10 +143,13 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     }
 
     /// Declare how merging treats a generated rule kind, as Gazelle's
-    /// `KindInfo` does.
+    /// `KindInfo` does. `workspace_repo` names the repository the module of
+    /// `loaded_from` is loaded from when `MODULE.bazel` gives it no apparent
+    /// name, as a language's `ApparentLoads` falls back to a WORKSPACE name.
     fn kind(
         #[starlark(require = named)] name: String,
         #[starlark(require = named, default = NoneOr::None)] loaded_from: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] workspace_repo: NoneOr<String>,
         #[starlark(require = named, default = false)] match_any: bool,
         #[starlark(require = named, default = UnpackList::default())] match_attrs: UnpackList<
             String,
@@ -170,9 +173,22 @@ fn orion_members(builder: &mut GlobalsBuilder) {
                 );
             }
         }
+        let workspace_repo = workspace_repo.into_option();
+        if let Some(repo) = &workspace_repo {
+            if loaded_from.is_none() {
+                anyhow::bail!("orion.kind `{name}`: workspace_repo needs loaded_from");
+            }
+            let repo_char = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+            if repo.is_empty() || !repo.chars().all(repo_char) {
+                anyhow::bail!(
+                    "orion.kind `{name}`: workspace_repo {repo:?} is not a repository name"
+                );
+            }
+        }
         Ok(KindSpec {
             name,
             loaded_from,
+            workspace_repo,
             match_any,
             match_attrs: strings(match_attrs),
             non_empty: strings(non_empty),
@@ -511,6 +527,17 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
         extraction("python_module", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A Kotlin file's package, imports and main detection, as
+    /// aspect-gazelle's Kotlin language reads them over the shared `kotlin`
+    /// grammar: a struct with `package` (or `""`), `imports` (each with
+    /// `name`, `star` and `alias`), `has_main`, `top_level` (the names of
+    /// its top-level declarations) and `errors`.
+    fn kotlin_file(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("kotlin_file", Vec::new(), filter, NoneOr::None)
     }
 
     /// A Starlark file's top-level `load` statements, as buildtools parses

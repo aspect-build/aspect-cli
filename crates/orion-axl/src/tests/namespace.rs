@@ -33,6 +33,7 @@ fn a_full_language_round_trips_into_its_spec() {
         vec![KindSpec {
             name: "go_library".into(),
             loaded_from: Some("@rules_go//go:def.bzl".into()),
+            workspace_repo: None,
             match_any: false,
             match_attrs: vec!["importpath".into()],
             non_empty: vec!["srcs".into()],
@@ -123,6 +124,16 @@ fn constructors_refuse_invalid_arguments() {
             "",
             r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "defs.bzl")]"#,
             "must be a label of a .bzl file",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", workspace_repo = "x")]"#,
+            "workspace_repo needs loaded_from",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "@m//:d.bzl", workspace_repo = "@x")]"#,
+            "is not a repository name",
         ),
         (
             "",

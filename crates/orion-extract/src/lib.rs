@@ -12,9 +12,10 @@
 //!   [`proto`] the `proto_file` native extractor, [`js`] `js_module`
 //!   (aspect-gazelle's oxc import extractor), [`python`] `python_module`
 //!   (rules_python's import parser over the shared `python` grammar),
-//!   [`json`] `jsonc`, [`yaml`] `yaml_document`, [`pnpm`] `pnpm_lock` and
-//!   [`starlark`] `starlark_loads` (over `starlark-cst`, the formatter's
-//!   parser); [`query`] holds the `regex` and `raw` query kinds, and [`ast`]
+//!   [`kotlin`] `kotlin_file` (aspect-gazelle's Kotlin parser over the
+//!   shared `kotlin` grammar), [`json`] `jsonc`, [`yaml`] `yaml_document`,
+//!   [`pnpm`] `pnpm_lock` and [`starlark`] `starlark_loads` (over
+//!   `starlark-cst`, the formatter's parser); [`query`] holds the `regex` and `raw` query kinds, and [`ast`]
 //!   the `ast` query kind, a tree-sitter query over a shared grammar.
 //! - [`engine`] runs extractions over many files in parallel.
 //! - [`cache`] keeps results by content hash and extraction, in memory
@@ -35,6 +36,7 @@ pub mod go;
 pub mod grammar;
 pub mod js;
 pub mod json;
+pub mod kotlin;
 pub mod pnpm;
 pub mod proto;
 pub mod python;
