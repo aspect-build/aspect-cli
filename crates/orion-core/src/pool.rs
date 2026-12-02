@@ -18,6 +18,18 @@ use orion_axl::{Worker, with_worker};
 /// microseconds.
 pub const BATCH: usize = 4;
 
+/// Jobs a thread is started for: a stage of `n` jobs runs on at most
+/// `n / JOBS_PER_THREAD` threads, rounded up. Every thread a stage starts
+/// costs more than its scheduling (the allocator's per-thread pages, which
+/// its secure mode guards, and the cores other work needs), so a small stage
+/// runs on few threads and a large one on all of them.
+pub const JOBS_PER_THREAD: usize = 16;
+
+/// The threads a stage of `n` jobs runs on, at most `threads`.
+pub fn threads_for(n: usize, threads: usize) -> usize {
+    threads.min(n.div_ceil(JOBS_PER_THREAD)).max(1)
+}
+
 struct State {
     ready: Vec<usize>,
     /// Unfinished prerequisites of each job.
@@ -30,8 +42,9 @@ struct State {
 pub type Job<'f, R> =
     dyn for<'v, 'a, 'e> Fn(usize, &[OnceLock<R>], &mut Worker<'v, 'a, 'e>) -> R + Sync + 'f;
 
-/// Runs `n` jobs on `threads` threads (inline for one), job `i` after every
-/// job in `deps[i]`. Returns the results in job order.
+/// Runs `n` jobs on at most `threads` threads ([`threads_for`]; inline for
+/// one), job `i` after every job in `deps[i]`. Returns the results in job
+/// order.
 pub fn run<R: Send + Sync>(
     n: usize,
     deps: &[Vec<usize>],
@@ -96,11 +109,12 @@ pub fn run<R: Send + Sync>(
             }
         }
     };
-    if threads <= 1 || n <= 1 {
+    let threads = threads_for(n, threads);
+    if threads <= 1 {
         serve();
     } else {
         std::thread::scope(|scope| {
-            for _ in 0..threads.min(n) {
+            for _ in 0..threads {
                 scope.spawn(serve);
             }
         });
@@ -115,6 +129,17 @@ pub fn run<R: Send + Sync>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_stage_runs_on_a_thread_per_jobs_per_thread_jobs() {
+        assert_eq!(threads_for(0, 16), 1);
+        assert_eq!(threads_for(1, 16), 1);
+        assert_eq!(threads_for(JOBS_PER_THREAD, 16), 1);
+        assert_eq!(threads_for(JOBS_PER_THREAD + 1, 16), 2);
+        assert_eq!(threads_for(96, 16), 96usize.div_ceil(JOBS_PER_THREAD));
+        assert_eq!(threads_for(2800, 16), 16);
+        assert_eq!(threads_for(2800, 1), 1);
+    }
 
     #[test]
     fn dependencies_finish_first_and_results_keep_job_order() {

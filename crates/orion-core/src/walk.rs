@@ -366,8 +366,9 @@ impl DirCache {
     }
 
     /// Lists every directory under each of `roots` that the walk would reach
-    /// from it (subdirectories it does not leave out), on the cache's threads,
-    /// so the walk finds them listed. Each root's parents are listed first.
+    /// from it (subdirectories it does not leave out), on up to the cache's
+    /// threads, as many as the tree keeps busy ([`prefetch_worker`]), so the
+    /// walk finds them listed. Each root's parents are listed first.
     /// A directory whose listing is fatal is left for the walk to list, and
     /// fail on, again.
     pub fn prefetch(&self, roots: &[String]) {
@@ -386,33 +387,14 @@ impl DirCache {
                 queue.push(at);
             }
         }
-        let state = std::sync::Mutex::new((queue, 0usize));
+        let state = Mutex::new(Prefetching {
+            queue,
+            busy: 0,
+            started: 1,
+        });
         let cond = std::sync::Condvar::new();
         std::thread::scope(|scope| {
-            for _ in 0..self.threads {
-                scope.spawn(|| {
-                    loop {
-                        let rel = {
-                            let mut st = state.lock().unwrap();
-                            loop {
-                                if let Some(rel) = st.0.pop() {
-                                    st.1 += 1;
-                                    break rel;
-                                }
-                                if st.1 == 0 {
-                                    return;
-                                }
-                                st = cond.wait(st).unwrap();
-                            }
-                        };
-                        let subdirs = self.prefetch_one(&rel).unwrap_or_default();
-                        let mut st = state.lock().unwrap();
-                        st.0.extend(subdirs.into_iter().map(|d| join(&rel, &d)));
-                        st.1 -= 1;
-                        cond.notify_all();
-                    }
-                });
-            }
+            scope.spawn(|| prefetch_worker(self, &state, &cond, scope));
         });
     }
 
@@ -666,6 +648,56 @@ fn remove_tree(entries: &mut Entries, rel: &str) {
     };
     for k in below {
         entries.remove(&k);
+    }
+}
+
+/// The directories [`DirCache::prefetch`] has yet to list, how many are being
+/// listed, and how many threads list them.
+struct Prefetching {
+    queue: Vec<String>,
+    busy: usize,
+    started: usize,
+}
+
+/// Lists directories of the queue until none is left and none is being
+/// listed, queueing their subdirectories. A thread starts another while the
+/// queue holds more than [`crate::pool::JOBS_PER_THREAD`] directories for
+/// each thread started, up to the cache's threads, so a small tree is
+/// listed on few threads.
+fn prefetch_worker<'scope, 'env: 'scope>(
+    cache: &'env DirCache,
+    state: &'env Mutex<Prefetching>,
+    cond: &'env std::sync::Condvar,
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+) {
+    loop {
+        let rel = {
+            let mut st = state.lock().unwrap();
+            loop {
+                if let Some(rel) = st.queue.pop() {
+                    st.busy += 1;
+                    break rel;
+                }
+                if st.busy == 0 {
+                    return;
+                }
+                st = cond.wait(st).unwrap();
+            }
+        };
+        let subdirs = cache.prefetch_one(&rel).unwrap_or_default();
+        let mut st = state.lock().unwrap();
+        st.queue.extend(subdirs.into_iter().map(|d| join(&rel, &d)));
+        st.busy -= 1;
+        let grow = st.started < cache.threads
+            && st.queue.len() > st.started * crate::pool::JOBS_PER_THREAD;
+        if grow {
+            st.started += 1;
+        }
+        drop(st);
+        cond.notify_all();
+        if grow {
+            scope.spawn(move || prefetch_worker(cache, state, cond, scope));
+        }
     }
 }
 
