@@ -7,9 +7,11 @@
 //! hard link to a name like that or to a symbolic link, or a symbolic link
 //! whose target leaves the folder fails the whole extraction, and a folder an
 //! earlier entry made cannot be used to write outside it. A file's permission
-//! bits are kept (setuid and the like dropped), so an executable stays
-//! executable; a folder gets the default permissions, so a read-only one in
-//! the archive can still be filled, and later removed.
+//! bits are kept, so an executable stays executable, except setuid and the
+//! like and write access for group and others ([`MODE_MASK`]), since what is
+//! unpacked may be run later without being checked again; a folder gets the
+//! default permissions, so a read-only one in the archive can still be
+//! filled, and later removed.
 //!
 //! Input a decoder or the tar reader rejects is `invalid_data`, whatever kind
 //! the library gave it (`invalid_input`, `unexpected_eof`, `other`), so
@@ -63,10 +65,11 @@ fn archive_methods(registry: &mut MethodsBuilder) {
     /// name, a link (hard or symbolic) whose target leaves `output`, a hard
     /// link to a symbolic link, or a symbolic link whose target has a `..`
     /// after a name (`a/..`) fails the extraction with `kind`
-    /// `"invalid_data"`, and the entries before it
-    /// stay unpacked, so unpack into a fresh folder and drop it on failure.
-    /// A file's permission bits are kept, setuid, setgid and sticky aside, so
-    /// an executable stays executable; a folder gets the default permissions.
+    /// `"invalid_data"`, and the entries before it stay unpacked, so unpack
+    /// into a fresh folder and drop it on failure.
+    /// A file's permission bits are kept, so an executable stays executable,
+    /// except setuid, setgid, sticky and write access for group and others;
+    /// a folder gets the default permissions.
     ///
     /// Raises `std.io.Error`: `"invalid_input"` for a format it cannot tell
     /// or does not know, `"invalid_data"` for a corrupt or unsafe archive,
@@ -99,6 +102,10 @@ fn archive_methods(registry: &mut MethodsBuilder) {
         Ok(NoneType)
     }
 }
+
+/// The permission bits a file entry's mode keeps: no setuid, setgid or
+/// sticky bit, and write access for its owner alone.
+const MODE_MASK: u32 = 0o755;
 
 const SUPPORTED: &str = "Supported: tar.gz (tgz), tar.xz (txz), tar.zst (tzst), tar, zip.";
 
@@ -194,6 +201,7 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
     use tar::EntryType;
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
+    archive.set_mask(0o777 & !MODE_MASK);
     archive.set_overwrite(true);
     for entry in archive.entries().map_err(corrupt)? {
         let mut entry = entry.map_err(corrupt)?;
@@ -295,7 +303,7 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
-            out.set_permissions(fs::Permissions::from_mode(mode & 0o777))
+            out.set_permissions(fs::Permissions::from_mode(mode & MODE_MASK))
                 .map_err(at)?;
         }
     }
@@ -909,6 +917,29 @@ mod tests {
             if file_name == "t.tar" {
                 assert_eq!(fs::read_to_string(out.join("hard")).unwrap(), "file");
             }
+        }
+    }
+
+    /// A file packed writable by everyone unpacks writable by its owner
+    /// alone, in every format: what is unpacked is run later on trust.
+    #[cfg(unix)]
+    #[test]
+    fn group_and_other_write_bits_are_dropped() {
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        w.start_file("tool", SimpleFileOptions::default().unix_permissions(0o777))
+            .unwrap();
+        w.write_all(b"x").unwrap();
+        let zip = w.finish().unwrap().into_inner();
+        let tar = old_tar(&[("tool", 0o777, b"x")]);
+        for (file_name, bytes) in [("t.zip", zip), ("t.tar", tar)] {
+            let (dir, result) = unpack(file_name, &bytes);
+            result.unwrap_or_else(|e| panic!("{file_name}: {e}"));
+            let mode = fs::metadata(dir.path().join("out/tool"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755, "{file_name}: {mode:o}");
         }
     }
 
