@@ -9,6 +9,10 @@
 //! earlier entry made cannot be used to write outside it. Permission bits are
 //! kept (setuid and the like dropped), so an executable stays executable.
 //!
+//! Input a decoder or the tar reader rejects is `invalid_data`, whatever kind
+//! the library gave it (`invalid_input`, `unexpected_eof`, `other`), so
+//! `invalid_data` means a bad archive and `invalid_input` a format not known.
+//!
 //! A symbolic link's target may climb (`..`) only before it descends, and no
 //! higher than the folder holding the link: `a/..` is refused, since `a` may
 //! be a link itself (made before or after) and resolve somewhere `..` from
@@ -152,8 +156,8 @@ pub(crate) fn extract(archive: &Path, output: &Path, format: Format) -> io::Resu
 fn unpack(file: fs::File, root: &Path, format: Format) -> io::Result<()> {
     match format {
         Format::Tar => extract_tar(file, root),
-        Format::TarGz => extract_tar(flate2::read::MultiGzDecoder::new(file), root),
-        Format::TarZst => extract_tar(zstd::stream::read::Decoder::new(file)?, root),
+        Format::TarGz => extract_tar(Decoded(flate2::read::MultiGzDecoder::new(file)), root),
+        Format::TarZst => extract_tar(Decoded(zstd::stream::read::Decoder::new(file)?), root),
         Format::TarXz => {
             let mut tar = Vec::new();
             lzma_rs::xz_decompress(&mut BufReader::new(file), &mut tar)
@@ -164,14 +168,34 @@ fn unpack(file: fs::File, root: &Path, format: Format) -> io::Result<()> {
     }
 }
 
+/// A decompressing reader whose errors are [`corrupt`]'s.
+struct Decoded<R>(R);
+
+impl<R: Read> Read for Decoded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).map_err(corrupt)
+    }
+}
+
+/// `err`, raised reading an archive, as `invalid_data` unless the operating
+/// system raised it: what a decoder or parser does not accept is a bad
+/// archive, whatever kind the library chose.
+fn corrupt(err: io::Error) -> io::Error {
+    if err.raw_os_error().is_some() || err.kind() == io::ErrorKind::InvalidData {
+        err
+    } else {
+        io::Error::new(io::ErrorKind::InvalidData, err)
+    }
+}
+
 fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
     use tar::EntryType;
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_overwrite(true);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let name = entry.path()?.into_owned();
+    for entry in archive.entries().map_err(corrupt)? {
+        let mut entry = entry.map_err(corrupt)?;
+        let name = entry.path().map_err(corrupt)?.into_owned();
         let at = |err: io::Error| with_context(err, &name.display());
         let kind = entry.header().entry_type();
         match kind {
@@ -185,7 +209,8 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
             | EntryType::Directory => {}
             EntryType::Symlink | EntryType::Link => {
                 let target = entry
-                    .link_name()?
+                    .link_name()
+                    .map_err(corrupt)?
                     .ok_or_else(|| unsafe_entry("a link without a target"))
                     .map_err(at)?
                     .into_owned();
@@ -244,7 +269,9 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
             continue;
         }
         let mut out = fs::File::create(&dest).map_err(at)?;
-        io::copy(&mut entry, &mut out).map_err(at)?;
+        io::copy(&mut entry, &mut out)
+            .map_err(corrupt)
+            .map_err(at)?;
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
@@ -724,12 +751,36 @@ mod tests {
         }
     }
 
+    /// A bad archive is `invalid_data` in every format, however it is bad,
+    /// leaving `invalid_input` to mean a format not known.
     #[test]
-    fn corrupt_and_unknown_archives_fail() {
-        let (_dir, result) = unpack("t.tar.gz", b"not gzip at all");
-        assert!(result.is_err());
-        let (_dir, result) = unpack("t.zip", b"not a zip");
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    fn corrupt_archives_are_invalid_data() {
+        let tar = sample_tar();
+        let gz = gzip(&tar);
+        let zst = zstd_compress(&tar);
+        let zip = sample_zip();
+        let mut flipped_zip = zip.clone();
+        let body = flipped_zip
+            .windows(4)
+            .position(|w| w == b"PK\x03\x04")
+            .unwrap()
+            + 40;
+        flipped_zip[body] ^= 0xff;
+        for (label, name, bytes) in [
+            ("not gzip", "t.tar.gz", b"not gzip at all".to_vec()),
+            ("truncated gzip", "t.tar.gz", gz[..gz.len() / 2].to_vec()),
+            ("not a tar", "t.tar", vec![7u8; 1024]),
+            ("truncated tar", "t.tar", tar[..600].to_vec()),
+            ("not zstd", "t.tar.zst", b"not zstd at all".to_vec()),
+            ("truncated zstd", "t.tar.zst", zst[..zst.len() / 2].to_vec()),
+            ("not xz", "t.tar.xz", b"not xz".to_vec()),
+            ("not a zip", "t.zip", b"not a zip".to_vec()),
+            ("damaged zip data", "t.zip", flipped_zip),
+        ] {
+            let (_dir, result) = unpack(name, &bytes);
+            let err = result.expect_err(label);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{label}: {err}");
+        }
     }
 
     /// The AXL surface: `ctx.std.archive.extract` unpacks by name, takes
