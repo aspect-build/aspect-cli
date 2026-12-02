@@ -628,10 +628,11 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// [`PhaseFailures::files`] and the remaining ones still run, so a typo in
     /// one `config.axl` leaves the CLI usable enough to find it; one that
     /// [`Self::ends_the_run`] stops the phase as [`PhaseFailures::ended`]. So
-    /// does the trait type check at the end, which is the one failure no
-    /// single file owns — it judges the state all configs together were
-    /// supposed to produce. It is skipped once any config failed, because it
-    /// would then report the gap rather than the typo that caused it.
+    /// does the type check of task and feature args, then of trait fields, at
+    /// the end, which is the one failure no single file owns — it judges the
+    /// state all configs together were supposed to produce. It is skipped
+    /// once any config failed, because it would then report the gap rather
+    /// than the typo that caused it.
     ///
     /// Because the tolerance is per file, this phase runs even when Phase 1
     /// could not load every script. Three consequences. A config is evaluated
@@ -681,9 +682,37 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             return out;
         }
 
-        // Assignment to a trait field is type-checked as it happens, but a list
-        // field mutated in place (`score_slot.append(5)`) is not, so every
-        // instance a config touched is checked once they have all run.
+        // Assignment to a trait field or a task or feature arg is type-checked
+        // as it happens, but a list mutated in place (`score_slot.append(5)`)
+        // is not, so every instance and arg a config touched is checked once
+        // they have all run.
+        let arg_mismatches: Vec<String> = self
+            .tasks()
+            .into_iter()
+            .map(|t| {
+                (
+                    format!("task {:?}", task_command_path(t.group(), &t.kind())),
+                    t.overrides(),
+                )
+            })
+            .chain(
+                self.features()
+                    .into_iter()
+                    .map(|f| (format!("feature {:?}", f.name()), f.overrides())),
+            )
+            .filter_map(|(owner, overrides)| {
+                overrides
+                    .downcast_ref::<Arguments>()
+                    .map(|args| (owner, args.type_mismatches()))
+            })
+            .flat_map(|(owner, mismatches)| {
+                mismatches.into_iter().map(move |m| format!("{owner} {m}"))
+            })
+            .collect();
+        if !arg_mismatches.is_empty() {
+            out.ended = Some(EvalError::ArgTypeMismatch(arg_mismatches));
+            return out;
+        }
         let trait_map = self
             .trait_map_value
             .downcast_ref::<TraitMap>()

@@ -1,8 +1,9 @@
 //! A `config.axl` assignment to a task arg is checked against the arg's
 //! declared type at the assignment: `args.custom` types (records, lists of
-//! records, callables) as well as the typed CLI args. A value that matches
-//! reaches the task intact, lambdas and records defined in other modules
-//! included.
+//! records, callables) as well as the typed CLI args. Every value is checked
+//! again once the configs have run, for a list mutated in place. A value that
+//! matches reaches the task intact, lambdas and records defined in other
+//! modules included.
 //!
 //! Spawns the real CLI so the error reaches the user as it would in a repo.
 
@@ -37,6 +38,7 @@ def _impl(ctx):
         print("item {} {} {}".format(i.name, i.render(["a.py"]), isinstance(i, Item)))
     if ctx.args.transform:
         print("transformed " + ctx.args.transform("x"))
+    print("verbose {} count {} wide {}".format(repr(ctx.args.verbose), ctx.args.count, ctx.args.wide))
     return 0
 
 check = task(
@@ -48,6 +50,8 @@ check = task(
         "transform": args.custom(typing.Callable[[str], str] | None, default = None),
         "mode": args.string(default = "x"),
         "verbose": args.string(default = "auto", values = ["auto", "true", "false"], bare = "true"),
+        "count": args.uint(default = 1),
+        "wide": args.int(default = 1),
     },
 )
 "#;
@@ -144,14 +148,33 @@ fn a_typed_cli_arg_is_enforced() {
 }
 
 #[test]
+fn a_list_mutated_in_place_is_checked_after_the_configs() {
+    let output = run(r#"ctx.tasks["check"].args.items = [shared]
+ctx.tasks["check"].args.items.append("not-an-item")"#);
+    assert_fails_with(
+        &output,
+        r#"after running config files, task "check" arg "items": value `[record[Item](name="shared""#,
+    );
+    assert_fails_with(&output, r#"does not match arg type `list[Item]`"#);
+}
+
+/// Config may pass an int wider than the CLI flag's 32 bits; the task owns
+/// its bounds.
+#[test]
+fn a_wide_int_reaches_the_task() {
+    let output = run(r#"ctx.tasks["check"].args.count = -1
+ctx.tasks["check"].args.wide = 1099511627776"#);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(err.contains("count -1 wide 1099511627776"), "{err}");
+}
+
+#[test]
 fn a_tri_state_string_keeps_its_boolean_spelling() {
     let output = run(r#"ctx.tasks["check"].args.verbose = False"#);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(err.contains(r#"verbose "false""#), "{err}");
     assert_fails_with(
         &run(r#"ctx.tasks["check"].args.verbose = "maybe""#),
         r#"arg "verbose": value "maybe" is not one of the allowed values"#,

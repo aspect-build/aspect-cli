@@ -62,7 +62,9 @@ use super::arg::Arg;
 ///   turns a typo (`warm_not_runnable` for `warn_not_runnable`) or a wrong
 ///   value (a dict for an `args.custom(list)`) into a script error at the
 ///   assignment, instead of a junk key the runtime never reads or a value the
-///   task trips over later.
+///   task trips over later. What is stored is the value `check_value`
+///   returns, and [`Arguments::type_mismatches`] re-checks the store once
+///   every config has run, for lists mutated in place.
 /// - `None` — runtime-args store (`ctx.args`), built by merging CLI + config +
 ///   defaults. Stays permissive: callers insert resolved values directly and
 ///   the key set is already known-good, so there's nothing to validate against.
@@ -178,6 +180,28 @@ impl<'v> Arguments<'v> {
         self.claimed_keys.borrow().contains_key(key)
     }
 
+    /// Each value in this config-time store that no longer passes its arg's
+    /// [`Arg::check_value`], described for a message. `set_attr` checks every
+    /// assignment, but a list mutated in place afterwards
+    /// (`ctx.tasks["k"].args.items.append(x)`) is not, so the runtime checks
+    /// the stores again once every config has run. Empty for the runtime-args
+    /// store, which has no schema.
+    pub fn type_mismatches(&self) -> Vec<String> {
+        let Some(schema) = &self.schema else {
+            return vec![];
+        };
+        self.args
+            .borrow()
+            .iter()
+            .filter_map(|(name, value)| {
+                schema
+                    .get(name)
+                    .and_then(|arg| arg.check_value(name, *value).err())
+                    .map(|e| e.to_string())
+            })
+            .collect()
+    }
+
     pub fn alloc_list<L>(items: L) -> AllocList<L> {
         AllocList(items)
     }
@@ -218,7 +242,7 @@ impl<'v> StarlarkValue<'v> for Arguments<'v> {
     }
 
     fn set_attr(&self, attribute: &str, value: Value<'v>) -> starlark::Result<()> {
-        if let Some(valid) = &self.schema {
+        let value = if let Some(valid) = &self.schema {
             let Some(arg) = valid.get(attribute) else {
                 let mut names: Vec<&str> = valid.keys().map(String::as_str).collect();
                 names.sort_unstable();
@@ -238,9 +262,11 @@ impl<'v> StarlarkValue<'v> for Arguments<'v> {
                 )));
             };
             arg.check_value(attribute, value)
-                .map_err(starlark::Error::new_other)?;
-        }
-        self.args.borrow_mut().insert(attribute.to_owned(), value);
+                .map_err(starlark::Error::new_other)?
+        } else {
+            value
+        };
+        self.insert(attribute.to_owned(), value);
         Ok(())
     }
 

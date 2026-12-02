@@ -934,8 +934,18 @@ fn arg_to_clap(scope: Scope<'_>, name: &str, arg: &Arg) -> ClapArg {
 
 // Apply a config.axl override to the just-built ClapArg: sets the default
 // (shown in help unless empty) and drops `required` (the user has supplied the
-// value, just not on the CLI).
+// value, just not on the CLI). An int wider than the flag's 32 bits is not set
+// as the default, which Clap would refuse to parse; `merge_args` layers the
+// override on either way, as `feature_block` does for feature args.
 fn with_override(mut clap_arg: ClapArg, arg: &Arg, override_strings: &[String]) -> ClapArg {
+    let fits_flag = |v: &String| match arg {
+        Arg::Int { .. } | Arg::IntList { .. } => v.parse::<i32>().is_ok(),
+        Arg::UInt { .. } | Arg::UIntList { .. } => v.parse::<u32>().is_ok(),
+        _ => true,
+    };
+    if !override_strings.iter().all(fits_flag) {
+        return clap_arg.required(false);
+    }
     clap_arg = match arg {
         Arg::StringList { .. }
         | Arg::BooleanList { .. }

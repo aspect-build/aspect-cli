@@ -24,6 +24,11 @@ pub enum EvalError {
     #[error("after running config files, {}", .0.join("; "))]
     TraitTypeMismatch(Vec<String>),
 
+    /// Task and feature args a config left holding a value of the wrong type,
+    /// the same way: a list mutated in place after it was assigned.
+    #[error("after running config files, {}", .0.join("; "))]
+    ArgTypeMismatch(Vec<String>),
+
     #[error(transparent)]
     UnknownError(#[from] anyhow::Error),
 
@@ -45,6 +50,7 @@ impl Into<starlark::Error> for EvalError {
             EvalError::MissingSymbol(_) => starlark::Error::new_other(self),
             EvalError::MissingConfig(_) => starlark::Error::new_other(self),
             EvalError::TraitTypeMismatch(_) => starlark::Error::new_other(self),
+            EvalError::ArgTypeMismatch(_) => starlark::Error::new_other(self),
             EvalError::UnknownError(error) => starlark::Error::new_other(error),
             EvalError::IOError(error) => starlark::Error::new_other(error),
             EvalError::FreezeError(error) => starlark::Error::new_other(error),

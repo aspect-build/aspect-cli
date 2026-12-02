@@ -431,16 +431,18 @@ impl Arg {
 
     /// Check a config.axl assignment (`ctx.tasks["k"].args.name = value`)
     /// against this arg's declared type, so a wrong value fails at the
-    /// assignment instead of reaching the task.
+    /// assignment instead of reaching the task, and return the value to store.
     ///
     /// The check is on the Starlark type: a string, a bool, an int, a list of
     /// those, or what an `args.custom` type matches, plus `args.string(values
     /// = [...])` membership. A string arg whose `values` include "true" and
     /// "false" also takes the matching bool, the boolean spelling a tri-state
-    /// flag keeps. Integers are not range-checked here: config may pass a
-    /// value wider than the CLI flag's 32 bits, and the task or feature that
-    /// reads it owns its bounds.
-    pub fn check_value<'v>(&self, arg_name: &str, value: Value<'v>) -> anyhow::Result<()> {
+    /// flag keeps, and stores it as that string: the task compares strings,
+    /// as it gets them from the command line. Every other value is stored as
+    /// given. Integers are not range-checked: config may pass a value wider
+    /// than the CLI flag's 32 bits, and the task or feature that reads it owns
+    /// its bounds.
+    pub fn check_value<'v>(&self, arg_name: &str, value: Value<'v>) -> anyhow::Result<Value<'v>> {
         let list_of = |item: &str| -> anyhow::Result<()> {
             let ok =
                 ListRef::from_value(value).is_some_and(|l| l.iter().all(|v| v.get_type() == item));
@@ -459,14 +461,17 @@ impl Arg {
         };
         match self {
             Self::String { values, .. } => {
-                // A tri-state string (`values` holding "true" and "false")
-                // keeps its old boolean spelling: config may assign a bool.
                 if let (Some(b), Some(allowed)) = (value.unpack_bool(), values)
                     && allowed
                         .iter()
                         .any(|v| v == if b { "true" } else { "false" })
                 {
-                    return Ok(());
+                    let spelling = if b {
+                        starlark::const_frozen_string!("true")
+                    } else {
+                        starlark::const_frozen_string!("false")
+                    };
+                    return Ok(spelling.to_frozen_value().to_value());
                 }
                 scalar("string", "string")?;
                 if let Some(allowed) = values {
@@ -480,29 +485,27 @@ impl Arg {
                         ));
                     }
                 }
-                Ok(())
             }
-            Self::Boolean { .. } => scalar("bool", "boolean"),
-            Self::Int { .. } | Self::UInt { .. } => scalar("int", "int"),
+            Self::Boolean { .. } => scalar("bool", "boolean")?,
+            Self::Int { .. } | Self::UInt { .. } => scalar("int", "int")?,
             Self::Positional { .. }
             | Self::TrailingVarArgs { .. }
             | Self::Passthrough { .. }
-            | Self::StringList { .. } => list_of("string"),
-            Self::BooleanList { .. } => list_of("bool"),
-            Self::IntList { .. } | Self::UIntList { .. } => list_of("int"),
+            | Self::StringList { .. } => list_of("string")?,
+            Self::BooleanList { .. } => list_of("bool")?,
+            Self::IntList { .. } | Self::UIntList { .. } => list_of("int")?,
             Self::Custom { typ, .. } => {
-                if typ.matches(value) {
-                    Ok(())
-                } else {
-                    Err(anyhow::anyhow!(
+                if !typ.matches(value) {
+                    return Err(anyhow::anyhow!(
                         "arg {:?}: value `{}` does not match arg type `{}`",
                         arg_name,
                         value,
                         typ,
-                    ))
+                    ));
                 }
             }
         }
+        Ok(value)
     }
 }
 
