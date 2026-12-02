@@ -82,6 +82,7 @@ https://github.com/bazel-contrib/bazel-gazelle#lazy-indexing-in-fix-and-update
 """
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/invocation.axl", "started")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
 load("./private/lib/artifacts.axl", "artifacts")
@@ -511,7 +512,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
     # (the sh_binary, not its `-runner.bash` helper), its `args` attribute and
     # env the way `bazel run` would, and materializes its runfiles tree from
     # the manifest, without touching any build option.
-    runs = ctx.bazel.run_all(
+    runs = started(ctx, "bazel run " + ctx.args.gazelle_target, lambda: ctx.bazel.run_all(
         [ctx.args.gazelle_target],
         build_events = build_events,
         execution_log = xl.sinks or False,
@@ -519,7 +520,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
         directory = ctx.std.env.bazel_root_dir(),
         announce_version = announce_version,
         announce_command = announce_command,
-    )
+    ))
 
     # sink_invocation_id is minted in Build::spawn before it returns. Populate
     # data + emit a running task_update so the BK annotation / status check
@@ -768,7 +769,7 @@ gazelle = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first gazelle invocation, watching the workspace and re-running gazelle after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result.",
+            description = "Stay running after the first gazelle invocation, watching the workspace and re-running gazelle after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a .bazelrc.",
         ),
     } | bazel_flags.args("the gazelle build") | bazel_announce.args("the gazelle build") | bes_args() | repro_flavor_args(include_fix = True),
     implementation = _gazelle_impl,

@@ -134,7 +134,7 @@ def _run(run_cycle):
     return result
 
 def _run_pending(ws: struct, run_cycle) -> bool:
-    """Run one cycle (see `run`) when a settled batch is ready, coalescing
+    """Run one cycle (see `_run`) when a settled batch is ready, coalescing
     batches that were already queued before the cycle starts. Returns whether
     it ran."""
     if ws.try_pop() == None:
@@ -153,11 +153,10 @@ def _loop(ws: struct, run_cycle, last = None) -> int | TaskConclusion:
 
     Runs until `ws.cancellation` is cancelled (see `new`), then returns the
     result of the last cycle that returned one (an exit code or a
-    `TaskConclusion`), else `last`, the first run's (0 when None). A session
-    Ctrl-C ends after a failed run so ends failed, which a cancelled task
-    reads as `Cancelled`, and one after a passing run passes; a Ctrl-C that
-    interrupts a run's build ends with that interrupted build's result, as
-    it would without `--watch`."""
+    `TaskConclusion`), else `last`, the first run's (0 when None). After a
+    failed run the session ends failed, which a cancelled task reads as
+    `Cancelled`; after a passing one it passes. A Ctrl-C that interrupts a
+    run's build ends with that build's result, as without `--watch`."""
     result = [last]
 
     def cycle():

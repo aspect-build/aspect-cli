@@ -53,6 +53,19 @@ load("../private/lib/text.axl", "join_url")
 # quietly. Uncaught, it prints its message without a traceback.
 BazelSpawnCancelled = error.type(traceback = False)
 
+def started(ctx, what: str, start):
+    """What `start()`, a call that starts Bazel, returns. Ctrl-C while Bazel
+    starts fails that call (its server-info query is interrupted) rather than
+    returning a cancelled build; that failure is raised as
+    `BazelSpawnCancelled` naming `what`, which a `--watch` session drops.
+    Any other failure raises unchanged."""
+    err, got = catch(start)
+    if err:
+        if ctx.cancellation.root.cancelled:
+            fail(BazelSpawnCancelled("%s did not start: the task was cancelled" % what, cause = err))
+        fail(err)
+    return got
+
 # BES drain cadence. Passed as `tick_ms` to the event iterator so
 # `for event in sp.events` yields `None` after this many ms of quiet, giving a
 # results heartbeat without a separate sleep loop.
@@ -320,13 +333,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 *inv.patterns
             )
 
-    # Ctrl-C while Bazel starts fails the spawn (its server-info query is
-    # interrupted) rather than returning a cancelled build.
-    err, handle = catch(start)
-    if err:
-        if inv.ctx.cancellation.root.cancelled:
-            fail(BazelSpawnCancelled("bazel %s did not start: the task was cancelled" % inv.command, cause = err))
-        fail(err)
+    handle = started(inv.ctx, "bazel " + inv.command, start)
 
     # Bazel prints "Streaming build results to: …" only when it uploads the BES
     # itself, so say it here for the sinks the CLI streams. First attempt only,

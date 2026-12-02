@@ -143,8 +143,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     first = run(final = False)
 
     def rerun():
-        rs.reset()
-        return run(final = False)
+        return rs.rerun(lambda: run(final = False))
 
     # Reruns per change until Ctrl-C, the session's normal ending, which
     # concludes with the last run's result.
