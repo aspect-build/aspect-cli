@@ -24,6 +24,7 @@ use crate::engine::error::{IoError, NativeError};
 use starlark::StarlarkResultExt;
 use starlark::values::ValueLike;
 
+pub(crate) mod archive;
 mod env;
 pub(crate) mod fs;
 mod history;
@@ -69,6 +70,13 @@ pub(crate) fn std_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn env<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<env::Env> {
         Ok(env::Env::new())
+    }
+
+    /// Unpacking an archive (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar`,
+    /// `.zip`) into a folder; see `std.Archive`.
+    #[starlark(attribute)]
+    fn archive<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<archive::Archive> {
+        Ok(archive::Archive)
     }
 
     #[starlark(attribute)]
@@ -218,6 +226,7 @@ pub(crate) fn std_methods(registry: &mut MethodsBuilder) {
 
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
+    const Archive: StarlarkValueAsType<archive::Archive> = StarlarkValueAsType::new();
     const Env: StarlarkValueAsType<env::Env> = StarlarkValueAsType::new();
     const FileSystem: StarlarkValueAsType<fs::Filesystem> = StarlarkValueAsType::new();
     const Net: StarlarkValueAsType<net::Net> = StarlarkValueAsType::new();

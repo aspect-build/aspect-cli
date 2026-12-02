@@ -1,0 +1,607 @@
+//! `std.archive`: unpacking an archive, such as a downloaded tool release,
+//! into a folder.
+//!
+//! The format comes from the archive's file name, or from `format` when the
+//! name says nothing (a download saved under a name of its own). Every entry
+//! must land inside the output folder: an absolute name, a `..` in a name, a
+//! hard link to a name like that, or a symbolic link whose target leaves the
+//! folder fails the whole extraction, and a folder an earlier entry made
+//! cannot be used to write outside it. Permission bits are kept (setuid and
+//! the like dropped), so an executable stays executable.
+
+use std::fs;
+use std::io::{self, BufReader, Read};
+use std::path::{Component, Path, PathBuf};
+
+use allocative::Allocative;
+use derive_more::Display;
+use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
+use starlark::values::none::{NoneOr, NoneType};
+use starlark::values::{NoSerialize, ProvidesStaticType, StarlarkValue, starlark_value};
+use starlark::{starlark_module, starlark_simple_value, values};
+
+use crate::engine::error::IoError;
+
+#[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("<std.Archive>")]
+pub struct Archive;
+
+starlark_simple_value!(Archive);
+
+#[starlark_value(type = "std.Archive")]
+impl<'v> StarlarkValue<'v> for Archive {
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("archive_methods", archive_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn archive_methods(registry: &mut MethodsBuilder) {
+    /// Unpacks the archive at `archive` into the folder `output`, which is
+    /// made when missing; entries already there are overwritten.
+    ///
+    /// The format is read from `archive`'s name: `.tar.gz` or `.tgz`,
+    /// `.tar.xz` or `.txz`, `.tar.zst` or `.tzst`, `.tar`, or `.zip`. Pass
+    /// `format` (one of those, without the dot) for a file whose name does
+    /// not say. An `.xz` archive is decompressed in memory.
+    ///
+    /// Every entry must land inside `output`: an absolute name, a `..` in a
+    /// name, or a link (hard or symbolic) whose target leaves `output` fails
+    /// the extraction with `kind` `"invalid_data"`, and the entries before it
+    /// stay unpacked, so unpack into a fresh folder and drop it on failure.
+    /// Permission bits are kept, setuid, setgid and sticky aside, so an
+    /// executable stays executable.
+    ///
+    /// Raises `std.io.Error`: `"invalid_input"` for a format it cannot tell
+    /// or does not know, `"invalid_data"` for a corrupt or unsafe archive,
+    /// and the operating system's kind for a failed read or write.
+    fn extract<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named)] archive: &str,
+        #[starlark(require = named)] output: &str,
+        #[starlark(require = named, default = NoneOr::None)] format: NoneOr<&str>,
+    ) -> anyhow::Result<NoneType> {
+        let format = match format.into_option() {
+            Some(name) => Format::parse(name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown archive format {name:?}; {SUPPORTED}"),
+                )
+            }),
+            None => Format::from_file_name(archive).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "cannot tell the archive format of {archive}; pass `format`. {SUPPORTED}"
+                    ),
+                )
+            }),
+        };
+        format
+            .and_then(|format| extract(Path::new(archive), Path::new(output), format))
+            .map_err(|err| anyhow::Error::from(IoError::from(err)))?;
+        Ok(NoneType)
+    }
+}
+
+const SUPPORTED: &str = "Supported: tar.gz (tgz), tar.xz (txz), tar.zst (tzst), tar, zip.";
+
+/// An archive format `extract` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    Tar,
+    TarGz,
+    TarXz,
+    TarZst,
+    Zip,
+}
+
+impl Format {
+    /// The format `name` spells, with or without a leading dot.
+    pub(crate) fn parse(name: &str) -> Option<Format> {
+        match name.trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "tar" => Some(Format::Tar),
+            "tar.gz" | "tgz" => Some(Format::TarGz),
+            "tar.xz" | "txz" => Some(Format::TarXz),
+            "tar.zst" | "tzst" => Some(Format::TarZst),
+            "zip" => Some(Format::Zip),
+            _ => None,
+        }
+    }
+
+    /// The format a file named `name` (or a path ending in it) is in, by its
+    /// extension.
+    pub(crate) fn from_file_name(name: &str) -> Option<Format> {
+        let name = name.to_ascii_lowercase();
+        [
+            (".tar.gz", Format::TarGz),
+            (".tgz", Format::TarGz),
+            (".tar.xz", Format::TarXz),
+            (".txz", Format::TarXz),
+            (".tar.zst", Format::TarZst),
+            (".tzst", Format::TarZst),
+            (".tar", Format::Tar),
+            (".zip", Format::Zip),
+        ]
+        .into_iter()
+        .find(|(ext, _)| name.ends_with(ext))
+        .map(|(_, format)| format)
+    }
+}
+
+/// Unpack `archive`, in `format`, into `output`; see the module docs for what
+/// is refused.
+pub(crate) fn extract(archive: &Path, output: &Path, format: Format) -> io::Result<()> {
+    let at = |err: io::Error| with_context(err, &archive.display());
+    let file = fs::File::open(archive).map_err(at)?;
+    fs::create_dir_all(output).map_err(at)?;
+    let root = output.canonicalize().map_err(at)?;
+    unpack(file, &root, format).map_err(at)
+}
+
+fn unpack(file: fs::File, root: &Path, format: Format) -> io::Result<()> {
+    match format {
+        Format::Tar => extract_tar(file, root),
+        Format::TarGz => extract_tar(flate2::read::MultiGzDecoder::new(file), root),
+        Format::TarZst => extract_tar(zstd::stream::read::Decoder::new(file)?, root),
+        Format::TarXz => {
+            let mut tar = Vec::new();
+            lzma_rs::xz_decompress(&mut BufReader::new(file), &mut tar)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+            extract_tar(io::Cursor::new(tar), root)
+        }
+        Format::Zip => extract_zip(file, root),
+    }
+}
+
+fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
+    use tar::EntryType;
+    let mut archive = tar::Archive::new(reader);
+    archive.set_preserve_permissions(false);
+    archive.set_overwrite(true);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.into_owned();
+        let at = |err: io::Error| with_context(err, &name.display());
+        let kind = entry.header().entry_type();
+        match kind {
+            EntryType::XGlobalHeader
+            | EntryType::XHeader
+            | EntryType::GNULongName
+            | EntryType::GNULongLink => continue,
+            EntryType::Regular
+            | EntryType::Continuous
+            | EntryType::GNUSparse
+            | EntryType::Directory => {}
+            EntryType::Symlink | EntryType::Link => {
+                let target = entry
+                    .link_name()?
+                    .ok_or_else(|| unsafe_entry("a link without a target"))
+                    .map_err(at)?
+                    .into_owned();
+                if kind == EntryType::Symlink {
+                    symlink_target_inside(root, &enclosed(&name).map_err(at)?, &target)
+                        .map_err(at)?;
+                } else {
+                    enclosed(&target).map_err(at)?;
+                }
+            }
+            other => {
+                return Err(at(unsafe_entry(&format!(
+                    "unsupported entry type {other:?}"
+                ))));
+            }
+        }
+        enclosed(&name).map_err(at)?;
+        if !entry.unpack_in(root).map_err(at)? {
+            return Err(at(unsafe_entry("it would land outside the output folder")));
+        }
+    }
+    Ok(())
+}
+
+fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
+    let mut zip = zip::ZipArchive::new(file).map_err(zip_error)?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(zip_error)?;
+        let name = PathBuf::from(entry.name().map_err(zip_error)?.as_ref());
+        let at = |err: io::Error| with_context(err, &name.display());
+        let rel = enclosed(&name).map_err(at)?;
+        let dest = root.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&dest).map_err(at)?;
+            inside(root, &dest).map_err(at)?;
+            continue;
+        }
+        make_parent(root, &dest).map_err(at)?;
+        if entry.is_symlink() {
+            let mut target = String::new();
+            entry.read_to_string(&mut target).map_err(at)?;
+            symlink_target_inside(root, &rel, Path::new(&target)).map_err(at)?;
+            match fs::remove_file(&dest) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(at(err)),
+                _ => {}
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &dest).map_err(at)?;
+            #[cfg(not(unix))]
+            return Err(at(unsafe_entry("symbolic links need a Unix host")));
+            continue;
+        }
+        let mut out = fs::File::create(&dest).map_err(at)?;
+        io::copy(&mut entry, &mut out).map_err(at)?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            out.set_permissions(fs::Permissions::from_mode(mode & 0o777))
+                .map_err(at)?;
+        }
+    }
+    Ok(())
+}
+
+/// `name`, an entry's name, as a path relative to the output folder; an error
+/// for an absolute name or one with a `..` in it.
+fn enclosed(name: &Path) -> io::Result<PathBuf> {
+    let mut rel = PathBuf::new();
+    for part in name.components() {
+        match part {
+            Component::Normal(p) => rel.push(p),
+            Component::CurDir => {}
+            Component::ParentDir => return Err(unsafe_entry("its name has a `..` in it")),
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(unsafe_entry("its name is absolute"));
+            }
+        }
+    }
+    Ok(rel)
+}
+
+/// An error unless a symbolic link at `rel` (relative to `root`, the
+/// resolved output folder) pointing at `target` stays inside the folder.
+/// The link's folder is made and resolved first, so an earlier entry's link
+/// (`a -> .`, then `a/x -> ../out`) can't move where `..` starts from;
+/// `target` itself is then read without following other links, each of
+/// which was checked the same way when it was made.
+fn symlink_target_inside(root: &Path, rel: &Path, target: &Path) -> io::Result<()> {
+    let dest = root.join(rel);
+    make_parent(root, &dest)?;
+    let parent = dest.parent().unwrap_or(root).canonicalize()?;
+    let mut at: Vec<_> = parent
+        .strip_prefix(root)
+        .map_err(|_| unsafe_entry("it would land outside the output folder"))?
+        .components()
+        .collect();
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => at.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if at.pop().is_none() {
+                    return Err(unsafe_entry(&format!(
+                        "its link to {} leaves the output folder",
+                        target.display()
+                    )));
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(unsafe_entry(&format!(
+                    "its link to {} is absolute",
+                    target.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Make `dest`'s folder, and refuse it when an earlier entry's link took it
+/// outside `root`.
+fn make_parent(root: &Path, dest: &Path) -> io::Result<()> {
+    let parent = dest.parent().unwrap_or(root);
+    fs::create_dir_all(parent)?;
+    inside(root, parent)
+}
+
+/// An error unless `path`, resolved, is under `root` (itself resolved).
+fn inside(root: &Path, path: &Path) -> io::Result<()> {
+    if path.canonicalize()?.starts_with(root) {
+        Ok(())
+    } else {
+        Err(unsafe_entry("it would land outside the output folder"))
+    }
+}
+
+fn unsafe_entry(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("refused: {why}"))
+}
+
+fn zip_error(err: zip::result::ZipError) -> io::Error {
+    match err {
+        zip::result::ZipError::Io(err) => err,
+        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+    }
+}
+
+fn with_context(err: io::Error, what: &dyn std::fmt::Display) -> io::Error {
+    io::Error::new(err.kind(), format!("{what}: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A tar holding `bin/tool` (mode 0755, "#!/bin/sh"), `doc/README`
+    /// (0644) and the symlink `bin/alias -> tool`.
+    fn sample_tar() -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        let mut add = |name: &str, mode: u32, body: &[u8]| {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(mode);
+            h.set_entry_type(tar::EntryType::Regular);
+            b.append_data(&mut h, name, body).unwrap();
+        };
+        add("bin/tool", 0o755, b"#!/bin/sh\n");
+        add("doc/README", 0o644, b"read me\n");
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_size(0);
+        h.set_mode(0o777);
+        b.append_link(&mut h, "bin/alias", "tool").unwrap();
+        b.into_inner().unwrap()
+    }
+
+    /// A tar with one entry whose raw header name is `name`, bypassing the
+    /// builder's own refusal of `..` and absolute names.
+    fn tar_named(name: &str) -> Vec<u8> {
+        let mut h = tar::Header::new_old();
+        h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        h.set_size(1);
+        h.set_mode(0o644);
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_cksum();
+        let mut out = h.as_bytes().to_vec();
+        out.extend_from_slice(&[b'x'; 1]);
+        out.resize(512 * 2, 0);
+        out.extend_from_slice(&[0; 1024]);
+        out
+    }
+
+    fn tar_symlink(name: &str, target: &str) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_size(0);
+        h.set_mode(0o777);
+        b.append_link(&mut h, name, target).unwrap();
+        b.into_inner().unwrap()
+    }
+
+    /// An uncompressed tar of the symlinks `(name, target)`, in order.
+    fn tar_links(links: &[(&str, &str)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, target) in links {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            tar.append_link(&mut header, name, target).unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    fn xz_compress(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        lzma_rs::xz_compress(&mut io::Cursor::new(data), &mut out).unwrap();
+        out
+    }
+
+    fn zstd_compress(data: &[u8]) -> Vec<u8> {
+        zstd::stream::encode_all(io::Cursor::new(data), 0).unwrap()
+    }
+
+    /// A zip holding `bin/tool` (0755), `doc/README` (0644) and the symlink
+    /// `bin/alias -> tool`, deflated.
+    fn sample_zip() -> Vec<u8> {
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("bin/tool", opts.unix_permissions(0o755))
+            .unwrap();
+        w.write_all(b"#!/bin/sh\n").unwrap();
+        w.start_file("doc/README", opts.unix_permissions(0o644))
+            .unwrap();
+        w.write_all(b"read me\n").unwrap();
+        w.add_symlink("bin/alias", "tool", opts).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    fn zip_with(name: &str, symlink_to: Option<&str>) -> Vec<u8> {
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        match symlink_to {
+            Some(target) => w.add_symlink(name, target, opts).unwrap(),
+            None => {
+                w.start_file(name, opts).unwrap();
+                w.write_all(b"x").unwrap();
+            }
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// Unpack `bytes`, saved as `file_name`, into a fresh `out` folder.
+    fn unpack(file_name: &str, bytes: &[u8]) -> (tempfile::TempDir, io::Result<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join(file_name);
+        fs::write(&archive, bytes).unwrap();
+        let format = Format::from_file_name(file_name).expect("a known extension");
+        let result = extract(&archive, &dir.path().join("out"), format);
+        (dir, result)
+    }
+
+    fn assert_sample(out: &Path) {
+        assert_eq!(
+            fs::read_to_string(out.join("bin/tool")).unwrap(),
+            "#!/bin/sh\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("doc/README")).unwrap(),
+            "read me\n"
+        );
+        #[cfg(unix)]
+        {
+            let mode = |p: &str| fs::metadata(out.join(p)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode("bin/tool") & 0o111,
+                0o111,
+                "bin/tool lost its exec bits"
+            );
+            assert_eq!(
+                mode("doc/README") & 0o111,
+                0,
+                "doc/README became executable"
+            );
+            assert_eq!(
+                fs::read_link(out.join("bin/alias")).unwrap(),
+                Path::new("tool")
+            );
+        }
+    }
+
+    #[test]
+    fn each_format_unpacks_with_its_exec_bits_and_links() {
+        let tar = sample_tar();
+        for (name, bytes) in [
+            ("t.tar", tar.clone()),
+            ("t.tar.gz", gzip(&tar)),
+            ("t.tgz", gzip(&tar)),
+            ("t.tar.xz", xz_compress(&tar)),
+            ("t.tar.zst", zstd_compress(&tar)),
+            ("t.zip", sample_zip()),
+        ] {
+            let (dir, result) = unpack(name, &bytes);
+            result.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_sample(&dir.path().join("out"));
+        }
+    }
+
+    #[test]
+    fn the_format_comes_from_the_name_or_is_named() {
+        assert_eq!(
+            Format::from_file_name("/x/ruff-x.TAR.GZ"),
+            Some(Format::TarGz)
+        );
+        assert_eq!(
+            Format::from_file_name("shellcheck.tar.xz"),
+            Some(Format::TarXz)
+        );
+        assert_eq!(Format::from_file_name("a.tar"), Some(Format::Tar));
+        assert_eq!(Format::from_file_name("ruff.zip"), Some(Format::Zip));
+        assert_eq!(Format::from_file_name("shfmt_v3_linux_amd64"), None);
+        assert_eq!(Format::parse(".tgz"), Some(Format::TarGz));
+        assert_eq!(Format::parse("tar.zst"), Some(Format::TarZst));
+        assert_eq!(Format::parse("rar"), None);
+    }
+
+    #[test]
+    fn a_tar_entry_that_escapes_is_refused() {
+        for (name, bytes) in [
+            ("parent", tar_named("../evil")),
+            ("nested parent", tar_named("a/../../evil")),
+            ("absolute", tar_named("/tmp/evil")),
+            ("absolute symlink", tar_symlink("link", "/etc")),
+            ("symlink out", tar_symlink("a/link", "../../evil")),
+            (
+                "symlink out through a link",
+                tar_links(&[("a", "."), ("a/x", "../evil")]),
+            ),
+        ] {
+            let (dir, result) = unpack("t.tar", &bytes);
+            let err = result.expect_err(name);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}: {err}");
+            assert!(err.to_string().contains("refused"), "{name}: {err}");
+            assert!(!dir.path().join("evil").exists(), "{name} wrote outside");
+        }
+    }
+
+    #[test]
+    fn a_symlink_that_stays_inside_is_kept() {
+        let (dir, result) = unpack("t.tar", &tar_symlink("a/b/link", "../c"));
+        result.unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(dir.path().join("out/a/b/link")).unwrap(),
+            Path::new("../c")
+        );
+    }
+
+    #[test]
+    fn a_zip_entry_that_escapes_is_refused() {
+        for (label, bytes) in [
+            ("parent", zip_with("../evil", None)),
+            ("absolute", zip_with("/tmp/evil", None)),
+            ("absolute symlink", zip_with("link", Some("/etc"))),
+            ("symlink out", zip_with("a/link", Some("../../evil"))),
+        ] {
+            let (dir, result) = unpack("t.zip", &bytes);
+            let err = result.expect_err(label);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{label}: {err}");
+            assert!(!dir.path().join("evil").exists(), "{label} wrote outside");
+        }
+    }
+
+    #[test]
+    fn corrupt_and_unknown_archives_fail() {
+        let (_dir, result) = unpack("t.tar.gz", b"not gzip at all");
+        assert!(result.is_err());
+        let (_dir, result) = unpack("t.zip", b"not a zip");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// The AXL surface: `ctx.std.archive.extract` unpacks by name, takes
+    /// `format` for a name that does not say, and raises `std.io.Error`.
+    #[test]
+    fn extract_is_reachable_from_axl() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("t.tgz"), gzip(&sample_tar())).unwrap();
+        fs::write(dir.path().join("download"), gzip(&sample_tar())).unwrap();
+        let at = |p: &str| serde_json::to_string(dir.path().join(p).to_str().unwrap()).unwrap();
+        let exit = crate::test::eval(&format!(
+            r##"
+def _impl(ctx):
+    ctx.std.archive.extract(archive = {tgz}, output = {a})
+    if ctx.std.fs.read_to_string({a} + "/bin/tool") != "#!/bin/sh\n":
+        fail("by name")
+    ctx.std.archive.extract(archive = {download}, output = {b}, format = "tar.gz")
+    if not ctx.std.fs.metadata({b} + "/bin/tool").executable:
+        fail("by format")
+    err, _ = catch(ctx.std.archive.extract, archive = {download}, output = {c}, types = [std.io.Error])
+    if err == None or err.kind != "invalid_input":
+        fail("no format: got %r" % err)
+    return 0
+
+Test = task(implementation = _impl)
+"##,
+            tgz = at("t.tgz"),
+            download = at("download"),
+            a = at("a"),
+            b = at("b"),
+            c = at("c"),
+        ))
+        .run_task(0)
+        .expect("run_task");
+        assert_eq!(exit, Some(0));
+    }
+}

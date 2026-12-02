@@ -48,6 +48,7 @@ rust_library(
         "@crates//:libc",
         "@crates//:liquid",
         "@crates//:liquid-core",
+        "@crates//:lzma-rs",
         "@crates//:md-5",
         "@crates//:minijinja",
         "@crates//:nix",
@@ -82,6 +83,7 @@ rust_library(
         "@crates//:uuid",
         "@crates//:wasmi",
         "@crates//:wasmi_wasi",
+        "@crates//:zip",
         "@crates//:zstd",
     ] + select({
         "@platforms//os:macos": [

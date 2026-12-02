@@ -817,6 +817,18 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         Ok(NoneType)
     }
 
+    /// Sets the modification time of `path`, a file or a directory, to now,
+    /// as `touch` does, so that whatever ages entries by it (`aspect gc`) sees
+    /// it used. Fails if `path` does not exist: it creates nothing.
+    fn touch<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] path: values::StringValue,
+    ) -> anyhow::Result<NoneType> {
+        let file = io(fs::File::open(path.as_str()))?;
+        io(file.set_modified(std::time::SystemTime::now()))?;
+        Ok(NoneType)
+    }
+
     // NB: Don't add deprecated soft_link (https://doc.rust-lang.org/std/fs/fn.soft_link.html);
     // instead add std.os.unix.fs.symlink to follow Rust's convention of not adding
     // os specific function to non-os specific std lib location.
@@ -1385,6 +1397,47 @@ def _impl(ctx):
 
 Test = task(implementation = _impl)
 "#,
+        ))
+        .run_task(0)
+        .expect("run_task");
+        assert_eq!(exit, Some(0));
+    }
+
+    /// `touch` moves a file's and a directory's modification time to now,
+    /// and refuses a path that is not there rather than creating it.
+    #[test]
+    fn touch_marks_a_file_and_a_directory_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        let sub = dir.path().join("d");
+        fs::write(&file, "x").unwrap();
+        fs::create_dir(&sub).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        for path in [&file, &sub] {
+            fs::File::open(path).unwrap().set_modified(old).unwrap();
+        }
+        let at = |p: &std::path::Path| serde_json::to_string(p.to_str().unwrap()).unwrap();
+        let exit = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    fs = ctx.std.fs
+    for path in ({file}, {sub}):
+        before = fs.metadata(path).modified
+        fs.touch(path)
+        if fs.metadata(path).modified - before < 29 * 24 * 3600 * 1000000:
+            fail("not touched: " + path)
+    err, _ = catch(fs.touch, {gone}, types = [std.io.Error])
+    if err == None or err.kind != "not_found":
+        fail("missing: got %r" % err)
+    if fs.exists({gone}):
+        fail("touch created a file")
+    return 0
+
+Test = task(implementation = _impl)
+"#,
+            file = at(&file),
+            sub = at(&sub),
+            gone = at(&dir.path().join("gone")),
         ))
         .run_task(0)
         .expect("run_task");

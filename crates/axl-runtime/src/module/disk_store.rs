@@ -67,20 +67,24 @@ impl Processor {
     }
 }
 
+/// The CLI's cache folder: `${ASPECT_CLI_CACHE}` when that is set and
+/// non-empty (CI runners point it at a mount the warming archive includes, so
+/// what is cached there survives runner reboots), else
+/// `${cache_dir()}/aspect`.
+pub fn cli_cache_dir() -> PathBuf {
+    match std::env::var("ASPECT_CLI_CACHE") {
+        Ok(val) if !val.is_empty() => PathBuf::from(val),
+        _ => cache_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("aspect"),
+    }
+}
+
 impl DiskStore {
-    /// The store for `repo_root` under the CLI cache:
-    /// `${ASPECT_CLI_CACHE}/axl` when that is set and non-empty — CI runners
-    /// point it at a mount the warming archive includes, so the deps survive
-    /// runner reboots — else `${cache_dir()}/aspect/axl`.
+    /// The store for `repo_root` under the CLI cache: `axl` in
+    /// [`cli_cache_dir`].
     pub fn new(repo_root: PathBuf) -> Self {
-        let cache_root = match std::env::var("ASPECT_CLI_CACHE") {
-            Ok(val) if !val.is_empty() => PathBuf::from(val).join("axl"),
-            _ => cache_dir()
-                .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join("aspect")
-                .join("axl"),
-        };
-        Self::with_cache_root(repo_root, cache_root)
+        Self::with_cache_root(repo_root, cli_cache_dir().join("axl"))
     }
 
     /// The store for `repo_root` under `cache_root`.
