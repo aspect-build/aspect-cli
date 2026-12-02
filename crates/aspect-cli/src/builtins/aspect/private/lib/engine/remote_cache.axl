@@ -75,6 +75,7 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
     action digest `key` (`file_key`, `manifest_key`), or None; `put(key, value)` stores one when `upload`.
     `failed()` says whether the cache was turned off by an error."""
     target = http_uri(uri)
+
     # `written`: blobs this run already stored; most results are the same
     # few blobs (`[]`, `1`).
     state = {"broken": False, "clients": None, "written": {}}
