@@ -170,8 +170,8 @@ and underlined where colour is shown, and `https://` URLs are underlined.
 
     def config(ctx: ConfigContext):
         # Collapse your build's own noise, and drop what nobody reads.
-        ctx.features[Console].args.collapse = [r"^WARNING: .* is deprecated"]
-        ctx.features[Console].args.drop = [r"^DEBUG: .*rules_python"]
+        ctx.features[Console].args.collapse_matches = [r"^WARNING: .* is deprecated"]
+        ctx.features[Console].args.drop_matches = [r"^DEBUG: .*rules_python"]
         # Leave out a default stage by name.
         ctx.features[Console].args.disable = ["relativize_paths"]
         # Repeat up to 20 errors at the end, rather than 10.
@@ -258,8 +258,8 @@ def _console_impl(ctx: FeatureContext):
     got = default_stages(
         profile = profile,
         disable = ctx.args.disable,
-        collapse = ctx.args.collapse,
-        drop = ctx.args.drop,
+        collapse = ctx.args.collapse_matches,
+        drop = ctx.args.drop_matches,
         recap_max = ctx.args.recap_max,
         root = lambda: ctx.std.env.bazel_root_dir(),
         cwd = lambda: ctx.std.env.current_dir(),
@@ -453,10 +453,10 @@ Console = feature(
             default = RECAP_MAX,
             description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history show` has all, for a task that keeps a history).",
         ),
-        "collapse": args.string_list(
+        "collapse_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches collapse into the first of them, whatever their severity. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",
         ),
-        "drop": args.string_list(
+        "drop_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches are hidden, with the indented lines under them. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",
         ),
     } | task_template_args("silent", "verdict"),

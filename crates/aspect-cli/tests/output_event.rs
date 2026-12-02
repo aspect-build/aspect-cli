@@ -420,7 +420,10 @@ fn an_agent_gets_the_agent_profile() {
 /// the defaults still apply.
 #[test]
 fn a_bad_console_setting_warns_instead_of_failing() {
-    let (_dir, stderr) = noisy_build(&["--console:disable=bogus", "--console:drop=("], &[]);
+    let (_dir, stderr) = noisy_build(
+        &["--console:disable=bogus", "--console:drop-matches=("],
+        &[],
+    );
     assert!(
         stderr.contains("unknown console stage \"bogus\" is ignored"),
         "{stderr}"
@@ -480,7 +483,7 @@ fn tips_and_drops_follow_their_settings() {
     let (_dir, stderr) = noisy_build(
         &[
             "--tips:silence=server-crash",
-            "--console:drop=indicated that a canonical",
+            "--console:drop-matches=indicated that a canonical",
         ],
         &[],
     );
