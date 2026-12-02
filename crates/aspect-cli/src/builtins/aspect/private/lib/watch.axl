@@ -122,26 +122,24 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
 _TICK_MS = 100
 
-def _run(run_cycle):
-    """Run one rerun and return what it returns. Ctrl-C can land while the
-    rerun starts Bazel, which then raises `BazelSpawnCancelled` rather than
-    returning a cancelled build; that is dropped (None returned), and `loop`
-    ends the session as it would between reruns, with the result before it.
-    Any other failure raises unchanged. A session's first run is not run
-    through this: a Ctrl-C as it starts Bazel ends the task as it ends one
-    without `--watch`."""
-    _err, result = catch(run_cycle, types = [BazelSpawnCancelled])
-    return result
+def _run(run_cycle) -> None:
+    """Run one cycle. Ctrl-C can land while the cycle starts Bazel, which
+    then raises `BazelSpawnCancelled` rather than returning a cancelled
+    build; that is dropped, and `loop` ends the session as it would between
+    cycles, with the result before it. Any other failure raises unchanged.
+    A session's first run is not run through this: a Ctrl-C as it starts
+    Bazel ends the task as it ends one without `--watch`."""
+    catch(run_cycle, types = [BazelSpawnCancelled])
 
 def _rerun(ph, fresh, run):
-    """Run one rerun of a session whose results live in `ph.data` (a
+    """Run one cycle of a session whose results live in `ph.data` (a
     `phases.new` handle): `fresh()` swaps in fresh data, then `run()` runs,
     and what it returns is returned. When Ctrl-C stops it as it starts Bazel
     (`BazelSpawnCancelled`), the last run's data is put back before the
-    error is raised on (and `_run` drops it), so the session's surfaces close
-    on what that run found rather than on a run that never started. A rerun
-    whose first attempt ran and whose retry Ctrl-C stopped so also closes on
-    the run before's data and result."""
+    error is raised on (for `_run`, or `run --watch`'s own loop, to drop), so
+    the session's surfaces close on what that run found rather than on a run
+    that never started. A cycle whose first attempt ran and whose retry
+    Ctrl-C stopped so also closes on the run before's data and result."""
     prior = dict(ph.data)
     fresh()
     err, got = catch(run, types = [BazelSpawnCancelled])

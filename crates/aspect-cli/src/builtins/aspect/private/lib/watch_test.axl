@@ -79,6 +79,28 @@ def _test_a_session_ends_with_its_last_runs_result(ctx):
     _eq("no rerun: the first run's", _looped(ctx, [], last = 2), 2)
     _eq("no result at all", _looped(ctx, []), 0)
 
+def _phases(data):
+    """A `phases.new` handle's `data` and `reset`, as `watch.rerun` uses them."""
+
+    def reset(fresh):
+        data.clear()
+        data.update(fresh)
+
+    return struct(data = data, reset = reset)
+
+def _test_a_rerun_runs_on_fresh_data_and_puts_it_back_when_cancelled(_ctx):
+    ph = _phases({"run": 1})
+    _eq("its result", watch.rerun(ph, lambda: ph.reset({"run": 2}), lambda: ph.data["run"]), 2)
+    _eq("its data kept", ph.data, {"run": 2})
+
+    err, _ = catch(watch.rerun, ph, lambda: ph.reset({"run": 3}), _cancelled_spawn)
+    _eq("a cancelled start raised on", str(err), "bazel build did not start: the task was cancelled")
+    _eq("the run before's data put back", ph.data, {"run": 2})
+
+    err, _ = catch(watch.rerun, ph, lambda: ph.reset({"run": 4}), _failing_cycle)
+    _eq("any other failure raised on", str(err), "not a cancel")
+    _eq("its data kept as it failed", ph.data, {"run": 4})
+
 def _test_bazel_symlink_ignores_follow_resolved_prefix(_ctx):
     ignores = watch.ignores("/repo/my-workspace", "links/%workspace%-")
     _eq("custom bin symlink", "/repo/my-workspace/links/my-workspace-bin" in ignores, True)
@@ -140,6 +162,7 @@ _UNIT_TESTS = [
     _test_workspace_ignore_files_filter_events,
     _test_repo_patterns_only_match_directories,
     _test_a_session_ends_with_its_last_runs_result,
+    _test_a_rerun_runs_on_fresh_data_and_puts_it_back_when_cancelled,
 ]
 
 def _test_impl(ctx):

@@ -213,13 +213,12 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
 
     def on_batch(batch):
         cycle[0] += 1
-        ph.reset(init_data())
         detector.begin_build()
         supervisor.build_started()
 
         # Ctrl-C as the rebuild starts Bazel ends the session as one between
-        # rebuilds does.
-        cancelled, build_result = catch(lambda: _build_once(
+        # rebuilds does, its surfaces closing on the build before's data.
+        cancelled, build_result = catch(lambda: watch.rerun(ph, lambda: ph.reset(init_data()), lambda: _build_once(
             ctx,
             ph,
             target,
@@ -234,7 +233,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
             ),
             "Rebuilding %s" % target,
             execution_log_path = detector.execution_log_path,
-        ), types = [BazelSpawnCancelled])
+        )), types = [BazelSpawnCancelled])
         if cancelled:
             return
         build_status = build_result.status

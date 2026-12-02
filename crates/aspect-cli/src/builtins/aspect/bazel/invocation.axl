@@ -59,12 +59,12 @@ load("../private/lib/text.axl", "join_url")
 BazelSpawnCancelled = error.type(traceback = False)
 
 def start_bazel(ctx, what: str, start):
-    """What `start()`, a call that starts Bazel, returns. Ctrl-C while Bazel
-    starts fails that call (its server-info query is interrupted) rather than
-    returning a cancelled build; that failure is raised as
-    `BazelSpawnCancelled` naming `what`, which a `--watch` rerun drops
-    (`watch.axl`) and which otherwise ends the task cancelled. Any other
-    failure raises unchanged."""
+    """Call `start()`, which starts Bazel, and return its result. Ctrl-C
+    while Bazel starts fails that call (its server-info query is
+    interrupted) rather than returning a cancelled build; that failure is
+    raised as `BazelSpawnCancelled` naming `what`, which a `--watch` rerun
+    drops and which otherwise ends the task cancelled. Any other failure
+    raises unchanged."""
     err, got = catch(start)
     if err:
         if ctx.cancellation.root.cancelled:
