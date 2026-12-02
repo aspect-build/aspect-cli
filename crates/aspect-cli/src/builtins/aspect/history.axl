@@ -24,17 +24,16 @@ process is gone without writing its end), how long it took, the workspace
 runs a newer CLI recorded are counted on stderr. `show` gives one run
 whole, found by its ID, or the start of one, in any workspace (a start
 several IDs share is refused, naming them): its command line, where it ran
-(the directory, and the git branch and commit), each Bazel invocation with
-its counts and its failures, each with the logs the history kept for it,
-or when its files were removed (a task keeps the files of its newest 10
-builds), and the folder holding the run's files, or when a prune removed
-them.
+(the directory, and the git branch and commit), each Bazel invocation by
+its number with its counts and its failures, each with the logs the
+history kept for it, the older ones a task dropped as one line (a task
+keeps its newest 10 builds), and the folder holding the run's files, or
+when a prune removed them.
 `--output=json` prints the records as `task.json` has them, redacted, times
-in UTC, for a script: a build has the pid of the Bazel server it ran on
-where one was read before it started (`server_pid`), and one whose files
-the task removed has `files_removed` and no `build_events`, its failures'
-`logs` still naming the files that went. Both print only that: no header
-or verdict line around it.
+in UTC, for a script: a build has its `number` and the pid of the Bazel
+server it ran on where one was read before it started (`server_pid`), and
+the builds a task dropped are summed up in `dropped`. Both print only that:
+no header or verdict line around it.
 
 `browse` is the Dashboard's History screen on a full screen of its own
 (`feature/dashboard/history.axl`): the default listing's runs, in this

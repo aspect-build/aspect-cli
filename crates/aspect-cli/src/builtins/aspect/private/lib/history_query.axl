@@ -168,7 +168,7 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
       command line after the program, redacted, as typed (an alias as
       such), `args` (those after the task's), `command` (all of it, from
       `aspect`), and `patterns`, its builds' target patterns, each once, in
-      order;
+      order, those of the builds it dropped first;
     - `name`, the invocation's own name (`--task:name`, else a generated
       one);
     - `outcome`, `outcome_text`, `exit_code`, `cancelled`, `conclusion` and
@@ -176,7 +176,9 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
     - `started` (UTC), `started_ms`, `ended_ms`, `duration_ms` (so far, for
       a run still going), `took` (`…` after it while it runs), `age_ms`;
     - `counts`: `builds` (its Bazel invocations), `targets_built`,
-      `targets_failed`, `tests_passed` and `tests_failed` over them;
+      `targets_failed`, `tests_passed` and `tests_failed` over them, the
+      builds the task dropped from its record, keeping only its newest
+      (its `dropped`), counted in;
     - `links` (results pages, each a `label` and a `url`);
     - `branch`, `commit` and `dirty` (None where not told); `cwd`;
       `workspace`, its Aspect workspace's root, the history's key
@@ -185,14 +187,16 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
       in (the record's `workspace`, else its `cwd`); `sub`, that Bazel
       workspace under the Aspect one ("" for the same, or one outside it);
       `repo`;
-    - `builds` (whether it started Bazel), `dir`, `evicted` (its files
+    - `builds` (whether it started Bazel), `dropped` (its record's, None
+      for none), `dir`, `evicted` (its files
       pruned) and `evicted_ms` (when, None for files kept)."""
     word = outcome(record)
     words = record.get("argv", [])[1:]
     typed = task_name(record)
     args = words[len([w for w in typed.split(" ") if w]):]
+    dropped = record.get("dropped") or None
     patterns = []
-    for build in record.get("bazel", []) or []:
+    for build in [dropped or {}] + (record.get("bazel", []) or []):
         for p in build.get("patterns", []) or []:
             if type(p) == "string" and p not in patterns:
                 patterns.append(p)
@@ -205,6 +209,8 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
     bazel_workspace = record.get("workspace") or record.get("cwd", "")
     git = record.get("git") or {}
     summaries = [b.get("summary") or {} for b in record.get("bazel", []) or []]
+    dropped_builds = (dropped or {}).get("builds") or 0
+    counted = summaries + ([dropped] if dropped else [])
     folder = (folders or {}).get(_folder(record.get("dir", ""))) or {}
     workspace = folder.get("root") or bazel_workspace
     return {
@@ -229,11 +235,11 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
         "took": shown,
         "age_ms": now_ms - started_ms if started_ms != None else None,
         "counts": {
-            "builds": len(summaries),
-            "targets_built": _total(summaries, "targets_built"),
-            "targets_failed": _total(summaries, "targets_failed"),
-            "tests_passed": _total(summaries, "tests_passed"),
-            "tests_failed": _total(summaries, "tests_failed"),
+            "builds": len(summaries) + dropped_builds,
+            "targets_built": _total(counted, "targets_built"),
+            "targets_failed": _total(counted, "targets_failed"),
+            "tests_passed": _total(counted, "tests_passed"),
+            "tests_failed": _total(counted, "tests_failed"),
         },
         "links": [{"label": l.get("label", ""), "url": l.get("url", "")} for l in record.get("links", []) or []],
         "branch": git.get("branch"),
@@ -245,7 +251,8 @@ def row(record: dict, now_ms: int, folders: dict | None = None) -> dict:
         "bazel_workspace": bazel_workspace,
         "sub": _under(bazel_workspace, workspace) or "",
         "repo": folder.get("repo"),
-        "builds": bool(record.get("bazel")),
+        "builds": bool(record.get("bazel")) or dropped_builds > 0,
+        "dropped": dropped,
         "dir": record.get("dir", ""),
         "evicted": bool(record.get("evicted")),
         "evicted_ms": stamp_ms(record.get("evicted") or "") if record.get("evicted") else None,

@@ -3120,6 +3120,27 @@ def _impl(ctx: TaskContext) -> int:
     on_key(many_builds, ">", 10)
     _eq("> the next", picked_build(many_builds), 1)
 
+    # A long session keeps only its newest builds (`builds_kept`): the
+    # older ones are counted as earlier and in a picked build's number, and
+    # a build picked stays picked as older ones go.
+    long = _screen(ctx, ["x"], building = True, task = "lint", builds_kept = 2)
+    for i in range(5):
+        new_build(long, i * 1000)
+        fold_build(long, i * 1000 + 500)
+    long["building"] = False
+    _eq("the newest kept, the rest counted", (len(long["builds"]), long["builds_dropped"]), (2, 3))
+    rows = _visible(render(long, 100, 24)).split("\n")
+    _eq("counted as earlier above the kept rows", (rows[1].strip(), rows[2].startswith(" "), rows[3].startswith(" ")), ("+3 earlier", True, True))
+    long["tab"] = "metrics"
+    _eq("numbered as the history numbers it", crumbs(long), ["5 of 5"])
+    new_build(long, 9000)
+    long["building"] = True
+    on_key(long, "<", 10)
+    _eq("an older build picked while the next runs", crumbs(long), ["5 of 6"])
+    fold_build(long, 9500)
+    long["building"] = False
+    _eq("still picked once that one folds", (crumbs(long), long["builds_dropped"]), (["5 of 6"], 4))
+
     # An older build picked: the links row and the left pane, both click
     # targets, are its own (its results pages, its slowest), never the
     # newest's; no running actions of the newest's beside them.

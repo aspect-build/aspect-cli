@@ -7,10 +7,10 @@
 //! again as each Bazel invocation ends, and once more when the task ends,
 //! each time whole, through a temp file renamed over it, so a reader never
 //! sees half of one. Like everything in the entry it is readable by its user
-//! alone (`0600`). A Bazel invocation whose folder the task removed, to keep
-//! only its newest ones' files, stays listed, with when (`files_removed`);
-//! its logs' paths stay, naming files that are gone
-//! ([`BazelRecord::note_files_removed`]).
+//! alone (`0600`). A task that runs Bazel again and again (`--watch`) keeps
+//! only its newest Bazel invocations: one whose folder it removes leaves the
+//! record as it goes, counted in what was dropped ([`DroppedBuilds`]), so
+//! the record stays as small over hours as over minutes.
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -31,6 +31,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -106,9 +107,13 @@ pub struct TaskRecord {
     /// Results pages and the like (`ctx.std.history.link`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
-    /// Each Bazel invocation, in order.
+    /// Each Bazel invocation kept, in order (see [`dropped`](Self::dropped)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bazel: Vec<BazelRecord>,
+    /// The Bazel invocations dropped from [`bazel`](Self::bazel), the task
+    /// keeping only its newest ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<DroppedBuilds>,
     /// When a prune removed the entry's other files, RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evicted: Option<String>,
@@ -144,6 +149,11 @@ pub struct Link {
 /// One Bazel invocation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BazelRecord {
+    /// Its place among the task's Bazel invocations, from 1: the `n` of
+    /// `Bazel <n>` wherever one is shown, counting those dropped, so it is
+    /// not its index in the record.
+    #[serde(default)]
+    pub number: u32,
     /// The Bazel command (`build`, `test`).
     pub command: String,
     pub patterns: Vec<String>,
@@ -172,24 +182,93 @@ pub struct BazelRecord {
     /// `history::trim_builds`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_pid: Option<u32>,
-    /// When its folder was given up, RFC 3339, noted just before it is
-    /// removed: the task keeps only its newest Bazel invocations' folders
-    /// (see `history::trim_builds`). Unlike the run's own
-    /// [`evicted`](TaskRecord::evicted), which drops every log's path, its
-    /// logs' paths stay, naming files that are gone, so a reader can tell a
-    /// log removed from one never kept, and must check this before opening
-    /// one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files_removed: Option<String>,
+}
+
+/// The most target patterns [`DroppedBuilds::patterns`] keeps.
+const DROPPED_PATTERNS: usize = 20;
+
+/// The Bazel invocations a task dropped from its record, keeping only its
+/// newest ones (see `history::trim_builds`), as one: enough for the run's
+/// counts and the line that stands for them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DroppedBuilds {
+    /// How many.
+    pub builds: u32,
+    /// The lowest of their [`numbers`](BazelRecord::number).
+    pub first: u32,
+    /// The highest of their numbers.
+    pub last: u32,
+    /// When the first of them started, RFC 3339.
+    pub started: String,
+    /// How many ended other than with exit code 0: non-zero, by a signal,
+    /// or never got going.
+    pub failed: u32,
+    /// Their summaries' targets built, added up.
+    pub targets_built: u64,
+    /// Their summaries' targets failed, added up.
+    pub targets_failed: u64,
+    /// Their summaries' tests passed, added up.
+    pub tests_passed: u64,
+    /// Their summaries' tests failed, added up.
+    pub tests_failed: u64,
+    /// The target patterns they ran, each once, the first
+    /// [`DROPPED_PATTERNS`] of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<String>,
+    /// Their folders (`bazel/<n>`, by `n`) not yet seen gone: dropped first,
+    /// then removed, so one the process left behind is still known. The
+    /// history's own bookkeeping: not handed out to readers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removing: Vec<u32>,
+}
+
+impl DroppedBuilds {
+    /// Count `b` in, its folder numbered `folder` among those removing.
+    fn add(&mut self, b: &BazelRecord, folder: Option<u32>) {
+        if self.builds == 0 || b.number < self.first {
+            self.first = b.number;
+            self.started = b.started.clone();
+        }
+        self.last = self.last.max(b.number);
+        self.builds += 1;
+        let failed = match b.exit_code {
+            Some(code) => code != 0,
+            None => b.ended.is_some() || !b.error.is_empty(),
+        };
+        if failed {
+            self.failed += 1;
+        }
+        if let Some(s) = &b.summary {
+            self.add_summary(s);
+        }
+        for p in &b.patterns {
+            if self.patterns.len() < DROPPED_PATTERNS && !self.patterns.contains(p) {
+                self.patterns.push(p.clone());
+            }
+        }
+        if let Some(n) = folder
+            && !self.removing.contains(&n)
+        {
+            self.removing.push(n);
+        }
+    }
+
+    /// Add the counts of `s`, a dropped build's summary, in.
+    fn add_summary(&mut self, s: &Summary) {
+        self.targets_built += s.targets_built;
+        self.targets_failed += s.targets_failed;
+        self.tests_passed += s.tests_passed;
+        self.tests_failed += s.tests_failed;
+    }
+
+    /// Whether the build numbered `number`, not in the record, is among
+    /// these.
+    fn holds(&self, number: u32) -> bool {
+        self.first <= number && number <= self.last
+    }
 }
 
 impl BazelRecord {
-    /// Note its files removed at `at`, its logs' paths kept (see
-    /// [`files_removed`](Self::files_removed)).
-    pub fn note_files_removed(&mut self, at: SystemTime) {
-        self.files_removed = Some(timestamp(at));
-    }
-
     /// Drop its failures' logs' paths, whose files are gone.
     fn drop_logs(&mut self) {
         if let Some(s) = self.summary.as_mut() {
@@ -201,13 +280,34 @@ impl BazelRecord {
 }
 
 impl TaskRecord {
+    /// How many Bazel invocations the task ran, those dropped included: the
+    /// number of the last one.
+    pub fn builds_run(&self) -> u32 {
+        self.dropped.as_ref().map_or(0, |d| d.builds) + self.bazel.len() as u32
+    }
+
+    /// Drop the Bazel invocation numbered `number` from the record into
+    /// [`dropped`](Self::dropped), its folder, numbered `folder`, among
+    /// those to remove. Whether it was there.
+    pub fn drop_build(&mut self, number: u32, folder: Option<u32>) -> bool {
+        let Some(i) = self.bazel.iter().position(|b| b.number == number) else {
+            return false;
+        };
+        let b = self.bazel.remove(i);
+        self.dropped.get_or_insert_default().add(&b, folder);
+        true
+    }
+
     /// Forget the run's files: the command line redacted (as
-    /// [`redacted`](Self::redacted) shows it), the logs' paths dropped, the
-    /// time noted.
+    /// [`redacted`](Self::redacted) shows it), the logs' paths dropped, no
+    /// dropped build's folder left being removed, the time noted.
     pub fn evict(&mut self, at: SystemTime) {
         self.redact();
         for b in &mut self.bazel {
             b.drop_logs();
+        }
+        if let Some(d) = self.dropped.as_mut() {
+            d.removing.clear();
         }
         self.evicted = Some(timestamp(at));
     }
@@ -531,20 +631,17 @@ impl RecordFile {
         }
     }
 
-    /// Change the record and write it, or, if it cannot be written, take
-    /// the change back out of the record kept (`undo`) and say why. The
-    /// change, its write and its undoing hold the entry's lock and the
-    /// record throughout, so no other write carries it to disk meanwhile.
-    pub fn try_update(
-        &self,
-        f: impl FnOnce(&mut TaskRecord),
-        undo: impl FnOnce(&mut TaskRecord),
-    ) -> io::Result<()> {
+    /// Change the record and write it, or, if it cannot be written, put
+    /// the record kept back as it was and say why. The change, its write
+    /// and its undoing hold the entry's lock and the record throughout, so
+    /// no other write carries it to disk meanwhile.
+    pub fn try_update(&self, f: impl FnOnce(&mut TaskRecord)) -> io::Result<()> {
         with_entry_lock(self.dir(), || {
             let mut record = self.record.lock().unwrap();
+            let before = record.clone();
             f(&mut record);
             self.save_locked(&mut record)
-                .inspect_err(|_| undo(&mut record))
+                .inspect_err(|_| *record = before)
         })
     }
 
@@ -556,7 +653,9 @@ impl RecordFile {
     /// The task's end: how long it ran (`duration`, its closing line's,
     /// which leaves out the screen held for its reader; `ended` is the start
     /// and that), how it ended (its error and closing line with any URL's
-    /// credentials stripped), the git details if they have come.
+    /// credentials stripped), the git details if they have come. Of the
+    /// dropped builds' folders still being removed
+    /// ([`DroppedBuilds::removing`]), those already gone are forgotten.
     pub fn end(
         &self,
         duration: Duration,
@@ -585,6 +684,11 @@ impl RecordFile {
             r.cancelled = cancelled;
             if git.is_some() {
                 r.git = git;
+            }
+            if let Some(d) = r.dropped.as_mut() {
+                let entry = self.dir();
+                d.removing
+                    .retain(|&n| fs::symlink_metadata(super::history::bazel_dir(entry, n)).is_ok());
             }
         });
     }
@@ -781,7 +885,9 @@ fn read_git_with(root: &Path, tx: &mpsc::Sender<GitPart>, git: impl Fn() -> Comm
 #[derive(Debug)]
 pub struct BazelSlot {
     file: Arc<RecordFile>,
-    index: usize,
+    /// Its [`number`](BazelRecord::number): its record is found by it, its
+    /// place in the list changing as older ones are dropped.
+    number: u32,
     /// Its history folder, where the kept logs' indexes are.
     folder: Option<PathBuf>,
     /// The reader of its summary, joined once its stream is over.
@@ -789,22 +895,34 @@ pub struct BazelSlot {
     /// The sink keeping its logs, whose indexes the summary's failures are
     /// matched with: joined first.
     keep: Mutex<Option<JoinHandle<bazel::fanout::SinkOutcome>>>,
+    /// Whether [`summarize`](Self::summarize) has begun, or the build
+    /// [`failed`](Self::failed) to get going: no other call writes anything.
+    summarized: AtomicBool,
 }
 
 impl BazelSlot {
+    /// Add `record` to the record, numbered next.
     pub fn new(file: Arc<RecordFile>, record: BazelRecord, folder: Option<PathBuf>) -> Arc<Self> {
-        let mut index = 0;
+        let mut number = 0;
         file.update(|r| {
-            index = r.bazel.len();
-            r.bazel.push(record);
+            number = r.builds_run() + 1;
+            r.bazel.push(BazelRecord { number, ..record });
         });
         Arc::new(Self {
             file,
-            index,
+            number,
             folder,
             tally: Mutex::new(None),
             keep: Mutex::new(None),
+            summarized: AtomicBool::new(false),
         })
+    }
+
+    /// Whether [`summarize`](Self::summarize) has begun, or the build
+    /// [`failed`](Self::failed) to get going: no later call to either
+    /// writes anything, so the task need not hold the slot for its end.
+    pub fn is_summarized(&self) -> bool {
+        self.summarized.load(Ordering::SeqCst)
     }
 
     /// The sink keeping its logs, to join before matching failures with them.
@@ -821,7 +939,7 @@ impl BazelSlot {
     pub fn exited(&self, exit_code: Option<i32>, sink_invocation_id: String) {
         let now = timestamp(SystemTime::now());
         self.file.update(|r| {
-            if let Some(b) = r.bazel.get_mut(self.index)
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number)
                 && b.ended.is_none()
             {
                 b.ended = Some(now);
@@ -831,11 +949,13 @@ impl BazelSlot {
         });
     }
 
-    /// It failed to get going, for `reason`, and its client was stopped.
+    /// It failed to get going, for `reason`, and its client was stopped: no
+    /// summary will come.
     pub fn failed(&self, reason: &str) {
+        self.summarized.store(true, Ordering::SeqCst);
         let now = timestamp(SystemTime::now());
         self.file.update(|r| {
-            if let Some(b) = r.bazel.get_mut(self.index) {
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
                 b.ended = Some(now);
                 b.error = reason.to_owned();
             }
@@ -843,9 +963,10 @@ impl BazelSlot {
     }
 
     /// Its stream is over: the keep sink joined, then the summary, its
-    /// failures given the logs the history kept. With `only_if_done`, a
-    /// summary or a keep sink still at work is left (the task is ending
-    /// without waiting for the build).
+    /// failures given the logs the history kept; a build dropped from the
+    /// record meanwhile has its counts added to the dropped ones'. With
+    /// `only_if_done`, a summary or a keep sink still at work is left (the
+    /// task is ending without waiting for the build).
     pub fn summarize(&self, only_if_done: bool) {
         let mut tally = self.tally.lock().unwrap();
         let mut keep = self.keep.lock().unwrap();
@@ -855,6 +976,7 @@ impl BazelSlot {
         {
             return;
         }
+        self.summarized.store(true, Ordering::SeqCst);
         if let Some(keep) = keep.take() {
             let _ = keep.join();
         }
@@ -867,8 +989,10 @@ impl BazelSlot {
             attach_logs(&mut summary, folder);
         }
         self.file.update(|r| {
-            if let Some(b) = r.bazel.get_mut(self.index) {
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
                 b.summary = Some(summary);
+            } else if let Some(d) = r.dropped.as_mut().filter(|d| d.holds(self.number)) {
+                d.add_summary(&summary);
             }
         });
     }
@@ -1326,10 +1450,23 @@ mod tests {
                 }),
                 ..Default::default()
             }],
+            dropped: Some(DroppedBuilds {
+                builds: 1,
+                removing: vec![3],
+                ..Default::default()
+            }),
             ..Default::default()
         };
         record.evict(SystemTime::UNIX_EPOCH);
         assert!(record.argv_redacted && record.argv[1].contains("REDACTED"));
+        assert_eq!(
+            record
+                .dropped
+                .as_ref()
+                .map(|d| (d.builds, d.removing.len())),
+            Some((1, 0)),
+            "no dropped build's folder left being removed"
+        );
         assert!(
             record.bazel[0].summary.as_ref().unwrap().failures[0]
                 .logs

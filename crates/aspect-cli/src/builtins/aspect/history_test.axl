@@ -143,28 +143,38 @@ def _test_show_lines(_ctx):
     if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)
 
-    # The record keeps a removed build's logs' paths: a log it kept is said
-    # removed, its path not shown; a test's never kept, not kept still.
-    removed = dict(record["bazel"][0], files_removed = "2026-11-21T16:00:00.000Z")
-    removed["summary"] = dict(removed["summary"], failures = removed["summary"]["failures"] + [{"kind": "action", "label": "//a:two", "detail": "Genrule", "logs": ["bazel/1/actions/x.stdout", "bazel/1/actions/x.stderr"]}])
-    trimmed_record = dict(record, bazel = [removed] + record["bazel"][1:])
-    trimmed = "\n".join(show_lines(trimmed_record, 0, indexed = lambda build: fail("read the index of a build whose files went"), builds_kept = 10)) + "\n"
+    # A long task's dropped builds stand as one line before the rest, which
+    # go by their own numbers, the text after them lined up past the widest;
+    # the run's counts take the dropped ones in.
+    first = dict(record["bazel"][0], number = 15)
+    long = dict(record, bazel = [first, {"number": 16, "command": "test", "patterns": [], "ended": "y"}], dropped = {
+        "builds": 14,
+        "first": 1,
+        "last": 14,
+        "failed": 3,
+        "targets_built": 5,
+        "tests_failed": 2,
+        "patterns": ["//old/..."],
+    })
+    text = "\n".join(show_lines(long, 0, builds_kept = 10)) + "\n"
     for want in [
-        "Bazel 1   build //... · exit 1\n          files removed 2026-11-21 16:00:00 +00:00: a task keeps the files of its newest 10 builds\n          targets 3 built",
-        "✗ //a:b  Genrule\n              log removed with this build's files\n",
-        "~ //t:flaky  attempt 1  flaky, passed on a later attempt\n              test log removed with this build's files\n",
-        "✗ //t:fail  attempt 1\n              test log not kept in the history\n",
-        "✗ //a:two  Genrule\n              logs removed with this build's files\n",
-        "Bazel 2   test · ended by a signal\nBazel 3",
-        "Files     /h/20261121T153939143Z-0123\n",
+        "Builds    16 · targets 8 built, 1 failed · tests 0 passed, 2 failed\n",
+        "Bazel 1-14 dropped (14 builds, 3 failed): a task keeps its newest 10 builds\nBazel 15   build //... · exit 1\n           targets 3 built",
+        "           ✗ //a:b  Genrule\n               /h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr\n",
+        "Bazel 16   test · ended by a signal\n",
     ]:
-        if want not in trimmed:
-            fail("show_lines: a build whose files went, %r missing from:\n%s" % (want, trimmed))
-    if "bazel/1/" in trimmed:
-        fail("show_lines: a removed log's path shown:\n" + trimmed)
-    unnumbered = "\n".join(show_lines(trimmed_record, 0))
-    if "files removed 2026-11-21 16:00:00 +00:00: a task keeps the files of only its newest builds\n" not in unnumbered:
-        fail("show_lines: without builds_kept, why unnumbered:\n" + unnumbered)
+        if want not in text:
+            fail("show_lines: a long task's builds, %r missing from:\n%s" % (want, text))
+    _eq("a dropped build's patterns are the run's", _row(bazel = long["bazel"], dropped = long["dropped"])["patterns"], ["//old/...", "//..."])
+    one = "\n".join(show_lines(dict(long, dropped = dict(long["dropped"], builds = 1, first = 3, last = 3, failed = 0))))
+    if "Bazel 3   dropped (1 build): a task keeps only its newest builds\n" not in one + "\n":
+        fail("show_lines: one dropped build, unnumbered why:\n" + one)
+    apart = "\n".join(show_lines(dict(long, dropped = dict(long["dropped"], builds = 12, last = 13)), 0, builds_kept = 10)) + "\n"
+    if "Builds    14 · " not in apart or "\n12 builds dropped, up to Bazel 13 (3 failed): a task keeps its newest 10 builds\nBazel 15  " not in apart:
+        fail("show_lines: dropped builds with one kept among them, no range:\n" + apart)
+    wide = "\n".join(show_lines(dict(long, bazel = [dict(first, number = 1000)]), 0)) + "\n"
+    if "Bazel 1000 build //... · exit 1\n           targets 3 built" not in wide:
+        fail("show_lines: a four-digit build's text lines up:\n" + wide)
 
 def _args(**kw):
     """`aspect history list`'s args, its defaults under `kw`."""
