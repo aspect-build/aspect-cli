@@ -617,6 +617,10 @@ jobs:
       - name: AXL suites
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # No Dash0 export from the ~100 short CLI runs here: each would pay
+          # an exporter flush as it exits, for traces of test suites.
+          DASH0_ENDPOINT: ""
+          DASH0_TOKEN: ""
         run: ./tools/run-axl-suites.sh "$LAUNCHER" "$SHARD"
   # `aspect worktree` end to end: sessions that stop and resume, subagents,
   # moved and re-cloned clones, and the refusals that protect work — the flows
