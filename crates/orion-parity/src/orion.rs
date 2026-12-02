@@ -46,8 +46,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bazel_starlark::{Buildtools, IntoProfile};
-use orion_axl::{ExtensionRef, LanguageSpec};
-use orion_core::{Index, Mode, Options, Recursive};
+use orion_axl::ExtensionRef;
+use orion_core::{Index, Loaded, Mode, Options, Recursive};
 
 use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput, EngineOutput};
@@ -188,7 +188,7 @@ const CORE_FLAGS: &[(&str, Arity)] = &[
 /// The engine; it caches loaded languages by language set.
 pub struct OrionEngine {
     orion_dir: PathBuf,
-    loaded: Mutex<BTreeMap<Vec<String>, Arc<Vec<LanguageSpec>>>>,
+    loaded: Mutex<BTreeMap<Vec<String>, Arc<Loaded>>>,
     jobs: usize,
     extract_cache: Option<Arc<orion_extract::Cache>>,
     name: &'static str,
@@ -256,15 +256,13 @@ impl OrionEngine {
         &self,
         names: &[String],
         module: Option<&CaseModule>,
-    ) -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
-        let load = |refs: &[ExtensionRef]| -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
-            Ok(Arc::new(
-                orion_axl::load(refs)?
-                    .languages
-                    .into_iter()
-                    .map(|l| l.spec)
-                    .collect(),
-            ))
+    ) -> anyhow::Result<Arc<Loaded>> {
+        let load = |refs: &[ExtensionRef]| -> anyhow::Result<Arc<Loaded>> {
+            let extensions = orion_axl::load(refs)?;
+            Ok(Arc::new(Loaded {
+                specs: extensions.languages.into_iter().map(|l| l.spec).collect(),
+                files: extensions.files,
+            }))
         };
         if let Some(module) = module {
             let mut refs = self.refs(names);
@@ -274,12 +272,12 @@ impl OrionEngine {
         if let Some(l) = self.loaded.lock().unwrap().get(names) {
             return Ok(l.clone());
         }
-        let specs = load(&self.refs(names))?;
+        let loaded = load(&self.refs(names))?;
         self.loaded
             .lock()
             .unwrap()
-            .insert(names.to_vec(), specs.clone());
-        Ok(specs)
+            .insert(names.to_vec(), loaded.clone());
+        Ok(loaded)
     }
 }
 
@@ -470,12 +468,10 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
     Ok(o)
 }
 
-impl Engine for OrionEngine {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
+impl OrionEngine {
+    /// The languages and options the case `input` runs with, or the output
+    /// of a case that cannot run.
+    pub fn prepare(&self, input: &EngineInput<'_>) -> Result<(Arc<Loaded>, Options), EngineOutput> {
         let failure = |message: String| EngineOutput {
             exit_code: 1,
             stderr: format!("gazelle: {message}\n"),
@@ -483,7 +479,9 @@ impl Engine for OrionEngine {
         };
         let options = match options(input) {
             Ok(o) => o,
-            Err(ArgError(e)) => return failure(format!("{e}\nTry -help for more information.")),
+            Err(ArgError(e)) => {
+                return Err(failure(format!("{e}\nTry -help for more information.")));
+            }
         };
         let mut options = Options {
             jobs: self.jobs,
@@ -510,17 +508,17 @@ impl Engine for OrionEngine {
             }
         }
         let loading = orion_axl::timing::stage("load");
-        let specs = case_module(input).and_then(|m| self.languages(&names, m.as_ref()));
+        let loaded = case_module(input).and_then(|m| self.languages(&names, m.as_ref()));
         drop(loading);
-        let specs = match specs {
+        let loaded = match loaded {
             Ok(s) => s,
-            Err(e) => return failure(format!("{e:#}")),
+            Err(e) => return Err(failure(format!("{e:#}"))),
         };
         if input.reference == "gazelle-v2" {
             let loaded: Vec<(&str, &str)> = names
                 .iter()
                 .filter(|n| LANGUAGES.iter().any(|(l, ..)| l == n))
-                .zip(specs.iter())
+                .zip(loaded.specs.iter())
                 .map(|(n, spec)| (n.as_str(), spec.name.as_str()))
                 .collect();
             options.langs = if options.langs.is_empty() {
@@ -544,10 +542,25 @@ impl Engine for OrionEngine {
                     .collect()
             };
         }
+        Ok((loaded, options))
+    }
+}
+
+impl Engine for OrionEngine {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
+        let (loaded, options) = match self.prepare(input) {
+            Ok(p) => p,
+            Err(out) => return out,
+        };
+        let specs = &loaded.specs;
         let (generated, out) = match input.oracle {
-            Oracle::Tree => (BTreeMap::new(), orion_core::run(&specs, &options)),
+            Oracle::Tree => (BTreeMap::new(), orion_core::run(specs, &options)),
             Oracle::GeneratedRules => {
-                let (rendered, out) = orion_core::run::generate_rules(&specs, &options);
+                let (rendered, out) = orion_core::run::generate_rules(specs, &options);
                 let rendered = rendered
                     .into_iter()
                     .map(|(dir, text)| (dir, String::from_utf8_lossy(&text).into_owned()))

@@ -41,6 +41,10 @@
 //! merge into, and, when resolving, `resolve` directive overrides and the
 //! index.
 //!
+//! A cycle of a watch session ([`crate::watch`]) runs the driver the same
+//! way, each stage reusing a directory's result of the previous cycle when
+//! what it was computed from is the same (the `memo` module).
+//!
 //! What directories say is collected per directory and reported in the
 //! order Gazelle reports it, whatever order directories ran in: each
 //! directory's messages in visit order, then the walk's, then configuration's
@@ -81,6 +85,11 @@ use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file
 use crate::pool;
 use crate::rule::{File, KindInfo, Load, Rule, expr_from_value, generic_kind};
 use crate::walk::{self, DirCache, Visit, WalkConfig, WalkMode, Walker};
+
+mod memo;
+
+pub(crate) use memo::{Changed, Memo, Tables};
+use memo::{Read, Rec};
 
 /// What a run printed and how it ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -294,7 +303,8 @@ pub fn generate_rules(
         session.extract(&ids)?;
         Ok(ids)
     });
-    let mut state = session.state.into_inner().unwrap();
+    let Session { base, state, .. } = session;
+    let mut state = state.into_inner().unwrap();
     match walked {
         Err(message) => {
             state.rep.line(&message);
@@ -310,9 +320,9 @@ pub fn generate_rules(
                 }
             }
             render_generated(
-                &session.run,
-                &session.root_config,
-                session.threads,
+                &base.run,
+                &base.root_config,
+                base.threads,
                 &mut state,
                 &ids,
                 &mut rendered,
@@ -320,6 +330,49 @@ pub fn generate_rules(
         }
     }
     (rendered, state.rep.output())
+}
+
+/// Sets up the runs of a watch session, or returns the output of a run
+/// that cannot run.
+pub(crate) fn setup(specs: &[LanguageSpec], options: &Options) -> Result<Arc<Base>, Output> {
+    match Base::new(specs, options, false) {
+        Ok(base) => Ok(Arc::new(base)),
+        Err((mut rep, message)) => {
+            rep.line(&message);
+            rep.failed = true;
+            Err(rep.output())
+        }
+    }
+}
+
+/// What one cycle of a watch session did.
+pub(crate) struct CycleRun {
+    pub output: Output,
+    /// The cycle's results, for the next cycle.
+    pub tables: Tables,
+    /// How many directories the cycle updates.
+    pub updated: usize,
+    /// The updated directories generated anew.
+    pub regenerated: Vec<String>,
+    /// The files written, relative to the root, with their content.
+    pub written: Vec<(String, Vec<u8>)>,
+}
+
+/// Runs the driver once over setup `base`, reusing the previous cycle's
+/// results that `memo` holds.
+pub(crate) fn cycle(base: &Arc<Base>, memo: Memo) -> CycleRun {
+    let session = Arc::new(Session::with(base.clone(), Some(memo)));
+    let result = orion_axl::driver::run(session.clone(), &base.options.driver);
+    let output = session.finish(result);
+    let tables = session.memo.as_ref().map(Memo::take).unwrap_or_default();
+    let mut st = session.state();
+    CycleRun {
+        output,
+        tables,
+        updated: st.dirs.iter().filter(|d| d.visit.update).count(),
+        regenerated: std::mem::take(&mut st.regenerated),
+        written: std::mem::take(&mut st.written),
+    }
 }
 
 fn canonical(p: &Path, arg: &str) -> Result<PathBuf, String> {
@@ -502,6 +555,7 @@ fn sources(
 
 /// What generation left of an updated directory: its rules and its file
 /// after `fix` and `map_kind`.
+#[derive(Clone)]
 struct Generated {
     rules_gen: Vec<Rule>,
     empty: Vec<Rule>,
@@ -517,6 +571,7 @@ struct Generated {
 }
 
 /// An updated directory's merged state.
+#[derive(Clone)]
 struct Visited {
     rel: String,
     config: Arc<Config>,
@@ -535,7 +590,7 @@ struct Visited {
 struct Dir {
     visit: Visit<Config>,
     /// What generation reads of its sources, per language.
-    srcs: Vec<LangSources>,
+    srcs: Arc<Vec<LangSources>>,
     generated: Option<Generated>,
     visited: Option<Visited>,
     /// Messages to report when the walk's are.
@@ -545,6 +600,8 @@ struct Dir {
     /// The index records of the files languages provided here, indexed
     /// before the directory's rules.
     provided: Vec<Record>,
+    /// Its results in a cycle of a watch session.
+    entries: memo::Entries,
 }
 
 /// The run's shared, read-only state.
@@ -715,6 +772,7 @@ struct ConfigureHost {
     names: Arc<BTreeMap<String, String>>,
     files: Arc<RepoFiles>,
     lang: usize,
+    rec: Rec,
 }
 
 impl Host for ConfigureHost {
@@ -723,18 +781,22 @@ impl Host for ConfigureHost {
     }
 
     fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         self.files.extract(self.lang, key, path)
     }
 
     fn has_file(&self, path: &str) -> Result<bool, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         Ok(self.files.has_file(path))
     }
 
     fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
         self.files.list_dir(rel)
     }
 
     fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         self.files.read_build_file(path)
     }
 }
@@ -749,6 +811,7 @@ struct GenerateHost {
     kinds: Vec<Arc<KindInfo>>,
     alias_map: BTreeMap<String, String>,
     kind_map: BTreeMap<String, MappedKind>,
+    rec: Rec,
 }
 
 impl Host for GenerateHost {
@@ -779,10 +842,12 @@ impl Host for GenerateHost {
     }
 
     fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         self.files.extract(self.lang, key, path)
     }
 
     fn has_file(&self, path: &str) -> Result<bool, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         Ok(self.files.has_file(path))
     }
 
@@ -798,14 +863,17 @@ impl Host for GenerateHost {
     }
 
     fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
         Ok(self.files.dir(rel))
     }
 
     fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
         self.files.list_dir(rel)
     }
 
     fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         self.files.read_build_file(path)
     }
 }
@@ -820,6 +888,7 @@ struct RuleHost {
     index: Option<Arc<RuleIndex>>,
     from: Label,
     lang: String,
+    rec: Rec,
 }
 
 impl Host for RuleHost {
@@ -842,19 +911,15 @@ impl Host for RuleHost {
         let Some(index) = &self.index else {
             return Err("ctx.find is available only in resolve".to_owned());
         };
-        let spec = ImportSpec {
+        let found = find_in(index, lang, imp, provider, &self.from);
+        memo::note_lookup(&self.rec, || memo::Lookup {
             lang: lang.to_owned(),
             imp: imp.to_owned(),
-        };
-        Ok(index
-            .find(&spec, provider)
-            .into_iter()
-            .map(|r| Found {
-                self_import: r.is_self_import(&self.from),
-                label: r.label.to_string(),
-                embeds: r.embeds.iter().map(Label::to_string).collect(),
-            })
-            .collect())
+            provider: provider.to_owned(),
+            from: self.from.clone(),
+            found: found.clone(),
+        });
+        Ok(found)
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
@@ -868,20 +933,41 @@ impl Host for RuleHost {
     }
 
     fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         self.files.extract(self.lang_index, key, path)
     }
 
     fn has_file(&self, path: &str) -> Result<bool, String> {
+        memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         Ok(self.files.has_file(path))
     }
 
     fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
+        memo::note(&self.rec, || Read::Dir(memo::rel_path(rel)));
         Ok(self.files.dir(rel))
     }
 }
 
+/// The rules of `index` language `provider` indexed that provide `imp` of
+/// language `lang`, as `ctx.find` answers a callback resolving `from`.
+fn find_in(index: &RuleIndex, lang: &str, imp: &str, provider: &str, from: &Label) -> Vec<Found> {
+    let spec = ImportSpec {
+        lang: lang.to_owned(),
+        imp: imp.to_owned(),
+    };
+    index
+        .find(&spec, provider)
+        .into_iter()
+        .map(|r| Found {
+            self_import: r.is_self_import(from),
+            label: r.label.to_string(),
+            embeds: r.embeds.iter().map(Label::to_string).collect(),
+        })
+        .collect()
+}
+
 /// What generation reads of a directory's sources for one language.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LangSources {
     /// The files each source group claims.
     groups: Vec<(String, Vec<String>)>,
@@ -1009,10 +1095,15 @@ struct State {
     patch: String,
     /// Why the run could not go on.
     fatal: Option<String>,
+    /// The updated directories generated anew rather than carried over from
+    /// the previous cycle.
+    regenerated: Vec<String>,
+    /// The files written, relative to the root, with what was written.
+    written: Vec<(String, Vec<u8>)>,
 }
 
-/// One run: its read-only setup and its state.
-struct Session {
+/// A run's read-only setup, which the cycles of a watch session share.
+pub(crate) struct Base {
     run: Run,
     options: Options,
     work_dir: PathBuf,
@@ -1024,7 +1115,71 @@ struct Session {
     /// Every directive a reader knows; see [`Languages::known_directives`].
     known: BTreeMap<String, bool>,
     extract_cache: Arc<Cache>,
+    /// The directories to update, relative to the root.
+    rels: Vec<String>,
+    /// The directory listings, shared with `run.files`.
+    dir_cache: DirCache,
+    /// What setting up logged, which every run reports first.
+    setup_log: Vec<String>,
+}
+
+impl Base {
+    /// The repository root.
+    pub(crate) fn root(&self) -> &Path {
+        &self.run.root
+    }
+
+    /// The directory listings.
+    pub(crate) fn dir_cache(&self) -> &DirCache {
+        &self.dir_cache
+    }
+
+    /// The extraction cache.
+    pub(crate) fn extract_cache(&self) -> &Cache {
+        &self.extract_cache
+    }
+
+    /// Whether a change of `rel`, relative to the root, changes the setup
+    /// itself: `rel` is `MODULE.bazel`, `REPO.bazel`, `.bazelignore`, a
+    /// WORKSPACE file or the repository configuration file, or one of the
+    /// directories to update or a directory above one.
+    pub(crate) fn changes_setup(&self, rel: &str) -> bool {
+        const FILES: &[&str] = &[
+            "MODULE.bazel",
+            "REPO.bazel",
+            ".bazelignore",
+            "WORKSPACE",
+            "WORKSPACE.bazel",
+        ];
+        let repo_config = match &self.options.repo_config {
+            Some(p) => self.work_dir.join(p),
+            None => config::workspace_file(&self.run.root),
+        };
+        FILES.contains(&rel)
+            || repo_config
+                .strip_prefix(&self.run.root)
+                .is_ok_and(|p| p == Path::new(rel))
+            || self
+                .rels
+                .iter()
+                .any(|d| d == rel || d.strip_prefix(rel).is_some_and(|r| r.starts_with('/')))
+    }
+}
+
+/// One run: its setup, the previous cycle's results when it is a cycle of a
+/// watch session, and its state.
+struct Session {
+    base: Arc<Base>,
+    memo: Option<memo::Memo>,
     state: Mutex<State>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Base;
+
+    fn deref(&self) -> &Base {
+        &self.base
+    }
 }
 
 impl Session {
@@ -1035,6 +1190,50 @@ impl Session {
         options: &Options,
         render: bool,
     ) -> Result<Session, (Reporter, String)> {
+        let base = Base::new(specs, options, render)?;
+        Ok(Session::with(Arc::new(base), None))
+    }
+
+    /// A run with setup `base`, reusing what `memo` holds of the previous
+    /// cycle's results.
+    fn with(base: Arc<Base>, memo: Option<memo::Memo>) -> Session {
+        let mut rep = Reporter::new(&base.options);
+        for l in &base.setup_log {
+            rep.report(Event::Log(l.clone()));
+        }
+        let walker = Walker::new(base.dir_cache.clone(), &base.rels);
+        Session {
+            base,
+            memo,
+            state: Mutex::new(State {
+                rep,
+                walker,
+                dirs: Vec::new(),
+                configured: Vec::new(),
+                lang_of: BTreeMap::new(),
+                config_events: Vec::new(),
+                walk_errors: Vec::new(),
+                walk_log: Vec::new(),
+                reported_dirs: 0,
+                index: RuleIndex::default(),
+                finished: None,
+                patch: String::new(),
+                fatal: None,
+                regenerated: Vec::new(),
+                written: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl Base {
+    /// Sets a run up, or returns why it cannot run with what was reported
+    /// so far.
+    fn new(
+        specs: &[LanguageSpec],
+        options: &Options,
+        render: bool,
+    ) -> Result<Base, (Reporter, String)> {
         let mut rep = Reporter::new(options);
         macro_rules! check {
             ($e:expr) => {
@@ -1116,8 +1315,8 @@ impl Session {
             &options.build_file_names,
             &mut setup_log,
         ));
-        for l in setup_log {
-            rep.report(Event::Log(l));
+        for l in &setup_log {
+            rep.report(Event::Log(l.clone()));
         }
         let flags: Vec<Directive> = options
             .flag_directives
@@ -1179,7 +1378,7 @@ impl Session {
             None => config::workspace_file(&root),
         };
         let repos = check!(crate::repos::load(&repo_config, &options.profile));
-        Ok(Session {
+        Ok(Base {
             run: Run {
                 langs,
                 files,
@@ -1205,24 +1404,14 @@ impl Session {
             root_lang,
             known,
             extract_cache,
-            state: Mutex::new(State {
-                rep,
-                walker: Walker::new(cache, &rels),
-                dirs: Vec::new(),
-                configured: Vec::new(),
-                lang_of: BTreeMap::new(),
-                config_events: Vec::new(),
-                walk_errors: Vec::new(),
-                walk_log: Vec::new(),
-                reported_dirs: 0,
-                index: RuleIndex::default(),
-                finished: None,
-                patch: String::new(),
-                fatal: None,
-            }),
+            rels,
+            dir_cache: cache,
+            setup_log,
         })
     }
+}
 
+impl Session {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
@@ -1253,6 +1442,23 @@ impl Session {
         Ok((c, errs))
     }
 
+    /// Fills `d`'s own fields from the entries it carries over from the
+    /// previous cycle, for a stage that computes anew.
+    fn materialize(d: &mut Dir) {
+        let e = &mut d.entries;
+        if !e.carried {
+            return;
+        }
+        e.carried = false;
+        if let Some(r) = &e.resolved {
+            d.visited = Some(r.visited.clone());
+        } else if let Some(m) = &e.merged {
+            d.visited = Some(m.visited.clone());
+        } else if let Some(g) = &e.generated {
+            d.generated = g.generated.clone();
+        }
+    }
+
     /// Adds what a walk found to the state, returning the new directories.
     fn add_walked(&self, st: &mut State, walked: walk::WalkResult<Config>) -> Vec<DirInfo> {
         st.walk_errors.extend(walked.errors);
@@ -1267,12 +1473,13 @@ impl Session {
             });
             st.dirs.push(Dir {
                 visit,
-                srcs: Vec::new(),
+                srcs: Arc::default(),
                 generated: None,
                 visited: None,
                 events: Vec::new(),
                 walk_errors: Vec::new(),
                 provided: Vec::new(),
+                entries: memo::Entries::default(),
             });
         }
         out
@@ -1446,14 +1653,35 @@ impl Pipeline for Session {
                     Parent::Done(p) => p,
                     Parent::Batch(p) => &done[*p].get().expect("a parent is configured first").0,
                 };
-                configure_languages(
-                    &self.run,
-                    &batch[i],
-                    files[i].file.as_ref(),
-                    &files[i].walk.valid_build_file_names,
-                    parent,
-                    worker,
-                )
+                let Some(memo) = &self.memo else {
+                    return configure_languages(
+                        &self.run,
+                        &batch[i],
+                        files[i].file.as_ref(),
+                        &files[i].walk.valid_build_file_names,
+                        parent,
+                        worker,
+                        &None,
+                    );
+                };
+                let entry = match memo.configured(&batch[i], &files[i], parent) {
+                    Some(e) => e,
+                    None => {
+                        let rec: Rec = Some(Arc::default());
+                        let out = configure_languages(
+                            &self.run,
+                            &batch[i],
+                            files[i].file.as_ref(),
+                            &files[i].walk.valid_build_file_names,
+                            parent,
+                            worker,
+                            &rec,
+                        );
+                        memo.configure_entry(&files[i], parent, &rec, out)
+                    }
+                };
+                memo.keep_configure(&batch[i], entry.clone());
+                entry.out.clone()
             },
         );
         let mut st = self.state();
@@ -1482,9 +1710,50 @@ impl Pipeline for Session {
     fn extract(&self, dirs: &[usize]) -> Result<(), String> {
         let _timed = orion_axl::timing::stage("extract");
         let mut st = self.state();
-        let visits: Vec<&Visit<Config>> = dirs.iter().map(|&i| &st.dirs[i].visit).collect();
+        let enabled = |c: &Config| -> Vec<bool> {
+            self.run
+                .langs
+                .langs
+                .iter()
+                .map(|l| c.lang_enabled(&l.spec.name))
+                .collect()
+        };
+        let mut todo = Vec::with_capacity(dirs.len());
+        for &i in dirs {
+            let d = &st.dirs[i];
+            let carried = self.memo.as_ref().and_then(|m| {
+                m.extracted(&d.visit.rel, &d.visit.infos, &enabled(&d.visit.config))
+                    .filter(|_| d.visit.update)
+            });
+            match carried {
+                Some(e) => {
+                    self.memo
+                        .as_ref()
+                        .unwrap()
+                        .keep_extract_entry(&d.visit.rel, e.clone());
+                    let d = &mut st.dirs[i];
+                    d.srcs = e.srcs.clone();
+                    d.events.extend(e.events.iter().cloned());
+                }
+                None => todo.push(i),
+            }
+        }
+        let visits: Vec<&Visit<Config>> = todo.iter().map(|&i| &st.dirs[i].visit).collect();
         let (srcs, events) = extract_sources(&self.run, &visits, self.threads, &self.extract_cache);
-        for ((&i, s), e) in dirs.iter().zip(srcs).zip(events) {
+        for ((&i, s), e) in todo.iter().zip(srcs).zip(events) {
+            let s = Arc::new(s);
+            if let Some(m) = &self.memo
+                && st.dirs[i].visit.update
+            {
+                let d = &st.dirs[i];
+                m.keep_extract(
+                    &d.visit.rel,
+                    &d.visit.infos,
+                    enabled(&d.visit.config),
+                    s.clone(),
+                    e.clone(),
+                );
+            }
             st.dirs[i].srcs = s;
             st.dirs[i].events.extend(e);
         }
@@ -1531,35 +1800,89 @@ impl Pipeline for Session {
             }
         }
         let n_langs = self.run.langs.langs.len();
-        let outs: Vec<GenOut> = pool::run(
+        type Out = (GenOut, Option<Arc<memo::GenerateEntry>>, bool);
+        let outs: Vec<Out> = pool::run(
             ids.len(),
             &deps,
             self.threads,
-            &|k, done: &[OnceLock<GenOut>], worker: &mut Worker| {
+            &|k, done: &[OnceLock<Out>], worker: &mut Worker| {
                 let d = &all[ids[k]];
                 let children = deps[k].iter().map(|&j| {
                     done[j]
                         .get()
                         .expect("a child generates first")
+                        .0
                         .pending
                         .as_slice()
                 });
                 let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
-                let mut out = generate_dir(&self.run, &d.visit, &d.srcs, &contributions, worker);
+                let v = &d.visit;
+                let Some(memo) = &self.memo else {
+                    let mut out =
+                        generate_dir(&self.run, v, &d.srcs, &contributions, worker, &None);
+                    out.pending.extend(up);
+                    return (out, None, false);
+                };
+                let carried = memo.generated(
+                    &v.rel,
+                    &v.infos,
+                    &v.config,
+                    v.update,
+                    &d.srcs,
+                    &contributions,
+                );
+                let (mut out, entry, hit) = match carried {
+                    Some(e) => {
+                        let out = GenOut {
+                            events: e.events.clone(),
+                            walk_errors: e.walk_errors.clone(),
+                            generated: None,
+                            index_dirs: e.index_dirs.clone(),
+                            provided: e.provided.clone(),
+                            pending: e.pending.clone(),
+                        };
+                        (out, e, true)
+                    }
+                    None => {
+                        let rec: Rec = Some(Arc::default());
+                        let out = generate_dir(&self.run, v, &d.srcs, &contributions, worker, &rec);
+                        let e = memo.generate_entry(
+                            &v.infos,
+                            &v.config,
+                            v.update,
+                            &d.srcs,
+                            &contributions,
+                            &rec,
+                            &out,
+                        );
+                        (out, e, false)
+                    }
+                };
+                memo.keep_generate(&v.rel, entry.clone());
                 out.pending.extend(up);
-                out
+                (out, Some(entry), hit)
             },
         );
         let mut st = self.state();
         st.dirs = all;
         let mut requested = Vec::new();
         let mut seen = BTreeSet::new();
-        for (&i, out) in ids.iter().zip(outs) {
+        for (&i, (out, entry, hit)) in ids.iter().zip(outs) {
+            if !hit {
+                let rel = st.dirs[i].visit.rel.clone();
+                st.regenerated.push(rel);
+            }
             let d = &mut st.dirs[i];
             d.events.extend(out.events);
             d.walk_errors.extend(out.walk_errors);
             d.generated = out.generated;
             d.provided = out.provided;
+            d.entries = memo::Entries {
+                generated: entry,
+                merged: None,
+                resolved: None,
+                carried: hit,
+            };
             if d.visit.config.index_libraries {
                 for rel in out.index_dirs {
                     if seen.insert(rel.clone()) {
@@ -1574,11 +1897,33 @@ impl Pipeline for Session {
     fn merge(&self, dirs: &[usize]) -> Result<(), String> {
         let _timed = orion_axl::timing::stage("merge");
         let mut st = self.state();
-        let ids: Vec<usize> = dirs
-            .iter()
-            .copied()
-            .filter(|&i| st.dirs[i].generated.is_some())
-            .collect();
+        let mut ids: Vec<usize> = Vec::with_capacity(dirs.len());
+        for &i in dirs {
+            let d = &mut st.dirs[i];
+            if d.entries.carried && d.entries.merged.is_none() {
+                let g = d
+                    .entries
+                    .generated
+                    .clone()
+                    .expect("a carried directory has its generation");
+                if g.generated.is_none() {
+                    continue;
+                }
+                let memo = self.memo.as_ref().expect("carried in a watch cycle");
+                match memo.merged(&d.visit.rel, &g) {
+                    Some(m) => {
+                        memo.keep_merge_entry(&d.visit.rel, m.clone());
+                        d.events.extend(m.events.iter().cloned());
+                        d.entries.merged = Some(m);
+                        continue;
+                    }
+                    None => Session::materialize(d),
+                }
+            }
+            if d.generated.is_some() {
+                ids.push(i);
+            }
+        }
         let slots: Vec<Mutex<Option<Generated>>> = ids
             .iter()
             .map(|&i| Mutex::new(st.dirs[i].generated.take()))
@@ -1602,8 +1947,14 @@ impl Pipeline for Session {
         let mut st = self.state();
         st.dirs = all;
         for (&i, (visited, events)) in ids.iter().zip(outs) {
-            st.dirs[i].events.extend(events);
-            st.dirs[i].visited = Some(visited);
+            let d = &mut st.dirs[i];
+            if let Some(memo) = &self.memo
+                && let Some(g) = d.entries.generated.clone()
+            {
+                d.entries.merged = Some(memo.keep_merge(&d.visit.rel, g, &visited, events.clone()));
+            }
+            d.events.extend(events);
+            d.visited = Some(visited);
         }
         Ok(())
     }
@@ -1614,6 +1965,24 @@ impl Pipeline for Session {
         if st.finished.is_some() {
             return Err("run.index: the index is finished once resolution starts".to_owned());
         }
+        let mut carried: Vec<Option<Arc<memo::IndexEntry>>> = vec![None; dirs.len()];
+        if let Some(memo) = &self.memo {
+            for (k, &i) in dirs.iter().enumerate() {
+                let d = &mut st.dirs[i];
+                let v = &d.visit;
+                carried[k] = memo.indexed(
+                    &v.rel,
+                    &v.infos,
+                    &v.config,
+                    v.update,
+                    &d.entries.generated,
+                    &d.entries.merged,
+                );
+                if carried[k].is_none() {
+                    Session::materialize(d);
+                }
+            }
+        }
         let all = std::mem::take(&mut st.dirs);
         drop(st);
         let no_deps = vec![Vec::new(); dirs.len()];
@@ -1622,7 +1991,30 @@ impl Pipeline for Session {
             &no_deps,
             self.threads,
             &|k, _: &[OnceLock<(Vec<Record>, Vec<Event>)>], worker: &mut Worker| {
-                index_dir(&self.run, &all[dirs[k]], worker)
+                let d = &all[dirs[k]];
+                let Some(memo) = &self.memo else {
+                    return index_dir(&self.run, d, worker, &None);
+                };
+                let v = &d.visit;
+                let entry = match &carried[k] {
+                    Some(e) => e.clone(),
+                    None => {
+                        let rec: Rec = Some(Arc::default());
+                        let (records, events) = index_dir(&self.run, d, worker, &rec);
+                        memo.index_entry(
+                            &v.infos,
+                            &v.config,
+                            v.update,
+                            &d.entries.generated,
+                            &d.entries.merged,
+                            &rec,
+                            &records,
+                            &events,
+                        )
+                    }
+                };
+                memo.keep_index(&v.rel, entry.clone());
+                (entry.records.clone(), entry.events.clone())
             },
         );
         let mut st = self.state();
@@ -1679,36 +2071,81 @@ impl Pipeline for Session {
                 ix
             }
         };
-        let ids: Vec<usize> = dirs
-            .iter()
-            .copied()
-            .filter(|&i| st.dirs[i].visited.is_some())
-            .collect();
+        let mut ids: Vec<usize> = Vec::with_capacity(dirs.len());
+        let mut carried: Vec<Option<Arc<memo::ResolveEntry>>> = Vec::with_capacity(dirs.len());
+        for &i in dirs {
+            let d = &mut st.dirs[i];
+            if d.entries.carried
+                && d.entries.resolved.is_none()
+                && let Some(m) = &d.entries.merged
+            {
+                let memo = self.memo.as_ref().expect("carried in a watch cycle");
+                match memo.resolved(&d.visit.rel, m, &index) {
+                    Some(r) => {
+                        ids.push(i);
+                        carried.push(Some(r));
+                        continue;
+                    }
+                    None => Session::materialize(d),
+                }
+            }
+            if d.visited.is_some() {
+                ids.push(i);
+                carried.push(None);
+            }
+        }
         let slots: Vec<Mutex<Option<Visited>>> = ids
             .iter()
             .map(|&i| Mutex::new(st.dirs[i].visited.take()))
             .collect();
+        let merged: Vec<Option<Arc<memo::MergeEntry>>> = ids
+            .iter()
+            .map(|&i| st.dirs[i].entries.merged.clone())
+            .collect();
         drop(st);
+        type Out = (Option<Visited>, Vec<Event>, Option<Arc<memo::ResolveEntry>>);
         let no_deps = vec![Vec::new(); ids.len()];
-        let outs: Vec<(Visited, Vec<Event>)> = pool::run(
+        let outs: Vec<Out> = pool::run(
             ids.len(),
             &no_deps,
             self.threads,
-            &|k, _: &[OnceLock<(Visited, Vec<Event>)>], worker: &mut Worker| {
+            &|k, _: &[OnceLock<Out>], worker: &mut Worker| {
+                if let Some(r) = &carried[k] {
+                    return (None, r.events.clone(), Some(r.clone()));
+                }
                 let v = slots[k]
                     .lock()
                     .unwrap()
                     .take()
                     .expect("each directory resolves once");
-                resolve_dir(&self.run, &index, v, worker)
+                let (Some(memo), Some(m)) = (&self.memo, &merged[k]) else {
+                    let (v, events) = resolve_dir(&self.run, &index, v, worker, &None);
+                    return (Some(v), events, None);
+                };
+                let rec: Rec = Some(Arc::default());
+                let (v, events) = resolve_dir(&self.run, &index, v, worker, &rec);
+                let r = memo.keep_resolve(&v.rel, m.clone(), &rec, &v, &events);
+                (Some(v), events, Some(r))
             },
         );
         let mut st = self.state();
-        for (&i, (v, events)) in ids.iter().zip(outs) {
+        for (&i, (v, events, entry)) in ids.iter().zip(outs) {
             for e in events {
                 st.rep.report(e);
             }
-            st.dirs[i].visited = Some(v);
+            let d = &mut st.dirs[i];
+            if let Some(r) = entry {
+                if v.is_none() {
+                    self.memo
+                        .as_ref()
+                        .unwrap()
+                        .keep_resolve_entry(&d.visit.rel, r.clone());
+                }
+                d.entries.resolved = Some(r);
+            }
+            if v.is_some() {
+                d.visited = v;
+            }
         }
         Ok(())
     }
@@ -1724,7 +2161,21 @@ impl Pipeline for Session {
         let fixer = LoadFixer::new(&loads);
         let st = &mut *st;
         for &i in dirs {
-            let Some(v) = st.dirs[i].visited.as_mut() else {
+            let d = &mut st.dirs[i];
+            if d.entries.carried
+                && let Some(r) = &d.entries.resolved
+            {
+                let memo = self.memo.as_ref().expect("carried in a watch cycle");
+                match memo.emitted(&d.visit.rel, r) {
+                    Some(e) => {
+                        memo.keep_emit_entry(&d.visit.rel, e.clone());
+                        st.apply(e.emitted.clone());
+                        continue;
+                    }
+                    None => Session::materialize(d),
+                }
+            }
+            let Some(v) = d.visited.as_mut() else {
                 continue;
             };
             if v.mapped_kinds.is_empty() {
@@ -1732,15 +2183,27 @@ impl Pipeline for Session {
             } else {
                 LoadFixer::new(&apply_kind_mappings(&v.mapped_kinds, &loads)).fix(&mut v.file);
             }
-            if let Err(e) = emit(
-                &self.options,
-                &self.run.root,
-                &mut v.file,
-                &mut st.rep,
-                &mut st.patch,
-            ) {
-                st.rep.report(Event::error(e));
+            let emitted = emit(&self.options, &self.run.root, &mut v.file);
+            if let Some(memo) = &self.memo
+                && let Some(r) = &d.entries.resolved
+                && emitted.as_ref().is_ok_and(|e| e.wrote.is_none())
+            {
+                memo.keep_emit(&d.visit.rel, r.clone(), emitted.clone());
             }
+            if let Ok(Emission {
+                wrote: Some(content),
+                ..
+            }) = &emitted
+            {
+                let rel = v
+                    .file
+                    .path
+                    .strip_prefix(&self.run.root)
+                    .unwrap_or(&v.file.path);
+                st.written
+                    .push((rel.to_string_lossy().replace('\\', "/"), content.clone()));
+            }
+            st.apply(emitted);
         }
         if let Some(p) = &self.options.patch
             && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())
@@ -1767,10 +2230,21 @@ impl Pipeline for Session {
             .dirs
             .get(dir)
             .ok_or_else(|| format!("no directory {dir}"))?;
+        let e = &d.entries;
         let file = match (&d.visited, &d.generated) {
             (Some(v), _) => Some(&v.file),
             (None, Some(g)) => g.file.as_ref(),
-            (None, None) => d.visit.file.as_ref(),
+            (None, None) if e.carried => match (&e.resolved, &e.merged, &e.generated) {
+                (Some(r), _, _) => Some(&r.visited.file),
+                (None, Some(m), _) => Some(&m.visited.file),
+                (None, None, Some(g)) => g
+                    .generated
+                    .as_ref()
+                    .and_then(|g| g.file.as_ref())
+                    .or(d.visit.file()),
+                (None, None, None) => d.visit.file(),
+            },
+            (None, None) => d.visit.file(),
         };
         Ok(file.map(|f| build_file_view(f, &self.run.root)))
     }
@@ -1837,11 +2311,12 @@ fn render_generated(
             let out = generate_langs(
                 run,
                 &d.visit,
-                d.visit.file.as_ref(),
+                d.visit.file(),
                 &d.srcs,
                 &contributions,
                 worker,
                 &mut events,
+                &None,
             );
             up.extend(out.pending);
             if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
@@ -1880,7 +2355,8 @@ fn render_generated(
 }
 
 /// Each language's configuration of directory `rel`, from its parent's:
-/// typed directive values, then the `configure` callback.
+/// typed directive values, then the `configure` callback. What the callbacks
+/// read through their hosts goes to `rec`.
 fn configure_languages(
     run: &Run,
     rel: &str,
@@ -1888,6 +2364,7 @@ fn configure_languages(
     build_file_names: &[String],
     parent: &[Arc<LangConfig>],
     worker: &mut Worker,
+    rec: &Rec,
 ) -> (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>) {
     let mut events = Vec::new();
     let mut errs = Vec::new();
@@ -1917,6 +2394,7 @@ fn configure_languages(
                 names: run.apparent.clone(),
                 files: run.files.clone(),
                 lang: li,
+                rec: rec.clone(),
             }),
         };
         let data = match worker.configure(&lang.spec, &request) {
@@ -2027,7 +2505,9 @@ struct LangsOut {
 /// Runs each enabled language's `generate` in directory `v`, whose BUILD
 /// file is `file`, in run order, each seeing the rules the languages before
 /// it generated and marked empty, and its own `contributions` from
-/// directories below. Failures and what the callbacks said go to `events`.
+/// directories below. Failures and what the callbacks said go to `events`;
+/// what they read through their hosts to `rec`.
+#[allow(clippy::too_many_arguments)]
 fn generate_langs(
     run: &Run,
     v: &Visit<Config>,
@@ -2036,6 +2516,7 @@ fn generate_langs(
     contributions: &[Arc<Vec<Contribution>>],
     worker: &mut Worker,
     events: &mut Vec<Event>,
+    rec: &Rec,
 ) -> LangsOut {
     let c = &v.config;
     let langs = &run.langs;
@@ -2074,6 +2555,7 @@ fn generate_langs(
                 kinds: lang.kinds.clone(),
                 alias_map: c.alias_map.clone(),
                 kind_map: c.kind_map.clone(),
+                rec: rec.clone(),
             }),
         };
         match worker.generate(&lang.spec, &request) {
@@ -2142,13 +2624,15 @@ struct GenOut {
 }
 
 /// Fixes and generates updated directory `v` and applies `map_kind`;
-/// `contributions` are each language's from directories below.
+/// `contributions` are each language's from directories below. What the
+/// callbacks read through their hosts goes to `rec`.
 fn generate_dir(
     run: &Run,
     v: &Visit<Config>,
     srcs: &[LangSources],
     contributions: &[Arc<Vec<Contribution>>],
     worker: &mut Worker,
+    rec: &Rec,
 ) -> GenOut {
     let c = &v.config;
     let langs = &run.langs;
@@ -2160,7 +2644,7 @@ fn generate_dir(
         provided: Vec::new(),
         pending: Vec::new(),
     };
-    let mut file = v.file.clone();
+    let mut file = v.file().cloned();
     if let Some(f) = &mut file {
         fix_langs(run, v, f, worker, &mut out.events);
     }
@@ -2179,6 +2663,7 @@ fn generate_dir(
         contributions,
         worker,
         &mut out.events,
+        rec,
     );
     out.index_dirs = index_dirs;
     out.pending = pending;
@@ -2362,8 +2847,9 @@ fn kind_info_fn<'a>(
 
 /// The records of a directory's rules for the index: the merged rules of an
 /// updated directory, the rules as read of one only indexed, when its
-/// configuration indexes libraries.
-fn index_dir(run: &Run, d: &Dir, worker: &mut Worker) -> (Vec<Record>, Vec<Event>) {
+/// configuration indexes libraries. What the `imports` callbacks read
+/// through their hosts goes to `rec`.
+fn index_dir(run: &Run, d: &Dir, worker: &mut Worker, rec: &Rec) -> (Vec<Record>, Vec<Event>) {
     let v = &d.visit;
     let c = &v.config;
     let mut records = d.provided.clone();
@@ -2384,7 +2870,7 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker) -> (Vec<Record>, Vec<Event
             },
         )
     } else {
-        let Some(f) = &v.file else {
+        let Some(f) = v.file() else {
             return (records, events);
         };
         (
@@ -2406,6 +2892,7 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker) -> (Vec<Record>, Vec<Event
             worker,
             &mut records,
             &mut events,
+            rec,
         );
     }
     (records, events)
@@ -2427,6 +2914,7 @@ fn index_rule(
     worker: &mut Worker,
     records: &mut Vec<Record>,
     events: &mut Vec<Event>,
+    rec: &Rec,
 ) {
     let Some((li, inverse)) = state.resolver(&run.langs, r) else {
         return;
@@ -2471,6 +2959,7 @@ fn index_rule(
                 index: None,
                 from: label.clone(),
                 lang: lang.spec.name.clone(),
+                rec: rec.clone(),
             }),
         };
         match worker.imports(&lang.spec, &request) {
@@ -2526,12 +3015,14 @@ fn finders(langs: &Languages, c: &Config) -> Arc<Vec<Finder>> {
 /// Resolves directory `v`'s generated rules and merges their resolve
 /// attributes into its file. A rule is resolved by its language's `resolve`
 /// callback, or, when it holds placeholders and its language has none, by
-/// the AXL library's default chain.
+/// the AXL library's default chain. What the callbacks read through their
+/// hosts, index lookups included, goes to `rec`.
 fn resolve_dir(
     run: &Run,
     index: &Arc<RuleIndex>,
     mut v: Visited,
     worker: &mut Worker,
+    rec: &Rec,
 ) -> (Visited, Vec<Event>) {
     let mut events = Vec::new();
     let c = v.config.clone();
@@ -2572,6 +3063,7 @@ fn resolve_dir(
                 index: Some(index.clone()),
                 from: from.clone(),
                 lang: lang.spec.name.clone(),
+                rec: rec.clone(),
             }),
         };
         match worker.resolve(&lang.spec, &request) {
@@ -2620,25 +3112,48 @@ fn set_resolved(r: &mut Rule, key: &str, value: AttrValue) {
     }
 }
 
+/// What emitting a file printed, and what it wrote.
+#[derive(Debug, Clone, Default)]
+struct Emission {
+    stdout: Vec<u8>,
+    /// The diff, in diff mode with a patch file.
+    patch: String,
+    /// Whether the run fails for it: a diff that is not empty.
+    fail: bool,
+    /// The content written, in fix mode.
+    wrote: Option<Vec<u8>>,
+}
+
+impl State {
+    /// Reports what emitting a file printed, or why it failed.
+    fn apply(&mut self, emitted: Result<Emission, String>) {
+        match emitted {
+            Err(e) => self.rep.report(Event::error(e)),
+            Ok(e) => {
+                self.rep.stdout.extend_from_slice(&e.stdout);
+                self.patch.push_str(&e.patch);
+                if e.fail {
+                    self.rep.report(Event::Fail);
+                }
+            }
+        }
+    }
+}
+
 /// Writes, prints or diffs `f` as `options.mode` says.
-fn emit(
-    options: &Options,
-    root: &Path,
-    f: &mut File,
-    rep: &mut Reporter,
-    patch: &mut String,
-) -> Result<(), String> {
+fn emit(options: &Options, root: &Path, f: &mut File) -> Result<Emission, String> {
+    let mut out = Emission::default();
     let content = f.format();
     let old = f.content.clone().unwrap_or_default();
     match options.mode {
         Mode::Print => {
-            rep.stdout
+            out.stdout
                 .extend_from_slice(format!(">>> {}\n", f.path.display()).as_bytes());
-            rep.stdout.extend_from_slice(&content);
+            out.stdout.extend_from_slice(&content);
         }
         Mode::Fix => {
             if old == content {
-                return Ok(());
+                return Ok(out);
             }
             if let Some(parent) = f.path.parent() {
                 std::fs::create_dir_all(parent)
@@ -2646,16 +3161,17 @@ fn emit(
             }
             std::fs::write(&f.path, &content)
                 .map_err(|e| format!("open {}: {e}", f.path.display()))?;
-            f.content = Some(content);
             if options.print0 {
-                rep.stdout
+                out.stdout
                     .extend_from_slice(f.path.to_string_lossy().as_bytes());
-                rep.stdout.push(0);
+                out.stdout.push(0);
             }
+            out.wrote = Some(content.clone());
+            f.content = Some(content);
         }
         Mode::Diff => {
             if old == content {
-                return Ok(());
+                return Ok(out);
             }
             let rel = f
                 .path
@@ -2689,14 +3205,12 @@ fn emit(
                 3,
             );
             if options.patch.is_some() {
-                patch.push_str(&text);
+                out.patch.push_str(&text);
             } else {
-                rep.stdout.extend_from_slice(text.as_bytes());
+                out.stdout.extend_from_slice(text.as_bytes());
             }
-            if !diff::unified_diff(&a, &b, from, &rel, "", 3).is_empty() {
-                rep.report(Event::Fail);
-            }
+            out.fail = !diff::unified_diff(&a, &b, from, &rel, "", 3).is_empty();
         }
     }
-    Ok(())
+    Ok(out)
 }

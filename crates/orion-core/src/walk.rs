@@ -7,7 +7,10 @@
 //! `directive_file` directives expanded; and its [`WalkConfig`], its parent's
 //! plus its own `build_file_name`, `generation_mode`, `exclude`, `follow` and
 //! `ignore` directives. A symbolic link is followed only where `follow`
-//! says; otherwise it counts as a file.
+//! says; otherwise it counts as a file. A watch session keeps the cache
+//! across cycles and drops what changed paths reach
+//! ([`DirCache::invalidate`]); a listing listed again is a new [`DirInfo`],
+//! so its identity tells a cycle whether the directory changed.
 //!
 //! [`walk`] visits directories in Gazelle's order, configuring each before
 //! its subdirectories (pre-order) and recording a [`Visit`] for it after them
@@ -39,7 +42,7 @@ use crate::glob;
 use crate::rule::{File, match_build_file};
 
 /// What `.bazelignore` and `REPO.bazel` leave out of the walk.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IgnoreFilter {
     /// Paths from `.bazelignore`.
     paths: BTreeSet<String>,
@@ -174,7 +177,7 @@ pub fn parent(rel: &str) -> &str {
 }
 
 /// The walk's configuration of a directory.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkConfig {
     /// `generation_mode update_only`: directories without a BUILD file belong
     /// to their parent's package.
@@ -309,6 +312,11 @@ pub struct DirInfo {
     /// The BUILD file, or `None` when there is none or it does not load.
     pub file: Option<File>,
     pub walk: Arc<WalkConfig>,
+    /// The files outside the listing the entry read, relative to the
+    /// repository root: the `directive_file`s its BUILD file names.
+    pub deps: Vec<String>,
+    /// What listing it logged.
+    pub log: Vec<String>,
 }
 
 /// Each listed directory's information and the errors listing it gave, by
@@ -321,16 +329,15 @@ type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<String>)>;
 ///
 /// [`DirCache::prefetch`] lists whole subtrees on several threads ahead of
 /// the walk, which then finds each directory listed. What listing a
-/// directory logs is kept with it and goes to whoever gets it first, so the
-/// walk's messages come out as they would without the prefetch.
+/// directory logs is kept with it ([`DirInfo::log`]) and goes to everyone
+/// who gets it; the walk logs it the first time, so its messages come out as
+/// they would without the prefetch.
 #[derive(Clone)]
 pub struct DirCache {
     root: PathBuf,
     profile: Arc<bazel_starlark::Profile>,
     root_walk: Arc<WalkConfig>,
     entries: Arc<Mutex<Entries>>,
-    /// What prefetched listings logged, until a `get` takes it.
-    pending_log: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
     threads: usize,
 }
 
@@ -347,7 +354,6 @@ impl DirCache {
             profile: profile.into_profile(),
             root_walk,
             entries: Arc::default(),
-            pending_log: Arc::default(),
             threads: 1,
         }
     }
@@ -425,15 +431,14 @@ impl DirCache {
             }
         };
         let mut log = Vec::new();
-        let (info, errs) = self.load(rel, &parent_walk, &mut log).ok()?;
+        let (mut info, errs) = self.load(rel, &parent_walk, &mut log).ok()?;
+        info.log = log;
         let subdirs = info.subdirs.clone();
-        let mut entries = self.entries.lock().unwrap();
-        if !entries.contains_key(rel) {
-            entries.insert(rel.to_owned(), (Arc::new(info), errs));
-            if !log.is_empty() {
-                self.pending_log.lock().unwrap().insert(rel.to_owned(), log);
-            }
-        }
+        self.entries
+            .lock()
+            .unwrap()
+            .entry(rel.to_owned())
+            .or_insert_with(|| (Arc::new(info), errs));
         Some(subdirs)
     }
 
@@ -478,7 +483,8 @@ impl DirCache {
     }
 
     /// The directory `rel` and the errors listing it hit; its parent must have
-    /// been listed. `log` gets messages; an unknown generation mode is fatal.
+    /// been listed. `log` gets what listing it logged, whether it is listed
+    /// now or was before; an unknown generation mode is fatal.
     pub fn get(
         &self,
         rel: &str,
@@ -487,9 +493,7 @@ impl DirCache {
         let parent_walk = {
             let entries = self.entries.lock().unwrap();
             if let Some((info, errs)) = entries.get(rel) {
-                if let Some(pending) = self.pending_log.lock().unwrap().remove(rel) {
-                    log.extend(pending);
-                }
+                log.extend(info.log.iter().cloned());
                 return Ok((info.clone(), errs.clone()));
             }
             if rel.is_empty() {
@@ -501,7 +505,9 @@ impl DirCache {
                     .unwrap_or_else(|| self.root_walk.clone())
             }
         };
-        let (info, errs) = self.load(rel, &parent_walk, log)?;
+        let mut logged = Vec::new();
+        let (mut info, errs) = self.load(rel, &parent_walk, &mut logged)?;
+        info.log = logged;
         let entry = self
             .entries
             .lock()
@@ -509,7 +515,69 @@ impl DirCache {
             .entry(rel.to_owned())
             .or_insert_with(|| (Arc::new(info), errs))
             .clone();
+        log.extend(entry.0.log.iter().cloned());
         Ok(entry)
+    }
+
+    /// Drops what the cache knows of the paths `changed`, relative to the
+    /// repository root, files or directories, existing or not: the listing
+    /// of each path's directory, the path's own and those below it, and the
+    /// listings of the directories whose BUILD files read it as a
+    /// `directive_file`. A dropped directory its parent still lists is listed
+    /// again at once; when its walk configuration changed, which the
+    /// directories below it inherit, their listings are dropped too. Returns
+    /// the directories whose walk configuration changed, parents first.
+    pub fn invalidate(&self, changed: &[String]) -> Vec<String> {
+        let mut dirs: BTreeSet<String> = BTreeSet::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            for c in changed {
+                let c = join("", c);
+                if c.is_empty() {
+                    entries.clear();
+                    return Vec::new();
+                }
+                dirs.insert(parent(&c).to_owned());
+                remove_tree(&mut entries, &c);
+                for (rel, (info, _)) in entries.iter() {
+                    if info.deps.contains(&c) {
+                        dirs.insert(rel.clone());
+                    }
+                }
+            }
+        }
+        let mut order: Vec<String> = dirs.into_iter().collect();
+        order.sort_by_key(|d| (d.split('/').filter(|p| !p.is_empty()).count(), d.clone()));
+        let mut walk_changed = Vec::new();
+        for d in order {
+            let old = {
+                let mut entries = self.entries.lock().unwrap();
+                let old = entries.remove(&d);
+                let listed = d.is_empty()
+                    || entries
+                        .get(parent(&d))
+                        .is_some_and(|(p, _)| p.subdirs.iter().any(|s| join(parent(&d), s) == d));
+                if !listed {
+                    remove_tree(&mut entries, &d);
+                    continue;
+                }
+                old
+            };
+            let Some((old, _)) = old else { continue };
+            let same = self
+                .get(&d, &mut Vec::new())
+                .is_ok_and(|(new, _)| new.walk == old.walk);
+            if !same {
+                let mut entries = self.entries.lock().unwrap();
+                let kept = entries.remove(&d);
+                remove_tree(&mut entries, &d);
+                if let Some(kept) = kept {
+                    entries.insert(d.clone(), kept);
+                }
+                walk_changed.push(d);
+            }
+        }
+        walk_changed
     }
 
     fn load(
@@ -544,8 +612,9 @@ impl DirCache {
                 Err(e) => errs.push(e.to_string()),
             }
         }
+        let mut deps = Vec::new();
         if let Some(f) = &mut file
-            && let Err(e) = expand_directive_files(f, &self.root)
+            && let Err(e) = expand_directive_files(f, &self.root, &mut deps)
         {
             errs.push(e);
         }
@@ -576,9 +645,27 @@ impl DirCache {
                 gen_files,
                 file,
                 walk: Arc::new(walk),
+                deps,
+                log: Vec::new(),
             },
             errs,
         ))
+    }
+}
+
+/// Removes the entry of `rel` and those below it.
+fn remove_tree(entries: &mut Entries, rel: &str) {
+    entries.remove(rel);
+    let below: Vec<String> = if rel.is_empty() {
+        entries.keys().cloned().collect()
+    } else {
+        entries
+            .range(format!("{rel}/")..format!("{rel}0"))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    for k in below {
+        entries.remove(&k);
     }
 }
 
@@ -608,8 +695,9 @@ fn gen_files(wc: &WalkConfig, f: Option<&File>) -> Vec<String> {
 }
 
 /// Replaces each `directive_file` directive of `f` with the directives of the
-/// file it names, relative to the package.
-fn expand_directive_files(f: &mut File, root: &Path) -> Result<(), String> {
+/// file it names, relative to the package, adding the files named to `deps`,
+/// relative to the repository root.
+fn expand_directive_files(f: &mut File, root: &Path, deps: &mut Vec<String>) -> Result<(), String> {
     if !f.directives.iter().any(|d| d.key == "directive_file") {
         return Ok(());
     }
@@ -622,6 +710,7 @@ fn expand_directive_files(f: &mut File, root: &Path) -> Result<(), String> {
             continue;
         }
         let path = pkg_dir.join(&d.value);
+        deps.push(join(&f.pkg, &d.value));
         let loaded = std::fs::read_to_string(&path)
             .map_err(|e| {
                 format!(
@@ -672,12 +761,22 @@ pub struct Visit<C> {
     pub config: C,
     /// Whether its BUILD file is updated; otherwise it is only indexed.
     pub update: bool,
-    pub file: Option<File>,
     pub subdirs: Vec<String>,
     pub regular_files: Vec<String>,
     pub gen_files: Vec<String>,
     /// Messages logged since the previous visit.
     pub log: Vec<String>,
+    /// The listings the visit is made of: the directory's, then those of the
+    /// directories below it that belong to its package.
+    pub infos: Vec<Arc<DirInfo>>,
+}
+
+impl<C> Visit<C> {
+    /// The directory's BUILD file, or `None` when there is none or it does
+    /// not load.
+    pub fn file(&self) -> Option<&File> {
+        self.infos[0].file.as_ref()
+    }
 }
 
 /// What [`walk`] found.
@@ -705,10 +804,12 @@ pub struct Walker<C> {
     cache: DirCache,
     should_update_rel: BTreeMap<String, bool>,
     /// Each visited directory: its configuration, whether it belongs to its
-    /// parent's package, its files and its subdirectories.
-    visits: BTreeMap<String, (C, bool, Vec<String>, Vec<String>)>,
+    /// parent's package, and its listing.
+    visits: BTreeMap<String, (C, bool, Arc<DirInfo>)>,
     /// The directories lazy indexing asked for so far.
     rels_seen: BTreeSet<String>,
+    /// The directories whose listing messages were logged.
+    logged: BTreeSet<String>,
     configured: Vec<String>,
     out: Vec<Visit<C>>,
     errors: Vec<String>,
@@ -745,6 +846,7 @@ impl<C: Clone> Walker<C> {
             should_update_rel,
             visits: BTreeMap::new(),
             rels_seen: BTreeSet::new(),
+            logged: BTreeSet::new(),
             configured: Vec::new(),
             out: Vec::new(),
             errors: Vec::new(),
@@ -815,11 +917,11 @@ impl<C: Clone> Walker<C> {
                 let Some(parent_config) = self.visits.get(parent_rel).map(|v| v.0.clone()) else {
                     break;
                 };
-                let parent_walk = self.cache.get(parent_rel, &mut self.log)?.0.walk.clone();
+                let parent_walk = self.get(parent_rel)?.0.walk.clone();
                 if parent_walk.is_excluded_dir(&r) {
                     break;
                 }
-                let (_, errs) = self.cache.get(&r, &mut self.log)?;
+                let (_, errs) = self.get(&r)?;
                 if !errs.is_empty() {
                     break;
                 }
@@ -837,6 +939,17 @@ impl<C: Clone> Walker<C> {
             log: std::mem::take(&mut self.log),
             configured: std::mem::take(&mut self.configured),
         }
+    }
+
+    /// Directory `rel` from the cache, logging what listing it logged the
+    /// first time the walker gets it.
+    fn get(&mut self, rel: &str) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+        let mut log = Vec::new();
+        let got = self.cache.get(rel, &mut log)?;
+        if self.logged.insert(rel.to_owned()) {
+            self.log.extend(log);
+        }
+        Ok(got)
     }
 
     fn should_visit(&self, mode: WalkMode, rel: &str, update_parent: bool) -> bool {
@@ -867,7 +980,7 @@ impl<C: Clone> Walker<C> {
         update_parent: bool,
         configure: &mut Configure<'_, C>,
     ) -> Result<(), String> {
-        let (info, errs) = self.cache.get(rel, &mut self.log)?;
+        let (info, errs) = self.get(rel)?;
         let has_build_file_error = !errs.is_empty();
         if has_build_file_error {
             self.errors.push(errs.join("\n"));
@@ -890,12 +1003,7 @@ impl<C: Clone> Walker<C> {
         let should_update = self.should_update(mode, rel, update_parent);
         self.visits.insert(
             rel.to_owned(),
-            (
-                config.clone(),
-                contained_by_parent,
-                info.regular_files.clone(),
-                info.subdirs.clone(),
-            ),
+            (config.clone(), contained_by_parent, info.clone()),
         );
         for sub in &info.subdirs {
             let sub_rel = join(rel, sub);
@@ -908,36 +1016,51 @@ impl<C: Clone> Walker<C> {
         }
         let mut regular_files = info.regular_files.clone();
         let mut subdirs = info.subdirs.clone();
+        let mut infos = vec![info.clone()];
         for sub in &info.subdirs {
-            self.collect(&join(rel, sub), sub, &mut regular_files, &mut subdirs);
+            self.collect(
+                &join(rel, sub),
+                sub,
+                &mut regular_files,
+                &mut subdirs,
+                &mut infos,
+            );
         }
         self.out.push(Visit {
             rel: rel.to_owned(),
             config,
             update: !wc.ignore && should_update && !has_build_file_error,
-            file: info.file.clone(),
             subdirs,
             regular_files,
             gen_files: info.gen_files.clone(),
             log: std::mem::take(&mut self.log),
+            infos,
         });
         Ok(())
     }
 
-    /// Adds the files and subdirectories of `rel`, a directory that belongs
-    /// to its parent's package, and of its own such subdirectories, with
-    /// paths from `prefix`.
-    fn collect(&self, rel: &str, prefix: &str, files: &mut Vec<String>, subdirs: &mut Vec<String>) {
-        let Some((_, contained, rf, sd)) = self.visits.get(rel) else {
+    /// Adds the files, subdirectories and listing of `rel`, a directory that
+    /// belongs to its parent's package, and of its own such subdirectories,
+    /// with paths from `prefix`.
+    fn collect(
+        &self,
+        rel: &str,
+        prefix: &str,
+        files: &mut Vec<String>,
+        subdirs: &mut Vec<String>,
+        infos: &mut Vec<Arc<DirInfo>>,
+    ) {
+        let Some((_, contained, info)) = self.visits.get(rel) else {
             return;
         };
         if !*contained {
             return;
         }
-        files.extend(rf.iter().map(|f| join(prefix, f)));
-        subdirs.extend(sd.iter().map(|d| join(prefix, d)));
-        for d in sd {
-            self.collect(&join(rel, d), &join(prefix, d), files, subdirs);
+        files.extend(info.regular_files.iter().map(|f| join(prefix, f)));
+        subdirs.extend(info.subdirs.iter().map(|d| join(prefix, d)));
+        infos.push(info.clone());
+        for d in &info.subdirs {
+            self.collect(&join(rel, d), &join(prefix, d), files, subdirs, infos);
         }
     }
 }

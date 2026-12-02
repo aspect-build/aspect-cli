@@ -54,12 +54,14 @@ pub struct LoadedLanguage {
     pub file: PathBuf,
 }
 
-/// The languages of every configured extension, and what their modules
-/// printed while loading.
+/// The languages of every configured extension, what their modules printed
+/// while loading, and the files evaluated.
 #[derive(Debug, Clone, Default)]
 pub struct Extensions {
     pub languages: Vec<LoadedLanguage>,
     pub prints: Vec<String>,
+    /// Every extension file evaluated, by absolute path, sorted.
+    pub files: Vec<PathBuf>,
 }
 
 /// The Starlark dialect of extension files: AXL's.
@@ -148,9 +150,12 @@ pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
             });
         }
     }
+    let mut files: Vec<PathBuf> = loader.modules.borrow().keys().cloned().collect();
+    files.sort();
     Ok(Extensions {
         languages,
         prints: loader.prints(),
+        files,
     })
 }
 

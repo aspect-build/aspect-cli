@@ -14,6 +14,8 @@
 //!   stores and looks up the rules resolution finds; [`pool`] runs callbacks
 //!   on worker threads; [`repos`] reads the repository configuration;
 //!   [`diff`] prints unified diffs.
+//! - [`watch`] runs the pipeline again after each batch of file changes,
+//!   redoing only what the changes reach.
 
 pub mod config;
 pub mod diff;
@@ -28,8 +30,10 @@ pub mod repos;
 pub mod rule;
 pub mod run;
 pub mod walk;
+pub mod watch;
 
 pub use orion_extract::glob;
 
 pub use config::{Index, Mode, Options, Recursive};
 pub use run::{Output, run};
+pub use watch::{Cycle, Load, Loaded, Watch};

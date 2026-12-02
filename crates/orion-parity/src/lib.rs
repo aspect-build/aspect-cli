@@ -120,3 +120,4 @@ pub mod runner;
 pub mod scoreboard;
 pub mod settle;
 pub mod tier2;
+pub mod watch;

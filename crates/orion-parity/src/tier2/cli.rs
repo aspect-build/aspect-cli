@@ -7,6 +7,7 @@
 //! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard] [--keep-output DIR]
 //! orion-parity tier2 ratchet
 //! orion-parity tier2 bench  --repo ID... [--runs N] [--scenario S]... [--tool T]... --out FILE [--work DIR] [--timings]
+//! orion-parity tier2 watch  [SELECTION] [--bench N]
 //! ```
 //!
 //! SELECTION is `--repo ID` (repeatable), `--size tiny,small,...` and
@@ -148,6 +149,15 @@ pub enum Command {
         #[arg(long)]
         cache: PathBuf,
     },
+    /// Hold watch mode to fresh runs on each selected repository's checkout,
+    /// over a script of edits; fail if a cycle differs.
+    Watch {
+        #[command(flatten)]
+        sel: SelectionArgs,
+        /// Instead, time N cycles after a one-file change against fresh runs.
+        #[arg(long)]
+        bench: Option<usize>,
+    },
 }
 
 /// The default results file of `tier2 run`.
@@ -231,6 +241,9 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
         }
         Command::BenchOrion { repo, root, cache } => {
             super::bench::orion_child(parity_dir, &repo, &root, &cache)
+        }
+        Command::Watch { sel, bench } => {
+            super::watch::command(parity_dir, &repos, &sel.selection(), sel.jobs(), bench)
         }
     }
 }

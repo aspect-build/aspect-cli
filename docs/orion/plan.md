@@ -230,6 +230,50 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
   serving a bounded batch of calls; no Starlark value crosses a call, and
   `print()` output is captured per call. See `spikes/parallel-axl.md`.
 
+### Watch mode
+
+`aspect configure --watch` keeps one `orion_core::Watch` session for the process and
+runs a cycle per settled batch of file events from the CLI's existing watcher
+(`fswatch` through `private/lib/watch.axl`; Ctrl-C ends the session as the watch
+supervisor does). The invariant, which tests enforce: after every cycle the BUILD
+files, the exit code and the messages are what a fresh one-shot run on the same tree
+gives.
+
+- **Kept warm across cycles:** the loaded languages (frozen AXL modules), the
+  extraction cache, the directory cache (listings and parsed BUILD files) and each
+  directory's results of each stage.
+- **Invalidation:** each changed path drops the listing of its directory, its own
+  and those below it, and of directories whose `directive_file` it is; a directory
+  listed again whose walk configuration changed drops its subtree too. Its stat
+  entry goes from the extraction cache. A change to `MODULE.bazel`, `REPO.bazel`,
+  `.bazelignore`, the WORKSPACE files, the repository configuration or a directory
+  to update sets the session up again; a change to a `MODULE.aspect`, a loaded
+  extension file or a directory above one also loads the languages again. A
+  watcher rescan sets up again too.
+- **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
+  drivers keep working, but each stage reuses a directory's previous result when
+  what it was computed from is the same:
+  - configure: same listing (by identity) and same parent configuration;
+  - extract: same listings and enabled languages;
+  - generate: same listings, configuration, sources and contributions from below;
+  - merge: the same generation; index: the same merge, configuration and listings;
+  - resolve: the same merge, and each recorded index lookup (`ctx.find`) finding the
+    same rules in the new index, which is how a change of providers reaches the
+    directories that import them;
+  - emit: the same resolution, so only files whose bytes change are written.
+
+  Paths a callback reads through its host (`ctx.extract`, `ctx.has_file`,
+  `ctx.dir`, `ctx.list_dir`, `ctx.read_build_file`) are recorded, and a result
+  whose callbacks read a changed path, a directory above it or a listing it is an
+  entry of is computed again. Configuration changes propagate by value: a BUILD
+  edit that leaves the directives' meaning alone regenerates only its directory.
+- **Own writes:** a cycle's writes are read again by the next cycle. A batch whose
+  paths are all files the session wrote, still as written, gets a cycle of its own
+  that reads them back, which changes nothing unless a language is not idempotent,
+  and once read back, they start no cycle at all.
+- **Modes:** `fix`, `diff` and `print` all mean per cycle what they mean for one
+  run, so none is refused with `--watch`.
+
 ### Merge
 
 Gazelle's `KindInfo` semantics, reimplemented:
@@ -502,8 +546,9 @@ with its directory.
   `${ASPECT_CLI_CACHE}/orion/extract/<sha256 of the root>/extract.bin`, else under
   `<cache dir>/aspect/orion/extract`, written atomically when a run changed it.
   Saving drops results unused for 30 days and stat entries of deleted files.
-- File-watch invalidation arrives with watch mode; until then the stat table and the
-  content hash decide.
+- A watch cycle drops the stat entries of the paths that changed, so a write inside
+  one timestamp tick cannot hide behind an unchanged stat; otherwise the stat table
+  and the content hash decide.
 
 **Grammars: one per language, shared by AST queries.**
 

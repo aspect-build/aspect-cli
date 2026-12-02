@@ -5,13 +5,17 @@
 //! cargo run -p orion-parity -- ratchet
 //! cargo run -p orion-parity -- groups [--by suite,shape,kind,attr] [--limit N] [--json]
 //! cargo run -p orion-parity -- settle --case C [--expect-exit-code N]
-//! cargo run -p orion-parity -- tier2 fetch|cases|settle|run|ratchet [--repo ID] [--size tiny,small]
+//! cargo run -p orion-parity -- tier2 fetch|cases|settle|run|ratchet|watch [--repo ID] [--size tiny,small]
+//! cargo run -p orion-parity -- watch [--suite S]... [--case C]...
 //! ```
 //!
 //! `run` scores with the engine `--engine` names, else `ORION_PARITY_ENGINE`, else
 //! `engine::DEFAULT`. `--keep-output` leaves each case's expected and actual output
 //! under the directory (see `runner`). `settle` writes the expected output of a
 //! hand-authored case from the pinned reference (see `settle`).
+//!
+//! `watch` holds watch mode to fresh runs on the tier-1 cases whose oracle is
+//! the tree (see `orion_parity::watch`), and exits 1 when a cycle differs.
 //!
 //! `run` writes the results file that `ratchet` and `groups` read. Its exit code is
 //! 0 whether cases pass or fail; it fails (2) when a case could not be run (an
@@ -80,6 +84,19 @@ enum Command {
         /// Print JSON instead of a table.
         #[arg(long)]
         json: bool,
+    },
+    /// Hold watch mode to fresh runs on tier-1 cases, over a script of edits
+    /// per case; fail if a cycle differs.
+    Watch {
+        /// Only cases of this suite. Repeatable.
+        #[arg(long)]
+        suite: Vec<String>,
+        /// Only this case: its full id, or its id without the suite. Repeatable.
+        #[arg(long)]
+        case: Vec<String>,
+        /// Worker threads; defaults to the available parallelism.
+        #[arg(long)]
+        jobs: Option<usize>,
     },
     /// Tier 2: open-source repositories pinned by commit. Its `run` writes
     /// `target/orion-parity/tier2.json` unless `--results` is given.
@@ -169,6 +186,21 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             expect_exit_code,
         } => settle(&cli.parity_dir, &case, expect_exit_code),
         Command::Ratchet => ratchet(&cli.parity_dir, &results_path),
+        Command::Watch { suite, case, jobs } => {
+            let corpus = Corpus::load(&cli.parity_dir.join("corpus.json"))?;
+            let selected = select(&corpus, &suite, &case);
+            if selected.is_empty() {
+                bail!("no tier-1 case matches the filters");
+            }
+            let jobs =
+                jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+            let reports = orion_parity::watch::tier1(&cli.parity_dir, &selected, jobs);
+            Ok(if orion_parity::watch::print_reports(&reports) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
         Command::Groups { by, limit, json } => {
             let dims = groups::parse_dims(&by)?;
             let results = Results::load(&results_path)?;
@@ -212,22 +244,7 @@ fn run(
         );
     }
     let filtered = !suites.is_empty() || !cases.is_empty();
-    let selected: Vec<&Case> = corpus
-        .cases
-        .iter()
-        .filter(|c| c.tier == 1 && c.retired.is_none())
-        .filter(|c| suites.is_empty() || suites.iter().any(|s| s == c.suite()))
-        .filter(|c| {
-            cases.is_empty()
-                || cases.iter().any(|want| {
-                    *want == c.id
-                        || c.id
-                            .strip_prefix(c.suite())
-                            .and_then(|r| r.strip_prefix('/'))
-                            == Some(want)
-                })
-        })
-        .collect();
+    let selected = select(&corpus, suites, cases);
     if selected.is_empty() {
         bail!("no tier-1 case matches the filters");
     }
@@ -317,6 +334,27 @@ fn run(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The tier-1 cases not retired of `suites` (all when empty) named by
+/// `cases` (all when empty), by full id or by id without the suite.
+fn select<'c>(corpus: &'c Corpus, suites: &[String], cases: &[String]) -> Vec<&'c Case> {
+    corpus
+        .cases
+        .iter()
+        .filter(|c| c.tier == 1 && c.retired.is_none())
+        .filter(|c| suites.is_empty() || suites.iter().any(|s| s == c.suite()))
+        .filter(|c| {
+            cases.is_empty()
+                || cases.iter().any(|want| {
+                    *want == c.id
+                        || c.id
+                            .strip_prefix(c.suite())
+                            .and_then(|r| r.strip_prefix('/'))
+                            == Some(want)
+                })
+        })
+        .collect()
 }
 
 fn settle(parity_dir: &std::path::Path, ids: &[String], expect_exit_code: i32) -> Result<ExitCode> {

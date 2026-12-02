@@ -46,3 +46,20 @@ rust_test(
         "@crates//:tempfile",
     ],
 )
+
+rust_test(
+    name = "watch_test",
+    size = "small",
+    srcs = ["tests/watch.rs"],
+    # The extensions the watch tests run.
+    data = [
+        "//orion/extensions/go:files",
+        "//orion/extensions/proto:files",
+        "//orion/extensions/visibility:files",
+    ],
+    deps = [
+        ":orion-core",
+        "//crates/orion-axl",
+        "@crates//:tempfile",
+    ],
+)

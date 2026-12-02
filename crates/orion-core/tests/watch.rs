@@ -1,0 +1,452 @@
+//! Watch mode's invariant: after every cycle the tree is what a fresh run on
+//! the same tree leaves, and the cycle prints what that run prints.
+//!
+//! Each test builds a repository in a temporary directory, runs a scripted
+//! sequence of edits through a [`Watch`], passing each cycle the paths the
+//! edit changed as a watcher reports them, and before each cycle copies the
+//! tree for a fresh run to compare with. The edits cover adding and removing
+//! source files and directories, changing imports, adding directives,
+//! editing generated BUILD files by hand, renaming packages, paths only
+//! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
+//! above, a failing cycle, a batch of only the session's own writes, and a
+//! rescan. Some steps also pin which directories were generated again, so
+//! the cycles stay incremental.
+//!
+//! Nothing races a clock: cycles are driven directly, without a watcher.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use orion_axl::{ExtensionRef, LanguageSpec};
+use orion_core::{Cycle, Index, Loaded, Options, Watch, run};
+
+/// `orion/`; see the e2e tests.
+fn orion_dir() -> PathBuf {
+    match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => Path::new(&dir).join("../../orion"),
+        None => std::env::current_dir().unwrap().join("orion"),
+    }
+}
+
+fn repo_languages(refs: &[(&str, &str, &str)]) -> Vec<LanguageSpec> {
+    let refs: Vec<ExtensionRef> = refs
+        .iter()
+        .map(|(root, file, symbol)| ExtensionRef {
+            module: "test".into(),
+            root: orion_dir().join(root),
+            file: PathBuf::from(file),
+            symbols: vec![symbol.to_string()],
+        })
+        .collect();
+    orion_axl::load(&refs)
+        .unwrap()
+        .languages
+        .into_iter()
+        .map(|l| l.spec)
+        .collect()
+}
+
+fn inline_language(src: &str) -> (tempfile::TempDir, Vec<LanguageSpec>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lang.axl"), src).unwrap();
+    let specs = orion_axl::load(&[ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: vec!["lang".into()],
+    }])
+    .unwrap()
+    .languages
+    .into_iter()
+    .map(|l| l.spec)
+    .collect();
+    (dir, specs)
+}
+
+fn write(root: &Path, path: &str, content: &str) {
+    let p = root.join(path);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    for (rel, content) in read_tree(from) {
+        let p = to.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, content).unwrap();
+    }
+}
+
+/// A repository under watch, and the fresh runs it is held to.
+struct Session {
+    tmp: tempfile::TempDir,
+    root: PathBuf,
+    specs: Vec<LanguageSpec>,
+    options: fn(&Path) -> Options,
+    watch: Watch,
+    step: usize,
+}
+
+impl Session {
+    /// A repository of `files` named `repo`, watched with `options`.
+    fn new(
+        specs: Vec<LanguageSpec>,
+        files: &[(&str, &str)],
+        options: fn(&Path) -> Options,
+    ) -> Session {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("watched")
+            .join("repo");
+        for (p, c) in files {
+            write(&root, p, c);
+        }
+        let loaded = specs.clone();
+        let watch = Watch::new(
+            Box::new(move || {
+                Ok(Loaded {
+                    specs: loaded.clone(),
+                    files: Vec::new(),
+                })
+            }),
+            Options {
+                jobs: 3,
+                ..options(&root)
+            },
+        );
+        Session {
+            tmp,
+            root,
+            specs,
+            options,
+            watch,
+            step: 0,
+        }
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        write(&self.root, path, content);
+    }
+
+    fn remove(&self, path: &str) {
+        let p = self.root.join(path);
+        if p.is_dir() {
+            std::fs::remove_dir_all(p).unwrap();
+        } else {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.root.join(path)).unwrap()
+    }
+
+    /// Runs a cycle after `changed` changed, and checks it left the tree as
+    /// a fresh run on the tree before the cycle does, printing the same.
+    /// When it wrote files, the watcher reports them next: that cycle, the
+    /// session's own, must change nothing.
+    fn cycle(&mut self, what: &str, changed: &[&str]) -> Cycle {
+        let cycle = self.check(what, changed);
+        if !cycle.written.is_empty() {
+            let written: Vec<&str> = cycle.written.iter().map(String::as_str).collect();
+            let own = self.check(&format!("{what}: its own writes"), &written);
+            assert!(own.own && own.written.is_empty(), "{what}: {own:?}");
+            assert_eq!(own.regenerated.len(), written.len(), "{what}: {own:?}");
+            let again = self.watch.cycle(
+                &written.iter().map(PathBuf::from).collect::<Vec<_>>(),
+                false,
+            );
+            assert!(
+                !again.ran && again.own,
+                "{what}: writes read again run nothing"
+            );
+        }
+        cycle
+    }
+
+    fn check(&mut self, what: &str, changed: &[&str]) -> Cycle {
+        self.step += 1;
+        let fresh = self
+            .tmp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(format!("fresh{}", self.step))
+            .join("repo");
+        copy_tree(&self.root, &fresh);
+        let paths: Vec<PathBuf> = changed.iter().map(PathBuf::from).collect();
+        let cycle = self.watch.cycle(&paths, false);
+        assert!(cycle.ran, "step {} ({what}) ran nothing", self.step);
+        let want = run(&self.specs, &(self.options)(&fresh));
+        let got_tree = read_tree(&self.root);
+        let want_tree = read_tree(&fresh);
+        for path in got_tree.keys().chain(want_tree.keys()) {
+            assert_eq!(
+                got_tree
+                    .get(path)
+                    .map(|b| String::from_utf8_lossy(b).into_owned()),
+                want_tree
+                    .get(path)
+                    .map(|b| String::from_utf8_lossy(b).into_owned()),
+                "step {} ({what}): {path} differs from a fresh run",
+                self.step
+            );
+        }
+        let fresh_root = fresh.to_string_lossy().into_owned();
+        let root = self.root.to_string_lossy().into_owned();
+        assert_eq!(
+            (
+                cycle.output.exit_code,
+                &cycle.output.stdout,
+                cycle.output.stderr.clone()
+            ),
+            (
+                want.exit_code,
+                &want.stdout,
+                want.stderr.replace(&fresh_root, &root)
+            ),
+            "step {} ({what}): the output differs from a fresh run's",
+            self.step
+        );
+        cycle
+    }
+}
+
+fn go_options(root: &Path) -> Options {
+    Options {
+        work_dir: root.to_path_buf(),
+        repo_root: Some(root.to_path_buf()),
+        jobs: 1,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn go_edits_match_a_fresh_run_after_every_cycle() {
+    let specs = repo_languages(&[
+        ("extensions/visibility", "visibility.axl", "visibility"),
+        ("extensions/proto", "proto.axl", "proto"),
+        ("extensions/go", "go.axl", "go"),
+    ]);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("go.mod", "module example.com/m\n\ngo 1.22\n"),
+            ("BUILD.bazel", ""),
+            ("util/util.go", "package util\n\nconst X = 1\n"),
+            (
+                "lib/lib.go",
+                "package lib\n\nimport (\n\t_ \"embed\"\n\n\t\"example.com/m/util\"\n)\n\n//go:embed data/*.txt\nvar data string\n\nvar Y = util.X\n",
+            ),
+            ("lib/data/x.txt", "x\n"),
+            (
+                "cmd/main.go",
+                "package main\n\nimport \"example.com/m/lib\"\n\nfunc main() { _ = lib.Y }\n",
+            ),
+            ("api/api.proto", "syntax = \"proto3\";\n\npackage api;\n"),
+        ],
+        go_options,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("cmd/BUILD.bazel").contains("\"//lib\""));
+
+    s.write("util/extra.go", "package util\n\nconst Z = 2\n");
+    let c = s.cycle("add a source file", &["util/extra.go"]);
+    assert_eq!(c.regenerated, vec!["util"]);
+    assert_eq!(c.written, vec!["util/BUILD.bazel"]);
+
+    s.write(
+        "cmd/main.go",
+        "package main\n\nimport (\n\t\"example.com/m/lib\"\n\t\"example.com/m/util\"\n)\n\nfunc main() { _ = lib.Y + util.Z }\n",
+    );
+    let c = s.cycle("change an import", &["cmd/main.go"]);
+    assert_eq!(c.regenerated, vec!["cmd"]);
+    assert!(s.read("cmd/BUILD.bazel").contains("\"//util\""));
+
+    s.write("lib/data/y.txt", "y\n");
+    s.cycle(
+        "add a file only an embed pattern reads",
+        &["lib/data/y.txt"],
+    );
+    assert!(s.read("lib/BUILD.bazel").contains("data/y.txt"));
+
+    s.remove("util/extra.go");
+    s.cycle("remove a source file", &["util/extra.go"]);
+
+    s.write(
+        "lib/BUILD.bazel",
+        &format!(
+            "{}\n# gazelle:go_naming_convention go_default_library\n",
+            s.read("lib/BUILD.bazel")
+        ),
+    );
+    s.cycle("add a directive by hand", &["lib/BUILD.bazel"]);
+    assert!(
+        s.read("cmd/BUILD.bazel")
+            .contains("//lib:go_default_library")
+    );
+
+    s.write(
+        "tool/tool.go",
+        "package tool\n\nimport \"example.com/m/lib\"\n\nvar T = lib.Y\n",
+    );
+    s.cycle("add a directory", &["tool", "tool/tool.go"]);
+    assert!(s.root.join("tool/BUILD.bazel").exists());
+
+    let cmd = s.read("cmd/BUILD.bazel");
+    let without_deps: String = cmd
+        .lines()
+        .filter(|l| !l.contains("deps") && !l.contains("\"//"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    s.write("cmd/BUILD.bazel", &without_deps);
+    s.cycle("edit a generated BUILD file by hand", &["cmd/BUILD.bazel"]);
+
+    std::fs::rename(s.root.join("util"), s.root.join("common")).unwrap();
+    s.cycle("rename a package directory", &["util", "common"]);
+
+    let lib = s
+        .read("lib/lib.go")
+        .replace("example.com/m/util", "example.com/m/common")
+        .replace("util.X", "common.X");
+    s.write("lib/lib.go", &lib);
+    s.cycle("follow the rename in an import", &["lib/lib.go"]);
+    assert!(s.read("lib/BUILD.bazel").contains("\"//common\""));
+
+    s.remove("tool");
+    s.cycle("remove a directory", &["tool"]);
+
+    s.write(
+        "BUILD.bazel",
+        "# gazelle:resolve go example.com/m/common //third_party:common\n",
+    );
+    s.cycle("add a resolve directive at the root", &["BUILD.bazel"]);
+    assert!(s.read("lib/BUILD.bazel").contains("//third_party:common"));
+
+    s.write(
+        "BUILD.bazel",
+        "# gazelle:resolve go example.com/m/common //third_party:common\n# gazelle:exclude cmd\n",
+    );
+    s.cycle("exclude a directory", &["BUILD.bazel"]);
+
+    s.write(
+        "api/api.proto",
+        "syntax = \"proto3\";\n\npackage api;\n\nmessage M {}\n",
+    );
+    s.cycle("change a proto file", &["api/api.proto"]);
+
+    let full = s.watch.cycle(&[], true);
+    assert!(
+        full.ran && full.written.is_empty(),
+        "a rescan changes nothing on a generated tree"
+    );
+}
+
+/// A language whose root rule lists what each directory contributes, and
+/// whether a file elsewhere exists, and that fails on a file named
+/// `bad.src`.
+const CONTRIBUTING: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if "bad.src" in srcs:
+        fail("bad source in " + ctx.rel)
+    if ctx.rel == "":
+        names = sorted([c.value for c in ctx.contributions("name")])
+        ctx.targets.add("index", "all", attrs = {
+            "names": names,
+            "flag": ctx.has_file("conf/flag.txt"),
+        })
+        return
+    if srcs:
+        name = ctx.rel.split("/")[-1]
+        ctx.contribute("", "name", name)
+        ctx.targets.add("lib", name, attrs = {"srcs": srcs})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [
+        orion.kind(name = "lib", non_empty = ["srcs"], mergeable = ["srcs"]),
+        orion.kind(name = "index", mergeable = ["names", "flag"]),
+    ],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+)
+"#;
+
+fn index_all(root: &Path) -> Options {
+    Options {
+        index: Index::All,
+        ..go_options(root)
+    }
+}
+
+#[test]
+fn contributions_reads_and_failures_match_a_fresh_run() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("a/a.src", ""),
+            ("b/b.src", ""),
+            ("conf/README", ""),
+        ],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+    assert!(s.read("BUILD.bazel").contains("\"a\""));
+
+    s.write("c/d/c.src", "");
+    s.cycle("a new directory contributes", &["c", "c/d", "c/d/c.src"]);
+    assert!(s.read("BUILD.bazel").contains("\"d\""));
+
+    s.write("conf/flag.txt", "");
+    let c = s.cycle("a file only has_file reads appears", &["conf/flag.txt"]);
+    assert!(
+        c.regenerated.contains(&String::new()),
+        "{:?}",
+        c.regenerated
+    );
+    assert!(s.read("BUILD.bazel").contains("flag = True"));
+
+    s.write("a/bad.src", "");
+    let c = s.cycle("a callback fails", &["a/bad.src"]);
+    assert_ne!(c.output.exit_code, 0);
+    assert!(c.written.is_empty());
+
+    s.remove("a/bad.src");
+    s.remove("b");
+    s.cycle(
+        "the failure goes and a directory with it",
+        &["a/bad.src", "b"],
+    );
+    assert!(!s.read("BUILD.bazel").contains("\"b\""));
+}

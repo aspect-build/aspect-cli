@@ -196,7 +196,7 @@ pub struct LangConfig {
 }
 
 /// `resolve` and `resolve_regexp` overrides in effect in a directory.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolveConfig {
     /// `(import language, rule language, import)` to label, later first.
     pub overrides: Vec<((String, String, String), Label)>,
@@ -212,6 +212,18 @@ pub struct RegexpOverride {
     pub lang: String,
     pub dep: Label,
 }
+
+/// Overrides are equal when their expressions are, as written.
+impl PartialEq for RegexpOverride {
+    fn eq(&self, other: &Self) -> bool {
+        self.imp_lang == other.imp_lang
+            && self.regex.as_str() == other.regex.as_str()
+            && self.lang == other.lang
+            && self.dep == other.dep
+    }
+}
+
+impl Eq for RegexpOverride {}
 
 impl ResolveConfig {
     /// The label a user override gives import `imp` of language `imp_lang`
@@ -243,7 +255,7 @@ impl ResolveConfig {
 }
 
 /// The configuration of one directory.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub repo_root: PathBuf,
     /// The repository's module name, or its WORKSPACE name.

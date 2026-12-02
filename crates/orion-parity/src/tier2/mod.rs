@@ -56,6 +56,7 @@ pub mod patch;
 pub mod run;
 pub mod settle;
 pub mod tree;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 
