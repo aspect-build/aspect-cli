@@ -6,6 +6,25 @@ load("@aspect//bazel.axl", "bazel_invocation")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "results")
 load("./private/lib/repro_commands.axl", "repro_flavor_args")
+load("./private/lib/watch.axl", "watch")
+
+def _run_build(bz, rs):
+    """Run one complete Bazel build, retries included. Returns the last
+    attempt's status."""
+    w = None
+    for i in bz.attempts:  # `i` is the single source of truth for the attempt index
+        rs.attempt(i, prior = w)
+        sp = bz.spawn(i, events = results.KINDS if rs.live else False)
+        rs.invocation(sp)
+        for event in sp.events:  # BuildEvent | None (None = quiet-tick heartbeat)
+            sp.on_event(event)  # build_event, exec_log_event, output_intercept and output_frame hooks
+            rs.process(event)
+        w = sp.wait()  # bazel_attempt_end hooks
+        if w.success or not bz.should_retry(sp, w):
+            break
+
+    bz.finish(w)  # BES summary + build_end + code coercion
+    return w
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # High-level invocation handle: resolves targets, the flag → rc pipeline,
@@ -25,25 +44,30 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # Surface init + health checks (rc already active); also seeds the resolved
     # BES facts the Aspect Web UI link is keyed on.
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
+
+    # Watch before the first build so edits made during it aren't missed.
+    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
     bz.start()  # --cancel
 
-    w = None
-    for i in bz.attempts:  # `i` is the single source of truth for the attempt index
-        rs.attempt(i, prior = w)
-        sp = bz.spawn(i, events = results.KINDS if rs.live else False)
-        rs.invocation(sp)
-        for event in sp.events:  # BuildEvent | None (None = quiet-tick heartbeat)
-            sp.on_event(event)  # build_event, exec_log_event, output_intercept and output_frame hooks
-            rs.process(event)
-        w = sp.wait()  # bazel_attempt_end hooks
-        if w.success or not bz.should_retry(sp, w):
-            break
+    if not ctx.args.watch:
+        return rs.conclude(_run_build(bz, rs), bz.targets)
 
-    bz.finish(w)  # BES summary + build_end + code coercion
-    return rs.conclude(w, bz.targets)
+    watch.run(lambda: rs.conclude(_run_build(bz, rs), bz.targets, final = False))
+
+    def rerun():
+        rs.reset()
+        rs.conclude(_run_build(bz, rs), bz.targets, final = False)
+
+    # Rebuilds per change until Ctrl-C, the session's normal ending.
+    return watch.loop(ws, rerun)
 
 build = task(
-    args = bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
+    args = {
+        "watch": args.boolean(
+            default = False,
+            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C.",
+        ),
+    } | bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
     category = "build",
     show_task_options = True,
     summary = "Build Bazel targets. Wraps `bazel build` with retries, remote cache/BES wiring, and CI status reporting.",

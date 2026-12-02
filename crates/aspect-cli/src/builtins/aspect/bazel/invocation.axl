@@ -48,6 +48,11 @@ load("@aspect//bazel/rc.axl", "bazel_rc")
 load("@aspect//bazel/trait.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "exit_code_of", "may_retry", "retry_attempts")
 load("../private/lib/text.axl", "join_url")
 
+# Raised by a spawn that failed because the task was cancelled while Bazel
+# started, so a caller that expects Ctrl-C (a `--watch` session) can end
+# quietly. Uncaught, it prints its message without a traceback.
+BazelSpawnCancelled = error.type(traceback = False)
+
 # BES drain cadence. Passed as `tick_ms` to the event iterator so
 # `for event in sp.events` yields `None` after this many ms of quiet, giving a
 # results heartbeat without a separate sleep loop.
@@ -288,31 +293,40 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
     # handle binds to exactly one build.
     xl = bazel_exec_log.open(inv.trait)
 
-    if inv.command == "test":
-        handle = inv.ctx.bazel.test(
-            build_events = build_events,
-            execution_log = xl.sinks or False,
-            keep_action_logs = inv.trait.keep_action_logs,
-            keep_test_logs = inv.trait.keep_test_logs,
-            announce_version = inv.announce_version,
-            announce_command = inv.announce_command,
-            output = inv.output_processor,
-            flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
-            *inv.patterns
-        )
-    else:
-        handle = inv.ctx.bazel.build(
-            build_events = build_events,
-            execution_log = xl.sinks or False,
-            keep_action_logs = inv.trait.keep_action_logs,
-            keep_test_logs = inv.trait.keep_test_logs,
-            announce_version = inv.announce_version,
-            announce_command = inv.announce_command,
-            output = inv.output_processor,
-            flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
-            aspects = aspects,
-            *inv.patterns
-        )
+    def start():
+        if inv.command == "test":
+            return inv.ctx.bazel.test(
+                build_events = build_events,
+                execution_log = xl.sinks or False,
+                keep_action_logs = inv.trait.keep_action_logs,
+                keep_test_logs = inv.trait.keep_test_logs,
+                announce_version = inv.announce_version,
+                announce_command = inv.announce_command,
+                output = inv.output_processor,
+                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                *inv.patterns
+            )
+        else:
+            return inv.ctx.bazel.build(
+                build_events = build_events,
+                execution_log = xl.sinks or False,
+                keep_action_logs = inv.trait.keep_action_logs,
+                keep_test_logs = inv.trait.keep_test_logs,
+                announce_version = inv.announce_version,
+                announce_command = inv.announce_command,
+                output = inv.output_processor,
+                flags = inv.rc_flags + _capture_flags(inv.output_processor) + extra_flags,
+                aspects = aspects,
+                *inv.patterns
+            )
+
+    # Ctrl-C while Bazel starts fails the spawn (its server-info query is
+    # interrupted) rather than returning a cancelled build.
+    err, handle = catch(start)
+    if err:
+        if inv.ctx.cancellation.root.cancelled:
+            fail(BazelSpawnCancelled("bazel %s did not start: the task was cancelled" % inv.command, cause = err))
+        fail(err)
 
     # Bazel prints "Streaming build results to: …" only when it uploads the BES
     # itself, so say it here for the sinks the CLI streams. First attempt only,

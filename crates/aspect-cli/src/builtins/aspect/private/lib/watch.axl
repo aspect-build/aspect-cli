@@ -1,5 +1,6 @@
 """Workspace file-watch session for `--watch` tasks."""
 
+load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("@std//time.axl", "sleep_iter")
 load("./bazel_ignores.axl", "bazel_ignores")
 
@@ -85,15 +86,23 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
 _TICK_MS = 100
 
+def _run(run_cycle) -> None:
+    """Run one cycle. Ctrl-C can land while the cycle starts Bazel, which then
+    raises `BazelSpawnCancelled` rather than returning a cancelled build; that
+    is dropped, and `loop` ends the session as it would between cycles. Any
+    other failure raises unchanged."""
+    catch(run_cycle, types = [BazelSpawnCancelled])
+
 def _run_pending(ws: struct, run_cycle) -> bool:
-    """Run one cycle when a settled batch is ready, coalescing batches that
-    were already queued before the cycle starts. Returns whether it ran."""
+    """Run one cycle (see `run`) when a settled batch is ready, coalescing
+    batches that were already queued before the cycle starts. Returns whether
+    it ran."""
     if ws.try_pop() == None:
         return False
     for _ in range(1000):
         if ws.try_pop() == None:
             break
-    run_cycle()
+    _run(run_cycle)
     return True
 
 def _loop(ws: struct, run_cycle) -> int:
@@ -114,5 +123,6 @@ watch = namespace(
     ignores = _ignores,
     new = _new,
     loop = _loop,
+    run = _run,
     run_pending = _run_pending,
 )

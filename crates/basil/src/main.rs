@@ -155,6 +155,20 @@ fn record_argv(args: &[String]) {
 }
 
 fn run_info(args: &[String]) {
+    // `BASIL_HOLD_INFO` names a file that, once a test creates it, makes info
+    // hang as a Bazel client waiting on a server lock does: it creates
+    // `<file>.held`, waits for a SIGINT and fails, as an interrupted client
+    // does.
+    if let Some(hold) = env::var_os("BASIL_HOLD_INFO")
+        && Path::new(&hold).exists()
+    {
+        let mut held = hold.clone();
+        held.push(".held");
+        fs::write(&held, b"").unwrap_or_else(|e| panic!("basil: writing {held:?}: {e}"));
+        wait_for_interrupt(false);
+        eprintln!("Bazel caught interrupt signal; cancelling pending invocation.");
+        process::exit(1);
+    }
     // Honors BASIL_SERVER_PID so tests can pin the reported pid to a holder
     // process (e.g. `sleep 60`) that outlives basil's own short-lived info
     // invocation. Required for the `bazel` crate's streams, which ask the
@@ -866,6 +880,28 @@ fn scenario(name: &str) -> Scenario {
             exit: ExitBehavior::Code(2),
             ..Default::default()
         },
+
+        // A failed action on the first invocation only, for a caller that
+        // runs the same build again (`--watch`): every later one succeeds.
+        // `BASIL_FAILED_ONCE` names the file that marks the first one done,
+        // so the state outlives each process.
+        "failed_action_once" => {
+            let marker = env::var_os("BASIL_FAILED_ONCE")
+                .unwrap_or_else(|| panic!("basil: failed_action_once needs BASIL_FAILED_ONCE"));
+            if Path::new(&marker).exists() {
+                return Scenario::default();
+            }
+            fs::write(&marker, b"").unwrap_or_else(|e| panic!("basil: writing {marker:?}: {e}"));
+            Scenario {
+                attempts: vec![vec![
+                    build_started(),
+                    failed_action_with_command_line(1, 8),
+                    build_finished(1, true),
+                ]],
+                exit: ExitBehavior::Code(1),
+                ..Default::default()
+            }
+        }
 
         // Bazel rejecting the command line: it exits nonzero having never
         // created the BEP file, so no attempts at all. The read side waits for

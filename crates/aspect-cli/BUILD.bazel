@@ -399,6 +399,25 @@ rust_test(
     ],
 )
 
+rust_test(
+    name = "watch_test",
+    srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/watch.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:tempfile",
+    ],
+)
+
 # Drives every built-in task that spawns Bazel against the basil fake, with an
 # `exec_log_event` hook registered, so a lost `open` / `pump` / `close` at any
 # call site fails here rather than silently. Large: 300s on a loaded CI
