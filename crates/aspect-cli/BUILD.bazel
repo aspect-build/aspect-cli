@@ -558,6 +558,26 @@ rust_test(
 )
 
 rust_test(
+    name = "target_tools_test",
+    size = "medium",
+    srcs = ["tests/target_tools.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/target_tools.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "task_exit_test",
     srcs = ["tests/task_exit.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/task_exit.rs",
