@@ -198,27 +198,39 @@ def _place(ctx: TaskContext, staging: str, entry: str, exe: str, rel: str, binar
     err, _ = catch(ctx.std.fs.rename, built, entry, types = [std.io.Error])
     return err
 
-def _install(ctx: TaskContext, cache_dir: str, name: str, binary: _Binary) -> str:
-    """The executable of tool `name`'s `binary`, from its cache entry under
-    `cache_dir`, made first when missing; the entry is touched for `aspect gc`.
+def _ensure(ctx: TaskContext, root: str, entry: str, exe: str, name: str, binary: _Binary):
+    """Make tool `name`'s cache entry `entry` under `root` unless it holds its
+    executable `exe`. Raises `_fill`'s `ToolError`, or the `std.io.Error` of
+    a cache it cannot use.
 
     The entry is built in a staging folder beside it and renamed into place
     (`_place`)."""
+    if ctx.std.fs.exists(exe):
+        return
+    ctx.std.fs.create_dir_all(root)
+    staging = ctx.std.fs.mkdtemp(prefix = ".tmp-", parent = root)
+    err, rel = catch(_fill, ctx, staging, name, binary, types = [ToolError, std.io.Error])
+    if not err:
+        err = _place(ctx, staging, entry, exe, rel, binary)
+    catch(ctx.std.fs.remove_dir_all, staging, types = [std.io.Error])
+    if err:
+        fail(err)
+
+def _install(ctx: TaskContext, cache_dir: str, name: str, binary: _Binary) -> str:
+    """The executable of tool `name`'s `binary`, from its cache entry under
+    `cache_dir`, made first when missing (`_ensure`); a `ToolError` naming the
+    tool when the cache cannot be used.
+
+    The entry is touched first, for `aspect gc`. A touch that fails costs
+    nothing but that: an entry gc took meanwhile is missing, so it is made
+    again, and one this user may not touch, in a cache another user filled,
+    still serves."""
     entry = _entry_dir(cache_dir, binary.sha256)
     exe = _executable(entry, name, binary)
-    if not ctx.std.fs.exists(exe):
-        root = cache_dir + "/tools"
-        ctx.std.fs.create_dir_all(root)
-        staging = ctx.std.fs.mkdtemp(prefix = ".tmp-", parent = root)
-        err, rel = catch(_fill, ctx, staging, name, binary)
-        if not err:
-            err = _place(ctx, staging, entry, exe, rel, binary)
-            if err:
-                err = ToolError("could not cache %s in %s: %s" % (name, entry, err.message), cause = err)
-        catch(ctx.std.fs.remove_dir_all, staging, types = [std.io.Error])
-        if err:
-            fail(err)
-    ctx.std.fs.touch(entry)
+    catch(ctx.std.fs.touch, entry, types = [std.io.Error])
+    err, _ = catch(_ensure, ctx, cache_dir + "/tools", entry, exe, name, binary, types = [std.io.Error])
+    if err:
+        fail(ToolError("could not cache %s in %s: %s" % (name, entry, err.message), cause = err))
     return exe
 
 def _new(ctx: TaskContext, lockfile: str | None = None):
@@ -227,13 +239,16 @@ def _new(ctx: TaskContext, lockfile: str | None = None):
 
     `lockfile` is the repository's lockfile, `<aspect root>/.aspect/tools.lock.json`
     when None; a missing one pins nothing, and the built-in pins stand. It is
-    read now, so a malformed one fails here.
+    read now, so a malformed or unreadable one fails here.
     """
     path = lockfile or _repo_lockfile(ctx)
     sources = [_BUILTIN]
     lock = _parse(TOOLS_LOCK, _BUILTIN)
-    if ctx.std.fs.exists(path):
-        lock = _merge(lock, _parse_text(ctx.std.fs.read_to_string(path), path))
+    err, text = catch(ctx.std.fs.read_to_string, path, types = [std.io.Error])
+    if err and err.kind != "not_found":
+        fail(ToolError("%s: %s" % (path, err.message), cause = err))
+    if not err:
+        lock = _merge(lock, _parse_text(text, path))
         sources.append(path)
     os, cpu = _host(ctx.std.env.os(), ctx.std.env.arch())
     host = "%s/%s" % (os or ctx.std.env.os(), cpu or ctx.std.env.arch())

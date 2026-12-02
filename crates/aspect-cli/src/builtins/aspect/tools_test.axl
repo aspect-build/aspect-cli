@@ -1,5 +1,6 @@
 """Unit tests for tools.axl: lockfile parsing and merging, host selection, the
-cache layout, the built-in pins, and a cached tool resolving without a download.
+cache layout, the built-in pins, a cached tool resolving without a download,
+and the errors of a lockfile or cache that cannot be used.
 
 Run with:
   aspect dev test-tools
@@ -170,29 +171,77 @@ def _test_new_refuses_a_malformed_repo_lockfile(ctx):
     if err == None or path not in err.message:
         fail("malformed lockfile: %r" % err)
 
+def _test_new_refuses_an_unreadable_repo_lockfile(ctx):
+    """A lockfile that is there but cannot be read, here a folder, fails with
+    a `tools.Error` naming it."""
+    path = _scratch_dir(ctx)
+    err, _ = catch(tools.new, ctx, lockfile = path, types = [tools.Error])
+    if err == None or path not in err.message:
+        fail("unreadable lockfile: %r" % err)
+
+def _with_cache(ctx: TaskContext, cache: str, fn) -> tuple:
+    """`catch(fn)` with `$ASPECT_CLI_CACHE` set to `cache`, restored after."""
+    saved = ctx.std.env.var("ASPECT_CLI_CACHE")
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", cache)
+    err, value = catch(fn)
+    if saved == None:
+        ctx.std.env.remove_var("ASPECT_CLI_CACHE")
+    else:
+        ctx.std.env.set_var("ASPECT_CLI_CACHE", saved)
+    return err, value
+
+def _unreachable_tool(ctx: TaskContext):
+    """`tools.new` pinning `mytool` for this host at a URL nothing listens at."""
+    pin = _host_bin(ctx, _SHA_B)
+    pin["url"] = "http://127.0.0.1:9/never"
+    return tools.new(ctx, lockfile = _scratch_lock(ctx, {"mytool": {"binaries": [pin]}}))
+
+def _cached_tool(ctx: TaskContext, cache: str) -> tuple:
+    """`(_unreachable_tool(ctx), entry)`, with `mytool`'s cache entry made
+    under `cache`, executable and all."""
+    entry = testonly_entry_dir(cache, _SHA_B)
+    ctx.std.fs.create_dir_all(entry)
+    ctx.std.fs.write(entry + "/mytool", "#!/bin/sh\n")
+    return _unreachable_tool(ctx), entry
+
 def _test_a_cached_tool_needs_no_download(ctx):
     """With its entry in the cache, `path` returns the executable there: the
     URL is never fetched, and nothing listens at it."""
     cache = _scratch_dir(ctx)
-    saved = ctx.std.env.var("ASPECT_CLI_CACHE")
-    ctx.std.env.set_var("ASPECT_CLI_CACHE", cache)
-
-    def restore():
-        if saved == None:
-            ctx.std.env.remove_var("ASPECT_CLI_CACHE")
-        else:
-            ctx.std.env.set_var("ASPECT_CLI_CACHE", saved)
-
-    entry = testonly_entry_dir(cache, _SHA_B)
-    ctx.std.fs.create_dir_all(entry)
-    ctx.std.fs.write(entry + "/mytool", "#!/bin/sh\n")
-    pin = _host_bin(ctx, _SHA_B)
-    pin["url"] = "http://127.0.0.1:9/never"
-    err, got = catch(lambda: tools.new(ctx, lockfile = _scratch_lock(ctx, {"mytool": {"binaries": [pin]}})).path("mytool"))
-    restore()
+    err, got = _with_cache(ctx, cache, lambda: _cached_tool(ctx, cache)[0].path("mytool"))
     if err:
         fail(err)
-    _eq("cached path", got, entry + "/mytool")
+    _eq("cached path", got, testonly_entry_dir(cache, _SHA_B) + "/mytool")
+
+def _test_a_cached_tool_that_cannot_be_touched_still_serves(ctx):
+    """An entry this user may not mark used (here one it cannot read, as in a
+    cache another user filled) still serves: the touch is for `aspect gc`
+    alone."""
+    cache = _scratch_dir(ctx)
+
+    def resolve():
+        t, entry = _cached_tool(ctx, cache)
+        ctx.std.fs.set_permissions(entry, 0o311)
+        err, got = catch(t.path, "mytool")
+        ctx.std.fs.set_permissions(entry, 0o755)
+        if err:
+            fail(err)
+        return got
+
+    err, got = _with_cache(ctx, cache, resolve)
+    if err:
+        fail(err)
+    _eq("cached path", got, testonly_entry_dir(cache, _SHA_B) + "/mytool")
+
+def _test_an_unusable_cache_names_the_tool(ctx):
+    """A cache folder that cannot hold the tool (here a file stands in its
+    way) fails with a `tools.Error` naming the tool, not the bare I/O error."""
+    cache = _scratch_dir(ctx) + "/cache"
+    ctx.std.fs.write(cache, "")
+
+    err, _ = _with_cache(ctx, cache, lambda: _unreachable_tool(ctx).path("mytool"))
+    if err == None or not isinstance(err, tools.Error) or "could not cache mytool" not in err.message:
+        fail("unusable cache: %r" % err)
 
 _UNIT_TESTS = [
     _test_parse_reads_each_kind,
@@ -206,7 +255,10 @@ _UNIT_TESTS = [
     _test_new_reads_the_repo_lockfile,
     _test_new_without_a_repo_lockfile,
     _test_new_refuses_a_malformed_repo_lockfile,
+    _test_new_refuses_an_unreadable_repo_lockfile,
     _test_a_cached_tool_needs_no_download,
+    _test_a_cached_tool_that_cannot_be_touched_still_serves,
+    _test_an_unusable_cache_names_the_tool,
 ]
 
 def _test_impl(ctx):
