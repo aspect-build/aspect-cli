@@ -24,6 +24,7 @@
 //! - [`driver`] runs a driver, the AXL function that composes the core's
 //!   stages ([`driver::Pipeline`]) into a run.
 //! - [`api`] holds the extension API version and the `api` check.
+//! - [`timing`] holds the opt-in stage and callback timings (`ORION_TIMINGS`).
 //!
 //! This crate depends on starlark-rust, starlark-cst and orion-extract only,
 //! so it builds and tests without the task runtime.
@@ -40,6 +41,7 @@ pub mod namespace;
 pub mod report;
 pub mod select;
 pub mod stdlib;
+pub mod timing;
 pub mod values;
 pub mod view;
 

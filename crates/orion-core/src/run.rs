@@ -48,6 +48,10 @@
 //! end). Errors follow Gazelle's severities: an error fails the run under
 //! `strict`, a critical error (a callback that fails) always does, and a
 //! failed run writes nothing.
+//!
+//! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
+//! end, and the extraction stage notes the cache's counts
+//! ([`orion_axl::timing`]); the caller prints the report.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -247,7 +251,10 @@ pub const GAZELLE_IMPORTS_KEY: &str = "_gazelle_imports";
 /// Runs the pipeline with `specs`, the languages in run order, by calling
 /// the driver `options.driver` names.
 pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
-    let session = match Session::new(specs, options, false) {
+    let setup = orion_axl::timing::stage("setup");
+    let session = Session::new(specs, options, false);
+    drop(setup);
+    let session = match session {
         Ok(s) => Arc::new(s),
         Err((mut rep, message)) => {
             rep.line(&message);
@@ -256,6 +263,7 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
         }
     };
     let result = orion_axl::driver::run(session.clone(), &options.driver);
+    let _timed = orion_axl::timing::stage("finish");
     session.finish(result)
 }
 
@@ -1345,10 +1353,12 @@ impl Session {
 
 impl Pipeline for Session {
     fn on_start(&self) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("on_start");
         self.lifecycle(Hook::OnStart)
     }
 
     fn walk(&self) -> Result<Vec<DirInfo>, String> {
+        let _timed = orion_axl::timing::stage("walk");
         let mut st = self.state();
         let mut configure = |parent: &Config, rel: &str, f: Option<&File>, wc: &Arc<WalkConfig>| {
             self.configure_core(parent, rel, f, wc)
@@ -1364,6 +1374,7 @@ impl Pipeline for Session {
     }
 
     fn configure(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("configure");
         let mut st = self.state();
         let wanted: BTreeSet<&str> = dirs
             .iter()
@@ -1469,6 +1480,7 @@ impl Pipeline for Session {
     }
 
     fn extract(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("extract");
         let mut st = self.state();
         let visits: Vec<&Visit<Config>> = dirs.iter().map(|&i| &st.dirs[i].visit).collect();
         let (srcs, events) = extract_sources(&self.run, &visits, self.threads, &self.extract_cache);
@@ -1476,14 +1488,24 @@ impl Pipeline for Session {
             st.dirs[i].srcs = s;
             st.dirs[i].events.extend(e);
         }
+        orion_axl::timing::note(|| {
+            let c = self.extract_cache.take_counts();
+            format!(
+                "extraction cache: {} hits, {} misses, {} stat hits",
+                c.hits, c.misses, c.stat_hits
+            )
+        });
+        let saving = orion_axl::timing::stage("extract.save");
         if let Err(e) = self.extract_cache.save() {
             st.rep
                 .report(Event::Log(format!("saving the extraction cache: {e}")));
         }
+        drop(saving);
         Ok(())
     }
 
     fn generate(&self, dirs: &[usize]) -> Result<Vec<String>, String> {
+        let _timed = orion_axl::timing::stage("generate");
         let mut st = self.state();
         let ids: Vec<usize> = dirs
             .iter()
@@ -1550,6 +1572,7 @@ impl Pipeline for Session {
     }
 
     fn merge(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("merge");
         let mut st = self.state();
         let ids: Vec<usize> = dirs
             .iter()
@@ -1586,6 +1609,7 @@ impl Pipeline for Session {
     }
 
     fn index(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("index");
         let mut st = self.state();
         if st.finished.is_some() {
             return Err("run.index: the index is finished once resolution starts".to_owned());
@@ -1613,6 +1637,7 @@ impl Pipeline for Session {
     }
 
     fn visit(&self, rels: &[String]) -> Result<Vec<DirInfo>, String> {
+        let _timed = orion_axl::timing::stage("visit");
         if rels.is_empty() {
             return Ok(Vec::new());
         }
@@ -1631,11 +1656,13 @@ impl Pipeline for Session {
     }
 
     fn on_resolve(&self) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("on_resolve");
         Session::flush(&mut self.state());
         self.lifecycle(Hook::OnResolve)
     }
 
     fn resolve(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("resolve");
         let mut st = self.state();
         Session::flush(&mut st);
         let index = match &st.finished {
@@ -1687,6 +1714,7 @@ impl Pipeline for Session {
     }
 
     fn emit(&self, dirs: &[usize]) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("emit");
         let mut st = self.state();
         Session::flush(&mut st);
         if st.rep.failed {
@@ -1724,6 +1752,7 @@ impl Pipeline for Session {
     }
 
     fn on_finish(&self) -> Result<(), String> {
+        let _timed = orion_axl::timing::stage("on_finish");
         Session::flush(&mut self.state());
         self.lifecycle(Hook::OnFinish)
     }

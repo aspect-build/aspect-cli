@@ -10,6 +10,9 @@
 //!
 //! Extraction results are cached per checkout (see [`extract_cache`]): in
 //! memory for every run in the process, and on disk across processes.
+//!
+//! With `ORION_TIMINGS` set, the run's stderr ends with how long loading the
+//! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -147,7 +150,9 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             .map(|p| bazel_starlark_profile::profile_from_value(p, eval.heap()))
             .transpose()?;
         let env = Env::from_eval(eval)?;
+        let loading = orion_axl::timing::stage("load");
         let extensions = orion_axl::load(&env.orion_extensions)?;
+        drop(loading);
         let specs = select(extensions.languages, &lang.items)?;
         let options = Options {
             mode: Mode::parse(mode)?,
@@ -175,6 +180,9 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             stderr.push('\n');
         }
         stderr.push_str(&out.stderr);
+        if let Some(report) = orion_axl::timing::report() {
+            stderr.push_str(&report);
+        }
         Ok(heap.alloc(AllocStruct([
             ("exit_code", heap.alloc(out.exit_code)),
             (

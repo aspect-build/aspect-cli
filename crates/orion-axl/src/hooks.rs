@@ -65,8 +65,8 @@ use starlark::values::{
 };
 
 use crate::generate::{
-    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_files, alloc_frozen_dict,
-    alloc_struct, attr_value, dict_entries,
+    AttrValue, CallbackError, Worker, alloc_build_file, alloc_data, alloc_files, alloc_frozen_data,
+    alloc_struct, attr_value, data_entries,
 };
 use crate::host::HostRef;
 use crate::language::{Callback, Hook, LanguageSpec};
@@ -605,7 +605,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             let ctx = heap.alloc_complex_no_freeze(RuleContext {
                 rel: this.rel,
                 config: alloc_struct(heap, &finder.config),
-                data: alloc_frozen_dict(heap, &finder.data),
+                data: alloc_frozen_data(heap, &finder.data, &finder.language.name),
                 label: this.label,
                 files: this.files,
                 language: alloc_language(heap, &finder.language),
@@ -766,7 +766,7 @@ fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest, language: &LanguageSp
     heap.alloc_complex_no_freeze(RuleContext {
         rel: heap.alloc(request.rel.as_str()),
         config: alloc_struct(heap, &request.config),
-        data: alloc_frozen_dict(heap, &request.data),
+        data: alloc_frozen_data(heap, &request.data, &language.name),
         label: heap.alloc(request.label.as_str()),
         files: heap.alloc(request.files.iter().map(String::as_str).collect::<Vec<_>>()),
         language: alloc_language(heap, language),
@@ -811,8 +811,9 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                 messages: Vec::new(),
             });
         };
+        let _timed = crate::timing::callback(Hook::Configure, &language.name);
         let heap = self.eval.heap();
-        let data = alloc_dict(heap, &request.data);
+        let data = alloc_data(heap, &request.data, &language.name);
         let directives = heap.alloc(
             request
                 .directives
@@ -860,7 +861,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                     v.get_type()
                 ),
             )),
-            Ok(_) => match dict_entries(data) {
+            Ok(_) => match data_entries(data, &language.name) {
                 Ok(data) => Ok(ConfigureOutput {
                     data,
                     messages: self.log.take(),
@@ -880,12 +881,13 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Some(callback) = language.callback(Hook::Fix) else {
             return Ok(FixOutput::default());
         };
+        let _timed = crate::timing::callback(Hook::Fix, &language.name);
         let heap = self.eval.heap();
         let edits = Arc::new(Mutex::new(Vec::new()));
         let ctx = heap.alloc_complex_no_freeze(FixContext {
             rel: heap.alloc(request.rel.as_str()),
             config: alloc_struct(heap, &request.config),
-            data: alloc_frozen_dict(heap, &request.data),
+            data: alloc_frozen_data(heap, &request.data, &language.name),
             build_file: heap.alloc(BuildFile {
                 view: request.build_file.clone(),
                 edits: Some(edits.clone()),
@@ -925,6 +927,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Some(callback) = language.callback(hook) else {
             return Ok(LifecycleOutput::default());
         };
+        let _timed = crate::timing::callback(hook, &language.name);
         let heap = self.eval.heap();
         let ctx = heap.alloc_complex_no_freeze(LifecycleContext {
             config: alloc_struct(heap, &request.config),
@@ -953,6 +956,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Some(callback) = language.callback(Hook::Imports) else {
             return Ok(ImportsOutput::default());
         };
+        let _timed = crate::timing::callback(Hook::Imports, &language.name);
         let heap = self.eval.heap();
         let ctx = rule_context(heap, request, language);
         let rule = heap.alloc(Rule::read_only(request.rule.clone()));
@@ -992,6 +996,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
     ) -> Result<ResolveOutput, CallbackError> {
         let (resolve_rule, resolve_value) = library_resolve();
         let callback = language.callback(Hook::Resolve).unwrap_or(resolve_rule);
+        let _timed = crate::timing::callback(Hook::Resolve, &language.name);
         let heap = self.eval.heap();
         let ctx = rule_context(heap, request, language);
         let edits = Arc::new(Mutex::new(Vec::new()));

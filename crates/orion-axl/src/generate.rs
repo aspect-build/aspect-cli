@@ -290,6 +290,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Some(callback) = language.callback(Hook::Generate) else {
             return Ok(GenerateOutput::default());
         };
+        let _timed = crate::timing::callback(Hook::Generate, &language.name);
         for (group, _) in &request.sources {
             if !language.sources.iter().any(|(g, _)| g == group) {
                 return Err(fail(
@@ -318,7 +319,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             repo_name: heap.alloc(request.repo_name.as_str()),
             dir_name: heap.alloc(request.dir_name.as_str()),
             config: alloc_struct(heap, &request.config),
-            data: alloc_frozen_dict(heap, &request.data),
+            data: alloc_frozen_data(heap, &request.data, &language.name),
             files: alloc_files(heap, &request.files),
             build_file: alloc_build_file(heap, &request.build_file),
             sources: alloc_sources(heap, language, request),
@@ -375,6 +376,16 @@ pub(crate) fn alloc_struct<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) 
 }
 
 /// `entries` as a dict, for `ctx.data`.
+/// A language's `ctx.data` as a Starlark dict, timed when timings are on.
+pub(crate) fn alloc_data<'v>(
+    heap: Heap<'v>,
+    entries: &[(String, AttrValue)],
+    language: &str,
+) -> Value<'v> {
+    let _timed = crate::timing::data(language);
+    alloc_dict(heap, entries)
+}
+
 pub(crate) fn alloc_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) -> Value<'v> {
     heap.alloc(AllocDict(
         entries
@@ -382,6 +393,17 @@ pub(crate) fn alloc_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) ->
             .map(|(k, v)| (k.as_str(), alloc_value(heap, v)))
             .collect::<Vec<_>>(),
     ))
+}
+
+/// A language's `ctx.data` as a frozen dict ([`alloc_frozen_dict`]), timed
+/// when timings are on.
+pub(crate) fn alloc_frozen_data<'v>(
+    heap: Heap<'v>,
+    entries: &[(String, AttrValue)],
+    language: &str,
+) -> Value<'v> {
+    let _timed = crate::timing::data(language);
+    alloc_frozen_dict(heap, entries)
 }
 
 /// `entries` as a frozen dict, for the `ctx.data` of every callback but
@@ -425,6 +447,15 @@ pub(crate) fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
         ("subdirs", list(&files.subdirs)),
         ("generated", list(&files.generated)),
     ]))
+}
+
+/// A language's `ctx.data` back as plain entries, timed when timings are on.
+pub(crate) fn data_entries(
+    value: Value,
+    language: &str,
+) -> anyhow::Result<Vec<(String, AttrValue)>> {
+    let _timed = crate::timing::data(language);
+    dict_entries(value)
 }
 
 /// The entries of `ctx.data` after a call, converted to plain values.
