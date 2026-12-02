@@ -3,8 +3,9 @@
 State that aspect-gazelle keeps for the whole run lives here in three places:
 
 - `ctx.data`, inherited top-down: the directory's configuration (`cfg`), the
-  pnpm projects of the lockfiles read so far (`pnpm`), the nearest tsconfig
-  of each target group (`tsconfigs`) and the nearest `package.json` (`pkg`).
+  pnpm projects of the lockfiles read so far (`pnpm`), the tsconfig files
+  registered in the directory and above it (`tsconfigs`), the nearest
+  `package.json` (`pkg`) and every directory above with one (`pkg_dirs`).
 - The index: each source rule provides its files' import paths and its
   `declare module` names (`js_module_types`), and every file of a directory
   provides its own import paths (`js_files`), so a raw file reference
