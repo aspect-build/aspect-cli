@@ -188,11 +188,7 @@ DETAILS_TEMPLATE = """{% if is_running %}
 > ⚠️ No initial git commit (or not in a git repository). The formatter ran but change detection was skipped.
 
 {% elif no_files_to_format %}
-{% if scope == "git" %}
-> ℹ️ No files git knows about are in scope for `--scope=git`. Nothing to format.
-{% else %}
-> ℹ️ No changed files found for `--scope=changed`. Nothing to format.
-{% endif %}
+> ℹ️ {% if scope == "git" %}No files git knows about are in scope for `--scope=git`{% else %}No changed files found for `--scope=changed`{% endif %}. Nothing to format.
 
 {% elif is_clean %}
 ### ✅ All {% if checked_count %}{{ checked_count }} {% endif %}files {% if checked_count %}in scope {% endif %}are properly formatted.
@@ -249,8 +245,8 @@ def _config_items(data):
         scope explicit at-a-glance). When the task recorded the
         post-filter file count, `changed` appends it as
         " — filtered to N changed files" — analogous to lint's
-        "Strategy: hold-the-line — filtered to N changed files" — and
-        `git` as " — N files".
+        "Strategy: hold-the-line — filtered to N changed files", and
+        `git` appends it as " — N files".
         ("changed files" is OK here because the "filtered to" prefix
         makes it clear these are files in the change set, not files
         we modified.)

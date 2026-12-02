@@ -336,20 +336,24 @@ def _check_failed_actions_invoke_snippet_macro(ctx):
 
 def _check_git_scope(ctx):
     """`--scope=git` names its scope and file count in the Configuration row
-    and its own no-files notice; `--scope=changed` keeps its notice."""
+    and its own no-files notice; `--scope=changed` keeps its notice. Each
+    no-files notice is the body's first line, with no blank line above it."""
 
     def rendered(data):
-        out = render_check_output(ctx, data, "passed", _render_ctx(), _links())
-        return out["summary"] + "\n" + out["text"]
+        return render_check_output(ctx, data, "passed", _render_ctx(), _links())
 
-    for (data, want) in [
-        (_make_scope_git_clean(), "git — 308 files"),
-        (_make_no_files_to_format_git(), "No files git knows about are in scope for `--scope=git`"),
-        (_make_no_files_to_format(), "No changed files found for `--scope=changed`"),
+    out = rendered(_make_scope_git_clean())
+    if "git — 308 files" not in out["summary"]:
+        fail("want the git scope and count in the summary: %r" % out["summary"])
+
+    for (data, notice) in [
+        (_make_no_files_to_format_git(), "No files git knows about are in scope for `--scope=git`. Nothing to format."),
+        (_make_no_files_to_format(), "No changed files found for `--scope=changed`. Nothing to format."),
     ]:
-        got = rendered(data)
-        if want not in got:
-            fail("want %r in the rendered check: %r" % (want, got[:1500]))
+        want = "\n> ℹ️ %s\n" % notice
+        got = rendered(data)["text"]
+        if not got.startswith(want):
+            fail("want the body to open with %r: %r" % (want, got[:300]))
 
 def _test_impl(ctx):
     _check_git_scope(ctx)
