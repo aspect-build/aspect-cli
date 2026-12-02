@@ -2,7 +2,8 @@
 //! `use_orion_language` and generates BUILD files with them: it writes them,
 //! prints a diff and exits 1 when one would change, or prints them. An API
 //! version the CLI cannot run, an unknown `--lang` and `--watch` fail with a
-//! message instead.
+//! message instead. A task of the repository's own can run the pipeline with
+//! a driver of its own through `ctx.aspect.orion.run(driver = ...)`.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`.
@@ -220,4 +221,32 @@ fn a_mode_outside_its_values_is_a_usage_error() {
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{err}");
     assert!(err.contains("update"), "{err}");
+}
+
+const DRIVER_TASK: &str = r#"def _impl(ctx: TaskContext) -> int:
+    result = ctx.aspect.orion.run(mode = "fix", index = "lazy", recursive = "auto", driver = "tools/driver.axl:run")
+    ctx.std.io.stderr.write(result.stderr)
+    return result.exit_code
+
+regen = task(implementation = _impl, summary = "Orion with a report stage.")
+"#;
+
+const DRIVER: &str = r#"load("@orion//orion.axl", "orion")
+load("@orion//driver.axl", "fix_update")
+
+def run(r: orion.Run) -> None:
+    fix_update(r)
+    r.report("info", "the report stage ran")
+"#;
+
+#[test]
+fn a_task_can_run_a_driver_of_its_own() {
+    let mut files = with_example(SOURCES);
+    files.push((".aspect/report.axl", DRIVER_TASK));
+    files.push(("tools/driver.axl", DRIVER));
+    let (output, built) = run_reading(&files, &["regen"], &["lib/strings/BUILD.bazel"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(err.contains("orion: the report stage ran\n"), "{err}");
+    assert_eq!(built[0].as_deref(), Some(LIBRARY_BUILD));
 }

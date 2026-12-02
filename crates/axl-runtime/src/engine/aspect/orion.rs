@@ -3,8 +3,9 @@
 //! It loads the Orion extensions the run's modules declare with
 //! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`])
 //! and runs orion-core's pipeline with them over the repository, from the
-//! process's working directory. The run's output comes back to the task,
-//! which prints it.
+//! process's working directory: the AXL driver `fix_update` of
+//! `@orion//driver.axl`, or a driver of the repository's own. The run's
+//! output comes back to the task, which prints it.
 //!
 //! Extraction results are cached per checkout (see [`extract_cache`]): in
 //! memory for every run in the process, and on disk across processes.
@@ -66,6 +67,26 @@ fn select(
     Ok(languages.into_iter().map(|l| l.spec).collect())
 }
 
+/// The driver `driver` names: `fix_update` of `@orion//driver.axl` when it
+/// is empty, else `"<file>.axl:<function>"`, a file relative to the
+/// repository root `root`, whose loads reach `@orion//` and the repository's
+/// files.
+fn driver(root: &Path, driver: &str) -> anyhow::Result<orion_axl::Driver> {
+    if driver.is_empty() {
+        return Ok(orion_axl::Driver::Default);
+    }
+    match driver.rsplit_once(':') {
+        Some((file, symbol)) if file.ends_with(".axl") && !symbol.is_empty() => Ok(orion_axl::Driver::File {
+            root: root.to_path_buf(),
+            file: PathBuf::from(file),
+            symbol: symbol.to_owned(),
+        }),
+        _ => anyhow::bail!(
+            "driver {driver:?}: name a function of a .axl file in the repository, as \"tools/orion.axl:run\""
+        ),
+    }
+}
+
 /// The extraction cache of the checkout at `root`, one per checkout for the
 /// whole process: saved in `${ASPECT_CLI_CACHE}/orion/extract/<sha256 of
 /// root>` when that variable is set and non-empty, as the CLI's other caches
@@ -96,9 +117,12 @@ fn extract_cache(root: &Path) -> Arc<Cache> {
 #[starlark_module]
 fn orion_methods(registry: &mut MethodsBuilder) {
     /// Generate and update BUILD files with the configured Orion languages.
+    /// `driver`, `"<file>.axl:<function>"` with the file relative to the
+    /// repository root, names an AXL driver that composes the run's stages
+    /// (an `orion.Run`) in place of `fix_update` of `@orion//driver.axl`.
     /// Returns a struct with the run's `exit_code`, `stdout` (files printed,
-    /// diffs) and `stderr` (messages). Fails when an extension does not load
-    /// or `lang` names a language none declares.
+    /// diffs) and `stderr` (messages). Fails when an extension does not load,
+    /// `lang` names a language none declares, or `driver` names no function.
     fn run<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] mode: &str,
@@ -108,6 +132,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] strict: bool,
         #[starlark(require = named, default = false)] fix: bool,
         #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
+        #[starlark(require = named, default = "")] driver: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
         let env = Env::from_eval(eval)?;
@@ -124,6 +149,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             work_dir: std::env::current_dir()?,
             repo_root: Some(env.bazel_root_dir.clone()),
             extract_cache: Some(extract_cache(&env.bazel_root_dir)),
+            driver: self::driver(&env.bazel_root_dir, driver)?,
             ..Options::default()
         };
         let out = orion_core::run(&specs, &options);
