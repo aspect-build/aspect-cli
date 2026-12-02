@@ -1,0 +1,262 @@
+//! `@aspect//tools.axl` against a real CLI and a local HTTP server: a tool
+//! pinned in the repository's `.aspect/tools.lock.json` is downloaded,
+//! checked, unpacked and run; a second run is served from the cache without a
+//! request; a wrong sha256 fails, naming the tool, and leaves nothing cached.
+
+mod common;
+
+use common::{aspect_cli, base_env};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
+
+const ARCHIVED: &[u8] = b"#!/bin/sh\necho \"archived ok $1\"\n";
+const PLAIN: &[u8] = b"#!/bin/sh\necho \"plain ok $1\"\n";
+
+/// A `.tar.gz` holding `mytool-1.0/bin/mytool` (mode 0755, `ARCHIVED`).
+fn archive() -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(ARCHIVED.len() as u64);
+    header.set_mode(0o755);
+    header.set_entry_type(tar::EntryType::Regular);
+    tar.append_data(&mut header, "mytool-1.0/bin/mytool", ARCHIVED)
+        .unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar.into_inner().unwrap()).unwrap();
+    gz.finish().unwrap()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An HTTP server on 127.0.0.1 serving `files` by path, one request per
+/// connection: its base URL, and the path of every request it has had.
+fn serve(files: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let path = request.split(' ').nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(path.clone());
+            let (status, body) = match files.iter().find(|(p, _)| *p == path) {
+                Some((_, body)) => ("200 OK", body.as_slice()),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    (base, seen)
+}
+
+/// This host in multitool's `os` and `cpu` names.
+fn host() -> (&'static str, &'static str) {
+    let cpu = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    (std::env::consts::OS, cpu)
+}
+
+/// A repository lockfile pinning `mytool` (the archive) and `plain` (the
+/// file, with `plain_sha256`) for this host at `base`.
+fn lockfile(base: &str, archive_sha256: &str, plain_sha256: &str) -> String {
+    let (os, cpu) = host();
+    serde_json::json!({
+        "$schema": "https://raw.githubusercontent.com/bazel-contrib/rules_multitool/main/lockfile.schema.json",
+        "mytool": {"binaries": [{
+            "kind": "archive",
+            "url": format!("{base}/mytool-1.0.tar.gz"),
+            "file": "mytool-1.0/bin/mytool",
+            "sha256": archive_sha256,
+            "os": os,
+            "cpu": cpu,
+        }]},
+        "plain": {"binaries": [{
+            "kind": "file",
+            "url": format!("{base}/plain"),
+            "sha256": plain_sha256,
+            "os": os,
+            "cpu": cpu,
+        }]},
+    })
+    .to_string()
+}
+
+const TASK: &str = r#"
+load("@aspect//tools.axl", "tools")
+
+def _impl(ctx):
+    t = tools.new(ctx)
+    for name in ["mytool", "plain"]:
+        out = ctx.std.process.command(t.path(name)).args(["hi"]).stdout("piped").spawn().wait_with_output()
+        if out.status.code != 0:
+            return out.status.code
+        ctx.std.io.stdout.write(out.stdout)
+    return 0
+
+tooltest = task(implementation = _impl, summary = "Run the pinned tools.")
+"#;
+
+/// A workspace whose `.aspect/tools.lock.json` is `lock`, with a task that
+/// runs both tools, and an empty cache and home beside it.
+struct Workspace {
+    dir: tempfile::TempDir,
+}
+
+impl Workspace {
+    fn new(lock: &str) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join(".aspect")).unwrap();
+        std::fs::create_dir_all(dir.path().join("home")).unwrap();
+        std::fs::write(root.join("MODULE.aspect"), "").unwrap();
+        std::fs::write(root.join(".aspect/tasks.axl"), TASK).unwrap();
+        std::fs::write(root.join(".aspect/tools.lock.json"), lock).unwrap();
+        Workspace { dir }
+    }
+
+    fn cache(&self) -> PathBuf {
+        self.dir.path().join("cache")
+    }
+
+    fn run(&self) -> Output {
+        Command::new(aspect_cli())
+            .arg("tooltest")
+            .current_dir(self.dir.path().join("repo"))
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_CLI_CACHE", self.cache())
+            .env("HOME", self.dir.path().join("home"))
+            .env(
+                "ASPECT_CREDENTIALS_FILE",
+                self.dir.path().join("credentials"),
+            )
+            // The server is local; a developer's or CI's proxy must not take it.
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .output()
+            .expect("running `aspect tooltest`")
+    }
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_pinned_tool_is_fetched_once_and_run() {
+    let archive = archive();
+    let (archive_sha, plain_sha) = (sha256(&archive), sha256(PLAIN));
+    let (base, seen) = serve(vec![
+        ("/mytool-1.0.tar.gz", archive),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    let ws = Workspace::new(&lockfile(&base, &archive_sha, &plain_sha));
+
+    let first = ws.run();
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert_eq!(first.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert_eq!(stdout, "archived ok hi\nplain ok hi\n", "{stderr}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["/mytool-1.0.tar.gz", "/plain"],
+        "one request per tool"
+    );
+    let tools = ws.cache().join("tools");
+    let mut want = vec![archive_sha.clone(), plain_sha.clone()];
+    want.sort();
+    assert_eq!(
+        entries(&tools),
+        want,
+        "an entry per sha256, no staging left"
+    );
+    assert!(
+        tools
+            .join(&archive_sha)
+            .join("mytool-1.0/bin/mytool")
+            .is_file()
+    );
+    assert_eq!(entries(&tools.join(&plain_sha)), vec!["plain"]);
+
+    let second = ws.run();
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&second.stdout),
+        "archived ok hi\nplain ok hi\n"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "the second run downloaded again"
+    );
+}
+
+#[test]
+fn a_wrong_sha256_fails_and_caches_nothing() {
+    let archive = archive();
+    let archive_sha = sha256(&archive);
+    let (base, _seen) = serve(vec![
+        ("/mytool-1.0.tar.gz", archive),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    let wrong = "0".repeat(64);
+    let ws = Workspace::new(&lockfile(&base, &archive_sha, &wrong));
+
+    let out = ws.run();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains(&format!("could not download plain from {base}/plain"))
+            && stderr.contains("checksum mismatch"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+    assert_eq!(
+        entries(&ws.cache().join("tools")),
+        vec![archive_sha],
+        "only the good tool is cached, and no staging is left"
+    );
+}

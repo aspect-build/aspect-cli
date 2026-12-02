@@ -1,0 +1,210 @@
+"""Unit tests for tools.axl: lockfile parsing and merging, host selection, the
+cache layout, the built-in pins, and a cached tool resolving without a download.
+
+Run with:
+  aspect dev test-tools
+
+Downloading and unpacking against a server is covered by
+crates/aspect-cli/tests/tools.rs.
+"""
+
+load("./private/lib/tools_lock.axl", "TOOLS_LOCK")
+load("@aspect//tools.axl", "testonly_binary_kind", "testonly_download_name", "testonly_entry_dir", "testonly_executable", "testonly_host", "testonly_merge", "testonly_parse", "testonly_parse_text", "testonly_select", "tools")
+
+_SHA_A = "a" * 64
+_SHA_B = "b" * 64
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _bin(kind = "file", url = "https://example.com/t", sha256 = _SHA_A, os = "linux", cpu = "x86_64", file = None) -> dict:
+    b = {"kind": kind, "url": url, "sha256": sha256, "os": os, "cpu": cpu}
+    if file != None:
+        b["file"] = file
+    return b
+
+def _refused(label: str, lock, want: str):
+    """`lock` fails to parse with a `tools.Error` whose message has `want`."""
+    err, _ = catch(testonly_parse, lock, "x.json", types = [tools.Error])
+    if err == None:
+        fail(label + ": parsed")
+    if want not in err.message or "x.json" not in err.message:
+        fail("%s: %r lacks %r or the source" % (label, err.message, want))
+
+def _test_parse_reads_each_kind(ctx):
+    lock = testonly_parse({
+        "$schema": "https://example.com/schema.json",
+        "ruff": {"binaries": [_bin(kind = "archive", url = "https://e/ruff.tar.gz", file = "ruff-x/ruff", sha256 = "A" * 64)]},
+        "shfmt": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64")]},
+    }, "x.json")
+    _eq("tools, $schema skipped", sorted(lock.keys()), ["ruff", "shfmt"])
+    ruff = lock["ruff"][0]
+    _eq("archive kind", ruff.kind, testonly_binary_kind("archive"))
+    _eq("archive file", ruff.file, "ruff-x/ruff")
+    _eq("sha256 lower-cased", ruff.sha256, "a" * 64)
+    _eq("platforms", [(b.os, b.cpu) for b in lock["shfmt"]], [("linux", "x86_64"), ("macos", "arm64")])
+    _eq("a plain file has no file", lock["shfmt"][0].file, None)
+
+def _test_parse_refuses_a_malformed_lock(ctx):
+    _refused("not an object", [], "not a lockfile object")
+    _refused("no binaries", {"t": {}}, "no binaries list")
+    _refused("binary not an object", {"t": {"binaries": ["x"]}}, "not an object")
+    _refused("missing url", {"t": {"binaries": [{"kind": "file", "sha256": _SHA_A, "os": "linux", "cpu": "x86_64"}]}}, "no url")
+    _refused("bad kind", {"t": {"binaries": [_bin(kind = "zip")]}}, "neither")
+    _refused("short sha256", {"t": {"binaries": [_bin(sha256 = "abc")]}}, "64 hex digits")
+    _refused("non-hex sha256", {"t": {"binaries": [_bin(sha256 = "g" * 64)]}}, "64 hex digits")
+    _refused("archive without file", {"t": {"binaries": [_bin(kind = "archive")]}}, "names no file")
+    _refused("file escapes", {"t": {"binaries": [_bin(kind = "archive", file = "../t")]}}, "not a path inside")
+    _refused("absolute file", {"t": {"binaries": [_bin(kind = "archive", file = "/bin/t")]}}, "not a path inside")
+    err, _ = catch(testonly_parse_text, "{not json", "x.json", types = [tools.Error])
+    _eq("bad JSON", err.message if err else None, "x.json: not valid JSON")
+
+def _test_a_repo_pin_replaces_the_whole_tool(ctx):
+    """An override replaces every platform of a tool it pins, and leaves the
+    tools it does not pin alone."""
+    base = testonly_parse({
+        "ruff": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64")]},
+        "shfmt": {"binaries": [_bin()]},
+    }, "base")
+    over = testonly_parse({"ruff": {"binaries": [_bin(sha256 = _SHA_B)]}}, "over")
+    merged = testonly_merge(base, over)
+    _eq("ruff replaced", [b.sha256 for b in merged["ruff"]], [_SHA_B])
+    _eq("shfmt kept", merged["shfmt"], base["shfmt"])
+
+def _test_host_names_follow_multitool(ctx):
+    _eq("mac arm", testonly_host("macos", "aarch64"), ("macos", "arm64"))
+    _eq("linux x86", testonly_host("linux", "x86_64"), ("linux", "x86_64"))
+    _eq("windows", testonly_host("windows", "x86_64"), ("windows", "x86_64"))
+    _eq("unknown", testonly_host("freebsd", "riscv64"), (None, None))
+
+def _test_select_picks_the_host_binary(ctx):
+    binaries = testonly_parse({"t": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64", sha256 = _SHA_B)]}}, "x")["t"]
+    _eq("match", testonly_select(binaries, "macos", "arm64").sha256, _SHA_B)
+    _eq("no match", testonly_select(binaries, "linux", "arm64"), None)
+    _eq("unknown host", testonly_select(binaries, None, None), None)
+
+def _test_cache_layout(ctx):
+    lock = testonly_parse({
+        "ruff": {"binaries": [_bin(kind = "archive", file = "ruff-x/ruff")]},
+        "shfmt": {"binaries": [_bin(), _bin(os = "windows")]},
+    }, "x")
+    entry = testonly_entry_dir("/c", _SHA_A)
+    _eq("entry", entry, "/c/tools/" + _SHA_A)
+    _eq("archive", testonly_executable(entry, "ruff", lock["ruff"][0]), entry + "/ruff-x/ruff")
+    _eq("file is saved as the tool", testonly_executable(entry, "shfmt", lock["shfmt"][0]), entry + "/shfmt")
+    _eq("windows file", testonly_executable(entry, "shfmt", lock["shfmt"][1]), entry + "/shfmt.exe")
+    _eq("download name", testonly_download_name("https://e/r/ruff-x.tar.gz?token=1#f"), "ruff-x.tar.gz")
+    _eq("download name, bare", testonly_download_name("https://e/"), "e")
+
+def _test_built_in_pins_cover_every_host(ctx):
+    """Every built-in tool parses and has a binary for each Linux and macOS
+    host the CLI ships for."""
+    lock = testonly_parse(TOOLS_LOCK, "built-in")
+    _eq("tools", sorted(lock.keys()), ["buildifier", "gofumpt", "ruff", "shellcheck", "shfmt", "ty"])
+    for name, binaries in lock.items():
+        for os in ["linux", "macos"]:
+            for cpu in ["x86_64", "arm64"]:
+                if testonly_select(binaries, os, cpu) == None:
+                    fail("%s has no %s/%s binary" % (name, os, cpu))
+
+def _scratch_dir(ctx: TaskContext) -> str:
+    """A temp folder removed when the task ends."""
+    path = ctx.std.fs.mkdtemp(prefix = "aspect-tools-test")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(path))
+    return path
+
+def _scratch_lock(ctx: TaskContext, lock: dict) -> str:
+    path = _scratch_dir(ctx) + "/tools.lock.json"
+    ctx.std.fs.write(path, json.encode(lock))
+    return path
+
+def _host_bin(ctx: TaskContext, sha256: str) -> dict:
+    os, cpu = testonly_host(ctx.std.env.os(), ctx.std.env.arch())
+    return _bin(sha256 = sha256, os = os or "none", cpu = cpu or "none")
+
+def _test_new_reads_the_repo_lockfile(ctx):
+    """A repo pin wins over the built-in one, `digest` needs no download, and
+    an unknown tool or a host without a binary names the tool, the host and
+    the lockfiles read."""
+    path = _scratch_lock(ctx, {
+        "ruff": {"binaries": [_host_bin(ctx, _SHA_B)]},
+        "elsewhere": {"binaries": [_bin(os = "plan9", cpu = "mips")]},
+    })
+    t = tools.new(ctx, lockfile = path)
+    _eq("repo pin", t.digest("ruff"), _SHA_B)
+    _eq("built-in kept", len(t.digest("shfmt")), 64)
+    _eq("names", "elsewhere" in t.names() and "buildifier" in t.names(), True)
+    err, _ = catch(t.digest, "nope", types = [tools.Error])
+    if err == None or "\"nope\"" not in err.message or path not in err.message or "built-in" not in err.message:
+        fail("unknown tool: %r" % err)
+    os, cpu = testonly_host(ctx.std.env.os(), ctx.std.env.arch())
+    host = "(%s/%s)" % (os or ctx.std.env.os(), cpu or ctx.std.env.arch())
+    err, _ = catch(t.path, "elsewhere", types = [tools.Error])
+    if err == None or "no binary for this host " + host not in err.message or path not in err.message:
+        fail("no host binary: %r" % err)
+
+def _test_new_without_a_repo_lockfile(ctx):
+    t = tools.new(ctx, lockfile = _scratch_dir(ctx) + "/missing.json")
+    _eq("built-in only", t.names(), sorted(TOOLS_LOCK.keys()))
+    err, _ = catch(t.digest, "nope", types = [tools.Error])
+    if err == None or "missing.json" in err.message:
+        fail("a missing lockfile was named as read: %r" % err)
+
+def _test_new_refuses_a_malformed_repo_lockfile(ctx):
+    path = _scratch_lock(ctx, {"ruff": {"binaries": [_bin(sha256 = "x")]}})
+    err, _ = catch(tools.new, ctx, lockfile = path, types = [tools.Error])
+    if err == None or path not in err.message:
+        fail("malformed lockfile: %r" % err)
+
+def _test_a_cached_tool_needs_no_download(ctx):
+    """With its entry in the cache, `path` returns the executable there: the
+    URL is never fetched, and nothing listens at it."""
+    cache = _scratch_dir(ctx)
+    saved = ctx.std.env.var("ASPECT_CLI_CACHE")
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", cache)
+
+    def restore():
+        if saved == None:
+            ctx.std.env.remove_var("ASPECT_CLI_CACHE")
+        else:
+            ctx.std.env.set_var("ASPECT_CLI_CACHE", saved)
+
+    entry = testonly_entry_dir(cache, _SHA_B)
+    ctx.std.fs.create_dir_all(entry)
+    ctx.std.fs.write(entry + "/mytool", "#!/bin/sh\n")
+    pin = _host_bin(ctx, _SHA_B)
+    pin["url"] = "http://127.0.0.1:9/never"
+    err, got = catch(lambda: tools.new(ctx, lockfile = _scratch_lock(ctx, {"mytool": {"binaries": [pin]}})).path("mytool"))
+    restore()
+    if err:
+        fail(err)
+    _eq("cached path", got, entry + "/mytool")
+
+_UNIT_TESTS = [
+    _test_parse_reads_each_kind,
+    _test_parse_refuses_a_malformed_lock,
+    _test_a_repo_pin_replaces_the_whole_tool,
+    _test_host_names_follow_multitool,
+    _test_select_picks_the_host_binary,
+    _test_cache_layout,
+    _test_built_in_pins_cover_every_host,
+    _test_new_reads_the_repo_lockfile,
+    _test_new_without_a_repo_lockfile,
+    _test_new_refuses_a_malformed_repo_lockfile,
+    _test_a_cached_tool_needs_no_download,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("tools.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+tools_tests = task(
+    summary = "Run the pinned tool binaries AXL unit tests.",
+    kind = "test-tools",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)
