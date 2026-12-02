@@ -5,6 +5,9 @@
 //! and runs orion-core's pipeline with them over the repository, from the
 //! process's working directory. The run's output comes back to the task,
 //! which prints it.
+//!
+//! Extraction results are cached per checkout (see [`extract_cache`]): in
+//! memory for every run in the process, and on disk across processes.
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -17,7 +20,13 @@ use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::structs::AllocStruct;
 use starlark::values::{self, NoSerialize, ProvidesStaticType, starlark_value};
 
+use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
 use orion_core::{Index, Mode, Options, Recursive};
+use orion_extract::Cache;
 
 use crate::engine::store::Env;
 
@@ -57,6 +66,33 @@ fn select(
     Ok(languages.into_iter().map(|l| l.spec).collect())
 }
 
+/// The extraction cache of the checkout at `root`, one per checkout for the
+/// whole process: saved in `${ASPECT_CLI_CACHE}/orion/extract/<sha256 of
+/// root>` when that variable is set and non-empty, as the CLI's other caches
+/// are, else under `${cache_dir()}/aspect/orion/extract`; in memory only on a
+/// machine with no cache directory.
+fn extract_cache(root: &Path) -> Arc<Cache> {
+    static CACHES: OnceLock<Mutex<HashMap<PathBuf, Arc<Cache>>>> = OnceLock::new();
+    let mut caches = CACHES.get_or_init(Default::default).lock().unwrap();
+    caches
+        .entry(root.to_path_buf())
+        .or_insert_with(|| {
+            let base = match std::env::var("ASPECT_CLI_CACHE") {
+                Ok(val) if !val.is_empty() => Some(PathBuf::from(val).join("orion")),
+                _ => dirs::cache_dir().map(|d| d.join("aspect").join("orion")),
+            };
+            Arc::new(match base {
+                Some(base) => Cache::open(
+                    &base
+                        .join("extract")
+                        .join(sha256::digest(root.as_os_str().as_bytes())),
+                ),
+                None => Cache::in_memory(),
+            })
+        })
+        .clone()
+}
+
 #[starlark_module]
 fn orion_methods(registry: &mut MethodsBuilder) {
     /// Generate and update BUILD files with the configured Orion languages.
@@ -87,6 +123,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             dirs: dirs.items,
             work_dir: std::env::current_dir()?,
             repo_root: Some(env.bazel_root_dir.clone()),
+            extract_cache: Some(extract_cache(&env.bazel_root_dir)),
             ..Options::default()
         };
         let out = orion_core::run(&specs, &options);

@@ -74,6 +74,7 @@ aspect-telemetry = { path = "../aspect-telemetry" }
 axl-types = { path = "../axl-types" }
 orion-axl = { path = "../orion-axl" }
 orion-core = { path = "../orion-core" }
+orion-extract = { path = "../orion-extract" }
 axl-proto = { path = "../axl-proto" }
 starbuf-derive = { path = "../starbuf-derive" }
 fswatch = { path = "../fswatch" }
