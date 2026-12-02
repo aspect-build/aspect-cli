@@ -144,6 +144,9 @@ pub struct Options {
     /// The AXL function that composes the run's stages; by default
     /// `fix_update` of `@orion//driver.axl`.
     pub driver: orion_axl::Driver,
+    /// The directory listing started ahead of the run
+    /// ([`crate::run::Prefetch`]), if any.
+    pub prefetch: Option<Arc<crate::run::Prefetch>>,
 }
 
 impl Default for Options {
@@ -172,6 +175,7 @@ impl Default for Options {
             repo_config: None,
             extract_cache: None,
             driver: orion_axl::Driver::Default,
+            prefetch: None,
         }
     }
 }

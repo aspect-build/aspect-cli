@@ -279,6 +279,70 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
     session.finish(result)
 }
 
+/// A run's directory listing started ahead of the run, on other threads,
+/// while the caller loads the run's languages: [`Prefetch::start`] with the
+/// run's options, then pass it as [`Options::prefetch`]. The listing needs
+/// only the options, so the walk finds every directory listed and its BUILD
+/// file parsed. Only a run of the whole repository (no directories given)
+/// prefetches; a run whose repository root comes out differently, or that
+/// never takes the listing, lists as it would without it.
+pub struct Prefetch {
+    listing: Mutex<Option<std::thread::JoinHandle<Option<(PathBuf, DirCache)>>>>,
+}
+
+impl std::fmt::Debug for Prefetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prefetch")
+    }
+}
+
+impl Prefetch {
+    /// Starts listing the repository `options` run over.
+    pub fn start(options: &Options) -> Arc<Prefetch> {
+        let listing = options.dirs.is_empty().then(|| {
+            let options = options.clone();
+            std::thread::spawn(move || {
+                let work_dir = options.work_dir.canonicalize().ok()?;
+                let root = match &options.repo_root {
+                    Some(r) => work_dir.join(r),
+                    None => config::find_repo_root(&work_dir)?,
+                }
+                .canonicalize()
+                .ok()?;
+                let root_walk = Arc::new(WalkConfig::root(
+                    &root,
+                    &options.excludes,
+                    &options.build_file_names,
+                    &mut Vec::new(),
+                ));
+                let cache = DirCache::new(&root, root_walk, &options.profile)
+                    .with_threads(threads(&options));
+                cache.prefetch(&[String::new()]);
+                Some((root, cache))
+            })
+        });
+        Arc::new(Prefetch {
+            listing: Mutex::new(listing),
+        })
+    }
+
+    /// The listing, once finished, when it is of the repository at `root`.
+    fn take(&self, root: &Path) -> Option<DirCache> {
+        let handle = self.listing.lock().unwrap().take()?;
+        let (listed_root, cache) = handle.join().ok()??;
+        (listed_root == root).then_some(cache)
+    }
+}
+
+/// The worker threads `options` ask for.
+fn threads(options: &Options) -> usize {
+    if options.jobs == 0 {
+        std::thread::available_parallelism().map_or(4, |n| n.get())
+    } else {
+        options.jobs
+    }
+}
+
 /// Gazelle's `TestGenerateRules` for `specs`: walks and configures every
 /// directory as a run does, then in every updated directory calls each
 /// language's `generate` alone (no fix, `map_kind`, merge or resolution), a
@@ -1355,13 +1419,12 @@ impl Base {
             resolve: Arc::default(),
             lang: root_lang.clone(),
         };
-        let threads = if options.jobs == 0 {
-            std::thread::available_parallelism().map_or(4, |n| n.get())
-        } else {
-            options.jobs
-        };
+        let threads = threads(options);
         let known = langs.known_directives();
-        let cache = DirCache::new(&root, root_walk, &options.profile).with_threads(threads);
+        let cache = match options.prefetch.as_ref().and_then(|p| p.take(&root)) {
+            Some(cache) => cache,
+            None => DirCache::new(&root, root_walk, &options.profile).with_threads(threads),
+        };
         let extract_cache = options
             .extract_cache
             .clone()

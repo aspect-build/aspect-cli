@@ -488,6 +488,9 @@ impl OrionEngine {
             extract_cache: self.extract_cache.clone(),
             ..options
         };
+        if self.jobs != 1 {
+            options.prefetch = Some(orion_core::Prefetch::start(&options));
+        }
         let mut names: Vec<String> = Vec::new();
         if input.reference == "gazelle-v2" {
             names.push("visibility".to_owned());

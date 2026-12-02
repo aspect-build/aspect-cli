@@ -105,7 +105,9 @@ fn options(root: &Path) -> Options {
 
 /// Runs each case of `orion/extensions/<ext>/testdata`: `X.in` files are
 /// inputs `X`, `X.out` files what `X` must be after a fix run, other files
-/// inputs that must not change. The run may create no other file.
+/// inputs that must not change. The run may create no other file. Each case
+/// runs serially, then again on four threads with the listing started ahead
+/// of the run ([`orion_core::Prefetch`]), which must write the same.
 fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
     let testdata = orion_dir().join("extensions").join(ext).join("testdata");
     let mut cases: Vec<_> = std::fs::read_dir(&testdata)
@@ -116,31 +118,38 @@ fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
     cases.sort();
     assert!(!cases.is_empty());
     for case in cases {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let mut want = BTreeMap::new();
-        for (rel, content) in read_tree(&case) {
-            if let Some(input) = rel.strip_suffix(".in") {
-                write_tree(&root, &[(input, &content)]);
-            } else if let Some(output) = rel.strip_suffix(".out") {
-                want.insert(output.to_owned(), content);
-            } else {
-                write_tree(&root, &[(&rel, &content)]);
-                want.insert(rel, content);
+        for parallel in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let mut want = BTreeMap::new();
+            for (rel, content) in read_tree(&case) {
+                if let Some(input) = rel.strip_suffix(".in") {
+                    write_tree(&root, &[(input, &content)]);
+                } else if let Some(output) = rel.strip_suffix(".out") {
+                    want.insert(output.to_owned(), content);
+                } else {
+                    write_tree(&root, &[(&rel, &content)]);
+                    want.insert(rel, content);
+                }
             }
+            let mut opts = options(&root);
+            if parallel {
+                opts.jobs = 4;
+                opts.prefetch = Some(orion_core::Prefetch::start(&opts));
+            }
+            let out = run(specs, &opts);
+            assert_eq!(out.exit_code, 0, "{}: {}", case.display(), out.stderr);
+            let got = read_tree(&root);
+            for (path, content) in &want {
+                assert_eq!(got.get(path), Some(content), "{}: {path}", case.display());
+            }
+            let extra: Vec<&String> = got.keys().filter(|p| !want.contains_key(*p)).collect();
+            assert!(
+                extra.is_empty(),
+                "{}: unexpected files {extra:?}",
+                case.display()
+            );
         }
-        let out = run(specs, &options(&root));
-        assert_eq!(out.exit_code, 0, "{}: {}", case.display(), out.stderr);
-        let got = read_tree(&root);
-        for (path, content) in &want {
-            assert_eq!(got.get(path), Some(content), "{}: {path}", case.display());
-        }
-        let extra: Vec<&String> = got.keys().filter(|p| !want.contains_key(*p)).collect();
-        assert!(
-            extra.is_empty(),
-            "{}: unexpected files {extra:?}",
-            case.display()
-        );
     }
 }
 

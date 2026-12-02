@@ -7,6 +7,8 @@
 //! `@orion//driver.axl`, or a driver of the repository's own. BUILD files
 //! format with the AXL formatting profile the task passes, converted once
 //! before the run. The run's output comes back to the task, which prints it.
+//! `run` starts listing the repository ([`orion_core::Prefetch`]) before it
+//! loads the extensions, so the two overlap.
 //!
 //! Extraction results are cached per checkout (see [`extract_cache`]): in
 //! memory for every run in the process, and on disk across processes.
@@ -292,17 +294,13 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
         let env = Env::from_eval(eval)?;
-        let loading = orion_axl::timing::stage("load");
-        let extensions = orion_axl::load(&env.orion_extensions)?;
-        drop(loading);
-        let specs = select(extensions.languages, &lang.items)?;
-        let options = options(
+        let mut options = options(
             env,
             Flags {
                 mode,
                 index,
                 recursive,
-                lang: lang.items,
+                lang: lang.items.clone(),
                 strict,
                 fix,
                 dirs: dirs.items,
@@ -311,6 +309,11 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             format_profile,
             eval.heap(),
         )?;
+        options.prefetch = Some(orion_core::Prefetch::start(&options));
+        let loading = orion_axl::timing::stage("load");
+        let extensions = orion_axl::load(&env.orion_extensions)?;
+        drop(loading);
+        let specs = select(extensions.languages, &lang.items)?;
         let out = orion_core::run(&specs, &options);
         let heap = eval.heap();
         let mut stderr = String::new();

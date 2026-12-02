@@ -35,5 +35,5 @@ pub mod watch;
 pub use orion_extract::glob;
 
 pub use config::{Index, Mode, Options, Recursive};
-pub use run::{Output, run};
+pub use run::{Output, Prefetch, run};
 pub use watch::{Cycle, Load, Loaded, Watch};
