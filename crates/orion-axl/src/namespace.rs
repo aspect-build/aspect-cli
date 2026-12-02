@@ -463,7 +463,10 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("go_file", Vec::new(), filter, NoneOr::None)
     }
 
-    /// C and C++ include directives and the `#if` tree.
+    /// What gazelle_cc reads from a C or C++ file: a struct with
+    /// `includes` (each with `path`, `system` and `line`), `directives` (the
+    /// `#include`, `#define`, `#undef` and `#if` tree, conditions as
+    /// expression structs), `has_main` and `errors`.
     fn c_preprocess(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {

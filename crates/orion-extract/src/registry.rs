@@ -2,17 +2,15 @@
 //! a stable id and a schema version, and the compiled form of one extraction
 //! an extension asks for.
 //!
-//! A [`Kind`] is either a native extractor (`go_file`, `proto_file`,
-//! `js_module`, `python_module`, `kotlin_file`, `jsonc`, `yaml_document`,
-//! `pnpm_lock`, `starlark_loads`, taking no arguments) or a query kind (`regex`, `raw`,
-//! taking the query text, and `ast`, taking a grammar and a tree-sitter
-//! query). Adding
-//! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
-//! engine, the cache and the AXL bindings need no change. C preprocessor
-//! extractors plug in that way, over the shared
-//! grammars of [`crate::grammar`], and so do the JSON, YAML and TOML query
-//! kinds; a kind the registry does not
-//! have is refused when an extension declares it, with a message naming it.
+//! A [`Kind`] is either a native extractor (`go_file`, `c_preprocess`,
+//! `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
+//! `yaml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments) or a
+//! query kind (`regex`, `raw`, taking the query text, and `ast`, taking a
+//! grammar and a tree-sitter query). Adding one is a [`Kind`] implementation
+//! and a line in [`Registry::builtin`]: the engine, the cache and the AXL
+//! bindings need no change. The JSON, YAML and TOML query kinds plug in that
+//! way; a kind the registry does not have is refused when an extension
+//! declares it, with a message naming it.
 //!
 //! A kind's `version` is part of the extension API: it changes whenever what
 //! the kind returns for some content changes, which also invalidates every
@@ -172,10 +170,10 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The kinds this CLI ships: the `go_file`, `proto_file`, `js_module`,
-    /// `python_module`, `kotlin_file`, `jsonc`, `yaml_document`, `pnpm_lock` and
-    /// `starlark_loads` native extractors and the `regex`, `raw` and `ast`
-    /// query kinds.
+    /// The kinds this CLI ships: the `go_file`, `c_preprocess`,
+    /// `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
+    /// `yaml_document`, `pnpm_lock` and `starlark_loads` native extractors and
+    /// the `regex`, `raw` and `ast` query kinds.
     pub fn builtin() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
@@ -183,6 +181,7 @@ impl Registry {
                 kinds: BTreeMap::new(),
             };
             r.register(Arc::new(crate::go::GoFile));
+            r.register(Arc::new(crate::cc::CPreprocess));
             r.register(Arc::new(crate::proto::ProtoFile));
             r.register(Arc::new(crate::js::JsModule));
             r.register(Arc::new(crate::json::Jsonc));
@@ -291,7 +290,7 @@ mod tests {
         assert!(err.contains("orion.extract.json is not available"), "{err}");
         assert!(
             err.contains(
-                "ast, go_file, js_module, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, yaml_document"
+                "ast, c_preprocess, go_file, js_module, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, yaml_document"
             ),
             "{err}"
         );

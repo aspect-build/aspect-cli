@@ -8,7 +8,8 @@
 //! - [`grammar`] holds the tree-sitter grammars, one per language, that
 //!   every extraction parses through, and [`Source`], a file whose trees its
 //!   extractions share; native extractors walk those trees.
-//! - [`go`] is the `go_file` native extractor, over the Go grammar;
+//! - [`go`] is the `go_file` native extractor, over the Go grammar; [`cc`]
+//!   `c_preprocess` (gazelle_cc's lexer and preprocessor parser ported);
 //!   [`proto`] the `proto_file` native extractor, [`js`] `js_module`
 //!   (aspect-gazelle's oxc import extractor), [`python`] `python_module`
 //!   (rules_python's import parser over the shared `python` grammar),
@@ -30,6 +31,7 @@
 
 pub mod ast;
 pub mod cache;
+pub mod cc;
 pub mod engine;
 pub mod glob;
 pub mod go;

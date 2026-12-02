@@ -182,11 +182,6 @@ fn constructors_refuse_invalid_arguments() {
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.c_preprocess()}"#,
-            "orion.extract.c_preprocess is not available in this Aspect CLI",
-        ),
-        (
-            "",
             r#"api = 0, extract = {"q": orion.extract.ast("cobol", "(x)")}"#,
             "no grammar \"cobol\" in this Aspect CLI",
         ),
