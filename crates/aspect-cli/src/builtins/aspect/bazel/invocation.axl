@@ -24,7 +24,12 @@ same way; its `on_event` and `wait` answer the attempt's own held console
 lines, while one processor, resolved once, serves every attempt. `on_event`
 hangs off that struct rather than the handle for the same reason — it
 dispatches both BES events and execution log entries, and only the attempt
-knows which log it is reading."""
+knows which log it is reading.
+
+A spawn that Ctrl-C stops as Bazel starts raises `BazelSpawnCancelled`
+(`start_bazel`, which tasks that start Bazel without a handle, such as `run`
+and `gazelle`, call too), so a `--watch` session can tell it from a
+failure."""
 
 load("@aspect//bazel/announce.axl", "bazel_announce")
 load(
@@ -52,6 +57,20 @@ load("../private/lib/text.axl", "join_url")
 # started, so a caller that expects Ctrl-C (a `--watch` session) can end
 # quietly. Uncaught, it prints its message without a traceback.
 BazelSpawnCancelled = error.type(traceback = False)
+
+def start_bazel(ctx, what: str, start):
+    """Call `start()`, which starts Bazel, and return its result. Ctrl-C
+    while Bazel starts fails that call (a `bazel info` query it makes is
+    interrupted) rather than returning a cancelled build; that failure is
+    raised as `BazelSpawnCancelled` naming `what`, which a `--watch` rerun
+    drops and which otherwise ends the task cancelled. Any other failure
+    raises unchanged."""
+    err, got = catch(start)
+    if err:
+        if ctx.cancellation.root.cancelled:
+            fail(BazelSpawnCancelled("%s did not start: the task was cancelled" % what, cause = err))
+        fail(err)
+    return got
 
 # BES drain cadence. Passed as `tick_ms` to the event iterator so
 # `for event in sp.events` yields `None` after this many ms of quiet, giving a
@@ -320,13 +339,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 *inv.patterns
             )
 
-    # Ctrl-C while Bazel starts fails the spawn (its server-info query is
-    # interrupted) rather than returning a cancelled build.
-    err, handle = catch(start)
-    if err:
-        if inv.ctx.cancellation.root.cancelled:
-            fail(BazelSpawnCancelled("bazel %s did not start: the task was cancelled" % inv.command, cause = err))
-        fail(err)
+    handle = start_bazel(inv.ctx, "bazel " + inv.command, start)
 
     # Bazel prints "Streaming build results to: …" only when it uploads the BES
     # itself, so say it here for the sinks the CLI streams. First attempt only,

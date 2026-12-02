@@ -107,6 +107,9 @@ def _finish_coverage(ctx):
                 _run_coverage_tool(ctx, ctx.args.coverage_tool, ctx.args.coverage_tool_args, report_path)
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
+
     # Coverage flags must land BEFORE the invocation handle resolves the rc, so
     # append to the trait here (the constructor folds `extra_flags` into the rc).
     if ctx.args.coverage:
@@ -137,14 +140,14 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return run(final = True)
 
-    watch.run(lambda: run(final = False))
+    first = run(final = False)
 
     def rerun():
-        rs.reset()
-        run(final = False)
+        return rs.rerun(lambda: run(final = False))
 
-    # Reruns per change until Ctrl-C, the session's normal ending.
-    return watch.loop(ws, rerun)
+    # Reruns per change until Ctrl-C, the session's normal ending, which
+    # concludes with the last run's result.
+    return watch.loop(ws, rerun, last = first)
 
 test = task(
     show_task_options = True,
@@ -170,7 +173,7 @@ test = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first test invocation, watching the workspace and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C.",
+            description = "Stay running after the first test invocation, watching the workspace and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("test") | bazel_invocation.args("the test invocation") | repro_flavor_args(),
     implementation = _impl,

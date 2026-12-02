@@ -1,11 +1,16 @@
 //! `build --watch` and `test --watch` run the Bazel command again after each
 //! settled batch of workspace changes, each run concluded from its own
-//! results, until Ctrl-C ends the session with exit 0.
+//! results, until Ctrl-C ends the session with the last run's result. An
+//! edit to an rc file the session read warns that it takes a restart, and
+//! CI refuses a session. `gazelle --watch` and `run --watch` share the
+//! Ctrl-C-as-Bazel-starts endings and the CI refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A
 //! `build_end` hook prints each run's exit code and phase, and a
-//! `task_update` hook marks each run's conclusion with its repro commands.
+//! `task_update` hook marks each run's conclusion (`concluded`) and the
+//! session's closing update (`closed`) with their repro commands, and every
+//! session's closing update with its Bazel stream's state.
 //! The fake's state and the CLI's own files live beside the workspace, not in
 //! it, so the only change the session sees is the one the test makes.
 
@@ -33,23 +38,39 @@ struct Session {
 }
 
 impl Session {
-    /// Start `aspect <verb> //... --watch` in a fresh workspace whose builds
-    /// run basil's `scenario`.
+    /// Start `aspect <verb> //... --watch` (`gazelle --watch`, `run //:t
+    /// --watch`) in a fresh workspace whose builds run basil's `scenario`.
     fn start(verb: &str, scenario: &str) -> Self {
+        Self::start_with(verb, scenario, &[], false, true)
+    }
+
+    /// `start`, with `env` set as well, with every `bazel info` held from the
+    /// first run on when `held` (see `hold_bazel_start`), and without
+    /// `--watch` unless `watch`.
+    fn start_with(
+        verb: &str,
+        scenario: &str,
+        env: &[(&str, &str)],
+        held: bool,
+        watch: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(ws.join(".aspect")).expect(".aspect");
         std::fs::write(ws.join("MODULE.bazel"), "").expect("MODULE.bazel");
         std::fs::write(ws.join("MODULE.aspect"), "").expect("MODULE.aspect");
         std::fs::write(ws.join("src.txt"), "0").expect("src.txt");
+        std::fs::write(ws.join(".bazelrc"), "# the session reads this\n").expect(".bazelrc");
         std::fs::write(
             ws.join(".aspect").join("config.axl"),
             format!(
                 r#"load("@aspect//traits.axl", "BazelTrait", "Phases")
 
 def _concluded(ctx, update):
-    if update.kind == "bazel_results" and update.status in ("passed", "warning", "failed") and not update.final:
-        print("concluded repro_commands=%d" % len(update.data["repro_commands"]))
+    if update.kind == "bazel_results" and update.status in ("passed", "warning", "failed"):
+        print("%s repro_commands=%d" % ("closed" if update.final else "concluded", len(update.data["repro_commands"])))
+    if update.kind in ("gazelle_results", "bazel_results") and update.final:
+        print("closed stream=%s" % update.data.get("bazel", {{}}).get("stream", ""))
 
 def config(ctx: ConfigContext):
     ctx.traits[Phases].task_update.append(_concluded)
@@ -62,8 +83,19 @@ def config(ctx: ConfigContext):
         .expect("config.axl");
         let state = dir.path().join("state");
         std::fs::create_dir_all(state.join("tmp")).expect("state");
+        if held {
+            std::fs::write(state.join("hold"), "").expect("hold");
+        }
         let mut child = Command::new(aspect_cli())
-            .args([verb, "//...", "--watch"])
+            .args(
+                match verb {
+                    "gazelle" => vec![verb],
+                    "run" => vec![verb, "//:t"],
+                    _ => vec![verb, "//..."],
+                }
+                .into_iter()
+                .chain(watch.then_some("--watch")),
+            )
             .current_dir(&ws)
             .env_clear()
             .envs(base_env())
@@ -76,6 +108,7 @@ def config(ctx: ConfigContext):
             .env("HOME", state.join("home"))
             .env("TMPDIR", state.join("tmp"))
             .env("DO_NOT_TRACK", "1")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -134,10 +167,29 @@ def config(ctx: ConfigContext):
         std::fs::write(self.workspace().join("src.txt"), content).expect("editing src.txt");
     }
 
+    /// Change the workspace's `.bazelrc`, which the session read as it started.
+    fn edit_rc(&self, content: &str) {
+        std::fs::write(self.workspace().join(".bazelrc"), content).expect("editing .bazelrc");
+    }
+
     /// Make every later `bazel info` hang until Ctrl-C, as one waiting on a
     /// server lock does.
     fn hold_bazel_start(&self) {
         std::fs::write(self.state().join("hold"), "").expect("hold");
+    }
+
+    /// Wait until basil has logged `n` build or test invocations.
+    fn wait_for_bazel(&mut self, n: usize) {
+        let started = Instant::now();
+        while invocations(&self.state()).len() < n {
+            if started.elapsed() > WITHIN {
+                self.give_up(&format!("no Bazel build {n} within {WITHIN:?}"));
+            }
+            while let Ok(line) = self.lines.try_recv() {
+                self.stderr.push_str(&line);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Wait until a run is held in `bazel info` (see `hold_bazel_start`).
@@ -156,9 +208,14 @@ def config(ctx: ConfigContext):
     }
 
     /// Ctrl-C, then the rest of stderr and the exit status.
-    fn interrupt(mut self) -> (ExitStatus, String, Vec<String>) {
+    fn interrupt(self) -> (ExitStatus, String, Vec<String>) {
         let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) };
         assert_eq!(rc, 0, "signalling aspect-cli");
+        self.finish()
+    }
+
+    /// The rest of stderr and the exit status, once the session ends.
+    fn finish(mut self) -> (ExitStatus, String, Vec<String>) {
         let started = Instant::now();
         loop {
             match self
@@ -168,7 +225,7 @@ def config(ctx: ConfigContext):
                 Ok(line) => self.stderr.push_str(&line),
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
-                    self.give_up(&format!("Ctrl-C did not end the session within {WITHIN:?}"))
+                    self.give_up(&format!("the session did not end within {WITHIN:?}"))
                 }
             }
         }
@@ -186,6 +243,19 @@ def config(ctx: ConfigContext):
         let _ = self.child.kill();
         let _ = self.child.wait();
         panic!("{why}:\n{}\n{doing}", self.stderr);
+    }
+}
+
+impl Drop for Session {
+    /// Kill a session a failed assertion left running, and its children.
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            for p in common::descendants(self.child.id()).into_iter().rev() {
+                unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -284,18 +354,180 @@ fn a_run_after_a_failure_concludes_from_its_own_results() {
     assert_eq!(runs.len(), 2, "{runs:#?}\n{stderr}");
 }
 
-/// Ctrl-C while a run is still starting Bazel ends the session like Ctrl-C
-/// between runs, with exit 0 and no traceback, for both tasks.
+/// Ctrl-C while a rerun is still starting Bazel ends the session like
+/// Ctrl-C between runs, with the result of the run before it (here a failed one,
+/// exit 2) and no traceback, for both tasks.
 #[test]
-fn ctrl_c_while_a_run_starts_bazel_ends_the_session() {
+fn ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
     for verb in ["build", "test"] {
-        let mut session = Session::start(verb, "success");
+        let mut session = Session::start(verb, "nonzero_exit");
         session.wait_for_runs(1);
         session.hold_bazel_start();
         session.edit("1");
         session.wait_until_held();
         let (status, stderr, _runs) = session.interrupt();
-        assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
+        assert_eq!(status.code(), Some(2), "{verb}: {stderr}");
         assert!(!stderr.contains("Traceback"), "{verb}: {stderr}");
+    }
+}
+
+/// The surfaces of a session whose rerun Ctrl-C stopped as it started Bazel
+/// close on the run before's results, not on the rerun's empty ones.
+#[test]
+fn a_rerun_stopped_as_it_starts_bazel_closes_on_the_run_before() {
+    let mut session = Session::start("build", "failed_action_once");
+    let first = session.wait_for_runs(1);
+    assert!(
+        !first.contains("concluded repro_commands=0"),
+        "the first run fails with repro commands:\n{first}"
+    );
+    session.hold_bazel_start();
+    session.edit("1");
+    session.wait_until_held();
+    let (_status, stderr, _runs) = session.interrupt();
+    let repro_commands = stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("closed repro_commands="))
+        .unwrap_or_else(|| panic!("no closing update:\n{stderr}"));
+    assert_ne!(repro_commands, "0", "{stderr}");
+    assert!(
+        stderr.lines().any(|l| l == "closed stream=finished"),
+        "{stderr}"
+    );
+}
+
+/// gazelle and run too: Ctrl-C while a rerun starts Bazel ends the session
+/// quietly, as one between reruns, the surfaces closing on the run before's
+/// results (a finished Bazel stream, not the held rerun's unstarted one).
+#[test]
+fn gazelle_and_run_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
+    for (verb, code) in [("gazelle", 1), ("run", 0)] {
+        let mut session = Session::start(verb, "success");
+        session.wait_for_bazel(1);
+        session.hold_bazel_start();
+        session.edit("1");
+        session.wait_until_held();
+        let (status, stderr, _runs) = session.interrupt();
+        assert_eq!(status.code(), Some(code), "{verb}: {stderr}");
+        assert!(!stderr.contains("Traceback"), "{verb}: {stderr}");
+        assert!(!stderr.contains("did not start"), "{verb}: {stderr}");
+        assert!(
+            stderr.lines().any(|l| l == "closed stream=finished"),
+            "{verb}: closes on the run before's results:\n{stderr}"
+        );
+    }
+}
+
+/// Ctrl-C while the first run is still starting Bazel ends the task as it
+/// would without `--watch`: cancelled, not passed, with no traceback, for
+/// every `--watch` task, and so does one without `--watch`.
+#[test]
+fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
+    for verb in ["build", "test", "run", "gazelle"] {
+        for watch in [true, false] {
+            let mut session = Session::start_with(verb, "success", &[], true, watch);
+            session.wait_until_held();
+            let (status, stderr, runs) = session.interrupt();
+            assert_eq!(status.code(), Some(1), "{verb} watch={watch}: {stderr}");
+            assert!(
+                stderr
+                    .lines()
+                    .any(|l| l.starts_with(&format!("✗ Cancelled {verb} task"))),
+                "{verb} watch={watch}: the verdict:\n{stderr}"
+            );
+            assert!(
+                !stderr.contains("Traceback"),
+                "{verb} watch={watch}: {stderr}"
+            );
+            assert!(
+                stderr.contains("did not start: the task was cancelled"),
+                "{verb} watch={watch}: held as Bazel starts:\n{stderr}"
+            );
+            assert!(
+                runs.is_empty(),
+                "{verb} watch={watch}: no build:\n{runs:#?}"
+            );
+        }
+    }
+}
+
+/// Ctrl-C after a failed run ends the session failed, read as cancelled,
+/// with the failed run's exit code, for both tasks.
+#[test]
+fn ctrl_c_after_a_failed_run_ends_the_session_failed() {
+    for verb in ["build", "test"] {
+        let mut session = Session::start(verb, "nonzero_exit");
+        session.wait_for_runs(1);
+        let (status, stderr, _runs) = session.interrupt();
+        assert_eq!(status.code(), Some(2), "{verb}: {stderr}");
+        assert!(
+            stderr
+                .lines()
+                .any(|l| l.starts_with(&format!("✗ Cancelled {verb} task (exit 2)"))),
+            "{verb}: the verdict:\n{stderr}"
+        );
+    }
+}
+
+/// An edit to the `.bazelrc` the session read warns, once, that the session
+/// keeps the flags it started with; an edit elsewhere does not warn again.
+#[test]
+fn an_rc_file_edit_warns_that_it_takes_a_restart() {
+    let mut session = Session::start("build", "success");
+    let first = session.wait_for_runs(1);
+    let warning = ".bazelrc changed; this --watch session keeps the Bazel flags it read when it started. Restart it to use the change.";
+    assert!(!first.contains(warning), "{first}");
+    session.edit_rc("build --jobs=2\n");
+    let second = session.wait_for_runs(2);
+    assert!(
+        second
+            .lines()
+            .any(|l| l.starts_with("WARNING: ") && l.ends_with(warning)),
+        "the edit warns:\n{second}"
+    );
+    session.edit("1");
+    let third = session.wait_for_runs(3);
+    assert!(!third.contains(warning), "once per edit:\n{third}");
+    let (status, stderr, runs) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(
+        runs.iter().all(|l| !l.contains("--jobs=2")),
+        "the session keeps the flags it started with:\n{runs:#?}"
+    );
+}
+
+/// In CI a session would never end, so every `--watch` task refuses it
+/// before setup runs or any build, whatever told it it is in CI; `CI=false`
+/// or `CI=0` alone is not CI.
+#[test]
+fn ci_refuses_a_watch_session() {
+    let cases: [(&str, (&str, &str), &str); 5] = [
+        ("build", ("CI", "true"), "CI=true"),
+        ("test", ("CI", "true"), "CI=true"),
+        ("run", ("CI", "true"), "CI=true"),
+        ("gazelle", ("CI", "true"), "CI=true"),
+        ("build", ("GITHUB_ACTIONS", "true"), "github detected"),
+    ];
+    for (verb, env, why) in cases {
+        let session = Session::start_with(verb, "success", &[env], false, true);
+        let (status, stderr, runs) = session.finish();
+        assert_eq!(status.code(), Some(1), "{verb} {env:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "--watch runs until Ctrl-C and would never end in CI ({why}); drop --watch"
+            )),
+            "{verb} {env:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Running setup"),
+            "{verb} {env:?}: refused before setup:\n{stderr}"
+        );
+        assert!(runs.is_empty(), "{verb} {env:?}: no build:\n{runs:#?}");
+    }
+    for value in ["false", "0"] {
+        let mut session = Session::start_with("build", "success", &[("CI", value)], false, true);
+        session.wait_for_runs(1);
+        let (status, stderr, _runs) = session.interrupt();
+        assert_eq!(status.code(), Some(0), "CI={value} watches:\n{stderr}");
     }
 }

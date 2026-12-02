@@ -27,6 +27,9 @@ def _run_build(bz, rs):
     return w
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
+
     # High-level invocation handle: resolves targets, the flag → rc pipeline,
     # BES sinks, the trait's rc_flags hooks, and the retry budget once into an
     # immutable record. Deployment endpoints/auth are injected by the Deployment
@@ -52,20 +55,20 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return rs.conclude(_run_build(bz, rs), bz.targets)
 
-    watch.run(lambda: rs.conclude(_run_build(bz, rs), bz.targets, final = False))
+    first = rs.conclude(_run_build(bz, rs), bz.targets, final = False)
 
     def rerun():
-        rs.reset()
-        rs.conclude(_run_build(bz, rs), bz.targets, final = False)
+        return rs.rerun(lambda: rs.conclude(_run_build(bz, rs), bz.targets, final = False))
 
-    # Rebuilds per change until Ctrl-C, the session's normal ending.
-    return watch.loop(ws, rerun)
+    # Rebuilds per change until Ctrl-C, the session's normal ending, which
+    # concludes with the last build's result.
+    return watch.loop(ws, rerun, last = first)
 
 build = task(
     args = {
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C.",
+            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C; the task ends with the last build's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
     category = "build",

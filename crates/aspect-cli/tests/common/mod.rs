@@ -186,7 +186,8 @@ pub fn isolate_writes() {
 /// (`TERM`), and none of the developer's `COLORTERM`, `NO_COLOR`, or the
 /// variables that say which terminal or session it is (hyperlinks, SSH).
 /// `PATH` stays. `HOME`, the task history and the CLI's cache are the test
-/// run's own folders ([`isolate_writes`]).
+/// run's own folders ([`isolate_writes`]), as is basil's `install_base`
+/// (`BASIL_INSTALL_BASE`, `run_dir()/basil-install`).
 #[allow(dead_code)]
 pub fn base_env() -> std::collections::HashMap<String, String> {
     hang_diag::watch_for_hangs();
@@ -209,6 +210,7 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         "ASPECT_",
         "BASIL_",
         "BUILDKITE_",
+        "CI_",
         "CIRCLE",
         "GITHUB_",
         "GITLAB_",
@@ -233,6 +235,16 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     env.insert(
         "ASPECT_HISTORY_DIR".into(),
         test_history_dir().to_string_lossy().into_owned(),
+    );
+    // basil's `info install_base`, which a task that materializes aspects
+    // writes under (`run`, `gazelle`, delivery): the test run's own, shared,
+    // since those files are content-hashed and written atomically.
+    env.insert(
+        "BASIL_INSTALL_BASE".into(),
+        run_dir()
+            .join("basil-install")
+            .to_string_lossy()
+            .into_owned(),
     );
     if let Some(cache) = std::env::var_os("ASPECT_CLI_CACHE") {
         env.insert(

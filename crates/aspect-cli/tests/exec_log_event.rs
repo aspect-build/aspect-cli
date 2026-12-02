@@ -212,6 +212,9 @@ def config(ctx: ConfigContext):
 /// lets the cases run in parallel.
 struct Case {
     dir: tempfile::TempDir,
+    /// The CLI's temp dir, outside the workspace a `run --watch` watches, so
+    /// what a killed `run --watch` leaves there goes with the case.
+    tmp: tempfile::TempDir,
     daemon: Child,
 }
 
@@ -243,7 +246,8 @@ impl Case {
             .arg("600")
             .spawn()
             .expect("spawning the daemon stand-in");
-        Self { dir, daemon }
+        let tmp = tempfile::tempdir().expect("temp dir");
+        Self { dir, tmp, daemon }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -255,6 +259,7 @@ impl Case {
             .envs(base_env())
             .env("BAZEL_REAL", basil_bin())
             .env("BASIL_SERVER_PID", self.daemon.id().to_string())
+            .env("TMPDIR", self.tmp.path())
             .env("BASIL_EXECLOG_PUMP_HANDSHAKE", root.join("pumped"))
             .env("BASIL_ARGV_LOG", root.join(ARGV_LOG))
             .env("ASPECT_CREDENTIALS_FILE", root.join("credentials.json"))
