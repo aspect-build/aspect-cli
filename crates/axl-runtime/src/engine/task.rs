@@ -193,7 +193,7 @@ impl<'v> Task<'v> {
         let frozen = frozen_value
             .downcast_ref::<FrozenTask>()
             .expect("from_frozen called with non-FrozenTask value");
-        let overrides = heap.alloc(Arguments::with_schema(frozen.args.keys().cloned()));
+        let overrides = heap.alloc(Arguments::with_schema(&frozen.args));
         Task {
             r#impl: frozen.r#impl.to_value(),
             args: frozen.args.clone(),
@@ -502,7 +502,7 @@ fn build_alias<'v>(
                 crate::suggest::did_you_mean(&k, overlaid.keys().map(String::as_str)),
             ));
         };
-        let next = existing.with_default(&k, v, eval.heap())?;
+        let next = existing.with_default(&k, v)?;
         overlaid.insert(k, next);
     }
 
@@ -518,9 +518,7 @@ fn build_alias<'v>(
         (false, _) => format!("{}\n\n{}", description, alias_hint),
     };
 
-    let overrides = eval
-        .heap()
-        .alloc(Arguments::with_schema(overlaid.keys().cloned()));
+    let overrides = eval.heap().alloc(Arguments::with_schema(&overlaid));
     Ok(Task {
         args: overlaid,
         r#impl: base.implementation(),
@@ -757,9 +755,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             return Err(anyhow::anyhow!("{}", TRAITS_REMOVED));
         }
 
-        let overrides = eval
-            .heap()
-            .alloc(Arguments::with_schema(args_.keys().cloned()));
+        let overrides = eval.heap().alloc(Arguments::with_schema(&args_));
         Ok(Task {
             args: args_,
             r#impl: implementation.0,

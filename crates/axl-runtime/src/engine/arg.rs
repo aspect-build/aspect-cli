@@ -8,13 +8,13 @@ use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::FrozenValue;
-use starlark::values::Heap;
 use starlark::values::NoSerialize;
 use starlark::values::ProvidesStaticType;
 use starlark::values::StarlarkValue;
 use starlark::values::UnpackValue;
 use starlark::values::Value;
 use starlark::values::ValueLike;
+use starlark::values::list::ListRef;
 use starlark::values::list::UnpackList;
 use starlark::values::none::NoneOr;
 use starlark::values::starlark_value;
@@ -190,13 +190,13 @@ pub enum Arg {
     },
     /// Config-only arg — not exposed on the CLI. Set via config.axl only.
     ///
-    /// `typ_value` is `Some` when the type annotation is a frozen Starlark value
-    /// (e.g. `str`, `int`, `bool`, `list[str]`). For parameterized types like
-    /// `typing.Callable[[str], str]` that produce live values, it is `None` and
-    /// type-checking is skipped at invocation time.
+    /// `typ` is the declared type, compiled and frozen into the declaring
+    /// module's heap, so every value config.axl assigns is checked against it,
+    /// parameterized types like `list[MyRecord]` and
+    /// `typing.Callable[[str], str]` included.
     Custom {
         #[allocative(skip)]
-        typ_value: Option<FrozenValue>,
+        typ: TypeCompiled<FrozenValue>,
         #[allocative(skip)]
         default: Option<FrozenValue>,
         description: Option<String>,
@@ -358,12 +358,7 @@ impl Arg {
     /// attempts. `Custom` defaults that cannot be frozen (live containers,
     /// inline lambdas) drop to `None` — the same limitation `args.custom(...)`
     /// has at definition time.
-    pub fn with_default<'v>(
-        &self,
-        arg_name: &str,
-        value: Value<'v>,
-        heap: Heap<'v>,
-    ) -> anyhow::Result<Arg> {
+    pub fn with_default<'v>(&self, arg_name: &str, value: Value<'v>) -> anyhow::Result<Arg> {
         let mut next = self.clone();
         match &mut next {
             Self::String {
@@ -405,20 +400,9 @@ impl Arg {
             Self::UIntList { default, .. } => {
                 *default = unpack_list_items::<u32>(arg_name, "uint_list", value)?;
             }
-            Self::Custom {
-                typ_value, default, ..
-            } => {
-                if let Some(typ) = typ_value {
-                    let compiled = TypeCompiled::new(typ.to_value(), heap)
-                        .map_err(|e| anyhow::anyhow!("{:?}", e))?;
-                    if !compiled.matches(value) {
-                        return Err(anyhow::anyhow!(
-                            "arg {:?}: value `{}` does not match arg type `{}`",
-                            arg_name,
-                            value,
-                            compiled,
-                        ));
-                    }
+            Self::Custom { typ, default, .. } => {
+                if !typ.matches(value) {
+                    return Err(custom_type_error(arg_name, value, typ));
                 }
                 *default = value.unpack_frozen();
             }
@@ -439,6 +423,151 @@ impl Arg {
         }
         Ok(next)
     }
+
+    /// Check a config.axl assignment (`ctx.tasks["k"].args.name = value`)
+    /// against this arg's declared type, so a wrong value fails at the
+    /// assignment instead of reaching the task, and return the value to store.
+    ///
+    /// The check is on the Starlark type: a string, a bool, an int, a list of
+    /// those, or what an `args.custom` type matches, plus `args.string(values
+    /// = [...])` membership. A string arg whose `values` include "true" or
+    /// "false" also takes the matching bool, the boolean spelling a tri-state
+    /// flag keeps, and stores it as that string: the task compares strings,
+    /// as it gets them from the command line. Every other value is stored as
+    /// given. A uint must not be negative, but no int is held to the CLI
+    /// flag's 32 bits: config may pass a wider value, and the task or feature
+    /// that reads it owns its bounds. A list's error names the first item
+    /// that fails, by index.
+    pub fn check_value<'v>(&self, arg_name: &str, value: Value<'v>) -> anyhow::Result<Value<'v>> {
+        let list_of = |item: Scalar, expected: &str| -> anyhow::Result<()> {
+            let Some(list) = ListRef::from_value(value) else {
+                return Err(type_error(arg_name, &format!("list of {expected}"), value));
+            };
+            match list
+                .iter()
+                .enumerate()
+                .find_map(|(i, v)| item.rejects(v).map(|got| (i, got)))
+            {
+                None => Ok(()),
+                Some((i, got)) => Err(anyhow::anyhow!(
+                    "arg {:?}: expected list of {}, got {} at index {}",
+                    arg_name,
+                    expected,
+                    got,
+                    i,
+                )),
+            }
+        };
+        let scalar = |want: Scalar, expected: &str| -> anyhow::Result<()> {
+            match want.rejects(value) {
+                None => Ok(()),
+                Some(got) => Err(anyhow::anyhow!(
+                    "arg {:?}: expected {}, got {}",
+                    arg_name,
+                    expected,
+                    got,
+                )),
+            }
+        };
+        match self {
+            Self::String { values, .. } => {
+                if let (Some(b), Some(allowed)) = (value.unpack_bool(), values)
+                    && allowed
+                        .iter()
+                        .any(|v| v == if b { "true" } else { "false" })
+                {
+                    let spelling = if b {
+                        starlark::const_frozen_string!("true")
+                    } else {
+                        starlark::const_frozen_string!("false")
+                    };
+                    return Ok(spelling.to_frozen_value().to_value());
+                }
+                scalar(Scalar::Str, "string")?;
+                if let Some(allowed) = values {
+                    let got = value.unpack_str().unwrap_or_default();
+                    if !allowed.iter().any(|v| v == got) {
+                        return Err(anyhow::anyhow!(
+                            "arg {:?}: value {:?} is not one of the allowed values {:?}",
+                            arg_name,
+                            got,
+                            allowed,
+                        ));
+                    }
+                }
+            }
+            Self::Boolean { .. } => scalar(Scalar::Bool, "boolean")?,
+            Self::Int { .. } => scalar(Scalar::Int, "int")?,
+            Self::UInt { .. } => scalar(Scalar::UInt, "uint")?,
+            Self::Positional { .. }
+            | Self::TrailingVarArgs { .. }
+            | Self::Passthrough { .. }
+            | Self::StringList { .. } => list_of(Scalar::Str, "string")?,
+            Self::BooleanList { .. } => list_of(Scalar::Bool, "bool")?,
+            Self::IntList { .. } => list_of(Scalar::Int, "int")?,
+            Self::UIntList { .. } => list_of(Scalar::UInt, "uint")?,
+            Self::Custom { typ, .. } => {
+                if !typ.matches(value) {
+                    return Err(custom_type_error(arg_name, value, typ));
+                }
+            }
+        }
+        Ok(value)
+    }
+}
+
+/// What a typed arg holds, or each item of a typed list arg: the unit
+/// [`Arg::check_value`] checks.
+#[derive(Clone, Copy)]
+enum Scalar {
+    Str,
+    Bool,
+    Int,
+    UInt,
+}
+
+impl Scalar {
+    /// What `value` is, for an error saying it is not one of these, or `None`
+    /// when it is one: its type, or the value itself for a negative uint.
+    fn rejects(self, value: Value<'_>) -> Option<String> {
+        let want = match self {
+            Self::Str => "string",
+            Self::Bool => "bool",
+            Self::Int | Self::UInt => "int",
+        };
+        if value.get_type() != want {
+            return Some(format!("'{}'", value.get_type()));
+        }
+        if !matches!(self, Self::UInt) {
+            return None;
+        }
+        // An int's repr is its decimal digits, sign first, at any width.
+        let repr = value.to_repr();
+        repr.starts_with('-').then_some(repr)
+    }
+}
+
+/// Longest rendering of a value an arg type error quotes: a whole
+/// `list[Linter]` of records would otherwise fill the terminal.
+const MAX_QUOTED_VALUE_CHARS: usize = 200;
+
+/// The error for a value that `args.custom`'s type `typ` rejects.
+fn custom_type_error(
+    arg_name: &str,
+    value: Value<'_>,
+    typ: impl std::fmt::Display,
+) -> anyhow::Error {
+    let shown = value.to_string();
+    let shown = match shown.char_indices().nth(MAX_QUOTED_VALUE_CHARS) {
+        Some((end, _)) => format!("{}...", &shown[..end]),
+        None => shown,
+    };
+    anyhow::anyhow!(
+        "arg {:?}: value `{}` does not match arg type `{}`",
+        arg_name,
+        shown,
+        typ,
+    )
 }
 
 fn type_error(arg_name: &str, expected: &str, got: Value<'_>) -> anyhow::Error {
@@ -974,8 +1103,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// Defines a config-only arg — not exposed on the CLI. Set via config.axl only.
     /// On a feature, `aspect feature <name>` lists it with its `description`.
     ///
-    /// The `type` argument must be a built-in or otherwise frozen type (e.g. `str`, `int`,
-    /// `bool`, `list[str]`). If provided, `default` must match the declared type.
+    /// `type` is any type annotation: `str`, `list[str]`, `str | None`, a record type,
+    /// `list[MyRecord]`, `typing.Callable[[str], str]`. If provided, `default` must
+    /// match it, and so must every value config.axl assigns.
     ///
     /// Example:
     /// ```starlark
@@ -993,14 +1123,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] description: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Arg> {
-        // Try to store the type as a frozen value (enables type-checking at invoke time).
-        // Parameterized types like `typing.Callable[[str], str]` are live values and cannot
-        // be frozen here — in that case we store None and skip runtime type-checking.
-        let typ_value = typ.unpack_frozen();
-
-        // Always build TypeCompiled from the live value so we can validate the default.
-        let compiled = starlark::values::typing::TypeCompiled::new(typ, eval.heap())
-            .map_err(|e| anyhow::anyhow!("{:?}", e))?;
+        let compiled =
+            TypeCompiled::new(typ, eval.heap()).map_err(|e| anyhow::anyhow!("{:?}", e))?;
 
         // Validate and freeze the default. Live values (e.g. lambdas defined inline) cannot be
         // stored in Arg which requires FrozenValue; silently store None in that case.
@@ -1029,7 +1153,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         };
 
         Ok(Arg::Custom {
-            typ_value,
+            // The declaring module's frozen heap outlives every task and feature
+            // lifted from it (see `access_owned_frozen_value` at registration).
+            typ: compiled.to_frozen(eval.frozen_heap()),
             default: default_frozen,
             description: description.into_option(),
         })

@@ -206,6 +206,20 @@ rust_test(
 )
 
 rust_test(
+    name = "config_arg_types_test",
+    srcs = ["tests/config_arg_types.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/config_arg_types.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "help_commands_test",
     srcs = ["tests/help_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/help_commands.rs",

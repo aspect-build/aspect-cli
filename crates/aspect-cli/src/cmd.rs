@@ -934,8 +934,26 @@ fn arg_to_clap(scope: Scope<'_>, name: &str, arg: &Arg) -> ClapArg {
 
 // Apply a config.axl override to the just-built ClapArg: sets the default
 // (shown in help unless empty) and drops `required` (the user has supplied the
-// value, just not on the CLI).
+// value, just not on the CLI). An int wider than the flag's 32 bits is not set
+// as the default, which Clap would refuse to parse; help names it in the
+// flag's text instead of the schema default it hides, and `merge_args` layers
+// the override on either way.
 fn with_override(mut clap_arg: ClapArg, arg: &Arg, override_strings: &[String]) -> ClapArg {
+    let fits_flag = |v: &String| match arg {
+        Arg::Int { .. } | Arg::IntList { .. } => v.parse::<i32>().is_ok(),
+        Arg::UInt { .. } | Arg::UIntList { .. } => v.parse::<u32>().is_ok(),
+        _ => true,
+    };
+    if !override_strings.iter().all(fits_flag) {
+        let help = clap_arg
+            .get_help()
+            .map(|h| format!("{h} "))
+            .unwrap_or_default();
+        return clap_arg
+            .hide_default_value(true)
+            .help(format!("{help}[default: {}]", override_strings.join(" ")))
+            .required(false);
+    }
     clap_arg = match arg {
         Arg::StringList { .. }
         | Arg::BooleanList { .. }
@@ -3533,6 +3551,7 @@ mod tests {
     use axl_runtime::engine::arg::Arg;
     use starlark::collections::SmallMap;
     use starlark::values::FrozenValue;
+    use starlark::values::typing::TypeCompiled;
     use std::path::PathBuf;
     use std::sync::OnceLock;
 
@@ -4880,7 +4899,7 @@ mod tests {
 
     fn arg_custom(description: Option<&str>) -> Arg {
         Arg::Custom {
-            typ_value: None,
+            typ: TypeCompiled::any(),
             default: None,
             description: description.map(str::to_owned),
         }
@@ -5255,6 +5274,32 @@ mod tests {
         let mut cmd = Command::new("t").arg(arg_to_clap(Scope::Task, "name", &unset));
         let help = cmd.render_help().to_string();
         assert!(!help.contains("[default"), "{help}");
+    }
+
+    /// A config.axl int too wide for the flag is not Clap's default, but help
+    /// shows it rather than the schema default the task never gets, and a
+    /// required flag stops being required, as with any override.
+    #[test]
+    fn help_shows_an_override_too_wide_for_the_flag() {
+        let count = Arg::UInt {
+            required: true,
+            default: 1,
+            short: None,
+            long: None,
+            description: Some("How many.".to_owned()),
+            config_only: false,
+        };
+        let base = arg_to_clap(Scope::Task, "count", &count);
+        let clap_arg = with_override(base, &count, &["1099511627776".to_owned()]);
+        let mut cmd = Command::new("t").arg(clap_arg);
+        let help = cmd.render_help().to_string();
+        assert!(
+            help.contains("How many. [default: 1099511627776]"),
+            "{help}"
+        );
+        assert!(!help.contains("[default: 1]"), "{help}");
+        cmd.try_get_matches_from_mut(["t"])
+            .expect("neither a default for Clap to refuse nor a required flag");
     }
 
     // ── `--task:*` flags: help visibility and parse positions ──────────────
