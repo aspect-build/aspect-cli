@@ -196,7 +196,7 @@ def _test_tool_cache_goes_by_last_use(ctx):
     _eq("the unused ones", sorted([e.path for e in found]), [staging, old])
     _eq("no tool cache is nothing to do", testonly_scan_tool_cache(ctx, root + "/missing", cutoff), [])
     plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], cache_cutoff_us = cutoff, tools = found)
-    _eq("listed in the action", testonly_action(plan, False), "remove 2 cached tool binaries")
+    _eq("listed in the action", testonly_action(plan, False), "remove 2 tool cache entries")
     ctx.std.fs.touch(staging)
     outcome = testonly_collect(ctx, False, plan, False)
     _eq("removed", (outcome.tools, ctx.std.fs.exists(old)), (1, False))
@@ -204,6 +204,21 @@ def _test_tool_cache_goes_by_last_use(ctx):
     doc = testonly_document(root, False, {}, plan, outcome)
     _eq("document", (doc["tool_cache"]["stale"], doc["tool_cache"]["removed"]), (2, 1))
     _eq("no failure", testonly_failure(plan, outcome), None)
+
+def _test_result_logs_go_by_last_use(ctx):
+    """The engine's result logs are files: an old one goes, a fresh one and
+    any folder stay."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-gc-results") + "/results/v1"
+    old = root + "/" + "a" * 64 + ".jsonl"
+    fresh = root + "/" + "b" * 64 + ".jsonl"
+    ctx.std.fs.create_dir_all(root + "/not-a-log")
+    for f in [old, fresh]:
+        ctx.std.fs.write(f, "{}\n")
+        fx.backdate(ctx, f)
+    fx.backdate(ctx, root + "/not-a-log")
+    ctx.std.fs.touch(fresh)
+    found = testonly_scan_tool_cache(ctx, root, fx.now_us() - 30 * fx.DAY_US, files = True)
+    _eq("the unused log", [e.path for e in found], [old])
 
 def _test_temp_consoles_of_others_are_left_alone(ctx):
     """Another user's folder (here, one owned by a user ID that is not ours)
@@ -802,6 +817,7 @@ _UNIT_TESTS = [
     _test_no_download_cache_is_nothing_to_do,
     _test_temp_consoles_go_by_age,
     _test_tool_cache_goes_by_last_use,
+    _test_result_logs_go_by_last_use,
     _test_temp_consoles_of_others_are_left_alone,
     _test_a_temp_console_that_cannot_go_fails_no_run,
     _test_dead_workspaces_history_folders_are_removed,

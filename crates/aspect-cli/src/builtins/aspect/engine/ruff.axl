@@ -1,0 +1,23 @@
+"""ruff (https://docs.astral.sh/ruff/) as an `aspect format` formatter.
+
+`ruff.formatter` runs `ruff format`. ruff reads its settings from the nearest
+`pyproject.toml`, `ruff.toml` or `.ruff.toml`, so every one of those files is
+an input. `--force-exclude` keeps ruff's own `exclude` settings in force for
+files passed by name, and `--no-cache` keeps ruff's cache out of the tree; the
+engine caches results itself.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+_SRCS = ["**/*.py", "**/*.pyi"]
+_INPUTS = ["**/pyproject.toml", "**/ruff.toml", "**/.ruff.toml"]
+
+ruff = namespace(
+    formatter = engine.formatter(
+        name = "ruff",
+        tool = engine.binary("ruff"),
+        srcs = _SRCS,
+        inputs = _INPUTS,
+        format = lambda files: ["format", "--force-exclude", "--no-cache", "--"] + files,
+    ),
+)

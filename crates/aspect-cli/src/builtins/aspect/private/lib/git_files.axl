@@ -13,6 +13,9 @@ and untracked files are hashed. Equal content always gives an equal `oid`,
 whether the file is committed, staged, modified or untracked, which makes it a
 content key a cache can share across all of those states.
 
+`git_files.hash(ctx, git_root, paths)` gives the same id for paths a caller
+has just changed, such as files a formatter rewrote.
+
 Every git call reads `-z` output: NUL-separated and never C-quoted, so paths
 with spaces, quotes, newlines or non-ASCII characters come back verbatim.
 Generated files are left out by git itself, through `exclude` pathspecs with
@@ -128,6 +131,8 @@ def _git_stdout(ctx: TaskContext, git_root: str, args: list[str]) -> str | None:
     return out.stdout if out.status.success else None
 
 def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] | None:
+    """The git object id of each of `paths` (git-root-relative) as it is on
+    disk now, or None when `git hash-object` fails."""
     oids = {}
     for batch in chunk_args(paths):
         out = _git_stdout(ctx, git_root, ["hash-object", "--"] + batch)
@@ -167,5 +172,6 @@ def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | Non
 git_files = namespace(
     File = File,
     GENERATED_ATTRIBUTES = GENERATED_ATTRIBUTES,
+    hash = _hash,
     index = _index,
 )

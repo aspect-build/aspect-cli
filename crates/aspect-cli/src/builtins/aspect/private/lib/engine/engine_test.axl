@@ -1,0 +1,108 @@
+"""Unit tests for the lint/format engine: `engine.axl` constructors,
+`lib/engine/runner.axl` selection, batching and process pool, and
+`lib/engine/result_cache.axl`.
+
+Run with: aspect dev test-engine
+"""
+
+load("@aspect//engine.axl", "engine")
+load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
+load("./runner.axl", "batches", "inputs_digest", "select", "testonly_run_pool")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _test_select(_ctx):
+    paths = ["a.py", "pkg/b.py", "pkg/b.pyi", "c.pyc", "BUILD", "pkg/BUILD.bazel", "x.py/y"]
+    _eq("suffix patterns", select(paths, ["**/*.py", "**/*.pyi"]), ["a.py", "pkg/b.py", "pkg/b.pyi"])
+    _eq("general patterns", select(paths, ["**/BUILD", "**/BUILD.bazel"]), ["BUILD", "pkg/BUILD.bazel"])
+    _eq("mixed", select(paths, ["**/*.pyc", "pkg/*"]), ["pkg/b.py", "pkg/b.pyi", "c.pyc", "pkg/BUILD.bazel"])
+    _eq("none", select(paths, []), [])
+
+def _test_inputs_digest(_ctx):
+    oids = {"pyproject.toml": "1", "pkg/ruff.toml": "2", "a.py": "3"}
+    _eq("matched inputs by path", inputs_digest(oids, ["**/pyproject.toml", "**/ruff.toml"]), [["pkg/ruff.toml", "2"], ["pyproject.toml", "1"]])
+    _eq("no inputs", inputs_digest(oids, []), [])
+
+def _test_batches(_ctx):
+    _eq("by size", batches(["a", "b", "c", "d", "e"], 2), [["a", "b"], ["c", "d"], ["e"]])
+    _eq("empty", batches([], 2), [])
+
+def _test_tool_key_is_order_insensitive(_ctx):
+    a = result_cache.tool_key({"x": 1, "y": ["p", "q"]})
+    b = result_cache.tool_key({"y": ["p", "q"], "x": 1})
+    _eq("dict order", a, b)
+    if a == result_cache.tool_key({"x": 2, "y": ["p", "q"]}):
+        fail("a changed value must change the key")
+
+def _test_parse_log(_ctx):
+    content = encode_line([["a.py", "1", []]]) + "{not json\n" + encode_line([["a.py", "1", [{"m": 1}]], ["b.py", "2", []]])
+    entries, lines = parse_log(content)
+    _eq("lines counted, malformed included", lines, 3)
+    _eq("later line wins", entries["a.py\n1"], [{"m": 1}])
+    _eq("all entries", sorted(entries.keys()), ["a.py\n1", "b.py\n2"])
+
+def _test_result_cache_roundtrip(ctx):
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    store = result_cache.open(ctx, "k1")
+    _eq("cold miss", store.get("a.py", "1"), None)
+    store.put("a.py", "1", [])
+    store.flush()
+    _eq("reopened hit", result_cache.open(ctx, "k1").get("a.py", "1"), [])
+    _eq("other key misses", result_cache.open(ctx, "k2").get("a.py", "1"), None)
+    _eq("disabled misses", result_cache.open(ctx, "k1", enabled = False).get("a.py", "1"), None)
+
+def _test_result_cache_compacts(ctx):
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    for i in range(40):
+        store = result_cache.open(ctx, "k")
+        store.put("f%d" % i, "o", i)
+        store.flush()
+    store = result_cache.open(ctx, "k")
+    _eq("every entry kept", [store.get("f%d" % i, "o") for i in range(40)], list(range(40)))
+    lines = [l for l in ctx.std.fs.read_to_string(store.path).split("\n") if l]
+    if len(lines) > 32:
+        fail("log never compacted: %d lines" % len(lines))
+
+def _test_run_pool(ctx):
+    cwd = ctx.std.fs.mkdtemp(prefix = "aspect-engine-pool-")
+    commands = [["sh", "-c", "echo out%d; echo err%d >&2; exit %d" % (i, i, i)] for i in range(6)]
+    results = testonly_run_pool(ctx, commands, cwd, 3)
+    _eq("in order", [r.exit_code for r in results], [0, 1, 2, 3, 4, 5])
+    _eq("stdout", results[4].stdout, "out4\n")
+    _eq("stderr", results[5].stderr, "err5\n")
+    ctx.std.fs.write(cwd + "/marker", "")
+    _eq("runs in cwd", testonly_run_pool(ctx, [["ls"]], cwd, 1)[0].stdout, "marker\n")
+
+def _test_constructors_validate(_ctx):
+    f = engine.formatter(name = "f", tool = engine.binary("t"), srcs = ["**/*.x"], format = lambda files: files)
+    _eq("formatter default exit codes", f.exit_codes, {0: "clean"})
+    l = engine.linter(name = "l", tool = engine.binary("t"), srcs = ["**/*.x"], check = lambda files: files)
+    _eq("linter defaults", (l.parse, l.exit_codes), (engine.SARIF, {0: "clean", 1: "findings"}))
+
+_UNIT_TESTS = [
+    _test_select,
+    _test_inputs_digest,
+    _test_batches,
+    _test_tool_key_is_order_insensitive,
+    _test_parse_log,
+    _test_result_cache_roundtrip,
+    _test_result_cache_compacts,
+    _test_run_pool,
+    _test_constructors_validate,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("engine: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+engine_tests = task(
+    summary = "Run the lint/format engine AXL unit tests.",
+    kind = "test-engine",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

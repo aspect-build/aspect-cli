@@ -340,6 +340,15 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         Ok(std::env::consts::OS)
     }
 
+    /// How many processes this machine can usefully run at once: Rust's
+    /// `std::thread::available_parallelism`, which honours CPU affinity and
+    /// cgroup CPU quotas, and 1 when that cannot be determined.
+    fn available_parallelism<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<u32> {
+        Ok(std::thread::available_parallelism()
+            .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+            .unwrap_or(1))
+    }
+
     /// The process's effective user ID, as `fs.Metadata.uid` gives a file's
     /// owner; None off Unix.
     fn uid<'v>(

@@ -360,3 +360,53 @@ pub fn closing_line_ms(stderr: &str) -> u64 {
         (took.strip_suffix('s').unwrap().parse::<f64>().unwrap() * 1000.0) as u64
     }
 }
+
+/// An HTTP server on 127.0.0.1 serving `files` by path, one request per
+/// connection: its base URL, and the path of every request it has had.
+#[allow(dead_code)]
+pub fn serve(
+    files: Vec<(&'static str, Vec<u8>)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let path = request.split(' ').nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(path.clone());
+            let (status, body) = match files.iter().find(|(p, _)| *p == path) {
+                Some((_, body)) => ("200 OK", body.as_slice()),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    (base, seen)
+}
+
+/// This host in multitool's `os` and `cpu` names.
+#[allow(dead_code)]
+pub fn multitool_host() -> (&'static str, &'static str) {
+    let cpu = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    (std::env::consts::OS, cpu)
+}

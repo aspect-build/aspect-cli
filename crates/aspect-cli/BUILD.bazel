@@ -224,6 +224,22 @@ rust_test(
 )
 
 rust_test(
+    name = "format_engine_test",
+    srcs = ["tests/format_engine.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/format_engine.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "help_commands_test",
     srcs = ["tests/help_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/help_commands.rs",

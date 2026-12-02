@@ -5,13 +5,11 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
+use common::{aspect_cli, base_env, multitool_host as host, serve};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
 
 const ARCHIVED: &[u8] = b"#!/bin/sh\necho \"archived ok $1\"\n";
 const PLAIN: &[u8] = b"#!/bin/sh\necho \"plain ok $1\"\n";
@@ -35,51 +33,6 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// An HTTP server on 127.0.0.1 serving `files` by path, one request per
-/// connection: its base URL, and the path of every request it has had.
-fn serve(files: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            if reader.read_line(&mut request).is_err() {
-                continue;
-            }
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                line.clear();
-            }
-            let path = request.split(' ').nth(1).unwrap_or("").to_string();
-            log.lock().unwrap().push(path.clone());
-            let (status, body) = match files.iter().find(|(p, _)| *p == path) {
-                Some((_, body)) => ("200 OK", body.as_slice()),
-                None => ("404 Not Found", &b""[..]),
-            };
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(body);
-        }
-    });
-    (base, seen)
-}
-
-/// This host in multitool's `os` and `cpu` names.
-fn host() -> (&'static str, &'static str) {
-    let cpu = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        other => other,
-    };
-    (std::env::consts::OS, cpu)
 }
 
 /// A repository lockfile pinning `mytool` (the archive) and `plain` (the

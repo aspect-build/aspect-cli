@@ -30,7 +30,8 @@ which a crash, an abort or a SIGKILL can leave. Only this user's: a shared
 cannot remove is warned of and fails nothing, or it would fail every run.
 
 It also prunes the CLI's tool cache (`tools/` in `ctx.std.env.aspect_cache_dir()`),
-where `tools.axl` keeps the linters and formatters it downloads: an entry no
+where `tools.axl` keeps the linters and formatters it downloads, and the
+native lint/format engine's result logs (`results/v1/` there): an entry no
 run has used for `--download-cache-max-idle-days`, by its folder's mtime, which
 each use touches, goes, as does a staging folder an interrupted download left.
 Each is checked again as it goes, and one used since is left alone. One it
@@ -270,16 +271,17 @@ def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int, uid: int | 
 def _consoles(n: int) -> str:
     return pluralize(n, "temp console log folder")
 
-def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int) -> list:
+def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int, files: bool = False) -> list:
     """The entries of the tool cache at `root` last used before `cutoff_us`,
-    each a `_CacheEntry`: an entry's last use is its folder's mtime, which
-    `tools.axl` touches on every use, and a staging folder an interrupted
-    download left ages the same way."""
+    each a `_CacheEntry`: an entry's last use is its mtime, which `tools.axl`
+    (a folder per binary) and the engine's result cache (a log file per tool,
+    `files = True`) touch on every use. A staging folder an interrupted
+    download left, or a compaction's temp file, ages the same way."""
     if not ctx.std.fs.exists(root):
         return []
     old = []
     for entry in ctx.std.fs.read_dir(root):
-        if not entry.is_dir:
+        if entry.is_dir == files:
             continue
         path = root + "/" + entry.path
         if output_bases.mtime_us(ctx, path) < cutoff_us:
@@ -287,7 +289,7 @@ def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int) -> list:
     return old
 
 def _tools(n: int) -> str:
-    return pluralize(n, "cached tool binary", "cached tool binaries")
+    return pluralize(n, "tool cache entry", "tool cache entries")
 
 def _tools_kb(plan) -> int:
     return output_bases.total_kb([e.kb for e in plan.tools])
@@ -924,7 +926,9 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
         cache_entries, stale = _scan_download_cache(ctx, root, cutoff_us)
     tools = []
     if policy.download_cache_max_idle_us and not requested:
-        tools = _scan_tool_cache(ctx, ctx.std.env.aspect_cache_dir() + "/tools", cutoff_us)
+        cache = ctx.std.env.aspect_cache_dir()
+        tools = _scan_tool_cache(ctx, cache + "/tools", cutoff_us) + \
+                _scan_tool_cache(ctx, cache + "/results/v1", cutoff_us, files = True)
     consoles = [] if requested else _scan_temp_consoles(ctx, ctx.std.env.temp_dir(), now_us - TEMP_CONSOLE_MAX_AGE_DAYS * output_bases.DAY_US)
     history_age_days, workspaces = (None, []) if requested else _scan_dead_workspaces(ctx.std.history)
     servers = _running_servers(ctx, removals, bool(requested) or everything)
@@ -990,7 +994,7 @@ gc = task(
 
 Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
 
-It also prunes the CLI's cache of linter and formatter binaries (`tools/` in `$ASPECT_CLI_CACHE`, else the platform cache folder's `aspect/`) by the same `--download-cache-max-idle-days` as the download cache. It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
+It also prunes the CLI's cache of linter and formatter binaries and their per-file results (`tools/` and `results/` in `$ASPECT_CLI_CACHE`, else the platform cache folder's `aspect/`) by the same `--download-cache-max-idle-days` as the download cache. It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
 
 An output base is removed when its workspace is gone (once it has not been used in `--orphan-grace-hours`), or when it has not been used in `--base-max-idle-days`. A download-cache entry is removed when it has not been used in `--download-cache-max-idle-days`. Everything removed is re-creatable: a cold build, or one re-fetch.
 
@@ -1012,7 +1016,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
         ),
         "download_cache_max_idle_days": _period_arg(
             "{cache_idle}",
-            "Remove a download-cache entry no fetch has used in this many days, and a cached tool binary no task has used in as long. 0 turns this off.",
+            "Remove a download-cache entry no fetch has used in this many days, and a cached tool binary or lint/format result log no task has used in as long. 0 turns this off.",
         ),
         "target": args.positional(
             minimum = 0,
