@@ -5,7 +5,8 @@
 //!
 //! - [`walk`] lists directories and decides which are visited and updated;
 //!   [`config`] builds each directory's configuration from its directives
-//!   ([`directive`]); [`glob`] matches the walk's patterns.
+//!   ([`directive`]); [`glob`], from orion-extract, matches the walk's
+//!   patterns.
 //! - [`rule`] edits BUILD files rule by rule on top of `bazel-starlark`;
 //!   [`merge`] and [`merger`] merge generated rules into them and fix their
 //!   loads; [`label`] reads and writes labels.
@@ -16,7 +17,6 @@
 pub mod config;
 pub mod diff;
 pub mod directive;
-pub mod glob;
 pub mod index;
 pub mod label;
 pub mod language;
@@ -26,6 +26,8 @@ pub mod pool;
 pub mod rule;
 pub mod run;
 pub mod walk;
+
+pub use orion_extract::glob;
 
 pub use config::{Index, Mode, Options, Recursive};
 pub use run::{Output, run};

@@ -1,0 +1,24 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "orion-extract",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = [
+        "//crates/axl-runtime:__pkg__",
+        "//crates/orion-axl:__pkg__",
+        "//crates/orion-core:__pkg__",
+    ],
+    deps = [
+        "@crates//:bincode",
+        "@crates//:blake3",
+        "@crates//:regex",
+        "@crates//:serde",
+    ],
+)
+
+rust_test(
+    name = "orion-extract_test",
+    size = "small",
+    crate = ":orion-extract",
+    deps = ["@crates//:tempfile"],
+)

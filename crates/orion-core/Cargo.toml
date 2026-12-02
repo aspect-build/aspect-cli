@@ -17,6 +17,7 @@ doctest = false
 anyhow = "1.0.98"
 bazel-starlark = { path = "../bazel-starlark" }
 orion-axl = { path = "../orion-axl" }
+orion-extract = { path = "../orion-extract" }
 regex = "1.11.3"
 starlark-cst = { path = "../starlark-cst" }
 

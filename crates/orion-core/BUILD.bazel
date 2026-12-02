@@ -9,6 +9,7 @@ rust_library(
     deps = [
         "//crates/bazel-starlark",
         "//crates/orion-axl",
+        "//crates/orion-extract",
         "//crates/starlark-cst",
         "@crates//:anyhow",
         "@crates//:regex",

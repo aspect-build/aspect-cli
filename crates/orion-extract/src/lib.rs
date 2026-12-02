@@ -1,0 +1,32 @@
+//! Orion's extraction engine: what language extensions learn from source
+//! files without parsing them in AXL.
+//!
+//! - [`registry`] holds every kind of extraction, each with an id and a
+//!   versioned result schema, and compiles the extractions an extension
+//!   declares (`orion.extract.*`). Native extractors and query kinds plug in
+//!   there without touching the rest.
+//! - [`proto`] is the `proto_file` native extractor; [`query`] holds the
+//!   `regex` and `raw` query kinds.
+//! - [`engine`] runs extractions over many files in parallel.
+//! - [`cache`] keeps results by content hash and extraction, in memory
+//!   across runs and on disk with bincode.
+//! - [`glob`] matches paths with doublestar globs, for extraction filters
+//!   and the walk's patterns.
+//! - [`value`] is the plain data an extraction returns.
+//!
+//! The crate has no Starlark dependency; `orion-axl` turns [`Value`]s into
+//! Starlark values and `orion-core` schedules extraction in its pipeline.
+//! `docs/orion/plan.md` is the design.
+
+pub mod cache;
+pub mod engine;
+pub mod glob;
+pub mod proto;
+pub mod query;
+pub mod registry;
+pub mod value;
+
+pub use cache::{Cache, Outcome};
+pub use engine::{FileJob, extract};
+pub use registry::{Compiled, Kind, Registry, Run, Spec};
+pub use value::Value;

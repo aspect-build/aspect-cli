@@ -1,0 +1,23 @@
+[package]
+name = "orion-extract"
+description = "Orion's extraction engine: native extractors and query kinds over source files, with a content-keyed cache."
+version.workspace = true
+categories.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+bincode = "1.3.3"
+blake3 = "1.8.2"
+regex = "1.11.3"
+serde = { version = "1.0.219", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

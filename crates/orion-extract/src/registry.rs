@@ -1,0 +1,251 @@
+//! The extractor registry: every kind of extraction the CLI can run, each with
+//! a stable id and a schema version, and the compiled form of one extraction
+//! an extension asks for.
+//!
+//! A [`Kind`] is either a native extractor (`proto_file`, taking no
+//! arguments) or a query kind (`regex`, `raw`, taking the query text). Adding
+//! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
+//! engine, the cache and the AXL bindings need no change. Go, C preprocessor,
+//! JS, Python and `starlark_loads` extractors plug in that way, and so do the
+//! tree-sitter, JSON, YAML and TOML query kinds; a kind the registry does not
+//! have is refused when an extension declares it, with a message naming it.
+//!
+//! A kind's `version` is part of the extension API: it changes whenever what
+//! the kind returns for some content changes, which also invalidates every
+//! cached result of the old version.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+use crate::glob;
+use crate::value::Value;
+
+/// A compiled extraction, run on a file's content.
+pub trait Run: Send + Sync {
+    /// The result for `content`, or why there is none.
+    fn run(&self, content: &[u8]) -> Result<Value, String>;
+}
+
+/// One kind of extraction.
+pub trait Kind: Send + Sync {
+    /// The name extensions use: `orion.extract.<id>`.
+    fn id(&self) -> &'static str;
+    /// The version of the result schema.
+    fn version(&self) -> u32;
+    /// How many arguments [`Kind::compile`] takes: none for a native
+    /// extractor, the query (and, for tree-sitter, the grammar first) for a
+    /// query kind.
+    fn arity(&self) -> usize;
+    /// `args` compiled, or why they are invalid.
+    fn compile(&self, args: &[String]) -> Result<Arc<dyn Run>, String>;
+}
+
+/// One extraction as an extension declares it: `orion.extract.*`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Spec {
+    /// The kind's id.
+    pub kind: String,
+    /// The kind's arguments.
+    pub args: Vec<String>,
+    /// A glob the file's path must match. A pattern without `/` matches the
+    /// file's base name, one with `/` its path relative to its package.
+    pub filter: Option<String>,
+    /// Text the content must contain for the extraction to run. A file
+    /// without it gets no result; checked first because it is cheap.
+    pub prefilter: Option<String>,
+}
+
+/// A [`Spec`] ready to run.
+#[derive(Clone)]
+pub struct Compiled {
+    pub spec: Spec,
+    run: Arc<dyn Run>,
+    key: [u8; 32],
+}
+
+impl std::fmt::Debug for Compiled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Compiled").field("spec", &self.spec).finish()
+    }
+}
+
+impl Compiled {
+    /// Whether the extraction runs on a file at `path`, relative to its
+    /// package.
+    pub fn applies_to(&self, path: &str) -> bool {
+        let Some(filter) = &self.spec.filter else { return true };
+        if filter.contains('/') {
+            glob::matches(filter, path)
+        } else {
+            glob::matches(filter, path.rsplit('/').next().unwrap_or(path))
+        }
+    }
+
+    /// What identifies the extraction in the cache: the kind's id and
+    /// version, its arguments and its prefilter.
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
+    /// Runs the extraction on `content`: `Ok(None)` when the prefilter leaves
+    /// the file out.
+    pub fn run(&self, content: &[u8]) -> Result<Option<Value>, String> {
+        if let Some(p) = &self.spec.prefilter
+            && !contains(content, p.as_bytes())
+        {
+            return Ok(None);
+        }
+        self.run.run(content).map(Some)
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The kinds of extraction a CLI can run.
+pub struct Registry {
+    kinds: BTreeMap<&'static str, Arc<dyn Kind>>,
+}
+
+impl Registry {
+    /// The kinds this CLI ships: the `proto_file` native extractor and the
+    /// `regex` and `raw` query kinds.
+    pub fn builtin() -> &'static Registry {
+        static REGISTRY: OnceLock<Registry> = OnceLock::new();
+        REGISTRY.get_or_init(|| {
+            let mut r = Registry {
+                kinds: BTreeMap::new(),
+            };
+            r.register(Arc::new(crate::proto::ProtoFile));
+            r.register(Arc::new(crate::query::RegexKind));
+            r.register(Arc::new(crate::query::RawKind));
+            r
+        })
+    }
+
+    fn register(&mut self, kind: Arc<dyn Kind>) {
+        self.kinds.insert(kind.id(), kind);
+    }
+
+    /// The ids of the registered kinds.
+    pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.kinds.keys().copied()
+    }
+
+    /// `spec` compiled, or why it cannot run here: a kind this CLI does not
+    /// have, the wrong number of arguments, an invalid query or filter.
+    pub fn compile(&self, spec: &Spec) -> Result<Compiled, String> {
+        let kind = self.kinds.get(spec.kind.as_str()).ok_or_else(|| {
+            format!(
+                "orion.extract.{} is not available in this Aspect CLI (available: {})",
+                spec.kind,
+                self.ids().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        if spec.args.len() != kind.arity() {
+            return Err(format!(
+                "orion.extract.{} takes {} arguments, got {}",
+                spec.kind,
+                kind.arity(),
+                spec.args.len()
+            ));
+        }
+        if let Some(f) = &spec.filter
+            && glob::validate(f).is_err()
+        {
+            return Err(format!("orion.extract.{}: filter {f:?} is not a valid glob", spec.kind));
+        }
+        let run = kind
+            .compile(&spec.args)
+            .map_err(|e| format!("orion.extract.{}: {e}", spec.kind))?;
+        let mut h = blake3::Hasher::new();
+        let mut field = |b: &[u8]| {
+            h.update(&(b.len() as u64).to_le_bytes());
+            h.update(b);
+        };
+        field(b"orion-extract");
+        field(kind.id().as_bytes());
+        field(&kind.version().to_le_bytes());
+        for a in &spec.args {
+            field(a.as_bytes());
+        }
+        match &spec.prefilter {
+            Some(p) => {
+                field(b"prefilter");
+                field(p.as_bytes());
+            }
+            None => field(b"no-prefilter"),
+        }
+        Ok(Compiled {
+            spec: spec.clone(),
+            run,
+            key: *h.finalize().as_bytes(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(kind: &str, args: &[&str]) -> Spec {
+        Spec {
+            kind: kind.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            filter: None,
+            prefilter: None,
+        }
+    }
+
+    #[test]
+    fn unknown_kinds_and_bad_arguments_are_refused() {
+        let r = Registry::builtin();
+        let err = r.compile(&spec("json", &[".a"])).unwrap_err();
+        assert!(err.contains("orion.extract.json is not available"), "{err}");
+        assert!(err.contains("proto_file, raw, regex"), "{err}");
+        assert!(r.compile(&spec("proto_file", &["x"])).is_err());
+        assert!(r.compile(&spec("regex", &["("])).is_err());
+        let mut bad_filter = spec("raw", &[]);
+        bad_filter.filter = Some("[".into());
+        assert!(r.compile(&bad_filter).is_err());
+    }
+
+    #[test]
+    fn keys_follow_arguments_and_prefilter_but_not_filter() {
+        let r = Registry::builtin();
+        let a = r.compile(&spec("regex", &["a"])).unwrap();
+        let b = r.compile(&spec("regex", &["b"])).unwrap();
+        assert_ne!(a.key(), b.key());
+        let mut filtered = spec("regex", &["a"]);
+        filtered.filter = Some("*.x".into());
+        assert_eq!(r.compile(&filtered).unwrap().key(), a.key());
+        let mut pre = spec("regex", &["a"]);
+        pre.prefilter = Some("a".into());
+        assert_ne!(r.compile(&pre).unwrap().key(), a.key());
+    }
+
+    #[test]
+    fn filters_match_base_names_or_package_paths() {
+        let r = Registry::builtin();
+        let mut s = spec("raw", &[]);
+        s.filter = Some("*.proto".into());
+        let c = r.compile(&s).unwrap();
+        assert!(c.applies_to("a.proto"));
+        assert!(c.applies_to("sub/a.proto"));
+        assert!(!c.applies_to("a.go"));
+        s.filter = Some("sub/*.proto".into());
+        let c = r.compile(&s).unwrap();
+        assert!(c.applies_to("sub/a.proto"));
+        assert!(!c.applies_to("a.proto"));
+    }
+
+    #[test]
+    fn prefilters_skip_files_without_the_text() {
+        let mut s = spec("raw", &[]);
+        s.prefilter = Some("needle".into());
+        let c = Registry::builtin().compile(&s).unwrap();
+        assert_eq!(c.run(b"hay").unwrap(), None);
+        assert_eq!(c.run(b"a needle").unwrap(), Some(Value::String("a needle".into())));
+    }
+}

@@ -3246,8 +3246,20 @@ dependencies = [
  "anyhow",
  "bazel-starlark",
  "orion-axl",
+ "orion-extract",
  "regex",
  "starlark-cst",
+ "tempfile",
+]
+
+[[package]]
+name = "orion-extract"
+version = "0.0.0-dev"
+dependencies = [
+ "bincode",
+ "blake3",
+ "regex",
+ "serde",
  "tempfile",
 ]
 
