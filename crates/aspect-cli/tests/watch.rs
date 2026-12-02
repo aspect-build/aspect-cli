@@ -209,14 +209,31 @@ def config(ctx: ConfigContext):
     }
 
     /// Ctrl-C, then the rest of stderr and the exit status.
-    fn interrupt(self) -> (ExitStatus, String, Vec<String>) {
+    fn interrupt(mut self) -> (ExitStatus, String, Vec<String>) {
+        self.signal_interrupt();
+        self.ended()
+    }
+
+    /// `interrupt`, handing back the session's folder, which dropping the
+    /// session removes, for a test that reads what it left (its history).
+    fn interrupt_keeping_state(mut self) -> (ExitStatus, String, Vec<String>, tempfile::TempDir) {
+        self.signal_interrupt();
+        let (status, stderr, runs) = self.ended();
+        let dir = std::mem::replace(&mut self.dir, tempfile::tempdir().expect("tempdir"));
+        (status, stderr, runs, dir)
+    }
+
+    fn signal_interrupt(&self) {
         let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) };
         assert_eq!(rc, 0, "signalling aspect-cli");
-        self.finish()
     }
 
     /// The rest of stderr and the exit status, once the session ends.
     fn finish(mut self) -> (ExitStatus, String, Vec<String>) {
+        self.ended()
+    }
+
+    fn ended(&mut self) -> (ExitStatus, String, Vec<String>) {
         let started = Instant::now();
         loop {
             match self
@@ -336,7 +353,7 @@ fn a_long_sessions_record_keeps_its_newest_builds() {
         session.wait_for_runs(n);
     }
     let history = session.state().join("history");
-    let (status, stderr, runs) = session.interrupt();
+    let (status, stderr, runs, _kept) = session.interrupt_keeping_state();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(runs.len(), RUNS, "{stderr}");
     let entries: Vec<PathBuf> = std::fs::read_dir(&history)
