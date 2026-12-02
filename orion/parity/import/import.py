@@ -6,10 +6,17 @@ Run from anywhere with `python3 -I orion/parity/import/import.py`. It reads
 the reference toolchain's `orion/parity/reference/versions.json` (the version the
 reference binary is built from), fetches each pinned repository into a cache
 (a shallow, sparse checkout of the exact commit), converts every case into
-`orion/parity/fixtures/<suite>/<dest>/<case>/`, and rewrites the tier-1 entries
-of `orion/parity/corpus.json`, `orion/parity/fixtures/NOTICE` and the copied
-upstream licenses. The output depends only on `sources.json`, `versions.json` and the
-pinned commits: a re-run with the same inputs writes the same bytes.
+`orion/parity/fixtures/<suite>/<dest>/<case>/`, and rewrites the corpus entries
+of those suites in `orion/parity/corpus.json`, `orion/parity/fixtures/NOTICE` and
+the copied upstream licenses. The output depends only on `sources.json`,
+`versions.json` and the pinned commits: a re-run with the same inputs writes the
+same bytes.
+
+The importer owns exactly the suites `sources.json` lists (`owned_suites`): it
+replaces their fixture directories and corpus entries and leaves every other
+fixture directory and corpus entry as it is. The hand-authored suite
+`orion-regressions` is not listed, so it is never rewritten; its expected output
+comes from `orion-parity settle`, which runs the pinned reference.
 
 The fixture format is the one `crates/orion-parity` loads (see its crate docs):
 
@@ -92,10 +99,11 @@ def main():
 
     checkouts = fetch_all(manifest, args.cache, args.offline)
 
+    owned = owned_suites(manifest)
     if os.path.isdir(FIXTURES):
         for name in os.listdir(FIXTURES):
             path = os.path.join(FIXTURES, name)
-            if os.path.isdir(path):
+            if os.path.isdir(path) and (name in owned or name == "licenses"):
                 shutil.rmtree(path)
     os.makedirs(FIXTURES, exist_ok=True)
 
@@ -110,7 +118,7 @@ def main():
 
     write_licenses(manifest, checkouts)
     write_notice(manifest, report)
-    write_corpus(entries)
+    write_corpus(entries, owned)
 
     for source, count, skipped in report:
         where = source["suite"] + ("/" + source["dest"] if source["dest"] else "")
@@ -570,19 +578,34 @@ def write_notice(manifest, report):
     write(os.path.join(FIXTURES, "NOTICE"), ("\n".join(out) + "\n").encode())
 
 
-def write_corpus(entries):
-    """Rewrites corpus.json's tier-1 cases and keeps every other tier's entries.
+def owned_suites(manifest):
+    """The suites the importer owns: every suite `sources.json` lists."""
+    return {source["suite"] for source in manifest["sources"]}
 
-    One case per line, sorted by tier and id, so changes diff line by line.
-    """
-    kept = []
-    if os.path.isfile(CORPUS):
-        with open(CORPUS) as f:
-            kept = [c for c in json.load(f).get("cases", []) if c.get("tier") != 1]
+
+def merge_corpus(existing, entries, owned):
+    """The corpus cases after an import: `entries` plus every existing case whose
+    suite (the first component of its id) the importer does not own, sorted by
+    tier and id."""
+    kept = [c for c in existing if c["id"].split("/", 1)[0] not in owned]
     cases = sorted(entries + kept, key=lambda c: (c["tier"], c["id"]))
     ids = [c["id"] for c in cases]
     if len(ids) != len(set(ids)):
         raise SourceError("duplicate corpus ids")
+    return cases
+
+
+def write_corpus(entries, owned):
+    """Rewrites corpus.json's cases of the `owned` suites with `entries` and keeps
+    every other case.
+
+    One case per line, sorted by tier and id, so changes diff line by line.
+    """
+    existing = []
+    if os.path.isfile(CORPUS):
+        with open(CORPUS) as f:
+            existing = json.load(f).get("cases", [])
+    cases = merge_corpus(existing, entries, owned)
     lines = ",\n".join("    " + json.dumps(c) for c in cases)
     with open(CORPUS, "w") as f:
         f.write('{\n  "version": 1,\n  "cases": [\n' + lines + "\n  ]\n}\n")

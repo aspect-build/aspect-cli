@@ -105,7 +105,7 @@ impl Fixture {
 
 /// Collects (relative path, absolute path) of every file below `dir`, in the
 /// order Go's `filepath.WalkDir` visits them: depth first, entries sorted by name.
-fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+pub(crate) fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -144,7 +144,7 @@ fn utf8(path: &Path, content: Vec<u8>) -> Result<String> {
 
 /// Maps a `.test-<name>` file to `.<name>`, the name aspect-gazelle's test macro
 /// gives it before Gazelle runs.
-fn undot_test(rel: &str) -> String {
+pub(crate) fn undot_test(rel: &str) -> String {
     match rel.rsplit_once('/') {
         Some((dir, name)) if name.starts_with(".test-") => format!("{dir}/.{}", &name[6..]),
         None if rel.starts_with(".test-") => format!(".{}", &rel[6..]),

@@ -1,10 +1,16 @@
 //! `orion-parity`: run the parity corpus, enforce the ratchet, rank failure groups.
 //!
 //! ```text
-//! cargo run -p orion-parity -- run [--suite S]... [--case C]... [--update-scoreboard]
+//! cargo run -p orion-parity -- run [--suite S]... [--case C]... [--update-scoreboard] [--keep-output DIR]
 //! cargo run -p orion-parity -- ratchet
 //! cargo run -p orion-parity -- groups [--by suite,shape,kind,attr] [--limit N] [--json]
+//! cargo run -p orion-parity -- settle --case C [--expect-exit-code N]
 //! ```
+//!
+//! `run` scores with the engine `--engine` names, else `ORION_PARITY_ENGINE`, else
+//! `engine::DEFAULT`. `--keep-output` leaves each case's expected and actual output
+//! under the directory (see `runner`). `settle` writes the expected output of a
+//! hand-authored case from the pinned reference (see `settle`).
 //!
 //! `run` writes the results file that `ratchet` and `groups` read. Its exit code is
 //! 0 whether cases pass or fail; it fails (2) when a case could not be run (an
@@ -45,23 +51,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run tier-1 cases and write the results file.
-    Run {
-        /// Only cases of this suite (the first component of the id). Repeatable.
-        #[arg(long)]
-        suite: Vec<String>,
-        /// Only this case: its full id, or its id without the suite. Repeatable.
-        #[arg(long)]
+    Run(RunArgs),
+    /// Settle the expected output of hand-authored cases with the reference
+    /// engine: run it on each case's inputs and write the `.out` and
+    /// `expected*.txt` files. Refused for imported suites and when the reference
+    /// cannot run the case or exits with another code.
+    Settle {
+        /// The case's full id. Repeatable.
+        #[arg(long, required = true)]
         case: Vec<String>,
-        /// Record the results in scoreboard.json. Refused if a recorded pass fails.
-        #[arg(long)]
-        update_scoreboard: bool,
-        /// The engine to score. `reference` runs the pinned reference binaries
-        /// (a harness self-test, not run in CI).
-        #[arg(long, default_value = "stub", value_parser = clap::builder::PossibleValuesParser::new(engine::NAMES))]
-        engine: String,
-        /// Worker threads; defaults to the available parallelism.
-        #[arg(long)]
-        jobs: Option<usize>,
+        /// The exit code the reference must exit with.
+        #[arg(long, default_value_t = 0)]
+        expect_exit_code: i32,
     },
     /// Fail if a case scoreboard.json records as passing did not pass in the last
     /// run, or if the scoreboard and that run disagree on which cases exist.
@@ -78,6 +79,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    /// Only cases of this suite (the first component of the id). Repeatable.
+    #[arg(long)]
+    suite: Vec<String>,
+    /// Only this case: its full id, or its id without the suite. Repeatable.
+    #[arg(long)]
+    case: Vec<String>,
+    /// Record the results in scoreboard.json. Refused if a recorded pass fails.
+    #[arg(long)]
+    update_scoreboard: bool,
+    /// The engine to score; defaults to `ORION_PARITY_ENGINE`, else the
+    /// branch's default engine. `reference` runs the pinned reference
+    /// binaries (a harness self-test, not run in CI).
+    #[arg(long, default_value_t = engine::default_name(), value_parser = clap::builder::PossibleValuesParser::new(engine::NAMES))]
+    engine: String,
+    /// Worker threads; defaults to the available parallelism.
+    #[arg(long)]
+    jobs: Option<usize>,
+    /// Write each case's expected and actual output under this directory.
+    #[arg(long)]
+    keep_output: Option<PathBuf>,
 }
 
 fn default_parity_dir() -> PathBuf {
@@ -101,21 +126,11 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Run {
-            suite,
+        Command::Run(args) => run(&cli.parity_dir, &cli.results, &args),
+        Command::Settle {
             case,
-            update_scoreboard,
-            engine,
-            jobs,
-        } => run(
-            &cli.parity_dir,
-            &cli.results,
-            &suite,
-            &case,
-            update_scoreboard,
-            &engine,
-            jobs,
-        ),
+            expect_exit_code,
+        } => settle(&cli.parity_dir, &case, expect_exit_code),
         Command::Ratchet => ratchet(&cli.parity_dir, &cli.results),
         Command::Groups { by, limit, json } => {
             let dims = groups::parse_dims(&by)?;
@@ -139,13 +154,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 fn run(
     parity_dir: &std::path::Path,
     results_path: &std::path::Path,
-    suites: &[String],
-    cases: &[String],
-    update_scoreboard: bool,
-    engine_name: &str,
-    jobs: Option<usize>,
+    args: &RunArgs,
 ) -> Result<ExitCode> {
     let start = Instant::now();
+    let (suites, cases) = (&args.suite, &args.case);
     let corpus = Corpus::load(&parity_dir.join("corpus.json"))?;
     if let Some(repos) = Repos::load_if_present(&parity_dir.join("repos.json"))? {
         eprintln!(
@@ -173,9 +185,17 @@ fn run(
     if selected.is_empty() {
         bail!("no tier-1 case matches the filters");
     }
-    let engine = engine::by_name(engine_name, parity_dir)?;
-    let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
-    let cases = runner::run(engine.as_ref(), parity_dir, &selected, jobs);
+    let engine = engine::by_name(&args.engine, parity_dir)?;
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    let cases = runner::run_keeping(
+        engine.as_ref(),
+        parity_dir,
+        &selected,
+        jobs,
+        args.keep_output.as_deref(),
+    );
     let results = Results {
         engine: engine.name().to_string(),
         filtered,
@@ -227,7 +247,7 @@ fn run(
         bail!("{} cases could not be run", total[2]);
     }
 
-    if update_scoreboard {
+    if args.update_scoreboard {
         let path = parity_dir.join("scoreboard.json");
         let board = Scoreboard::load(&path)?;
         match scoreboard::update(&board, &results) {
@@ -248,6 +268,35 @@ fn run(
                     regressions.len()
                 );
             }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn settle(parity_dir: &std::path::Path, ids: &[String], expect_exit_code: i32) -> Result<ExitCode> {
+    let corpus = Corpus::load(&parity_dir.join("corpus.json"))?;
+    let cases: Vec<&Case> = ids
+        .iter()
+        .map(|id| {
+            corpus
+                .cases
+                .iter()
+                .find(|c| c.id == *id)
+                .ok_or_else(|| anyhow::anyhow!("no case {id:?} in corpus.json"))
+        })
+        .collect::<Result<_>>()?;
+    let engine = engine::by_name("reference", parity_dir)?;
+    for case in cases {
+        let s = orion_parity::settle::settle(engine.as_ref(), parity_dir, case, expect_exit_code)?;
+        println!("{}: settled with the reference", case.id);
+        for (from, to) in &s.renamed {
+            println!("  renamed {from} -> {to}");
+        }
+        for path in &s.written {
+            println!("  wrote {path}");
+        }
+        for path in &s.ignored {
+            println!("  left out new file {path}");
         }
     }
     Ok(ExitCode::SUCCESS)

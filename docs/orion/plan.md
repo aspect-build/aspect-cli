@@ -497,6 +497,11 @@ How the runner works:
 - Expected outputs are the references' own and are committed.
 - Unit tests of a reference's internal Go APIs are not ported; only behaviour visible in
   the BUILD output is.
+- One more tier-1 suite is hand-authored, not imported: `orion-regressions`, the
+  minimised regression cases the loop's fixing agents add. The importer rewrites only
+  the suites it imports, so it never touches this one. Its expected output is never
+  written by hand: `orion-parity settle` runs the pinned reference on the inputs and
+  writes it, and the lander re-settles every case a change touches.
 
 **Tier 2: open-source repos, pinned by commit.**
 

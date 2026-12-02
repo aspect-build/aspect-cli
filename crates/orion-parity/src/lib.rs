@@ -14,7 +14,12 @@
 //!   the importer that converts them into `fixtures/` and the tier-1 part of
 //!   `corpus.json`. Re-run it with `python3 -I orion/parity/import/import.py`.
 //! - `fixtures/<suite>/<case>/`: tier-1 fixtures; `fixtures/NOTICE` records where
-//!   each suite came from.
+//!   each imported suite came from. The importer owns the suites `sources.json`
+//!   lists and rewrites only those.
+//! - `fixtures/orion-regressions/<case>/`: hand-authored minimised regression
+//!   cases, with their own `corpus.json` entries. Their expected output is never
+//!   written by hand: `orion-parity settle --case <id>` runs the pinned reference
+//!   on the inputs and writes it ([`settle`]).
 //! - `corpus.json`: every case ([`corpus`]).
 //! - `repos.json`: the tier-2 repository manifest ([`repos`]), when present.
 //! - `scoreboard.json`: pass or fail per case ([`scoreboard`]).
@@ -102,3 +107,4 @@ pub mod reference;
 pub mod repos;
 pub mod runner;
 pub mod scoreboard;
+pub mod settle;

@@ -86,3 +86,20 @@ pub fn by_name(name: &str, parity_dir: &Path) -> Result<Box<dyn Engine>> {
 
 /// Names accepted by [`by_name`].
 pub const NAMES: &[&str] = &["stub", "reference"];
+
+/// The engine the branch scores: what `run` uses without `--engine`, and so what
+/// `orion/ci.sh` and the agent loop score with. Switching the branch to another
+/// engine is this one line.
+pub const DEFAULT: &str = "stub";
+
+/// The environment variable that overrides [`DEFAULT`] for one run.
+pub const ENV: &str = "ORION_PARITY_ENGINE";
+
+/// The engine to score with when none is named: `ORION_PARITY_ENGINE` if set
+/// and not empty, else [`DEFAULT`].
+pub fn default_name() -> String {
+    std::env::var(ENV)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT.to_string())
+}

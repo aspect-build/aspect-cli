@@ -1,5 +1,18 @@
 //! Running corpus cases through an engine, in parallel, each in its own temporary
 //! copy of the input tree, and the structured result of each case.
+//!
+//! With a keep directory ([`run_keeping`]), every case that ran also leaves its
+//! output there, under `<keep>/<case id>/`:
+//!
+//! - `expected/`: the files the case checks, with their expected content (for a
+//!   `generated_rules` case, each directory's `BUILD.want`);
+//! - `actual/`: the tree after the run (for a `generated_rules` case, each
+//!   directory's rendering as `<dir>/BUILD.want`);
+//! - `stdout.txt`, `stderr.txt` and `exit_code.txt`: what the engine reported;
+//!   `expected_stdout.txt`, `expected_stderr.txt` and `expected_exit_code.txt`:
+//!   what the fixture expects.
+//!
+//! A mismatch's `path` names the same file under both directories.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,9 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::build_file;
 use crate::compare::{self, Mismatch, Shape, is_build_file};
-use crate::corpus::{Case, Source};
-use crate::engine::{Engine, EngineInput};
-use crate::fixture::Fixture;
+use crate::corpus::{Case, Oracle, Source};
+use crate::engine::{Engine, EngineInput, EngineOutput};
+use crate::fixture::{self, BUILD_WANT, Fixture};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -92,6 +105,18 @@ pub fn run(
     cases: &[&Case],
     jobs: usize,
 ) -> Vec<CaseResult> {
+    run_keeping(engine, parity_dir, cases, jobs, None)
+}
+
+/// [`run`], also writing each case's output under `keep` when given (see the
+/// module docs).
+pub fn run_keeping(
+    engine: &dyn Engine,
+    parity_dir: &Path,
+    cases: &[&Case],
+    jobs: usize,
+    keep: Option<&Path>,
+) -> Vec<CaseResult> {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::with_capacity(cases.len()));
     std::thread::scope(|scope| {
@@ -100,7 +125,7 @@ pub fn run(
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(i) else { break };
-                    let result = run_case(engine, parity_dir, case);
+                    let result = run_case_keeping(engine, parity_dir, case, keep);
                     results.lock().unwrap().push(result);
                 }
             });
@@ -115,6 +140,17 @@ pub fn run(
 /// the engine declines a `skip` result, and an engine panic fails the case with a
 /// `panic` mismatch.
 pub fn run_case(engine: &dyn Engine, parity_dir: &Path, case: &Case) -> CaseResult {
+    run_case_keeping(engine, parity_dir, case, None)
+}
+
+/// [`run_case`], also writing the case's output under `keep` when given. Failing
+/// to write it makes the case an `error`.
+pub fn run_case_keeping(
+    engine: &dyn Engine,
+    parity_dir: &Path,
+    case: &Case,
+    keep: Option<&Path>,
+) -> CaseResult {
     let start = Instant::now();
     let mut result = CaseResult {
         id: case.id.clone(),
@@ -129,7 +165,7 @@ pub fn run_case(engine: &dyn Engine, parity_dir: &Path, case: &Case) -> CaseResu
         error: None,
         millis: 0,
     };
-    match try_run_case(engine, parity_dir, case, &mut result) {
+    match try_run_case(engine, parity_dir, case, &mut result, keep) {
         Ok(()) => {}
         Err(e) => {
             result.status = Status::Error;
@@ -145,6 +181,7 @@ fn try_run_case(
     parity_dir: &Path,
     case: &Case,
     result: &mut CaseResult,
+    keep: Option<&Path>,
 ) -> Result<()> {
     let Source::Fixture { fixture } = &case.source else {
         bail!("tier-{} repository cases are not generated yet", case.tier);
@@ -198,6 +235,10 @@ fn try_run_case(
             return Ok(());
         }
     };
+    if let Some(keep) = keep {
+        keep_output(&keep.join(&case.id), case, &fixture, &root, &out)
+            .with_context(|| format!("keeping the output under {}", keep.display()))?;
+    }
     let cmp = compare::compare(case, &fixture, &root, &out);
     result.status = if cmp.mismatches.is_empty() {
         Status::Pass
@@ -210,11 +251,67 @@ fn try_run_case(
     Ok(())
 }
 
+/// Writes one case's output under `dest`, replacing what was there; the layout is
+/// in the module docs.
+fn keep_output(
+    dest: &Path,
+    case: &Case,
+    fixture: &Fixture,
+    root: &Path,
+    out: &EngineOutput,
+) -> Result<()> {
+    if dest.exists() {
+        fs::remove_dir_all(dest)?;
+    }
+    let write = |rel: &str, content: &[u8]| -> Result<()> {
+        let path = dest.join(rel);
+        fs::create_dir_all(path.parent().expect("below dest"))?;
+        fs::write(&path, content).with_context(|| format!("writing {}", path.display()))
+    };
+    let want_path = |dir: &str| {
+        if dir.is_empty() {
+            BUILD_WANT.to_string()
+        } else {
+            format!("{dir}/{BUILD_WANT}")
+        }
+    };
+    match case.oracle {
+        Oracle::Tree => {
+            for (rel, content) in &fixture.expected {
+                write(&format!("expected/{rel}"), content)?;
+            }
+            let mut files = Vec::new();
+            fixture::walk(root, "", &mut files)?;
+            for (rel, path) in files {
+                write(&format!("actual/{rel}"), &fs::read(&path)?)?;
+            }
+        }
+        Oracle::GeneratedRules => {
+            for (dir, content) in fixture.wanted_renderings() {
+                write(&format!("expected/{}", want_path(&dir)), &content)?;
+            }
+            for (dir, text) in &out.generated {
+                write(&format!("actual/{}", want_path(dir)), text.as_bytes())?;
+            }
+        }
+    }
+    write("stdout.txt", out.stdout.as_bytes())?;
+    write("stderr.txt", out.stderr.as_bytes())?;
+    write("exit_code.txt", format!("{}\n", out.exit_code).as_bytes())?;
+    write("expected_stdout.txt", fixture.expected_stdout.as_bytes())?;
+    write("expected_stderr.txt", fixture.expected_stderr.as_bytes())?;
+    write(
+        "expected_exit_code.txt",
+        format!("{}\n", fixture.expected_exit_code).as_bytes(),
+    )?;
+    Ok(())
+}
+
 /// The name of a case's root directory: the fixture directory's own name. The
 /// reference test runners root each case in a directory named after it, and
 /// generators derive names from it, such as rules_python's package-named
 /// `py_library`.
-fn root_name(fixture: &str) -> &str {
+pub(crate) fn root_name(fixture: &str) -> &str {
     fixture
         .trim_end_matches('/')
         .rsplit('/')
@@ -353,6 +450,37 @@ mod tests {
         assert_eq!(r.status, Status::Pass, "{r:?}");
         assert_eq!(r.stdout_match, Some(true));
         assert!(!dir.path().join("fixtures/s/a/BUILD.bazel").exists());
+    }
+
+    #[test]
+    fn keeps_expected_and_actual_output() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "fixtures/s/a/BUILD.bazel.in", "# in\n");
+        write(
+            dir.path(),
+            "fixtures/s/a/BUILD.bazel.out",
+            "x(name = \"want\")\n",
+        );
+        write(dir.path(), "fixtures/s/a/sub/a.go", "package a\n");
+        let mut c = case("s/a", "fixtures/s/a", &[]);
+        c.env.insert("NAME".into(), "got".into());
+        let keep = dir.path().join("keep");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::create_dir_all(keep.join("s/a/actual/stale")).unwrap();
+        let r = run_case_keeping(&EchoEngine, dir.path(), &c, Some(&keep));
+        assert_eq!(r.status, Status::Fail, "{r:?}");
+        let read = |rel: &str| fs::read_to_string(keep.join("s/a").join(rel)).unwrap();
+        assert_eq!(read("expected/BUILD.bazel"), "x(name = \"want\")\n");
+        assert_eq!(read("actual/BUILD.bazel"), "x(name = \"got\")\n");
+        assert_eq!(read("expected/sub/a.go"), "package a\n");
+        assert_eq!(read("actual/sub/a.go"), "package a\n");
+        assert!(read("stdout.txt").starts_with("ran in "));
+        assert_eq!(read("exit_code.txt"), "0\n");
+        assert_eq!(read("expected_exit_code.txt"), "0\n");
+        assert_eq!(read("expected_stderr.txt"), "");
+        assert!(!keep.join("s/a/actual/stale").exists());
+        let r = run_case(&EchoEngine, dir.path(), &c);
+        assert_eq!(r.status, Status::Fail);
     }
 
     struct PanicEngine;
