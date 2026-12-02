@@ -445,9 +445,9 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | --- | --- | --- |
 | `go_file` | package clause, imports, build constraints, cgo directives, `go:embed`, `main` | version 1, over the Go grammar, Gazelle's `goFileInfo` ported; checked against Gazelle's own code on 48,000 files |
 | `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer | planned |
-| `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1 on aspect-gazelle's oxc visitor, a stopgap: it moves onto the shared TypeScript, TSX and JavaScript grammars, measured file by file against the oxc results (`examples/dump.rs`), and keeps oxc only for constructs shown to need it |
-| `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, its own strip and serde_json; moves onto the shared JSON grammar where that matches exactly |
-| `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 1 on yaml-rust; moves onto the shared YAML grammar or a query kind where that matches exactly |
+| `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1, aspect-gazelle's oxc visitor, lifted (see Grammars) |
+| `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, `goexlib/jsonc`'s strip and a strict JSON parser (see Grammars) |
+| `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 2, reading YAML as `yaml_document` does (every document for version 9) |
 | `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.1 pins) |
@@ -483,21 +483,30 @@ with its directory.
 - File-watch invalidation arrives with watch mode; until then the stat table and the
   content hash decide.
 
-**Grammars: one per language, shared.**
+**Grammars: one per language, shared by AST queries.**
 
-- orion-extract holds a registry of tree-sitter grammars (Go, Python, Kotlin, Java,
-  TypeScript, TSX, JavaScript, C, C++, Rust, Starlark, JSON, HCL and more). Every
-  consumer parses through it: built-in language extractors, AXL AST queries in
-  built-in extensions, and AXL AST queries in users' extensions. A file is parsed at
-  most once per grammar per run, and the tree is shared by every extractor that reads it.
-- Native extractors (`go_file`, `js_module`, `python_module`, `c_preprocess`, ...) are
-  Rust code over the shared tree, used where per-node logic is heavy or must match a
-  reference exactly. They never bring a second parser for a language that has a
-  grammar.
-- An exception needs evidence that the shared grammar cannot reproduce the reference,
-  and is recorded here. Current exceptions: proto's `proto_file` ports Gazelle's regex
-  scanner, quirks included; Starlark `load` extraction uses `starlark-cst`, the
-  formatter's own lossless parser.
+- The AXL API sees an extraction's result schema and nothing of how it parses. What
+  extensions parse with directly is `orion.extract.ast`, tree-sitter queries over a
+  registry of grammars in orion-extract (Go, Python, Kotlin, Java, TypeScript, TSX,
+  JavaScript, C, C++, Rust, Starlark, JSON, HCL and more), the same grammars for
+  built-in extensions and users' extensions. A file is parsed at most once per
+  grammar per run, and the tree is shared by every extraction that reads it.
+- A native extractor (`go_file`, `js_module`, `python_module`, `c_preprocess`, ...)
+  uses the parser that matches its reference: the shared tree where it does (`go_file`,
+  `python_module`), else the reference's own parser or a port of it. `js_module` uses
+  oxc, aspect-gazelle's parser; `proto_file` ports Gazelle's regex scanner, quirks
+  included; Starlark `load` extraction uses `starlark-cst`, the formatter's own
+  lossless parser; `jsonc` keeps `goexlib/jsonc`'s strip in front of a strict JSON
+  parser, because the JSON grammar rejects what aspect-gazelle accepts (trailing
+  commas, common in `tsconfig.json`; whitespace inside a value that the strip deletes,
+  so `[1 2]` reads as `[12]`; a stray `/`, which the strip drops).
+- Known gaps of the shared grammars, which AST queries inherit, as aspect-gazelle's
+  orion does today: `tree-sitter-typescript` 0.23.2 (the latest release, unchanged
+  upstream since) cannot parse an import type as a call's or an instantiation's type
+  argument (`x<typeof import("a")>()`, `x<import("a").T>()`; elsewhere, such as
+  `x<Array<typeof import("a")>>()` or a type annotation, it can), nor TypeScript 5's
+  `export type * from "a"` and `export type * as A from "a"`. Each leaves an `ERROR`
+  node in the tree. `js_module` is not affected, since it parses with oxc.
 - Grammars are pinned per API version. A grammar upgrade that changes node types needs
   a new API version. An extraction's cache key covers the versions of the grammars it
   parses with, so an upgrade invalidates its cached results.
