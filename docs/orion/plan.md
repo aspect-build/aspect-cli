@@ -314,9 +314,9 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | --- | --- | --- |
 | `go_file` | package clause, imports, build constraints, cgo directives, `go:embed` | planned |
 | `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer | planned |
-| `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors: aspect-gazelle's oxc visitor, lifted | version 1; the file's source type joins the cache key |
-| `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1 |
-| `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 1 |
+| `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1 on aspect-gazelle's oxc visitor, a stopgap: it moves onto the shared TypeScript, TSX and JavaScript grammars, measured file by file against the oxc results (`examples/dump.rs`), and keeps oxc only for constructs shown to need it |
+| `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, its own strip and serde_json; moves onto the shared JSON grammar where that matches exactly |
+| `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 1 on yaml-rust; moves onto the shared YAML grammar or a query kind where that matches exactly |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports, `if __name__` main detection, comment annotations | planned |
 | `starlark_loads` | load statements, via `starlark-cst` | planned |
