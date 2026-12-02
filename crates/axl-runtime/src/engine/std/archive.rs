@@ -200,15 +200,21 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
         let name = entry.path().map_err(corrupt)?.into_owned();
         let at = |err: io::Error| with_context(err, &name.display());
         let kind = entry.header().entry_type();
-        match kind {
+        if matches!(
+            kind,
             EntryType::XGlobalHeader
-            | EntryType::XHeader
-            | EntryType::GNULongName
-            | EntryType::GNULongLink => continue,
-            EntryType::Directory => {
-                make_dir(root, &enclosed(&name).map_err(at)?).map_err(at)?;
-                continue;
-            }
+                | EntryType::XHeader
+                | EntryType::GNULongName
+                | EntryType::GNULongLink
+        ) {
+            continue;
+        }
+        let rel = enclosed(&name).map_err(at)?;
+        if is_folder(&entry) {
+            make_dir(root, &rel).map_err(at)?;
+            continue;
+        }
+        match kind {
             EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {}
             EntryType::Symlink | EntryType::Link => {
                 let target = entry
@@ -218,11 +224,10 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
                     .map_err(at)?
                     .into_owned();
                 if kind == EntryType::Symlink {
-                    symlink_target_inside(root, &enclosed(&name).map_err(at)?, &target)
-                        .map_err(at)?;
+                    symlink_target_inside(root, &rel, &target).map_err(at)?;
                 } else {
                     hard_link_target_inside(root, &target).map_err(at)?;
-                    let dest = root.join(enclosed(&name).map_err(at)?);
+                    let dest = root.join(&rel);
                     make_parent(root, &dest).map_err(at)?;
                     remove_existing(&dest).map_err(at)?;
                 }
@@ -233,12 +238,26 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
                 ))));
             }
         }
-        enclosed(&name).map_err(at)?;
         if !entry.unpack_in(root).map_err(at)? {
             return Err(at(unsafe_entry("it would land outside the output folder")));
         }
     }
     Ok(())
+}
+
+/// Whether the tar crate would unpack `entry` as a folder: a folder entry,
+/// or, in a pre-POSIX header, a file entry whose name ends in `/`. Every
+/// folder is made by [`make_dir`] instead, with the default permissions.
+fn is_folder<R: Read>(entry: &tar::Entry<R>) -> bool {
+    use tar::EntryType;
+    let header = entry.header();
+    match header.entry_type() {
+        EntryType::Directory => true,
+        EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {
+            header.as_ustar().is_none() && entry.path_bytes().ends_with(b"/")
+        }
+        _ => false,
+    }
 }
 
 fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
@@ -444,20 +463,29 @@ mod tests {
         b.into_inner().unwrap()
     }
 
-    /// A tar with one entry whose raw header name is `name`, bypassing the
-    /// builder's own refusal of `..` and absolute names.
-    fn tar_named(name: &str) -> Vec<u8> {
-        let mut h = tar::Header::new_old();
-        h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
-        h.set_size(1);
-        h.set_mode(0o644);
-        h.set_entry_type(tar::EntryType::Regular);
-        h.set_cksum();
-        let mut out = h.as_bytes().to_vec();
-        out.extend_from_slice(&[b'x'; 1]);
-        out.resize(512 * 2, 0);
+    /// A tar of pre-POSIX headers, each a regular entry `(name, mode, body)`
+    /// whose raw header name is `name`, bypassing the builder's own refusal
+    /// of `..` and absolute names and its dropping of a trailing `/`.
+    fn old_tar(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, mode, body) in entries {
+            let mut h = tar::Header::new_old();
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.set_size(body.len() as u64);
+            h.set_mode(*mode);
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_cksum();
+            out.extend_from_slice(h.as_bytes());
+            out.extend_from_slice(body);
+            out.resize(out.len().div_ceil(512) * 512, 0);
+        }
         out.extend_from_slice(&[0; 1024]);
         out
+    }
+
+    /// A tar with one file, holding "x", whose raw header name is `name`.
+    fn tar_named(name: &str) -> Vec<u8> {
+        old_tar(&[(name, 0o644, b"x")])
     }
 
     fn tar_symlink(name: &str, target: &str) -> Vec<u8> {
@@ -886,7 +914,8 @@ mod tests {
 
     /// A read-only folder entry ahead of its files (a tree packed from a
     /// read-only checkout) still unpacks, and leaves a folder that can be
-    /// removed.
+    /// removed: a folder entry, or, in a pre-POSIX header, a file entry
+    /// whose name ends in `/`, which tar reads as a folder.
     #[cfg(unix)]
     #[test]
     fn a_read_only_folder_entry_still_unpacks() {
@@ -901,13 +930,21 @@ mod tests {
         header.set_size(1);
         header.set_mode(0o755);
         tar.append_data(&mut header, "bin/tool", &b"x"[..]).unwrap();
-        let (dir, result) = unpack("t.tar", &tar.into_inner().unwrap());
-        result.unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.path().join("out/bin/tool")).unwrap(),
-            "x"
-        );
-        fs::remove_dir_all(dir.path().join("out")).unwrap();
+        let old = old_tar(&[("bin/", 0o555, b""), ("bin/tool", 0o755, b"x")]);
+        for (label, bytes) in [("folder entry", tar.into_inner().unwrap()), ("old", old)] {
+            let (dir, result) = unpack("t.tar", &bytes);
+            let bin = dir.path().join("out/bin");
+            let mode = fs::metadata(&bin).unwrap().permissions().mode();
+            // Writable again, so the temp folder goes whatever the outcome.
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            result.unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_ne!(mode & 0o200, 0, "{label}: bin/ was left read-only");
+            assert_eq!(
+                fs::read_to_string(bin.join("tool")).unwrap(),
+                "x",
+                "{label}"
+            );
+        }
     }
 
     /// The AXL surface: `ctx.std.archive.extract` unpacks by name, takes
