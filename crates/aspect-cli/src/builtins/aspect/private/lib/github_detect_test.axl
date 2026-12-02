@@ -28,8 +28,9 @@ with `git` subprocesses to exercise diff-base resolution end to end —
 `_resolve_merge_base` (merge-base / HEAD^1, incl. the developer-merge
 under-scoping case and the stale-`origin/<base>` over-detection case on
 reused persistent-runner clones), the synthesized-merge-by-SHA path
-(`synthesized_merge_diff_for_test`), and the working-tree diff under git
-config that rewrites porcelain output (`local_git_diff_for_test`).
+(`synthesized_merge_diff_for_test`), and the working-tree diff
+(`local_git_diff_for_test`) under git config that rewrites porcelain output
+and for names git C-quotes.
 
 Run with:
   aspect dev test-github-detect
@@ -1683,6 +1684,22 @@ def _test_resolve_merge_base_integration(ctx):
         sorted(name_result["files"]),
         ["sub/f.txt", "top.txt"],
     )
+    ctx.std.fs.remove_dir_all(repo)
+
+    # (9) Names `--name-only` would C-quote under `core.quotePath`: the
+    # filename diff gives them as they are on disk, so the formatter can open
+    # them.
+    repo, base = _init_repo(ctx)
+    _git_ok(ctx, repo, ["config", "core.quotePath", "true"])
+    ctx.std.fs.create_dir_all(repo + "/sub")
+    names = ["sub/café.bzl", "q\"uote.bzl", "back\\slash.bzl", "tab\there.bzl"]
+    for name in names:
+        ctx.std.fs.write(repo + "/" + name, "x\n")
+    _git_ok(ctx, repo, ["add", "."])
+    name_result = local_git_diff_for_test(ctx, False, base, repo + "/sub")
+    if name_result == None:
+        fail("quoted-names (filename) - local diff returned None")
+    _eq("quoted-names (filename) - names as on disk", sorted(name_result["files"]), sorted(names))
     ctx.std.fs.remove_dir_all(repo)
 
 github_detect_tests = task(

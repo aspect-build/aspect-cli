@@ -33,7 +33,7 @@ load("@std//time.axl", "time")
 load("./ansi.axl", "ansi")
 load("./aspect_cloud_api.axl", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
 load("./environment.axl", "detail", "info", "warn")
-load("./git_diff.axl", "run_git_diff")
+load("./git_diff.axl", "git_diff_names", "run_git_diff")
 load("./gitlab_detect.axl", "detect_gitlab_mr_base_sha", "is_gitlab_synthesized_merge_pipeline")
 load("./http_headers.axl", "retryable_status")
 load("./links.axl", "CI_API_TOKEN_URL", "CLI_LOGIN_URL", "GITHUB_APP_LINK_URL")
@@ -1414,10 +1414,9 @@ def _try_local_git_diff_from_base_sha(ctx, line_level, base_sha, head = "HEAD", 
             entry["hunk_lines"] = _widen_lines(entry["lines"], _HUNK_CONTEXT_LINES)
         return {"files": parsed, "skipped": [], "source": source, "unscoped": False}
 
-    out = run_git_diff(ctx, cwd, "--diff-filter=d", "--name-only", base_sha, *head_args)
-    if not out.status.success:
+    names = git_diff_names(ctx, cwd, "--diff-filter=d", base_sha, *head_args)
+    if names == None:
         return None
-    names = [f for f in out.stdout.strip().split("\n") if f]
     return {"files": names, "skipped": [], "source": source, "unscoped": False}
 
 def local_git_diff_for_test(ctx, line_level, base_sha, cwd):

@@ -79,6 +79,26 @@ def normpath(path: str) -> str:
         out.append(seg)
     return "/" + "/".join(out)
 
+def files_for_spawn(files: list[str], cwd: str, spawn_cwd: str | None) -> list[str]:
+    """`files`, relative to `cwd`, in a form a process started in `spawn_cwd`
+    opens as the same files: unchanged when `spawn_cwd` is `cwd`, else made
+    absolute by joining each relative path onto `cwd`. `spawn_cwd` None stands
+    for a directory other than `cwd`, such as a runfiles tree.
+
+    Absolute rather than relative to `spawn_cwd`, because a wrapper may resolve
+    its arguments somewhere else again: rules_lint's `format_multirun` `cd`s to
+    `$BUILD_WORKING_DIRECTORY` (the user's cwd) in newer releases and to
+    `$BUILD_WORKSPACE_DIRECTORY` in older ones, while a bare binary resolves
+    them against the directory it was started in.
+
+        cwd /repo/tools, spawn_cwd /repo:
+          "lint/BUILD"   → "/repo/tools/lint/BUILD"
+          "/abs/x.bzl"   → "/abs/x.bzl"
+    """
+    if spawn_cwd == cwd:
+        return files
+    return [f if _is_absolute(f) else cwd + "/" + f for f in files]
+
 def normalize_files_for_cwd(cwd, git_root, files):
     """Rebase git-root-relative paths to cwd-relative paths.
 

@@ -12,6 +12,10 @@ Any of these breaks a caller that parses the output or treats its paths as
 git-root-relative, so every `git diff` whose output is read goes through
 here. `diff.relative` is overridden with `-c` because `--no-relative` needs
 git 2.28; the other flags are much older.
+
+`--name-only` C-quotes a path holding a quote, a backslash, a control
+character or, under the default `core.quotePath`, a non-ASCII byte.
+`git_diff_names` reads the list with `-z`, which never quotes.
 """
 
 _CONFIG_OVERRIDES = ["-c", "diff.relative=false"]
@@ -34,3 +38,11 @@ def run_git_diff(ctx, cwd, *args):
     return ctx.std.process.command("git").args(git_diff_args(*args)) \
         .current_dir(cwd) \
         .stdout("piped").stderr("piped").spawn().wait_with_output()
+
+def git_diff_names(ctx, cwd, *args):
+    """The git-root-relative paths `git diff --name-only <args>` lists when
+    run in `cwd`, as they are on disk; None when git fails."""
+    out = run_git_diff(ctx, cwd, "--name-only", "-z", *args)
+    if not out.status.success:
+        return None
+    return [f for f in out.stdout.split("\x00") if f]
