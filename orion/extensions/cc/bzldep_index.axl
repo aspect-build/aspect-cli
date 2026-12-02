@@ -1,6 +1,7 @@
-"""gazelle_cc's built-in index of the headers Bazel Central Registry modules provide, header include path to label: `language/cc/bzldep-index.json` of gazelle_cc 0.6.0 (commit 50dbcbcfd919, Apache 2.0; sha256 2541ec16d0afb8c33639e647a5cb704d7d2cc7dffb3f46f190c3e048ed641e37), every entry kept, in key order. `# gazelle:cc_use_builtin_bzlmod_index` turns it off."""
+"""gazelle_cc's built-in index of the headers Bazel Central Registry modules provide, header include path to label: `language/cc/bzldep-index.json` of gazelle_cc 0.6.0 (commit 50dbcbcfd919, Apache 2.0; sha256 2541ec16d0afb8c33639e647a5cb704d7d2cc7dffb3f46f190c3e048ed641e37), every entry kept, in key order. `# gazelle:cc_use_builtin_bzlmod_index` turns it off. The index is JSON text decoded when the module loads: one string literal parses and compiles far faster, and with less memory, than a dict literal of every entry."""
 
-BZLMOD_INDEX = {
+BZLMOD_INDEX = json.decode(r"""
+{
     "AArch64CallingConvention.h": "@llvm-project//llvm:AArch64UtilsAndDesc",
     "AArch64ExpandImm.h": "@llvm-project//llvm:AArch64UtilsAndDesc",
     "AArch64FrameLowering.h": "@llvm-project//llvm:AArch64UtilsAndDesc",
@@ -32569,5 +32570,6 @@ BZLMOD_INDEX = {
     "zstr/strict_fstream.hpp": "@highs//:highs",
     "zstr/zstr.hpp": "@highs//:highs",
     "ztrans.h": "@icu//icu4c/source/i18n:headers",
-    "zutil.h": "@zlib//:zlib",
+    "zutil.h": "@zlib//:zlib"
 }
+""")
