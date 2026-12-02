@@ -13,9 +13,11 @@ git-root-relative, so every `git diff` whose output is read goes through
 here. `diff.relative` is overridden with `-c` because `--no-relative` needs
 git 2.28; the other flags are much older.
 
-`--name-only` C-quotes a path holding a quote, a backslash, a control
-character or, under the default `core.quotePath`, a non-ASCII byte.
-`git_diff_names` reads the list with `-z`, which never quotes.
+Git C-quotes a path holding a quote, a backslash, a control character or,
+under the default `core.quotePath`, a non-ASCII byte. `git_diff_names` reads
+the list with `-z`, which never quotes. `-z` leaves patch headers quoted, so a
+caller reading paths from a patch passes each `---` / `+++` header through
+`patch_header_path`.
 """
 
 _CONFIG_OVERRIDES = ["-c", "diff.relative=false"]
@@ -46,3 +48,95 @@ def git_diff_names(ctx, cwd, *args):
     if not out.status.success:
         return None
     return [f for f in out.stdout.split("\x00") if f]
+
+# What each letter escape in a C-quoted path stands for. Any other escaped
+# character, a quote or a backslash, stands for itself.
+_C_ESCAPES = {
+    "a": chr(7),
+    "b": chr(8),
+    "t": "\t",
+    "n": "\n",
+    "v": chr(11),
+    "f": chr(12),
+    "r": "\r",
+}
+
+_REPLACEMENT_CHAR = chr(65533)
+
+def utf8_decode(data: list[int]) -> str:
+    """`data`, a list of byte values, decoded as UTF-8. Each byte of a
+    malformed sequence decodes to U+FFFD."""
+    out = []
+    skip = 0
+    for i, b in enumerate(data):
+        if skip:
+            skip -= 1
+            continue
+        if b < 128:
+            out.append(chr(b))
+            continue
+        if b >= 194 and b <= 223:
+            n, cp, lowest = 1, b & 31, 128
+        elif b >= 224 and b <= 239:
+            n, cp, lowest = 2, b & 15, 2048
+        elif b >= 240 and b <= 244:
+            n, cp, lowest = 3, b & 7, 65536
+        else:
+            out.append(_REPLACEMENT_CHAR)
+            continue
+        tail = data[i + 1:i + 1 + n]
+        if len(tail) != n or not all([t & 192 == 128 for t in tail]):
+            out.append(_REPLACEMENT_CHAR)
+            continue
+        for t in tail:
+            cp = (cp << 6) | (t & 63)
+        if cp < lowest or cp > 1114111 or (cp >= 55296 and cp <= 57343):
+            out.append(_REPLACEMENT_CHAR)
+            continue
+        out.append(chr(cp))
+        skip = n
+    return "".join(out)
+
+def _is_octal_byte(digits):
+    return len(digits) == 3 and all([d in "01234567" for d in digits.elems()])
+
+def patch_header_path(field: str) -> str:
+    """The path a `---` / `+++` patch header gives after its marker and space
+    (`b/<path>`, `a/<path>` or `/dev/null`), as it is on disk.
+
+    Git writes a path that needs quoting C-style: in double quotes, with a
+    backslash before a quote or a backslash, the C letter escapes for the
+    control characters that have one, and three octal digits for any other
+    byte, so a multi-byte UTF-8 character arrives as a run of octal bytes.
+    Git puts a tab after a path that holds a space, quoted or not; an
+    unquoted path never holds a tab of its own.
+    """
+    if not field.startswith("\""):
+        return field.removesuffix("\t")
+    chars = list(field.elems())
+    out = []
+    octets = []
+    skip = 0
+    for i in range(1, len(chars)):
+        if skip:
+            skip -= 1
+            continue
+        c = chars[i]
+        digits = "".join(chars[i + 1:i + 4])
+        if c == "\\" and _is_octal_byte(digits):
+            octets.append(int(digits, 8))
+            skip = 3
+            continue
+        if octets:
+            out.append(utf8_decode(octets))
+            octets = []
+        if c == "\"":
+            break
+        if c == "\\" and i + 1 < len(chars):
+            out.append(_C_ESCAPES.get(chars[i + 1], chars[i + 1]))
+            skip = 1
+        else:
+            out.append(c)
+    if octets:
+        out.append(utf8_decode(octets))
+    return "".join(out)

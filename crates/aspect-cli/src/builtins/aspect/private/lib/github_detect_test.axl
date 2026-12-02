@@ -13,7 +13,7 @@ Covers:
     PR-head-checkout, base-advance-race, `pull_request_target`-base-merge,
     and batched-merge_group cases.
   - Local `git diff --unified=0` parsing (`github.parse_local_diff`),
-    including deleted files and header-shaped hunk content.
+    including deleted files, header-shaped hunk content and quoted names.
   - `list_pull_request_files` auth fallback + rate-limit bucketing.
   - `ASPECT_GITHUB_TOKEN` and the API base: the explicit token in place of a
     mint, `resolve_api_base` precedence, Enterprise repo detection, the
@@ -776,8 +776,8 @@ def _test_impl(ctx):
 def _test_parse_local_diff():
     """`github.parse_local_diff` over hand-written `git diff --unified=0`
     output: deletions are dropped without disturbing their neighbours, new
-    files are kept, and hunk content shaped like a `+++`/`---` header is
-    read as content."""
+    files are kept, hunk content shaped like a `+++`/`---` header is read as
+    content, and quoted or tab-ended headers give the name as it is on disk."""
     out = "\n".join([
         "diff --git a/kept.txt b/kept.txt",
         "index 1111111..2222222 100644",
@@ -802,14 +802,27 @@ def _test_parse_local_diff():
         "+++ b/new.txt",
         "@@ -0,0 +1 @@",
         "+hello",
+        "diff --git a/sp ace.txt b/sp ace.txt",
+        "--- a/sp ace.txt\t",
+        "+++ b/sp ace.txt\t",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+        r'diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"',
+        r'--- "a/caf\303\251.txt"',
+        r'+++ "b/caf\303\251.txt"',
+        "@@ -0,0 +1 @@",
+        "+c",
         "",
     ])
     _eq(
-        "parse_local_diff — deletion dropped, neighbours and header-shaped content kept",
+        "parse_local_diff - deletion dropped, neighbours and header-shaped content kept, names as on disk",
         github.parse_local_diff(out),
         [
             {"file": "kept.txt", "lines": [2, 3], "additions": 2, "deletions": 1},
             {"file": "new.txt", "lines": [0], "additions": 1, "deletions": 0},
+            {"file": "sp ace.txt", "lines": [0], "additions": 1, "deletions": 1},
+            {"file": "caf\u00e9.txt", "lines": [0], "additions": 1, "deletions": 0},
         ],
     )
 
@@ -1686,20 +1699,33 @@ def _test_resolve_merge_base_integration(ctx):
     )
     ctx.std.fs.remove_dir_all(repo)
 
-    # (9) Names `--name-only` would C-quote under `core.quotePath`: the
-    # filename diff gives them as they are on disk, so the formatter can open
-    # them.
-    repo, base = _init_repo(ctx)
+    # (9) Names git C-quotes under `core.quotePath`, and one whose patch
+    # header git ends with a tab: both diffs give them as they are on disk,
+    # so the formatter and linters can open them. The working tree rewrites
+    # each committed file from its second line on.
+    repo, _ = _init_repo(ctx)
     _git_ok(ctx, repo, ["config", "core.quotePath", "true"])
     ctx.std.fs.create_dir_all(repo + "/sub")
-    names = ["sub/café.bzl", "q\"uote.bzl", "back\\slash.bzl", "tab\there.bzl"]
+    names = ["sub/café.bzl", "q\"uote.bzl", "back\\slash.bzl", "tab\there.bzl", "sp ace.bzl"]
     for name in names:
-        ctx.std.fs.write(repo + "/" + name, "x\n")
+        ctx.std.fs.write(repo + "/" + name, "x\ny\n")
     _git_ok(ctx, repo, ["add", "."])
+    _git_ok(ctx, repo, ["commit", "-q", "-m", "names"])
+    base = _git_ok(ctx, repo, ["rev-parse", "HEAD"])
+    for name in names:
+        ctx.std.fs.write(repo + "/" + name, "x\nz\nw\n")
     name_result = local_git_diff_for_test(ctx, False, base, repo + "/sub")
     if name_result == None:
         fail("quoted-names (filename) - local diff returned None")
     _eq("quoted-names (filename) - names as on disk", sorted(name_result["files"]), sorted(names))
+    line_result = local_git_diff_for_test(ctx, True, base, repo + "/sub")
+    if line_result == None:
+        fail("quoted-names (line-level) - local diff returned None")
+    _eq(
+        "quoted-names (line-level) - names as on disk with their added lines",
+        sorted([(e["file"], e["lines"]) for e in line_result["files"]]),
+        sorted([(n, [1, 2]) for n in names]),
+    )
     ctx.std.fs.remove_dir_all(repo)
 
 github_detect_tests = task(
