@@ -975,7 +975,7 @@ impl Session {
             (false, false) => WalkMode::UpdateDirs,
         };
 
-        let langs = check!(Languages::new(specs).map_err(|e| e.to_string()));
+        let langs = check!(Languages::new(specs, &orion_extract::Context { starlark: options.profile.features }).map_err(|e| e.to_string()));
         let mut setup_log = Vec::new();
         let root_walk = Arc::new(WalkConfig::root(
             &root,

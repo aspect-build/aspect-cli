@@ -20,7 +20,9 @@
 //! unless the kind's [`Run::path_key`] names what of the file's path it also
 //! depends on (`js_module` parses `.tsx` and `.ts` differently); that part
 //! then joins the cache key, and so do the versions of the grammars a kind
-//! parses with ([`Kind::key_extra`]).
+//! parses with ([`Kind::key_extra`]). A kind may also depend on the run's
+//! [`Context`] (`starlark_loads` parses with the run's formatting features),
+//! and then the part it reads joins the key too ([`Kind::context_key`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -45,6 +47,13 @@ pub trait Run: Send + Sync {
     }
 }
 
+/// What a run tells the extractions it compiles: the `starlark-cst` features
+/// of its formatting profile, which Starlark parsing follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Context {
+    pub starlark: starlark_cst::Features,
+}
+
 /// One kind of extraction.
 pub trait Kind: Send + Sync {
     /// The name extensions use: `orion.extract.<id>`.
@@ -57,6 +66,15 @@ pub trait Kind: Send + Sync {
     fn arity(&self) -> usize;
     /// `args` compiled, or why they are invalid.
     fn compile(&self, args: &[String]) -> Result<Arc<dyn Run>, String>;
+    /// `args` compiled for a run with `ctx`; by default as [`Kind::compile`].
+    fn compile_in(&self, args: &[String], _ctx: &Context) -> Result<Arc<dyn Run>, String> {
+        self.compile(args)
+    }
+    /// What of `ctx` the result depends on, which joins the cache key; by
+    /// default nothing.
+    fn context_key(&self, _ctx: &Context) -> String {
+        String::new()
+    }
     /// What else the cache key of an extraction with `args` covers: the
     /// versions of the grammars it parses with.
     fn key_extra(&self, _args: &[String]) -> String {
@@ -172,7 +190,7 @@ impl Registry {
             r.register(Arc::new(crate::python::PythonModule));
             r.register(Arc::new(crate::kotlin::KotlinFile));
             r.register(Arc::new(crate::yaml::YamlDocument));
-            r.register(Arc::new(crate::starlark::StarlarkLoads));
+            r.register(Arc::new(crate::starlark::StarlarkLoads::default()));
             r.register(Arc::new(crate::query::RegexKind));
             r.register(Arc::new(crate::query::RawKind));
             r.register(Arc::new(crate::ast::AstKind));
@@ -190,8 +208,14 @@ impl Registry {
     }
 
     /// `spec` compiled, or why it cannot run here: a kind this CLI does not
-    /// have, the wrong number of arguments, an invalid query or filter.
+    /// have, the wrong number of arguments, an invalid query or filter. It
+    /// compiles for the default [`Context`]; see [`Registry::compile_in`].
     pub fn compile(&self, spec: &Spec) -> Result<Compiled, String> {
+        self.compile_in(spec, &Context::default())
+    }
+
+    /// [`Registry::compile`] for a run with `ctx`.
+    pub fn compile_in(&self, spec: &Spec, ctx: &Context) -> Result<Compiled, String> {
         let kind = self.kinds.get(spec.kind.as_str()).ok_or_else(|| {
             format!(
                 "orion.extract.{} is not available in this Aspect CLI (available: {})",
@@ -213,7 +237,7 @@ impl Registry {
             return Err(format!("orion.extract.{}: filter {f:?} is not a valid glob", spec.kind));
         }
         let run = kind
-            .compile(&spec.args)
+            .compile_in(&spec.args, ctx)
             .map_err(|e| format!("orion.extract.{}: {e}", spec.kind))?;
         let mut h = blake3::Hasher::new();
         let mut field = |b: &[u8]| {
@@ -227,6 +251,11 @@ impl Registry {
             field(a.as_bytes());
         }
         field(kind.key_extra(&spec.args).as_bytes());
+        let context = kind.context_key(ctx);
+        if !context.is_empty() {
+            field(b"context");
+            field(context.as_bytes());
+        }
         match &spec.prefilter {
             Some(p) => {
                 field(b"prefilter");

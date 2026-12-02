@@ -452,7 +452,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.1 pins) |
 | `kotlin_file` | package, imports (with `.*` and `as` aliases), top-level `main` detection, top-level declaration names and identifier and syntax errors, as aspect-gazelle's Kotlin parser reads them with its own tree-sitter query | version 1 over the shared `kotlin` grammar (fwcd `6b97885`, the commit aspect-gazelle pins) |
-| `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses as buildtools 2eb4fcc does whatever the case's reference, until the run's formatter profile reaches extraction |
+| `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses with the features of the run's formatting profile, which join the cache key |
 
 A kind's result depends on the content alone unless the kind names the part of the
 path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`

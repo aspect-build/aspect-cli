@@ -541,7 +541,7 @@ fn extract_members(builder: &mut GlobalsBuilder) {
     }
 
     /// A Starlark file's top-level `load` statements, as buildtools parses
-    /// them: a struct with `loads` (in file order, each with `module`,
+    /// them with the run's formatting profile: a struct with `loads` (in file order, each with `module`,
     /// `symbols`, the names loaded from it, and `names`, the names bound)
     /// and `error` (the parse error, with no loads, or `""`).
     fn starlark_loads(

@@ -6,8 +6,9 @@
 //! The parser is `starlark-cst`, the formatter's port of buildtools' parser,
 //! rather than the shared Starlark grammar (the exception `docs/orion/plan.md`
 //! records), so a file parses, or fails to, as it does in buildtools. It
-//! parses as buildtools' default commit does whatever the reference of the
-//! run, since the run's formatter behaviour does not reach extraction.
+//! parses with the `starlark-cst` features of the run's formatting profile
+//! (the [`Context`]), which join the cache key, so a case parses as its
+//! reference's buildtools commit does.
 //! Content that is not UTF-8 is decoded lossily first.
 //!
 //! The result, schema version 1, is a record:
@@ -22,11 +23,14 @@ use std::sync::Arc;
 use starlark_cst::Expr;
 
 use crate::grammar::Source;
-use crate::registry::{Kind, Run};
+use crate::registry::{Context, Kind, Run};
 use crate::value::Value;
 
-/// `orion.extract.starlark_loads`.
-pub struct StarlarkLoads;
+/// `orion.extract.starlark_loads`, parsing with `features`.
+#[derive(Default)]
+pub struct StarlarkLoads {
+    features: starlark_cst::Features,
+}
 
 impl Kind for StarlarkLoads {
     fn id(&self) -> &'static str {
@@ -41,15 +45,27 @@ impl Kind for StarlarkLoads {
         0
     }
 
-    fn compile(&self, _args: &[String]) -> Result<Arc<dyn Run>, String> {
-        Ok(Arc::new(StarlarkLoads))
+    fn compile(&self, args: &[String]) -> Result<Arc<dyn Run>, String> {
+        self.compile_in(args, &Context::default())
+    }
+
+    fn compile_in(&self, _args: &[String], ctx: &Context) -> Result<Arc<dyn Run>, String> {
+        ctx.starlark.check()?;
+        Ok(Arc::new(StarlarkLoads {
+            features: ctx.starlark,
+        }))
+    }
+
+    fn context_key(&self, ctx: &Context) -> String {
+        let names: Vec<&str> = ctx.starlark.iter().map(starlark_cst::Feature::name).collect();
+        names.join(",")
     }
 }
 
 impl Run for StarlarkLoads {
     fn run(&self, source: &Source) -> Result<Value, String> {
         let text = String::from_utf8_lossy(source.content());
-        let (loads, error) = match starlark_cst::parse("", &text) {
+        let (loads, error) = match starlark_cst::parse_with("", &text, self.features) {
             Ok(file) => (file.stmts.iter().filter_map(load).collect(), String::new()),
             Err(e) => (Vec::new(), e.to_string()),
         };
@@ -79,7 +95,7 @@ mod tests {
     use super::*;
 
     fn run(src: &str) -> Value {
-        StarlarkLoads.run(&Source::new(src.as_bytes())).unwrap()
+        StarlarkLoads::default().run(&Source::new(src.as_bytes())).unwrap()
     }
 
     fn modules(v: &Value) -> Vec<String> {
@@ -131,5 +147,30 @@ mod tests {
     #[test]
     fn an_empty_file_has_no_loads() {
         assert_eq!(modules(&run("")), Vec::<String>::new());
+    }
+
+    /// The run's features decide what parses, and join the cache key.
+    #[test]
+    fn parses_with_the_runs_features() {
+        let src = "load(\"//:a.bzl\", \"a\")\nx: int = 1\n";
+        let spec = crate::Spec {
+            kind: "starlark_loads".into(),
+            args: Vec::new(),
+            filter: None,
+            prefilter: None,
+        };
+        let r = crate::Registry::builtin();
+        let old = r.compile(&spec).unwrap();
+        let ctx = Context {
+            starlark: starlark_cst::Buildtools::AtEaa4d125.features(),
+        };
+        let new = r.compile_in(&spec, &ctx).unwrap();
+        assert_ne!(old.key(), new.key());
+        let error = |c: &crate::Compiled| {
+            let v = c.run_at("a.bzl", src.as_bytes()).unwrap().unwrap();
+            v.get("error").and_then(Value::as_str).unwrap().to_owned()
+        };
+        assert!(!error(&old).is_empty());
+        assert_eq!(error(&new), "");
     }
 }

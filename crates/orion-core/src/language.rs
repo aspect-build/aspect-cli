@@ -80,8 +80,9 @@ fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
 }
 
 impl Languages {
-    /// The tables for `specs`, in run order.
-    pub fn new(specs: &[LanguageSpec]) -> anyhow::Result<Languages> {
+    /// The tables for `specs`, in run order, with their extractions compiled
+    /// for a run with `ctx`.
+    pub fn new(specs: &[LanguageSpec], ctx: &orion_extract::Context) -> anyhow::Result<Languages> {
         let mut out = Languages::default();
         for g in ["alias", "filegroup"] {
             out.kinds.insert(g.to_owned(), Arc::new(generic_kind(g).unwrap()));
@@ -99,7 +100,7 @@ impl Languages {
                 .iter()
                 .map(|(key, e)| {
                     let compiled = Registry::builtin()
-                        .compile(&e.spec)
+                        .compile_in(&e.spec, ctx)
                         .map_err(|err| anyhow::anyhow!("language `{}`: extract `{key}`: {err}", spec.name))?;
                     Ok((key.clone(), Arc::new(compiled)))
                 })
