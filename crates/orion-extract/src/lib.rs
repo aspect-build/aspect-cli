@@ -10,9 +10,10 @@
 //!   extractions share; native extractors walk those trees.
 //! - [`go`] is the `go_file` native extractor, over the Go grammar;
 //!   [`proto`] the `proto_file` native extractor, [`js`] `js_module`
-//!   (aspect-gazelle's oxc import extractor), [`json`] `jsonc` and [`pnpm`]
-//!   `pnpm_lock`; [`query`] holds the `regex` and `raw` query kinds, and
-//!   [`ast`] the `ast` query kind, a tree-sitter query over a shared grammar.
+//!   (aspect-gazelle's oxc import extractor), [`json`] `jsonc`, [`pnpm`]
+//!   `pnpm_lock` and [`starlark`] `starlark_loads` (over `starlark-cst`, the
+//!   formatter's parser); [`query`] holds the `regex` and `raw` query kinds,
+//!   and [`ast`] the `ast` query kind, a tree-sitter query over a shared grammar.
 //! - [`engine`] runs extractions over many files in parallel.
 //! - [`cache`] keeps results by content hash and extraction, in memory
 //!   across runs and on disk with bincode.
@@ -20,7 +21,7 @@
 //!   and the walk's patterns.
 //! - [`value`] is the plain data an extraction returns.
 //!
-//! The crate has no Starlark dependency; `orion-axl` turns [`Value`]s into
+//! The crate has no starlark-rust dependency; `orion-axl` turns [`Value`]s into
 //! Starlark values and `orion-core` schedules extraction in its pipeline.
 //! `docs/orion/plan.md` is the design.
 
@@ -36,6 +37,7 @@ pub mod pnpm;
 pub mod proto;
 pub mod query;
 pub mod registry;
+pub mod starlark;
 pub mod value;
 
 pub use cache::{Cache, Outcome};

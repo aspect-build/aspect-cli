@@ -449,7 +449,10 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("python_module", Vec::new(), filter, NoneOr::None)
     }
 
-    /// A Starlark file's load statements.
+    /// A Starlark file's top-level `load` statements, as buildtools parses
+    /// them: a struct with `loads` (in file order, each with `module`,
+    /// `symbols`, the names loaded from it, and `names`, the names bound)
+    /// and `error` (the parse error, with no loads, or `""`).
     fn starlark_loads(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {

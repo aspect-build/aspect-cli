@@ -324,7 +324,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 1 on yaml-rust; moves onto the shared YAML grammar or a query kind where that matches exactly |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports, `if __name__` main detection, comment annotations | planned |
-| `starlark_loads` | load statements, via `starlark-cst` | planned |
+| `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses as buildtools 2eb4fcc does whatever the case's reference, until the run's formatter profile reaches extraction |
 
 A kind's result depends on the content alone unless the kind names the part of the
 path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`
@@ -622,7 +622,10 @@ error that points at `# aspect:`. The core's and the walk's directives are all G
 JS's lazily indexed pnpm workspaces and `package.json` targets are not reached),
 `ctx.contribute`, `ctx.report`, and the `fix`, `skip`, `find`, `fallback`,
 `on_start`, `on_resolve` and `on_finish` callbacks (so proto's `Fix` of deprecated
-`rules_proto` loads and its `Find` for Go are not ported yet). Extensions have no
+`rules_proto` loads and its `Find` for Go are not ported yet). Nor does a `resolve`
+ctx say whether indexing is on, so the bzl extension cannot take skylib's
+`-index=false` path, which guesses each loaded file's label instead of finding it in
+the index. Extensions have no
 command-line flags of their own; the parity harness turns a reference language's
 flags that set a directive's root value, such as Gazelle's `-proto`, into that root
 value (`Options::flag_directives`), which `ctx.config` sees but `ctx.directives` does

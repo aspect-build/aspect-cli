@@ -1,4 +1,4 @@
-//! The pipeline end to end, with real AXL languages: the visibility and
+//! The pipeline end to end, with real AXL languages: the visibility, bzl and
 //! proto extensions' testdata cases, an AST query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `map_kind` and `alias_kind`, resolution through the
 //! index, and a parallel run giving exactly what a serial run gives.
@@ -132,6 +132,12 @@ fn visibility_testdata() {
 fn proto_testdata() {
     let specs = repo_languages(&[("extensions/proto", "proto.axl", "proto")]);
     run_testdata("proto", &specs);
+}
+
+#[test]
+fn bzl_testdata() {
+    let specs = repo_languages(&[("extensions/bzl", "bzl.axl", "bzl")]);
+    run_testdata("bzl", &specs);
 }
 
 fn filegroup() -> Vec<LanguageSpec> {

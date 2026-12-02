@@ -21,6 +21,7 @@ rust_test(
     size = "small",
     # The end-to-end tests load the extensions they run.
     compile_data = [
+        "//orion/extensions/bzl:files",
         "//orion/extensions/proto:files",
         "//orion/extensions/visibility:files",
         "//orion/parity/languages:files",

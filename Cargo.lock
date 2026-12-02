@@ -3318,6 +3318,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "starlark-cst",
  "streaming-iterator",
  "tempfile",
  "tree-sitter",

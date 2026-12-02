@@ -9,6 +9,7 @@ rust_library(
         "//crates/orion-core:__pkg__",
     ],
     deps = [
+        "//crates/starlark-cst",
         "@crates//:bincode",
         "@crates//:blake3",
         "@crates//:oxc_allocator",
