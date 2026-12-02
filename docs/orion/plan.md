@@ -295,15 +295,20 @@ Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
 
 **Registry.** Every kind of extraction has an id and a result schema version, and
 `orion.extract.*` names it. A native extractor takes no arguments; a query kind takes
-its query. Adding one is a `Kind` implementation and a line in `Registry::builtin`; the
+its query (`ast` also its grammar). Adding one is a `Kind` implementation and a line in `Registry::builtin`; the
 engine, the cache and the AXL bindings need no change. An extension that declares a
 kind this CLI lacks fails to load, naming the kinds it has.
 
 **Query kinds:**
 
 - implemented: `regex` (every match, each with `text`, `groups` and `named`; `^` and
-  `$` match at line boundaries) and `raw` (the content as a string);
-- planned behind the same interface: tree-sitter AST, JSON (jq), YAML and TOML (yq);
+  `$` match at line boundaries), `raw` (the content as a string), and
+  `ast(grammar, query)`, a tree-sitter query over the file parsed with a shared
+  grammar (below): every match, each with `pattern` (the query pattern's index) and
+  `captures` (capture name to the nodes captured, each with `kind`, `text`, `line`,
+  `column`, `end_line` and `end_column`, 1-based, columns in bytes), filtered by the
+  query's text predicates (`#eq?`, `#match?`, `#any-of?` and their negations);
+- planned behind the same interface: JSON (jq), YAML and TOML (yq);
 - each extraction takes a `filter` glob (matching the base name, or with a `/` the
   path relative to the package) and a query kind also a `prefilter`, text the content
   must contain, checked first because it is cheap, as in orion.
@@ -366,7 +371,19 @@ with its directory.
   scanner, quirks included; Starlark `load` extraction uses `starlark-cst`, the
   formatter's own lossless parser.
 - Grammars are pinned per API version. A grammar upgrade that changes node types needs
-  a new API version.
+  a new API version. An extraction's cache key covers the versions of the grammars it
+  parses with, so an upgrade invalidates its cached results.
+- The registry (`orion_extract::grammar`), with the pins, which follow aspect-gazelle's
+  tree-sitter module where it has the grammar: `c` 0.24.2, `cpp` 0.23.4, `go` 0.25.0,
+  `hcl` 1.2.0, `java` 0.23.5, `javascript` 0.25.0, `json` 0.24.8, `kotlin` (fwcd,
+  commit `6b97885`), `python` 0.25.0, `rust` 0.24.2, `starlark` 1.3.0, `tsx` and
+  `typescript` 0.23.2, on the tree-sitter 0.25 runtime.
+- A file's extractions run over one `Source`, which parses it with a grammar the first
+  time one asks for that grammar's tree; native extractors read the same tree
+  (`source.tree(grammar)`). Results are cached by content, so a warm run parses nothing.
+- Binary size: the grammars' compiled parse tables add about 15 MB to a release binary
+  (Kotlin 5.4 MB, C++ 3.5 MB, TypeScript and TSX 2.9 MB, Rust 1.1 MB, the rest under
+  1 MB each, the runtime 0.2 MB).
 
 ## AXL extension API, version 0
 

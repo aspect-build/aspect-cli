@@ -28,6 +28,7 @@ use std::sync::{Arc, OnceLock};
 use regex::Regex;
 use yaml_rust::{Yaml, YamlLoader};
 
+use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
@@ -55,7 +56,8 @@ impl Kind for PnpmLock {
 type Projects = BTreeMap<String, BTreeMap<String, String>>;
 
 impl Run for PnpmLock {
-    fn run(&self, content: &[u8]) -> Result<Value, String> {
+    fn run(&self, source: &Source) -> Result<Value, String> {
+        let content = source.content();
         let (projects, error) = match parse(&String::from_utf8_lossy(content)) {
             Ok(p) => (p, String::new()),
             Err(e) => (Projects::new(), e),

@@ -1,5 +1,5 @@
 //! The pipeline end to end, with real AXL languages: the visibility and
-//! proto extensions' testdata cases, the output modes and their exit codes, errors
+//! proto extensions' testdata cases, an AST query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `map_kind` and `alias_kind`, resolution through the
 //! index, and a parallel run giving exactly what a serial run gives.
 //!
@@ -507,6 +507,39 @@ second(
     let again = run(&specs, &Options { extract_cache: Some(reopened.clone()), mode: Mode::Diff, ..options(&root) });
     assert_eq!((again.exit_code, again.stdout.len()), (0, 0), "{}", again.stderr);
     assert_eq!(reopened.take_counts().hits, 2);
+}
+
+#[test]
+fn an_ast_query_reaches_generate() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    for src in ctx.sources.py:
+        mods = []
+        for m in src.extracted.imports:
+            mods.extend([n.text for n in m.captures["m"]])
+        ctx.targets.add("py", src.path.removesuffix(".py"), attrs = {"srcs": [src.path], "imports": mods})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "py", mergeable = ["srcs", "imports"])],
+    sources = {"py": orion.match.extensions(".py")},
+    extract = {"imports": orion.extract.ast("python", "(import_statement name: (dotted_name) @m)")},
+    generate = _generate,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("p/a.py", "import os\nimport a.b\n")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(root.join("p/BUILD.bazel")).unwrap(),
+        "py(\n    name = \"a\",\n    srcs = [\"a.py\"],\n    imports = [\n        \"a.b\",\n        \"os\",\n    ],\n)\n"
+    );
 }
 
 #[test]

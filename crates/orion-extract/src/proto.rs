@@ -26,6 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use regex::bytes::Regex;
 
+use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
@@ -51,8 +52,8 @@ impl Kind for ProtoFile {
 }
 
 impl Run for ProtoFile {
-    fn run(&self, content: &[u8]) -> Result<Value, String> {
-        file_info(content).map(|i| i.to_value())
+    fn run(&self, source: &Source) -> Result<Value, String> {
+        file_info(source.content()).map(|i| i.to_value())
     }
 }
 
@@ -374,7 +375,7 @@ mod tests {
 
     #[test]
     fn the_result_is_a_versioned_record() {
-        let v = ProtoFile.run(b"syntax = \"proto3\";\npackage p;\noption go_package = \"x\";\nimport \"b.proto\";\nimport \"a.proto\";\nservice S {}\n").unwrap();
+        let v = ProtoFile.run(&Source::new(b"syntax = \"proto3\";\npackage p;\noption go_package = \"x\";\nimport \"b.proto\";\nimport \"a.proto\";\nservice S {}\n")).unwrap();
         assert_eq!(v.get("package").unwrap().as_str(), Some("p"));
         assert_eq!(v.get("imports"), Some(&Value::strings(["a.proto", "b.proto"])));
         assert_eq!(v.get("has_services"), Some(&Value::Bool(true)));

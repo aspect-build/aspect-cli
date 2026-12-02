@@ -4,11 +4,13 @@
 //!
 //! A [`Kind`] is either a native extractor (`proto_file`, `js_module`,
 //! `jsonc`, `pnpm_lock`, taking no arguments) or a query kind (`regex`,
-//! `raw`, taking the query text). Adding
+//! `raw`, taking the query text, and `ast`, taking a grammar and a
+//! tree-sitter query). Adding
 //! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
 //! engine, the cache and the AXL bindings need no change. Go, C preprocessor,
-//! JS, Python and `starlark_loads` extractors plug in that way, and so do the
-//! tree-sitter, JSON, YAML and TOML query kinds; a kind the registry does not
+//! Python and `starlark_loads` extractors plug in that way, over the shared
+//! grammars of [`crate::grammar`], and so do the JSON, YAML and TOML query
+//! kinds; a kind the registry does not
 //! have is refused when an extension declares it, with a message naming it.
 //!
 //! A kind's `version` is part of the extension API: it changes whenever what
@@ -16,30 +18,29 @@
 //! cached result of the old version. A result depends on the content alone,
 //! unless the kind's [`Run::path_key`] names what of the file's path it also
 //! depends on (`js_module` parses `.tsx` and `.ts` differently); that part
-//! then joins the cache key.
+//! then joins the cache key, and so do the versions of the grammars a kind
+//! parses with ([`Kind::key_extra`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::glob;
+use crate::grammar::Source;
 use crate::value::Value;
 
-/// A compiled extraction, run on a file's content.
+/// A compiled extraction, run on a file.
 pub trait Run: Send + Sync {
-    /// The result for `content`, or why there is none.
-    fn run(&self, content: &[u8]) -> Result<Value, String>;
+    /// The result for the file `source`, or why there is none. Its trees
+    /// come from `source.tree(grammar)`, shared with the file's other
+    /// extractions; its path from `source.path()`, which a result may depend
+    /// on only as [`Run::path_key`] says.
+    fn run(&self, source: &Source) -> Result<Value, String>;
 
     /// What of a file's path the result depends on, if anything; it joins
     /// the cache key. `path` is relative to the file's package or to the
     /// repository root.
     fn path_key(&self, _path: &str) -> Option<String> {
         None
-    }
-
-    /// The result for `content` of the file at `path`: [`Run::run`] unless
-    /// [`Run::path_key`] says the path matters.
-    fn run_at(&self, _path: &str, content: &[u8]) -> Result<Value, String> {
-        self.run(content)
     }
 }
 
@@ -55,6 +56,11 @@ pub trait Kind: Send + Sync {
     fn arity(&self) -> usize;
     /// `args` compiled, or why they are invalid.
     fn compile(&self, args: &[String]) -> Result<Arc<dyn Run>, String>;
+    /// What else the cache key of an extraction with `args` covers: the
+    /// versions of the grammars it parses with.
+    fn key_extra(&self, _args: &[String]) -> String {
+        String::new()
+    }
 }
 
 /// One extraction as an extension declares it: `orion.extract.*`.
@@ -99,7 +105,8 @@ impl Compiled {
     }
 
     /// What identifies the extraction in the cache: the kind's id and
-    /// version, its arguments and its prefilter.
+    /// version, its arguments, the versions of the grammars it parses with
+    /// and its prefilter.
     pub fn key(&self) -> &[u8; 32] {
         &self.key
     }
@@ -118,21 +125,21 @@ impl Compiled {
         }
     }
 
-    /// Runs the extraction on `content`: `Ok(None)` when the prefilter leaves
-    /// the file out.
-    pub fn run(&self, content: &[u8]) -> Result<Option<Value>, String> {
-        self.run_at("", content)
-    }
-
-    /// Runs the extraction on `content`, the content of the file at `path`:
-    /// `Ok(None)` when the prefilter leaves the file out.
-    pub fn run_at(&self, path: &str, content: &[u8]) -> Result<Option<Value>, String> {
+    /// Runs the extraction on the file `source`: `Ok(None)` when the
+    /// prefilter leaves the file out.
+    pub fn run(&self, source: &Source) -> Result<Option<Value>, String> {
         if let Some(p) = &self.spec.prefilter
-            && !contains(content, p.as_bytes())
+            && !contains(source.content(), p.as_bytes())
         {
             return Ok(None);
         }
-        self.run.run_at(path, content).map(Some)
+        self.run.run(source).map(Some)
+    }
+
+    /// Runs the extraction on `content`, the content of the file at `path`,
+    /// over a [`Source`] of its own.
+    pub fn run_at(&self, path: &str, content: &[u8]) -> Result<Option<Value>, String> {
+        self.run(&Source::at(path, content))
     }
 }
 
@@ -147,7 +154,8 @@ pub struct Registry {
 
 impl Registry {
     /// The kinds this CLI ships: the `proto_file`, `js_module`, `jsonc` and
-    /// `pnpm_lock` native extractors and the `regex` and `raw` query kinds.
+    /// `pnpm_lock` native extractors and the `regex`, `raw` and `ast` query
+    /// kinds.
     pub fn builtin() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
@@ -160,6 +168,7 @@ impl Registry {
             r.register(Arc::new(crate::pnpm::PnpmLock));
             r.register(Arc::new(crate::query::RegexKind));
             r.register(Arc::new(crate::query::RawKind));
+            r.register(Arc::new(crate::ast::AstKind));
             r
         })
     }
@@ -210,6 +219,7 @@ impl Registry {
         for a in &spec.args {
             field(a.as_bytes());
         }
+        field(kind.key_extra(&spec.args).as_bytes());
         match &spec.prefilter {
             Some(p) => {
                 field(b"prefilter");
@@ -243,7 +253,7 @@ mod tests {
         let r = Registry::builtin();
         let err = r.compile(&spec("json", &[".a"])).unwrap_err();
         assert!(err.contains("orion.extract.json is not available"), "{err}");
-        assert!(err.contains("js_module, jsonc, pnpm_lock, proto_file, raw, regex"), "{err}");
+        assert!(err.contains("ast, js_module, jsonc, pnpm_lock, proto_file, raw, regex"), "{err}");
         assert!(r.compile(&spec("proto_file", &["x"])).is_err());
         assert!(r.compile(&spec("regex", &["("])).is_err());
         let mut bad_filter = spec("raw", &[]);
@@ -285,7 +295,7 @@ mod tests {
         let mut s = spec("raw", &[]);
         s.prefilter = Some("needle".into());
         let c = Registry::builtin().compile(&s).unwrap();
-        assert_eq!(c.run(b"hay").unwrap(), None);
-        assert_eq!(c.run(b"a needle").unwrap(), Some(Value::String("a needle".into())));
+        assert_eq!(c.run(&Source::new(b"hay")).unwrap(), None);
+        assert_eq!(c.run(&Source::new(b"a needle")).unwrap(), Some(Value::String("a needle".into())));
     }
 }

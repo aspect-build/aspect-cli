@@ -42,6 +42,7 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use regex::Regex;
 
+use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
@@ -67,18 +68,14 @@ impl Kind for JsModule {
 }
 
 impl Run for JsModule {
-    fn run(&self, content: &[u8]) -> Result<Value, String> {
-        self.run_at("", content)
+    fn run(&self, file: &Source) -> Result<Value, String> {
+        let source = String::from_utf8_lossy(file.content()).into_owned();
+        let path = file.path().to_owned();
+        Ok(catch_parse(move || extract_imports(&path, &source)).to_value())
     }
 
     fn path_key(&self, path: &str) -> Option<String> {
         Some(format!("{:?}", source_type(path)))
-    }
-
-    fn run_at(&self, path: &str, content: &[u8]) -> Result<Value, String> {
-        let source = String::from_utf8_lossy(content).into_owned();
-        let path = path.to_owned();
-        Ok(catch_parse(move || extract_imports(&path, &source)).to_value())
     }
 }
 

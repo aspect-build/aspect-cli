@@ -456,14 +456,21 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("starlark_loads", Vec::new(), filter, NoneOr::None)
     }
 
-    /// The captures of a tree-sitter `query` over files parsed with `grammar`.
-    fn tree_sitter(
-        #[starlark(require = pos)] grammar: String,
-        #[starlark(require = pos)] query_text: String,
+    /// Every match of a tree-sitter `query` over the file parsed with
+    /// `grammar`, one of the CLI's shared grammars (`go`, `python`, `tsx`,
+    /// ...), whose parse every extraction of the file shares. Each match is a
+    /// struct with `pattern` (the index of the query pattern) and `captures`,
+    /// a dict from capture name to the nodes captured, each a struct with
+    /// `kind`, `text`, `line`, `column`, `end_line` and `end_column` (1-based,
+    /// columns in bytes). Text predicates (`#eq?`, `#match?`, `#any-of?`)
+    /// filter matches.
+    fn ast(
+        grammar: String,
+        query: String,
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        extraction("tree_sitter", vec![grammar, query_text], filter, prefilter)
+        extraction("ast", vec![grammar, query], filter, prefilter)
     }
 
     /// Every match of a regular expression (Rust `regex` syntax, `^` and `$`

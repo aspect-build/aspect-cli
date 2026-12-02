@@ -4,7 +4,8 @@
 //! file, the extractions whose filter the file passes are looked up by
 //! content hash; the content is read only when a result is missing or the
 //! cache has no trusted stat entry for the file, and each missing result is
-//! computed once and cached, errors included. Files are spread over worker
+//! computed once and cached, errors included. The missing results of a file
+//! are computed over one [`Source`], so each grammar parses it at most once. Files are spread over worker
 //! threads; results come back in job order whatever order they ran in.
 
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::cache::{Cache, Outcome, Stat, result_key};
+use crate::grammar::Source;
 use crate::registry::Compiled;
 
 /// One file and the extractions to run on it.
@@ -80,35 +82,49 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
         return vec![None; job.extractions.len()];
     }
     let mut content = Content { job, bytes: None };
-    let hash = content_hash(cache, &mut content);
-    job.extractions
-        .iter()
-        .zip(applies)
-        .map(|(e, applies)| {
-            if !applies {
-                return None;
+    let hash = match content_hash(cache, &mut content) {
+        Ok(h) => h,
+        Err(err) => {
+            return applies.iter().map(|&a| a.then(|| Outcome::Error(err.clone()))).collect();
+        }
+    };
+    let mut out: FileResult = Vec::with_capacity(applies.len());
+    let mut missing = Vec::new();
+    for (i, (e, applies)) in job.extractions.iter().zip(applies).enumerate() {
+        if !applies {
+            out.push(None);
+            continue;
+        }
+        let hit = cache.get(&result_key(&hash, &e.key_at(&job.rel)));
+        if hit.is_none() {
+            missing.push(i);
+        }
+        out.push(hit);
+    }
+    if missing.is_empty() {
+        return out;
+    }
+    let bytes = match content.get() {
+        Ok(b) => b,
+        Err(err) => {
+            for i in missing {
+                out[i] = Some(Outcome::Error(err.clone()));
             }
-            let hash = match &hash {
-                Ok(h) => h,
-                Err(err) => return Some(Outcome::Error(err.clone())),
-            };
-            let key = result_key(hash, &e.key_at(&job.rel));
-            if let Some(hit) = cache.get(&key) {
-                return Some(hit);
-            }
-            let bytes = match content.get() {
-                Ok(b) => b,
-                Err(err) => return Some(Outcome::Error(err)),
-            };
-            let outcome = match e.run_at(&job.rel, bytes) {
-                Ok(Some(v)) => Outcome::Value(Arc::new(v)),
-                Ok(None) => Outcome::Skipped,
-                Err(err) => Outcome::Error(err),
-            };
-            cache.insert(key, outcome.clone());
-            Some(outcome)
-        })
-        .collect()
+            return out;
+        }
+    };
+    let source = Source::at(&job.rel, bytes);
+    for i in missing {
+        let e = &job.extractions[i];
+        let outcome = match e.run(&source) {
+            Ok(Some(v)) => Outcome::Value(Arc::new(v)),
+            Ok(None) => Outcome::Skipped,
+            Err(err) => Outcome::Error(err),
+        };
+        cache.insert(result_key(&hash, &e.key_at(&job.rel)), outcome.clone());
+        out[i] = Some(outcome);
+    }
+    out
 }
 
 /// The blake3 hash of the job's content: from a trusted stat entry when the

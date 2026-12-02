@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
@@ -45,7 +46,8 @@ fn text(b: &[u8]) -> Value {
 }
 
 impl Run for RegexRun {
-    fn run(&self, content: &[u8]) -> Result<Value, String> {
+    fn run(&self, source: &Source) -> Result<Value, String> {
+        let content = source.content();
         let names: Vec<Option<&str>> = self.0.capture_names().collect();
         let matches = self
             .0
@@ -94,8 +96,8 @@ impl Kind for RawKind {
 }
 
 impl Run for RawRun {
-    fn run(&self, content: &[u8]) -> Result<Value, String> {
-        Ok(text(content))
+    fn run(&self, source: &Source) -> Result<Value, String> {
+        Ok(text(source.content()))
     }
 }
 
@@ -106,7 +108,7 @@ mod tests {
     #[test]
     fn regex_returns_each_match_with_its_groups() {
         let run = RegexKind.compile(&["^// ex: (?P<word>\\w+)( !)?$".to_owned()]).unwrap();
-        let got = run.run(b"// ex: one !\nx\n// ex: two\n\xff").unwrap();
+        let got = run.run(&Source::new(b"// ex: one !\nx\n// ex: two\n\xff")).unwrap();
         let Value::List(ms) = got else { panic!() };
         assert_eq!(ms.len(), 2);
         assert_eq!(ms[0].get("text").unwrap().as_str(), Some("// ex: one !"));
@@ -124,6 +126,6 @@ mod tests {
     #[test]
     fn raw_decodes_lossily() {
         let run = RawKind.compile(&[]).unwrap();
-        assert_eq!(run.run(b"a\xffb").unwrap(), Value::String("a\u{fffd}b".into()));
+        assert_eq!(run.run(&Source::new(b"a\xffb")).unwrap(), Value::String("a\u{fffd}b".into()));
     }
 }

@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use crate::grammar::Source;
 use crate::registry::{Kind, Run};
 use crate::value::Value;
 
@@ -41,7 +42,8 @@ impl Kind for Jsonc {
 }
 
 impl Run for Jsonc {
-    fn run(&self, content: &[u8]) -> Result<Value, String> {
+    fn run(&self, source: &Source) -> Result<Value, String> {
+        let content = source.content();
         let (value, error) = match serde_json::from_slice::<serde_json::Value>(&strip(content)) {
             Ok(v) => (to_value(&v), String::new()),
             Err(e) => (Value::None, e.to_string()),
@@ -144,7 +146,7 @@ mod tests {
     use super::*;
 
     fn parse(s: &str) -> Value {
-        Jsonc.run(s.as_bytes()).unwrap()
+        Jsonc.run(&Source::new(s.as_bytes())).unwrap()
     }
 
     #[test]

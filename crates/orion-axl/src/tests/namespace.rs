@@ -176,6 +176,16 @@ fn constructors_refuse_invalid_arguments() {
         ),
         (
             "",
+            r#"api = 0, extract = {"q": orion.extract.ast("cobol", "(x)")}"#,
+            "no grammar \"cobol\" in this Aspect CLI",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.ast(grammar = "go", query = "(nope)")}"#,
+            "orion.extract.ast: query:",
+        ),
+        (
+            "",
             r#"api = 0, extract = {"q": orion.extract.raw(filter = "[")}"#,
             "is not a valid glob",
         ),

@@ -5,9 +5,13 @@
 //!   versioned result schema, and compiles the extractions an extension
 //!   declares (`orion.extract.*`). Native extractors and query kinds plug in
 //!   there without touching the rest.
+//! - [`grammar`] holds the tree-sitter grammars, one per language, that
+//!   every extraction parses through, and [`Source`], a file whose trees its
+//!   extractions share; native extractors walk those trees.
 //! - [`proto`] is the `proto_file` native extractor, [`js`] `js_module`
 //!   (aspect-gazelle's oxc import extractor), [`json`] `jsonc` and [`pnpm`]
-//!   `pnpm_lock`; [`query`] holds the `regex` and `raw` query kinds.
+//!   `pnpm_lock`; [`query`] holds the `regex` and `raw` query kinds, and
+//!   [`ast`] the `ast` query kind, a tree-sitter query over a shared grammar.
 //! - [`engine`] runs extractions over many files in parallel.
 //! - [`cache`] keeps results by content hash and extraction, in memory
 //!   across runs and on disk with bincode.
@@ -19,9 +23,11 @@
 //! Starlark values and `orion-core` schedules extraction in its pipeline.
 //! `docs/orion/plan.md` is the design.
 
+pub mod ast;
 pub mod cache;
 pub mod engine;
 pub mod glob;
+pub mod grammar;
 pub mod js;
 pub mod json;
 pub mod pnpm;
@@ -32,5 +38,6 @@ pub mod value;
 
 pub use cache::{Cache, Outcome};
 pub use engine::{FileJob, extract};
+pub use grammar::{GRAMMARS, Grammar, Source};
 pub use registry::{Compiled, Kind, Registry, Run, Spec};
 pub use value::Value;
