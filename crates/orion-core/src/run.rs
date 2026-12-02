@@ -485,14 +485,14 @@ struct Run {
     apparent: Arc<BTreeMap<String, String>>,
 }
 
-/// What callbacks may read of the repository's files: the walk's listing
-/// and each language's extractions, run through the extraction cache.
+/// What callbacks may read of the repository's files: the walk's listing,
+/// extended on demand, and each language's extractions, run through the
+/// extraction cache.
 struct RepoFiles {
     root: PathBuf,
     cache: Arc<Cache>,
-    /// Every regular file the walk listed, relative to the root; set when
-    /// the walk ends.
-    walked: OnceLock<BTreeSet<String>>,
+    /// The walk's directory listings, shared with the walk.
+    dirs: DirCache,
     /// Each language's extractions by key, in run order.
     extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
 }
@@ -530,7 +530,7 @@ impl RepoFiles {
 
     /// `ctx.has_file(path)`.
     fn has_file(&self, path: &str) -> bool {
-        self.walked.get().is_some_and(|w| w.contains(&walk::clean(path)))
+        self.dirs.has_file(path)
     }
 }
 
@@ -933,7 +933,7 @@ impl Session {
         let files = Arc::new(RepoFiles {
             root: root.clone(),
             cache: extract_cache.clone(),
-            walked: OnceLock::new(),
+            dirs: cache.clone(),
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
         });
         Ok(Session {
@@ -1113,7 +1113,6 @@ impl Pipeline for Session {
                 return Err(self.fatal(e));
             }
         };
-        let _ = self.run.files.walked.set(st.walker.cache().walked_files());
         Ok(self.add_walked(&mut st, walked))
     }
 

@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::directive;
 use crate::glob;
@@ -304,12 +304,15 @@ pub struct DirInfo {
     pub walk: Arc<WalkConfig>,
 }
 
-/// Each directory's [`DirInfo`], listed once.
+/// Each directory's [`DirInfo`], listed once. Clones share their listings,
+/// so callbacks on worker threads can list directories the walk has not
+/// ([`DirCache::has_file`]).
+#[derive(Clone)]
 pub struct DirCache {
     root: PathBuf,
     buildtools: starlark_cst::Buildtools,
     root_walk: Arc<WalkConfig>,
-    entries: BTreeMap<String, (Arc<DirInfo>, Vec<String>)>,
+    entries: Arc<Mutex<BTreeMap<String, (Arc<DirInfo>, Vec<String>)>>>,
 }
 
 impl DirCache {
@@ -320,37 +323,62 @@ impl DirCache {
             root: root.to_path_buf(),
             buildtools,
             root_walk,
-            entries: BTreeMap::new(),
+            entries: Arc::default(),
         }
     }
 
-    /// Every regular file of the directories listed so far, relative to the
-    /// repository root.
-    pub fn walked_files(&self) -> BTreeSet<String> {
-        self.entries
-            .iter()
-            .flat_map(|(rel, (info, _))| info.regular_files.iter().map(move |f| join(rel, f)))
-            .collect()
+    /// Whether the walk lists the regular file `path`, relative to the
+    /// repository root, as aspect-gazelle's `WalkHasPath` asks: each
+    /// directory on the way, listed now if need be, has the next as a
+    /// subdirectory the walk does not leave out, and the last lists the file.
+    pub fn has_file(&self, path: &str) -> bool {
+        let path = clean(path);
+        if path == "." || path == ".." || path.starts_with("../") || path.starts_with('/') {
+            return false;
+        }
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut rel = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            let Ok((info, _)) = self.get(&rel, &mut Vec::new()) else {
+                return false;
+            };
+            if i == parts.len() - 1 {
+                return info.regular_files.iter().any(|f| f == part);
+            }
+            if !info.subdirs.iter().any(|d| d == part) {
+                return false;
+            }
+            rel = join(&rel, part);
+        }
+        false
     }
 
     /// The directory `rel` and the errors listing it hit; its parent must have
     /// been listed. `log` gets messages; an unknown generation mode is fatal.
-    pub fn get(&mut self, rel: &str, log: &mut Vec<String>) -> Result<(Arc<DirInfo>, Vec<String>), String> {
-        if let Some((info, errs)) = self.entries.get(rel) {
-            return Ok((info.clone(), errs.clone()));
-        }
-        let parent_walk = if rel.is_empty() {
-            self.root_walk.clone()
-        } else {
-            self.entries
-                .get(parent(rel))
-                .map(|(i, _)| i.walk.clone())
-                .unwrap_or_else(|| self.root_walk.clone())
+    pub fn get(&self, rel: &str, log: &mut Vec<String>) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+        let parent_walk = {
+            let entries = self.entries.lock().unwrap();
+            if let Some((info, errs)) = entries.get(rel) {
+                return Ok((info.clone(), errs.clone()));
+            }
+            if rel.is_empty() {
+                self.root_walk.clone()
+            } else {
+                entries
+                    .get(parent(rel))
+                    .map(|(i, _)| i.walk.clone())
+                    .unwrap_or_else(|| self.root_walk.clone())
+            }
         };
         let (info, errs) = self.load(rel, &parent_walk, log)?;
-        let info = Arc::new(info);
-        self.entries.insert(rel.to_owned(), (info.clone(), errs.clone()));
-        Ok((info, errs))
+        let entry = self
+            .entries
+            .lock()
+            .unwrap()
+            .entry(rel.to_owned())
+            .or_insert_with(|| (Arc::new(info), errs))
+            .clone();
+        Ok(entry)
     }
 
     fn load(
@@ -596,13 +624,13 @@ impl<C: Clone> Walker<C> {
     /// the root) not visited yet, each after the unvisited directories above
     /// it, configured from its parent and only indexed, as Gazelle v2's lazy
     /// indexing does. A directory its parent's walk configuration excludes,
-    /// or whose listing fails, ends its chain. A rel asked for before is
-    /// skipped. Fails only on a fatal error.
+    /// or whose listing fails, ends its chain. A rel asked for before, or one
+    /// outside the repository, is skipped. Fails only on a fatal error.
     pub fn visit_rels(&mut self, rels: &[String], configure: &mut Configure<'_, C>) -> Result<WalkResult<C>, String> {
         for rel in rels {
             let rel = clean(rel);
             let rel = if rel == "." { String::new() } else { rel };
-            if !self.rels_seen.insert(rel.clone()) {
+            if rel == ".." || rel.starts_with("../") || rel.starts_with('/') || !self.rels_seen.insert(rel.clone()) {
                 continue;
             }
             let mut prefixes = vec![String::new()];
@@ -842,6 +870,25 @@ mod tests {
         );
         assert_eq!(lazy.configured, vec!["b", "b/c", "b/c/d"]);
         assert!(w.visit_rels(&["b/c".to_owned()], &mut configure).unwrap().visits.is_empty());
+    }
+
+    #[test]
+    fn has_file_lists_directories_the_walk_did_not() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:exclude skip\n"),
+            ("a/b/f.yaml", ""),
+            ("skip/g", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), Default::default());
+        let shared = cache.clone();
+        assert!(shared.has_file("a/b/f.yaml"));
+        assert!(shared.has_file("./a//b/f.yaml"));
+        assert!(!shared.has_file("a/b"));
+        assert!(!shared.has_file("skip/g"), "an excluded directory hides its files");
+        assert!(!shared.has_file("../x"));
+        assert!(cache.get("a/b", &mut Vec::new()).is_ok(), "the clones share listings");
     }
 
     #[test]
