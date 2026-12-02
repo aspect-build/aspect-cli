@@ -2,7 +2,7 @@
 #
 # Run every `aspect dev test-*` suite.
 #
-# The suites are discovered from `aspect dev --help` rather than listed, so a
+# The suites are discovered from `aspect describe` rather than listed, so a
 # newly registered suite is covered the moment it exists. Both CI pipelines
 # call this; it replaced a pair of hand-maintained allowlists that had drifted
 # to the point where 30 of 44 suites ran nowhere.
@@ -39,12 +39,11 @@ TOTAL="${BASH_REMATCH[2]}"
 SUITES="$(mktemp)"
 trap 'rm -f "$SUITES"' EXIT
 
-# `dev --help` is plain when stdout is not a TTY, but CLICOLOR_FORCE=1 makes it
-# emit SGR escapes that would hide the `Tasks:` header from the match below.
-# There is no machine-readable task listing to use instead.
-"$ASPECT" dev --help |
-    sed $'s/\x1b\[[0-9;]*[a-zA-Z]//g' |
-    awk '/^Tasks:/ { in_tasks = 1; next } in_tasks && /^  test-/ { print $1 }' >"$SUITES"
+# `aspect dev axl-suites` (.aspect/suites.axl) reads `aspect describe` and
+# prints the tasks directly in `dev` named `test-*`, one per line: the JSON is
+# parsed by the CLI itself, so this needs nothing the agents may lack, and
+# neither a group nor a task nested deeper can match.
+"$ASPECT" dev axl-suites >"$SUITES"
 
 # Rough seconds per suite on a CI runner, colour reruns included. A table
 # rather than an associative array, which macOS's bash 3.2 lacks.

@@ -438,6 +438,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
 run = task(
     show_task_options = True,
     summary = "Build a target with bazel and run the resulting binary.",
+    category = "build",
     args = {
         "target": args.positional(
             minimum = 1,

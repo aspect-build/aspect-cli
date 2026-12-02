@@ -2469,6 +2469,7 @@ delivery = task(
     show_task_options = True,
     kind = "delivery",
     summary = "Build and deliver binary targets. Targets are built with stamping; change detection skips targets whose outputs were already delivered.",
+    category = "build",
     description = """Build and deliver binary targets. Targets are built with stamping; change detection skips targets whose outputs were already delivered, unless forced: by default a target's latest delivery, or any delivery of its digest under `delivery:once_per_digest`.
 
 Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, and elsewhere in Aspect's delivery API, authenticated with `aspect auth login` or ASPECT_API_TOKEN. See """ + CLI_DELIVERY_STATE_URL + ".",

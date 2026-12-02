@@ -1,6 +1,7 @@
 mod builtins;
 mod cli_metrics;
 mod cmd;
+mod command_list;
 mod console_exporter;
 mod crash_handler;
 mod credential_helper;
@@ -242,6 +243,8 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             let cmd = Cmd {
                 tasks: mpe.tasks(),
                 features: mpe.features(),
+                groups: mpe.task_groups(),
+                layout: command_list::Layout::of_process(),
                 aspect_root: &aspect_root,
                 modules: &modules,
             };
@@ -260,6 +263,10 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             root_cmd.build();
             let mut cmd_for_help = root_cmd.clone();
             let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
+            let typed: Vec<String> = argv
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
 
             let parsed = root_cmd.try_get_matches_from_mut(argv);
             cli_step.finish();
@@ -271,7 +278,21 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     // needs a task definition, so they still run degraded.
                     if is_display_only(&err) {
                         unloadable.warn();
-                        err.print().ok();
+                        // A bare `aspect` or `aspect <group>` is help asked
+                        // for implicitly: print it to stdout, the stream the
+                        // help layout is measured on, rather than where Clap
+                        // sends it, keeping Clap's exit code.
+                        if err.kind()
+                            == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            && let cmd::HelpFor::Show(help) = cmd::help_for(
+                                &cmd_for_help,
+                                &cmd::typed_command_path(&cmd_for_help, &typed),
+                            )
+                        {
+                            help.print().ok();
+                        } else {
+                            err.print().ok();
+                        }
                         return Ok(ExitCode::from(err.exit_code() as u8));
                     }
                     // Any other parse error was judged against a surface built
@@ -281,6 +302,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     if let Some(err) = unloadable.into_error() {
                         return Err(err);
                     }
+                    let err = cmd::reword_unrecognized_command(err, &cmd_for_help);
                     err.print().ok();
                     return Ok(ExitCode::from(err.exit_code() as u8));
                 }
@@ -302,8 +324,29 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     return Ok(ExitCode::SUCCESS);
                 }
                 Some(cmd::HELP_COMMAND) => {
-                    cmd_for_help.print_help()?;
-                    return Ok(ExitCode::SUCCESS);
+                    let path: Vec<String> = matches
+                        .subcommand_matches(cmd::HELP_COMMAND)
+                        .and_then(|m| m.get_many::<String>(cmd::HELP_PATH_ARG))
+                        .map(|names| names.cloned().collect())
+                        .unwrap_or_default();
+                    if path.is_empty() {
+                        cmd_for_help.print_help()?;
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    match cmd::help_for(&cmd_for_help, &path) {
+                        cmd::HelpFor::Show(err) => {
+                            err.print().ok();
+                            return Ok(ExitCode::from(err.exit_code() as u8));
+                        }
+                        cmd::HelpFor::Routed(routed) => {
+                            if let Some(feature) = routed.subcommand_matches(cmd::FEATURE_COMMAND) {
+                                let name = feature.get_one::<String>("name").map(String::as_str);
+                                return Ok(cmd.print_feature_help(&cli_version, name));
+                            }
+                            cmd_for_help.print_help()?;
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                    }
                 }
                 Some(cmd::DESCRIBE_COMMAND) => {
                     let task = matches
@@ -671,7 +714,7 @@ fn cost_of_losing(role: AxlFileRole) -> &'static str {
 /// Whether `subcommand` reports the CLI's own identity rather than anything
 /// AXL defines, and so may run against a workspace that did not fully load.
 fn runs_without_tasks(subcommand: Option<&str>) -> bool {
-    subcommand.is_some_and(|name| cmd::IDENTITY_COMMANDS.contains(&name))
+    subcommand.is_some_and(cmd::is_identity_command)
 }
 
 /// Whether Clap stopped to render help or the version rather than to reject

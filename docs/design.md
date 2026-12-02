@@ -74,7 +74,7 @@ def _impl(ctx: TaskContext) -> int:
 
 greet = task(
     group = ["utils"],             # CLI grouping: `aspect utils greet`
-    summary = "Say hello",         # one-liner shown in the task list
+    summary = "Say hello",         # one-liner shown in the command list
     description = """
 Say hello to someone. Defaults to the world.
 """,                               # extended text shown in --help
@@ -108,10 +108,13 @@ Use `name = "explicit-name"` to override the derived command name. Command names
 
 | Field | Where shown | Notes |
 |---|---|---|
-| `summary` | Task list and `--help` header | One line. Falls back to `"<name> task defined in <file>"`. |
+| `summary` | Command list (`aspect --help`, or its group's `--help`) and `--help` header | One line. Falls back to `"<name> task defined in <file>"`. |
+| `category` | Section of `aspect --help` | A known id (`build`, `code`, `workspace`, `account`, `ci`, `cli`) or a custom section title. Omitted: "Other commands". A task in a group is listed under its group and only votes toward the group's section. Aliases inherit it. |
 | `description` | `--help` header only | Extended prose. Replaces `summary` in `--help` when set. |
 | `friendly_kind` | Help section headings | Title Case. Auto-derived from the kind (`axl-add` → `Axl Add`). |
 | `show_task_options` | `--help` | Lists the `--task:*` flags under `Task Options`, plus the features footer. Set it on tasks that report to CI status surfaces; the flags are accepted either way. Default `False`. |
+
+A command group is a command but not a task: it exists because tasks name it in `group = [...]`. An optional `task_group(description = ..., category = ...)` declaration, exported from a task file or a `config.axl`, gives it a one-line description (shown beside it in `aspect --help` and atop `aspect <group> --help`) and a section; without a category it takes the one most of its tasks vote for. See [`docs/axl.md`](axl.md) §18.
 
 #### Other task fields
 
