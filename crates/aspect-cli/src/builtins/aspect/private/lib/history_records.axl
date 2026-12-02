@@ -180,7 +180,7 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     it could not keep give (`not_kept`): not on this machine to copy (a
     remote cache's), or a copy that failed; else only that it was not
     kept. A build whose files the task removed, keeping only its newest
-    `builds_kept` (its record's `evicted`), says when and why
+    `builds_kept` (its record's `files_removed`), says when and why
     (`builds_kept_text`), and, of a failure whose logs were kept, that they
     went with them, naming none; a failed test with none says only that it
     was not kept, the index that told why gone with them."""
@@ -222,9 +222,9 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         else:
             head += " · not waited for"
         lines.append("Bazel %d   %s" % (n + 1, head))
-        evicted = build.get("evicted")
-        if evicted:
-            lines.append("          files removed %s: %s" % (when(evicted, offset), builds_kept_text(builds_kept)))
+        removed = build.get("files_removed")
+        if removed:
+            lines.append("          files removed %s: %s" % (when(removed, offset), builds_kept_text(builds_kept)))
         summary = build.get("summary")
         if not summary:
             continue
@@ -240,13 +240,13 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         # Why a failed test's log is missing, once a build: its index read
         # only where a listed failure needs it.
         missing = None
-        if indexed != None and not evicted and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
+        if indexed != None and not removed and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
             missing = _missing_reason(indexed(build))
         for f in failures[:_MAX_FAILURES_SHOWN]:
             mark = "~" if _flaky(f) else "✗"
             lines.append("          %s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
             logs = f.get("logs", [])
-            if logs and evicted:
+            if logs and removed:
                 lines.append("              %s%s removed with this build's files" % ("test log" if f.get("kind") == "test" else "log", "s" if len(logs) > 1 else ""))
                 continue
             for log in logs:

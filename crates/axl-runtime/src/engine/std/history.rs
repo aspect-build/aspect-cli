@@ -19,7 +19,8 @@
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
 //! word ([`outcome_of`]); each build's `build_events`, the stream its folder
 //! kept, for `bazel.build_events.read` (none for a build whose files the
-//! task removed, its record's `evicted` saying when); and, for a run whose
+//! task removed, its record's `files_removed` saying when, its failures'
+//! `logs` still naming the files that went); and, for a run whose
 //! record says `running`, `status` set to `abandoned` once its process is no
 //! longer running (gone, or silent for a week), as after a crash. Records of
 //! a newer schema are skipped by `list`; `get` gives one as only its folder,
@@ -399,7 +400,7 @@ fn unlinked(dir: &std::path::Path, rel: &str) -> bool {
 /// the two agree), a `running` one whose process is gone marked `abandoned`,
 /// and each build's kept stream (`build_events`) where its folder has one; a
 /// build folder that would leave the entry (`within_entry`), one the record
-/// notes removed (`evicted`, noted before it goes), or a stream reached
+/// notes removed (`files_removed`, noted before it goes), or a stream reached
 /// through a symbolic link (`unlinked`), is not looked in.
 fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_json::Value {
     let mut value = serde_json::to_value(record.redacted()).unwrap_or_default();
@@ -416,7 +417,7 @@ fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_j
             let file = kept
                 .folder
                 .as_ref()
-                .filter(|_| kept.evicted.is_none())
+                .filter(|_| kept.files_removed.is_none())
                 .filter(|f| within_entry(f) && unlinked(dir, &format!("{f}/{stream}")))
                 .map(|f| dir.join(f).join(stream))
                 .filter(|f| f.is_file());
@@ -501,7 +502,7 @@ fn history_methods(registry: &mut MethodsBuilder) {
 
     /// How many of a task's newest Bazel invocations keep their folders
     /// (`Retention::builds_kept`); an older one's record notes when its files
-    /// went (`evicted`).
+    /// went (`files_removed`).
     fn builds_kept<'v>(
         #[allow(unused)] this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -1027,18 +1028,21 @@ mod tests {
             ..Default::default()
         };
         let mut removed = build(1);
-        removed.evict(std::time::SystemTime::UNIX_EPOCH);
+        removed.remove_files(std::time::SystemTime::UNIX_EPOCH);
         let record = TaskRecord {
             bazel: vec![removed, build(2)],
             ..Default::default()
         };
         let shown = super::shown(&entry, &record, false);
         let first = &shown["bazel"][0];
-        assert_eq!(first["evicted"], "1970-01-01T00:00:00.000Z", "{shown}");
+        assert_eq!(
+            first["files_removed"], "1970-01-01T00:00:00.000Z",
+            "{shown}"
+        );
         assert_eq!(first["exit_code"], 1, "{shown}");
         assert_eq!(first["folder"], "bazel/1", "{shown}");
         assert!(first.get("build_events").is_none(), "{shown}");
-        assert!(shown["bazel"][1].get("evicted").is_none(), "{shown}");
+        assert!(shown["bazel"][1].get("files_removed").is_none(), "{shown}");
         assert!(shown["bazel"][1].get("build_events").is_some(), "{shown}");
     }
 

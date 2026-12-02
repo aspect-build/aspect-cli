@@ -8,8 +8,9 @@
 //! each time whole, through a temp file renamed over it, so a reader never
 //! sees half of one. Like everything in the entry it is readable by its user
 //! alone (`0600`). A Bazel invocation whose folder the task removed, to keep
-//! only its newest ones' files, stays listed, with when (`evicted`); its
-//! logs' paths stay, naming files that are gone ([`BazelRecord::evict`]).
+//! only its newest ones' files, stays listed, with when (`files_removed`);
+//! its logs' paths stay, naming files that are gone
+//! ([`BazelRecord::remove_files`]).
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -173,18 +174,20 @@ pub struct BazelRecord {
     pub server_pid: Option<u32>,
     /// When its folder was given up, RFC 3339, noted just before it is
     /// removed: the task keeps only its newest Bazel invocations' folders
-    /// (see `history::trim_builds`). Its logs' paths stay, so a reader can
-    /// tell a log removed from one never kept, and must check this before
-    /// opening one.
+    /// (see `history::trim_builds`). Unlike the run's own
+    /// [`evicted`](TaskRecord::evicted), which drops every log's path, its
+    /// logs' paths stay, naming files that are gone, so a reader can tell a
+    /// log removed from one never kept, and must check this before opening
+    /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evicted: Option<String>,
+    pub files_removed: Option<String>,
 }
 
 impl BazelRecord {
     /// Note its files removed at `at`, its logs' paths kept (see
-    /// [`evicted`](Self::evicted)).
-    pub fn evict(&mut self, at: SystemTime) {
-        self.evicted = Some(timestamp(at));
+    /// [`files_removed`](Self::files_removed)).
+    pub fn remove_files(&mut self, at: SystemTime) {
+        self.files_removed = Some(timestamp(at));
     }
 
     /// Drop its failures' logs' paths, whose files are gone.
@@ -526,6 +529,20 @@ impl RecordFile {
         if let Err(e) = self.save() {
             tracing::debug!("could not write {}: {e}", self.path.display());
         }
+    }
+
+    /// Change the record and write it, or, if it cannot be written, take
+    /// the change back out of the record kept (`undo`) and say why. A
+    /// change written meanwhile by another (an [`update`](Self::update)
+    /// from another thread) can have carried it to disk all the same.
+    pub fn try_update(
+        &self,
+        f: impl FnOnce(&mut TaskRecord),
+        undo: impl FnOnce(&mut TaskRecord),
+    ) -> io::Result<()> {
+        f(&mut self.record.lock().unwrap());
+        self.save()
+            .inspect_err(|_| undo(&mut self.record.lock().unwrap()))
     }
 
     /// A copy of the record as it stands.

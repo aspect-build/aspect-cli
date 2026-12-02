@@ -145,7 +145,7 @@ def _test_show_lines(_ctx):
 
     # The record keeps a removed build's logs' paths: a log it kept is said
     # removed, its path not shown; a test's never kept, not kept still.
-    removed = dict(record["bazel"][0], evicted = "2026-11-21T16:00:00.000Z")
+    removed = dict(record["bazel"][0], files_removed = "2026-11-21T16:00:00.000Z")
     removed["summary"] = dict(removed["summary"], failures = removed["summary"]["failures"] + [{"kind": "action", "label": "//a:two", "detail": "Genrule", "logs": ["bazel/1/actions/x.stdout", "bazel/1/actions/x.stderr"]}])
     trimmed_record = dict(record, bazel = [removed] + record["bazel"][1:])
     trimmed = "\n".join(show_lines(trimmed_record, 0, indexed = lambda build: fail("read the index of a build whose files went"), builds_kept = 10)) + "\n"

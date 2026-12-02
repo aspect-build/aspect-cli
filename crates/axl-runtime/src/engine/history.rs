@@ -263,8 +263,8 @@ pub struct Retention {
     /// workspace, whatever their size, besides the current one, which a prune
     /// never removes.
     pub keep: usize,
-    /// The Bazel invocations of one task invocation whose folders it keeps,
-    /// its newest, so one that runs Bazel again and again (`--watch`) is
+    /// How many of a task invocation's newest Bazel invocations keep their
+    /// folders, so one that runs Bazel again and again (`--watch`) is
     /// bounded too ([`trim_builds`]).
     pub builds_kept: usize,
     /// An invocation written to this recently is never pruned.
@@ -1972,14 +1972,17 @@ fn build_number(folder: &str) -> Option<u32> {
 /// below, so a task keeps the folders of its newest `builds` invocations,
 /// the one just started among them. Only one the record names is removed,
 /// once its client has exited and its upload is over: its Bazel server has
-/// exited, or a later invocation on the same server proved it over
-/// ([`reached_bazel`]: one after it in the record, started after it had
-/// ended, reached Bazel's command start). Its record notes the removal first
-/// ([`BazelRecord::evict`]), then `noted` is called, so a reader never takes
-/// a folder going for one kept. A removal not yet due (a client still
-/// going, no proof yet, a [`Retention::builds_kept`] lowered) is caught up
-/// with by a later invocation, as is a noted folder an error left behind;
-/// each noted invocation's folder costs one stat each time.
+/// exited (a zombie counts; [`bazel::process::is_pid_alive`]), or a later
+/// invocation on the same server proved it over ([`reached_bazel`]: one
+/// after it in the record, started after it had ended, reached Bazel's
+/// command start). Its record notes the removal first
+/// ([`BazelRecord::remove_files`]), then `noted` is called, so a reader
+/// never takes a folder going for one kept; a note that cannot be written
+/// (a full disk) is taken back and its folders kept this time. A removal
+/// not yet due (a client still going, no proof yet) is caught up with by a
+/// later invocation, as is one whose note could not be written and a noted
+/// folder an error left behind; each noted invocation's folder costs one
+/// stat each time.
 ///
 /// Bazel uploads the compact execution log as a build tool log, and with
 /// `--bes_upload_mode=fully_async` or `nowait_for_upload_complete` that
@@ -2033,38 +2036,43 @@ fn trim_builds(file: &RecordFile, newest: u32, builds: usize, noted: impl FnOnce
     let upload_over = |i: usize, b: &BazelRecord| {
         b.ended.as_deref().is_some_and(|ended| {
             proved[i].is_some_and(|p| ended < p)
-                || b.server_pid.is_some_and(|pid| !task_record::alive(pid))
+                || b.server_pid
+                    .is_some_and(|pid| !bazel::process::is_pid_alive(pid))
         })
     };
-    let due: Vec<usize> = record
+    let mut due: Vec<usize> = record
         .bazel
         .iter()
         .enumerate()
         .filter(|&(i, b)| {
-            b.evicted.is_none()
+            b.files_removed.is_none()
                 && number(b).is_some_and(|n| n as u64 + builds as u64 <= newest as u64)
                 && upload_over(i, b)
         })
         .map(|(i, _)| i)
         .collect();
     if !due.is_empty() {
-        let now = SystemTime::now();
-        file.update(|r| {
+        let at = task_record::timestamp(SystemTime::now());
+        let noting = |r: &mut TaskRecord, note: Option<&String>| {
             for &i in &due {
                 if let Some(b) = r.bazel.get_mut(i) {
-                    b.evict(now);
+                    b.files_removed = note.cloned();
                 }
             }
-        });
+        };
+        if let Err(e) = file.try_update(|r| noting(r, Some(&at)), |r| noting(r, None)) {
+            tracing::debug!("not removing builds' folders, unnoted: {e}");
+            due.clear();
+        }
     }
     noted();
-    let noted = record
+    let removable = record
         .bazel
         .iter()
         .enumerate()
-        .filter(|(i, b)| b.evicted.is_some() || due.contains(i))
+        .filter(|(i, b)| b.files_removed.is_some() || due.contains(i))
         .filter_map(|(_, b)| number(b));
-    for n in noted {
+    for n in removable {
         let dir = bazel_dir(entry, n);
         if fs::symlink_metadata(&dir).is_err() {
             continue;
@@ -2530,13 +2538,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2));
     }
 
-    /// The pid of a process that has exited.
+    /// A process that has exited, not yet waited for: a zombie, its pid
+    /// still taken.
     #[cfg(unix)]
-    fn exited_pid() -> u32 {
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        pid
+    fn zombie() -> std::process::Child {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let start = Instant::now();
+        while bazel::process::is_pid_alive(child.id()) {
+            assert!(start.elapsed() < Duration::from_secs(10), "`true` ran on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
     }
 
     /// The record of the task `h` runs, as it stands.
@@ -2555,7 +2567,11 @@ mod tests {
                 .iter()
                 .map(|b| entry.join(b.folder.as_deref().unwrap()).exists())
                 .collect(),
-            record.bazel.iter().map(|b| b.evicted.is_some()).collect(),
+            record
+                .bazel
+                .iter()
+                .map(|b| b.files_removed.is_some())
+                .collect(),
         )
     }
 
@@ -2588,7 +2604,11 @@ mod tests {
         let entry = h.entry().unwrap();
         h.end_task(Duration::ZERO, Some(0), String::new(), String::new(), false);
         let ended = task_record::read(&entry.join(task_record::FILE_NAME)).unwrap();
-        let noted: Vec<bool> = ended.bazel.iter().map(|b| b.evicted.is_some()).collect();
+        let noted: Vec<bool> = ended
+            .bazel
+            .iter()
+            .map(|b| b.files_removed.is_some())
+            .collect();
         assert_eq!(noted, [true, true, true, false, false, false]);
     }
 
@@ -2683,8 +2703,8 @@ mod tests {
         assert_eq!(noted, [true, true, true, false, false, false]);
     }
 
-    /// A build whose Bazel server has exited has no upload left, and goes
-    /// with no later build to prove it.
+    /// A build whose Bazel server has exited, gone or a zombie, has no
+    /// upload left, and goes with no later build to prove it.
     #[cfg(unix)]
     #[test]
     fn a_build_whose_server_exited_needs_no_later_proof() {
@@ -2692,11 +2712,67 @@ mod tests {
         let mut h = history(root.path(), 1 << 30, 10);
         h.retention.builds_kept = 1;
         h.begin_task(&id(1), TaskStart::default());
-        let (_, slot) = build_on(&h, exited_pid());
+        let mut gone = zombie();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        let (_, slot) = build_on(&h, gone_pid);
+        exit(&slot, 0);
+        let mut zombie = zombie();
+        let (_, slot) = build_on(&h, zombie.id());
         exit(&slot, 0);
         let just_made = next(&h);
-        assert_eq!(kept_and_noted(&h), (vec![false], vec![true]));
+        zombie.wait().unwrap();
+        assert_eq!(kept_and_noted(&h), (vec![false, false], vec![true, true]));
         assert!(just_made.exists());
+    }
+
+    /// A later build that started in the millisecond the earlier one ended
+    /// in proves nothing: the two cannot be ordered.
+    #[test]
+    fn a_later_build_started_as_the_last_ended_proves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut h = history(root.path(), 1 << 30, 10);
+        h.retention.builds_kept = 1;
+        h.begin_task(&id(1), TaskStart::default());
+        ended_build(&h);
+        let (_, slot) = build(&h);
+        let file = h.task_record.lock().unwrap().clone().unwrap();
+        file.update(|r| r.bazel[1].started = r.bazel[0].ended.clone().unwrap());
+        exit(&slot, 0);
+        next(&h);
+        assert_eq!(kept_and_noted(&h), (vec![true, true], vec![false, false]));
+    }
+
+    /// A note that cannot be written (here, an entry the task cannot write
+    /// in) is taken back and its folder kept, so the record never says a
+    /// folder is kept that went; a later build, the record writable again,
+    /// notes it and removes it.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_whose_note_cannot_be_written_keeps_its_files() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut h = history(root.path(), 1 << 30, 10);
+        h.retention.builds_kept = 1;
+        h.begin_task(&id(1), TaskStart::default());
+        ended_build(&h);
+        ended_build(&h);
+        let entry = h.entry().unwrap();
+        let mode = |m: u32| fs::set_permissions(&entry, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        next(&h);
+        let kept = kept_and_noted(&h);
+        let on_disk = task_record::read(&entry.join(task_record::FILE_NAME)).unwrap();
+        mode(0o755);
+        assert_eq!(kept, (vec![true, true], vec![false, false]));
+        assert!(on_disk.bazel.iter().all(|b| b.files_removed.is_none()));
+        next(&h);
+        assert_eq!(kept_and_noted(&h), (vec![false, true], vec![true, false]));
+        let on_disk = task_record::read(&entry.join(task_record::FILE_NAME)).unwrap();
+        assert!(on_disk.bazel[0].files_removed.is_some());
     }
 
     /// A build not removed when it fell out of the newest (its client still
@@ -2715,7 +2791,7 @@ mod tests {
         let (kept, noted) = kept_and_noted(&h);
         assert_eq!(kept, [true, false, true, true], "build 1 still going");
         assert_eq!(noted, [false, true, false, false]);
-        let first_noted = own_record(&h).bazel[1].evicted.clone();
+        let first_noted = own_record(&h).bazel[1].files_removed.clone();
         exit(&running, 1);
         h.retention.builds_kept = 1;
         ended_build(&h);
@@ -2729,7 +2805,7 @@ mod tests {
         assert_eq!(noted, [true, true, true, true, false, false]);
         let record = own_record(&h);
         assert_eq!(record.bazel[0].exit_code, Some(1));
-        assert_eq!(record.bazel[1].evicted, first_noted, "noted once");
+        assert_eq!(record.bazel[1].files_removed, first_noted, "noted once");
     }
 
     /// A build is noted removed before its folder goes, so a folder the
@@ -2795,20 +2871,26 @@ mod tests {
         assert!(!bazel_dir(&h.entry().unwrap(), 1).exists(), "caught up");
     }
 
-    /// The task's end waits for a removal's note, not for its folders to
-    /// go: an end, a Ctrl-C among them, never waits on a deletion.
+    /// The task's end waits for a removal's note, so its record ends with
+    /// it, but not for its folders to go: an end, a Ctrl-C among them,
+    /// never waits on a deletion.
     #[test]
     fn a_tasks_end_waits_for_the_note_not_the_removal() {
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
         h.begin_task(&id(1), TaskStart::default());
-        // A removal that has noted its builds and then holds, for 10
+        ended_build(&h);
+        let entry = h.entry().unwrap();
+        // A removal that notes its build 200ms in, then holds, for 10
         // seconds at most, so an end that waits for it fails below rather
         // than hangs.
+        let file = h.task_record.lock().unwrap().clone().unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let (noted, is_noted) = std::sync::mpsc::channel::<()>();
         *h.trimming.lock().unwrap() = Some(Trim {
             handle: std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                file.update(|r| r.bazel[0].remove_files(SystemTime::now()));
                 drop(noted);
                 let _ = held.recv_timeout(Duration::from_secs(10));
             }),
@@ -2816,12 +2898,18 @@ mod tests {
         });
         let start = Instant::now();
         h.end_task(Duration::ZERO, Some(0), String::new(), String::new(), false);
+        let ended = task_record::read(&entry.join(task_record::FILE_NAME)).unwrap();
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "the end waited {:?} for the removal",
             start.elapsed()
         );
         let _ = release.send(());
+        assert_eq!(ended.status, "ended");
+        assert!(
+            ended.bazel[0].files_removed.is_some(),
+            "the end waited for the note"
+        );
     }
 
     /// A task without a record cannot tell which builds ended, and keeps

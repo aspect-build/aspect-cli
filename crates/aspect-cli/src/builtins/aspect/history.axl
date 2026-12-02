@@ -30,7 +30,9 @@ or when its files were removed (a task keeps the files of its newest 10
 builds), and the folder holding the run's files, or when a prune removed
 them.
 `--output=json` prints the records as `task.json` has them, redacted, times
-in UTC, for a script. Both print only that: no header or verdict line
+in UTC, for a script: a build whose files the task removed has
+`files_removed` and no `build_events`, its failures' `logs` still naming
+the files that went. Both print only that: no header or verdict line
 around it.
 
 `browse` is the Dashboard's History screen on a full screen of its own
@@ -203,7 +205,7 @@ def _browse_impl(ctx: TaskContext) -> int:
 _OUTPUT = args.string(
     default = "text",
     values = ["text", "json"],
-    description = "`text` for people, or `json`: the records as task.json has them, redacted.",
+    description = "`text` for people, or `json`: the records as task.json has them, redacted (a build whose files the task removed has `files_removed`, its failures' `logs` still naming the files that went).",
 )
 
 history_list = task(
