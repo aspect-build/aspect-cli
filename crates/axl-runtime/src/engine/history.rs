@@ -9,10 +9,12 @@
 //! git repository, `repo`, its common git directory, which a clone and all
 //! its worktrees share, and `origin`, its `remote.origin.url` with any user
 //! information left out ([`shown_origin`]), when it has one ([`repo_of`]),
-//! for finding a repository's workspaces ([`History::workspaces_of_repo`]);
-//! git is asked only when those are due ([`repo_due`]), a failed answer kept
-//! as `"repo": null` with when it was asked (`checked`); and one entry per
-//! task invocation run there, named `<start>-<task-id>` where
+//! for finding a repository's workspaces ([`History::workspaces_of_repo`]),
+//! with where the checkout's `.git` leads (`git_link`); git is asked only
+//! when those are due ([`repo_due`]), a failed answer kept as
+//! `"repo": null` with when it was asked (`checked`), and all are dropped
+//! once the root is in no git checkout ([`History::mark_folder`]); and one
+//! entry per task invocation run there, named `<start>-<task-id>` where
 //! `<start>` is the UTC start time as `YYYYMMDDTHHMMSSmmmZ`, so the names
 //! alone list the history in order, across folders too. Nothing else under
 //! the root is read as history or pruned: folders not named so, and entries
@@ -382,15 +384,38 @@ fn read_workspace_file(folder: &Path) -> Option<serde_json::Map<String, serde_js
 }
 
 /// How long a failed check of a folder's repository stands before git is
-/// asked again, unless the checkout's `.git` changes first.
+/// asked again, unless the checkout's [`git_link`] changes first.
 const REPO_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Whether a folder's repository is to be checked again: its
-/// [`WORKSPACE_FILE`] (`info`, written at `written`) is new or names no
-/// repository; the one it names is gone, or its `config` (where `origin`
-/// lives) has changed since; or the last check failed (`"repo": null`) a
-/// day ago ([`REPO_RECHECK`]), or before the checkout's `.git` (under
-/// `git_root`) last changed.
+/// The fields of a [`WORKSPACE_FILE`] that [`note_repo`] writes, and that
+/// a workspace in no git checkout drops ([`History::mark_folder`]).
+const REPO_FIELDS: [&str; 4] = ["repo", "origin", "checked", "git_link"];
+
+/// Where the checkout's `.git` under `git_root` leads, links followed: a
+/// file's contents, trimmed (`gitdir: ...`, a worktree's or a submodule's),
+/// or a directory's resolved path ([`resolved_root`]), a clone's own
+/// repository. None when no `.git` reads: none there, or one that cannot be
+/// read.
+fn git_link(git_root: &Path) -> Option<String> {
+    let dot_git = git_root.join(".git");
+    if fs::metadata(&dot_git).ok()?.is_dir() {
+        return Some(resolved_root(&dot_git).to_string_lossy().into_owned());
+    }
+    fs::read_to_string(&dot_git)
+        .ok()
+        .map(|text| text.trim().to_owned())
+}
+
+/// Whether a folder's repository is to be checked again, told by a few
+/// stats and a small read, no git: its [`WORKSPACE_FILE`] (`info`,
+/// written at `written`) is new or names no repository; the checkout's
+/// [`git_link`] (under `git_root`) is not the one noted (`git_link`), as
+/// when a worktree, or a link to a `.git` file or directory, is pointed at
+/// another repository; the repository it names is gone, or its `config`
+/// (where `origin` lives) has changed since; or the last check failed
+/// (`"repo": null`) a day ago ([`REPO_RECHECK`]). No time on `.git` counts,
+/// so the git commands that touch a clone's `.git` directory, or a
+/// worktree's `.git` written again as it was, ask git nothing.
 fn repo_due(
     info: Option<&serde_json::Map<String, serde_json::Value>>,
     written: Option<SystemTime>,
@@ -399,33 +424,41 @@ fn repo_due(
     let Some(info) = info else {
         return true;
     };
-    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let noted = info.get("git_link").and_then(|link| link.as_str());
+    if noted != git_link(git_root).as_deref() {
+        return true;
+    }
     match info.get("repo") {
         Some(serde_json::Value::String(repo)) => {
             let repo = Path::new(repo);
-            !repo.exists() || mtime(&repo.join("config")) > written
+            let config = fs::metadata(repo.join("config")).and_then(|m| m.modified());
+            !repo.exists() || config.ok() > written
         }
-        Some(serde_json::Value::Null) => {
-            let checked = info
-                .get("checked")
-                .and_then(|c| c.as_str())
-                .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
-                .map(SystemTime::from);
-            checked.is_none_or(|at| {
-                idle_for(at, REPO_RECHECK) || mtime(&git_root.join(".git")) > Some(at)
-            })
-        }
+        Some(serde_json::Value::Null) => info
+            .get("checked")
+            .and_then(|c| c.as_str())
+            .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
+            .is_none_or(|at| idle_for(SystemTime::from(at), REPO_RECHECK)),
         _ => true,
     }
 }
 
-/// Note in `info` the repository of the checkout at `root` ([`repo_of`]):
-/// `repo` and `origin`, or, when git does not answer, `"repo": null` and
-/// when that was found (`checked`), so the next task does not ask again at
-/// once ([`repo_due`]).
-fn note_repo(info: &mut serde_json::Map<String, serde_json::Value>, root: &Path) {
-    for key in ["repo", "origin", "checked"] {
+/// Remove from `info` all that [`note_repo`] writes ([`REPO_FIELDS`]).
+fn forget_repo(info: &mut serde_json::Map<String, serde_json::Value>) {
+    for key in REPO_FIELDS {
         info.remove(key);
+    }
+}
+
+/// Note in `info` the repository of the checkout at `root`, in the git
+/// checkout at `git_root` ([`repo_of`]): `repo` and `origin`, or, when git
+/// does not answer, `"repo": null` and when that was found (`checked`), so
+/// the next task does not ask again at once ([`repo_due`]); and either way
+/// where the checkout's `.git` leads ([`git_link`]).
+fn note_repo(info: &mut serde_json::Map<String, serde_json::Value>, root: &Path, git_root: &Path) {
+    forget_repo(info);
+    if let Some(link) = git_link(git_root) {
+        info.insert("git_link".into(), link.into());
     }
     match repo_of(root) {
         Some((repo, origin)) => {
@@ -862,19 +895,22 @@ impl History {
     /// a root removed from one on a volume not mounted, [`root_gone`]), and,
     /// for a workspace whose root is in a git checkout, note its repository
     /// ([`note_repo`]) when that is due ([`repo_due`]): git runs only then,
-    /// not for every task, and never for a root in no git checkout, whose
-    /// file has no `repo`, `origin` or `checked`. Best effort: a folder
-    /// without the file still holds its runs.
+    /// not for every task. A root in no git checkout never asks git: its
+    /// file has none of [`REPO_FIELDS`], which are removed from one that had
+    /// them, and is otherwise written only when missing. Best effort: a
+    /// folder without the file still holds its runs.
     fn mark_folder(&self) {
         let folder = self.folder();
         let file = folder.join(WORKSPACE_FILE);
         let kept = read_workspace_file(&folder);
         let written = fs::metadata(&file).and_then(|m| m.modified()).ok();
-        let check = self
-            .workspace
-            .git_root
-            .as_deref()
-            .is_some_and(|git_root| repo_due(kept.as_ref(), written, git_root));
+        let git_root = self.workspace.git_root.as_deref();
+        let check = match git_root {
+            Some(git_root) => repo_due(kept.as_ref(), written, git_root),
+            None => kept
+                .as_ref()
+                .is_some_and(|info| REPO_FIELDS.iter().any(|key| info.contains_key(*key))),
+        };
         if kept.is_some() && !check {
             return;
         }
@@ -897,7 +933,10 @@ impl History {
             info
         });
         if check {
-            note_repo(&mut info, &self.workspace.root);
+            match git_root {
+                Some(git_root) => note_repo(&mut info, &self.workspace.root, git_root),
+                None => forget_repo(&mut info),
+            }
         }
         // Another run marking the folder at once writes the same.
         if let Ok(bytes) = serde_json::to_vec_pretty(&info) {
@@ -2684,7 +2723,7 @@ mod tests {
     }
 
     /// No folder outside a git repository asks git anything: its file has
-    /// no `repo`.
+    /// no `repo`, and a later run leaves it as it was.
     #[test]
     fn a_folder_outside_git_notes_no_repo() {
         let root = tempfile::tempdir().unwrap();
@@ -2694,52 +2733,348 @@ mod tests {
         h.begin_task(&id(1), TaskStart::default());
         let info = read_workspace_file(&h.folder()).unwrap();
         assert!(info.get("repo").is_none() && info.get("checked").is_none());
+        let file = h.folder().join(WORKSPACE_FILE);
+        let hour_ago = an_hour_ago();
+        set_mtime(&file, hour_ago);
+        run_in(root.path(), dir.path(), 2);
+        assert_eq!(modified(&file), hour_ago, "not written again");
+    }
+
+    /// Set `path`'s modification time to `at`.
+    fn set_mtime(path: &Path, at: SystemTime) {
+        fs::File::open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    /// `path`'s modification time.
+    fn modified(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// An hour ago, in whole seconds, so any file system stores it exactly.
+    fn an_hour_ago() -> SystemTime {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        UNIX_EPOCH + Duration::from_secs(now.as_secs() - 60 * 60)
+    }
+
+    /// The [`WORKSPACE_FILE`] of `dir`'s folder in the history at `root`.
+    fn workspace_info(root: &Path, dir: &Path) -> serde_json::Value {
+        let file = root.join(folder_name(dir)).join(WORKSPACE_FILE);
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+
+    /// Run a task with a history at `root` in the workspace at `dir`.
+    fn run_in(root: &Path, dir: &Path, n: u32) {
+        History::at(root.to_path_buf(), Retention::default())
+            .in_workspace(dir, true)
+            .begin_task(&id(n), TaskStart::default());
+    }
+
+    /// A worktree whose `.git` is pointed at another repository is noted as
+    /// that one's on its next run, though the repository it named is still
+    /// there with its `config` unchanged; so is a workspace in a
+    /// subdirectory of it, whose git root is not its root, and which, like
+    /// the worktree's own, asks git nothing until then.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_pointed_at_another_repo_is_noted_again() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, worktree, _) = clone_and_worktree(&top);
+        let other = top.join("other");
+        fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(
+            &other,
+            &["remote", "add", "origin", "https://example.com/other.git"],
+        );
+        git(&other, &["worktree", "add", "-q", "--detach", "../wt2"]);
+        let below = worktree.join("ws");
+        fs::create_dir_all(&below).unwrap();
+        let root = top.join("history");
+        let repo = clone.join(".git").to_string_lossy().into_owned();
+        for (n, dir) in [(1, &worktree), (2, &below)] {
+            run_in(&root, dir, n);
+            assert_eq!(workspace_info(&root, dir)["repo"], repo.as_str());
+        }
+
+        let hour_ago = an_hour_ago();
+        let before = hour_ago - Duration::from_secs(60 * 60);
+        set_mtime(&clone.join(".git/config"), before);
+        set_mtime(&other.join(".git/config"), before);
+        for (n, dir) in [(3, &worktree), (4, &below)] {
+            let file = root.join(folder_name(dir)).join(WORKSPACE_FILE);
+            set_mtime(&file, hour_ago);
+            run_in(&root, dir, n);
+            assert_eq!(modified(&file), hour_ago, "{} not checked", dir.display());
+        }
+        fs::write(
+            worktree.join(".git"),
+            fs::read(top.join("wt2/.git")).unwrap(),
+        )
+        .unwrap();
+        let repo = other.join(".git").to_string_lossy().into_owned();
+        for (n, dir) in [(5, &worktree), (6, &below)] {
+            run_in(&root, dir, n);
+            let info = workspace_info(&root, dir);
+            assert_eq!(info["repo"], repo.as_str(), "{}: {info}", dir.display());
+            assert_eq!(info["origin"], "https://example.com/other.git");
+        }
+    }
+
+    /// A clone is checked again when it is cloned again, which writes a new
+    /// `config`, and not when git only touches its `.git` directory, as a
+    /// commit or a `git status` does: then the file is left as it was, git
+    /// not asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_is_checked_again_only_when_cloned_again() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, _, _) = clone_and_worktree(&top);
+        let root = top.join("history");
+        run_in(&root, &clone, 1);
+        let hour_ago = an_hour_ago();
+        let before = hour_ago - Duration::from_secs(60 * 60);
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", "y"]);
+        set_mtime(&clone.join(".git/config"), before);
+        set_mtime(&clone.join(".git"), SystemTime::now());
+        let file = root.join(folder_name(&clone)).join(WORKSPACE_FILE);
+        set_mtime(&file, hour_ago);
+        run_in(&root, &clone, 2);
+        assert_eq!(modified(&file), hour_ago, "not checked");
+
+        fs::remove_dir_all(clone.join(".git")).unwrap();
+        git(&clone, &["init", "-q"]);
+        git(
+            &clone,
+            &["remote", "add", "origin", "https://example.com/moved.git"],
+        );
+        run_in(&root, &clone, 3);
+        assert!(modified(&file) > hour_ago);
+        let info = workspace_info(&root, &clone);
+        let repo = clone.join(".git").to_string_lossy().into_owned();
+        assert_eq!(info["repo"], repo.as_str(), "{info}");
+        assert_eq!(info["origin"], "https://example.com/moved.git");
+    }
+
+    /// A worktree slot leased again (removed and added at the same path, in
+    /// the same repository) asks git nothing: its `.git` leads where it did.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_added_again_asks_git_nothing() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, worktree, _) = clone_and_worktree(&top);
+        let root = top.join("history");
+        run_in(&root, &worktree, 1);
+        let hour_ago = an_hour_ago();
+        set_mtime(
+            &clone.join(".git/config"),
+            hour_ago - Duration::from_secs(60),
+        );
+        let file = root.join(folder_name(&worktree)).join(WORKSPACE_FILE);
+        set_mtime(&file, hour_ago);
+        git(&clone, &["worktree", "remove", "--force", "../wt"]);
+        git(&clone, &["worktree", "add", "-q", "--detach", "../wt"]);
+        run_in(&root, &worktree, 2);
+        assert_eq!(modified(&file), hour_ago, "not checked");
+    }
+
+    /// A checkout whose `.git` is a link to a `.git` file is noted again
+    /// when that file, the link left as it is, is pointed at another
+    /// repository; one whose `.git` is a link to a `.git` directory, when
+    /// the link is pointed at another repository's.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_git_file_pointed_at_another_repo_is_noted_again() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, worktree, _) = clone_and_worktree(&top);
+        let other = top.join("other");
+        fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(
+            &other,
+            &["remote", "add", "origin", "https://example.com/other.git"],
+        );
+        git(&other, &["worktree", "add", "-q", "--detach", "../wt2"]);
+        let gitfile = top.join("gitfile");
+        fs::copy(worktree.join(".git"), &gitfile).unwrap();
+        let linked = top.join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&gitfile, linked.join(".git")).unwrap();
+        let root = top.join("history");
+        run_in(&root, &linked, 1);
+        let repo = clone.join(".git").to_string_lossy().into_owned();
+        assert_eq!(workspace_info(&root, &linked)["repo"], repo.as_str());
+
+        let hour_ago = an_hour_ago();
+        let before = hour_ago - Duration::from_secs(60 * 60);
+        set_mtime(&clone.join(".git/config"), before);
+        set_mtime(&other.join(".git/config"), before);
+        let file = root.join(folder_name(&linked)).join(WORKSPACE_FILE);
+        set_mtime(&file, hour_ago);
+        run_in(&root, &linked, 2);
+        assert_eq!(modified(&file), hour_ago, "not checked");
+        fs::copy(top.join("wt2/.git"), &gitfile).unwrap();
+        run_in(&root, &linked, 3);
+        let info = workspace_info(&root, &linked);
+        let repo = other.join(".git").to_string_lossy().into_owned();
+        assert_eq!(info["repo"], repo.as_str(), "{info}");
+        assert_eq!(info["origin"], "https://example.com/other.git");
+
+        let to_dir = top.join("to_dir");
+        fs::create_dir_all(&to_dir).unwrap();
+        std::os::unix::fs::symlink(clone.join(".git"), to_dir.join(".git")).unwrap();
+        run_in(&root, &to_dir, 4);
+        let file = root.join(folder_name(&to_dir)).join(WORKSPACE_FILE);
+        set_mtime(&file, hour_ago);
+        fs::remove_file(to_dir.join(".git")).unwrap();
+        std::os::unix::fs::symlink(other.join(".git"), to_dir.join(".git")).unwrap();
+        run_in(&root, &to_dir, 5);
+        let info = workspace_info(&root, &to_dir);
+        assert_eq!(info["repo"], repo.as_str(), "{info}");
+        assert_eq!(info["origin"], "https://example.com/other.git");
+    }
+
+    /// A checkout git cannot tell about is noted as such (`"repo": null`,
+    /// `checked`, its `git_link`) and its file not written again on the next
+    /// run.
+    #[test]
+    fn a_failed_check_is_not_repeated_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".git"), "gitdir: /no/such\n").unwrap();
+        run_in(root.path(), dir.path(), 1);
+        let dir = fs::canonicalize(dir.path()).unwrap();
+        let info = workspace_info(root.path(), &dir);
+        assert!(info["repo"].is_null(), "{info}");
+        assert!(info["checked"].is_string(), "{info}");
+        assert_eq!(info["git_link"], "gitdir: /no/such");
+        let file = root.path().join(folder_name(&dir)).join(WORKSPACE_FILE);
+        let hour_ago = an_hour_ago();
+        set_mtime(&file, hour_ago);
+        run_in(root.path(), &dir, 2);
+        assert_eq!(modified(&file), hour_ago, "not checked");
+    }
+
+    /// A workspace that is no git checkout any more loses its `repo`,
+    /// `origin` and `checked` on its next run, git not asked, and its file
+    /// is not written again after that; a failed check's `"repo": null` and
+    /// `checked` go the same way.
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_out_of_git_drops_its_repo() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, _, plain) = clone_and_worktree(&top);
+        let root = top.join("history");
+        run_in(&root, &clone, 1);
+        assert!(workspace_info(&root, &clone).get("origin").is_some());
+        fs::remove_dir_all(clone.join(".git")).unwrap();
+        run_in(&root, &clone, 2);
+        let info = workspace_info(&root, &clone);
+        for key in REPO_FIELDS {
+            assert!(info.get(key).is_none(), "{key}: {info}");
+        }
+        assert_eq!(info["root"], clone.to_string_lossy().as_ref());
+        assert!(info.get("created").is_some(), "{info}");
+        let file = root.join(folder_name(&clone)).join(WORKSPACE_FILE);
+        let hour_ago = an_hour_ago();
+        set_mtime(&file, hour_ago);
+        run_in(&root, &clone, 3);
+        assert_eq!(modified(&file), hour_ago, "not written again");
+
+        let folder = root.join(folder_name(&plain));
+        fs::create_dir_all(&folder).unwrap();
+        let failed = serde_json::json!({
+            "root": plain.to_string_lossy(),
+            "created": task_record::timestamp(SystemTime::now()),
+            "repo": null,
+            "checked": task_record::timestamp(SystemTime::now()),
+        });
+        fs::write(folder.join(WORKSPACE_FILE), failed.to_string()).unwrap();
+        run_in(&root, &plain, 4);
+        let info = workspace_info(&root, &plain);
+        assert!(
+            info.get("repo").is_none() && info.get("checked").is_none(),
+            "{info}"
+        );
     }
 
     /// git is asked again only when what it said may have changed: a new
-    /// file, a repository gone or whose `config` changed since, or a failed
-    /// check a day old or older than the checkout's last change.
+    /// file, a checkout whose `.git` link is not the one noted, a repository
+    /// gone or whose `config` changed since, or a failed check a day old; no
+    /// time on `.git` counts.
     #[test]
     fn a_repo_is_checked_again_only_when_due() {
         let top = tempfile::tempdir().unwrap();
-        let repo = top.path().join("repo.git");
-        let checkout = top.path().join("checkout");
+        let clone = top.path().join("clone");
+        let repo = clone.join(".git");
         fs::create_dir_all(&repo).unwrap();
-        fs::create_dir_all(checkout.join(".git")).unwrap();
         fs::write(repo.join("config"), "").unwrap();
         let ago = |secs: u64| SystemTime::now() - Duration::from_secs(secs);
         let set = |p: &Path, at: SystemTime| fs::File::open(p).unwrap().set_modified(at).unwrap();
         set(&repo.join("config"), ago(7200));
-        set(&checkout.join(".git"), ago(7200));
         let info = |v: serde_json::Value| v.as_object().unwrap().clone();
-        let found = info(serde_json::json!({"root": "/w", "repo": repo.to_string_lossy()}));
-        assert!(repo_due(None, None, &checkout), "a new file");
+        let own = resolved_root(&repo).to_string_lossy().into_owned();
+        let found = info(
+            serde_json::json!({"root": "/w", "repo": repo.to_string_lossy(), "git_link": own}),
+        );
+        assert!(repo_due(None, None, &clone), "a new file");
         assert!(repo_due(
             Some(&info(serde_json::json!({"root": "/w"}))),
             None,
-            &checkout
+            &clone
         ));
-        assert!(!repo_due(Some(&found), Some(ago(60)), &checkout));
+        assert!(!repo_due(Some(&found), Some(ago(60)), &clone));
+        set(&repo, SystemTime::now() + Duration::from_secs(24 * 60 * 60));
         assert!(
-            repo_due(Some(&found), Some(ago(9000)), &checkout),
+            !repo_due(Some(&found), Some(ago(60)), &clone),
+            "a clone's .git touched"
+        );
+        assert!(
+            repo_due(Some(&found), Some(ago(9000)), &clone),
             "config changed since"
         );
-        let gone = info(serde_json::json!({"root": "/w", "repo": "/no/such/repo.git"}));
-        assert!(repo_due(Some(&gone), Some(ago(60)), &checkout));
+        let mut unlinked = found.clone();
+        unlinked.remove("git_link");
+        assert!(
+            repo_due(Some(&unlinked), Some(ago(60)), &clone),
+            "no link noted"
+        );
+        let mut gone = found.clone();
+        gone.insert("repo".into(), "/no/such/repo.git".into());
+        assert!(repo_due(Some(&gone), Some(ago(60)), &clone));
+
+        let worktree = top.path().join("wt");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: /r/.git/worktrees/wt\n").unwrap();
+        let mut linked = found.clone();
+        linked.insert("git_link".into(), "gitdir: /r/.git/worktrees/wt".into());
+        assert!(!repo_due(Some(&linked), Some(ago(60)), &worktree));
+        fs::write(worktree.join(".git"), "gitdir: /s/.git/worktrees/wt\n").unwrap();
+        assert!(
+            repo_due(Some(&linked), Some(ago(60)), &worktree),
+            "pointed elsewhere"
+        );
+
         let failed = |at: SystemTime| {
             info(
-                serde_json::json!({"root": "/w", "repo": null, "checked": task_record::timestamp(at)}),
+                serde_json::json!({"root": "/w", "repo": null, "checked": task_record::timestamp(at), "git_link": own}),
             )
         };
-        assert!(!repo_due(Some(&failed(ago(60))), Some(ago(60)), &checkout));
+        assert!(!repo_due(Some(&failed(ago(60))), Some(ago(60)), &clone));
         assert!(repo_due(
             Some(&failed(ago(2 * 24 * 60 * 60))),
             Some(ago(60)),
-            &checkout
+            &clone
         ));
         assert!(
-            repo_due(Some(&failed(ago(9000))), Some(ago(60)), &checkout),
-            ".git changed since"
+            repo_due(Some(&failed(ago(60))), Some(ago(60)), &worktree),
+            ".git leads elsewhere since"
         );
     }
 
