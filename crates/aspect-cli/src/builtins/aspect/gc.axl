@@ -911,6 +911,7 @@ def _period_arg(placeholder: str, description: str):
 
 gc = task(
     summary = "Reclaim Bazel output bases and download-cache entries nothing is using.",
+    category = "workspace",
     description = """Delete Bazel output bases whose workspace is gone or that have gone unused, and prune the download cache.
 
 Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.

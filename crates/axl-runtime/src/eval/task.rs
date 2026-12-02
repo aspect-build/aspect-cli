@@ -3,6 +3,7 @@ use starlark::environment::FrozenModule;
 use starlark::values::{OwnedFrozenValue, ValueLike};
 
 use crate::engine::task::FrozenTask;
+use crate::engine::task_group::{TaskGroup, TaskGroupInfo};
 
 use super::error::EvalError;
 
@@ -10,6 +11,10 @@ use super::error::EvalError;
 pub trait FrozenTaskModuleLike {
     fn tasks(&self) -> Vec<String>;
     fn has_task(&self, symbol: &str) -> bool;
+    /// The `task_group()` declarations the module exports, by symbol name.
+    fn task_groups(&self) -> Vec<String>;
+    /// The `task_group()` declaration exported as `symbol`, if it is one.
+    fn task_group(&self, symbol: &str) -> Option<TaskGroupInfo>;
     fn has_name(&self, symbol: &str) -> bool;
     /// Retrieves a task definition from the frozen module by symbol name.
     fn get_task(&self, symbol: &str) -> Result<OwnedFrozenValue, EvalError>;
@@ -42,6 +47,18 @@ impl FrozenTaskModuleLike for FrozenModule {
             }
         }
         false
+    }
+
+    fn task_groups(&self) -> Vec<String> {
+        self.names()
+            .filter(|symbol| self.task_group(symbol.as_str()).is_some())
+            .map(|sym| sym.as_str().to_string())
+            .collect()
+    }
+
+    fn task_group(&self, symbol: &str) -> Option<TaskGroupInfo> {
+        let val = self.get(symbol).ok()?;
+        val.value().downcast_ref::<TaskGroup>()?.info()
     }
 
     fn has_name(&self, symbol: &str) -> bool {

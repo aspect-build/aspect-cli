@@ -122,23 +122,23 @@ fn a_feature_near_miss_is_suggested() {
 fn a_described_task_or_feature_near_miss_is_suggested() {
     assert_fails_with(
         &run("", &["describe", "chekc"]),
-        r#"no task or feature "chekc"; did you mean "check"? Run `aspect describe`"#,
+        r#"no command or feature "chekc"; did you mean "check"? Run `aspect describe`"#,
     );
     assert_fails_with(
         &run("", &["describe", "feature consle"]),
-        r#"no task or feature "feature consle"; did you mean "feature console"? Run `aspect describe`"#,
+        r#"no command or feature "feature consle"; did you mean "feature console"? Run `aspect describe`"#,
     );
     for bare in ["console", "consle"] {
         assert_fails_with(
             &run("", &["describe", bare]),
             &format!(
-                r#"no task or feature "{bare}"; did you mean "feature console"? Run `aspect describe`"#
+                r#"no command or feature "{bare}"; did you mean "feature console"? Run `aspect describe`"#
             ),
         );
     }
     assert_fails_with(
         &run("", &["describe", "nonesuch"]),
-        r#"no task or feature "nonesuch". Run `aspect describe`"#,
+        r#"no command or feature "nonesuch". Run `aspect describe`"#,
     );
 }
 

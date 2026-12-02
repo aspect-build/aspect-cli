@@ -1,5 +1,6 @@
 use crate::engine::history::TaskStart as HistoryTaskStart;
 use crate::errln;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use crate::engine::feature_map::FeatureMap;
 use crate::engine::passthrough;
 use crate::engine::task::{FrozenTask, Task, TaskLike};
 use crate::engine::task_context::TaskContext;
+use crate::engine::task_group::TaskGroupInfo;
 use crate::engine::task_hooks::{self, TaskHooks};
 use crate::engine::task_info::PhaseRecord;
 use crate::engine::task_info::TaskInfo;
@@ -238,6 +240,9 @@ pub struct MultiPhaseEval<'v, 'l> {
     /// The run's `TaskHooks`, shared by ConfigContext, FeatureContext, and
     /// TaskContext as `ctx.hooks`; phase 4 runs what was registered into it.
     hooks_value: Value<'v>,
+    /// The `task_group()` declarations Phases 1 and 2 discovered, in
+    /// discovery order.
+    task_groups: RefCell<Vec<TaskGroupInfo>>,
 }
 
 impl<'v, 'l> MultiPhaseEval<'v, 'l> {
@@ -251,6 +256,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             trait_map_value: heap.alloc(TraitMap::new()),
             telemetry_value: Telemetry::alloc(heap, loader.env.telemetry.clone()),
             hooks_value: TaskHooks::alloc(heap),
+            task_groups: RefCell::new(Vec::new()),
         }
     }
 
@@ -411,15 +417,21 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         TaskExit::from_eval_error(error, &self.loader.env.signals).is_some()
     }
 
-    /// Register every task a discovered script exports. One unit of Phase 1's
-    /// per-file fault tolerance — see [`Self::eval`].
+    /// Register every task and `task_group()` declaration a discovered script
+    /// exports. One unit of Phase 1's per-file fault tolerance; see
+    /// [`Self::eval`].
     fn eval_script_tasks(&self, scope: &'l Mod, path: &Path) -> Result<(), EvalError> {
         let frozen = self.eval_file(scope, path)?;
-        let symbols = frozen.tasks();
-        self.register_tasks(&frozen, symbols.iter().map(String::as_str))
+        let symbols: Vec<String> = frozen
+            .tasks()
+            .into_iter()
+            .chain(frozen.task_groups())
+            .collect();
+        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
     }
 
-    /// Register the tasks one `use_task(label, symbols)` entry names.
+    /// Register the tasks and `task_group()` declarations one
+    /// `use_task(label, symbols)` entry names.
     fn eval_used_tasks(
         &self,
         scope: &'l Mod,
@@ -437,7 +449,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
                     label
                 )));
             }
-            if !frozen.has_task(symbol) {
+            if !frozen.has_task(symbol) && frozen.task_group(symbol).is_none() {
                 return Err(EvalError::UnknownError(anyhow!(
                     "invalid use_task({:?}, {:?}) in @{} module",
                     label,
@@ -446,11 +458,13 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
                 )));
             }
         }
-        self.register_tasks(&frozen, symbols.iter().map(String::as_str))
+        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
     }
 
     /// Thaw `symbols` out of `frozen` and insert them into the shared
-    /// `TaskMap` — all of them or none.
+    /// `TaskMap`, all of them or none. A symbol naming a `task_group()`
+    /// declaration is recorded in [`Self::task_groups`] instead, as `scope`'s,
+    /// under the same all-or-nothing rule.
     ///
     /// Every task is thawed before the first is inserted, so a file whose
     /// later symbol is missing leaves no half of itself behind for `aspect
@@ -459,6 +473,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// defines, which only holds if registration is all-or-nothing.
     fn register_tasks<'s>(
         &self,
+        scope: &Mod,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
     ) -> Result<(), EvalError> {
@@ -469,7 +484,15 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
             .expect("self.tasks is a TaskMap");
 
         let mut thawed = vec![];
+        let mut groups = vec![];
         for symbol in symbols {
+            if let Some(group) = frozen.task_group(symbol) {
+                groups.push(TaskGroupInfo {
+                    module: scope.name.clone(),
+                    ..group
+                });
+                continue;
+            }
             let owned = frozen
                 .get(symbol)
                 .map_err(|_| EvalError::MissingSymbol(symbol.to_string()))?;
@@ -483,6 +506,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         for live_task in thawed {
             task_map.insert(heap.alloc(live_task));
         }
+        self.task_groups.borrow_mut().extend(groups);
         Ok(())
     }
 
@@ -557,6 +581,14 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         paths.sort();
         paths.dedup();
         paths
+    }
+
+    /// The `task_group()` declarations Phases 1 and 2 discovered (a config
+    /// may declare the groups of the tasks it adds), in discovery order.
+    /// Matching them to groups, and choosing among several for one group, is
+    /// the CLI's business.
+    pub fn task_groups(&self) -> Vec<TaskGroupInfo> {
+        self.task_groups.borrow().clone()
     }
 
     /// Snapshot of all features discovered in Phase 1, borrowed as `&dyn FeatureLike`.
@@ -669,8 +701,9 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         out
     }
 
-    /// Call one config file's `config(ctx)`. One unit of Phase 2's per-file
-    /// fault tolerance — see [`Self::execute_configs`].
+    /// Call one config file's `config(ctx)`, then record the `task_group()`
+    /// declarations it exports. One unit of Phase 2's per-file fault
+    /// tolerance; see [`Self::execute_configs`].
     fn run_config(
         &self,
         scope: &'l Mod,
@@ -691,6 +724,16 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         eval.extra = Some(&self.loader.env);
         arm_cancel_check(&mut eval, &self.loader.env.signals);
         eval.eval_function(func, &[context_value], &[])?;
+        let groups: Vec<TaskGroupInfo> = frozen
+            .task_groups()
+            .iter()
+            .filter_map(|symbol| frozen.task_group(symbol))
+            .map(|group| TaskGroupInfo {
+                module: scope.name.clone(),
+                ..group
+            })
+            .collect();
+        self.task_groups.borrow_mut().extend(groups);
         Ok(())
     }
 
@@ -968,7 +1011,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
         // Bazel invocation and once more after `_impl` returns.
         let task_args_val = heap.alloc(task_args);
         let bazel = heap.alloc(Bazel {
-            active_rc: std::cell::RefCell::new(None),
+            active_rc: RefCell::new(None),
             claims: ClaimCheck {
                 task_kind: task_kind.clone(),
                 buckets: passthrough::bucket_names(task),
@@ -2045,6 +2088,71 @@ def config(ctx):
             Ok(errors)
         })
         .unwrap()
+    }
+
+    /// A discovered script's `task_group()` declarations are recorded with
+    /// its tasks, keyed by their command path.
+    #[test]
+    fn a_discovered_script_registers_its_group_declarations() {
+        let proj = tempfile::tempdir().unwrap();
+        let script = proj.path().join("deploy.axl");
+        std::fs::write(
+            &script,
+            r#"
+def _impl(ctx):
+    pass
+
+deploy = task_group(description = "Ship it", category = "Release")
+canary = task_group(group = ["deploy"])
+rollout = task(group = ["deploy", "canary"], implementation = _impl)
+"#,
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let modules: Vec<Mod> = vec![];
+        let root_mod = Mod::new(
+            proj.path().to_path_buf(),
+            "_root".to_string(),
+            proj.path().to_path_buf(),
+        );
+        let (groups, tasks) = ModuleEnv::with(|env| -> anyhow::Result<_> {
+            let loader = Loader::new(
+                "test".to_string(),
+                proj.path().to_path_buf(),
+                proj.path().to_path_buf(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            assert!(mpe.eval(&[script.clone()], &root_mod, &modules).is_empty());
+            Ok((mpe.task_groups(), mpe.task_paths()))
+        })
+        .unwrap();
+        assert_eq!(tasks, ["deploy canary rollout"]);
+        let registered: Vec<String> = groups.iter().map(|g| g.module.clone()).collect();
+        let mut groups: Vec<_> = groups
+            .into_iter()
+            .map(|g| (g.path, g.description, g.category))
+            .collect();
+        groups.sort();
+        assert!(registered.iter().all(|m| m == "_root"), "{registered:?}");
+        assert_eq!(
+            groups,
+            [
+                (
+                    vec!["deploy".to_string()],
+                    "Ship it".to_string(),
+                    "Release".to_string()
+                ),
+                (
+                    vec!["deploy".to_string(), "canary".to_string()],
+                    String::new(),
+                    String::new()
+                ),
+            ]
+        );
     }
 
     /// A `load` binds privately, as in Bazel and Buck2: a name a file only

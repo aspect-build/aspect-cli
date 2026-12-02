@@ -478,3 +478,77 @@ for output worth keeping, `"null"`, or `"inherit"`) and leads its own group
 with `process_group(0)`, so a Ctrl+C on the CLI does not reach it. One
 backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
 waits a bounded time for it, and then it dies when it next writes.
+
+**§18 Commands and their help.** What you type is a command. Every command
+is a task you can program, except the built-in commands (`describe`,
+`feature`, `version`, `help`, and the `get` credential helper, which help
+does not list) and command groups, which are commands but not tasks: a
+group exists because tasks name it in `group = [...]`.
+
+`aspect --help` lists the commands by purpose: give a task a `category` and
+it is listed in that section. A known id (`build`, `code`, `workspace`,
+`account`, `ci`, `cli`) places it under its title, in that order; a known
+title or id in any case (`"CLI"`, `"Build & test"`) counts as that id. Any
+other string becomes a section of its own, titled with that string, after the
+known ones in order ignoring case. Spellings that differ only in case are
+one category everywhere (help sections, a group's majority, `aspect
+describe`), spelled as its first command by name spells it, with a warning
+naming the other spelling. Write the title without a trailing `:`,
+which the help adds; a category is one line of at most 40 characters, and
+"Other commands" is reserved. A command with no category is listed last,
+under "Other commands". An alias (`task.alias(...)`) takes its base task's
+category unless it gives its own.
+
+A task inside a group is listed under its group, so its category is only a
+vote toward the group's section. Declare a group with `task_group()` to give
+it a one-line description and a category, both optional. The declaration is
+picked up like a task (exported from a discovered task file, or named by a
+module's `use_task(...)`), and also when a `config.axl` exports it, which can
+then describe the group of the tasks it adds. Its name comes from its
+variable, and `group` names the group it sits in. A group's section is its
+declared category; without one, the category most of its tasks vote for, a
+tie going to the section listed first. A nested group's declared category
+votes for each of its tasks. Undeclared, a group is listed with its members
+alone.
+
+Help is cosmetic, so a declaration never stops a command. Declarations of
+one group come in four tiers: the repo's own (in `.aspect/` or a
+`config.axl`), then the user's `~/.aspect/config.axl`, then third-party
+modules', then the builtin `@aspect` ones, which are defaults. Each field
+(`description`, `category`) comes from the highest tier that sets it, so an
+empty field keeps the one below, and within that tier from the first
+declaration that sets it. When another declaration in that tier sets the
+field differently, a warning names both: setting the field in your repo or
+`~/.aspect/config.axl` settles a disagreement between modules, and two
+declarations in the repo itself should be one. A declaration that matches no group is ignored with a
+warning that names the closest group.
+
+```python
+deploy = task_group(
+    description = "Ship services to staging and production",
+    category = "Release",
+)
+
+canary = task(
+    group = ["deploy"],
+    summary = "Roll a canary out to one region",
+    implementation = _canary_impl,
+)
+
+lint_docs = task(
+    summary = "Lint the documentation",
+    category = "code",
+    implementation = _lint_docs_impl,
+)
+
+# Reword a builtin group; its category stays `account`.
+auth = task_group(description = "Sign in to our deployments")
+```
+
+`aspect --help` then lists `deploy` under `Release:` as
+`Ship services to staging and production · canary`, and `lint-docs` under
+`Code:`; `aspect help deploy` is `aspect deploy --help`. `aspect describe`
+reports each command's `category`, the built-in commands under `builtins`,
+and each group under `groups` with its `description`, its `commands` and the
+`category` help lists it under (`null` for a nested group, which is not
+listed at the top level); `aspect describe deploy` selects one group.

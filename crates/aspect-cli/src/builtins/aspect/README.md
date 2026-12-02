@@ -4,6 +4,8 @@ Aspect-CLI ships with six built-in tasks that drive Bazel for the most common CI
 
 > Looking for *how* to add a task or extend an existing one? See [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
+Every command is a task you can program, except the built-in commands (`describe`, `feature`, `version`, `help`, and the unlisted `get` credential helper) and command groups, which are commands but not tasks. `aspect --help` lists the commands by the `category` each task declares; the builtin command groups get their descriptions and categories from the `task_group()` declarations in [`groups.axl`](groups.axl), which a repo's own declaration of the same group overrides. See [`docs/axl.md`](../../../../../docs/axl.md) §18.
+
 ## Quick reference
 
 | Task            | Verb / target            | Primary command surface                                     | `task_update.kind`   |

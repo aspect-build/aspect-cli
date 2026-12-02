@@ -205,6 +205,21 @@ rust_test(
     ],
 )
 
+rust_test(
+    name = "help_commands_test",
+    srcs = ["tests/help_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/help_commands.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
 # 194s on a loaded CI runner, too near the medium size's 300s timeout.
 rust_test(
     name = "feature_color_test",
