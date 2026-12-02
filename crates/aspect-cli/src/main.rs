@@ -79,9 +79,10 @@ const PURGE_DELAY_MS: std::ffi::c_long = 10;
 ///
 /// mimalloc keeps a value it read from the environment (under any spelling it
 /// accepts) and replaces only its built-in default, so a user's setting wins.
-fn set_purge_delay() {
-    // SAFETY: the index is within `mi_option_e`, and no other thread exists
-    // yet to read the option while it is written.
+/// Call it before any other thread starts: mimalloc writes the option without
+/// synchronisation.
+fn set_default_purge_delay() {
+    // SAFETY: `main` calls this before starting any other thread.
     unsafe { libmimalloc_sys::mi_option_set_default(MI_OPTION_PURGE_DELAY, PURGE_DELAY_MS) };
 }
 
@@ -787,7 +788,7 @@ fn main() -> ExitCode {
     // everything after it (see the `crash_handler` module docs).
     crash_handler::install();
     install_allocator_error_handler();
-    set_purge_delay();
+    set_default_purge_delay();
     crash_handler::trigger_test_crash();
 
     // Intercept the Bazel credential helper (`aspect get`) before the async
@@ -1257,10 +1258,7 @@ mod purge_delay_tests {
     unsafe extern "C" {
         /// Writes mimalloc's version, then one `option '<name>': ...` line per
         /// option in `mi_option_e` order, to `out`.
-        fn mi_options_print_out(
-            out: Option<unsafe extern "C" fn(*const c_char, *mut c_void)>,
-            arg: *mut c_void,
-        );
+        fn mi_options_print_out(out: libmimalloc_sys::mi_output_fun, arg: *mut c_void);
     }
 
     unsafe extern "C" fn collect(msg: *const c_char, arg: *mut c_void) {
