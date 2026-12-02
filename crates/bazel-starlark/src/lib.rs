@@ -10,11 +10,12 @@
 //! the statements each file type keeps together (in MODULE.bazel, a
 //! `bazel_dep` and its override, an extension and its `use_repo`), the calls it
 //! prints on one line when the source did, and its rule tables. Every function
-//! here takes the profile to format with, as a [`Profile`] (or one that keeps
-//! it with a parsed file, an [`IntoProfile`]), or a [`Buildtools`] commit, which
-//! names its builtin profile;
-//! the functions without `_with` use buildtools 2eb4fccefb52's (the Gazelle v2
-//! reference's). [`profiles`] holds the builtin profiles.
+//! here takes the profile to format with, as a [`Profile`] (or, where a parsed
+//! file keeps it, an [`IntoProfile`]), or a [`Buildtools`] commit, which names
+//! its builtin profile; the functions without `_with` use buildtools
+//! 2eb4fccefb52's (the Gazelle v2 reference's). [`profiles`] holds the builtin
+//! profiles, and `profiles::default_profile()` the one for user-facing
+//! formatting.
 
 mod gosort;
 mod grouping;
@@ -31,7 +32,7 @@ pub use profile::{IntoProfile, Profile, ProfileSpec, Tables, TablesSpec};
 pub use rewrite::{Rewrite, rewrite, sort_load_args};
 pub use starlark_cst;
 pub use starlark_cst::Buildtools;
-use starlark_cst::{File, ParseError, PrintOptions, Style};
+use starlark_cst::{File, ParseError, PrintOptions};
 
 /// The kind of Starlark file, which a profile maps to rewrites and a layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -160,11 +161,6 @@ pub fn print(f: &BazelFile) -> String {
 pub fn format_file(f: &mut BazelFile) -> String {
     rewrite(&mut f.file, f.ty, &f.profile);
     print(f)
-}
-
-/// The layout of a file type under buildtools 2eb4fccefb52's profile.
-pub fn style(ty: FileType) -> Style {
-    Buildtools::default().as_ref().style(ty)
 }
 
 /// An error from [`format`].
