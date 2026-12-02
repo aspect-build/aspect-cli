@@ -8,8 +8,8 @@ Downloading and unpacking against a server is covered by
 crates/aspect-cli/tests/tools.rs.
 """
 
-load("./private/lib/tools_lock.axl", "TOOLS_LOCK")
 load("@aspect//tools.axl", "testonly_binary_kind", "testonly_download_name", "testonly_entry_dir", "testonly_executable", "testonly_host", "testonly_merge", "testonly_parse", "testonly_parse_text", "testonly_select", "tools")
+load("./private/lib/tools_lock.axl", "TOOLS_LOCK")
 
 _SHA_A = "a" * 64
 _SHA_B = "b" * 64
