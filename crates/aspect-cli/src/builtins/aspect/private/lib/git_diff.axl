@@ -1,10 +1,12 @@
-"""`git diff` whose output doesn't depend on the user's git config.
+"""`git diff` whose output doesn't depend on the user's git config or
+environment.
 
 Porcelain `git diff` honors config that rewrites its output:
 
   - `diff.external` replaces the patch with an external tool's output.
   - `color.diff` / `color.ui` = `always` add ANSI escapes.
-  - `diff.noprefix` / `diff.mnemonicPrefix` change the `a/` / `b/` prefixes.
+  - `diff.noprefix` / `diff.mnemonicPrefix` / `diff.srcPrefix` /
+    `diff.dstPrefix` change the `a/` / `b/` prefixes.
   - `diff.<driver>.textconv` rewrites file content before diffing.
   - `diff.relative` limits the diff to the cwd and makes paths relative to it.
   - `core.quotePath`, on by default, writes each non-ASCII byte of a path as
@@ -17,14 +19,32 @@ Porcelain `git diff` honors config that rewrites its output:
     partial copy adds only the lines that differ and a whole copy has no
     `---` / `+++` headers or hunks. `false` diffs a renamed file as a delete
     and an add, so every line of it is added.
+  - `diff.algorithm`, `diff.<driver>.algorithm` and `diff.indentHeuristic`
+    change which new lines a diff matches to old ones, so different lines
+    count as added.
+  - `diff.submodule` = `diff` writes a submodule's own changed files as
+    paths under it, and `log` drops its `diff --git` entry.
+  - `diff.autoRefreshIndex` = `false` lists a file whose stat changed but
+    whose content didn't under `--name-only`.
+  - `core.bigFileThreshold` diffs every larger file as binary, with no
+    hunks.
 
-Any of these breaks a caller that parses the output or treats its paths as
-git-root-relative, so every `git diff` whose output is read goes through
-here. `diff.relative` is overridden with `-c` because `--no-relative` needs
-git 2.28, and `core.quotePath` because no flag sets it; the other flags are
-much older. `diff.renames` is pinned to `true`, git's default, which
-matches the GitHub PR Files API: a renamed file's hunks are against its old
-content, and a copy is a new file with every line added.
+The `GIT_DIFF_OPTS` environment variable sets the context length over a
+`--unified` flag, and a pathspec matches by glob, or by `GIT_GLOB_PATHSPECS`
+or `GIT_ICASE_PATHSPECS` rules, so a path can match other paths too.
+
+Any of these breaks a caller that parses the output, counts its added
+lines or treats its paths as git-root-relative, so every `git diff` whose
+output is read goes through `run_git_diff`. `diff.relative` is overridden
+with `-c` because `--no-relative` needs git 2.28; `core.quotePath`,
+`diff.autoRefreshIndex` and `core.bigFileThreshold` because no flag sets
+them; the other flags are much older. Each is pinned to git's default,
+and the defaults match the GitHub PR Files API: it places added lines as
+myers with the indent heuristic does, diffs a renamed file against its old
+content, and adds every line of a copy. `--submodule=short` gives a
+submodule as one path, whose hunk replaces its `Subproject commit` line.
+`GIT_DIFF_OPTS` is unset, and pathspecs are literal, so a caller's paths
+match only themselves.
 
 With `core.quotePath` off, a non-ASCII byte of a path comes through as
 itself and decodes with the rest of the output, as the names from `-z` do,
@@ -35,26 +55,43 @@ reading paths from a patch passes each `---` / `+++` header through
 `patch_header_path`.
 """
 
-_CONFIG_OVERRIDES = ["-c", "diff.relative=false", "-c", "core.quotePath=false", "-c", "diff.renames=true"]
+_CONFIG_OVERRIDES = [
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.renames=true",
+    "-c",
+    "diff.autoRefreshIndex=true",
+    "-c",
+    "core.bigFileThreshold=512m",
+]
 
 _DIFF_FLAGS = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
     "--inter-hunk-context=0",
+    "--diff-algorithm=myers",
+    "--indent-heuristic",
+    "--submodule=short",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ]
 
-def git_diff_args(*args):
-    """argv, without the leading `git`, for `git diff <args>`."""
-    return _CONFIG_OVERRIDES + ["diff"] + _DIFF_FLAGS + list(args)
+# Git refuses the pathspec ones alongside the `GIT_LITERAL_PATHSPECS` that
+# `run_git_diff` sets.
+_UNSET_ENV = ["GIT_DIFF_OPTS", "GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
 
 def run_git_diff(ctx, cwd, *args):
     """Run `git diff <args>` in `cwd` → the process output (`.status`,
-    `.stdout`, `.stderr`)."""
-    return ctx.std.process.command("git").args(git_diff_args(*args)) \
-        .current_dir(cwd) \
+    `.stdout`, `.stderr`). A pathspec in `args` is literal and relative to
+    `cwd`."""
+    cmd = ctx.std.process.command("git").args(_CONFIG_OVERRIDES + ["diff"] + _DIFF_FLAGS + list(args))
+    for name in _UNSET_ENV:
+        cmd = cmd.env(name, None)
+    return cmd.env("GIT_LITERAL_PATHSPECS", "1").current_dir(cwd) \
         .stdout("piped").stderr("piped").spawn().wait_with_output()
 
 def git_diff_names(ctx, cwd, *args):
