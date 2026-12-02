@@ -1,0 +1,171 @@
+"""The files in a git work tree, each with the git object id of its current content.
+
+`git_files.index(ctx, git_root, cwd)` returns a `git_files.File` for every
+regular file under `cwd` that git tracks and that is still on disk, plus every
+untracked file `.gitignore` doesn't ignore. Submodules and symlinks are
+skipped, and so is any file with one of `GENERATED_ATTRIBUTES` set in
+`.gitattributes`. Paths are git-root-relative.
+
+`oid` is what `git hash-object` gives for the file as it is on disk now. For a
+file whose index entry is current it comes straight from the index, so
+listing a large repository reads no file content; only modified, conflicted
+and untracked files are hashed. Equal content always gives an equal `oid`,
+whether the file is committed, staged, modified or untracked, which makes it a
+content key a cache can share across all of those states.
+
+Every git call reads `-z` output: NUL-separated and never C-quoted, so paths
+with spaces, quotes, newlines or non-ASCII characters come back verbatim.
+Generated files are left out by git itself, through `exclude` pathspecs with
+`attr:` magic, so their paths never reach Starlark. The parsers are pure so
+`git_files_test.axl` covers them without a repository.
+"""
+
+load("./argv.axl", "chunk_args")
+
+# `.gitattributes` attributes that mark a file as generated. The last three
+# are the ones rules_lint's format.sh honors.
+GENERATED_ATTRIBUTES = [
+    "aspect-format-ignored",
+    "rules-lint-ignored",
+    "linguist-generated",
+    "gitlab-generated",
+]
+
+# Index modes that are not regular files: a gitlink (submodule) and a symlink.
+_SKIPPED_MODES = ["160000", "120000"]
+
+File = record(
+    # Git-root-relative path.
+    path = str,
+    # Git object id (blob hash) of the file's current content.
+    oid = str,
+)
+
+StageEntry = record(
+    path = str,
+    oid = str,
+    # True when the path has unmerged stages, so its index oid is not the
+    # content on disk.
+    conflicted = bool,
+)
+
+def _fields(out: str | None) -> list[str]:
+    return [f for f in (out or "").split("\x00") if f]
+
+def parse_ls_files_stage(out: str | None) -> list[StageEntry]:
+    """Entries from `git ls-files -z --stage`, in order, without submodules
+    and symlinks, a conflicted path's several stages collapsed to one entry
+    marked `conflicted`."""
+    oids = {}
+    conflicted = {}
+    order = []
+    for line in _fields(out):
+        meta, _, path = line.partition("\t")
+        if not path or meta[:6] in _SKIPPED_MODES:
+            continue
+        if path in oids:
+            conflicted[path] = True
+            continue
+
+        # `<mode> <oid> <stage>`: the oid sits between the first and last space.
+        oids[path] = meta[7:-2]
+        if meta[-1] != "0":
+            conflicted[path] = True
+        order.append(path)
+    return [StageEntry(path = p, oid = oids[p], conflicted = p in conflicted) for p in order]
+
+def parse_ls_files(out: str | None) -> list[str]:
+    """Paths from a plain `git ls-files -z` listing."""
+    return _fields(out)
+
+def parse_hash_object(out: str | None) -> list[str]:
+    """Object ids from `git hash-object`, one per line, in argument order."""
+    return [line for line in (out or "").split("\n") if line]
+
+def ls_files_pathspec(git_root: str, cwd: str) -> str:
+    """The pathspec that limits a listing run from `git_root` to `cwd`: the
+    literal subdirectory when `cwd` is below the root, else `.` (the whole
+    repository, for `cwd` at or above the root)."""
+    prefix = git_root + "/"
+    if cwd.startswith(prefix):
+        return ":(literal)" + cwd[len(prefix):]
+    return "."
+
+def listing_pathspecs(git_root: str, cwd: str) -> list[str]:
+    """`ls_files_pathspec`, then one `exclude` pathspec per way a
+    `GENERATED_ATTRIBUTES` attribute can be on: set bare (`attr`) or set to
+    `true`. `unset`, `unspecified` and any other value keep the file."""
+    specs = [ls_files_pathspec(git_root, cwd)]
+    for attr in GENERATED_ATTRIBUTES:
+        specs.append(":(exclude,attr:%s)" % attr)
+        specs.append(":(exclude,attr:%s=true)" % attr)
+    return specs
+
+def plan_index(staged: list[StageEntry], untracked: list[str], deleted: list[str], modified: list[str]) -> tuple:
+    """Split the listing into what is already known and what must be hashed.
+
+    Returns `(known, to_hash)`: `known` maps each path whose index oid is its
+    content on disk to that oid; `to_hash` lists, in listing order, the
+    modified and conflicted tracked paths still on disk, then `untracked`.
+    Deleted paths appear in neither."""
+    gone = {p: True for p in deleted}
+    dirty = {p: True for p in modified}
+    known = {}
+    to_hash = []
+    for e in staged:
+        if e.path in gone:
+            continue
+        if e.conflicted or e.path in dirty:
+            to_hash.append(e.path)
+        else:
+            known[e.path] = e.oid
+    return known, to_hash + list(untracked)
+
+def _git_stdout(ctx: TaskContext, git_root: str, args: list[str]) -> str | None:
+    out = ctx.std.process.command("git").args(args) \
+        .current_dir(git_root) \
+        .stdout("piped").stderr("piped").spawn().wait_with_output()
+    return out.stdout if out.status.success else None
+
+def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] | None:
+    oids = {}
+    for batch in chunk_args(paths):
+        out = _git_stdout(ctx, git_root, ["hash-object", "--"] + batch)
+        if out == None:
+            return None
+        hashed = parse_hash_object(out)
+        if len(hashed) != len(batch):
+            return None
+        for path, oid in zip(batch, hashed):
+            oids[path] = oid
+    return oids
+
+def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | None:
+    """The files under `cwd`, sorted by path (see the module docstring), or
+    None when `git_root` is unset or a git command fails."""
+    if not git_root:
+        return None
+    specs = ["--"] + listing_pathspecs(git_root, cwd)
+    staged = _git_stdout(ctx, git_root, ["ls-files", "-z", "--stage"] + specs)
+    untracked = _git_stdout(ctx, git_root, ["ls-files", "-z", "--others", "--exclude-standard"] + specs)
+    deleted = _git_stdout(ctx, git_root, ["ls-files", "-z", "--deleted"] + specs)
+    modified = _git_stdout(ctx, git_root, ["ls-files", "-z", "--modified"] + specs)
+    if staged == None or untracked == None or deleted == None or modified == None:
+        return None
+    known, to_hash = plan_index(
+        parse_ls_files_stage(staged),
+        parse_ls_files(untracked),
+        parse_ls_files(deleted),
+        parse_ls_files(modified),
+    )
+    hashed = _hash(ctx, git_root, to_hash)
+    if hashed == None:
+        return None
+    known.update(hashed)
+    return [File(path = p, oid = known[p]) for p in sorted(known.keys())]
+
+git_files = namespace(
+    File = File,
+    GENERATED_ATTRIBUTES = GENERATED_ATTRIBUTES,
+    index = _index,
+)
