@@ -10,9 +10,12 @@
 //!    directory with the core's directives.
 //! 2. **Configure** each language's typed directives and `configure`
 //!    callback, top-down, a directory after its parent, on worker threads.
-//! 3. **Extract**: run each language's extractions over the files its source
-//!    groups claim in the directories to update, in parallel, through the
-//!    extraction cache ([`orion_extract`]).
+//! 3. **Extract**: list the files each language's source groups claim in
+//!    the directories to update. A source's extractions run, through the
+//!    extraction cache ([`orion_extract`]), when a `generate` callback first
+//!    reads its `.extracted`, on that callback's worker thread, so a file
+//!    nobody reads is never parsed; a failure is reported then, once per
+//!    file and extraction.
 //! 4. **Generate**, a directory after every directory below it, directories
 //!    with no such ordering concurrently: each language's `fix`, then each
 //!    language in run order generates rules, seeing the rules earlier
@@ -57,7 +60,7 @@
 //! end, and the extraction stage notes the cache's counts
 //! ([`orion_axl::timing`]); the caller prints the report.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -807,6 +810,12 @@ struct GenerateHost {
     names: Arc<BTreeMap<String, String>>,
     files: Arc<RepoFiles>,
     lang: usize,
+    /// The language's name and the directory generated, for reporting.
+    lang_name: String,
+    rel: String,
+    /// Extraction failures of the directory's sources, reported once per
+    /// file and extraction whichever language reads them first.
+    extract_errors: Arc<Mutex<ExtractErrors>>,
     rules: Arc<Vec<Rule>>,
     kinds: Vec<Arc<KindInfo>>,
     alias_map: BTreeMap<String, String>,
@@ -844,6 +853,44 @@ impl Host for GenerateHost {
     fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
         memo::note(&self.rec, || Read::File(memo::rel_path(path)));
         self.files.extract(self.lang, key, path)
+    }
+
+    fn extract_source(&self, path: &str) -> Extracted {
+        let rel_path = walk::join(&self.rel, path);
+        memo::note(&self.rec, || Read::File(rel_path.clone()));
+        let compiled = &self.files.extract[self.lang];
+        if compiled.is_empty() {
+            return Vec::new();
+        }
+        let job = FileJob {
+            path: self.files.root.join(&self.rel).join(path),
+            rel: path.to_owned(),
+            extractions: compiled.iter().map(|(_, c)| c.clone()).collect(),
+        };
+        let results = orion_extract::extract(&self.files.cache, std::slice::from_ref(&job), 1)
+            .pop()
+            .unwrap_or_default();
+        compiled
+            .iter()
+            .zip(results)
+            .map(|((key, c), outcome)| {
+                let value = match outcome {
+                    Some(Outcome::Value(v)) => Some(v),
+                    Some(Outcome::Error(e)) => {
+                        let mut errs = self.extract_errors.lock().unwrap();
+                        if errs.reported.insert((rel_path.clone(), *c.key())) {
+                            errs.events.push(Event::error(format!(
+                                "{rel_path}: extract {key:?} of language {}: {e}",
+                                self.lang_name
+                            )));
+                        }
+                        None
+                    }
+                    Some(Outcome::Skipped) | None => None,
+                };
+                (key.clone(), value)
+            })
+            .collect()
     }
 
     fn has_file(&self, path: &str) -> Result<bool, String> {
@@ -966,32 +1013,46 @@ fn find_in(index: &RuleIndex, lang: &str, imp: &str, provider: &str, from: &Labe
         .collect()
 }
 
-/// What generation reads of a directory's sources for one language.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct LangSources {
-    /// The files each source group claims.
-    groups: Vec<(String, Vec<String>)>,
-    /// Extraction results by claimed file.
-    extracted: BTreeMap<String, Arc<Extracted>>,
+/// Saves the extraction cache, which generation's reads of sources filled,
+/// and notes its counts in the timings.
+fn save_extract_cache(cache: &Cache, st: &mut State) {
+    orion_axl::timing::note(|| {
+        let c = cache.take_counts();
+        format!(
+            "extraction cache: {} hits, {} misses, {} stat hits",
+            c.hits, c.misses, c.stat_hits
+        )
+    });
+    let _timed = orion_axl::timing::stage("generate.save");
+    if let Err(e) = cache.save() {
+        st.rep
+            .report(Event::Log(format!("saving the extraction cache: {e}")));
+    }
 }
 
-/// Each visit's sources per language, extracted: for a directory to update
-/// and a language enabled there, the files its source groups claim and the
-/// results of its extractions on them, run in parallel through `cache`.
-/// Each file is read at most once whichever languages claim it. An
-/// extraction that fails is an error reported with its directory, once per
-/// file and extraction.
-fn extract_sources(
-    run: &Run,
-    visits: &[&Visit<Config>],
-    threads: usize,
-    cache: &Cache,
-) -> (Vec<Vec<LangSources>>, Vec<Vec<Event>>) {
+/// What generation reads of a directory's sources for one language: the
+/// files each source group claims. Their extractions run when a callback
+/// first reads them ([`GenerateHost`]'s `extract_source`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LangSources {
+    groups: Vec<(String, Vec<String>)>,
+}
+
+/// The extraction failures a directory's generation reported, and which
+/// (file, extraction) they were, so each is reported once.
+#[derive(Default)]
+struct ExtractErrors {
+    reported: BTreeSet<(String, [u8; 32])>,
+    events: Vec<Event>,
+}
+
+/// Each visit's sources per language: for a directory to update and a
+/// language enabled there, the files its source groups claim. Nothing is
+/// read or extracted here: a source's extractions run when a callback
+/// first reads them, so a file nobody reads is never parsed.
+fn extract_sources(run: &Run, visits: &[&Visit<Config>]) -> Vec<Vec<LangSources>> {
     let n = run.langs.langs.len();
     let mut out = vec![vec![LangSources::default(); n]; visits.len()];
-    let mut jobs: Vec<FileJob> = Vec::new();
-    let mut job_of: HashMap<PathBuf, usize> = HashMap::new();
-    let mut wants: Vec<(usize, usize, String, usize, Vec<usize>)> = Vec::new();
     for (vi, v) in visits.iter().enumerate() {
         if !v.update {
             continue;
@@ -1000,75 +1061,14 @@ fn extract_sources(
             if !v.config.lang_enabled(&lang.spec.name) {
                 continue;
             }
-            let groups = sources(
+            out[vi][li].groups = sources(
                 &lang.spec,
                 &v.regular_files,
                 &v.config.valid_build_file_names,
             );
-            if !lang.extract.is_empty() {
-                let mut seen = BTreeSet::new();
-                for path in groups.iter().flat_map(|(_, ps)| ps) {
-                    if !seen.insert(path.clone()) {
-                        continue;
-                    }
-                    let abs = run.root.join(&v.rel).join(path);
-                    let j = *job_of.entry(abs.clone()).or_insert_with(|| {
-                        jobs.push(FileJob {
-                            path: abs,
-                            rel: path.clone(),
-                            extractions: Vec::new(),
-                        });
-                        jobs.len() - 1
-                    });
-                    let positions = lang
-                        .extract
-                        .iter()
-                        .map(|(_, c)| {
-                            let have = &mut jobs[j].extractions;
-                            have.iter()
-                                .position(|e| e.key() == c.key())
-                                .unwrap_or_else(|| {
-                                    have.push(c.clone());
-                                    have.len() - 1
-                                })
-                        })
-                        .collect();
-                    wants.push((vi, li, path.clone(), j, positions));
-                }
-            }
-            out[vi][li].groups = groups;
         }
     }
-    let results = orion_extract::extract(cache, &jobs, threads);
-    let mut events = vec![Vec::new(); visits.len()];
-    let mut reported = BTreeSet::new();
-    for (vi, li, path, j, positions) in wants {
-        let lang = &run.langs.langs[li];
-        let extracted: Extracted = lang
-            .extract
-            .iter()
-            .zip(positions)
-            .map(|((key, _), pos)| {
-                let value = match &results[j][pos] {
-                    Some(Outcome::Value(v)) => Some(v.clone()),
-                    Some(Outcome::Error(e)) => {
-                        if reported.insert((j, pos)) {
-                            events[vi].push(Event::error(format!(
-                                "{}: extract {key:?} of language {}: {e}",
-                                walk::join(&visits[vi].rel, &path),
-                                lang.spec.name
-                            )));
-                        }
-                        None
-                    }
-                    Some(Outcome::Skipped) | None => None,
-                };
-                (key.clone(), value)
-            })
-            .collect();
-        out[vi][li].extracted.insert(path, Arc::new(extracted));
-    }
-    (out, events)
+    out
 }
 
 /// What a session changes as its stages run.
@@ -1733,14 +1733,13 @@ impl Pipeline for Session {
                         .keep_extract_entry(&d.visit.rel, e.clone());
                     let d = &mut st.dirs[i];
                     d.srcs = e.srcs.clone();
-                    d.events.extend(e.events.iter().cloned());
                 }
                 None => todo.push(i),
             }
         }
         let visits: Vec<&Visit<Config>> = todo.iter().map(|&i| &st.dirs[i].visit).collect();
-        let (srcs, events) = extract_sources(&self.run, &visits, self.threads, &self.extract_cache);
-        for ((&i, s), e) in todo.iter().zip(srcs).zip(events) {
+        let srcs = extract_sources(&self.run, &visits);
+        for (&i, s) in todo.iter().zip(srcs) {
             let s = Arc::new(s);
             if let Some(m) = &self.memo
                 && st.dirs[i].visit.update
@@ -1751,25 +1750,10 @@ impl Pipeline for Session {
                     &d.visit.infos,
                     enabled(&d.visit.config),
                     s.clone(),
-                    e.clone(),
                 );
             }
             st.dirs[i].srcs = s;
-            st.dirs[i].events.extend(e);
         }
-        orion_axl::timing::note(|| {
-            let c = self.extract_cache.take_counts();
-            format!(
-                "extraction cache: {} hits, {} misses, {} stat hits",
-                c.hits, c.misses, c.stat_hits
-            )
-        });
-        let saving = orion_axl::timing::stage("extract.save");
-        if let Err(e) = self.extract_cache.save() {
-            st.rep
-                .report(Event::Log(format!("saving the extraction cache: {e}")));
-        }
-        drop(saving);
         Ok(())
     }
 
@@ -1891,6 +1875,7 @@ impl Pipeline for Session {
                 }
             }
         }
+        save_extract_cache(&self.extract_cache, &mut st);
         Ok(requested)
     }
 
@@ -2540,11 +2525,12 @@ fn generate_langs(
         generated: v.gen_files.clone(),
     };
     let mut out = LangsOut::default();
+    let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();
     for (li, lang) in langs.langs.iter().enumerate() {
         if !c.lang_enabled(&lang.spec.name) {
             continue;
         }
-        let LangSources { groups, extracted } = srcs.get(li).cloned().unwrap_or_default();
+        let LangSources { groups } = srcs.get(li).cloned().unwrap_or_default();
         let request = GenerateRequest {
             rel: v.rel.clone(),
             repo_name: c.repo_name.clone(),
@@ -2554,7 +2540,6 @@ fn generate_langs(
             files: files.clone(),
             build_file: view.clone(),
             sources: groups,
-            extracted,
             other_gen: out.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
             other_empty: out.empty.iter().map(|r| rule_view(r, r.kind())).collect(),
             contributions: contributions.get(li).cloned().unwrap_or_default(),
@@ -2568,9 +2553,14 @@ fn generate_langs(
                 alias_map: c.alias_map.clone(),
                 kind_map: c.kind_map.clone(),
                 rec: rec.clone(),
+                lang_name: lang.spec.name.clone(),
+                rel: v.rel.clone(),
+                extract_errors: extract_errors.clone(),
             }),
         };
-        match worker.generate(&lang.spec, &request) {
+        let result = worker.generate(&lang.spec, &request);
+        events.append(&mut extract_errors.lock().unwrap().events);
+        match result {
             Err(e) => events.extend(failed_call(&run.root, e)),
             Ok(o) => {
                 events.extend(said(&run.root, Some(&lang.spec.name), o.messages));

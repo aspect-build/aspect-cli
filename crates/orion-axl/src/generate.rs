@@ -34,7 +34,10 @@
 //! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
 //! when the directory has no BUILD file), `ctx.sources.<group>` (a list of
 //! sources, each with `.path` and `.extracted`, a struct of the language's
-//! extraction results by key, each None where the extraction did not run),
+//! extraction results by key, each None where the extraction did not run;
+//! `.extracted` is computed when first read, through the host
+//! ([`crate::host::Host::extract_source`]), so a source nobody reads is
+//! never parsed),
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `orion.Rule`s with
 //! their private data), `ctx.targets` (`add`, `empty`, `provide` and
@@ -47,8 +50,7 @@
 //! which pass values from a directory up to the directories above it. The other callbacks are
 //! in [`crate::hooks`].
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -99,12 +101,11 @@ pub struct GenerateRequest {
     pub files: Files,
     /// The directory's BUILD file, `ctx.build_file`.
     pub build_file: Option<Arc<BuildFileView>>,
-    /// Source paths by group, for groups the language declares. A declared
-    /// group missing here is an empty list in `ctx.sources`.
+    /// Source paths by group, for groups the language declares, relative
+    /// to the directory. A declared group missing here is an empty list in
+    /// `ctx.sources`. A source's extraction results come from the host when
+    /// first read.
     pub sources: Vec<(String, Vec<String>)>,
-    /// Extraction results by source path. A source missing here has every
-    /// result None.
-    pub extracted: BTreeMap<String, Arc<Extracted>>,
     /// Rules languages earlier in the run generated in this directory.
     pub other_gen: Vec<Arc<RuleView>>,
     /// Rules languages earlier in the run marked empty in this directory.
@@ -426,13 +427,8 @@ fn alloc_sources<'v>(
     language: &LanguageSpec,
     request: &GenerateRequest,
 ) -> Value<'v> {
-    let none: Arc<Extracted> = Arc::new(
-        language
-            .extract
-            .iter()
-            .map(|(k, _)| (k.clone(), None))
-            .collect(),
-    );
+    let keys: Arc<Vec<String>> =
+        Arc::new(language.extract.iter().map(|(k, _)| k.clone()).collect());
     let groups = language.sources.iter().map(|(group, _)| {
         let paths = request
             .sources
@@ -445,11 +441,9 @@ fn alloc_sources<'v>(
                 .iter()
                 .map(|path| Source {
                     path: path.clone(),
-                    extracted: request
-                        .extracted
-                        .get(path)
-                        .cloned()
-                        .unwrap_or_else(|| none.clone()),
+                    keys: keys.clone(),
+                    host: request.host.clone(),
+                    extracted: OnceLock::new(),
                 })
                 .collect::<Vec<_>>(),
         );
@@ -771,13 +765,37 @@ impl<'v> GenerateContext<'v> {
     }
 }
 
-/// One source file in `ctx.sources.<group>`.
+/// One source file in `ctx.sources.<group>`. Its extraction results are
+/// asked of the host the first time `.extracted` is read, and kept.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("orion.Source({path:?})")]
 pub struct Source {
     path: String,
+    /// The language's extract keys, in declaration order.
     #[allocative(skip)]
-    extracted: Arc<Extracted>,
+    keys: Arc<Vec<String>>,
+    #[allocative(skip)]
+    host: HostRef,
+    #[allocative(skip)]
+    extracted: OnceLock<Extracted>,
+}
+
+impl Source {
+    fn extracted(&self) -> &Extracted {
+        self.extracted.get_or_init(|| {
+            let got = self.host.0.extract_source(&self.path);
+            self.keys
+                .iter()
+                .map(|k| {
+                    let v = got
+                        .iter()
+                        .find(|(gk, _)| gk == k)
+                        .and_then(|(_, v)| v.clone());
+                    (k.clone(), v)
+                })
+                .collect()
+        })
+    }
 }
 
 starlark_simple_value!(Source);
@@ -787,13 +805,15 @@ impl<'v> StarlarkValue<'v> for Source {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "path" => Some(heap.alloc(self.path.as_str())),
-            "extracted" => Some(heap.alloc(AllocStruct(self.extracted.iter().map(|(k, v)| {
-                (
-                    k.as_str(),
-                    v.as_ref()
-                        .map_or(Value::new_none(), |v| alloc_extracted(heap, v)),
-                )
-            })))),
+            "extracted" => Some(
+                heap.alloc(AllocStruct(self.extracted().iter().map(|(k, v)| {
+                    (
+                        k.as_str(),
+                        v.as_ref()
+                            .map_or(Value::new_none(), |v| alloc_extracted(heap, v)),
+                    )
+                }))),
+            ),
             _ => None,
         }
     }

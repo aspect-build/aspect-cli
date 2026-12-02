@@ -435,7 +435,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
     has_package_target = is_package and (mode == "enabled" or (mode == "referenced" and pnpm.is_referenced(state, ctx.rel)))
     package_name = _package_name(ctx)
     walkable = {f: True for f in ctx.files.regular}
-    extracted = {s.path: s.extracted.module for s in ctx.sources.js}
+    sources_by_path = {s.path: s for s in ctx.sources.js}
     source_rules = {}
     for g in cfg["targets"]:
         name = render_source_target_name(cfg, g["name"], package_name, has_package_target)
@@ -463,7 +463,7 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
                 _remove_rule(ctx, name)
             continue
         gc = group_configs[g["name"]]
-        rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, extracted)
+        rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, sources_by_path)
         source_rules[g["name"]] = rule_name
     if has_package_target:
         src_label = None
@@ -511,8 +511,8 @@ def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
         src = paths.join_pkg(out_dir, src)
     return src
 
-def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, extracted) -> str:
-    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling."""
+def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, sources_by_path) -> str:
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Only the sources it lists are parsed: `sources_by_path` maps each source to its `orion.Source`, whose `.extracted` runs on first read."""
     _check_collision(ctx, name)
     sources = {}
     for f in srcs + gen_srcs + assets:
@@ -525,7 +525,8 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         if not _is_source_ext(paths.ext(f)):
             continue
         source_path = paths.join_pkg(ctx.rel, f)
-        r = _parse_result(ctx, extracted.get(f), cfg, source_path, state)
+        src = sources_by_path.get(f)
+        r = _parse_result(ctx, src.extracted.module if src != None else None, cfg, source_path, state)
         for e in r["errors"]:
             errors.append("%s: syntax error: %s" % (source_path, e))
         for i in r["imports"]:

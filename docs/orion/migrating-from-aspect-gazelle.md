@@ -73,7 +73,7 @@ this guide ("Agent skill: migrating to `aspect configure`").
 | `aspect.TomlQuery("<yq>")` | No equivalent | Parse it another way or wait for a TOML document extractor. | query-toml (fails) |
 | `content_filter = "import"` (plain text) | `prefilter = "import"` | | content-filter |
 | `content_filter` with a regex | An extra `orion.extract.regex(...)` whose result gates the others in `generate` | `prefilter` is plain text. | content-filter |
-| `file.query_results["q"]` | `src.extracted.q` | `None` when the filter or prefilter left the file out, so read it as `src.extracted.q or []`. | content-filter-empty-results |
+| `file.query_results["q"]` | `src.extracted.q` | `None` when the filter or prefilter left the file out, so read it as `src.extracted.q or []`. Computed when first read: a source whose `.extracted` no callback reads is never parsed. | content-filter-empty-results |
 | `declare(ctx)` | `generate(ctx)` | | every case |
 | `analyze(ctx)`, once per source | A loop over the sources in `generate` | | data-analyze-read |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` | The kind comes first. | every case |

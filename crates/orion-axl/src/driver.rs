@@ -17,7 +17,7 @@
 //! | `run.on_start()` | every language's `on_start` |
 //! | `run.walk()` | walk the repository and configure the core's directives; the directories visited, in post-order |
 //! | `run.configure(dirs)` | each language's directives and `configure`, parents first |
-//! | `run.extract(dirs)` | the extractions of the updated directories' sources, through the cache |
+//! | `run.extract(dirs)` | the updated directories' sources; each is extracted, through the cache, when `generate` first reads it |
 //! | `run.generate(dirs)` | `fix` then `generate` in each updated directory, children first, and `map_kind`; the directories languages asked to index |
 //! | `run.merge(dirs)` | merge the generated rules into the BUILD files, before resolution |
 //! | `run.index(dirs)` | index the rules of the directories |

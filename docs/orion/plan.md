@@ -196,7 +196,8 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
 4. **Configure,** top-down. Each directory's config is its parent's, plus its own
    directives, interpreted by each language's directive schema and optional
    `configure` hook. A config is immutable once built.
-5. **Extract,** in parallel over every file any language claims, through the cache.
+5. **Extract,** lazily: the stage lists the files each language claims, and a source's
+   extractions run through the cache when a `generate` callback first reads it.
 6. **Fix, then generate**, run by a dependency scheduler. Each language's `fix`
    runs on the directory's BUILD file first, in run order, and generation sees the
    fixed file.
@@ -536,12 +537,17 @@ A kind's result depends on the content alone unless the kind names the part of t
 path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`
 one); that part then joins the cache key.
 
-**Pipeline.** After configuration, the core runs each language's extractions over the
-files its source groups claim in the directories it updates, in parallel; a file is
-read at most once whichever languages claim it. `ctx.sources.<group>[i].extracted` is
-a struct of the language's results by extract key, each `None` where the filter or
-prefilter left the file out or the extraction failed. A failure is an error reported
-with its directory.
+**Pipeline.** After configuration, the core lists the files each language's source
+groups claim in the directories it updates. `ctx.sources.<group>[i].extracted` is
+computed when a `generate` callback first reads it, on that callback's worker thread,
+through the cache: a struct of the language's results by extract key, each `None`
+where the filter or prefilter left the file out or the extraction failed. Listing
+`ctx.sources` reads nothing, so a file no callback reads is never read or parsed, as
+the references parse only the files they use; generation runs in parallel across
+directories, so extraction does too. A failure is an error reported with its
+directory when a callback first reads that result, once per file and extraction. In
+watch mode each read counts as a read of the file, as `ctx.extract`'s does, so a
+change to the file runs again exactly the directories that read it.
 
 **Cache.**
 
@@ -812,8 +818,8 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
     `ctx.config`, `ctx.data`;
   - `ctx.files` (`regular`, `subdirs`, `generated`);
-  - `ctx.sources.<group>`, each a source with `.path` and `.extracted` (see
-    `orion-extract`);
+  - `ctx.sources.<group>`, each a source with `.path` and `.extracted`, computed
+    when first read (see `orion-extract`);
   - `ctx.build_file` (read-only);
   - `ctx.other_gen` and `ctx.other_empty`: the rules languages earlier in the run
     generated and marked empty in this directory, as `orion.Rule`s with their private

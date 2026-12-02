@@ -172,12 +172,11 @@ pub(super) struct ConfigureEntry {
     pub out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>),
 }
 
-/// A directory's sources and their extractions.
+/// A directory's sources.
 pub(super) struct ExtractEntry {
     infos: Vec<Arc<DirInfo>>,
     enabled: Vec<bool>,
     pub srcs: Arc<Vec<LangSources>>,
-    pub events: Vec<Event>,
 }
 
 /// What generating an updated directory produced.
@@ -416,13 +415,11 @@ impl Memo {
         infos: &[Arc<DirInfo>],
         enabled: Vec<bool>,
         srcs: Arc<Vec<LangSources>>,
-        events: Vec<Event>,
     ) -> Arc<ExtractEntry> {
         let e = Arc::new(ExtractEntry {
             infos: infos.to_vec(),
             enabled,
             srcs,
-            events,
         });
         self.keep_extract_entry(rel, e.clone());
         e

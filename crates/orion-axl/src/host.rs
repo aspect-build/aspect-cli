@@ -127,6 +127,17 @@ pub trait Host: Send + Sync {
         Err("ctx.extract is not available in this run".to_owned())
     }
 
+    /// The results of the calling language's extractions on its source
+    /// `path`, relative to the directory being generated, through the
+    /// extraction cache: by key, None where the extraction's filter or
+    /// prefilter leaves the file out or the extraction fails, the host
+    /// reporting the failure. Asked when a callback first reads a source's
+    /// `.extracted`, so a source nobody reads is never read or parsed. A
+    /// host that does not extract answers every result None.
+    fn extract_source(&self, _path: &str) -> crate::generate::Extracted {
+        Vec::new()
+    }
+
     /// Whether the walk found the regular file `path`, relative to the
     /// repository root: a file the walk lists, not one it leaves out.
     fn has_file(&self, _path: &str) -> Result<bool, String> {

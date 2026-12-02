@@ -5,7 +5,6 @@
 //! `ctx.override`, `ctx.find`, `ctx.relative`, `ctx.extract`,
 //! `ctx.has_file`).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Fixture, language_file};
@@ -59,6 +58,14 @@ impl Host for TestHost {
 
     fn relative(&self, label: &str) -> Result<String, String> {
         Ok(label.replace("//found", ""))
+    }
+
+    fn extract_source(&self, path: &str) -> crate::generate::Extracted {
+        if path == "a.x" {
+            vec![("info".to_owned(), Some(info("p.q")))]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -116,11 +123,6 @@ fn info(package: &str) -> Arc<orion_extract::Value> {
 #[test]
 fn generate_reads_extraction_other_rules_and_the_host() {
     let spec = spec();
-    let mut extracted = BTreeMap::new();
-    extracted.insert(
-        "a.x".to_owned(),
-        Arc::new(vec![("info".to_owned(), Some(info("p.q")))]),
-    );
     let other = Arc::new(RuleView {
         kind: "proto_library".into(),
         name: "p_proto".into(),
@@ -136,7 +138,6 @@ fn generate_reads_extraction_other_rules_and_the_host() {
         &spec,
         &GenerateRequest {
             sources: vec![("x".into(), vec!["a.x".into(), "b.x".into()])],
-            extracted,
             other_gen: vec![other],
             build_file: Some(Arc::new(BuildFileView {
                 rules: vec![old],
@@ -464,6 +465,56 @@ fn only_configure_may_write_ctx_data() {
             err.message.contains("ctx.data[\"k\"] = \"w\""),
             "{callback}: {}",
             err.message
+        );
+    }
+}
+
+/// Counts the extractions it is asked for.
+#[derive(Default)]
+struct CountingHost(std::sync::atomic::AtomicUsize);
+
+impl Host for CountingHost {
+    fn extract_source(&self, _path: &str) -> crate::generate::Extracted {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        vec![("info".to_owned(), Some(info("p")))]
+    }
+}
+
+#[test]
+fn a_source_is_extracted_when_first_read_and_only_then() {
+    for (body, want) in [
+        ("    [s.path for s in ctx.sources.x]\n", 0),
+        (
+            "    s = ctx.sources.x[0]\n    [s.extracted.info, s.extracted.info, s.extracted]\n",
+            1,
+        ),
+        ("    [s.extracted.info for s in ctx.sources.x]\n", 2),
+    ] {
+        let src = language_file(
+            &format!("def _generate(ctx):\n{body}"),
+            "api = 0, sources = {\"x\": orion.match.extensions(\".x\")}, extract = {\"info\": orion.extract.proto_file()}, generate = _generate",
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        let host = Arc::new(CountingHost::default());
+        generate(
+            &spec,
+            &GenerateRequest {
+                sources: vec![("x".into(), vec!["a.x".into(), "b.x".into()])],
+                host: HostRef(host.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            host.0.load(std::sync::atomic::Ordering::SeqCst),
+            want,
+            "{body}"
         );
     }
 }
