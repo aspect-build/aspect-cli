@@ -253,8 +253,7 @@ fn keyring_save_all<T: Serialize>(map: &HashMap<String, T>) -> anyhow::Result<()
 fn unattended_from(var: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
     if crate::ci::is_ci_from(|name| var(name).is_some()) {
         Some("a CI job")
-    } else if crate::ssh::in_ssh_session(|name| var(name).map(|v| v.to_string_lossy().into_owned()))
-    {
+    } else if crate::ssh::in_ssh_session(&var) {
         Some("an SSH session")
     } else if crate::agent::detected(&var) {
         Some("a coding agent")
@@ -309,7 +308,7 @@ fn access_error_with(off: Option<&'static str>, what: &str, e: keyring::Error) -
 /// dialog ([`unattended_from`]), macOS is told to show none for the rest of
 /// the process, so every access, on any thread (an MCP server's tool calls),
 /// runs with them off. `None` too should turning them off fail; the accesses
-/// then run as they always have.
+/// may then show a dialog, as an attended run's do.
 #[cfg(target_os = "macos")]
 fn dialogs_off() -> Option<&'static str> {
     use security_framework::os::macos::keychain::SecKeychain;
@@ -331,9 +330,9 @@ fn dialogs_off() -> Option<&'static str> {
 const DIALOG_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Run one Keychain access. With dialogs off ([`dialogs_off`]) one that needs
-/// a dialog fails at once ([`interaction_refused`]). Otherwise the dialog shows
-/// as before, and an access still waiting after [`DIALOG_NOTICE_AFTER`] says
-/// what it waits on.
+/// a dialog fails at once ([`interaction_refused`]). Otherwise the dialog
+/// shows, and an access still waiting after [`DIALOG_NOTICE_AFTER`] says what
+/// it waits on.
 fn keychain_access<T>(access: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
     if !cfg!(target_os = "macos") || dialogs_off().is_some() {
         return access();
@@ -369,7 +368,7 @@ fn with_notice<T>(
 /// dialogs are off: `errSecInteractionNotAllowed` for a locked keychain,
 /// `errSecAuthFailed` for an item whose access list does not name this binary
 /// (seen on macOS 26). Asked only where dialogs are off ([`access_error`]), so
-/// an authentication failure elsewhere reports as before.
+/// an authentication failure elsewhere reports as its own error.
 #[cfg(target_os = "macos")]
 fn interaction_refused(e: &keyring::Error) -> bool {
     const ERR_SEC_AUTH_FAILED: i32 = -25293;

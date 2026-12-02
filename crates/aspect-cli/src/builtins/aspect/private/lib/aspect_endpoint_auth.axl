@@ -49,7 +49,7 @@ _DEFAULT_PORTS = {
 # and assumes TLS gRPC when the scheme is omitted.
 _DEFAULT_SCHEME = "grpcs"
 
-def can_authenticate(ctx, deployment, required = False) -> bool:
+def can_authenticate(ctx, deployment, required: bool = False) -> bool:
     """Whether this machine holds a credential for `deployment`: its API-token
     variable is set, or someone logged in. Takes anything carrying `name` and
     `api_token_env` — a `DeploymentSummary` or a `DeploymentEndpoints`.
@@ -196,7 +196,8 @@ def resolve_aspect_bearer(ctx, what: str, uri: str = "") -> str:
 
     Returns `"Bearer <jwt>"`, or `""` if the user is not authenticated (never
     logged in, or an expired session that cannot be refreshed). In the
-    unauthenticated case a warning is printed; the caller proceeds without auth.
+    unauthenticated case a warning is printed, unless the Keychain refused the
+    read, whose own warning has spoken; the caller proceeds without auth.
     """
     deployment = ctx.aspect.auth.deployment_for_host(endpoint_host(uri)) if uri else None
 

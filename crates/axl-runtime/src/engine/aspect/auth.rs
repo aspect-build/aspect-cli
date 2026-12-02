@@ -2795,7 +2795,7 @@ fn build_authorize_url(
 }
 
 fn is_remote_session(get: impl Fn(&str) -> Option<String>) -> bool {
-    if !crate::ssh::in_ssh_session(&get) {
+    if !crate::ssh::in_ssh_session(|key| get(key).map(Into::into)) {
         return false;
     }
     let forwarded_display = get("DISPLAY").is_some_and(|display| {
@@ -4335,22 +4335,14 @@ fn deployment_summary_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// Build the summaries for `ctx.aspect.auth.list()`: the built-in Aspect Cloud entry
-/// (`builtin`) plus every configured deployment, each tagged with whether it is
-/// the default and whether a credential is stored under its profile. The account
-/// is always included (the `auth status` task renders it in its own section, logged
-/// in or not); when no configured deployment is the default, Aspect Cloud is the
-/// effective default (matching [`select_deployment`]).
 /// Everything [`summarize_deployment`] needs, read once: the configured
 /// deployments, the selected profile's credentials, and whether any configured
 /// deployment claims the default (which decides whether Aspect Cloud shows as it).
 ///
 /// The credentials are the selected profile's alone — a login held by another
 /// identity is not one this shell can use, so reporting it as logged in would be a
-/// lie.
-/// The deployments, the default profile's credentials and whether any
-/// deployment is a configured default. Where not `required`, a Keychain no one
-/// can let the CLI into reads as no credentials ([`best_effort`]).
+/// lie. Where not `required`, a Keychain no one can let the CLI into reads as no
+/// credentials ([`best_effort`]).
 fn summary_inputs(required: bool) -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
     let deployments = load_deployments()?;
     let creds = best_effort(
@@ -4362,6 +4354,12 @@ fn summary_inputs(required: bool) -> anyhow::Result<(Vec<Deployment>, ProfileCre
     Ok((deployments, creds, any_default))
 }
 
+/// Build the summaries for `ctx.aspect.auth.list()`: the built-in Aspect Cloud entry
+/// (`builtin`) plus every configured deployment, each tagged with whether it is
+/// the default and whether a credential is stored under its profile. The account
+/// is always included (the `auth status` task renders it in its own section, logged
+/// in or not); when no configured deployment is the default, Aspect Cloud is the
+/// effective default (matching [`select_deployment`]).
 fn list_deployment_summaries(required: bool) -> anyhow::Result<Vec<DeploymentSummary>> {
     let (deployments, creds, any_default) = summary_inputs(required)?;
     // Reported here rather than at load: `auth status` is where a user is looking
