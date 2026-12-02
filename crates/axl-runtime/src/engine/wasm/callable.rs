@@ -289,11 +289,8 @@ fn process_pending_host_call<'v>(
         None => Value::new_none(),
     };
 
-    // Get frozen TaskContext from store context (FrozenValue is Copy + 'static)
-    let frozen_ctx = store.data().frozen_context();
-    let ctx_val = frozen_ctx
-        .map(|c| c.to_value())
-        .unwrap_or(Value::new_none());
+    // The `ctx` argument is reserved and always `None`.
+    let ctx_val = Value::new_none();
 
     // Must drop borrows before calling eval_function
     drop(instance);

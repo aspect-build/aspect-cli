@@ -5,7 +5,6 @@ mod memory;
 mod types;
 
 use starlark::environment::GlobalsBuilder;
-use starlark::values::FrozenValue;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 
 use allocative::Allocative;
@@ -20,7 +19,6 @@ use starlark::starlark_simple_value;
 use starlark::values::NoSerialize;
 use starlark::values::ProvidesStaticType;
 use starlark::values::Value;
-use starlark::values::ValueLike;
 use starlark::values::dict::UnpackDictEntries;
 use starlark::values::list::UnpackList;
 use starlark::values::{self, starlark_value};
@@ -44,22 +42,11 @@ pub fn register_wasm_types(globals: &mut GlobalsBuilder) {
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<wasm.Wasm>")]
-pub struct Wasm {
-    /// Frozen TaskContext for passing to host functions. A bare `FrozenValue`
-    /// that does not own its heap; see [`crate::engine::frozen_handler`].
-    #[allocative(skip)]
-    context: Option<FrozenValue>,
-}
+pub struct Wasm;
 
 impl Wasm {
     pub fn new() -> Self {
-        Self { context: None }
-    }
-
-    pub fn with_context(context: FrozenValue) -> Self {
-        Self {
-            context: Some(context),
-        }
+        Self
     }
 }
 
@@ -91,9 +78,10 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     /// * `inherit_stdio` - Whether to inherit stdin/stdout/stderr from the host (default: true)
     /// * `imports` - Host function imports, organized by module name and function name.
     ///   **Important:** a host function must be defined at the top level of a `.axl` file
-    ///   that has finished loading: one loaded from another file, or one of the task's own
-    ///   file when the module is instantiated inside a task. Only such a function is frozen
-    ///   and can be stored in the WASM runtime.
+    ///   that has finished loading: one loaded from another file, or one of the calling
+    ///   file's own when the module is instantiated inside a task or `config`, or a
+    ///   function they call. Only such a function is frozen and can be stored in the WASM
+    ///   runtime.
     ///
     /// # Returns
     ///
@@ -133,7 +121,7 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     ///
     /// Return values are converted back to WASM types. Use tuples for multi-value returns.
     fn instantiate<'v>(
-        this: values::Value<'v>,
+        #[starlark(this)] _this: values::Value<'v>,
         #[starlark(require = pos)] path: values::StringValue,
         #[starlark(require = named, default = UnpackList::default())] args: UnpackList<String>,
         #[starlark(require = named, default = UnpackDictEntries::default())] env: UnpackDictEntries<
@@ -147,12 +135,6 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
             'v,
         >,
     ) -> anyhow::Result<instance::Instance> {
-        // Extract frozen context from the Wasm object
-        let wasm = this
-            .downcast_ref::<Wasm>()
-            .ok_or_else(|| anyhow::anyhow!("expected Wasm"))?;
-        let frozen_context = wasm.context;
-
         let mut wasi = wasmi_wasi::WasiCtxBuilder::new();
 
         if inherit_stdio {
@@ -186,10 +168,10 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
 
         if has_imports {
             // Use host function path with WasmStoreCtx
-            instantiate_with_imports(wasi_ctx, &bytes, imports, frozen_context)
+            instantiate_with_imports(wasi_ctx, &bytes, imports)
         } else {
             // Use simple path (also uses WasmStoreCtx for consistency)
-            instantiate_simple(wasi_ctx, &bytes, frozen_context)
+            instantiate_simple(wasi_ctx, &bytes)
         }
     }
 }
@@ -200,15 +182,12 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
 fn instantiate_simple(
     wasi: wasmi_wasi::WasiCtx,
     bytes: &[u8],
-    frozen_context: Option<FrozenValue>,
 ) -> anyhow::Result<instance::Instance> {
     let mut config = wasmi::Config::default();
     config.compilation_mode(wasmi::CompilationMode::Eager);
     let engine = wasmi::Engine::new(&config);
 
-    // Create store context with frozen TaskContext
-    let mut store_ctx = WasmStoreCtx::new(wasi);
-    store_ctx.set_frozen_context(frozen_context);
+    let store_ctx = WasmStoreCtx::new(wasi);
     let mut store = wasmi::Store::new(&engine, store_ctx);
 
     let module = wasmi::Module::new(store.engine(), bytes)?;
@@ -233,15 +212,12 @@ fn instantiate_with_imports<'v>(
     wasi: wasmi_wasi::WasiCtx,
     bytes: &[u8],
     imports: HostImports<'v>,
-    frozen_context: Option<FrozenValue>,
 ) -> anyhow::Result<instance::Instance> {
     let mut config = wasmi::Config::default();
     config.compilation_mode(wasmi::CompilationMode::Eager);
     let engine = wasmi::Engine::new(&config);
 
-    // Create store context with frozen TaskContext
     let mut store_ctx = WasmStoreCtx::new(wasi);
-    store_ctx.set_frozen_context(frozen_context);
 
     // Collect host function names for linker registration
     let mut func_keys: Vec<(String, String)> = Vec::new();

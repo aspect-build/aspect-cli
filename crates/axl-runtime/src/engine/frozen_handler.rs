@@ -7,11 +7,11 @@
 //! `def` from a file that is still loading to the wrong module.
 //!
 //! A `FrozenValue` does not own its heap, and starlark offers no way to reach
-//! the owner from it. The value lives on the heap of the file that defined it,
-//! so every embedder must keep its `AxlLoader` alive for as long as a server
-//! can dispatch or a wasm instance can call back. The CLI never drops its
-//! loader; the test harness either leaks its loader too or shuts its tokio
-//! runtime down, which waits for running handlers, before dropping it.
+//! the owner from it. The value lives on a heap the loader owns (or is a
+//! static native global), so every embedder must keep its `AxlLoader` alive
+//! for as long as a server can dispatch or a wasm instance can call back. The
+//! CLI never drops its loader; the test harness shuts its tokio runtime down,
+//! which waits for running handlers, before dropping its loader.
 
 use starlark::values::typing::StarlarkCallable;
 use starlark::values::{FrozenValue, UnpackValue, Value};
@@ -21,7 +21,8 @@ use starlark::values::{FrozenValue, UnpackValue, Value};
 ///
 /// Frozen means a function defined at the top level of a `.axl` file that
 /// has finished loading, or a native global. Where the caller is does not
-/// matter: a task, `config`, or the top level of another file.
+/// matter: a task, `config`, a function they call, or the top level of a file
+/// that loads the handler.
 pub fn require_frozen_handler(what: &str, value: Value<'_>) -> anyhow::Result<FrozenValue> {
     if <StarlarkCallable as UnpackValue>::unpack_value_opt(value).is_none() {
         anyhow::bail!(
@@ -32,9 +33,10 @@ pub fn require_frozen_handler(what: &str, value: Value<'_>) -> anyhow::Result<Fr
     value.unpack_frozen().ok_or_else(|| {
         anyhow::anyhow!(
             "{what} must be a function defined at the top level of a .axl file that has \
-             finished loading. Pass it from inside a task, or a function it calls, or load \
-             it from another file. A def, lambda or partial created inside a function is \
-             refused, and so is any function while the file that defines it is still loading."
+             finished loading. Pass it from inside a task or `config`, or a function they \
+             call, or load it from another file. A def, lambda or partial created inside a \
+             function is refused, and so is any function while the file that defines it is \
+             still loading."
         )
     })
 }

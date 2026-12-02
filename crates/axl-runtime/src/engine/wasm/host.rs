@@ -46,16 +46,13 @@ pub struct PendingHostCall {
 /// All fields are `'static` - no lifetime parameters needed.
 /// This is the data type used for `wasmi::Store<WasmStoreCtx>`.
 ///
-/// Host functions and the frozen context are bare `FrozenValue`s that do not
-/// own their heaps; the loader keeps those alive (see
-/// [`crate::engine::frozen_handler`]).
+/// Host functions are bare `FrozenValue`s that do not own their heaps; the
+/// loader keeps those alive (see [`crate::engine::frozen_handler`]).
 pub struct WasmStoreCtx {
     /// WASI context for system calls
     pub wasi: WasiCtx,
     /// Host functions indexed by (module, name)
     pub host_funcs: HashMap<(String, String), FrozenValue>,
-    /// Frozen TaskContext for host function access
-    pub frozen_context: Option<FrozenValue>,
     /// Pending host function call for trampoline pattern
     pub pending_call: Option<PendingHostCall>,
 }
@@ -66,19 +63,8 @@ impl WasmStoreCtx {
         Self {
             wasi,
             host_funcs: HashMap::new(),
-            frozen_context: None,
             pending_call: None,
         }
-    }
-
-    /// Set the frozen TaskContext.
-    pub fn set_frozen_context(&mut self, context: Option<FrozenValue>) {
-        self.frozen_context = context;
-    }
-
-    /// Get the frozen TaskContext value (if set).
-    pub fn frozen_context(&self) -> Option<FrozenValue> {
-        self.frozen_context
     }
 
     /// Register a host function.
