@@ -1,4 +1,4 @@
-"""The protos Gazelle's proto language resolves without the index: its `proto.csv`, proto import to `proto_library` label."""
+"""The protos Gazelle's proto language resolves without the index, from its `proto.csv`: the `proto_library` of each well-known proto, and the Go package Go's resolution finds for it."""
 
 KNOWN_IMPORTS = {
     "google/protobuf/any.proto": "@protobuf//:any_proto",
@@ -14,4 +14,21 @@ KNOWN_IMPORTS = {
     "google/protobuf/timestamp.proto": "@protobuf//:timestamp_proto",
     "google/protobuf/type.proto": "@protobuf//:type_proto",
     "google/protobuf/wrappers.proto": "@protobuf//:wrappers_proto",
+}
+
+# Gazelle's `knownProtoImports`.
+KNOWN_GO_IMPORTS = {
+    "google/protobuf/any.proto": "@com_github_golang_protobuf//ptypes/any",
+    "google/protobuf/api.proto": "@org_golang_google_genproto//protobuf/api",
+    "google/protobuf/compiler/plugin.proto": "@com_github_golang_protobuf//protoc-gen-go/plugin",
+    "google/protobuf/descriptor.proto": "@com_github_golang_protobuf//protoc-gen-go/descriptor",
+    "google/protobuf/duration.proto": "@com_github_golang_protobuf//ptypes/duration",
+    "google/protobuf/empty.proto": "@com_github_golang_protobuf//ptypes/empty",
+    "google/protobuf/go_features.proto": "@org_golang_google_protobuf//types/gofeaturespb",
+    "google/protobuf/field_mask.proto": "@org_golang_google_genproto//protobuf/field_mask",
+    "google/protobuf/source_context.proto": "@org_golang_google_genproto//protobuf/source_context",
+    "google/protobuf/struct.proto": "@com_github_golang_protobuf//ptypes/struct",
+    "google/protobuf/timestamp.proto": "@com_github_golang_protobuf//ptypes/timestamp",
+    "google/protobuf/type.proto": "@org_golang_google_genproto//protobuf/ptype",
+    "google/protobuf/wrappers.proto": "@com_github_golang_protobuf//ptypes/wrappers",
 }

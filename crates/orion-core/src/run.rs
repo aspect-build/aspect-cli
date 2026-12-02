@@ -131,8 +131,8 @@ impl Event {
 
 /// The events of what a callback of language `lang` (None for the driver)
 /// said: prints as they are, `info` reports as log lines and warnings and
-/// errors with their severity, each after the absolute path of the file it
-/// is about.
+/// errors with their severity, each after the absolute path of the file or
+/// directory it is about (`""` is the repository root).
 fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
     messages.into_iter().map(|m| match m {
         Message::Print(t) => Event::Print(t),
@@ -142,6 +142,7 @@ fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
             path,
         } => {
             let text = match path {
+                Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
                 Some(p) => format!("{}: {message}", root.join(p).display()),
                 None => message,
             };
