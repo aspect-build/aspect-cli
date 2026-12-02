@@ -38,10 +38,10 @@ def read_module_sum_facts(module_ctx):
         A dict mapping (importpath, version) tuples to sums like "h1:...".
     """
     facts = getattr(module_ctx, "facts", None)
-    if not facts: return {}
-    module_sum_facts = facts.get(_MODULE_SUMS_FACTS_KEY)
-    if not module_sum_facts:
+    if not facts:
         return {}
+    module_sum_facts = facts.get(_MODULE_SUMS_FACTS_KEY)
+    if not module_sum_facts: return {}
     return {
         (e["importpath"], e["version"]): e["sum"]
         for e in module_sum_facts

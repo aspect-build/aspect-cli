@@ -1,0 +1,14 @@
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
+npm_package(
+    name = "pkg",
+    srcs = [
+        # keep sorted
+        "package.json",
+        ":dist/bundle.js",
+        SOME[0],
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+T = "%s-%d" % ("x", 1)

@@ -1,10 +1,17 @@
+    
+
+
+    
+    
 
 
     
     
-
-    
+y: int
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")    # c0
+z: typing.Mapping[str, typing.Sequence[int]] = {}
+
+
 
 
     
@@ -12,9 +19,7 @@ ts_project(
     name = "b1",
 
 
-    srcs = [  # c128
-"lib-b1.ts"] + glob  # note
-([  # 
-"*.h"]  # note
-),
+    srcs = ["lib-b1.ts"] + glob([  # c224
+  # 
+"*.h"]),
 )

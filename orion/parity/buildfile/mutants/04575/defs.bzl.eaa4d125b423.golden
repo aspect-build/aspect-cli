@@ -1,0 +1,13 @@
+type T = Callable[
+    [
+        int,
+        str,
+    ],  # note
+    int
+]
+"""
+Doc string
+"""
+
+def asdf():
+    pass

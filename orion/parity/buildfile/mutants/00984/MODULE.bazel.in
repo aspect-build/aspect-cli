@@ -1,6 +1,0 @@
- 
-bazel_dep(name = "rules_license",  # c34
-            version   =   "1.0.0")
-bazel_dep(version = "0.0.5", name = "package_metadata"    # keep
-# 
-)

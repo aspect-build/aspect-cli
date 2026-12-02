@@ -1,0 +1,23 @@
+opt_filegroup, _ = with_cfg(native.filegroup).set("compilation_mode", "opt").build()
+
+# Rebuilds everything in the graph — including third-party crates such as
+# starlark — with debug assertions on. `rustc_flags` on a single `rust_binary`
+# only reaches that crate, so a flag set there would leave `debug_assert!` off
+# in every dependency, which is where most of the interesting checks live
+# (starlark's arena bounds checks in particular). A transition on the global
+# rules_rust setting is what applies through the dependency graph.
+debug_assertions_filegroup, _debug_assertions_cfg = (
+    with_cfg(native.filegroup)
+        .extend(Label("@rules_rust//rust/settings:extra_rustc_flags"), select({ ":opt": ["-Cdebug-assertions=y"], "//conditions:default": ["-Cdebug-assertions=y"]}))
+        .build()
+)
+
+TARGET_TRIPLES = [
+    ("x86_64-unknown-linux-musl", "linux_x86_64_musl"),
+    ("aarch64-unknown-linux-musl", "linux_aarch64_musl"),
+    ("x86_64-apple-darwin", "macos_x86_64"),
+    ("aarch64-apple-darwin", "macos_aarch64"),
+]
+
+# Map a Rust naming scheme to a custom name.
+TARGET_NAMING_SCHEME = {}

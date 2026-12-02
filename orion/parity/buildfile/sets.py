@@ -3,18 +3,23 @@ sources, building and running the buildtools oracle, and reading and writing set
 manifests.
 
 A set is a directory of cases. Case `<name>` is the input `<name>.in`; the file
-name in `<name>` picks the parser, as `build.Parse` picks it. Its `manifest.tsv`
-has one row per case and buildtools commit:
+name in `<name>` picks the parser, as `build.Parse` of each commit picks it. Its
+`manifest.tsv` has rows of the form
 
     case  expect  buildtools  seed  kinds
 
 - `expect` is `golden` when `build.Format` changes the input, whose output is then
   `<name>.golden` (default commit) or `<name>.<commit>.golden` (other commits,
-  12-digit commit), or `unchanged` when it leaves the input as it is, in which
-  case no golden is stored.
+  12-digit commit), `unchanged` when it leaves the input as it is, in which case
+  no golden is stored, or `error` when the input does not parse.
 - `buildtools` is the module version of the buildtools commit that settled it.
 - `seed` and `kinds` are the mutator's per-case seed and its comma-separated
   mutation kinds, or `-` for a case that is not a mutant.
+
+Every case has a row for the default commit and is settled at both commits; it
+has a row for eaa4d125b423 only where that commit's result differs from the
+default commit's (see `outcomes`), so a case without one formats the same at
+both. At least one commit parses every case.
 
 Every script here runs under `python3 -I`, which keeps this directory off
 `sys.path`; they add it themselves to import this module. Only these scripts run
@@ -128,21 +133,45 @@ def write_manifest(set_dir, rows, header=""):
             f.write("\t".join([r["case"], r["expect"], r["buildtools"], r["seed"], r["kinds"]]) + "\n")
 
 
+def outcomes(results):
+    """The results of a case to store, given commit -> output bytes (None for a
+    syntax error) at every commit: the default commit's, and another commit's
+    where it differs. None if no commit parses the case."""
+    if all(results[c] is None for c in COMMITS):
+        return None
+    out = {DEFAULT_COMMIT: results[DEFAULT_COMMIT]}
+    for c in COMMITS:
+        if results[c] != results[DEFAULT_COMMIT]:
+            out[c] = results[c]
+    return out
+
+
 def store_case(set_dir, name, data, settled):
-    """Writes input `data` of case `name` and its goldens, given commit -> output,
-    and returns its manifest rows (without seed and kinds)."""
+    """Writes input `data` of case `name` and its goldens, given commit -> output
+    (None for a syntax error, see `outcomes`), and returns its manifest rows
+    (without seed and kinds)."""
     path = os.path.join(set_dir, name + ".in")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(data)
     rows = []
     for commit, out in sorted(settled.items()):
-        expect = "unchanged" if out == data else "golden"
-        if expect == "golden":
+        if out is None:
+            expect = "error"
+        elif out == data:
+            expect = "unchanged"
+        else:
+            expect = "golden"
             with open(golden_path(set_dir, name, commit), "wb") as f:
                 f.write(out)
         rows.append({"case": name, "expect": expect, "buildtools": buildtools_version(commit)})
     return rows
+
+
+def settle_all(work, cases):
+    """Settles (name, input path) cases at every commit: commit -> name -> output
+    bytes, or None for an input that does not parse."""
+    return {c: settle(build_buildfmt(work, c), cases) for c in COMMITS}
 
 
 def reset_dir(path):

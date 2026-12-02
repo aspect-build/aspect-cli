@@ -12,7 +12,6 @@
 # toolchain, and @rules_rs//rs/platforms/constraints:musl selects the musl Rust
 # toolchain (rules_rs's linux_libc setting defaults to glibc, so musl must be
 # opted into explicitly or rustc builds the parser against the glibc std).
-# buildifier: leave-alone
 [
     platform(
         name =  #
@@ -36,11 +35,8 @@
     platform(
         name = "darwin_%s" % cpu,
         parents = ["@rules_go//go/toolchain:darwin_%s_cgo" % cpu],
-        visibility =  # c1551
-            select({
-                "//conditions:default": ["//visibility:public"],
-                ":other": ["//visibility:public"],
-            }),
+        visibility =  # c1525
+            ["//visibility:pub\214lic"],
     )
     for cpu in [
         "amd64",

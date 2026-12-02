@@ -1,0 +1,9 @@
+ts_project(
+    name = "mix_tests",
+    testonly = True,
+    srcs = [
+        "a.mock.ts",  # note
+        """a.spec.ts""",
+    ],  # c4
+    deps = [":mix"],
+)  # keep

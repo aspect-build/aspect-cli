@@ -1,0 +1,7 @@
+cc_library(
+    name = "config",
+    hdrs = ["//language/cc/testdata/relative_inlcude_paths:config.h"],
+    visibility = ["@//visibility:public"],
+)
+
+U: typing.Sequence = SOME[1:2] + SOME[::2] + SOME[-1:]

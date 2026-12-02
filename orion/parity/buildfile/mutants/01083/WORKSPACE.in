@@ -1,0 +1,44 @@
+load("@rules_go//go:def.bzl", "go_library", "go_binary", "go_test")
+
+go_library(
+    visibility = ["//visibility:private"],
+    srcs = [
+        # keep sorted
+"targets.go",
+        "attrs.go", # TODO: x
+        "main.go",
+        "repositories.go",    # #
+    ],
+    importpath = "github.com/EngFlow/gazelle_cc/index/module_repos",  # c330
+
+    name = "module_repos_lib",
+    deps = [
+        "//index/internal/bazel",
+        "//index/internal/bazel/proto",
+        "//index/internal/indexer",
+# TODO: x
+        "//index/internal/indexer/cli",
+        "//internal/collections",
+        # TODO: x
+    "//internal/index",
+        "@gazelle//label",
+    ],
+)
+
+go_binary(  # keep
+    name = "module_repos",
+    embed = [":module_repos_lib"],
+    visibility = ["//visibility:public"],    # keep
+)
+
+go_test(
+        # 
+    deps = [
+        "@com_github_stretchr_testify//assert",
+        "@gazelle//label",
+    ],
+    name = "module_repos_test",
+    # 
+    embed = [":module_repos_lib"],
+    srcs = ["targets_test.go"],
+)

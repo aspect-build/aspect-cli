@@ -1,0 +1,36 @@
+cc_library(
+    name =
+        "library_private",
+    hdrs = glob(
+        include = [
+            # TODO: x
+            "include/private/*.h",
+        ],
+        # TODO: x
+        exclude = ["include/**/excluded_*.h"],
+    ),
+)
+
+y: int
+
+z: typing.Mapping[
+    str,  # TODO: x
+    typing.Sequence[
+        int
+    ]
+] = {}
+
+type R = struct[
+    # #
+    {
+        "name": str,
+        "data": Sequence[
+            #
+            int
+        ] | None,
+    },
+    ...
+]
+
+# #
+# keep

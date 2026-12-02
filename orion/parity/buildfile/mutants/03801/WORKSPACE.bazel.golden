@@ -1,0 +1,6 @@
+# TODO: x
+workspace(
+    name = r"jest-targets",
+)
+
+# note

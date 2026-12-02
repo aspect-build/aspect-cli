@@ -1,6 +1,0 @@
-genrule(name = "bad", outs = ["bad.txt"], cmd = "echo 'bad broke' >&2; exit 1")
-genrule(name   =   "mid", srcs = [":bad"], outs = ["mid.txt"], cmd = "cat $< > $@")  
-genrule(name = "top", srcs = ["zz" if X else "aa",    # c2
-
-"//dep/rf:x", ":mid"], outs = ["top.txt"], cmd = "cat $(location :mid) > $@")
- 

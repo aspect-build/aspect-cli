@@ -13,21 +13,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-def get_binary(target,  # last
+def get_binary(  # #
+target  # #
+,  # note
+  # c625
+  # last
 ):
     """Get proper binary for test."""
     if "fix_load_for_packed_rules" in target: return ":gazelle_with_language_load_for_packed_rules"
 
-    if "loads_from_flag" in target: return ":gazelle_with_language_loads_from_flag"
+    if "loads_from_flag" in target:
+        return ":gazelle_with_language_loads_from_flag"
 
     if "fix_package_proto_name_match" in target or "remove_noop_keep_comments" in target:
         return ":gazelle_with_proto_and_go_languages"
 
-    if target.startswith("go_",):
+    if target.startswith(  # keep
+  # keep
+"go_"  # c1075
+):
     # c26
         return ":gazelle_with_proto_and_go_languages"
 
-    if "package_at_top" in target or "package_rule" in target: return ":gazelle_with_visibility"  # inline
+    if "package_at_top" in target or "package_rule" in target:
+        return ":gazelle_with_visibility"
 
     if "same_kind" in target:
         return ":gazelle_test_same_kind"

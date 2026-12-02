@@ -1,18 +1,19 @@
-V = not A and (B or C) and D in E and F not in G
+filegroup(
+
+    name = "all-files",
+    srcs = [
+
+        'c.tx\164',
+
+    
+
+
+        """b.txt"""  # keep,
+    ],
+)
 x = -1 + +2 - ~3
 
-  # TODO: x
-filegroup(
-    name = "all-files",
-
-    srcs = [
-        
-        """//x:""" + NAME,
-
-"b.txt",
-        'c.tx\164'
-    ],
-    
-    # #
-  # TODO: x
-)
+type T = Callable[[
+    int,
+    str,
+], int]

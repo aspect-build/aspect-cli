@@ -1,0 +1,16 @@
+filegroup(
+    srcs = [  # c23
+
+        "//x:" + NAME,    # 
+
+"main_test.go",
+ "main.go",
+        "BUILD.bazel"  # c103
+,
+    ],
+    testonly =  # keep
+ True,
+    visibility = ["//visibility:public"],    # c9
+    name = "all_files"  # TODO: x
+,
+)

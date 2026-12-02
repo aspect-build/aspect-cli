@@ -1,0 +1,11 @@
+call(
+    1,
+    *ARGS,
+    **KWARGS
+)
+"""Provides gazelle_cc dependenices for `WORKSPACE` mode."""
+
+v: (int, str,) = (1, "a") # TODO: x
+
+
+    

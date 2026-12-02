@@ -11,10 +11,10 @@ set, and writes it to `corpus/` and `mutants/` next to this script (unless
 `--no-write`).
 
 A case's features come from `crates/bazel-starlark/examples/corpus_features.rs`,
-built with `-C instrument-coverage` (and branch coverage) in `<work>/cov`: its
-file type, node kinds in context, comment slots, printer and rewrite decisions,
-and every coverage counter of starlark-cst and bazel-starlark that formatting it
-increments. Mutants add `kind <file name> <mutation kind>`, so every mutation kind
+built with `-C instrument-coverage` (and branch coverage) in `<work>/cov`, which
+formats it at both buildtools commits: its file type, node kinds in context,
+comment slots, printer and rewrite decisions at each commit, and every coverage
+counter of starlark-cst and bazel-starlark that formatting it increments. Mutants add `kind <file name> <mutation kind>`, so every mutation kind
 stays represented for every file name it was applied to, and `eaa4 <file name>
 <mutation kind>` for cases whose eaa4d125b423 output differs from the default
 commit's. The cover is greedy: repeatedly the case adding the most uncovered features, ties
@@ -197,7 +197,7 @@ def write_set(full_dir, out_dir, keep):
             dst = os.path.join(out_dir, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(os.path.join(full_dir, rel), dst)
-    header += "# Selected by select.py from the full set; see sets.py.\n"
+    header += "# Selected by minimise.py from the full set; see sets.py.\n"
     sets.write_manifest(out_dir, rows, header)
 
 

@@ -1,0 +1,33 @@
+load(
+    "@bazel_gazelle_is_bazel_module//:defs.bzl",
+    "GAZELLE_IS_BAZEL_MODULE",
+)
+load(
+    "@bazel_skylib//lib:shell.bzl",
+    "shell",
+)
+load(
+    "//internal:gazelle_binary.bzl",
+    _gazelle_binary = "gazelle_binary",
+)
+load(
+    "//internal:overlay_repository.bzl",
+    _git_repository = "git_repository",
+    _http_archive = "http_archive",
+)
+load(
+    "//internal/generationtest:generationtest.bzl",
+    _gazelle_generation_test = "gazelle_generation_test",
+)
+
+def _gazelle_kwargs_prepare(name, kwargs):  # last
+    if "args" in kwargs:  # #
+        # The args attribute has special meaning for executable rules, but we
+        # always want extra_args here instead.
+        if "extra_args" in kwargs:
+            fail("{}: both args and extra_args were provided".format(name))
+        kwargs["extra_args"] = kwargs["args"]
+        kwargs.pop("args")
+
+    visibility = kwargs.pop("visibility", None)
+    return name + "-runner", visibility

@@ -8,10 +8,10 @@ its Starlark files by name (see `is_starlark`), skipping `.git`, `vendor`,
 `node_modules` and `bazel-*` directories, symlinks, files over 64 KiB and files
 that are not UTF-8, keeps only the first file by path among files with identical
 contents and the same file type, settles every file with the buildtools oracle at
-the default commit, drops files it cannot parse, and writes the set to `<out>`
+both commits, drops files neither commit parses, and writes the set to `<out>`
 (default `<work>/full/corpus`) with its manifest (see sets.py).
 
-The committed `corpus/` is the subset of this set that `select.py` keeps; this
+The committed `corpus/` is the subset of this set that `minimise.py` keeps; this
 script reproduces the full set it was chosen from.
 """
 
@@ -123,20 +123,21 @@ def main():
             seen.add((data, file_type(rel)))
             files.append((key + "/" + rel, os.path.join(root, rel), data))
 
-    binary = sets.build_buildfmt(args.work, sets.DEFAULT_COMMIT)
-    settled = sets.settle(binary, [(name, path) for name, path, _ in files])
+    settled = sets.settle_all(args.work, [(name, path) for name, path, _ in files])
     sets.reset_dir(out)
     rows = []
-    dropped = 0
+    kept = dropped = 0
     for name, _, data in files:
-        if settled[name] is None:
+        outs = sets.outcomes({c: settled[c][name] for c in sets.COMMITS})
+        if outs is None:
             dropped += 1
             continue
-        for row in sets.store_case(out, name, data, {sets.DEFAULT_COMMIT: settled[name]}):
+        kept += 1
+        for row in sets.store_case(out, name, data, outs):
             row.update(seed="-", kinds="-")
             rows.append(row)
     sets.write_manifest(out, rows)
-    print("imported %d cases into %s (%d did not parse)" % (len(rows), out, dropped))
+    print("imported %d cases (%d rows) into %s (%d did not parse)" % (kept, len(rows), out, dropped))
 
 
 if __name__ == "__main__":

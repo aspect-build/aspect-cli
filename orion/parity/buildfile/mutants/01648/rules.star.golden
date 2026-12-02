@@ -6,14 +6,12 @@
 # #
 
 ts_project(
-    # #
     # c276
     name = "e2e_tests",
     testonly = True,
     # TODO: x
     srcs = [
         #
-        SOME[0],
         "r.ts",  # TODO: x
 
         # keep
@@ -21,8 +19,7 @@ ts_project(
         # c18
 
         # TODO: x
-        "a.ts",
-        SOME_LIST,  # TODO: x
+        "a.ts",  # keep, SOME_LIST  # TODO: x
     ],
 )
 

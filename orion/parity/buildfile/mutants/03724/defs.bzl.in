@@ -1,0 +1,8 @@
+def g[T, U](a: T, *args: U, b: (int) = 1, **kwargs: dict[str, U]) -> T | None:
+    return a
+"""
+Doc string
+"""
+
+def func():
+    pass

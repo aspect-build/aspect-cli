@@ -1,0 +1,26 @@
+L = ["b", "a"] + [  # tail
+    "d",
+    "c",
+]
+call(
+
+    1,
+	*ARGS,
+ **KWARGS
+)
+
+# gazelle:lang go,proto
+
+go_library(
+    name = "go_default_library",
+    srcs =
+     ["//tests/go_config_lang/baz:baz.go"] + ["//tests/go_config_lang/baz:baz.go"],
+	importpath =
+         "root/baz",
+    visibility = select({ "@platforms//os:linux": ["@//visibility:public"], "//conditions:default": ["@//visibility:public"]}),
+)
+type T = Callable[[
+    int,
+	str,
+]
+  , int]

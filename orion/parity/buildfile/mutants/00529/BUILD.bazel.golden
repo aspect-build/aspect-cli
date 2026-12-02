@@ -1,0 +1,12 @@
+postcss(
+    name = "css",
+    srcs = [
+        # #
+        "a.css",  #
+    ] + ["a.css"],  # keep
+    config = "//:postcss_config",
+)
+
+for x in y:
+    pass
+# after a one-line for

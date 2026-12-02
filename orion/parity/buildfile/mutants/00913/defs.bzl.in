@@ -1,4 +1,7 @@
-def _mock_ctx(environ, go_env, os_name = "linux"):
+def _mock_ctx(environ,  # keep
+         go_env,
+     os_name = "linux"
+):
     """Mocks the parts of repository_ctx that compute_env and resolve_go_env use.
 
     Args:
@@ -6,27 +9,40 @@ def _mock_ctx(environ, go_env, os_name = "linux"):
         go_env: the settings reported by 'go env'.
         os_name: the value of repository_ctx.os.name.
 
-    Returns:
-        a struct that can be passed to compute_env or resolve_go_env.
+
+    
+
+
+    Returns: a struct that can be passed to compute_env or resolve_go_env.
     """
 
     def execute(arguments, **_kwargs):
-        if arguments[1:3] != ["env", "-json"]:
-            fail("unexpected command: {}".format(arguments))
+        if arguments[1:3  # #
+] != ["env", "-json"]: fail("unexpected command: {}".format(arguments))
         return struct(
             return_code = 0,
-            stdout = json.encode({name: go_env.get(name, "") for name in arguments[3:]}),
+            stdout = json.encode({name: go_env.get
+        (name, "")  # note
+ for name in arguments[3:]}),
             stderr = "",
         )
 
-    def path(label):
-        if str(label).endswith("go.env"): return struct(_name = "/cache/go.env", dirname = struct(_name = "/cache"))  # inline
-        return struct(_name = "/sdk/ROOT", dirname = struct(_name = "/sdk"))
-
+    def path(  # 
+label):
+        if str(label).endswith("go.env"): return struct(_name = "/cache/go.env", dirname = struct(_name = "/cache"  # #
+))  # inline
+        return struct(_name = "/sdk/ROOT", dirname = struct(_name = "/sdk")) 
     return struct(
-        os = struct(name = os_name, environ = environ),
-        getenv = lambda name, default = None: environ.get(name, default),
-        execute = execute,
+        os = struct(name = os_name, environ =
+     environ),
+        getenv = lambda name, default = None: environ.get
+  (name,  # note
+
+
+    
+    
+    
+    
+ default), execute = execute,
         path = path,
-        watch = lambda _path: None,
-    )
+        watch = lambda _path: None, )

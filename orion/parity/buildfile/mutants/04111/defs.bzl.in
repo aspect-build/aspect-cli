@@ -1,6 +1,0 @@
-def _check_execute(ctx, arguments, message):
-# #
-# keep
-    res = ctx.execute(arguments)
-	if res.return_code != 0: fail(message + "\n" + res.stdout + res.stderr  # c163
-)

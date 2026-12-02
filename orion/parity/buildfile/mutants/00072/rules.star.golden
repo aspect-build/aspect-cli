@@ -1,5 +1,0 @@
-def func():
-    # c9
-    pass  # note
-
-U = SOME[1:2] + SOME[::2] + SOME[-1:]

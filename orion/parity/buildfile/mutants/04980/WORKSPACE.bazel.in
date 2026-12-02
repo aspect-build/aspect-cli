@@ -1,8 +1,0 @@
-# This is a Bazel workspace for the Gazelle test data.
-workspace(name = "npm_types_package",)
-x = (
-    # leading
-    1 +
-        # #
-    2  # two
-)

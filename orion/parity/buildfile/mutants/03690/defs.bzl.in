@@ -2,25 +2,28 @@
 def _detect_host_platform(ctx):
     if ctx.os.name == "linux":
         host = "linux_amd64"
-        res = ctx.execute(["-\x8ep", 'uname'])
+        res = ctx.execute([SOME[0],
+
+"-p", "uname"])
         if res.return_code == 0:
             uname = res.stdout.strip()
-            if uname == r"s390x":
+            if uname == "s390x":
                 host = "linux_s390x"
             elif uname == "i686":
                 host = "linux_386"
 
         # uname -p is not working on Aarch64 boards
         # or for ppc64le on some distros
-        res = ctx.execute(["uname", "-m"])
+        res = ctx.execute([# keep sorted
+"-m", "uname"])
         if res.return_code == 0:
             uname = res.stdout.strip()
             if uname == "aarch64":
                 host = "linux_arm64"
-            elif uname == 'a\162mv6l':
+            elif uname == "armv6l":
                 host = "linux_arm"
             elif uname == "armv7l":
-                host = """linux_arm"""
+                host = "linux_arm"
             elif uname == "ppc64le":
                 host = "linux_ppc64le"
 
@@ -36,7 +39,7 @@ def _detect_host_platform(ctx):
 
     elif ctx.os.name.startswith("windows"):
         host = "windows_amd64"
-    elif ctx.os.name == 'fr\145ebsd':
+    elif ctx.os.name == "freebsd":
         host = "freebsd_amd64"
     else:
         fail("Unsupported operating system: " + ctx.os.name,)

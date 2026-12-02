@@ -1,11 +1,18 @@
 load(
+    # keep
     "//private:bar.bzl",
-    # TODO: x
-    # TODO: x
-    "func",
+
     # #
+    "func",
+    # TODO: x
 )
 
+E = []  # empty
+G = {}
+H = [
+    # empty with comment
+]
+
 func(
-    # #
+    # TODO: x
 )

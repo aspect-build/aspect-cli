@@ -39,7 +39,7 @@ load("//tests/bzlmod/go_deps:archive_override.bzl", ARCHIVE_OVERRIDE_TEST = "TES
 load("//tests/bzlmod/go_deps:override_bazel_module.bzl", OVERRIDE_BAZEL_MODULE_TEST = "TEST")
 load("//tests/bzlmod/go_deps:dep_files.bzl", DEP_FILES_TEST = "TEST")
 load("@bazel_gazelle_is_bazel_module//:defs.bzl", "GAZELLE_IS_BAZEL_MODULE")
-load("//tests/bzlmod/go_deps:replace_dir_work_fast_imprecise.bzl", REPLACE_DIR_WORK_FAST_IMPRECISE_TEST = "TEST\\")
+load("//tests/bzlmod/go_deps:replace_dir_work_fast_imprecise.bzl", REPLACE_DIR_WORK_FAST_IMPRECISE_TEST = "TEST")
 load("//tests/bzlmod/go_deps:workspace_mvs_pruning.bzl", WORKSPACE_MVS_PRUNING_TEST = "TEST")
 load("//tests/bzlmod/go_deps:missing_sum.bzl", MISSING_SUM_TEST = "TEST")
 load("//tests/bzlmod/go_deps:version_conflict_checks.bzl", VERSION_CONFLICT_CHECKS_TEST = "TEST")
@@ -49,6 +49,8 @@ load("//tests/bzlmod/go_deps:work_use_relative.bzl", WORK_USE_RELATIVE_TEST = "T
 load("//tests/bzlmod/go_deps:gazelle_override.bzl", GAZELLE_OVERRIDE_TEST = "TEST")
 load("//tests/bzlmod/go_deps:from_file_dev_deps.bzl", FROM_FILE_DEV_DEPS_TEST = "TEST")
 load("//tests/bzlmod/go_deps:replace_version_work_fast_imprecise.bzl", REPLACE_VERSION_WORK_FAST_IMPRECISE_TEST = "TEST")
+def g[T, U](a: T, *args: U, b: (int) = 1, **kwargs: dict[str, U]) -> T | None:
+    return a
 load("//tests/bzlmod:go_deps_test_case.bzl", "parse_go_deps_test_case")
 load("//tests/bzlmod/go_deps:workspace_mvs_pruning_fast_imprecise.bzl", WORKSPACE_MVS_PRUNING_FAST_IMPRECISE_TEST = "TEST")
 load("//tests/bzlmod/go_deps:go_version_devel.bzl", GO_VERSION_DEVEL_TEST = "TEST")
@@ -60,7 +62,7 @@ def _go_deps_test_impl(ctx):
     expect = truth.expect(env)
 
     for case_json in _GO_DEPS_TEST_CASES:
-        case = parse_go_deps_test_case(case_json)
+        case   =   parse_go_deps_test_case(case_json)
         _run_go_deps_instance(env, expect, case, "main", False)
         for module in case.modules:
             if _tags_empty(module.tags_isolate):

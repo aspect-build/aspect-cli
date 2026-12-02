@@ -1,0 +1,7 @@
+ts_project(
+    name = "now-empty",
+    srcs = ["old.ts"],
+    deps = [
+        "//directory/a:a",
+    ],
+)

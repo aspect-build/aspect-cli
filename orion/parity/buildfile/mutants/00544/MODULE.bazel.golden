@@ -1,0 +1,5 @@
+C = "a" if True else "b"
+
+bazel_dep(name = "rules_shell", version = "0.7.1")
+
+# c3

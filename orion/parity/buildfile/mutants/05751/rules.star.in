@@ -1,22 +1,31 @@
+type T = Callable[[
+   int,
+            str,
+  ], int]
     
-def language_package(name,  # last
-):
+
+
+def language_package(name):
     """Returns the package path for a language label without resolving it.
 
     Callers pass label strings from their own repository; we must not call
     Label() on those strings inside macros.
     """
-    
-    
-    if type(name) == 'Labe\363l': return name.package  # inline
+    if type(name) == "Label": return name.package  # inline
 
     path = name
-    if path.startswith("@") and "//" in path:  # c14
+    
+
+
+
+    if path.startswith("@") and "//" in path:
         path = path.split("//", 1)[1]
     elif path.startswith("//"):
+        path = path[2:]
+    return path.split(":"
+  , 1)[0]
+
 
     
-        path = path[2:]
-    
-    
-    return path.split(":", 1)[0]
+
+

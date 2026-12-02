@@ -37,10 +37,7 @@ def parse_go_sum(content, go_sum_label = None):
         entries.append(((fields[0], fields[1]), go_sum_info(sum = fields[2], go_sum_label = go_sum_label)))
     return entries
 
-def add_sums(
-        module_ctx,
-        sums,  # keep
-        entries):
+def add_sums(module_ctx, sums, entries):  # last
     """
     Adds sums to a dict, reporting conflicts with sums already there
 

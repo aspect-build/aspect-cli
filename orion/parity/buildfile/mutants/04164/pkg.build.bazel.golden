@@ -10,12 +10,12 @@ load("//tests:tools.bzl", "get_binary")
 [
     gazelle_generation_test(
         # Name the test the path to the directory containing the WORKSPACE file.
-        name = test_dir,
         gazelle_binary = get_binary(test_dir),
+        name = test_dir,
         # This is a noop as the default is False. However, it does confirm that
         # gazelle_generation_test accepts setting common test attributes.
         local = False,
-        test_data = glob(include = select({":opt": [test_dir + "/**"], "//conditions:default": [test_dir + "/**"]})),
+        test_data = glob(include = [test_dir + "/**"]),
     )
     for test_dir in sets.to_list(test_dirs)
     if not test_dir.endswith("_v2")

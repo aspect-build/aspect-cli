@@ -1,0 +1,5 @@
+bazel_dep(
+    dev_dependency = True, name = "protobuf",
+)
+        # c2
+        # 

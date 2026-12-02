@@ -1,5 +1,0 @@
-"""
-Aspect enhanced Gazelle
-"""
-x += ["c", "b"]
-x |= Y

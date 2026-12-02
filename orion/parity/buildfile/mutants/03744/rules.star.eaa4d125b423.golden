@@ -1,0 +1,13 @@
+filegroup(
+    name = "all-files",
+    srcs = [
+        "c.txt",
+        """b.txt""",  # keep,
+    ],
+)
+x = -1 + +2 - ~3
+
+type T = Callable[[
+    int,
+    str,
+], int]

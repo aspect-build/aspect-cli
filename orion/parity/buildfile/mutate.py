@@ -17,7 +17,9 @@ Starlark), and applies mutations that undo what the formatter does:
   quoting and escapes (including bytes that are not UTF-8), trailing commas,
   `+`-concatenated lists, `select()`, `bazel_dep` and `use_repo` order, comments
   that stop or force sorting, non-string list elements, comments in `def`
-  headers and one-line blocks;
+  headers and one-line blocks, and the type syntax only eaa4d125b423 parses
+  (annotated parameters, assignments and return types, `type` aliases, generic
+  `def`s, type applications, `...`; TYPE_SNIPPETS and `random_type`);
 - layout (LAYOUT_KINDS): joined and split lines, comments in every slot
   (whole-line, end-of-line, in lists and call arguments, after any token inside
   brackets), line breaks after any token inside brackets, blank lines, spacing,
@@ -25,15 +27,16 @@ Starlark), and applies mutations that undo what the formatter does:
   spaces, and statements of less common shapes (SNIPPETS).
 
 The mutations are text edits at source positions from Python's `ast` and
-`tokenize`, which read the Starlark these files use.
+`tokenize`, which read the Starlark these files use; the type syntax needs
+Python 3.12 or later.
 
 Every candidate is settled with the buildtools oracle at both commits (see
-sets.py). A candidate is kept when it parses at the default commit, the default
-commit changes it, and no earlier kept case has the same input and file name.
-The eaa4d125b423 row is recorded only for cases where that commit's output
-differs from the default commit's. The set goes to `--out` (default
-`<work>/full/mutants`) with its manifest; case `<n>/<file name>` records its
-per-case seed and mutation kinds.
+sets.py). A candidate is kept when a commit that parses it changes it and no
+earlier kept case has the same input and file name. The eaa4d125b423 row is
+recorded only for cases where that commit's result differs from the default
+commit's (including a syntax error at one of them). The set goes to `--out`
+(default `<work>/full/mutants`) with its manifest; case `<n>/<file name>`
+records its per-case seed and mutation kinds.
 
 The output depends only on the corpus, `--seed` and `--count`: candidate n draws
 from `random.Random(seed * 1000003 + n)` (the recorded seed) and from the counts
@@ -99,6 +102,7 @@ REWRITE_KINDS = {
     "one-line-block": {"bzl", "default"},
     "sort-directives": {"build", "bzl", "workspace", "default", "build-bazel-suffix", "module"},
     "mixed-list": {"build", "bzl", "workspace", "default", "build-bazel-suffix"},
+    "type-syntax": {"build", "bzl", "default", "repo", "build-bazel-suffix"},
 }
 
 
@@ -864,6 +868,74 @@ SNIPPETS = [
 ]
 
 
+# Statements in the type syntax of eaa4d125b423, which 2eb4fccefb52 does not parse.
+TYPE_SNIPPETS = [
+    b"type Pair[K, V] = dict[K, list[V]] | None\n",
+    b"type T = Callable[[\n    int,\n    str,\n], int]\n",
+    b'type R = struct[{\n    "name": str,\n    "data": Sequence[int] | None,\n}, ...]\n',
+    b"type Long = \\\n    dict[str, int]\n",
+    b"x: list[\n    # first\n    int,\n    str\n    # last\n] = [1, \"a\"]\n",
+    b"y: int\nz: typing.Mapping[str, typing.Sequence[int]] = {}\n",
+    b"def g[T, U](a: T, *args: U, b: (int) = 1, **kwargs: dict[str, U]) -> T | None:\n    return a\n",
+    b"def h(\n    a: list[int],  # a\n    b: tuple[int, ...]\n    # before the paren\n) -> dict[str, int]:  # after the colon\n    pass\n",
+    b"def k() -> None: pass\n# after a one-line def\n",
+    b"for x in y: pass\n# after a one-line for\n",
+    b"type E[T,] = (T, ...)\n",
+    b"v: (int, str) = (1, \"a\")\n",
+]
+
+
+def random_type(rnd, depth=0):
+    """A random type expression of the eaa4d125b423 grammar."""
+    names = [b"int", b"str", b"bool", b"None", b"Any", b"typing.Sequence", b"T", b"Label"]
+    r = rnd.random() if depth < 3 else 0
+    if r < 0.4:
+        return rnd.choice(names)
+    if r < 0.6:
+        args = [random_type(rnd, depth + 1) for _ in range(rnd.randint(1, 3))]
+        return rnd.choice([b"list", b"dict", b"tuple", b"typing.Mapping"]) + b"[" + b", ".join(args) + b"]"
+    if r < 0.7:
+        return random_type(rnd, depth + 1) + b" | " + random_type(rnd, depth + 1)
+    if r < 0.8:
+        params = b", ".join(random_type(rnd, depth + 1) for _ in range(rnd.randint(0, 2)))
+        return b"Callable[[" + params + b"], " + random_type(rnd, depth + 1) + b"]"
+    if r < 0.9:
+        return b'struct[{"a": ' + random_type(rnd, depth + 1) + b"}, ...]"
+    return b"(" + random_type(rnd, depth + 1) + rnd.choice([b"", b", " + random_type(rnd, depth + 1)]) + b")"
+
+
+def m_type_syntax(data, tree, rnd, ctx):
+    """Adds type syntax that only eaa4d125b423 parses: annotations on the
+    parameters and return type of a `def` (with type parameters), an annotation
+    on a top-level assignment, or a statement from TYPE_SNIPPETS."""
+    src = Src(data)
+    defs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.args.args]
+    assigns = [s for s in tree.body if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)]
+    choice = rnd.random()
+    if defs and choice < 0.4:
+        d = rnd.choice(defs)
+        edits = []
+        for a in d.args.args:
+            if a.annotation is None and rnd.random() < 0.7:
+                _, e = src.span(a)
+                edits.append((e, e, b": " + random_type(rnd)))
+        if d.returns is None and rnd.random() < 0.5:
+            colon = data.rindex(b":", 0, src.span(d.body[0])[0])
+            close = data.rindex(b")", 0, colon) + 1
+            edits.append((close, close, b" -> " + random_type(rnd)))
+        if rnd.random() < 0.3:
+            name_end = data.index(b"(", src.off(d.lineno, d.col_offset))
+            edits.append((name_end, name_end, b"[T]"))
+        return apply(data, edits) if edits else None
+    if assigns and choice < 0.7:
+        a = rnd.choice(assigns)
+        _, e = src.span(a.targets[0])
+        return apply(data, [(e, e, b": " + random_type(rnd))])
+    at = rnd.choice([0] + [src.line_span(s.lineno, s.end_lineno)[1] for s in tree.body])
+    sep = b"" if at == 0 or data[:at].endswith(b"\n") else b"\n"
+    return apply(data, [(at, at, sep + rnd.choice(TYPE_SNIPPETS))])
+
+
 def m_snippet(data, tree, rnd, ctx):
     """Inserts a statement of a less common shape between two top-level
     statements."""
@@ -940,6 +1012,7 @@ MUTATIONS = {
     "reindent": m_reindent,
     "sort-directives": m_sort_directives,
     "mixed-list": m_mixed_list,
+    "type-syntax": m_type_syntax,
     "bytes": m_bytes,
     "snippet": m_snippet,
     "comment-anywhere": m_comment_anywhere,
@@ -1055,19 +1128,18 @@ def main():
         with open(p, "wb") as f:
             f.write(data)
         paths.append((name, p))
-    settled = {}
-    for commit in sets.COMMITS:
-        settled[commit] = sets.settle(sets.build_buildfmt(args.work, commit), paths)
+    settled = sets.settle_all(args.work, paths)
 
     rows = []
     seen = set()
     stats = {"no-parse": 0, "unchanged": 0, "duplicate": 0}
     for name, target, data, seed, kinds in cands:
-        golden = settled[sets.DEFAULT_COMMIT][name]
-        if golden is None:
+        results = {c: settled[c][name] for c in sets.COMMITS}
+        outs = sets.outcomes(results)
+        if outs is None:
             stats["no-parse"] += 1
             continue
-        if golden == data:
+        if all(r is None or r == data for r in results.values()):
             stats["unchanged"] += 1
             continue
         key = (data, os.path.basename(name))
@@ -1075,10 +1147,6 @@ def main():
             stats["duplicate"] += 1
             continue
         seen.add(key)
-        outs = {sets.DEFAULT_COMMIT: golden}
-        eaa4 = settled[sets.EAA4_COMMIT][name]
-        if eaa4 is not None and eaa4 != golden:
-            outs[sets.EAA4_COMMIT] = eaa4
         for row in sets.store_case(out, name, data, outs):
             row.update(seed=str(seed), kinds=",".join(kinds))
             rows.append(row)

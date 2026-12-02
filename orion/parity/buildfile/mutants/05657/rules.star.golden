@@ -10,11 +10,10 @@ _PackageInfoSubjectFactory = struct(
         actual,
         meta = meta,
         attrs = {
-            "package_name": subjects  # TODO: x
-                .str,
+            "package_name": subjects.str,
             "package_version": subjects.str,
             "package_url": subjects.str,
-            "purl": subjects.str,  # TODO: x
+            "purl": subjects.str,
         },
     ),
 )
@@ -23,17 +22,16 @@ def starlark_tests(name):
     if "staticcheck" not in GO_TOOLS:
         fail("Expected 'staticcheck' in 'GO_TOOLS', got: {}".format(GO_TOOLS))
     if GO_TOOLS["staticcheck"] != Label("@co_honnef_go_tools//cmd/staticcheck"):
-        fail("Unexpected value for 'staticcheck': {}".format(GO_TOOLS["staticcheck"]))
+        fail("Unexpected value for 'staticcheck': {}".format(GO_TOOLS["staticcheck"]))  # inline
     if "gofumpt" not in GO_TOOLS:
         fail("Expected 'gofumpt' in 'GO_TOOLS', got: {}".format(GO_TOOLS))
     if GO_TOOLS["gofumpt"] != Label("@cc_mvdan_gofumpt//:gofumpt"):
-        fail("Unexpected value for 'gofumpt': {}".format(GO_TOOLS["gofumpt"]))  # inline
+        fail("Unexpected value for 'gofumpt': {}".format(GO_TOOLS["gofumpt"]))
 
     test_suite(
         name = name,
         tests = [
-            # do not sort
             _test_package_info_for_repo_provided_build,
             _test_package_info_for_gazelle_generated_build,
-        ],  # #
+        ],
     )

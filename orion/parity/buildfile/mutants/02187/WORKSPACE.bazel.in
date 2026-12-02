@@ -1,0 +1,16 @@
+workspace(name = "rules-cc",
+  
+
+            
+ 
+   )   
+E = []  # empty
+G = {}
+H = [  # empty with comment
+      ]
+
+
+    
+
+    
+

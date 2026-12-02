@@ -1,8 +1,0 @@
-filegroup(
-    name = "the-list",
-    srcs = [
-        # keep sorted
-        "groups.axl",
-        "list.axl",  # note
-    ],
-)

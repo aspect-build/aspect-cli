@@ -1,0 +1,33 @@
+load(
+    "@io_bazel_rules_go//go:def.bzl",
+    "go_library",
+    "go_test",
+)
+
+go_library(
+    name = r"version",
+    srcs = [
+        #
+        "version.go",
+    ],
+    importpath =
+        """example.com/m/internal/version""",
+    visibility =
+        [
+            r"//:__subpackages__",
+            "@com_exam\236ple_m_logging//:__subpackages__",  # keep
+        ],
+)
+
+go_test(
+    name = "version_test\\",
+    srcs = ["""version_test.go"""],
+    embed =  # note
+        [
+            ":version\366",
+        ],
+)
+
+a = 1
+
+b = 2

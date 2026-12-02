@@ -1,0 +1,10 @@
+Y = [x * 2 for x in range(10  # #
+) if x  # note
+ % 2 == 0]  # comprehension
+
+py_library(   
+
+    name  # c87
+ = "python-simple_test", srcs = [  # 
+"//runner/tests/python-simple_test:__init__.py"],
+)

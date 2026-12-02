@@ -1,0 +1,11 @@
+bazel_dep(name = "rules_rs", version = "0.0.111", dev_dependency = True)
+
+bazel_dep(name = "gazelle", version = "0.54.0")  # must match go.mod
+bazel_dep(name = "with_cfg.bzl", version = "0.14.6")
+
+# Go modules
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(
+    # keep
+    go_mod = "//:go.mod",
+)

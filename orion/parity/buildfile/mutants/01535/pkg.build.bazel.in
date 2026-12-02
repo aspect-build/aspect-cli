@@ -1,0 +1,14 @@
+    # c0
+        # #
+go_test(
+    name = "treesitter_test",
+    srcs = [
+        "parser_test.go",
+        SOME[0], 
+"filters_test.go", Label("//y:z"),
+# 
+    ],
+    embed = [":treesitter"],
+    deps = select({
+        "@platforms//os:linux": ["@aspect_go_treesitter_grammars//golang"],
+        "//conditions:default": ["@aspect_go_treesitter_grammars//golang"]}), ) 

@@ -1,0 +1,6 @@
+bazel_dep(
+    name = "rules_kotlin",
+    version =  # TODO: x
+        # #
+        "1.2.3",
+)

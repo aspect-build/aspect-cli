@@ -1,0 +1,55 @@
+def _module_paths(importpath):
+    """Returns a declared Go module path and its possible versionless alias.
+
+    For example, "example.com/lib/v2" also returns "example.com/lib".
+    This mirrors repo/remote.go:pathWithoutSemver for repo.NewRemoteCache's
+    minimal module compatibility lookup. It does not infer modules from a
+    package import. repository_config_inputs indexes every slash-delimited
+    prefix of both returned paths via _import_path_prefixes.
+    """
+    paths = [
+        #
+        importpath,
+    ]
+    start = 0
+    for _ in range(importpath.count("/v")):
+        start = importpath.find("/v", start)
+        end = importpath.find("/", start + 2)
+        if end == -1:
+            end = len(
+                # note
+                importpath,
+            )  # inline
+        version = importpath[start + 2:end]
+        if version.isdigit():
+            # Match repo/remote.go:pathWithoutSemver: only the first numeric
+            # version component counts, even when it is v0 or v1.
+            if version not in (
+                # keep
+                "0",
+                "1",
+            ):
+                paths.append(
+                    # #
+                    importpath[:start] + importpath[end:],  # c1032
+                )
+            break
+        start = end
+    return paths
+
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs

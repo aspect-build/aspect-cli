@@ -1,6 +1,6 @@
 # case	expect	buildtools	seed	kinds
 # See orion/parity/buildfile/sets.py for the format.
-# Selected by select.py from the full set; see sets.py.
+# Selected by minimise.py from the full set; see sets.py.
 aspect-cli/MODULE.bazel	unchanged	v0.0.0-20250930140053-2eb4fccefb52	-	-
 aspect-cli/bazel/patches/BUILD.bazel	unchanged	v0.0.0-20250930140053-2eb4fccefb52	-	-
 aspect-cli/bazel/proto/MODULE.bazel	unchanged	v0.0.0-20250930140053-2eb4fccefb52	-	-

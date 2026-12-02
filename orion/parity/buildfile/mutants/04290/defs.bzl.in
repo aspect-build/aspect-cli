@@ -1,8 +1,17 @@
 """
-    
 Test sample code.
+# #
 """
 
-def func(  # note
-):
+def func():
+        # 
     pass
+x: list[
+    # first
+    int,
+    str
+    # last
+] = [1,  # 
+ "a"]
+
+    # note

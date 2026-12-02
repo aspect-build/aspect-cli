@@ -3,5 +3,6 @@
 label-bytes/BUILD	golden	v0.0.0-20250930140053-2eb4fccefb52	-	non-utf8-label
 load-bytes-sort/BUILD	golden	v0.0.0-20250930140053-2eb4fccefb52	-	non-utf8-load-sort
 load-lowercase/BUILD	unchanged	v0.0.0-20250930140053-2eb4fccefb52	-	load-sort-lowercase
+load-symbol-bytes/BUILD	golden	v0.0.0-20250930140053-2eb4fccefb52	-	non-utf8-load-symbol
 string-bytes-quote/x.bzl	golden	v0.0.0-20250930140053-2eb4fccefb52	-	non-utf8-quote
 string-bytes-sort/BUILD	golden	v0.0.0-20250930140053-2eb4fccefb52	-	non-utf8-sort-dedupe

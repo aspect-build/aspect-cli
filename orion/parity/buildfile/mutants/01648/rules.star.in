@@ -5,8 +5,7 @@
 # gazelle:js_test_files **/*.{ts,tsx}
   # #
 
-ts_project(  # #
-  # c276
+ts_project(  # c276
 
     name = "e2e_tests",
     testonly = True,
@@ -14,7 +13,7 @@ ts_project(  # #
     srcs = [  # 
 
 
-        SOME[0], "r.ts",  # TODO: x
+        "r.ts",  # TODO: x
 
 
     
@@ -24,7 +23,7 @@ ts_project(  # #
 # c18
 
 # TODO: x
-        "a.ts", SOME_LIST  # TODO: x
+        "a.ts"  # keep, SOME_LIST  # TODO: x
 ,
     ],
 )

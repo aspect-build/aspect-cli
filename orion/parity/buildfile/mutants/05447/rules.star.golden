@@ -1,0 +1,9 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+F = lambda x, y = 1: x + y
+# keep
+
+js_library(
+    name = "lib",
+    srcs = ["lib.d.ts"] + glob(["*.py"]),
+)

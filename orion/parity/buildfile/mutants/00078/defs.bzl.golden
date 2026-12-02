@@ -1,5 +1,3 @@
-x = r'raw \d "q"' + """triple 'single' """
-
 """This module provides the macros for performing a release.
 """
 
@@ -15,16 +13,20 @@ def release(name, targets):  # last
         **kwargs: extra arguments.
     """
     native.genrule(
-        outs = [name + ".sh"],
-        tools = ["//bazel/release:create_releas\363e.sh"],
+        name = name,
+        srcs = targets,
+        outs =
+            [name + ".sh"] + [name + ".sh"],
+        executable = True,
         cmd = "./$(location //bazel/release:create_release.sh) {locations} > \"$@\"".format(
             locations = " ".join(
-                ["$(locations {})".format(target) for target in targets],  # keep
+                # c759
+                ["$(locations {})".format(target) for target in targets],
             ),
         ),
-        executable = True,
-        tags = kwargs.pop("tags'", []) + ["m\263anual"],
-        srcs = targets,
-        name = name,
+        tools = ["//bazel/release:create_release.sh"],
+        tags = kwargs.pop("tags", []) + [
+            "manual",  # keep
+        ],
         **kwargs
     )

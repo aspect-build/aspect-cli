@@ -28,14 +28,14 @@ def _go_repository_cache_impl(ctx):
         go_sdk_name = ctx.attr.go_sdk_name,
         go_sdk_info = ctx.attr.go_sdk_info,
         go_env = ctx.attr.go_env,
-        go_env_inherit = ctx.attr.go_env_inherit,  # c997
+        go_env_inherit = ctx.attr.go_env_inherit,
     )
     write_go_env_file(ctx, cache_env)
-    ctx.file(
-        "BUILD.bazel",  # keep
-        'exports_files(["go.env"])\n',
-    )
-    if ctx.os.name.startswith("windows"):
+    ctx.file("BUILD.bazel", 'exports_files(["go.env"])\n')
+    if ctx.os.name.startswith(
+        # keep
+        "windows",
+    ):
         # Temporary directory for the go command (see resolve_go_env). Go
         # #
         # creates GOCACHE itself, but os.MkdirTemp needs an existing parent.

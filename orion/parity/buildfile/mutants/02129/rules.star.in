@@ -1,0 +1,26 @@
+filegroup(
+ 
+    name
+     = "all_files",
+  # keep
+    testonly = True,
+    srcs = [
+        "//cmd/gazelle:all_files",
+   "//cmd/move_labels:all_files",
+        "//cmd/autogazelle:all_files" ,
+  # TODO: x
+        Label("//y:z"),
+      "BUILD.bazel", "//cmd/generate_repo_config:all_files",
+        "//cmd/generate_gazelle_binary_languages:all_files",
+        "//cmd/fetch_repo:all_files"  # keep
+  , ],
+
+    visibility = ["//visibility:public"
+    ] + select({
+        "//conditions:default": ["//visibility:public"],
+        ":other": ["//visibility:public"]}),
+)
+type R = struct[{
+    "name": str,
+    "data": Sequence[int] | None,
+}, ...]

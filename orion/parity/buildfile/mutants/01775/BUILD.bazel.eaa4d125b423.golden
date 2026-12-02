@@ -1,0 +1,25 @@
+Z = {k: v for k, v in {
+    "b": 1,
+    "a": 2,
+}.items()}
+
+type Long = \
+    dict[str, int]
+# gazelle:go_search ../third_party
+
+go_library(
+    # keep
+    name = "use",
+    srcs = [":use.go"],
+    importpath = "example.com/use/use",
+    visibility = ["//visibility:public"] + select({
+        "//:debug": ["//visibility:public"],
+        "//conditions:default": ["//visibility:public"],
+    }),
+    deps = [
+        "@//self",
+        "@//third_party/example.com/a/p",
+        "zz" if X else "aa",
+        "//replace/b/p",
+    ],
+)

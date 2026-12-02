@@ -14,11 +14,8 @@
 
 "Helper functions for go_deps related to go.mod and go.sum files"
 
-def go_sum_info(
-        *,
-        sum,  # c693
-        go_sum_label = None):
-    """
+def go_sum_info(*, sum, go_sum_label = None):
+    """ 
     Tracks a sum of a Go module's content
 
     Args:
@@ -34,7 +31,9 @@ def go_sum_info(
         go_sum_label = go_sum_label,
     )
 
-def parse_go_sum(content, go_sum_label):  # last
+def parse_go_sum(
+        content,  # note
+        go_sum_label = None):
     """
     Parses sums of module content from a go.sum or go.work.sum file
 
@@ -50,11 +49,7 @@ def parse_go_sum(content, go_sum_label):  # last
     """
     entries = []
     for line in content.split("\n"):
-        fields = [f for f in line.replace(
-            # note
-            "\t",
-            " ",
-        ).split(" ") if f]
+        fields = [f for f in line.replace("\t", " ").split(" ") if f]
         if len(fields) != 3 or fields[1].endswith("/go.mod"):
             continue
         entries.append(((fields[0], fields[1]), go_sum_info(sum = fields[2], go_sum_label = go_sum_label)))

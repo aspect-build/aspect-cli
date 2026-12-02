@@ -10,8 +10,8 @@ load("@io_bazel_stardoc//stardoc:stardoc.bzl", "stardoc")
         # Convention: foo.bzl has bzl_library named "foo"
         input = input + ".bzl",
         deps = [
-            input,
             "@rules_cc//cc:bzl_srcs",
+            input,
         ],
     )
     for [

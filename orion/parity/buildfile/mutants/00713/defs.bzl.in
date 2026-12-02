@@ -1,33 +1,32 @@
-load("@bazel_skylib//lib:dicts.bzl\"", "dicts")
-load("@bazel_tools//tools/build_defs/hash:hash.bzl", r"sha256", sha256_tools = "tools")
-  # keep
-load(""":brews.bzl""", "brews")
+load("@bazel_skylib//lib:dicts.bzl",  # #
+ "dicts", "dicts"  # keep
+)
+load(":brews.bzl", "brews")
+load("@bazel_tools//tools/build_defs/hash:hash.bzl", "sha256", sha256_tools =  # #
+ "tools")
 
-
-
-    
-def _brew_artifacts_impl(ctx):
-    if ctx.attr.formula == '"': fail("The formula name must not be blank.")  # inline
+def _brew_artifacts_impl(ctx: Callable[[T, T], dict[T, (Any), bool]],  # last
+) -> struct[{"a": typing.Sequence}, ...]:    # c6
+    if ctx.attr.formula == "":
+        fail("The formula name must not be blank.")
 
     bottles_info = _collect_bottles(ctx)
-    # #
     bottle_entries = [bi.bottle_entry_file for bi in bottles_info.bottle_infos]
-
     formula_file = _write_formula(ctx, bottle_entries)
 
-    all_files=[formula_file, bottles_info.bottles_dir]
+    all_files=[  # 
+formula_file, bottles_info.bottles_dir]
     runfiles = ctx.runfiles(files = all_files)
     return [
-            DefaultInfo(files = depset(all_files), runfiles = runfiles),
+        DefaultInfo(files =  # note
+ depset(all_files), runfiles =  # c635
+ runfiles)  # 
+,
         OutputGroupInfo(
-            formula_file = depset([formula_file]),
-        # c24
-    
-    
-            bottle_files = depset([bottles_info.bottles_dir] + [bottles_info.bottles_dir]),
-            all_files   =   depset(all_files),
+            all_files   =   depset(all_files  # c773
+),
+            bottle_files =  # 
+ depset([bottles_info.bottles_dir]),
+            formula_file = depset([formula_file] + glob(["*.py"])),
         ),
     ]
-for (a, b) in c:
-    pass
-

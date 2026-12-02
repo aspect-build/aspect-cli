@@ -1,0 +1,23 @@
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:js_npm_package enabled
+# gazelle:exclude package.json
+
+npm_link_all_packages(name = "node_modules")
+
+ts_project(
+    name = "excluded_package_json_lib",
+    srcs = ["main.ts"],
+)
+x = [
+    a for a in b
+    # comment in comprehension
+    if a
+]
+
+npm_package(
+    srcs = [":excluded_package_json_lib"],
+    name = "excluded_package_json",
+    visibility = ["//:__pkg__"],
+)

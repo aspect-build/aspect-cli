@@ -1,0 +1,24 @@
+type Pair[K, V] = dict[K, list  # note
+[V]  # 
+] | None
+load("@io_bazel_rules_go//go:def.bzl", "go_binary",  # c51
+ "go_library", "go_test", "go_library")
+
+go_test(
+    deps  # #
+  = [":go_default_library"]  # c192
+,  # note
+
+    srcs =
+         ["guru_test.go"] + select({ "//conditions:default": ["guru_test.go"], ":other": ["guru_test.go"]}),
+    name = "go_default_xtest"  # note
+            ,
+)
+y: int
+z: typing.Mapping[str, typing
+        .Sequence[int]] = {}
+type R = struct[{
+    "name": str,
+  "data"
+        : Sequence[int] | None,
+}, ...]

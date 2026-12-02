@@ -1,10 +1,6 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
 
-def f(
-        a,
-        *args,
-        b = 1,
-        **kwargs):
+def f(a, *args, b = 1, **kwargs):
     """Docstring.
 
     More.
@@ -21,31 +17,20 @@ def f(
             break
     return kwargs
 
-# c2
+    # c2
+
+# keep
 # keep
 # gazelle:prefix example.com/use
 
+# buildifier: leave-alone
 go_library(
-    name = "use",
-    srcs = select({
-        "//conditions:default": ["use.go"],
-        ":other": ["use.go"],
-    }),
-    #
+    visibility = ["//visibility:public"],
+    srcs = ["use.go"],
     importpath = "example.com/use",
-    visibility = ["@//visibility:public"],
-    deps =
-        [
-            "@gazelle//label",
-            "@gazelle//v2/label",
-        ] + select({
-            ":opt": [
-                "@gazelle//label",
-                "@gazelle//v2/label",
-            ],
-            "//conditions:default": [
-                "@gazelle//label",
-                "@gazelle//v2/label",
-            ],
-        }),
+    name = "use",
+    deps = [
+        "@gazelle//v2/label",
+        "@gazelle//label",
+    ],
 )

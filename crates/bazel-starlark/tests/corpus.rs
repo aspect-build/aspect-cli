@@ -415,16 +415,20 @@ fn run(case: &Case) -> Result<(), Failure> {
 }
 
 /// The file type a report groups a case under: its parser, with the file names
-/// whose type differs between buildtools commits shown.
+/// whose type differs between buildtools commits shown, and whether the case
+/// expects a syntax error.
 fn type_label(case: &Case) -> String {
-    let Check::Format { name, ty, .. } = &case.check else {
-        return String::new();
+    let (name, ty, error) = match &case.check {
+        Check::Format { name, ty, .. } => (name, ty, ""),
+        Check::SyntaxError { name, ty, .. } => (name, ty, ", syntax error"),
     };
     let base = name.rsplit('/').next().unwrap_or(name);
+    let ty = ty_name(*ty);
     match base {
-        "REPO.bazel" | "VENDOR.bazel" => format!("{} ({base})", ty_name(*ty)),
-        b if b.ends_with(".build.bazel") => format!("{} (*.build.bazel)", ty_name(*ty)),
-        _ => ty_name(*ty).to_string(),
+        "REPO.bazel" | "VENDOR.bazel" => format!("{ty} ({base}{error})"),
+        b if b.ends_with(".build.bazel") => format!("{ty} (*.build.bazel{error})"),
+        _ if !error.is_empty() => format!("{ty} ({})", &error[2..]),
+        _ => ty.to_string(),
     }
 }
 

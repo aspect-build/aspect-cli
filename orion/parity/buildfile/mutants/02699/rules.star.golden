@@ -1,2 +1,0 @@
-C = "a" if True else "b"
-""" Extend and overwrite some of a parent tsconfig """

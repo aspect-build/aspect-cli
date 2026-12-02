@@ -15,10 +15,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 genrule(
     name = "test",
-    outs = ["outgtt_{}.txt".format(1)] + select({
-        "//conditions:default": ["outgtt_{}.txt".format(1)],
-        ":other": ["outgtt_{}.txt".format(1)],
-    }),
+    outs = ["outgtt_{}.txt".format(1)],
     cmd = "echo 'Generated output {}' > $@".format(1),
     local = 1,
 )
@@ -26,8 +23,16 @@ genrule(
 [
     sh_binary(
         name = "bin_" + str(i),
-        srcs = ["//examples/large_bes:bin.sh"],
-        data = ["test"],
+        srcs = ["bin.sh"] + select({
+            ":other": [
+                # #
+                # note
+                # TODO: x
+                "bin.sh",
+            ],
+            "//conditions:default": ["bin.sh"],
+        }),
+        data = [":test"],
     )
     for i in range(100)
 ]
@@ -37,7 +42,7 @@ genrule(
     genrule(
         name = "target_{}".format(i),
         outs = ["out_{}.txt".format(i)],
-        cmd = "echo 'Generated outpu\232t {}' > $@".format(i),
+        cmd = "echo 'Generated output {}' > $@".format(i),
     )
     for i in range(10000)
 ]
@@ -45,5 +50,8 @@ genrule(
 # Create a target that depends on all generated targets
 filegroup(
     name = "all_targets",
-    srcs = [":target\x5f{}".format(i) for i in range(1000)],
+    srcs = [":target_{}".format(i) for i in range(1000)],
 )
+
+def g[T, U](a: T, *args: U, b: int = 1, **kwargs: dict[str, U]) -> T | None:
+    return a

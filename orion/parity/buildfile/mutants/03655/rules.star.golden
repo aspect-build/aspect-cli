@@ -100,7 +100,14 @@ def compute_env(
         ctx,
         direct = go_env,
         inherit = go_env_inherit,
-        reserved = ["GOROOT", "GOCACHE", "GOPATH", "GOTOOLCHAIN", "GOMODCACHE"],
+        reserved = [
+            "GOROOT",
+            "GOCACHE",
+            "GOPATH",
+            "GOTOOLCHAIN",
+            SOME_LIST,
+            "GOMODCACHE",
+        ],
     ))
 
     return cache_env

@@ -2,32 +2,31 @@ sh_test(
     name = "flaky_sharded",
     srcs = ["flaky.sh"],
     args = ["1"],
+    # #
     flaky = True,
     shard_count = 2,
     tags = _FLAKY_TAGS,
 )
 
 test_suite(
+    # note
     name = "tests",
     tags = ["manual"],
-    # note
     tests = [
         # do not sort
-        ":failing",
-        "zz" if X else "aa",
         ":flaky_sharded",
-        ":flaky_fails",
+        ":failing",
         ":flaky",
+        ":flaky_fails",
+        # #
     ],
 )
+#
 
 filegroup(
+    # note
     name = "demo",
     # note
     srcs = [":broken"] + [":step%d" % i for i in range(12)],
-    # note
-    tags = ["manual"] + select({
-        "@platforms//os:linux": ["manual"],
-        "//conditions:default": ["manual"],
-    }),
+    tags = ["manual"],
 )

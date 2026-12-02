@@ -1,0 +1,15 @@
+genrule(
+    name = "x",
+    outs = ["x.txt"],
+    bogus_attr_1 = 1,
+    cmd = "true",
+)
+
+for x in y:
+    pass
+
+# after a one-line for
+x = a.b.c(d).e[f]
+
+# keep
+#

@@ -8,7 +8,7 @@
 
 ts_project(
     name = "tsconfig_package_deps",
-    srcs = [r"main.ts"],
+    srcs = ["main.ts"],
     tsconfig = ":tsconfig",
 )
 
@@ -16,5 +16,5 @@ ts_config(
     name = "tsconfig",
     src = "tsconfig.json",
     visibility = [":__subpackages__"],
-    deps = [""":package.json"""],
+    deps = [":package.json"] + [":package.json"],
 )

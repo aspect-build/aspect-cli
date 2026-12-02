@@ -1,0 +1,45 @@
+"""
+Aspect enhanced Gazelle
+"""
+
+load(
+    "//:rules.bzl",
+    "aspect_gazelle_runner",
+)
+
+# The aspect_gazelle() default language set. The first entries mirror
+# upstream bazel-gazelle's DEFAULT_LANGUAGES (minus "go", see below); the
+# rest are aspect-runner additions. Order matters — it affects resolution
+# precedence.
+DEFAULT_LANGUAGES = [
+    # Upstream bazel-gazelle defaults:
+    # https://github.com/bazel-contrib/bazel-gazelle/blob/v0.50.0/def.bzl#L59-L63
+    "visibility_extension",
+    "proto",
+
+    # "go" is shipped in the binary but not enabled by default: it requires
+    # `repo_config` (typically `@bazel_gazelle_go_repository_config//:WORKSPACE`)
+    # or the resolver hangs on network lookups for every unknown import.
+    # "go",
+
+    # Aspect-runner additions.
+    "starlark",
+    "python",
+    "js",
+]
+
+# Keep in sync with the switch statement in runner/runner.go AddLanguage()
+_VALID_LANGUAGES = [
+    "buf",
+    "cc",
+    "go",
+    "js",
+    "kotlin",
+    "orion",
+    "proto",
+    "python",  #
+    "starlark",
+    "visibility_extension",
+]
+
+Z = {k: v for k, v in {"b": 1, "a": 2}.items()}

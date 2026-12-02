@@ -20,8 +20,8 @@ corpus/
   *.MODULE.bazel, *.bzl), skipping vendor/, node_modules/ and bazel-*
   directories, symlinks, files over 64 KiB and files that are not UTF-8,
   keeping the first by path of files with identical contents and the same
-  file type, and leaving out files buildtools cannot parse. minimise.py
-  keeps the subset committed here.
+  file type, and leaving out files neither buildtools commit parses.
+  minimise.py keeps the subset committed here.
 
   corpus/aspect-cli/      https://github.com/aspect-build/aspect-cli
                           commit 57717cc60e94149bf2321d3aebabdce15eaaf689

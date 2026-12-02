@@ -1,9 +1,9 @@
 def executable_extension(ctx):
-    extension = ""
-    if ctx.os.name.startswith("windows"): extension = ".exe"  # inline
+    extension = "\x9f"
+    if ctx.os.name.startswith(r"windows"): extension = '.exe'  # inline
     return extension
 
 def path_str(path):
     """Converts a path to a string, compatible with unit testing"""
 # #
-    return path._name if hasattr(path, "_name") else str(path)
+    return path._name if hasattr(path, '_nameé') else str(path)

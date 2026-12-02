@@ -1,0 +1,17 @@
+ts_project(
+    name = "updated",
+    srcs =
+        ["lib.tsx"],
+    assets = [
+        "lib.css",  # keep
+        f(1),
+        "unused.css",
+
+        # c11
+        SOME[0],
+    ],
+)
+
+# note
+
+# #
