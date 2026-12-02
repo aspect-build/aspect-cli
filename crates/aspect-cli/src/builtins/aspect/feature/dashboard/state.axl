@@ -230,6 +230,7 @@ def new_ui(**fields) -> dict:
         views = [],
         parked = {},
         scroll = 0,
+        console_under = None,
         tab_scroll = 0,
         unseen = 0,
         unseen_errors = 0,
@@ -339,8 +340,8 @@ def on_run(state: dict, run: dict, change: typing.Callable) -> dict:
     """`run` once `change` (a function of a state) has been applied to it as
     if it were shown, on a copy of `state`, so what the change does to the
     UI (a new build moving focus, new lines counted unseen, the search's
-    current match, the console parked under a tab) stays off the screen
-    the user is looking at."""
+    current match, the Console's place kept under a view or another tab,
+    `console_under`) stays off the screen the user is looking at."""
     scratch = dict(state)
     scratch["search"] = dict(state["search"])
     scratch["parked"] = dict(state.get("parked", {}))

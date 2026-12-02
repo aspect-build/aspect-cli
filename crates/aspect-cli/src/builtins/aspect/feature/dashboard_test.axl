@@ -279,6 +279,240 @@ def _hold_burst(ctx):
         _eq("%s: every key taken, the zoom" % name, (keys, bool(st.get("zoom"))), ([], zoomed))
         _eq("%s: each wait reading" % name, all(waits) and len(waits) > 0, True)
 
+def _console_kept(ctx):
+    """Esc from a file opened by a click on a link in the Console shows the
+    Console as it was: scrolled back, on the same lines, the lines that
+    came meanwhile counted (a folded block's rows as drawn); following,
+    the newest; held on a match, the same match, centred on it again
+    only when the screen changed shape meanwhile. Another tab over it, a
+    failure's log opened with `]` and a crumb's click back keep it the
+    same way, and neither the cap trimming the oldest lines nor its folds
+    changing meanwhile moves its bottom line. When `e` changed which lines
+    it lists meanwhile, it follows the newest instead."""
+    tmp = ctx.std.fs.mkdtemp()
+    src = tmp + "/a.rs"
+    ctx.std.fs.write(src, "fn a() {}\n" * 20)
+    url = "cursor://file" + src + ":3"
+    lines = ["line %d%s see a.rs:3" % (i, " hit" if i == 70 else "") for i in range(100)]
+    ansi = ctx.std.re.compile(ANSI)
+
+    def console(scroll, log = lines, **kw):
+        st = _screen(ctx, [], ansi = ansi, fs = ctx.std.fs, syntax = None, page_h = 10, env = _NO_ENV, io = struct(editor_target = lambda u: (src, 3) if u == url else None, editor = lambda: ("cursor", "Cursor"), editors = lambda: []), line_links = {line: [[len(line) - 6, len(line), url]] for line in log if line.endswith("a.rs:3")}, **kw)
+        add_lines(st, log, kinds = [""] * len(log), own = [not line.startswith("under ") for line in log])
+        st["scroll"] = scroll
+        render(st, 100, 24)
+        return st
+
+    def plain(row):
+        return _visible(ansi.replace(row, ""))
+
+    def pane(st, cols = 100):
+        # Its rows without the scrollbar, which moves as the lines change.
+        render(st, cols, 24)
+        return [plain(r).rstrip("\r")[:-1] for r in st["frame"][st["pane"][0]:st["pane"][1] + 1]]
+
+    def bottom(st):
+        # The pane's bottom line, without the mark a current match has.
+        return pane(st)[-1][1:].strip()
+
+    def click(st, row, col):
+        st["last_press"] = None
+        on_key(st, "mouse-press:%d:%d" % (col, row), 10)
+        on_key(st, "mouse-release:%d:%d" % (col, row), 10)
+
+    def find(st, query):
+        on_key(st, "/", 10)
+        for c in query.elems():
+            on_key(st, c, 10)
+        on_key(st, "enter", 10)
+
+    def click_link(st):
+        rows = [i for i, r in enumerate(st["frame"]) if st["pane"][0] <= i and i <= st["pane"][1] and "a.rs:3" in plain(r)]
+        row = rows[len(rows) // 2]
+        col = plain(st["frame"][row]).find("a.rs:3")
+        _eq("a link under the click", link_at(st["frame"][row], col), url)
+        click(st, row, col)
+        _eq("the file shown", (st["view"] or {}).get("title"), "a.rs:3")
+
+    came = ["INFO: From Executing genrule //a:b:", "out 1", "out 2", "ERROR: a/BUILD:1:1: boom", "new 1"]
+
+    back = console(30)
+    before = pane(back)
+    click_link(back)
+    on_key(back, "j", 10)
+    on_key(back, "esc", 10)
+    _eq("scrolled back: the same lines", (back["view"], back["scroll"], pane(back)), (None, 30, before))
+
+    live = console(30)
+    before = pane(live)
+    click_link(live)
+    add_lines(live, came)
+    on_key(live, "esc", 10)
+    shown = console(30)
+    add_lines(shown, came)
+    _eq("scrolled back, lines came: the same lines, them counted as had it stayed shown", (pane(live), live["scroll"], live["unseen"], live["unseen_errors"]), (before, shown["scroll"], shown["unseen"], shown["unseen_errors"]))
+    if "4 new (2 errors), J to follow" not in plain(render(live, 100, 24)):
+        fail("render: the lines that came while the file was open are counted")
+
+    following = console(0)
+    click_link(following)
+    add_lines(following, came)
+    on_key(following, "esc", 10)
+    _eq("following: still following, the newest shown", (following["scroll"], following["unseen"], pane(following)[-1].strip(" │┃")), (0, 0, "new 1"))
+
+    held = console(0)
+    find(held, "hit")
+    at = (held["scroll"], held["search"]["back"])
+    before = pane(held)
+    click_link(held)
+    add_lines(held, came)
+    on_key(held, "esc", 10)
+    _eq("on a match: the same match, the same lines", (held["scroll"], held["search"]["back"], pane(held)), (at[0] + len(came), at[1] + len(came), before))
+    _eq("the match is the line it was", held["log"][len(held["log"]) - 1 - held["search"]["back"]], "line 70 hit see a.rs:3")
+
+    tabbed = console(30)
+    before = pane(tabbed)
+    on_key(tabbed, "2", 10)
+    add_lines(tabbed, came)
+    on_key(tabbed, "1", 10)
+    _eq("under another tab: the same lines, the new ones counted", (pane(tabbed), tabbed["unseen"]), (before, 4))
+    click_link(tabbed)
+    on_key(tabbed, "2", 10)
+    add_lines(tabbed, ["new 2"])
+    on_key(tabbed, "1", 10)
+    on_key(tabbed, "esc", 10)
+    _eq("a file open over it, under another tab: the same lines", (pane(tabbed), tabbed["unseen"]), (before, 5))
+
+    filtered = console(30)
+    click_link(filtered)
+    on_key(filtered, "e", 10)
+    add_lines(filtered, came)
+    on_key(filtered, "esc", 10)
+    _eq("e while the file was open: following the lines it now lists, none unseen", (filtered["scroll"], filtered["unseen"], filtered["unseen_errors"]), (0, 0, 0))
+
+    # Folded: 8 lines under an `INFO: From` drawn as a count's row. The
+    # bottom line kept whatever unfolds or folds it meanwhile.
+    folds = lines[:90] + ["INFO: From Executing genrule //f:g:"] + ["under %d" % i for i in range(8)] + lines[90:]
+    folded = console(4, folds)
+    _eq("folded", (len(folded["folded"]) < len(folds), [r for r in pane(folded) if "… +" in r] != [], bottom(folded)), (True, True, "line 95 see a.rs:3"))
+    click_link(folded)
+    find(folded, "fn")
+    on_key(folded, "esc", 10)
+    _eq("a jump search in the file unfolds it: the same bottom line, off any match", (bottom(folded), folded["search"]["back"]), ("line 95 see a.rs:3", -1))
+    unheld = console(0, folds)
+    find(unheld, "line 9")
+    before = bottom(unheld)
+    click_link(unheld)
+    on_key(unheld, "/", 10)
+    on_key(unheld, "esc", 10)
+    on_key(unheld, "esc", 10)
+    _eq("a held search cleared in the file folds it again: the same bottom line", (bottom(unheld), unheld["search"]["back"]), (before, -1))
+    opened = console(4, folds)
+    fold_row = [i for i, r in enumerate(opened["frame"]) if "… +" in plain(r)][0]
+    click(opened, fold_row, 10)
+    _eq("a fold opened by a click", len(opened.get("fold_open", {})), 1)
+    before = bottom(opened)
+    click_link(opened)
+    on_key(opened, "ctrl-o", 10)
+    on_key(opened, "ctrl-o", 10)
+    on_key(opened, "esc", 10)
+    _eq("Ctrl+O twice in the file folds every one again: the bottom line's fold's count at the bottom", (before, bottom(opened).startswith("… +8 lines")), ("under 6", True))
+    arrived = console(4, folds)
+    before = pane(arrived)
+    click_link(arrived)
+    fold = ["INFO: From Executing genrule //h:i:", "under x", "under y"]
+    add_lines(arrived, fold)
+    on_key(arrived, "esc", 10)
+    shown = console(4, folds)
+    add_lines(shown, fold)
+    _eq("a fold came meanwhile: the same rows, counted as had it stayed shown", (pane(arrived), arrived["scroll"], arrived["unseen"]), (before, shown["scroll"], shown["unseen"]))
+
+    # The lines that came counted in the rows drawn on the way back: 8
+    # lines, 3 rows folded (an `INFO: From`, its count, a line of Bazel's),
+    # unfolded by Ctrl+O in the file; and folded again by a held search
+    # cleared there.
+    eight = ["INFO: From Executing genrule //h:i:"] + ["under n%d" % i for i in range(6)] + ["INFO: Found 1 target..."]
+    unfolding = console(5, folds)
+    click_link(unfolding)
+    add_lines(unfolding, eight)
+    on_key(unfolding, "ctrl-o", 10)
+    on_key(unfolding, "esc", 10)
+    _eq("unfolded meanwhile: the 8 lines counted", (unfolding["unseen"], unfolding["unseen_errors"]), (8, 0))
+    refolding = console(0, folds)
+    find(refolding, "line 9")
+    click_link(refolding)
+    add_lines(refolding, eight)
+    on_key(refolding, "/", 10)
+    on_key(refolding, "esc", 10)
+    on_key(refolding, "esc", 10)
+    _eq("folded again meanwhile: the 3 rows counted, and scrolled over", (refolding["unseen"], refolding["scroll"]), (3, 3))
+
+    # A jump search typed while another tab is shown: an unfolded Console
+    # keeps its rows.
+    searched = console(5)
+    before = pane(searched)
+    on_key(searched, "2", 10)
+    find(searched, "line 7")
+    on_key(searched, "1", 10)
+    _eq("a search on another tab: the same rows", pane(searched), before)
+
+    # A held match scrolled out of sight stays out of sight on the way back,
+    # the screen's shape unchanged; the screen narrower meanwhile, centred
+    # on it again, its long line wrapped to more rows.
+    away = console(0)
+    find(away, "hit")
+    for _ in range(3):
+        render(away, 100, 24)
+        on_key(away, "pagedown", 10)
+    before = pane(away)
+    _eq("the match out of sight", [r for r in before if "line 70 hit" in r], [])
+    click_link(away)
+    on_key(away, "esc", 10)
+    _eq("a held match out of sight: the same rows", pane(away), before)
+    on_key(away, "2", 10)
+    on_key(away, "1", 10)
+    _eq("and through another tab", pane(away), before)
+    long = ["line %d%s %s see a.rs:3" % (i, " hit" if i == 70 else "", "x" * 120) for i in range(100)]
+    resized = console(0, long)
+    find(resized, "hit")
+    click_link(resized)
+    render(resized, 44, 24)
+    on_key(resized, "esc", 10)
+    _eq("the match in sight at the new width", [r for r in pane(resized, 44) if "line 70 hit" in r] != [], True)
+
+    # The cap trimming the oldest lines while the file is open: the same
+    # lines, as had it stayed shown.
+    many = ["line %d see a.rs:3" % i for i in range(3000)]
+    more = ["more %d" % i for i in range(17500)]
+    trimmed = console(30, many)
+    before = pane(trimmed)
+    click_link(trimmed)
+    add_lines(trimmed, more, kinds = [""] * len(more), own = [False] * len(more))
+    on_key(trimmed, "esc", 10)
+    _eq("the cap trimmed lines meanwhile: the same lines", (trimmed["dropped"] > 0, pane(trimmed)), (True, before))
+
+    # `]` shows a failure's log in Failures; Esc to the list, Esc to the
+    # Console, as it was, the lines that came meanwhile counted.
+    rec = {"kind": "action", "label": "//a:b", "detail": "Genrule", "files": [], "output": "", "success": False}
+    stepped = console(30, fails = [rec], read = lambda p, n: None)
+    before = pane(stepped)
+    on_key(stepped, "]", 10)
+    _eq("] shows the log in Failures", (stepped["tab"], (stepped["view"] or {}).get("record", {}).get("label")), ("failures", "//a:b"))
+    add_lines(stepped, came)
+    on_key(stepped, "esc", 10)
+    on_key(stepped, "esc", 10)
+    _eq("back from the log and the list: the same lines, the new ones counted", (stepped["tab"], pane(stepped), stepped["unseen"]), ("console", before, 4))
+
+    # The Console's crumb clicked from the file: as it was.
+    crumbed = console(30)
+    before = pane(crumbed)
+    click_link(crumbed)
+    render(crumbed, 100, 24)
+    crumb = [a for a, b, t in crumbed["tab_spans"] if t == ("crumb", 0)]
+    _eq("the Console's crumb", len(crumb), 1)
+    click(crumbed, crumbed["tab_row"], crumb[0])
+    _eq("its click: the same lines", (crumbed["view"], pane(crumbed)), (None, before))
+
 def _details(ctx):
     """The Details tab, laid out as the Web UI lays out an invocation's
     details: the rows its events hold and no other, the explicit command
@@ -3193,6 +3427,7 @@ def _impl(ctx: TaskContext) -> int:
     _narrow_failure_rows(ctx)
     _frame_order(ctx)
     _hold_burst(ctx)
+    _console_kept(ctx)
     _details(ctx)
     _cancelled_release(ctx)
     print("dashboard_test.axl: OK")

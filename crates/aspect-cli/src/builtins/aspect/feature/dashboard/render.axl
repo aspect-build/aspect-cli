@@ -71,7 +71,8 @@ _FILTER_TITLES = dashboard_log.FILTER_TITLES
 _clock = dashboard_log.clock
 _piece_links = dashboard_log.piece_links
 _search_bar = dashboard_log.search_bar
-_folding = dashboard_log.folding
+_folded_view = dashboard_log.folded_view
+_held = dashboard_log.held
 _shown_lines = dashboard_log.shown_lines
 _BUILD_TABS = dashboard_view.BUILD_TABS
 _listed_position = dashboard_view.listed_position
@@ -819,7 +820,7 @@ def render(state: dict, cols: int, rows: int) -> str:
             search["anchored_view"] = True
     search["centre"] = False
     up = len(log) - end
-    held = search["back"] >= 0 and search["pattern"] != None and search["mode"] == "jump" and view == None
+    held = _held(state) and view == None
     following = "following"
     if state.get("past") != None:
         # A past run's Console read back from its output is a replay; its
@@ -909,7 +910,7 @@ def render(state: dict, cols: int, rows: int) -> str:
     state["page_h"] = log_h
 
     # Which of the folded view's lines each row is, for a click on a fold.
-    folded_view = view == None and not state.get("help") and _folding(state) and state.get("fold_seen", 0) == len(state.get("log", [])) and bool(state.get("folded"))
+    folded_view = view == None and not state.get("help") and _folded_view(state)
     first = len(out)
     for i in range(log_h):
         if folded_view and i < len(drawn_at):

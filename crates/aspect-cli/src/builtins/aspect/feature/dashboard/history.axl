@@ -739,6 +739,7 @@ def _fresh_view(state: dict) -> None:
         view = None,
         views = [],
         parked = {},
+        console_under = None,
         tab = "console",
         tab_scroll = 0,
         focus = "console",
