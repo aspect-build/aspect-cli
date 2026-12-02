@@ -415,10 +415,7 @@ pub fn remove_rules(text: &str, file: &BuildFile, cx: &Context<'_>) -> Result<Op
         if let Some(first) = kept.first() {
             parsed.stmts.push(Expr::CommentBlock(Box::new(CommentBlock {
                 start: first.start,
-                comments: Comments {
-                    after: kept,
-                    ..Comments::default()
-                },
+                comments: Comments::new(Vec::new(), Vec::new(), kept),
             })));
         }
     }

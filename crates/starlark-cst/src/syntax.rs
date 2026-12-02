@@ -94,9 +94,16 @@ impl Comment {
     }
 }
 
-/// The comments attached to a node.
+/// The comments attached to a node: its [`CommentLists`], read and written
+/// through `Deref`. Most nodes have none, so the lists are kept out of line
+/// and allocated on the first write; a node without comments costs one
+/// pointer. Two values compare by their lists, whether allocated or not.
+#[derive(Clone, Default)]
+pub struct Comments(Option<Box<CommentLists>>);
+
+/// The lists of comments attached to a node.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Comments {
+pub struct CommentLists {
     /// Whole-line comments before the node.
     pub before: Vec<Comment>,
     /// End-of-line comments after the node.
@@ -105,10 +112,56 @@ pub struct Comments {
     pub after: Vec<Comment>,
 }
 
+static NO_COMMENTS: CommentLists = CommentLists {
+    before: Vec::new(),
+    suffix: Vec::new(),
+    after: Vec::new(),
+};
+
 impl Comments {
+    /// Comments with these lists.
+    pub fn new(before: Vec<Comment>, suffix: Vec<Comment>, after: Vec<Comment>) -> Comments {
+        if before.is_empty() && suffix.is_empty() && after.is_empty() {
+            return Comments(None);
+        }
+        Comments(Some(Box::new(CommentLists {
+            before,
+            suffix,
+            after,
+        })))
+    }
+
     /// Reports whether there are no comments at all.
     pub fn is_empty(&self) -> bool {
         self.before.is_empty() && self.suffix.is_empty() && self.after.is_empty()
+    }
+}
+
+impl std::ops::Deref for Comments {
+    type Target = CommentLists;
+
+    fn deref(&self) -> &CommentLists {
+        self.0.as_deref().unwrap_or(&NO_COMMENTS)
+    }
+}
+
+impl std::ops::DerefMut for Comments {
+    fn deref_mut(&mut self) -> &mut CommentLists {
+        self.0.get_or_insert_with(Box::default)
+    }
+}
+
+impl PartialEq for Comments {
+    fn eq(&self, other: &Comments) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for Comments {}
+
+impl std::fmt::Debug for Comments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
     }
 }
 

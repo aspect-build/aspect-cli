@@ -189,21 +189,21 @@ pub fn should_keep(comments: &Comments) -> bool {
 
 /// `comments` without its `# keep` comments.
 pub fn remove_keep(comments: &Comments) -> Comments {
-    Comments {
-        before: comments
+    Comments::new(
+        comments
             .before
             .iter()
             .filter(|c| !is_keep_comment(c))
             .cloned()
             .collect(),
-        suffix: comments
+        comments
             .suffix
             .iter()
             .filter(|c| !is_keep_comment(c))
             .cloned()
             .collect(),
-        after: comments.after.clone(),
-    }
+        comments.after.clone(),
+    )
 }
 
 /// The sort priority of an attribute name, as Gazelle's rule sync reads it from

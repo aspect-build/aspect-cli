@@ -550,10 +550,7 @@ fn extract_dedented_comment(stmt: &mut Expr, indentation: i32) -> Option<Expr> {
     let rest = after.split_off(i);
     Some(Expr::CommentBlock(Box::new(CommentBlock {
         start: rest[0].start,
-        comments: Comments {
-            after: rest,
-            ..Comments::default()
-        },
+        comments: Comments::new(Vec::new(), Vec::new(), rest),
     })))
 }
 
@@ -674,9 +671,9 @@ fn reduce(rule: i32, d: &mut [Val], features: Features) -> Result<Val, ActionErr
                     .first_mut()
                     .ok_or("internal error: empty block")?;
                 if first.span().0.line - last_line == 1
-                    && let Some(Expr::CommentBlock(cb)) = cms.pop()
+                    && let Some(Expr::CommentBlock(mut cb)) = cms.pop()
                 {
-                    first.comments_mut().before = cb.comments.after;
+                    first.comments_mut().before = std::mem::take(&mut cb.comments.after);
                 }
                 cms.extend(statements);
                 statements = cms;
@@ -717,8 +714,8 @@ fn reduce(rule: i32, d: &mut [Val], features: Features) -> Result<Val, ActionErr
             if d[0].last_stmt {
                 match list.last() {
                     Some(Expr::CommentBlock(_)) => {
-                        if let Some(Expr::CommentBlock(cb)) = list.pop() {
-                            first.comments_mut().before = cb.comments.after;
+                        if let Some(Expr::CommentBlock(mut cb)) = list.pop() {
+                            first.comments_mut().before = std::mem::take(&mut cb.comments.after);
                         }
                     }
                     Some(_) => {
