@@ -29,6 +29,12 @@
 //!    nothing when it has a syntax error; here a tree with an error node
 //!    reads nothing.
 //!
+//! Steps 1 and 2 need only the file's header, so the file is first parsed
+//! only up to its first top-level `func`, `type`, `var` or `const` at the
+//! start of a line ([`header_end`]); the whole file is parsed when that
+//! prefix does not parse cleanly or step 4 applies. Most of a large file is
+//! never parsed, as `go/parser` in imports-only mode never reads it.
+//!
 //! For any other file, `header_constraint` is the constraint of its leading
 //! comments, read as `otherFileInfo` reads them (`readComments`, then
 //! `readTagsFromContent`); such a file is never parsed as Go.
@@ -199,6 +205,62 @@ impl FileInfo {
 /// Reads the file as Gazelle's `goFileInfo` (when `go_source`) and
 /// `otherFileInfo` read it.
 pub fn file_info(source: &Source, go_source: bool) -> Result<FileInfo, String> {
+    file_info_parsing(source, go_source, true)
+}
+
+/// The byte offset of the file's first top-level `func`, `type`, `var` or
+/// `const` keyword at the start of a line, outside comments and literals,
+/// or None. Everything Gazelle reads in imports-only mode comes before it.
+fn header_end(content: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    let mut line_start = true;
+    while i < content.len() {
+        if line_start {
+            for kw in [&b"func"[..], b"type", b"var", b"const"] {
+                if content[i..].starts_with(kw)
+                    && content
+                        .get(i + kw.len())
+                        .is_some_and(|&c| matches!(c, b' ' | b'\t' | b'(' | b'\n' | b'\r'))
+                {
+                    return Some(i);
+                }
+            }
+        }
+        line_start = false;
+        match content[i] {
+            b'\n' => {
+                line_start = true;
+                i += 1;
+            }
+            b'/' if content.get(i + 1) == Some(&b'/') => {
+                i += content[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .unwrap_or(content.len() - i);
+            }
+            b'/' if content.get(i + 1) == Some(&b'*') => {
+                let end = content[i + 2..].windows(2).position(|w| w == b"*/")?;
+                i += end + 4;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < content.len() && content[i] != q && content[i] != b'\n' {
+                    i += if content[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'`' => {
+                let end = content[i + 1..].iter().position(|&c| c == b'`')?;
+                i += end + 2;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// [`file_info`], parsing only the file's header first when `prefix`.
+fn file_info_parsing(source: &Source, go_source: bool, prefix: bool) -> Result<FileInfo, String> {
     let content = source.content();
     let mut info = FileInfo::default();
     match constraint::read_comments(content).and_then(constraint::read_tags) {
@@ -208,9 +270,22 @@ pub fn file_info(source: &Source, go_source: bool) -> Result<FileInfo, String> {
     if !go_source {
         return Ok(info);
     }
-    let tree = source.tree(go())?;
-    let root = tree.root_node();
-    let header = match read_header(root, content) {
+    let header_tree = match header_end(content).filter(|_| prefix) {
+        Some(end) => go()
+            .parse(&content[..end])
+            .ok()
+            .filter(|t| !t.root_node().has_error()),
+        None => None,
+    };
+    let full;
+    let header_root = match &header_tree {
+        Some(t) => t.root_node(),
+        None => {
+            full = source.tree(go())?;
+            full.root_node()
+        }
+    };
+    let header = match read_header(header_root, content) {
         Ok(h) => h,
         Err(e) => {
             info.errors.push(format!("error reading go file: {e}"));
@@ -242,6 +317,8 @@ pub fn file_info(source: &Source, go_source: bool) -> Result<FileInfo, String> {
         }
     }
     if imports_embed || info.package == "main" {
+        let tree = source.tree(go())?;
+        let root = tree.root_node();
         if let Some(e) = first_error(root) {
             let p = e.start_position();
             info.errors.push(format!(
@@ -782,7 +859,52 @@ mod tests {
     use super::*;
 
     fn info(src: &str) -> FileInfo {
-        file_info(&Source::at("a.go", src.as_bytes()), true).unwrap()
+        let full = file_info_parsing(&Source::at("a.go", src.as_bytes()), true, false).unwrap();
+        let fast = file_info(&Source::at("a.go", src.as_bytes()), true).unwrap();
+        assert_eq!(
+            fast, full,
+            "the header parse reads what the full parse reads:\n{src}"
+        );
+        full
+    }
+
+    #[test]
+    fn the_header_ends_at_the_first_top_level_declaration() {
+        assert_eq!(
+            header_end(b"package a\nimport \"x\"\nfunc f() {}\n"),
+            Some(21)
+        );
+        assert_eq!(header_end(b"package a\n\ntype T int\n"), Some(11));
+        assert_eq!(
+            header_end(b"package a\n/*\nfunc f\n*/\nvar(x = 1)\n"),
+            Some(23)
+        );
+        assert_eq!(header_end(b"package a\n// x\nfunction := 1\n"), None);
+        assert_eq!(
+            header_end(b"package a\nimport `x\nfunc `\nconst c = 1\n"),
+            Some(27)
+        );
+        assert_eq!(header_end(b"package a\n  func f() {}\n"), None);
+        assert_eq!(header_end(b"package a\n/* unclosed\nfunc f() {}\n"), None);
+    }
+
+    #[test]
+    fn the_header_parse_reads_what_the_full_parse_reads() {
+        for src in [
+            "package a\nimport \"x\"\nfunc f() {}\n",
+            "package a\nimport (\n\t\"x\"\nfunc f() {}\n",
+            "package a\nimport \"x\" \"y\"\nfunc f() {}\n",
+            "package a\nvar v = 1\nimport \"x\"\n",
+            "package a\n// #cgo LDFLAGS: -lm\nimport \"C\"\nimport \"y\"\ntype T C.int\n",
+            "package main\nimport \"embed\"\n//go:embed x\nvar f embed.FS\nfunc main() {}\n",
+            "package main\nimport \"x\"\nfunc main() { syntax error\n",
+            "package a\nimport \"x\"\nfunc f() { syntax error\n",
+            "package a\nimport \"x\"\n\nconst (\n\tc = `\nfunc`\n)\n",
+            "// +build linux\n\npackage a\n\nimport _ \"x\"\n\nvar _ = 1\n",
+            "package a; import \"x\"; func f() {}\n",
+        ] {
+            info(src);
+        }
     }
 
     fn other(src: &str) -> FileInfo {
