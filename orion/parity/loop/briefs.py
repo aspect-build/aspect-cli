@@ -24,6 +24,7 @@ MAX_MISMATCHES = 8
 # Added lines under these paths are corpus data, not code, and are not scanned.
 DATA_PREFIXES = (
     "orion/parity/fixtures/",
+    "orion/parity/baselines/",
     "orion/parity/buildfile/buildtools/",
     "orion/parity/buildfile/corpus/",
     "orion/parity/buildfile/mutants/",
@@ -35,6 +36,10 @@ DATA_FILES = (
     "orion/parity/repos.json",
     "orion/parity/repos.md",
     "orion/parity/select/candidates.json",
+    "orion/parity/tier2/cases.json",
+    "orion/parity/tier2/invocations.json",
+    "orion/parity/tier2/kinds.json",
+    "orion/parity/tier2/scoreboard.json",
     looplib.SCOREBOARD,
     looplib.PASSING,
     looplib.STATE,
@@ -71,7 +76,10 @@ def _case_lines(cid, case):
         if case.get("kinds"):
             lines.append("  - mutations: %s" % ", ".join(case["kinds"]))
         return lines
-    lines = ["- `%s` (fixture `orion/parity/%s`)" % (cid, case.get("fixture", "?"))]
+    if case.get("tier") == 2:
+        lines = ["- `%s` (tier 2: %s)" % (cid, case.get("recipe", "?"))]
+    else:
+        lines = ["- `%s` (fixture `orion/parity/%s`)" % (cid, case.get("fixture", "?"))]
     if case.get("error"):
         lines.append("  - %s: %s" % (case["status"], case["error"]))
     ms = case.get("mismatches", [])
@@ -128,6 +136,8 @@ def reproduce_block(group):
             ]
         )
     examples = [m for m in group["members"] if m not in set(group["holdout"])][:3]
+    if 2 in group.get("tiers", []):
+        return tier2_reproduce_block(examples)
     lines = ["```bash"]
     lines += ["cargo run -q -p orion-parity -- run --case %s --keep-output target/orion-parity/kept" % e for e in examples]
     lines += [
@@ -141,6 +151,31 @@ def reproduce_block(group):
         "shows every difference. The diffs above are the first few, truncated. The",
         "fixture's `*.out` files and `expected*.txt` are the reference's own expected",
         "output; every other file is input.",
+    ]
+    return "\n".join(lines)
+
+
+def tier2_reproduce_block(examples):
+    """How to rerun a tier-2 group: its visible example cases' repositories."""
+    repos = sorted({e.split("/", 1)[0] for e in examples})
+    lines = ["```bash"]
+    lines += ["cargo run -q -p orion-parity -- tier2 fetch --repo %s" % r for r in repos]
+    lines += [
+        "cargo run -q -p orion-parity -- tier2 run --repo %s --keep-output target/orion-parity/kept2" % r
+        for r in repos
+    ]
+    lines += [
+        "cargo run -q -p orion-parity -- --results target/orion-parity/tier2.json groups --limit 0",
+        "```",
+        "",
+        "Tier-2 cases run on an open-source repository pinned by commit, fetched",
+        "into a cache outside this checkout, with one mutation from",
+        "`orion/parity/tier2/cases.json` applied. The expected BUILD files are the",
+        "checked-in ones, or the reference's output as a patch under",
+        "`orion/parity/baselines/`. `--keep-output DIR` leaves each case's",
+        "`expected/` and `actual/` versions of the files that differ under",
+        "`DIR/<case id>/`. Fix the cause in Orion and minimise it into a tier-1",
+        "case below; never edit the recipes or baselines.",
     ]
     return "\n".join(lines)
 

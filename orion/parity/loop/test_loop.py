@@ -110,6 +110,104 @@ def sample_doc():
     return looplib.groups_document("c0ffee", "stub", results, groups, corpus, buildfile, AREAS)
 
 
+def tier2_doc():
+    """A groups document with tier 1 and the tier-2 cases of two repositories,
+    one held out, as `Checks.score` builds it."""
+    base = sample_doc()
+    manifest = {
+        "repos": [
+            {"id": "r-open", "commit": "a" * 40, "cases": [
+                {"id": "r-open/noop", "mutation": "noop"},
+                {"id": "r-open/remove-rules/pkg/BUILD.bazel", "mutation": "remove-rules", "path": "pkg/BUILD.bazel"},
+            ]},
+            {"id": "r-held", "commit": "b" * 40, "cases": [
+                {"id": "r-held/regenerate", "mutation": "regenerate"},
+            ]},
+        ]
+    }
+    repos = {"repos": [
+        {"id": "r-open", "url": "https://github.com/o/r-open"},
+        {"id": "r-held", "url": "https://github.com/o/r-held", "holdout": True},
+    ]}
+    meta = looplib.tier2_meta(manifest, repos)
+    results = {"engine": "stub", "filtered": True, "cases": [
+        presult("r-open/noop", "pass"),
+        presult("r-open/remove-rules/pkg/BUILD.bazel", "fail"),
+        presult("r-held/regenerate", "fail"),
+    ]}
+    groups = [pgroup("g-t2-go", "go", ["r-held/regenerate", "r-open/remove-rules/pkg/BUILD.bazel"],
+                     tiers=(2,), holdout=["r-held/regenerate"])]
+    groups[0]["suites"] = ["r-held", "r-open"]
+    tier2 = {"results": results, "groups": groups, "meta": meta, "output_dir": None}
+    areas = [dict(a, match=list(a["match"])) for a in AREAS]
+    areas[2]["match"].append({"tier": 2, "languages_any": ["visibility"]})
+    areas[3]["match"].append({"tier": 2, "languages_any": ["go"]})
+    return looplib.groups_document(
+        base["commit"], "stub",
+        {"engine": "stub", "filtered": False, "cases": [presult("go/a", "fail"), presult("go/b", "fail")]},
+        [pgroup("g-go-big", "go", ["go/a", "go/b"])],
+        {"cases": [{"id": "go/a", "tier": 1, "source": {"fixture": "fixtures/go/a"}},
+                   {"id": "go/b", "tier": 1, "source": {"fixture": "fixtures/go/b"}}]},
+        None, areas, tier2=tier2,
+    )
+
+
+class Tier2Test(unittest.TestCase):
+    def test_tier_two_cases_rank_in_their_last_language_area(self):
+        areas = [dict(a, match=list(a["match"])) for a in AREAS]
+        areas[2]["match"].append({"tier": 2, "languages_any": ["visibility"]})
+        areas[3]["match"].append({"tier": 2, "languages_any": ["go"]})
+        case = {"source": "parity", "suite": "some-repo", "languages": ["visibility", "go"], "tier": 2}
+        self.assertEqual(looplib.area_of(areas, case), (4, "go"))
+        self.assertEqual(looplib.area_of(areas, dict(case, tier=1)), (5, "unordered"))
+        self.assertEqual(looplib.area_of(areas, {"source": "parity", "suite": "core", "languages": ["go"]}), (2, "core"))
+
+    def test_meta_marks_tier_holdout_and_recipe(self):
+        meta = looplib.tier2_meta(
+            {"repos": [{"id": "r", "commit": "c" * 40, "cases": [
+                {"id": "r/blank-attributes/a/BUILD", "mutation": "blank-attributes", "path": "a/BUILD"}]}]},
+            {"repos": [{"id": "r", "holdout": True}]},
+        )
+        self.assertEqual(meta["r/blank-attributes/a/BUILD"], {
+            "tier": 2, "holdout": True, "recipe": "r at cccccccccccc: blank-attributes of a/BUILD"})
+        self.assertEqual(looplib.tier2_meta(None, None), {})
+
+    def test_document_carries_tier_two_cases_after_tier_one(self):
+        doc = tier2_doc()
+        self.assertEqual([g["id"] for g in doc["groups"]], ["g-go-big", "g-t2-go"])
+        t2 = looplib.find_group(doc, "g-t2-go")
+        self.assertEqual((t2["tiers"], t2["holdout"], t2["area"]), ([2], ["r-held/regenerate"], "go"))
+        case = doc["cases"]["r-open/remove-rules/pkg/BUILD.bazel"]
+        self.assertEqual((case["tier"], case["holdout"]), (2, False))
+        self.assertEqual(case["recipe"], "r-open at " + "a" * 12 + ": remove-rules of pkg/BUILD.bazel")
+        self.assertNotIn("fixture", case)
+        self.assertTrue(doc["cases"]["r-held/regenerate"]["holdout"])
+        self.assertEqual(doc["cases"]["r-open/noop"]["status"], "pass")
+
+    def test_pick_sees_tier_two_after_tier_one(self):
+        doc = tier2_doc()
+        picked = looplib.pick(doc, looplib.empty_state(), 4, window=0)["picked"]
+        self.assertEqual([(g["id"], g["tiers"], g["holdout"]) for g in picked], [("g-go-big", [1], 0), ("g-t2-go", [2], 1)])
+
+    def test_fix_brief_counts_held_out_tier_two_cases_only(self):
+        doc = tier2_doc()
+        b = briefs.fix_brief(doc, looplib.empty_state(), "g-t2-go", "s", "/r", "/a")["brief"]
+        self.assertIn("`r-open/remove-rules/pkg/BUILD.bazel` (tier 2: r-open at", b)
+        self.assertIn("tier2 run --repo r-open --keep-output", b)
+        self.assertIn("1 held-out cases also fail", b)
+        self.assertNotIn("r-held", b)
+
+    def test_score_selection(self):
+        self.assertEqual(checks.Checks().tier2, "pr")
+        self.assertEqual(checks.TIER2_SELECTIONS["pr"], ["--size", "tiny,small", "--no-holdout"])
+        self.assertIsNone(checks.Checks(tier2="none").score_tier2("/nonexistent", "/nonexistent/keep"))
+        with self.assertRaises(looplib.LoopError):
+            checks.Checks(tier2="some")
+        args = loop.parser().parse_args(["score", "--tier2", "all"])
+        self.assertEqual(loop.make_checks(args).tier2, "all")
+        self.assertEqual(loop.parser().parse_args(["score"]).tier2, "pr")
+
+
 class GroupsTest(unittest.TestCase):
     def test_group_id_matches_orion_parity(self):
         # The same value crates/orion-parity's group_id test expects.

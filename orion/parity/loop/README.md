@@ -41,14 +41,18 @@ cd <printed path> && cargo patch-crate
    Prints `{"commit", "branch"}`.
 
 2. **Score.** `loop.py score` runs tier 1 (`orion-parity run --keep-output`
-   and `groups --json --limit 0`) and the formatter corpus test, each
-   time-bounded, and writes the groups document to
-   `target/orion-parity/loop/groups.json`, with each case's expected and actual
-   output kept in `target/orion-parity/loop/groups-output/<case id>/`.
-   Prints `{"commit", "engine", "groups_json", "groups", "groups_by_area",
-   "cases", "failing"}`. Copy the document to a per-tick file, say
-   `target/orion-parity/loop/tick-<n>.json`, and pass it as `--groups` and
-   `--before` below, so every step of the tick sees the same groups.
+   and `groups --json --limit 0`), tier 2 (`tier2 fetch` and `tier2 run
+   --keep-output` of the PR job's selection, the tiny and small repositories
+   that are not held out; `--tier2 all` runs every repository, `--tier2 none`
+   none) and the formatter corpus test, each time-bounded, and writes the groups
+   document to `target/orion-parity/loop/groups.json`, with each case's expected
+   and actual output kept in `target/orion-parity/loop/groups-output/<case id>/`
+   (tier 2's in `groups-output-tier2/`). Prints `{"commit", "engine",
+   "groups_json", "groups", "groups_by_area", "cases", "failing", "by_tier"}`,
+   where `by_tier` counts cases, failing cases and failing held-out cases per
+   tier. `land` scores with the same `--tier2` selection. Copy the document to a
+   per-tick file, say `target/orion-parity/loop/tick-<n>.json`, and pass it as
+   `--groups` and `--before` below, so every step of the tick sees the same groups.
 
    The document (`looplib.py` has the full schema):
 
@@ -57,11 +61,16 @@ cd <printed path> && cargo patch-crate
     "groups": [{"id", "source": "parity"|"buildfile", "dims", "signature", "size",
                 "members", "suites", "languages", "tiers", "holdout", "gating",
                 "area", "rank"}, ...],     # in pick order
-    "cases": {<id>: {"source", "status", "holdout", ...details when failing}}}
+    "cases": {<id>: {"source", "status", "tier", "holdout", ...details when failing}}}
    ```
 
    A failing parity case's details include `diffs`: unified diffs, expected
-   against actual, of up to 3 files its mismatches name, 60 lines each.
+   against actual, of up to 3 files its mismatches name, 60 lines each, and its
+   `fixture` (tier 1) or `recipe` (tier 2: repository, commit, mutation and file).
+   A tier-2 group's area is the last one, in `order.json`'s order, that one of
+   its repositories' languages matches (`"tier": 2` rules), and within an area
+   it ranks after tier 1. Its held-out members, like tier 1's, are only counted
+   in a brief (`holdout` in a picked group is that count).
 
    Group ids are stable: `orion-parity groups` hashes the dimensions and the
    signature (FNV-1a), and formatter groups (`set,category,buildtools`) use the
@@ -73,7 +82,8 @@ cd <printed path> && cargo patch-crate
    ```text
    {"commit", "window": [<areas picked from>],
     "picked": [{"id", "source", "area", "rank", "dims", "signature", "size",
-                "suites", "languages", "tiers", "gating", "attempt", "reopened"}],
+                "suites", "languages", "tiers", "holdout", "gating", "attempt",
+                "reopened"}],
     "to_park": [{"id", "signature", "attempts", "no_progress"}],
     "parked": <parked groups skipped>, "excluded": [...]}
    ```

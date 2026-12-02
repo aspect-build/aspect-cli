@@ -15,9 +15,15 @@ The groups document (`score` writes it, `pick`, `brief` and `land` read it):
             "size", "members", "suites", "languages", "tiers", "holdout",
             "gating", "area", "rank"}
     case:  {"source", "status": "pass" | "fail" | "error" | "skip",
-            "holdout", plus, when not passing, the source's details:
-            parity "fixture", "mismatches", "error", "diffs";
-            buildfile "input", "golden", "category", "detail", "kinds"}
+            "tier", "holdout", plus, when not passing, the source's details:
+            parity "fixture" (tier 1) or "recipe" (tier 2), "mismatches",
+            "error", "diffs"; buildfile "input", "golden", "category",
+            "detail", "kinds"}
+
+Tier-2 cases (`orion-parity tier2 run`) are parity cases too, with the
+repository id as their suite; their tier and holdout come from
+`orion/parity/tier2/cases.json` and `repos.json` (`tier2_meta`), and their
+groups are ranked with tier 1's, after tier 1 within a language area.
 
 A failing parity case's `diffs` are unified diffs of the files its mismatches
 name, expected against actual, and of stderr when the exit code differs, read
@@ -124,6 +130,8 @@ def load_order(path=None):
 
 
 def _rule_matches(rule, case):
+    if rule.get("tier", 1) != case.get("tier", 1):
+        return False
     if "source" in rule and rule["source"] != case["source"]:
         return False
     if "suite" in rule and rule["suite"] != case["suite"]:
@@ -137,13 +145,18 @@ def _rule_matches(rule, case):
 
 
 def area_of(areas, case):
-    """The (rank, name) of the first area with a rule matching `case`, which has
-    `source`, `suite` and `languages`. Ranks start at 1; an unmatched case ranks
-    after every area as `unordered`."""
-    for i, area in enumerate(areas):
-        if any(_rule_matches(r, case) for r in area["match"]):
-            return i + 1, area["name"]
-    return len(areas) + 1, "unordered"
+    """The (rank, name) of the area `case` belongs to; `case` has `source`,
+    `suite`, `languages` and optionally `tier` (default 1), and a rule matches
+    only cases of its own `tier` (default 1). A tier-1 case belongs to the first
+    area with a matching rule; a tier-2 case, which mixes languages, to the last,
+    since it can pass only once every one of its languages is at parity. Ranks
+    start at 1; an unmatched case ranks after every area as `unordered`."""
+    found = [
+        (i + 1, area["name"]) for i, area in enumerate(areas) if any(_rule_matches(r, case) for r in area["match"])
+    ]
+    if not found:
+        return len(areas) + 1, "unordered"
+    return found[-1] if case.get("tier", 1) == 2 else found[0]
 
 
 def sort_key(group):
@@ -204,23 +217,41 @@ def case_diffs(output_dir, case_id, mismatches):
     return out
 
 
-def parity_cases(results, corpus, output_dir=None):
-    """Case entries for an `orion-parity run` results document; with
+def tier2_meta(manifest, repos):
+    """Tier and holdout of every tier-2 case, by id, from `tier2/cases.json`
+    and `repos.json`, with the recipe a brief shows instead of a fixture."""
+    held = {r["id"] for r in (repos or {}).get("repos", []) if r.get("holdout")}
+    out = {}
+    for rc in (manifest or {}).get("repos", []):
+        for c in rc["cases"]:
+            recipe = "%s at %s: %s" % (rc["id"], rc["commit"][:12], c["mutation"])
+            if c.get("path"):
+                recipe += " of %s" % c["path"]
+            out[c["id"]] = {"tier": 2, "holdout": rc["id"] in held, "recipe": recipe}
+    return out
+
+
+def parity_cases(results, corpus, output_dir=None, meta=None):
+    """Case entries for an `orion-parity run` or `tier2 run` results document;
+    `meta` (`tier2_meta`) describes the cases the corpus does not list. With
     `output_dir`, failing cases carry their diffs."""
     by_id = {c["id"]: c for c in corpus.get("cases", [])}
     cases = {}
     for r in results["cases"]:
-        meta = by_id.get(r["id"], {})
+        meta_of = by_id.get(r["id"]) or (meta or {}).get(r["id"], {})
         entry = {
             "source": "parity",
             "status": r["status"],
             "suite": r["suite"],
             "languages": r["languages"],
-            "tier": meta.get("tier", 1),
-            "holdout": bool(meta.get("holdout", False)),
+            "tier": meta_of.get("tier", 1),
+            "holdout": bool(meta_of.get("holdout", False)),
         }
         if r["status"] != "pass":
-            entry["fixture"] = meta.get("source", {}).get("fixture", "")
+            if "recipe" in meta_of:
+                entry["recipe"] = meta_of["recipe"]
+            else:
+                entry["fixture"] = meta_of.get("source", {}).get("fixture", "")
             entry["mismatches"] = r.get("mismatches", [])
             if r.get("error"):
                 entry["error"] = r["error"]
@@ -234,8 +265,9 @@ def parity_groups(groups, dims, areas):
     """Group entries for `orion-parity groups --json --limit 0` output."""
     out = []
     for g in groups:
+        tier = max(g["tiers"] or [1])
         rank, area = min(
-            area_of(areas, {"source": "parity", "suite": s, "languages": langs.split("+")})
+            area_of(areas, {"source": "parity", "suite": s, "languages": langs.split("+"), "tier": tier})
             for s in g["suites"]
             for langs in g["languages"]
         )
@@ -315,12 +347,17 @@ def buildfile_cases_and_groups(results, areas):
 
 
 def groups_document(
-    commit, engine, parity_results, parity_groups_json, corpus, buildfile_results, areas, output_dir=None
+    commit, engine, parity_results, parity_groups_json, corpus, buildfile_results, areas, output_dir=None, tier2=None
 ):
     """The groups document for one scored commit; see the module docstring.
-    `output_dir` is where `run --keep-output` kept the cases' output, if it did."""
+    `output_dir` is where `run --keep-output` kept the cases' output, if it did.
+    `tier2`, when tier 2 ran, is a dict of its `results`, `groups` (`groups
+    --json` of those results), `meta` (`tier2_meta`) and `output_dir`."""
     cases = parity_cases(parity_results, corpus, output_dir)
     groups = parity_groups(parity_groups_json, PARITY_DIMS, areas)
+    if tier2 is not None:
+        cases.update(parity_cases(tier2["results"], {}, tier2.get("output_dir"), tier2["meta"]))
+        groups.extend(parity_groups(tier2["groups"], PARITY_DIMS, areas))
     if buildfile_results is not None:
         bcases, bgroups = buildfile_cases_and_groups(buildfile_results, areas)
         cases.update(bcases)
@@ -468,6 +505,7 @@ def pick(doc, state, n, window=1, exclude=()):
                 "suites": g["suites"],
                 "languages": g["languages"],
                 "tiers": g["tiers"],
+                "holdout": len(g["holdout"]),
                 "gating": g["gating"],
                 "attempt": (e["attempts"] if e else 0) + 1,
                 "reopened": reopened,

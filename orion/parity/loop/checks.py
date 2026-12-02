@@ -20,7 +20,16 @@ LOG_DIR = "target/orion-parity/loop/logs"
 GROUPS_JSON = "target/orion-parity/loop/groups.json"
 LANDED_JSON = "target/orion-parity/loop/landed.json"
 RESULTS_JSON = "target/orion-parity/loop/results.json"
+TIER2_JSON = "target/orion-parity/loop/tier2.json"
 BUILDFILE_JSON = "target/orion-parity/loop/buildfile.json"
+
+# Which tier-2 repositories `score` runs: the PR job's selection (tiny and small,
+# held-out ones left out), every repository, or none.
+TIER2_SELECTIONS = {
+    "pr": ["--size", "tiny,small", "--no-holdout"],
+    "all": [],
+}
+TIER2_CHOICES = ("pr", "all", "none")
 
 PARITY = ["cargo", "run", "--locked", "-q", "-p", "orion-parity", "--"]
 ENGINE_ENV = "ORION_PARITY_ENGINE"
@@ -98,10 +107,13 @@ class Checks:
     sets `ORION_PARITY_ENGINE` for every command these checks run.
     """
 
-    def __init__(self, engine=None, score_timeout=1200, ci_timeout=2400):
+    def __init__(self, engine=None, score_timeout=1200, ci_timeout=2400, tier2="pr"):
+        if tier2 not in TIER2_CHOICES:
+            raise looplib.LoopError("tier2 must be one of %s, not %r" % (", ".join(TIER2_CHOICES), tier2))
         self.engine = engine
         self.score_timeout = score_timeout
         self.ci_timeout = ci_timeout
+        self.tier2 = tier2
 
     def _env(self, **extra):
         env = dict(os.environ, **extra)
@@ -113,10 +125,11 @@ class Checks:
         return os.path.join(root, LOG_DIR, name + ".log")
 
     def score(self, root, commit, out=GROUPS_JSON):
-        """Runs tier 1 and the formatter corpus in `root` and returns the groups
-        document for `commit`, also written to `out` (relative to `root`). Each
-        case's expected and actual output is kept beside it, in `<out minus
-        .json>-output/`, and failing parity cases carry their diffs."""
+        """Runs tier 1, the selected tier-2 repositories (`tier2`) and the
+        formatter corpus in `root` and returns the groups document for `commit`,
+        also written to `out` (relative to `root`). Each case's expected and
+        actual output is kept beside it, in `<out minus .json>-output/` (tier 2's
+        in `-output-tier2/`), and failing parity cases carry their diffs."""
         results = os.path.join(root, RESULTS_JSON)
         buildfile = os.path.join(root, BUILDFILE_JSON)
         keep = os.path.join(root, os.path.splitext(out)[0] + "-output")
@@ -143,6 +156,7 @@ class Checks:
         if code != 0:
             raise looplib.LoopError("orion-parity groups failed (exit %d):\n%s" % (code, tail(log)))
         groups_json = looplib.load_json(groups_out)
+        tier2 = self.score_tier2(root, keep + "-tier2")
         env = self._env(ORION_BUILDFILE_RESULTS=buildfile)
         env.pop("ORION_UPDATE_PASSING", None)
         env.pop("ORION_BUILDFILE_SETS", None)
@@ -160,9 +174,58 @@ class Checks:
             looplib.load_json(buildfile),
             looplib.load_order(),
             output_dir=keep,
+            tier2=tier2,
         )
         looplib.write_json(os.path.join(root, out), doc)
         return doc
+
+    def score_tier2(self, root, keep):
+        """Fetches and runs the selected tier-2 repositories in `root`, each
+        command bounded by `score_timeout`, and returns the `tier2` argument of
+        `looplib.groups_document`, or None when the selection is `none`."""
+        if self.tier2 == "none":
+            return None
+        sel = TIER2_SELECTIONS[self.tier2]
+        results = os.path.join(root, TIER2_JSON)
+        if os.path.exists(results):
+            os.remove(results)
+        if os.path.exists(keep):
+            shutil.rmtree(keep)
+        log = self._log(root, "tier2-fetch")
+        code = run_bounded(PARITY + ["tier2", "fetch"] + sel, root, self.score_timeout, log, env=self._env())
+        if code != 0:
+            raise looplib.LoopError("orion-parity tier2 fetch failed (exit %d):\n%s" % (code, tail(log)))
+        log = self._log(root, "tier2-run")
+        code = run_bounded(
+            PARITY + ["--results", results, "tier2", "run", "--keep-output", keep] + sel,
+            root,
+            self.score_timeout,
+            log,
+            env=self._env(),
+        )
+        if not os.path.exists(results):
+            raise looplib.LoopError("orion-parity tier2 run wrote no results (exit %d):\n%s" % (code, tail(log)))
+        log = self._log(root, "tier2-groups")
+        groups_out = os.path.join(root, LOG_DIR, "tier2-groups.json")
+        code = run_bounded(
+            PARITY + ["--results", results, "groups", "--json", "--limit", "0", "--by", ",".join(looplib.PARITY_DIMS)],
+            root,
+            self.score_timeout,
+            log,
+            stdout_path=groups_out,
+        )
+        if code != 0:
+            raise looplib.LoopError("orion-parity groups failed on tier 2 (exit %d):\n%s" % (code, tail(log)))
+        repos_path = os.path.join(root, "orion/parity/repos.json")
+        return {
+            "results": looplib.load_json(results),
+            "groups": looplib.load_json(groups_out),
+            "meta": looplib.tier2_meta(
+                looplib.load_json(os.path.join(root, "orion/parity/tier2/cases.json")),
+                looplib.load_json(repos_path) if os.path.exists(repos_path) else None,
+            ),
+            "output_dir": keep,
+        }
 
     def ci(self, root):
         """Runs `orion/ci.sh` in `root`; returns (passed, log path)."""

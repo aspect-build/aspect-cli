@@ -8,7 +8,7 @@ through one tick. Every command prints one JSON document on stdout, except
 branch, 4 `land` could not push, 124 `bounded` timed out.
 
     sync     fetch the target and reset the land branch to it
-    score    run tier 1 and the formatter corpus; write the groups document
+    score    run tier 1, tier 2 and the formatter corpus; write the groups document
     pick     the next groups to attempt
     brief    render the fix brief of a group, or the review brief of a branch
     scan     scan a branch's added lines for corpus tokens and em dashes
@@ -57,7 +57,9 @@ def lander(args, checks_obj=None):
 
 
 def make_checks(args):
-    return checks.Checks(engine=args.engine, score_timeout=args.score_timeout, ci_timeout=args.ci_timeout)
+    return checks.Checks(
+        engine=args.engine, score_timeout=args.score_timeout, ci_timeout=args.ci_timeout, tier2=args.tier2
+    )
 
 
 def groups_path(args):
@@ -79,6 +81,14 @@ def cmd_score(args):
     for g in doc["groups"]:
         areas[g["area"]] = areas.get(g["area"], 0) + 1
     failing = sum(1 for c in doc["cases"].values() if c["status"] != "pass")
+    tiers = {}
+    for c in doc["cases"].values():
+        key = str(c.get("tier", 1))
+        tiers.setdefault(key, {"cases": 0, "failing": 0, "holdout_failing": 0})
+        tiers[key]["cases"] += 1
+        if c["status"] != "pass":
+            tiers[key]["failing"] += 1
+            tiers[key]["holdout_failing"] += int(bool(c.get("holdout")))
     emit(
         {
             "commit": commit,
@@ -88,6 +98,7 @@ def cmd_score(args):
             "groups_by_area": areas,
             "cases": len(doc["cases"]),
             "failing": failing,
+            "by_tier": tiers,
         }
     )
 
@@ -197,6 +208,12 @@ def parser():
             )
             sp.add_argument("--score-timeout", type=int, default=1200, help="seconds per scoring command")
             sp.add_argument("--ci-timeout", type=int, default=2400, help="seconds for orion/ci.sh")
+            sp.add_argument(
+                "--tier2",
+                choices=checks.TIER2_CHOICES,
+                default="pr",
+                help="tier-2 repositories scored: the PR job's tiny and small ones (default), all, or none",
+            )
         if files:
             sp.add_argument("--groups", default=None, help="groups document (default: the one score wrote)")
             sp.add_argument("--state", default=None, help="loop state (default: the checkout's)")
