@@ -8,8 +8,8 @@
 //! each time whole, through a temp file renamed over it, so a reader never
 //! sees half of one. Like everything in the entry it is readable by its user
 //! alone (`0600`). A Bazel invocation whose folder the task removed, to keep
-//! only its newest ones' files, stays listed, with when (`evicted`) and its
-//! logs' paths dropped ([`BazelRecord::evict`]).
+//! only its newest ones' files, stays listed, with when (`evicted`); its
+//! logs' paths stay, naming files that are gone ([`BazelRecord::evict`]).
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -165,18 +165,25 @@ pub struct BazelRecord {
     /// What its build event stream said, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
+    /// The pid of the Bazel server it ran on, as read before it started (a
+    /// hint: a server replaced in between leaves the old one's), which says
+    /// which later builds' starts bound its upload (see
+    /// `history::trim_builds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_pid: Option<u32>,
     /// When its folder was given up, RFC 3339, noted just before it is
     /// removed: the task keeps only its newest Bazel invocations' folders
-    /// (see `history::trim_builds`).
+    /// (see `history::trim_builds`). Its logs' paths stay, so a reader can
+    /// tell a log removed from one never kept, and must check this before
+    /// opening one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evicted: Option<String>,
 }
 
 impl BazelRecord {
-    /// Forget its files, removed at `at`: the logs' paths dropped, the time
-    /// noted.
+    /// Note its files removed at `at`, its logs' paths kept (see
+    /// [`evicted`](Self::evicted)).
     pub fn evict(&mut self, at: SystemTime) {
-        self.drop_logs();
         self.evicted = Some(timestamp(at));
     }
 

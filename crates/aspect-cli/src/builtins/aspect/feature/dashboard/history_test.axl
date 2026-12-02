@@ -847,17 +847,21 @@ def _test_files(ctx):
     _eq("a run pruned before the list says when", evicted["log"][0].startswith("This run's files were removed (pruned "), True)
 
     # A build noted removed is not replayed, though its folder is still
-    # there (its removal cut off); the other is.
+    # there (noted, not yet gone), nor one whose stream went between its
+    # check and its opening (the reader still finding it here); the other
+    # is.
     ctx.std.fs.create_dir_all(tmp + "/bazel/2")
     ctx.std.fs.write(tmp + "/bazel/2/build_events.binpb", "\x05ab")
-    trimmed = past_run(dict(files, builds_kept = 10), _record("tttt0001", dir = tmp, bazel = [
+    went = tmp + "/bazel/3/build_events.binpb"
+    trimmed = past_run(dict(files, builds_kept = 10, read = lambda path, limit: ("", 0) if path == went else files["read"](path, limit)), _record("tttt0001", dir = tmp, bazel = [
         {"command": "build", "exit_code": 7, "folder": "bazel/1", "evicted": "2026-11-21T15:40:00.000Z", "build_events": tmp + "/bazel/1/build_events.binpb"},
         {"command": "test", "exit_code": 0, "build_events": tmp + "/bazel/2/build_events.binpb"},
+        {"command": "run", "exit_code": 0, "folder": "bazel/3", "build_events": went},
     ]))
     _eq("a build whose files the task removed is counted, the rest replayed", (
         [l for l in trimmed["log"] if l.startswith("Files of ")],
         [b["command"] for b in trimmed["builds"]],
-    ), (["Files of 1 of this run's 2 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0001"], ["test"]))
+    ), (["Files of 2 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0001"], ["test"]))
     ctx.std.fs.remove_dir_all(tmp)
     pruned = past_run(files, _record("gggg0000", dir = tmp))
     _eq("a run whose files went since the list says so", pruned["log"][0], "This run's files were removed since the list was read · aspect history show gggg0000")

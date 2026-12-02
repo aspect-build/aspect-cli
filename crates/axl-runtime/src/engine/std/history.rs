@@ -500,13 +500,13 @@ fn history_methods(registry: &mut MethodsBuilder) {
     }
 
     /// How many of a task's newest Bazel invocations keep their folders
-    /// (`Retention::builds`); an older one's record notes when its files
+    /// (`Retention::builds_kept`); an older one's record notes when its files
     /// went (`evicted`).
     fn builds_kept<'v>(
         #[allow(unused)] this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<i32> {
-        let builds = RuntimeEnv::from_eval(eval)?.history.retention().builds;
+        let builds = RuntimeEnv::from_eval(eval)?.history.retention().builds_kept;
         Ok(builds.min(i32::MAX as usize) as i32)
     }
 

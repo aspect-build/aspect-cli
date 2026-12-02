@@ -574,7 +574,7 @@ fn show_lists_a_build_whose_files_were_removed() {
     let seed = |h: &std::path::Path| {
         std::fs::create_dir_all(h.join(entry).join("bazel/2")).expect("entry");
         let record = format!(
-            r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "{id}", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "--watch", "//..."], "argv_redacted": true, "cwd": "/w", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:09.000Z", "duration_ms": 9000, "exit_code": 0, "bazel": [{{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/1", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:01.000Z", "exit_code": 1, "evicted": "2026-11-06T00:00:05.000Z"}}, {{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/2", "started": "2026-11-06T00:00:05.000Z", "ended": "2026-11-06T00:00:06.000Z", "exit_code": 0}}]}}"#
+            r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "{id}", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "--watch", "//..."], "argv_redacted": true, "cwd": "/w", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:09.000Z", "duration_ms": 9000, "exit_code": 0, "bazel": [{{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/1", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:01.000Z", "exit_code": 1, "summary": {{"invocation_id": "a", "targets_configured": 1, "targets_built": 0, "targets_failed": 1, "targets_skipped": 0, "tests_passed": 0, "tests_flaky": 0, "tests_failed": 0, "failures": [{{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/1/actions/a.stderr"]}}], "failures_not_listed": 0}}, "evicted": "2026-11-06T00:00:05.000Z"}}, {{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/2", "started": "2026-11-06T00:00:05.000Z", "ended": "2026-11-06T00:00:06.000Z", "exit_code": 0}}]}}"#
         );
         std::fs::write(h.join(entry).join("task.json"), record).expect("task.json");
     };
@@ -593,7 +593,12 @@ fn show_lists_a_build_whose_files_were_removed() {
         "{stdout}"
     );
     assert!(
-        lines[first + 2].starts_with("Bazel 2   build //... · exit 0"),
+        stdout.contains("✗ //a:b  Genrule\n              log removed with this build's files\n")
+            && !stdout.contains("bazel/1/"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\nBazel 2   build //... · exit 0"),
         "{stdout}"
     );
     assert!(stdout.contains("Files     /"), "{stdout}");
@@ -603,6 +608,10 @@ fn show_lists_a_build_whose_files_were_removed() {
     let shown: serde_json::Value = serde_json::from_str(&stdout).expect("json");
     assert_eq!(shown["bazel"][0]["evicted"], "2026-11-06T00:00:05.000Z");
     assert_eq!(shown["bazel"][0]["exit_code"], 1);
+    assert_eq!(
+        shown["bazel"][0]["summary"]["failures"][0]["logs"][0], "bazel/1/actions/a.stderr",
+        "a removed log's path kept beside `evicted`"
+    );
     assert!(shown["bazel"][0].get("build_events").is_none(), "{stdout}");
     assert!(shown["bazel"][1].get("evicted").is_none(), "{stdout}");
 }
