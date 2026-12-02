@@ -3,7 +3,7 @@
 
 use super::{Fixture, language_file};
 use crate::language::Hook;
-use crate::values::{DirectiveSpec, Extractor, KindSpec, NativeExtractor, SourceMatcher};
+use crate::values::{DirectiveSpec, DirectiveType, Extractor, KindSpec, NativeExtractor, SourceMatcher};
 
 #[test]
 fn a_full_language_round_trips_into_its_spec() {
@@ -14,7 +14,7 @@ fn a_full_language_round_trips_into_its_spec() {
         match_attrs = ["importpath"], non_empty = ["srcs"], mergeable = ["srcs"],
         resolve = ["deps"], substitute = ["embed"])],
     directives = {
-        "go_prefix": orion.directive.string(),
+        "go_prefix": orion.directive.string(gazelle_prefix = True),
         "go_search": orion.directive.list(args = 2, repeated = True),
         "go_naming_convention": orion.directive.enum(["import", "go_default_library"], default = "import"),
         "go_generate_proto": orion.directive.bool(default = True),
@@ -44,24 +44,24 @@ fn a_full_language_round_trips_into_its_spec() {
     assert_eq!(
         spec.directives,
         vec![
-            ("go_prefix".into(), DirectiveSpec::String { default: None }),
+            ("go_prefix".into(), DirectiveSpec { ty: DirectiveType::String { default: None }, gazelle_prefix: true }),
             (
                 "go_search".into(),
-                DirectiveSpec::List {
+                DirectiveSpec { ty: DirectiveType::List {
                     args: Some(2),
                     repeated: true
-                }
+                }, gazelle_prefix: false }
             ),
             (
                 "go_naming_convention".into(),
-                DirectiveSpec::Enum {
+                DirectiveSpec { ty: DirectiveType::Enum {
                     values: vec!["import".into(), "go_default_library".into()],
                     default: Some("import".into()),
-                }
+                }, gazelle_prefix: false }
             ),
             (
                 "go_generate_proto".into(),
-                DirectiveSpec::Bool { default: true }
+                DirectiveSpec { ty: DirectiveType::Bool { default: true }, gazelle_prefix: false }
             ),
         ]
     );

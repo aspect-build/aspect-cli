@@ -37,6 +37,7 @@ use crate::config::{
     typed_values,
 };
 use crate::diff;
+use crate::directive::Directive;
 use crate::glob;
 use crate::index::{Record, RuleIndex, resolve_import};
 use crate::label::Label;
@@ -390,7 +391,7 @@ fn run_inner(specs: &[LanguageSpec], options: &Options, rep: &mut Reporter) -> R
         c.valid_build_file_names = wc.valid_build_file_names.clone();
         let mut errs = Vec::new();
         if let Some(f) = f {
-            errs.extend(walk::unknown_directives(f, &known));
+            errs.extend(crate::language::directive_errors(f, &known));
             errs.extend(configure_core(&mut c, rel, &f.directives));
         }
         Ok::<_, String>((c, errs))
@@ -539,16 +540,17 @@ fn configure_languages(
     let view = file.map(|f| build_file_view(f, &run.root));
     let mut out = Vec::with_capacity(run.langs.langs.len());
     for (li, lang) in run.langs.langs.iter().enumerate() {
-        let (values, e) = typed_values(&lang.spec.directives, &parent[li].values, directives);
+        let own: Vec<Directive> = directives
+            .iter()
+            .filter(|d| run.langs.reads(li, d))
+            .cloned()
+            .collect();
+        let (values, e) = typed_values(&lang.spec.directives, &parent[li].values, &own);
         errs.extend(e);
         let request = ConfigureRequest {
             rel: rel.to_owned(),
             config: values.clone(),
-            directives: directives
-                .iter()
-                .filter(|d| lang.directives.contains(&d.key))
-                .map(|d| (d.key.clone(), d.value.clone()))
-                .collect(),
+            directives: own.into_iter().map(|d| (d.key, d.value)).collect(),
             data: parent[li].data.clone(),
             build_file: view.clone(),
         };

@@ -357,3 +357,47 @@ fn a_parallel_run_gives_what_a_serial_run_gives() {
         assert_eq!(tree, serial_tree, "{jobs} jobs");
     }
 }
+
+#[test]
+fn aspect_prefix_reads_every_directive_and_gazelle_only_reference_ones() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+def _generate(ctx):
+    ctx.targets.add("x", "x", attrs = {"orion_only": ctx.config.orion_only, "shared": ctx.config.shared})
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "x", mergeable = ["orion_only", "shared"])],
+    directives = {
+        "orion_only": orion.directive.string(default = "unset"),
+        "shared": orion.directive.string(default = "unset", gazelle_prefix = True),
+    },
+    generate = _generate,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("a/BUILD.bazel", "# aspect:orion_only a\n# gazelle:shared g\n# aspect:shared s\n"),
+            ("b/BUILD.bazel", "# gazelle:orion_only b\n# orion:shared o\n"),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let a = std::fs::read_to_string(root.join("a/BUILD.bazel")).unwrap();
+    assert!(a.contains("orion_only = \"a\""), "{a}");
+    assert!(a.contains("shared = \"s\""), "the later of both prefixes wins: {a}");
+    let b = std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap();
+    assert!(b.contains("orion_only = \"unset\""), "{b}");
+    assert!(
+        out.stderr.contains("gazelle:orion_only is an Orion directive, which Gazelle does not define; write it as # aspect:orion_only"),
+        "{}",
+        out.stderr
+    );
+    let strict = run(&specs, &Options { strict: true, ..options(&root) });
+    assert_eq!(strict.exit_code, 1);
+}

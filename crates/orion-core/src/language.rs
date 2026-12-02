@@ -16,9 +16,10 @@ use orion_axl::LanguageSpec;
 use orion_axl::values::KindSpec;
 
 use crate::config::{Config, MappedKind};
+use crate::directive::{Directive, Prefix};
 use crate::label::Label;
 use crate::merger::LoadInfo;
-use crate::rule::{KindInfo, generic_kind};
+use crate::rule::{File, KindInfo, generic_kind};
 
 /// A language of the run.
 #[derive(Debug, Clone)]
@@ -26,8 +27,6 @@ pub struct Language {
     pub spec: LanguageSpec,
     /// Its kinds, in declaration order.
     pub kinds: Vec<Arc<KindInfo>>,
-    /// The directives it declares.
-    pub directives: BTreeSet<String>,
 }
 
 /// The languages of a run and the tables built from their kinds.
@@ -94,7 +93,6 @@ impl Languages {
             out.langs.push(Language {
                 spec: spec.clone(),
                 kinds,
-                directives: spec.directives.iter().map(|(n, _)| n.clone()).collect(),
             });
         }
         Ok(out)
@@ -144,19 +142,56 @@ impl Languages {
         loads
     }
 
-    /// Every directive a reader knows: the core's, the walk's and the
-    /// languages'.
-    pub fn known_directives(&self) -> BTreeSet<String> {
-        let mut known: BTreeSet<String> = crate::config::CORE_DIRECTIVES
+    /// Every directive a reader knows, and whether `# gazelle:` may spell
+    /// it: the core's and the walk's, all of which Gazelle defines, and the
+    /// languages'. A directive several languages declare may use
+    /// `# gazelle:` when one of them allows it.
+    pub fn known_directives(&self) -> BTreeMap<String, bool> {
+        let mut known: BTreeMap<String, bool> = crate::config::CORE_DIRECTIVES
             .iter()
             .chain(crate::walk::WALK_DIRECTIVES)
-            .map(|s| s.to_string())
+            .map(|s| (s.to_string(), true))
             .collect();
         for l in &self.langs {
-            known.extend(l.directives.iter().cloned());
+            for (name, spec) in &l.spec.directives {
+                *known.entry(name.clone()).or_default() |= spec.gazelle_prefix;
+            }
         }
         known
     }
+
+    /// Whether language `lang` reads directive `d`: it declares it, under
+    /// `# aspect:`, or under `# gazelle:` when it allows that.
+    pub fn reads(&self, lang: usize, d: &Directive) -> bool {
+        self.langs[lang]
+            .spec
+            .directives
+            .iter()
+            .any(|(name, spec)| *name == d.key && (d.prefix == Prefix::Aspect || spec.gazelle_prefix))
+    }
+}
+
+/// An error for each directive of `f` no reader knows, and for each Orion
+/// directive written with `# gazelle:`, which accepts only the directives
+/// reference generators define.
+pub fn directive_errors(f: &File, known: &BTreeMap<String, bool>) -> Vec<String> {
+    f.directives
+        .iter()
+        .filter_map(|d| match known.get(&d.key) {
+            None => Some(format!(
+                "{}: unknown directive: {}{}",
+                f.path.display(),
+                d.prefix.as_str(),
+                d.key
+            )),
+            Some(false) if d.prefix == Prefix::Gazelle => Some(format!(
+                "{}: gazelle:{key} is an Orion directive, which Gazelle does not define; write it as # aspect:{key}",
+                f.path.display(),
+                key = d.key
+            )),
+            Some(_) => None,
+        })
+        .collect()
 }
 
 /// `loads` with the `.bzl` files of `map_kind` replacements added.

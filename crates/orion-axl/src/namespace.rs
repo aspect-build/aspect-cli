@@ -23,7 +23,7 @@ use crate::hooks::{ConfigureContext, RuleContext};
 use crate::view::{BuildFile, ExprValue, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::values::{
-    DirectiveSpec, ExtractSpec, Extractor, FindResult, Import, ImportSpec, Indexed, KindSpec,
+    DirectiveSpec, DirectiveType, ExtractSpec, Extractor, FindResult, Import, ImportSpec, Indexed, KindSpec,
     NativeExtractor, SourceMatcher, Symbol,
 };
 
@@ -237,15 +237,28 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     }
 }
 
+fn spec(ty: DirectiveType, gazelle_prefix: bool) -> DirectiveSpec {
+    DirectiveSpec { ty, gazelle_prefix }
+}
+
+/// Each constructor takes `gazelle_prefix`: `True` for a directive a
+/// reference generator defines (Gazelle and its languages, rules_python,
+/// bazel-skylib, gazelle_cc, aspect-gazelle), with its name and meaning, so a
+/// repository's `# gazelle:` directives keep working. Every directive is read
+/// under `# aspect:`; one without `gazelle_prefix` under `# aspect:` alone.
 #[starlark_module]
 fn directive_members(builder: &mut GlobalsBuilder) {
     /// A directive taking the rest of its line as one value.
     fn string(
         #[starlark(require = named, default = NoneOr::None)] default: NoneOr<String>,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
     ) -> anyhow::Result<DirectiveSpec> {
-        Ok(DirectiveSpec::String {
-            default: default.into_option(),
-        })
+        Ok(spec(
+            DirectiveType::String {
+                default: default.into_option(),
+            },
+            gazelle_prefix,
+        ))
     }
 
     /// A directive taking whitespace-separated values: exactly `args` of them,
@@ -254,19 +267,21 @@ fn directive_members(builder: &mut GlobalsBuilder) {
     fn list(
         #[starlark(require = named, default = NoneOr::None)] args: NoneOr<i32>,
         #[starlark(require = named, default = false)] repeated: bool,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
     ) -> anyhow::Result<DirectiveSpec> {
         let args = match args.into_option() {
             None => None,
             Some(n) if n >= 1 => Some(n as u32),
             Some(n) => anyhow::bail!("orion.directive.list: args must be at least 1, got {n}"),
         };
-        Ok(DirectiveSpec::List { args, repeated })
+        Ok(spec(DirectiveType::List { args, repeated }, gazelle_prefix))
     }
 
     /// A directive taking one of `values`.
     fn r#enum(
         #[starlark(require = pos)] values: UnpackList<String>,
         #[starlark(require = named, default = NoneOr::None)] default: NoneOr<String>,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
     ) -> anyhow::Result<DirectiveSpec> {
         let values = values.items;
         if values.is_empty() {
@@ -278,14 +293,15 @@ fn directive_members(builder: &mut GlobalsBuilder) {
                 anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
             }
         }
-        Ok(DirectiveSpec::Enum { values, default })
+        Ok(spec(DirectiveType::Enum { values, default }, gazelle_prefix))
     }
 
     /// A directive taking `true` or `false`.
     fn bool(
         #[starlark(require = named, default = false)] default: bool,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
     ) -> anyhow::Result<DirectiveSpec> {
-        Ok(DirectiveSpec::Bool { default })
+        Ok(spec(DirectiveType::Bool { default }, gazelle_prefix))
     }
 }
 

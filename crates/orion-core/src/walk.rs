@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::directive::{self, Directive};
+use crate::directive;
 use crate::glob;
 use crate::rule::{File, match_build_file};
 
@@ -650,15 +650,6 @@ impl<C: Clone> Walker<'_, '_, C> {
             self.collect(&join(rel, d), &join(prefix, d), files, subdirs);
         }
     }
-}
-
-/// An error for each directive of `f` that no reader in `known` reads.
-pub fn unknown_directives(f: &File, known: &BTreeSet<String>) -> Vec<String> {
-    f.directives
-        .iter()
-        .filter(|d| !known.contains(&d.key))
-        .map(|d: &Directive| format!("{}: unknown directive: gazelle:{}", f.path.display(), d.key))
-        .collect()
 }
 
 #[cfg(test)]

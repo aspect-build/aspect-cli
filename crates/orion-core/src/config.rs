@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orion_axl::AttrValue;
-use orion_axl::values::DirectiveSpec;
+use orion_axl::values::{DirectiveSpec, DirectiveType};
 
 use crate::directive::Directive;
 use crate::label::Label;
@@ -420,9 +420,9 @@ pub fn typed_values(
             .map(|(_, v)| v.clone())
             .unwrap_or_else(|| default_value(spec));
         for d in directives.iter().filter(|d| &d.key == name) {
-            match spec {
-                DirectiveSpec::String { .. } => value = AttrValue::String(d.value.clone()),
-                DirectiveSpec::List { args, repeated } => {
+            match &spec.ty {
+                DirectiveType::String { .. } => value = AttrValue::String(d.value.clone()),
+                DirectiveType::List { args, repeated } => {
                     let items: Vec<AttrValue> = d
                         .value
                         .split_whitespace()
@@ -446,7 +446,7 @@ pub fn typed_values(
                         value = AttrValue::List(items);
                     }
                 }
-                DirectiveSpec::Enum { values: allowed, .. } => {
+                DirectiveType::Enum { values: allowed, .. } => {
                     if allowed.contains(&d.value) {
                         value = AttrValue::String(d.value.clone());
                     } else {
@@ -457,7 +457,7 @@ pub fn typed_values(
                         ));
                     }
                 }
-                DirectiveSpec::Bool { .. } => match parse_bool(&d.value) {
+                DirectiveType::Bool { .. } => match parse_bool(&d.value) {
                     Some(b) => value = AttrValue::Bool(b),
                     None => errs.push(format!(
                         "gazelle:{name}: {:?} is not a boolean",
@@ -481,12 +481,12 @@ fn parse_bool(s: &str) -> Option<bool> {
 }
 
 fn default_value(spec: &DirectiveSpec) -> AttrValue {
-    match spec {
-        DirectiveSpec::String { default } | DirectiveSpec::Enum { default, .. } => default
+    match &spec.ty {
+        DirectiveType::String { default } | DirectiveType::Enum { default, .. } => default
             .as_ref()
             .map_or(AttrValue::None, |d| AttrValue::String(d.clone())),
-        DirectiveSpec::List { .. } => AttrValue::List(Vec::new()),
-        DirectiveSpec::Bool { default } => AttrValue::Bool(*default),
+        DirectiveType::List { .. } => AttrValue::List(Vec::new()),
+        DirectiveType::Bool { default } => AttrValue::Bool(*default),
     }
 }
 
@@ -615,17 +615,18 @@ mod tests {
         Directive {
             key: key.into(),
             value: value.into(),
+            prefix: crate::directive::Prefix::Gazelle,
         }
     }
 
     #[test]
     fn typed_values_follow_each_schema() {
         let specs = vec![
-            ("s".to_owned(), DirectiveSpec::String { default: Some("x".into()) }),
-            ("l".to_owned(), DirectiveSpec::List { args: None, repeated: false }),
-            ("r".to_owned(), DirectiveSpec::List { args: Some(2), repeated: true }),
-            ("e".to_owned(), DirectiveSpec::Enum { values: vec!["a".into(), "b".into()], default: None }),
-            ("b".to_owned(), DirectiveSpec::Bool { default: true }),
+            ("s".to_owned(), DirectiveSpec { ty: DirectiveType::String { default: Some("x".into()) }, gazelle_prefix: false }),
+            ("l".to_owned(), DirectiveSpec { ty: DirectiveType::List { args: None, repeated: false }, gazelle_prefix: false }),
+            ("r".to_owned(), DirectiveSpec { ty: DirectiveType::List { args: Some(2), repeated: true }, gazelle_prefix: false }),
+            ("e".to_owned(), DirectiveSpec { ty: DirectiveType::Enum { values: vec!["a".into(), "b".into()], default: None }, gazelle_prefix: false }),
+            ("b".to_owned(), DirectiveSpec { ty: DirectiveType::Bool { default: true }, gazelle_prefix: false }),
         ];
         let (root, errs) = typed_values(&specs, &[], &[]);
         assert!(errs.is_empty());

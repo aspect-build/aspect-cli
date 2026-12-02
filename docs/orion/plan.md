@@ -350,9 +350,12 @@ go = orion.language(
         ),
     ],
     directives = {
-        "go_prefix": orion.directive.string(),
+        "go_prefix": orion.directive.string(gazelle_prefix = True),
         "go_search": orion.directive.list(args = 2, repeated = True),
-        "go_naming_convention": orion.directive.enum(["import", "go_default_library", "import_alias"]),
+        "go_naming_convention": orion.directive.enum(
+            ["import", "go_default_library", "import_alias"],
+            gazelle_prefix = True,
+        ),
     },
     sources = {"go": orion.match.extensions(".go"), "c": orion.match.extensions(".c", ".h", ".s")},
     extract = {"info": orion.extract.go_file(filter = "*.go")},
@@ -450,6 +453,12 @@ go = orion.language(
 **Loads.** A kind with `loaded_from` is loaded from that file, the module name mapped to
 its apparent name in `MODULE.bazel`. The symbol loaded is the kind's name up to its first
 `.`, so `selects.config_setting_group` loads `selects`.
+
+**Directives.** Every `orion.directive.*` constructor takes `gazelle_prefix` (default
+`False`). Set it to `True` only for a directive a reference generator defines, with that
+generator's name and meaning: the directive is then read under `# gazelle:` as well as
+`# aspect:`. Without it the directive is Orion-only, and `# gazelle:` spelling it is an
+error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
 **Not implemented yet** in API version 0: `ctx.sources.<group>[i].extracted`,
 `ctx.other_gen`, `ctx.other_empty`, `ctx.dir`, `ctx.contributions`, `ctx.index_dirs`,

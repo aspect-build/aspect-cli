@@ -55,7 +55,18 @@ impl<'v> StarlarkValue<'v> for KindSpec {
 
 /// The schema of one directive a language reads: `orion.directive.*`.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-pub enum DirectiveSpec {
+#[display("{ty}")]
+pub struct DirectiveSpec {
+    pub ty: DirectiveType,
+    /// Whether a reference generator defines the directive, so it is read
+    /// under the compatibility prefix `# gazelle:` as well as `# aspect:`.
+    /// An Orion-only directive is read under `# aspect:` alone.
+    pub gazelle_prefix: bool,
+}
+
+/// What values a directive takes.
+#[derive(Debug, Clone, PartialEq, Eq, Display, Allocative)]
+pub enum DirectiveType {
     /// One value, the rest of the directive line.
     #[display("orion.directive.string()")]
     String { default: Option<String> },

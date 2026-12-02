@@ -56,8 +56,8 @@ visibility = orion.language(
         ),
     ],
     directives = {
-        "default_visibility": orion.directive.string(),
-        "default_features": orion.directive.string(),
+        "default_visibility": orion.directive.string(gazelle_prefix = True),
+        "default_features": orion.directive.string(gazelle_prefix = True),
     },
     configure = _configure,
     generate = _generate,
