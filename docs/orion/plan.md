@@ -625,8 +625,9 @@ go = orion.language(
   `.key` and `.value`, in file order), `ctx.build_file` (read-only, or `None`),
   `ctx.should_fix` (whether destructive fixes are allowed), `ctx.repos` (the
   repository rules of the repository configuration: Gazelle's `-repo_config` file, else
-  the WORKSPACE file, with its `# gazelle:repository` directives, as `orion.Rule`s;
-  `repository_macro` directives are not followed), `ctx.build_file_names` (the names
+  the WORKSPACE file, with its `# gazelle:repository` directives and the repositories
+  of the macros its `# gazelle:repository_macro` directives name, as `orion.Rule`s),
+  `ctx.build_file_names` (the names
   a BUILD file may have in the directory, the first naming new ones), `ctx.index`
   (`all`, `lazy` or `none`) and `ctx.repo_root` (the root's absolute path).
 - Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when

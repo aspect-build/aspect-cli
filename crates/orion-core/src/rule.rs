@@ -761,6 +761,13 @@ impl Load {
         self.symbols.keys().cloned().collect()
     }
 
+    /// The name `sym` has in the loaded file: Gazelle's `Load.Unalias`.
+    pub fn unalias(&self, sym: &str) -> Option<String> {
+        self.symbols
+            .get(sym)
+            .map(|(from, _)| String::from_utf8_lossy(&from.name).into_owned())
+    }
+
     /// Whether the load binds `sym`.
     pub fn has(&self, sym: &str) -> bool {
         self.symbols.contains_key(sym)
@@ -816,6 +823,15 @@ impl Load {
             self.stmt.to.push(to.clone());
         }
     }
+}
+
+/// What Gazelle reads of a `.bzl` file's repository macro: see
+/// [`File::load_macro`].
+#[derive(Debug, Clone)]
+pub struct MacroFile {
+    pub loads: Vec<Load>,
+    pub rules: Vec<Rule>,
+    pub directives: Vec<Directive>,
 }
 
 /// Why a BUILD file could not be loaded.
@@ -920,6 +936,51 @@ impl File {
         }
         f.directives = directives;
         f
+    }
+
+    /// Reads the `.bzl` file at `path` for the function `def_name`, as
+    /// Gazelle's `LoadMacroFile`: its top-level loads, and the rules called
+    /// at the top level of the function's body with the directives in that
+    /// body. Without such a function, the file's top-level rules and no
+    /// directives. Two rules with one name are an error, as in a BUILD file.
+    pub fn load_macro(path: &Path, def_name: &str, profile: impl IntoProfile) -> Result<MacroFile, LoadError> {
+        let data = std::fs::read(path).map_err(LoadError::Io)?;
+        let text = std::str::from_utf8(&data).map_err(|_| LoadError::NotUtf8(path.to_owned()))?;
+        let parsed = starlark_cst::parse_with(&path.to_string_lossy(), text, profile.into_profile().features)
+            .map_err(LoadError::Parse)?;
+        let def = parsed.stmts.iter().rev().find_map(|s| match s {
+            Expr::Def(d) if d.name == def_name => Some((**d).clone()),
+            _ => None,
+        });
+        let f = File::from_cst(path.to_owned(), "", parsed);
+        let (rules, directives) = match def {
+            Some(def) => {
+                let directives = directive::parse_stmts(&def.body);
+                let rules = def
+                    .body
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, stmt)| match stmt {
+                        Expr::Call(c) if is_dotted_name(&c.x) => Rule::from_call(0, index, *c),
+                        _ => None,
+                    })
+                    .collect();
+                (rules, directives)
+            }
+            None => (f.rules, Vec::new()),
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for r in &rules {
+            let name = r.name();
+            if !name.is_empty() && !names.insert(name.clone()) {
+                return Err(LoadError::DuplicateName(path.to_owned(), name));
+            }
+        }
+        Ok(MacroFile {
+            loads: f.loads,
+            rules,
+            directives,
+        })
     }
 
     /// How many top-level statements the file has.
