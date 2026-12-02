@@ -1,0 +1,331 @@
+"""tsconfig.json files as aspect-gazelle's JS language reads them (`language/js/typescript`, Apache 2.0): parsing with `extends`, merging and `paths` expansion."""
+
+load("./paths.axl", "paths")
+
+_BOOLS = {
+    "allowJs": "allow_js",
+    "composite": "composite",
+    "declaration": "declaration",
+    "declarationMap": "declaration_map",
+    "emitDeclarationOnly": "declaration_only",
+    "incremental": "incremental",
+    "isolatedDeclarations": "isolated_declarations",
+    "sourceMap": "source_map",
+    "resolveJsonModule": "resolve_json_module",
+    "noEmit": "no_emit",
+    "importHelpers": "import_helpers",
+}
+
+_STRINGS = ["declarationDir", "tsBuildInfoFile", "outDir", "rootDir", "baseUrl", "jsx"]
+
+_NULLABLE_BOOLS = [
+    "allow_js",
+    "composite",
+    "declaration",
+    "declaration_map",
+    "declaration_only",
+    "incremental",
+    "isolated_declarations",
+    "no_emit",
+    "source_map",
+    "resolve_json_module",
+    "declaration_dir",
+]
+
+DEFAULT_PATHS = {"rel": ".", "map": {}}
+
+def _is_relative(p: str) -> bool:
+    if p == "" or p[0] == "/":
+        return False
+    return p[0] == "." and (p == "." or p == ".." or p.startswith("./") or p.startswith("../"))
+
+def _expand_config_dir(value: str) -> str:
+    return paths.clean(value.replace("${configDir}", "."))
+
+def _is_string_list(v: typing.Any) -> bool:
+    return type(v) == "list" and not [x for x in v if type(x) != "string"]
+
+def _typed(doc: typing.Any) -> tuple:
+    """The fields aspect-gazelle unmarshals from a tsconfig document, or the unmarshal error."""
+    if doc == None:
+        doc = {}
+    if type(doc) != "dict":
+        return None, "json: cannot unmarshal %s into Go value of type typescript.tsConfigJSON" % type(doc)
+    out = {"extends": [], "references": None, "options": {}}
+    ext = doc.get("extends")
+    if type(ext) == "string":
+        out["extends"] = [ext]
+    elif _is_string_list(ext):
+        out["extends"] = ext
+    elif ext != None:
+        return None, "expected string or []string"
+    refs = doc.get("references")
+    if refs != None:
+        if type(refs) != "list":
+            return None, "json: cannot unmarshal into Go struct field tsConfigJSON.references"
+        out["references"] = []
+        for r in refs:
+            if r == None:
+                out["references"].append("")
+            elif type(r) != "dict" or (r.get("path") != None and type(r.get("path")) != "string"):
+                return None, "json: cannot unmarshal into Go struct field tsConfigJSON.references"
+            else:
+                out["references"].append(r.get("path") or "")
+    co = doc.get("compilerOptions")
+    if co == None:
+        return out, ""
+    if type(co) != "dict":
+        return None, "json: cannot unmarshal into Go struct field tsConfigJSON.compilerOptions"
+    opts = {}
+    for key, name in _BOOLS.items():
+        v = co.get(key)
+        if v == None:
+            continue
+        if type(v) != "bool":
+            return None, "json: cannot unmarshal into Go struct field tsCompilerOptionsJSON.compilerOptions.%s of type bool" % key
+        opts[name] = v
+    for key in _STRINGS:
+        v = co.get(key)
+        if v == None:
+            continue
+        if type(v) != "string":
+            return None, "json: cannot unmarshal into Go struct field tsCompilerOptionsJSON.compilerOptions.%s of type string" % key
+        opts[key] = v
+    for key in ["rootDirs", "types"]:
+        v = co.get(key)
+        if v == None:
+            continue
+        if not _is_string_list(v):
+            return None, "json: cannot unmarshal into Go struct field tsCompilerOptionsJSON.compilerOptions.%s of type []string" % key
+        opts[key] = v
+    p = co.get("paths")
+    if p != None:
+        if type(p) != "dict" or [v for v in p.values() if v != None and not _is_string_list(v)]:
+            return None, "json: cannot unmarshal into Go struct field tsCompilerOptionsJSON.compilerOptions.paths of type map[string][]string"
+        opts["paths"] = {k: (v or []) for k, v in p.items()}
+    out["options"] = opts
+    return out, ""
+
+def _merge(left: dict[str, typing.Any], right: dict[str, typing.Any], current_dir: str) -> dict[str, typing.Any]:
+    """`mergeBaseConfigs`: `right` over `left`, paths rebased to `current_dir`."""
+    left_rel = paths.rel(current_dir, left["config_dir"])
+    right_rel = paths.rel(current_dir, right["config_dir"])
+    m = {"config_dir": current_dir, "config_name": left["config_name"], "set": {}}
+    for f in _NULLABLE_BOOLS:
+        m[f] = right[f] if right[f] != None else left[f]
+    for f, key in [("out_dir", "outDir"), ("root_dir", "rootDir"), ("base_url", "baseUrl"), ("ts_build_info_file", "tsBuildInfoFile"), ("import_helpers", "importHelpers")]:
+        src = right if right["set"].get(key) else left
+        m[f] = src[f]
+        m["set"][key] = src["set"].get(key, False)
+    if right["set"].get("paths"):
+        m["paths"] = {"rel": paths.join(right_rel, right["paths"]["rel"]), "map": right["paths"]["map"]}
+        m["set"]["paths"] = True
+    elif left["set"].get("paths"):
+        m["paths"] = {"rel": paths.join(left_rel, left["paths"]["rel"]), "map": left["paths"]["map"]}
+        m["set"]["paths"] = True
+    else:
+        m["paths"] = DEFAULT_PATHS
+    if right["virtual_root_dirs"] != None:
+        m["virtual_root_dirs"] = [paths.join(right_rel, d) for d in right["virtual_root_dirs"]]
+    elif left["virtual_root_dirs"] != None:
+        m["virtual_root_dirs"] = [paths.join(left_rel, d) for d in left["virtual_root_dirs"]]
+    else:
+        m["virtual_root_dirs"] = None
+    m["jsx"] = right["jsx"] if right["jsx"] != "none" else left["jsx"]
+    for f in ["types", "extends", "references"]:
+        m[f] = []
+    return m
+
+def _build(path: str, typed: dict[str, typing.Any], bases: list[typing.Any], extends: list[str]) -> dict[str, typing.Any]:
+    """`parseTsConfigJSON` once the bases are parsed."""
+    config_dir = paths.dir(path)
+    o = typed["options"]
+    base = None
+    if bases:
+        base = bases[0]
+        for b in bases[1:]:
+            base = _merge(base, b, config_dir)
+    base_rel = paths.rel(config_dir, base["config_dir"]) if base != None else "."
+    c = {"config_dir": config_dir, "config_name": paths.base(path), "set": {}, "extends": extends}
+    for f in _NULLABLE_BOOLS:
+        if f == "declaration_dir":
+            continue
+        c[f] = o.get(f, base[f] if base != None else None)
+    if "declarationDir" in o:
+        c["declaration_dir"] = _expand_config_dir(o["declarationDir"])
+    else:
+        c["declaration_dir"] = base["declaration_dir"] if base != None else None
+    if "tsBuildInfoFile" in o:
+        v = o["tsBuildInfoFile"]
+        c["ts_build_info_file"] = _expand_config_dir(v) if v != "" else ""
+        c["set"]["tsBuildInfoFile"] = True
+    else:
+        c["ts_build_info_file"] = base["ts_build_info_file"] if base != None else ""
+        c["set"]["tsBuildInfoFile"] = base["set"].get("tsBuildInfoFile", False) if base != None else False
+    for f, key in [("root_dir", "rootDir"), ("out_dir", "outDir")]:
+        if key in o:
+            c[f] = _expand_config_dir(o[key])
+            c["set"][key] = True
+        elif base != None:
+            c[f] = base[f]
+            c["set"][key] = base["set"].get(key, False)
+        else:
+            c[f] = "."
+            c["set"][key] = False
+    if "baseUrl" in o:
+        c["base_url"] = _expand_config_dir(o["baseUrl"])
+        c["set"]["baseUrl"] = True
+    elif base != None and base["set"].get("baseUrl"):
+        c["base_url"] = paths.join(base_rel, base["base_url"])
+        c["set"]["baseUrl"] = True
+    else:
+        c["base_url"] = "."
+        c["set"]["baseUrl"] = False
+    if "paths" in o:
+        c["paths"] = {"rel": c["base_url"], "map": o["paths"]}
+        c["set"]["paths"] = True
+    elif base != None:
+        c["paths"] = {"rel": paths.join(base_rel, base["paths"]["rel"]), "map": base["paths"]["map"]}
+        c["set"]["paths"] = base["set"].get("paths", False)
+    else:
+        c["paths"] = DEFAULT_PATHS
+        c["set"]["paths"] = False
+    if "rootDirs" in o:
+        c["virtual_root_dirs"] = [paths.clean(d) for d in o["rootDirs"]]
+    elif base != None and base["virtual_root_dirs"] != None:
+        c["virtual_root_dirs"] = [paths.join(base_rel, d) for d in base["virtual_root_dirs"]]
+    else:
+        c["virtual_root_dirs"] = None
+    if "import_helpers" in o:
+        c["import_helpers"] = o["import_helpers"]
+        c["set"]["importHelpers"] = True
+    else:
+        c["import_helpers"] = base["import_helpers"] if base != None else False
+        c["set"]["importHelpers"] = base["set"].get("importHelpers", False) if base != None else False
+    if "jsx" in o:
+        c["jsx"] = o["jsx"]
+    else:
+        c["jsx"] = base["jsx"] if base != None else "none"
+    c["types"] = o.get("types") or []
+    c["references"] = [paths.join(config_dir, r) for r in typed["references"] or [] if r != ""]
+    return c
+
+def _load(extract: typing.Callable, resolver: typing.Callable, start: str) -> tuple:
+    """`parseTsConfigJSONFile` of `start` and the files it extends, without recursion: the config, or None and why."""
+    parsed = {}
+
+    def open_frame(path):
+        parsed[path] = False
+        res = extract(path)
+        if res == None:
+            return None, "open %s: no such file or directory" % path
+        if res.error:
+            return None, res.error
+        typed, err = _typed(res.value)
+        if err:
+            return None, err
+        exts = [e for e in typed["extends"] if e != ""]
+        return {"path": path, "typed": typed, "exts": exts, "ei": 0, "cands": None, "ci": 0, "bases": []}, ""
+
+    top, err = open_frame(start)
+    if top == None:
+        return None, err
+    stack = [top]
+    done = None
+    for _ in range(100000):
+        f = stack[-1]
+        if done != None:
+            child, child_err, child_ext = done
+            done = None
+            if child == None:
+                print("Failed to load base tsconfig file %r from %r: %s" % (child_ext, f["path"], child_err))
+                f["ci"] += 1
+            else:
+                f["bases"].append(child)
+                f["ei"] += 1
+                f["cands"] = None
+            continue
+        if f["ei"] >= len(f["exts"]):
+            config = _build(f["path"], f["typed"], f["bases"], f["exts"])
+            parsed[f["path"]] = config
+            stack.pop()
+            if not stack:
+                return config, ""
+            done = (config, "", "")
+            continue
+        ext = f["exts"][f["ei"]]
+        if f["cands"] == None:
+            f["cands"] = resolver(paths.dir(f["path"]), ext)
+            f["ci"] = 0
+        if f["ci"] >= len(f["cands"]):
+            f["ei"] += 1
+            f["cands"] = None
+            continue
+        cand = f["cands"][f["ci"]]
+        if parsed.get(cand) == False:
+            print("Recursive tsconfig file extension: %r" % cand)
+            f["ci"] += 1
+            continue
+        if parsed.get(cand) != None:
+            f["bases"].append(parsed[cand])
+            f["ei"] += 1
+            f["cands"] = None
+            continue
+        child, child_err = open_frame(cand)
+        if child == None:
+            done = (None, child_err, ext)
+            continue
+        stack.append(child)
+    fail("tsconfig extends chain of %s is too long" % start)
+
+def _expand_paths(c: dict[str, typing.Any], p: str) -> list[str]:
+    """`TsConfig.ExpandPaths`: every path `p` may map to, in priority order."""
+    path_map = c["paths"]["map"]
+    possible = []
+
+    def under(rel, target):
+        if target.startswith("/"):
+            return paths.clean(paths.join(rel, target) if rel not in ["", "."] else target)
+        return paths.clean(paths.join(c["config_dir"], rel, target))
+
+    for m in path_map.get(p, []):
+        possible.append(under(c["paths"]["rel"], m))
+    matches = []
+    for key, originals in path_map.items():
+        star = key.find("*")
+        if star < 0:
+            continue
+        prefix, suffix = key[:star], key[star + 1:]
+        if p.startswith(prefix) and p.endswith(suffix):
+            matches.append((prefix, suffix, originals))
+    for prefix, suffix, originals in sorted(matches, key = lambda m: (-len(m[0]), -len(m[1]))):
+        matched = p[len(prefix):len(p) - len(suffix)]
+        for o in originals:
+            possible.append(under(c["paths"]["rel"], o.replace("*", matched, 1)))
+    if not _is_relative(p):
+        possible.append(under(c["base_url"], p))
+    for v in c["virtual_root_dirs"] or []:
+        possible.append(paths.clean(paths.join(v, p)) if v not in ["", "."] else paths.clean(p))
+    return possible
+
+def _root_dir_relative(config_dir: str, root_dir: str, pkg: str) -> str:
+    """`tsconfigRootDirRelative`: the tsconfig's rootDir relative to package `pkg`."""
+    if root_dir == "":
+        return "."
+    ws = paths.join(config_dir, root_dir)
+    if pkg == "":
+        return ws
+    if ws.startswith(pkg + "/"):
+        return ws[len(pkg) + 1:]
+    return "."
+
+def _is_react(jsx: str) -> bool:
+    return jsx == "react" or jsx.startswith("react-")
+
+tsconfig = namespace(
+    parse = _load,
+    expand_paths = _expand_paths,
+    root_dir_relative = _root_dir_relative,
+    is_react = _is_react,
+    is_relative = _is_relative,
+)

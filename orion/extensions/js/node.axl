@@ -1,0 +1,175 @@
+"""Node module helpers of aspect-gazelle's JS language: import paths, builtins, `@types` packages and `package.json`."""
+
+load("./paths.axl", "paths")
+
+_BUILTINS = {m: True for m in """
+assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram
+diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector
+inspector/promises module net os path path/posix path/win32 perf_hooks process punycode querystring
+readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys
+timers timers/promises tls trace_events tty url util util/types v8 vm wasi worker_threads zlib
+""".split()}
+
+def _is_builtin(imp: str) -> bool:
+    """Whether `imp` is a Node.js builtin module, `node:` prefixed or not."""
+    return imp.startswith("node:") or imp in _BUILTINS
+
+def _parse_import_path(imp: str) -> tuple:
+    """The package an import names and the subpath within it; `("", imp)` for a relative or absolute path."""
+    if imp == "" or imp[0] == "/" or imp[0] == ".":
+        return ("", imp)
+    if imp[0] == "@":
+        scope_end = imp.find("/")
+        if scope_end == -1:
+            return ("", imp)
+        sub = imp[scope_end + 1:]
+        sub_end = sub.find("/")
+        if sub_end == -1:
+            return (imp, "")
+        return (imp[:scope_end + sub_end + 1], imp[scope_end + sub_end + 2:])
+    i = imp.find("/")
+    if i == -1:
+        return (imp, "")
+    return (imp[:i], imp[i + 1:])
+
+def _is_subpath_import(imp: str) -> bool:
+    return imp.startswith("#")
+
+def _types_package(pkg: str) -> str:
+    """The `@types` package of a package, or `""` for a scope alone."""
+    if pkg[0] == "@":
+        i = pkg.find("/")
+        if i != -1:
+            return "@types/" + pkg[1:i] + "__" + pkg[i + 1:]
+        return ""
+    i = pkg.find("/")
+    if i != -1:
+        return "@types/" + pkg[:i]
+    return "@types/" + pkg
+
+def _index_subpaths(raw: dict[str, list[str]], field: str) -> tuple:
+    exact = {}
+    patterns = []
+    for key in sorted(raw.keys()):
+        targets = sorted(raw[key])
+        star = key.find("*")
+        if star < 0:
+            exact[key] = targets
+        elif "*" in key[star + 1:]:
+            print("Invalid package.json %s key %r: multiple '*'s" % (field, key))
+        else:
+            patterns.append({"prefix": key[:star], "suffix": key[star + 1:], "targets": targets})
+    patterns = sorted(patterns, key = lambda p: (-len(p["prefix"]), -len(p["suffix"]), p["prefix"], p["suffix"]))
+    return exact, patterns
+
+def _resolve_subpath(exact: dict[str, list[str]], patterns: list[typing.Any], specifier: str) -> list[str]:
+    if specifier in exact:
+        return exact[specifier]
+    for p in patterns:
+        pre, suf = p["prefix"], p["suffix"]
+        if len(specifier) <= len(pre) + len(suf) or not specifier.startswith(pre) or not specifier.endswith(suf):
+            continue
+        matched = specifier[len(pre):len(specifier) - len(suf)]
+        return [t.replace("*", matched) for t in p["targets"]]
+    return []
+
+def _export_subpath(subpath: str) -> str:
+    subpath = paths.clean(subpath)
+    return "" if subpath == "." else subpath
+
+def _type_error(field: str, want: str) -> str:
+    return "json: cannot unmarshal into Go struct field npmPackageJSON.%s of type %s" % (field, want)
+
+def _parse_package_json(doc: typing.Any) -> dict[str, typing.Any]:
+    """aspect-gazelle's `ParsePackageJson` of a parsed document: a dict with `error`, or with `name`, `entries`, `files` and the indexed `exports` and `imports`."""
+    if type(doc) != "dict":
+        if doc == None:
+            return {"error": ""}
+        return {"error": "json: cannot unmarshal %s into Go value of type node.npmPackageJSON" % type(doc)}
+    for field in ["name", "main", "types", "typings"]:
+        if doc.get(field) != None and type(doc.get(field)) != "string":
+            return {"error": _type_error(field, "string")}
+    files_raw = doc.get("files")
+    if files_raw != None and (type(files_raw) != "list" or [f for f in files_raw if type(f) != "string"]):
+        return {"error": _type_error("files", "[]string")}
+    entries = []
+    for field in ["main", "types", "typings"]:
+        if doc.get(field):
+            entries.append(paths.clean(doc[field]))
+    files = []
+    for f in files_raw or []:
+        negated = f.startswith("!")
+        pattern = paths.clean(f.removeprefix("!").lstrip("/"))
+        if pattern == "." or pattern == ".." or pattern.startswith("../"):
+            print("Invalid package.json files pattern %r" % f)
+            continue
+        files.append("!" + pattern if negated else pattern)
+    exports, export_patterns = {}, []
+    raw = {}
+    e = doc.get("exports")
+
+    def add_export(subpath, file):
+        file = paths.clean(file)
+        subpath = _export_subpath(subpath)
+        raw.setdefault(subpath, []).append(file)
+        entries.append(file)
+
+    if type(e) == "string":
+        add_export(".", e)
+    elif type(e) == "dict":
+        for key, export in e.items():
+            subpath = key if key.startswith(".") else "."
+            if type(export) == "string":
+                add_export(subpath, export)
+            elif type(export) == "dict":
+                for sub in export.values():
+                    if type(sub) == "string":
+                        add_export(subpath, sub)
+    elif type(e) == "list":
+        for sub in e:
+            if type(sub) == "string":
+                add_export(".", sub)
+    if e != None:
+        exports, export_patterns = _index_subpaths(raw, "exports")
+    imports, import_patterns = {}, []
+    i = doc.get("imports")
+    if type(i) == "dict":
+        raw_imports = {}
+        for key, target in i.items():
+            targets = []
+            if type(target) == "string":
+                targets = [target]
+            elif type(target) == "dict":
+                targets = [t for t in target.values() if type(t) == "string"]
+            for t in targets:
+                spec = paths.clean(key)
+                raw_imports.setdefault(spec, []).append(t)
+                if t.startswith("./"):
+                    entries.append(paths.clean(t))
+        imports, import_patterns = _index_subpaths(raw_imports, "imports")
+    return {
+        "error": "",
+        "name": doc.get("name") or "",
+        "entries": entries,
+        "files": files,
+        "exports": exports,
+        "export_patterns": export_patterns,
+        "imports": imports,
+        "import_patterns": import_patterns,
+    }
+
+def _resolve_import(pkg: dict[str, typing.Any], specifier: str) -> list[str]:
+    return _resolve_subpath(pkg["imports"], pkg["import_patterns"], specifier)
+
+def _resolve_export(pkg: dict[str, typing.Any], subpath: str) -> list[str]:
+    return _resolve_subpath(pkg["exports"], pkg["export_patterns"], subpath)
+
+node = namespace(
+    is_builtin = _is_builtin,
+    parse_import_path = _parse_import_path,
+    is_subpath_import = _is_subpath_import,
+    types_package = _types_package,
+    parse_package_json = _parse_package_json,
+    resolve_import = _resolve_import,
+    resolve_export = _resolve_export,
+)

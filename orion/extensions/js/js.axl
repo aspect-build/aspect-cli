@@ -1,0 +1,1120 @@
+"""Generates `ts_project`, `js_library`, `ts_config`, `npm_package`, `npm_link_all_packages` and `ts_proto_library` rules and resolves their imports: a port of aspect-gazelle's JS language (Apache 2.0).
+
+State that aspect-gazelle keeps for the whole run lives here in three places:
+
+- `ctx.data`, inherited top-down: the directory's configuration (`cfg`), the
+  pnpm projects of the lockfiles read so far (`pnpm`), the nearest tsconfig
+  of each target group (`tsconfigs`) and the nearest `package.json` (`pkg`).
+- The index: each source rule provides its files' import paths and its
+  `declare module` names (`js_module_types`), and every file of a directory
+  provides its own import paths (`js_files`), so a raw file reference
+  resolves to the file's label.
+- Private rule data (`_js`): what `resolve` needs of a generated rule.
+"""
+
+load("@orion//orion.axl", "orion")
+load(
+    "./config.axl",
+    "DIRECTIVES",
+    "LIBRARY",
+    "PROTO_VAR",
+    "REFLECTED_ATTRS",
+    "ROOT_DIR_VAR",
+    "asset_globs",
+    "child",
+    "is_import_ignored",
+    "render_npm_package_name",
+    "render_source_target_name",
+    "render_tsconfig_name",
+    "resolution",
+    "source_globs",
+    "tsconfig_enabled",
+    "tsconfig_ignored",
+    _apply_directives = "apply_directives",
+    _root_config = "root",
+)
+load("./node.axl", "node")
+load("./paths.axl", "paths")
+load("./pnpm.axl", "pnpm")
+load("./tsconfig.axl", "tsconfig")
+
+LANG = "js"
+FILES_LANG = "js_files"
+MODULE_TYPES_LANG = "js_module_types"
+INFO_KEY = "_js"
+PACKAGE_JSON = "package.json"
+SOURCE_KINDS = ["ts_project", "js_library", "ts_proto_library"]
+
+def _is_transpiled_ext(ext: str) -> bool:
+    return ext in [".ts", ".cts", ".mts", ".tsx", ".jsx"]
+
+def _is_source_ext(ext: str) -> bool:
+    return ext in [".ts", ".cts", ".mts", ".tsx", ".jsx", ".js", ".cjs", ".mjs"]
+
+def _is_implicit_ext(ext: str) -> bool:
+    return ext in [".ts", ".tsx", ".js", ".jsx"]
+
+def _is_tsx_ext(ext: str) -> bool:
+    return ext in [".tsx", ".jsx"]
+
+def _is_declaration(f: str) -> bool:
+    return f.endswith(".d.ts") or f.endswith(".d.mts") or f.endswith(".d.cts")
+
+def _is_transpiled_file(f: str) -> bool:
+    return _is_transpiled_ext(paths.ext(f)) and not _is_declaration(f)
+
+def _is_data_ext(ext: str) -> bool:
+    return ext == ".json"
+
+def _js_ext(ext: str) -> str:
+    if ext in [".ts", ".tsx", ".jsx"]:
+        return ".js"
+    if ext == ".cts":
+        return ".cjs"
+    if ext == ".mts":
+        return ".mjs"
+    if ext in [".js", ".cjs", ".mjs", ".json"]:
+        return ext
+    return ".js"
+
+def _dts_ext(ext: str) -> str:
+    if ext == ".cts":
+        return ".d.cts"
+    if ext == ".mts":
+        return ".d.mts"
+    return ".d.ts"
+
+def _import_paths(p: str) -> list[str]:
+    """`toImportPaths`: every path a file at `p` can be imported as."""
+    ext = paths.ext(p)
+    no_ext = p[:len(p) - len(ext)]
+    out = []
+    if _is_declaration(p):
+        no_ext = no_ext[:len(no_ext) - 2]
+        out.append(p)
+        out.append(no_ext + _js_ext(ext))
+        if _is_implicit_ext(ext):
+            out.append(no_ext)
+        if no_ext.endswith("/index"):
+            out.append(no_ext[:len(no_ext) - len("/index")])
+    elif _is_transpiled_ext(ext):
+        out.append(no_ext + _js_ext(ext))
+        out.append(no_ext + _dts_ext(ext))
+        if _is_implicit_ext(ext):
+            out.append(no_ext)
+        if no_ext.endswith("/index"):
+            out.append(no_ext[:len(no_ext) - len("/index")])
+    elif _is_source_ext(ext):
+        out.append(p)
+        if _is_implicit_ext(ext):
+            out.append(no_ext)
+        if no_ext.endswith("/index"):
+            out.append(no_ext[:len(no_ext) - len("/index")])
+    else:
+        out.append(p)
+    return out
+
+def _strip_query(imp: str) -> str:
+    for i in range(1, len(imp)):
+        if imp[i] in "?#":
+            return imp[:i]
+    return imp
+
+def _import_spec_path(absolute_base: str, import_from: str, imp: str) -> str:
+    """`toImportSpecPath`: an import as a path relative to the repository root, or as written for a package."""
+    imp = _strip_query(imp)
+    if imp == "":
+        return imp
+    if "://" in imp:
+        return imp
+    import_dir = import_from[:import_from.rfind("/") + 1]
+    if imp[0] == "/":
+        trimmed = imp.lstrip("/")
+        if absolute_base == ".":
+            return paths.clean(import_dir + trimmed)
+        if absolute_base != "":
+            return paths.join(absolute_base, trimmed)
+        return paths.clean(trimmed)
+    if imp[0] == "." or absolute_base == ".":
+        return paths.clean(import_dir + imp)
+    return paths.clean(imp)
+
+def _new_import(imp: str, import_path: str, source_path: str, kind: str = "import", optional: bool = False, types_only: bool = False) -> dict[str, typing.Any]:
+    return {"imp": imp, "path": import_path, "src": source_path, "kind": kind, "optional": optional, "types_only": types_only}
+
+def _add_import(imports: dict[str, typing.Any], i: dict[str, typing.Any]) -> None:
+    """Imports form a set ordered by `imp`; the first statement of an `imp` stays."""
+    if i["imp"] not in imports:
+        imports[i["imp"]] = i
+
+# Configuration
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    parent = ctx.data.get("cfg")
+    cfg = _root_config() if parent == None else child(parent, ctx.rel)
+    _apply_directives(cfg, ctx.directives)
+    ctx.data["cfg"] = cfg
+    rel = ctx.rel
+    if rel == cfg["lock_rel"] and ctx.has_file(paths.join(cfg["lock_rel"], cfg["lock_path"])):
+        lockfile = paths.join(cfg["lock_rel"], cfg["lock_path"])
+        lock = ctx.extract("lock", lockfile)
+        if lock == None:
+            fail("failed to read lockfile %r: no such file" % lockfile)
+        if lock.error:
+            fail("failed to read lockfile %r: %s" % (lockfile, lock.error))
+        state = dict(ctx.data.get("pnpm", {}))
+        pnpm.add_lockfile(state, lockfile, lock.projects, "", cfg["npm_link_all_name"])
+        ctx.data["pnpm"] = state
+    if ctx.has_file(paths.join(rel, PACKAGE_JSON)):
+        doc = ctx.extract("json", paths.join(rel, PACKAGE_JSON))
+        parsed = {"error": doc.error} if doc.error else node.parse_package_json(doc.value)
+        ctx.data["pkg"] = {"rel": rel, "json": parsed}
+        ctx.data["pkg_dirs"] = ctx.data.get("pkg_dirs", []) + [rel]
+    registered = []
+    for group in sorted(cfg["group_tsconfigs"].keys()):
+        tc = cfg["group_tsconfigs"][group]
+        if tc["file"] == "" or not ctx.has_file(paths.join(rel, tc["file"])):
+            continue
+        config = _load_tsconfig(ctx, paths.join(rel, tc["file"]))
+        registered.append({"rel": rel, "group": group, "file": tc["file"], "config": config})
+    if registered:
+        ctx.data["tsconfigs"] = ctx.data.get("tsconfigs", []) + registered
+
+def _load_tsconfig(ctx, path: str) -> typing.Any:
+    state = ctx.data.get("pnpm", {})
+
+    def resolver(dir, ext):
+        possible = []
+        if tsconfig.is_relative(ext):
+            possible.append(paths.join(dir, ext))
+        project = pnpm.project_of(state, "" if dir == "." else dir)
+        if project != None:
+            pkg, sub = node.parse_import_path(ext)
+            if pkg != "":
+                ref = pnpm.local_references(state, project).get(pkg)
+                if ref != None:
+                    possible.append(paths.join(ref, sub))
+        return possible
+
+    config, err = tsconfig.parse(lambda p: ctx.extract("json", p), resolver, path)
+    if config == None:
+        print("Failed to parse tsconfig file %s: %s" % (path, err))
+    return config
+
+def _within(rel: str, dir: str) -> bool:
+    """Whether `rel` is `dir` or above it."""
+    return rel == "" or rel == dir or dir.startswith(rel + "/")
+
+def _find_config(data: dict[str, typing.Any], group: str, dir: str | None = None) -> tuple:
+    """`FindConfig` from `dir`, the directory or one above it: `(anchor_rel, config_rel, config)`, the nearest tsconfig of the group, else the nearest default."""
+    if dir == None:
+        dir = data["cfg"]["rel"]
+    found = None
+    default = None
+    for r in reversed(data.get("tsconfigs", [])):
+        if r["config"] == None or not _within(r["rel"], dir):
+            continue
+        if group != "" and r["group"] == group:
+            found = r
+            break
+        if r["group"] == "" and default == None:
+            default = r
+            if group == "":
+                break
+    if found == None:
+        found = default
+    if found == None:
+        return "", "", None
+    config_rel = found["rel"]
+    anchor = config_rel
+    for p in reversed(data.get("pkg_dirs", [])):
+        if _within(p, dir):
+            if _within(config_rel, p):
+                anchor = p
+            break
+    return anchor, config_rel, found["config"]
+
+def _expand_paths(data: dict[str, typing.Any], group: str, imp: str) -> list[str]:
+    _, _, c = _find_config(data, group)
+    if c == None:
+        return []
+    return tsconfig.expand_paths(c, imp)
+
+# Generation
+
+def _parse_result(ctx, extracted: typing.Any, cfg: dict[str, typing.Any], source_path: str, state: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    """`collectImports`: a file's imports as statements, its `declare module` names and its syntax errors."""
+    result = {"imports": [], "modules": [], "errors": []}
+    if extracted == None:
+        return result
+    result["modules"] = list(extracted.modules)
+    result["errors"] = list(extracted.errors)
+
+    def process(imports, absolute_base, kind):
+        for raw in imports:
+            imp = _strip_query(raw)
+            if imp == "" or is_import_ignored(cfg, imp):
+                continue
+            result["imports"].append(_new_import(_import_spec_path(absolute_base, source_path, imp), imp, source_path, kind = kind))
+
+    process(extracted.imports, "", "import")
+    if cfg["assets"]["jsx"]:
+        base = ""
+        project = pnpm.project_of(state, source_path)
+        if project != None:
+            base = project
+        process(extracted.jsx_imports, base, "jsx")
+    if cfg["assets"]["url"]:
+        process(extracted.url_imports, ".", "url")
+    return result
+
+def _classifier(cfg: dict[str, typing.Any], group_configs: dict[str, typing.Any], globs_of: typing.Callable) -> list[typing.Any]:
+    entries = []
+    for g in reversed(cfg["targets"]):
+        sources = globs_of(g)
+        if not sources:
+            continue
+        root_dir = "."
+        c = group_configs[g["name"]]["config"]
+        if c != None:
+            root_dir = tsconfig.root_dir_relative(c["config_dir"], c["root_dir"], cfg["rel"])
+        for expr in sources:
+            if ROOT_DIR_VAR in expr:
+                expr = paths.clean(expr.replace(ROOT_DIR_VAR, root_dir, 1))
+            entries.append((g, expr))
+    return entries
+
+def _classify(entries: list[typing.Any], f: str) -> typing.Any:
+    for g, expr in entries:
+        if orion.glob.matches(expr, f):
+            return g
+    return None
+
+def _existing(ctx: orion.GenerateContext, name: str) -> orion.Rule | None:
+    if ctx.build_file == None:
+        return None
+    for r in ctx.build_file.rules:
+        if r.name == name:
+            return r
+    return None
+
+def _package_name(ctx: orion.GenerateContext) -> str:
+    """`toDefaultTargetName`: the directory's name, or the repository's at the root."""
+    if ctx.rel == "":
+        return ctx.repo_name or "root"
+    return paths.base(ctx.rel)
+
+def _relative_label(rel: str, pkg: str, name: str) -> str:
+    """A label of package `pkg` as written in package `rel`."""
+    if pkg == rel:
+        return ":" + name
+    if name == paths.base(pkg) and pkg != "":
+        return "//" + pkg
+    return "//%s:%s" % (pkg, name)
+
+def _provide_files(ctx: orion.GenerateContext) -> None:
+    """`collectFileLabels`: index every file of the directory by the paths it can be imported as. A declaration file keeps a path; otherwise the last file wins."""
+    owner = {}
+    for f in list(ctx.files.generated) + list(ctx.files.regular):
+        for imp in _import_paths(paths.join_pkg(ctx.rel, f)):
+            existing = owner.get(imp)
+            if existing != None and _is_declaration(existing):
+                if _is_declaration(f) and existing != f:
+                    fail("Duplicate file label %r from %s and %s" % (imp, existing, f))
+                continue
+            owner[imp] = f
+    by_file = {}
+    for imp, f in owner.items():
+        by_file.setdefault(f, []).append(orion.Symbol(FILES_LANG, imp))
+    for f in sorted(by_file.keys()):
+        ctx.targets.provide(f, by_file[f])
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    _provide_files(ctx)
+    cfg = ctx.data["cfg"]
+    if not cfg["enabled"]:
+        return
+    state = ctx.data.get("pnpm", {})
+    if pnpm.is_project(state, ctx.rel):
+        ctx.targets.add("npm_link_all_packages", cfg["npm_link_all_name"])
+    _add_source_rules(ctx, cfg, state)
+    _add_tsconfig_rules(ctx, cfg)
+    if cfg["proto_mode"] == "enabled":
+        _add_ts_proto_rules(ctx, cfg, state)
+
+def _expand_srcs(files: list[str], value: typing.Any) -> tuple:
+    """`ExpandSrcs`: the files a `srcs` value names, lists, `+` and `glob()` expanded against `files`, label references left out; or None and why."""
+    out = []
+    work = [value]
+    for _ in range(100000):
+        if not work:
+            return out, ""
+        v = work.pop(0)
+        if type(v) == "orion.Expr":
+            lit = v.literal
+            if type(lit) == "list":
+                v = lit
+            elif v.concat != None:
+                work = v.concat + work
+                continue
+            elif v.glob != None:
+                g = v.glob
+                for f in files:
+                    if [p for p in g.patterns if orion.glob.matches(p, f)] and not [p for p in g.excludes if orion.glob.matches(p, f)]:
+                        out.append(f)
+                continue
+            else:
+                return None, "expected list or glob expression, got %s" % v.source
+        if type(v) != "list":
+            return None, "expected list or glob expression, got %r" % v
+        for s in v:
+            if type(s) != "string" or s.startswith(":") or s.startswith("//") or (s.startswith("@") and "//" in s):
+                continue
+            out.append(s)
+    return out, ""
+
+def _srcs_pinned(r: orion.Rule) -> bool:
+    srcs = r.attr("srcs")
+    if srcs == None:
+        return False
+    return type(srcs) != "list"
+
+def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
+    """`RemoveRule`: mark an existing rule of a source kind named `name` empty."""
+    r = _existing(ctx, name)
+    if r != None and r.kind in SOURCE_KINDS:
+        ctx.targets.empty(r.kind, name)
+
+def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
+    group_configs = {}
+    for g in cfg["targets"]:
+        anchor, config_rel, c = _find_config(ctx.data, g["name"])
+        group_configs[g["name"]] = {"rel": anchor if cfg["tsconfig_package_deps"] else config_rel, "config": c}
+    classify_file = _classifier(cfg, group_configs, source_globs)
+    classify_asset = _classifier(cfg, group_configs, asset_globs)
+    source_groups = {}
+    generated_groups = {}
+    asset_groups = {}
+    data_files = []
+
+    def process(groups, f):
+        ext = paths.ext(f)
+        if _is_source_ext(ext) or _is_data_ext(ext):
+            g = _classify(classify_file, f)
+            if g != None:
+                groups.setdefault(g["name"], {})[f] = True
+                return
+        g = _classify(classify_asset, f)
+        if g != None:
+            asset_groups.setdefault(g["name"], {})[f] = True
+            return
+        data_files.append(f)
+
+    for f in ctx.files.regular:
+        process(source_groups, f)
+    for f in ctx.files.generated:
+        process(generated_groups, f)
+
+    is_package = pnpm.is_project(state, ctx.rel)
+    mode = cfg["npm_package_mode"]
+    has_package_target = is_package and (mode == "enabled" or (mode == "referenced" and pnpm.is_referenced(state, ctx.rel)))
+    package_name = _package_name(ctx)
+    walkable = {f: True for f in ctx.files.regular}
+    extracted = {s.path: s.extracted.module for s in ctx.sources.js}
+    source_rules = {}
+    for g in cfg["targets"]:
+        name = render_source_target_name(cfg, g["name"], package_name, has_package_target)
+        existing = _existing(ctx, name)
+        managed = existing != None and existing.kind in SOURCE_KINDS
+        pinned = managed and _srcs_pinned(existing)
+        srcs = []
+        gen_srcs = []
+        if pinned:
+            custom, err = _expand_srcs(ctx.files.regular, existing.attr("srcs"))
+            if err:
+                print("Failed to expand custom srcs %s:%s - %s" % (ctx.rel, existing.name, err))
+            srcs = [s for s in custom or [] if s in walkable]
+        else:
+            srcs = sorted(source_groups.get(g["name"], {}).keys())
+            gen_srcs = sorted(generated_groups.get(g["name"], {}).keys())
+        if not srcs:
+            if not pinned:
+                _remove_rule(ctx, name)
+            continue
+        gc = group_configs[g["name"]]
+        rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, extracted)
+        source_rules[g["name"]] = rule_name
+    if has_package_target:
+        src_label = None
+        if LIBRARY in source_rules:
+            src_label = ":" + source_rules[LIBRARY]
+        _add_package_rule(ctx, cfg, package_name, data_files, src_label)
+
+def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
+    existing = _existing(ctx, name)
+    if existing == None or existing.kind == "ts_project" or existing.kind in SOURCE_KINDS:
+        return
+    fail(("failed to generate target %r of kind %r: a target of kind %r with the same name already exists. " +
+          "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +
+          "For example:\n\t# aspect:js_project_naming_convention {dirname}_js\n\t# aspect:js_tests_naming_convention {dirname}_js_tests") % (
+        "//%s:%s" % (ctx.rel, name),
+        "ts_project",
+        existing.kind,
+    ))
+
+def _source_provides(rel: str, sources: list[str], out_dir: str, decl_dir: str, root_dir: str) -> list[typing.Any]:
+    """`sourceFileImports`: what a source rule's files can be imported as."""
+    out = []
+    seen = {}
+    for src in sources:
+        src_paths = [paths.join_pkg(rel, src)]
+        if out_dir != "." or root_dir != ".":
+            o = _out_dir_path(root_dir, out_dir, src)
+            if o != src:
+                src_paths.append(paths.join_pkg(rel, o))
+        if (decl_dir != "." or root_dir != ".") and decl_dir != out_dir:
+            d = _out_dir_path(root_dir, decl_dir, src)
+            if d != src:
+                src_paths.append(paths.join_pkg(rel, d))
+        for s in src_paths:
+            for imp in _import_paths(s):
+                if imp not in seen:
+                    seen[imp] = True
+                    out.append(orion.Symbol(LANG, imp))
+    return out
+
+def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
+    if root_dir != "." and src.startswith(root_dir) and len(src) > len(root_dir) and src[len(root_dir)] == "/":
+        src = src[len(root_dir) + 1:]
+    if out_dir != ".":
+        src = paths.join_pkg(out_dir, src)
+    return src
+
+def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, extracted) -> str:
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling."""
+    _check_collision(ctx, name)
+    sources = {}
+    for f in srcs + gen_srcs + assets:
+        sources[f] = True
+    custom_assets = {f: True for f in assets}
+    imports = {}
+    errors = []
+    modules = []
+    for f in srcs:
+        if not _is_source_ext(paths.ext(f)):
+            continue
+        source_path = paths.join_pkg(ctx.rel, f)
+        r = _parse_result(ctx, extracted.get(f), cfg, source_path, state)
+        for e in r["errors"]:
+            errors.append("%s: syntax error: %s" % (source_path, e))
+        for i in r["imports"]:
+            _add_import(imports, i)
+        modules.extend(r["modules"])
+    for e in sorted(errors):
+        print(e)
+    if tsc != None and tsconfig.is_react(tsc["jsx"]) and [s for s in sources if _is_tsx_ext(paths.ext(s))]:
+        _add_import(imports, _new_import("react", tsc["jsx"], paths.join_pkg(tsc["config_dir"], tsc["config_name"])))
+    data_paths = {paths.join_pkg(ctx.rel, d): d for d in data_files}
+    for imp in sorted(imports.keys()):
+        i = imports[imp]
+        d = data_paths.get(imp)
+        if d != None and (_is_data_ext(paths.ext(d)) or cfg["assets"].get(i["kind"], True)):
+            sources[d] = True
+            if d in data_files:
+                data_files.remove(d)
+    kind = "ts_project" if [s for s in sources if _is_transpiled_file(s)] else "js_library"
+    attrs = {}
+    all_sources = sorted(sources.keys())
+    if kind == "ts_project":
+        src_files = [s for s in all_sources if s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s)))]
+        asset_files = [s for s in all_sources if not (s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s))))]
+        attrs["srcs"] = src_files
+        if asset_files:
+            attrs["assets"] = asset_files
+    else:
+        if custom_assets:
+            fail("Source rule generation error: target %r has no transpiled sources and resolves to js_library, which does not support asset files; remove the %r directive matching: %s" % (
+                name,
+                "js_asset_files",
+                ", ".join(sorted(custom_assets.keys())),
+            ))
+        attrs["srcs"] = all_sources
+    if group["testonly"]:
+        attrs["testonly"] = True
+    if group["visibility"]:
+        attrs["visibility"] = group["visibility"]
+    if kind == "ts_project" and tsc != None and tsc["isolated_declarations"] != None:
+        attrs["isolated_typecheck"] = tsc["isolated_declarations"]
+    gname = group["name"]
+    existing = _existing(ctx, name)
+    if kind == "ts_project" and tsconfig_enabled(cfg, gname):
+        _reflect_tsconfig(ctx, cfg, gname, tsconfig_rel, tsc, attrs)
+    elif kind == "ts_project" and existing != None:
+        for a in REFLECTED_ATTRS:
+            if not tsconfig_ignored(cfg, gname, a) and existing.attr(a) != None:
+                attrs[a] = existing.expr(a)
+    out_dir = attrs.get("out_dir") if type(attrs.get("out_dir")) == "string" else "."
+    decl_dir = attrs.get("declaration_dir") if type(attrs.get("declaration_dir")) == "string" else out_dir
+    root_dir = attrs.get("root_dir") if type(attrs.get("root_dir")) == "string" else "."
+    provides = _source_provides(ctx.rel, all_sources, paths.clean(out_dir), paths.clean(decl_dir), paths.clean(root_dir))
+    for m in modules:
+        provides.append(orion.Symbol(MODULE_TYPES_LANG, m))
+    info = {
+        "group": gname,
+        "imports": [imports[k] for k in sorted(imports.keys())],
+        "sources": all_sources,
+        "static_deps": [],
+        "package": False,
+        "source": None,
+    }
+    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+    return name
+
+def _reflect_tsconfig(ctx, cfg, group: str, tsconfig_rel: str, tsc: typing.Any, attrs: dict[str, typing.Any]) -> None:
+    """The tsconfig options a `ts_project` reflects, unless a `js_tsconfig_ignore` opts out; an unset option removes the attribute."""
+
+    def reflect(attr, value):
+        if tsconfig_ignored(cfg, group, attr):
+            return
+        attrs[attr] = value
+
+    reflect("tsconfig", _relative_label(ctx.rel, tsconfig_rel, render_tsconfig_name(tsc["config_name"])) if tsc != None else None)
+    for attr, field in [
+        ("allow_js", "allow_js"),
+        ("composite", "composite"),
+        ("declaration", "declaration"),
+        ("declaration_map", "declaration_map"),
+        ("emit_declaration_only", "declaration_only"),
+        ("source_map", "source_map"),
+        ("incremental", "incremental"),
+    ]:
+        reflect(attr, tsc[field] if tsc != None else None)
+    reflect("ts_build_info_file", tsc["ts_build_info_file"] if tsc != None and tsc["ts_build_info_file"] != "" else None)
+    reflect("no_emit", tsc["no_emit"] if tsc != None else None)
+    reflect("resolve_json_module", tsc["resolve_json_module"] if tsc != None else None)
+    reflect("preserve_jsx", tsc["jsx"] == "preserve" if tsc != None and tsc["jsx"] != "none" else None)
+    reflect("out_dir", tsc["out_dir"] if tsc != None and tsc["out_dir"] not in ["", "."] else None)
+    reflect("declaration_dir", tsc["declaration_dir"] if tsc != None else None)
+    root_dir = tsconfig.root_dir_relative(tsc["config_dir"], tsc["root_dir"], ctx.rel) if tsc != None else "."
+    reflect("root_dir", root_dir if root_dir not in ["", "."] else None)
+
+def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_label: str | None) -> None:
+    """`addPackageRule`: the `npm_package` (or `js_library`) of a pnpm project."""
+    sources = {}
+    imports = {}
+    pkg_path = paths.join(ctx.rel, PACKAGE_JSON)
+    pkg = ctx.data.get("pkg")
+    entries = []
+    files = []
+    if pkg != None and pkg["rel"] == ctx.rel:
+        parsed = pkg["json"]
+        if parsed["error"]:
+            fail("Failed to parse %r: %s" % (pkg_path, parsed["error"]))
+        if "entries" in parsed:
+            entries = parsed["entries"]
+            files = parsed["files"]
+    elif PACKAGE_JSON not in ctx.files.generated:
+        print("No package.json found for pnpm project %r" % ctx.rel)
+    for e in entries:
+        if is_import_ignored(cfg, e):
+            continue
+        if e in data_files:
+            sources[e] = True
+        elif "*" not in e:
+            _add_import(imports, _new_import(paths.join(ctx.rel, e), e, pkg_path, optional = True))
+    _add_package_json_files(ctx, cfg, pkg_path, files, data_files, sources, imports)
+    if PACKAGE_JSON in data_files:
+        sources[PACKAGE_JSON] = True
+    kind = "js_library" if cfg["package_target_kind"] == "js_library" else "npm_package"
+    name = render_npm_package_name(cfg, package_name)
+    info = {
+        "group": "",
+        "imports": [imports[k] for k in sorted(imports.keys())],
+        "sources": sorted(sources.keys()),
+        "static_deps": [],
+        "package": True,
+        "source": src_label,
+    }
+    attrs = {"srcs": sorted(sources.keys()), "visibility": ["//%s:__pkg__" % cfg["lock_dir"]]}
+    provides = []
+    if kind == "js_library":
+        provides = _source_provides(ctx.rel, info["sources"], ".", ".", ".")
+    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+
+def _add_package_json_files(ctx, cfg, pkg_path, patterns, data_files, sources, imports) -> None:
+    """`addPackageJsonFiles`: the files a `package.json` publishes."""
+    if not patterns:
+        return
+
+    def add_file_import(f):
+        _add_import(imports, _new_import(paths.join(ctx.rel, f), f, pkg_path, optional = True))
+
+    includes = []
+    excludes = []
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        pattern = pattern.removeprefix("!")
+        if is_import_ignored(cfg, pattern):
+            continue
+        if negated:
+            excludes.extend([pattern, pattern + "/**"])
+            continue
+        is_data = pattern in data_files
+        if not is_data:
+            includes.append(pattern + "/**")
+        if not [c for c in "*?[{".elems() if c in pattern] and not is_data:
+            add_file_import(pattern)
+        else:
+            includes.append(pattern)
+    if not includes:
+        return
+
+    def matches(f):
+        return [p for p in includes if orion.glob.matches(p, f)] and not [p for p in excludes if orion.glob.matches(p, f)]
+
+    for f in data_files:
+        if matches(f) and not is_import_ignored(cfg, f):
+            sources[f] = True
+    for f in ctx.files.generated:
+        if matches(f) and not is_import_ignored(cfg, f):
+            add_file_import(f)
+
+def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) -> None:
+    """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`."""
+    package_json_deps = []
+    has_local_package_json = False
+    if cfg["tsconfig_package_deps"]:
+        has_base = False
+        for f in ctx.files.regular:
+            if paths.base(f) == PACKAGE_JSON:
+                package_json_deps.append(_relative_label(ctx.rel, ctx.rel, f))
+                has_local_package_json = True
+                has_base = has_base or f == PACKAGE_JSON
+        pkg = ctx.data.get("pkg")
+        if not has_base and pkg != None:
+            package_json_deps.append("//%s:%s" % (pkg["rel"], PACKAGE_JSON))
+    tsconfigs = ctx.data.get("tsconfigs", [])
+    emitted = {}
+    for group in sorted(cfg["group_tsconfigs"].keys()):
+        if not tsconfig_enabled(cfg, group):
+            continue
+        tsc = None
+        for r in tsconfigs:
+            if r["rel"] == ctx.rel and r["group"] == group:
+                tsc = r["config"]
+        has_local = tsc != None
+        if not has_local and not has_local_package_json:
+            continue
+        if not has_local:
+            _, _, tsc = _find_config(ctx.data, group)
+            if tsc == None:
+                continue
+        name = render_tsconfig_name(tsc["config_name"])
+        if name in emitted:
+            continue
+        emitted[name] = True
+        attrs = {"visibility": [":__subpackages__"]}
+        imports = {}
+        if has_local:
+            for i in _tsconfig_imports(ctx, cfg, tsc):
+                _add_import(imports, i)
+            src = paths.join(tsc["config_dir"], tsc["config_name"])
+            if ctx.rel != "":
+                src = src.removeprefix(ctx.rel + "/")
+            attrs["src"] = src
+        else:
+            parent = paths.dir(ctx.rel)
+            anchor, _, _ = _find_config(ctx.data, group, "" if parent == "." else parent)
+            attrs["src"] = _relative_label(ctx.rel, anchor, name)
+        info = {
+            "group": group,
+            "imports": [imports[k] for k in sorted(imports.keys())],
+            "sources": [],
+            "static_deps": package_json_deps,
+            "package": False,
+            "source": None,
+        }
+        provides = [orion.Symbol(LANG, paths.join(ctx.rel, attrs["src"]))]
+        ctx.targets.add("ts_config", name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+
+def _tsconfig_imports(ctx, cfg, tsc) -> list[typing.Any]:
+    """`collectTsConfigImports`: a tsconfig's `extends`, `types` and `references`."""
+    out = []
+    source = paths.join(tsc["config_dir"], tsc["config_name"])
+    for ext in tsc["extends"]:
+        if not is_import_ignored(cfg, ext):
+            out.append(_new_import(_import_spec_path("", source, ext), ext, source))
+    for t in tsc["types"]:
+        if is_import_ignored(cfg, t):
+            continue
+        local = len(t) > 0 and (t[0] == "." or t[0] == "/")
+        imp = _import_spec_path("", source, t) if local else t
+        out.append(_new_import(imp, t, source, types_only = True))
+        if local:
+            r = _parse_result(ctx, ctx.extract("module", imp), cfg, imp, ctx.data.get("pnpm", {}))
+            out.extend(r["imports"])
+    for ref in tsc["references"]:
+        f, d = ("tsconfig.json", ".")
+        if ref.endswith(".json"):
+            f = ref
+        else:
+            d = ref
+        imp = paths.join(d, f)
+        if is_import_ignored(cfg, imp):
+            continue
+        out.append(_new_import(imp, ref, source))
+    return out
+
+def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
+    """`addTsProtoRules`: a `ts_proto_library` per `proto_library`, and empty ones for emptied protos."""
+    protos = [r for r in ctx.other_gen if r.kind == "proto_library"]
+    proto_files = {s.path: s.extracted.proto for s in ctx.sources.proto}
+    for p in protos:
+        name = cfg["ts_proto_name"].replace(PROTO_VAR, p.name)
+        attrs = {"proto": ":" + p.name}
+        project = pnpm.project_of(state, ctx.rel)
+        if project != None:
+            attrs["node_modules"] = _relative_label(ctx.rel, project, cfg["npm_link_all_name"])
+        srcs = p.attr("srcs")
+        srcs = [s for s in srcs if type(s) == "string"] if type(srcs) == "list" else []
+        attrs["proto_srcs"] = srcs
+        imports = {}
+        for src in srcs:
+            info = proto_files.get(src)
+            if info == None:
+                fail("Proto import collection error: Error parsing .proto file %r: no such file" % src)
+            for imp in info.imports:
+                if imp.startswith("google/protobuf/") or is_import_ignored(cfg, imp):
+                    continue
+                spec = _import_spec_path("", src, imp).removesuffix(".proto") + "_pb"
+                _add_import(imports, _new_import(spec, imp, src))
+        info = {
+            "group": "",
+            "imports": [imports[k] for k in sorted(imports.keys())],
+            "sources": [],
+            "static_deps": [],
+            "package": False,
+            "source": None,
+        }
+        ctx.targets.add("ts_proto_library", name, attrs = attrs, provides = _proto_provides(ctx.rel, srcs, False), private = {INFO_KEY: info})
+    for r in ctx.other_empty:
+        if r.kind == "proto_library":
+            _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
+
+def _proto_provides(rel: str, proto_srcs: list[str], connect: bool) -> list[typing.Any]:
+    out = []
+    for src in proto_srcs:
+        base = paths.join(rel, src).removesuffix(".proto")
+        outputs = [base + "_pb"]
+        if connect:
+            outputs.append(base + "_connect")
+        for o in outputs:
+            out.extend([orion.Symbol(LANG, o), orion.Symbol(LANG, o + ".js"), orion.Symbol(LANG, o + ".d.ts")])
+    return out
+
+# Indexing existing rules
+
+def _imports(ctx: orion.RuleContext, rule: orion.Rule):
+    if rule.kind == "ts_proto_library":
+        srcs = rule.attr("proto_srcs")
+        if type(srcs) != "list":
+            return None
+        return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in _proto_provides(ctx.rel, srcs, rule.attr("gen_connect_es") == True)])
+    if rule.kind == "ts_config":
+        src = rule.attr("src")
+        return orion.Indexed(imports = [orion.ImportSpec(LANG, paths.join(ctx.rel, src if type(src) == "string" else ""))])
+    if rule.kind in ["ts_project", "js_library"]:
+        srcs, err = _expand_srcs(ctx.files, rule.attr("srcs"))
+        if err:
+            return None
+
+        def string_attr(key):
+            v = rule.attr(key)
+            return paths.clean(v) if type(v) == "string" else "."
+
+        out_dir = string_attr("out_dir")
+        decl_dir = string_attr("declaration_dir") if rule.attr("declaration_dir") != None else out_dir
+        provides = _source_provides(ctx.rel, srcs, out_dir, decl_dir, string_attr("root_dir"))
+        if not provides:
+            return None
+        return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in provides])
+    return None
+
+# Resolution
+
+def _find(ctx: orion.RuleContext, imp: str) -> list[typing.Any]:
+    """`FindRulesByImportWithConfig`: the index, else the cross-resolution of npm packages and subpath imports."""
+    found = ctx.find(LANG, imp)
+    if found:
+        return [(f.label, f.self_import) for f in found]
+    return [(l, False) for l in _cross_resolve(ctx, imp)]
+
+def _cross_resolve(ctx: orion.RuleContext, imp: str) -> list[str]:
+    """`CrossResolve`: npm packages, self-references and `package.json` subpath imports."""
+    results = []
+    if node.is_subpath_import(imp):
+        results.extend(_find_subpath_import(ctx, imp))
+    else:
+        pkg, sub = node.parse_import_path(imp)
+        if pkg != "":
+            results.extend(_find_package_import(ctx, pkg, sub))
+    cfg = ctx.data["cfg"]
+    if cfg["enabled"] and cfg["proto_mode"] == "aspect":
+        base = imp.removesuffix(".d.ts") if imp.endswith(".d.ts") else imp.removesuffix(".js")
+        if base.endswith("_pb"):
+            results.extend([f.label for f in ctx.find("proto", base.removesuffix("_pb") + ".proto")])
+    return results
+
+def _package_scope(ctx: orion.RuleContext) -> typing.Any:
+    pkg = ctx.data.get("pkg")
+    if pkg == None or pkg["json"]["error"] or "entries" not in pkg["json"]:
+        return None
+    return pkg
+
+def _find_subpath_import(ctx: orion.RuleContext, imp: str) -> list[str]:
+    pkg = _package_scope(ctx)
+    if pkg == None:
+        return []
+    results = []
+    for target in node.resolve_import(pkg["json"], imp):
+        if target.startswith("./"):
+            results.extend([f.label for f in ctx.find(LANG, paths.join(pkg["rel"], target))])
+        else:
+            name, sub = node.parse_import_path(target)
+            if name != "":
+                results.extend(_find_package_import(ctx, name, sub))
+    return results
+
+def _find_package_import(ctx: orion.RuleContext, name: str, sub: str) -> list[str]:
+    pkg = _package_scope(ctx)
+    if pkg != None and pkg["json"]["name"] == name:
+        results = []
+        for f in node.resolve_export(pkg["json"], sub):
+            results.extend([r.label for r in ctx.find(LANG, paths.join(pkg["rel"], f))])
+        if results:
+            return results
+    label = _find_package(ctx, name)
+    return [label] if label != None else []
+
+def _find_package(ctx: orion.RuleContext, name: str) -> str | None:
+    state = ctx.data.get("pnpm", {})
+    project = pnpm.project_of(state, ctx.rel)
+    if project == None:
+        return None
+    return pnpm.package_label(state, project, name)
+
+def _explicit(ctx: orion.RuleContext, i: dict[str, typing.Any]) -> tuple:
+    """`resolveExplicitImportFromIndex`: `("label", labels)`, `("none", [])` for a self-import, or `("not_found", [])`."""
+    matches = _find(ctx, i["imp"])
+    if not matches:
+        return "not_found", []
+    for _, self_import in matches:
+        if self_import:
+            return "none", []
+    if len(matches) > 1 and not node.is_subpath_import(i["imp"]):
+        fail("Resolution Error: Import %r from %r resolved to multiple targets (%s) - this must be fixed using the \"aspect:resolve\" directive" % (
+            i["path"],
+            i["src"],
+            ", ".join([m[0] for m in matches]),
+        ))
+    return "label", [m[0] for m in matches]
+
+def _file_label(ctx: orion.RuleContext, imp: str) -> str | None:
+    """The file a raw reference names, as `collectFileLabels` recorded it."""
+    found = ctx.find(FILES_LANG, imp)
+    if not found:
+        return None
+    decls = [f for f in found if _is_declaration(f.label)]
+    return (decls[0] if decls else found[-1]).label
+
+def _resolve_import(ctx: orion.RuleContext, i: dict[str, typing.Any], group: str) -> tuple:
+    kind, labels = _explicit(ctx, i)
+    if kind != "not_found":
+        return kind, labels
+    for p in _expand_paths(ctx.data, group, i["path"]):
+        alt = dict(i, imp = _import_spec_path("", i["src"], p))
+        kind, labels = _explicit(ctx, alt)
+        if kind != "not_found":
+            return kind, labels
+    f = _file_label(ctx, i["imp"])
+    if f != None:
+        return "file", [f]
+    if node.is_builtin(i["imp"]):
+        return "native", []
+    return "not_found", []
+
+def _resolve_types(ctx: orion.RuleContext, kind: str, i: dict[str, typing.Any]) -> list[str]:
+    if kind == "native":
+        types_pkg = "@types/node"
+    else:
+        pkg, _ = node.parse_import_path(i["imp"])
+        if pkg == "":
+            return []
+        types_pkg = node.types_package(pkg)
+    matches = _find(ctx, types_pkg)
+    if matches:
+        return [matches[0][0]]
+    if kind == "not_found":
+        return [f.label for f in ctx.find(MODULE_TYPES_LANG, i["imp"])]
+    return []
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    info = rule.private(INFO_KEY)
+    if info == None:
+        return
+    cfg = ctx.data["cfg"]
+    own = ctx.relative(ctx.label)
+    deps = {}
+    file_deps = {}
+    errors = []
+
+    def add(target, label):
+        if label.startswith("//"):
+            pkg, _, name = label[2:].partition(":")
+            label = _relative_label(ctx.rel, pkg, name or paths.base(pkg))
+        rel = label if label.startswith("//") or label.startswith(":") else ctx.relative(label)
+        if rel != own:
+            target[rel] = True
+
+    for i in info["imports"]:
+        override = ctx.override(LANG, i["imp"])
+        if override != None:
+            add(deps, override)
+            continue
+        res = resolution(cfg, i["imp"])
+        if res != None:
+            add(deps, res)
+            continue
+        kind, labels = _resolve_import(ctx, i, info["group"])
+        types = _resolve_types(ctx, kind, i)
+        for t in types:
+            add(deps, t)
+        if not i["types_only"] or not types:
+            target = file_deps if kind == "file" and info["package"] else deps
+            for l in labels:
+                add(target, l)
+        if kind == "not_found" and not types:
+            if i["optional"]:
+                continue
+            if cfg["validate"] != "off":
+                errors.append("Import %r from %r is an unknown %s dependency" % (i["path"], i["src"], LANG))
+    if errors:
+        joined = "".join(["\n\n" + e for e in errors])
+        if cfg["validate"] == "error":
+            fail("Failed to validate dependencies for target %r:%s\n" % (ctx.label, joined))
+        print("Warning: Failed to validate dependencies for target %r:%s" % (ctx.label, joined))
+    for d in info["static_deps"]:
+        add(deps, d)
+    if rule.kind == "ts_project":
+        _, _, tsc = _find_config(ctx.data, info["group"])
+        if tsc != None and tsc["import_helpers"]:
+            tslib = _find_package(ctx, "tslib")
+            if tslib != None:
+                add(deps, tslib)
+    if rule.kind == "npm_package":
+        srcs = list(info["sources"]) + sorted(deps.keys())
+        if info["source"] != None:
+            srcs.append(info["source"])
+        if srcs:
+            rule.set_attr("srcs", srcs)
+        return
+    if info["package"]:
+        if info["source"] != None:
+            add(deps, info["source"])
+        srcs = list(info["sources"]) + sorted(file_deps.keys())
+        if srcs:
+            rule.set_attr("srcs", srcs)
+    if deps:
+        rule.set_attr("deps", sorted(deps.keys()))
+
+js = orion.language(
+    name = LANG,
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "ts_project",
+            loaded_from = "@aspect_rules_ts//ts:defs.bzl",
+            non_empty = ["srcs"],
+            substitute = ["tsconfig"],
+            mergeable = [
+                "srcs",
+                "assets",
+                "isolated_typecheck",
+                "tsconfig",
+                "allow_js",
+                "composite",
+                "declaration",
+                "declaration_dir",
+                "declaration_map",
+                "emit_declaration_only",
+                "source_map",
+                "incremental",
+                "ts_build_info_file",
+                "resolve_json_module",
+                "preserve_jsx",
+                "out_dir",
+                "root_dir",
+            ],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "js_library",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "js_binary",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["entry_point"],
+            resolve = ["data"],
+        ),
+        orion.kind(
+            name = "js_run_binary",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["tool"],
+            resolve = ["srcs", "tool"],
+        ),
+        orion.kind(
+            name = "ts_config",
+            loaded_from = "@aspect_rules_ts//ts:defs.bzl",
+            match_attrs = ["src"],
+            non_empty = ["src"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = "ts_proto_library",
+            loaded_from = "@aspect_rules_ts//ts:proto.bzl",
+            non_empty = ["proto"],
+            resolve = ["deps", "proto"],
+        ),
+        orion.kind(
+            name = "npm_link_all_packages",
+            loaded_from = "@npm//:defs.bzl",
+            match_any = True,
+        ),
+        orion.kind(
+            name = "npm_package",
+            loaded_from = "@aspect_rules_js//npm:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["srcs"],
+        ),
+    ],
+    directives = {d: orion.directive.string(gazelle_prefix = True) for d in DIRECTIVES},
+    sources = {
+        "js": orion.match.extensions(".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
+        "proto": orion.match.extensions(".proto"),
+    },
+    extract = {
+        "module": orion.extract.js_module(filter = "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"),
+        "proto": orion.extract.proto_file(filter = "*.proto"),
+        "json": orion.extract.jsonc(filter = "*.json"),
+        "lock": orion.extract.pnpm_lock(filter = "*.yaml"),
+    },
+    configure = _configure,
+    generate = _generate,
+    imports = _imports,
+    resolve = _resolve,
+)

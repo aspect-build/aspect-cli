@@ -1,0 +1,368 @@
+"""The JS language's per-directory configuration and directives, a port of aspect-gazelle's `language/js/config.go` and `configure.go` (Apache 2.0)."""
+
+load("@orion//orion.axl", "orion")
+load("./paths.axl", "paths")
+
+DIRNAME = "{dirname}"
+LIBRARY = DIRNAME
+TESTS = DIRNAME + "_tests"
+PROTO_VAR = "{proto_library}"
+ROOT_DIR_VAR = "${rootDir}"
+PACKAGE_SRC_SUFFIX = "_lib"
+
+TS_EXTS = ["ts", "tsx", "mts", "cts"]
+
+REFLECTED_ATTRS = [
+    "tsconfig",
+    "allow_js",
+    "composite",
+    "declaration",
+    "declaration_dir",
+    "declaration_map",
+    "emit_declaration_only",
+    "source_map",
+    "incremental",
+    "ts_build_info_file",
+    "no_emit",
+    "resolve_json_module",
+    "preserve_jsx",
+    "out_dir",
+    "root_dir",
+]
+
+def _group(name: str, sources: list[str], testonly: bool) -> dict[str, typing.Any]:
+    return {
+        "name": name,
+        "custom_sources": [],
+        "inherited_sources": sources,
+        "custom_assets": [],
+        "inherited_assets": [],
+        "visibility": [],
+        "testonly": testonly,
+    }
+
+def root() -> dict[str, typing.Any]:
+    """`newRootConfig`."""
+    return {
+        "rel": "",
+        "enabled": True,
+        "package_target_kind": "npm_package",
+        "proto_mode": "enabled",
+        "npm_package_mode": "referenced",
+        "lock_rel": "",
+        "lock_dir": "",
+        "lock_path": "pnpm-lock.yaml",
+        "group_tsconfigs": {"": {"enabled": True, "file": "tsconfig.json", "ignored": []}},
+        "tsconfig_package_deps": False,
+        "ignores": [],
+        "resolves": [],
+        "validate": "error",
+        "targets": [
+            _group(LIBRARY, ["%s/**/*.{%s}" % (ROOT_DIR_VAR, ",".join(TS_EXTS))], False),
+            _group(TESTS, ["%s/**/*.{spec,test}.{%s}" % (ROOT_DIR_VAR, ",".join(TS_EXTS))], True),
+        ],
+        "assets": {"import": True, "jsx": True, "url": True},
+        "npm_link_all_name": "node_modules",
+        "naming": {},
+        "npm_package_naming": DIRNAME,
+        "ts_proto_name": PROTO_VAR + "_ts",
+    }
+
+def source_globs(g: dict[str, typing.Any]) -> list[str]:
+    return g["custom_sources"] or g["inherited_sources"]
+
+def asset_globs(g: dict[str, typing.Any]) -> list[str]:
+    return g["custom_assets"] or g["inherited_assets"]
+
+def child(parent: dict[str, typing.Any], rel: str) -> dict[str, typing.Any]:
+    """`NewChild`: what a subdirectory inherits. Ignored imports and resolves accumulate from the root, the nearest first for resolves."""
+    c = dict(parent)
+    c["rel"] = rel
+    c["parent_resolves"] = parent["resolves"] + parent.get("parent_resolves", [])
+    c["resolves"] = []
+    c["targets"] = [
+        {
+            "name": g["name"],
+            "custom_sources": [],
+            "inherited_sources": source_globs(g),
+            "custom_assets": [],
+            "inherited_assets": asset_globs(g),
+            "visibility": g["visibility"],
+            "testonly": g["testonly"],
+        }
+        for g in parent["targets"]
+    ]
+    c["group_tsconfigs"] = {k: dict(v, ignored = list(v["ignored"])) for k, v in parent["group_tsconfigs"].items()}
+    c["naming"] = dict(parent["naming"])
+    c["ignores"] = list(parent["ignores"])
+    c["assets"] = dict(parent["assets"])
+    return c
+
+def reverse_map_target_name(c: dict[str, typing.Any], mapped: str) -> str:
+    for name in sorted(c["naming"].keys()):
+        if c["naming"][name] == mapped:
+            return name
+    return mapped
+
+def map_target_name(c: dict[str, typing.Any], name: str) -> str:
+    return c["naming"].get(name) or name
+
+def find_group(c: dict[str, typing.Any], name: str) -> dict[str, typing.Any] | None:
+    for g in c["targets"]:
+        if g["name"] == name:
+            return g
+    return None
+
+def _group_tsconfig(c: dict[str, typing.Any], group: str) -> dict[str, typing.Any]:
+    if group not in c["group_tsconfigs"]:
+        c["group_tsconfigs"][group] = {"enabled": None, "file": "", "ignored": []}
+    return c["group_tsconfigs"][group]
+
+def tsconfig_enabled(c: dict[str, typing.Any], group: str) -> bool:
+    """`GetTsConfigGenerationEnabled`: the group's setting, else the default group's."""
+    tc = c["group_tsconfigs"].get(group)
+    if tc != None and tc["enabled"] != None:
+        return tc["enabled"]
+    d = c["group_tsconfigs"].get("")
+    if d != None and d["enabled"] != None:
+        return d["enabled"]
+    return True
+
+def tsconfig_ignored(c: dict[str, typing.Any], group: str, prop: str) -> bool:
+    for key in ["", group]:
+        tc = c["group_tsconfigs"].get(key)
+        if tc != None and prop in tc["ignored"]:
+            return True
+    return False
+
+def is_import_ignored(c: dict[str, typing.Any], imp: str) -> bool:
+    for g in c["ignores"]:
+        if orion.glob.matches(g, imp):
+            return True
+    return False
+
+def resolution(c: dict[str, typing.Any], imp: str) -> str | None:
+    """`GetResolution`: the label of the first `js_resolve` glob matching `imp`, this directory's first."""
+    for r in c["resolves"] + c.get("parent_resolves", []):
+        if orion.glob.matches(r[0], imp):
+            return r[1]
+    return None
+
+def render_target_name(template: str, package_name: str) -> str:
+    return template.replace(DIRNAME, package_name)
+
+def render_npm_package_name(c: dict[str, typing.Any], package_name: str) -> str:
+    return render_target_name(c["npm_package_naming"], package_name)
+
+def render_tsconfig_name(config_name: str) -> str:
+    return paths.base(config_name).removesuffix(".json").replace(".", "_")
+
+def render_source_target_name(c: dict[str, typing.Any], group: str, package_name: str, has_package_target: bool) -> str:
+    """`RenderSourceTargetName`: the npm package takes the default name when both keep their defaults."""
+    mapped = map_target_name(c, group)
+    name = render_target_name(mapped, package_name)
+    if has_package_target and group == LIBRARY and mapped == LIBRARY:
+        if name == render_npm_package_name(c, package_name):
+            return name + PACKAGE_SRC_SUFFIX
+    return name
+
+def _read_enabled(key: str, value: str) -> bool:
+    v = value.strip()
+    if v == "enabled":
+        return True
+    if v == "disabled":
+        return False
+    fail("Invalid directive %s enabled/disabled value: %s" % (key, value))
+
+def _split_group(c: dict[str, typing.Any], value: str, default: str) -> tuple:
+    """A `[group] value` directive split at its first space, the group name reverse-mapped."""
+    i = value.find(" ")
+    if i < 0:
+        return default, value
+    return reverse_map_target_name(c, value[:i]), value[i + 1:].strip()
+
+def _check_glob(target: str, adjective: str, glob: str) -> str:
+    glob = glob.removeprefix("./")
+    if not orion.glob.valid(glob):
+        fail("Invalid target (%s) %sglob %r: invalid glob pattern: %s" % (target, adjective, glob, glob))
+    return glob
+
+def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str, testonly: bool) -> None:
+    glob = _check_glob(target, "", glob)
+    for g in c["targets"]:
+        if g["name"] == target:
+            if g["testonly"] != testonly:
+                words = ("test", "non-test") if g["testonly"] else ("non-test", "test")
+                fail("directive %r: Custom %s target %s:%s can not override %s target" % (key, words[0], c["rel"], target, words[1]))
+            g["custom_sources"] = g["custom_sources"] + [glob]
+            return
+    c["targets"] = c["targets"] + [{
+        "name": target,
+        "custom_sources": [glob],
+        "inherited_sources": [],
+        "custom_assets": [],
+        "inherited_assets": [],
+        "visibility": [],
+        "testonly": testonly,
+    }]
+
+def _parse_label(value: str) -> str:
+    """A label as Gazelle's `label.Parse` and `String` print it, or fail."""
+    v = value.strip()
+    repo = ""
+    if v.startswith("@"):
+        i = v.find("//")
+        if i < 0:
+            fail("invalid label %r" % value)
+        repo = v[:i]
+        v = v[i:]
+    if v.startswith("//"):
+        rest = v[2:]
+        pkg, name = (rest.split(":", 1) + [""])[:2] if ":" in rest else (rest, paths.base(rest))
+        if name == pkg.rsplit("/", 1)[-1] and pkg != "":
+            return "%s//%s" % (repo, pkg)
+        return "%s//%s:%s" % (repo, pkg, name)
+    if v.startswith(":"):
+        return v
+    if v == "" or "/" in v and ":" not in v and v.startswith("/"):
+        fail("invalid label %r" % value)
+    return ":" + v if ":" not in v else v
+
+def apply_directives(c: dict[str, typing.Any], directives: list[typing.Any]) -> None:
+    """`readDirectives`: each JS directive of the directory, in file order."""
+    for d in directives:
+        key = d.key
+        value = d.value.strip()
+        if key == "js":
+            c["enabled"] = _read_enabled(key, d.value)
+        elif key == "js_tsconfig":
+            group, v = _split_group(c, value, "")
+            _group_tsconfig(c, group)["enabled"] = v.strip() == "enabled"
+        elif key == "js_proto":
+            if value not in ["enabled", "disabled", "aspect"]:
+                fail("Invalid js_proto value: %r (expected enabled, disabled, or aspect)" % d.value)
+            c["proto_mode"] = value
+        elif key == "js_npm_package":
+            if value == "referenced":
+                c["npm_package_mode"] = "referenced"
+            elif _read_enabled(key, d.value):
+                c["npm_package_mode"] = "enabled"
+            else:
+                c["npm_package_mode"] = "disabled"
+        elif key == "js_visibility":
+            labels = [v.strip() for v in value.split(" ") if v.strip() != ""]
+            group = LIBRARY
+            if labels and not (labels[0].startswith(":") or labels[0].startswith("//")):
+                group = reverse_map_target_name(c, labels[0])
+                labels = labels[1:]
+            g = find_group(c, group)
+            if g == None:
+                fail("Invalid js_visibility: Target %r not found in %r" % (group, c["rel"]))
+            g["visibility"] = [_parse_label(l) for l in labels]
+        elif key == "js_pnpm_lockfile":
+            c["lock_rel"] = c["rel"]
+            c["lock_path"] = paths.clean(value)
+            c["lock_dir"] = paths.split_dir(paths.join(c["lock_rel"], c["lock_path"])).strip("/")
+        elif key == "js_tsconfig_file":
+            group, v = _split_group(c, value, "")
+            _group_tsconfig(c, group)["file"] = paths.clean(v.strip())
+        elif key == "js_tsconfig_ignore":
+            group, prop = _split_group(c, value, "")
+            prop = prop.strip()
+            if prop in REFLECTED_ATTRS:
+                tc = _group_tsconfig(c, group)
+                tc["ignored"] = tc["ignored"] + [prop]
+            else:
+                print("Unknown ts_project attribute to ignore: %r\n\nIgnored attributes must be the ts_project attribute, not the tsconfig.json option name" % prop)
+        elif key == "js_tsconfig_package_deps":
+            c["tsconfig_package_deps"] = _read_enabled(key, d.value)
+        elif key == "js_ignore_imports":
+            if not orion.glob.valid(value.strip()):
+                print("Invalid js ignore import glob: %s" % value)
+            else:
+                c["ignores"] = c["ignores"] + [value.strip()]
+        elif key == "js_resolve":
+            parts = value.split(" ")
+            if len(parts) != 2:
+                fail("invalid value for directive %r: %s: value must be filename/glob + label" % (key, d.value))
+            if not orion.glob.valid(parts[0].strip()):
+                print("Invalid js resolve glob: %s" % parts[0])
+            else:
+                c["resolves"] = c["resolves"] + [[parts[0].strip(), _parse_label(parts[1])]]
+        elif key == "js_validate_import_statements":
+            if value not in ["error", "warn", "off"]:
+                fail("invalid value for directive %r: %s" % (key, d.value))
+            c["validate"] = value
+        elif key == "js_proto_naming_convention":
+            c["ts_proto_name"] = value
+        elif key == "js_project_naming_convention":
+            c["naming"][LIBRARY] = value
+        elif key == "js_tests_naming_convention":
+            c["naming"][TESTS] = value
+        elif key == "js_npm_package_target_name":
+            c["npm_package_naming"] = value
+        elif key == "js_package_rule_kind":
+            if value not in ["js_library", "npm_package"]:
+                fail("invalid value for directive %r: %s" % (key, d.value))
+            c["package_target_kind"] = value
+        elif key == "js_files":
+            group, glob = _split_group(c, value, LIBRARY)
+            _add_target_glob(c, key, group, glob, False)
+        elif key == "js_test_files":
+            group, glob = _split_group(c, value, TESTS)
+            _add_target_glob(c, key, group, glob, True)
+        elif key == "js_asset_files":
+            group, glob = _split_group(c, value, LIBRARY)
+            glob = _check_glob(group, "asset ", glob)
+            if glob == "":
+                fail("directive %r: Empty asset glob for target (%s)" % (key, group))
+            g = find_group(c, group)
+            if g == None:
+                fail("directive %r: Target %r not found in %r" % (key, group, c["rel"]))
+            g["custom_assets"] = g["custom_assets"] + [glob]
+        elif key == "js_assets":
+            if value == "":
+                fail("invalid value for directive %r: %s" % (key, d.value))
+            kinds = {"import": False, "jsx": False, "url": False}
+            for token in value.split():
+                for part in token.split(","):
+                    part = part.strip()
+                    if part == "":
+                        continue
+                    if part not in kinds:
+                        fail("invalid value for directive %r: %s" % (key, d.value))
+                    kinds[part] = True
+            c["assets"] = kinds
+        elif key == "js_custom_files":
+            fail("DEPRECATED: js_custom_files is deprecated, use js_files")
+        elif key == "js_custom_test_files":
+            fail("DEPRECATED: js_custom_test_files is deprecated, use js_test_files")
+        elif key == "js_generation_mode":
+            fail("DEPRECATED: js_generation_mode is deprecated, use standard gazelle generation_mode update_only|create_and_update")
+
+DIRECTIVES = [
+    "js",
+    "js_proto",
+    "js_tsconfig",
+    "js_npm_package",
+    "js_visibility",
+    "js_pnpm_lockfile",
+    "js_tsconfig_file",
+    "js_tsconfig_ignore",
+    "js_tsconfig_package_deps",
+    "js_ignore_imports",
+    "js_resolve",
+    "js_validate_import_statements",
+    "js_project_naming_convention",
+    "js_tests_naming_convention",
+    "js_npm_package_target_name",
+    "js_proto_naming_convention",
+    "js_package_rule_kind",
+    "js_files",
+    "js_test_files",
+    "js_assets",
+    "js_asset_files",
+    "js_custom_files",
+    "js_custom_test_files",
+    "js_generation_mode",
+]
