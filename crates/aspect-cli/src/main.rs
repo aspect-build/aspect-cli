@@ -260,8 +260,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // flags Clap would reject — see `Cmd::route_unrecognized_flags`.
             // Nothing to route means argv comes back verbatim, so a task that
             // forwards nothing still gets Clap's parse error. Building it in
-            // full here also leaves nothing for the parse to change, so the
-            // help and error paths below render the same surface after it.
+            // full here means the parse only recomputes names `build()`
+            // already set, so the help and error paths below render the same
+            // surface after it.
             root_cmd.build();
             let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
             let typed: Vec<String> = argv
