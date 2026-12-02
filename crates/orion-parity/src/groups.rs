@@ -5,6 +5,11 @@
 //! yields one signature, or one per directive when grouping by directive, and a
 //! group counts the distinct cases that have its signature. Groups rank by case
 //! count, then by signature.
+//!
+//! Each group has a stable id, [`group_id`] of its dimensions and signature, so
+//! tools that track groups across runs (the agent loop in `orion/parity/loop/`)
+//! can key on it: the same signature under the same dimensions always has the
+//! same id, whichever cases it holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
@@ -12,6 +17,7 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use serde::Serialize;
 
+use crate::corpus::Corpus;
 use crate::runner::{CaseResult, Status};
 
 /// One dimension of a failure signature.
@@ -78,11 +84,62 @@ pub const DEFAULT_DIMS: &str = "suite,shape,kind,attr";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Group {
+    /// [`group_id`] of the dimensions and the signature.
+    pub id: String,
     /// One value per dimension; `-` where the dimension does not apply.
     pub signature: Vec<String>,
     pub cases: usize,
     /// The first few case ids, sorted.
     pub examples: Vec<String>,
+    /// Every case with the signature, sorted.
+    pub members: Vec<String>,
+    /// The members' suites, sorted and unique.
+    pub suites: Vec<String>,
+    /// The members' language lists, each joined with `+`, sorted and unique.
+    pub languages: Vec<String>,
+    /// The members' tiers, sorted and unique; empty until [`annotate`] fills it
+    /// from the corpus.
+    pub tiers: Vec<u8>,
+    /// The held-out members, sorted; filled by [`annotate`].
+    pub holdout: Vec<String>,
+}
+
+/// The stable id of the group with `signature` under `dims`: the 64-bit FNV-1a
+/// hash of the dimension names joined with `,`, a newline, and the signature
+/// values joined with newlines, as 16 lowercase hex digits.
+/// `orion/parity/loop/loop.py` computes formatter group ids the same way.
+pub fn group_id(dims: &[Dim], signature: &[String]) -> String {
+    let names: Vec<&str> = dims.iter().map(|d| d.name()).collect();
+    let text = format!("{}\n{}", names.join(","), signature.join("\n"));
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Fills each group's `tiers` and `holdout` from `corpus`. Members the corpus
+/// does not list are left out of both.
+pub fn annotate(groups: &mut [Group], corpus: &Corpus) {
+    let cases: BTreeMap<&str, (u8, bool)> = corpus
+        .cases
+        .iter()
+        .map(|c| (c.id.as_str(), (c.tier, c.holdout)))
+        .collect();
+    for g in groups {
+        let mut tiers = BTreeSet::new();
+        g.holdout.clear();
+        for m in &g.members {
+            if let Some(&(tier, holdout)) = cases.get(m.as_str()) {
+                tiers.insert(tier);
+                if holdout {
+                    g.holdout.push(m.clone());
+                }
+            }
+        }
+        g.tiers = tiers.into_iter().collect();
+    }
 }
 
 /// How many example ids a group keeps.
@@ -91,6 +148,7 @@ const EXAMPLES: usize = 3;
 /// Ranks the failure groups of `results` by `dims`.
 pub fn group(results: &[CaseResult], dims: &[Dim]) -> Vec<Group> {
     let mut by_sig: BTreeMap<Vec<String>, BTreeSet<&str>> = BTreeMap::new();
+    let by_id: BTreeMap<&str, &CaseResult> = results.iter().map(|c| (c.id.as_str(), c)).collect();
     for case in results
         .iter()
         .filter(|c| matches!(c.status, Status::Fail | Status::Error))
@@ -128,10 +186,23 @@ pub fn group(results: &[CaseResult], dims: &[Dim]) -> Vec<Group> {
     }
     let mut groups: Vec<Group> = by_sig
         .into_iter()
-        .map(|(signature, ids)| Group {
-            signature,
-            cases: ids.len(),
-            examples: ids.iter().take(EXAMPLES).map(|s| s.to_string()).collect(),
+        .map(|(signature, ids)| {
+            let members: Vec<&CaseResult> = ids.iter().map(|id| by_id[id]).collect();
+            let unique = |f: &dyn Fn(&CaseResult) -> String| -> Vec<String> {
+                let set: BTreeSet<String> = members.iter().map(|c| f(c)).collect();
+                set.into_iter().collect()
+            };
+            Group {
+                id: group_id(dims, &signature),
+                cases: ids.len(),
+                examples: ids.iter().take(EXAMPLES).map(|s| s.to_string()).collect(),
+                members: ids.iter().map(|s| s.to_string()).collect(),
+                suites: unique(&|c| c.suite.clone()),
+                languages: unique(&|c| c.languages.join("+")),
+                tiers: Vec::new(),
+                holdout: Vec::new(),
+                signature,
+            }
         })
         .collect();
     groups.sort_by(|a, b| {
@@ -271,6 +342,49 @@ mod tests {
                 ("proto+go resolve".to_string(), 1),
             ]
         );
+    }
+
+    #[test]
+    fn groups_carry_members_and_stable_ids() {
+        let dims = parse_dims(DEFAULT_DIMS).unwrap();
+        let g = group(&sample(), &dims);
+        assert_eq!(g[0].members, vec!["go/a", "go/b", "go/c"]);
+        assert_eq!(g[0].suites, vec!["go"]);
+        assert_eq!(g[0].languages, vec!["proto+go"]);
+        assert_eq!(g[0].id, group_id(&dims, &g[0].signature));
+        let fewer = group(&sample()[..1], &dims);
+        assert_eq!(fewer[0].signature, g[0].signature);
+        assert_eq!(
+            fewer[0].id, g[0].id,
+            "the id does not depend on the members"
+        );
+        let other = parse_dims("suite,shape").unwrap();
+        assert_ne!(group(&sample(), &other)[0].id, g[0].id);
+    }
+
+    /// The same value `orion/parity/loop/test_loop.py` expects of its own
+    /// implementation, so the two stay in step.
+    #[test]
+    fn group_id_is_fnv1a_of_dims_and_signature() {
+        let dims = parse_dims("suite,shape").unwrap();
+        let sig = vec!["go".to_string(), "rule-missing".to_string()];
+        assert_eq!(group_id(&dims, &sig), "f03298bafe431d1f");
+    }
+
+    #[test]
+    fn annotate_fills_tiers_and_holdout() {
+        let corpus: Corpus = serde_json::from_str(
+            r#"{"version":1,"cases":[
+            {"id":"go/a","tier":1,"source":{"fixture":"f"},"languages":["go"],"reference":"r","arguments":[]},
+            {"id":"go/b","tier":1,"source":{"fixture":"f"},"languages":["go"],"reference":"r","arguments":[],"holdout":true}]}"#,
+        )
+        .unwrap();
+        let mut g = group(&sample(), &parse_dims(DEFAULT_DIMS).unwrap());
+        annotate(&mut g, &corpus);
+        assert_eq!(g[0].tiers, vec![1]);
+        assert_eq!(g[0].holdout, vec!["go/b"]);
+        let py = g.iter().find(|g| g.suites == ["py"]).unwrap();
+        assert!(py.tiers.is_empty() && py.holdout.is_empty());
     }
 
     #[test]

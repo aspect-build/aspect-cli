@@ -9,7 +9,10 @@
 //! `run` writes the results file that `ratchet` and `groups` read. Its exit code is
 //! 0 whether cases pass or fail; it fails (2) when a case could not be run (an
 //! unreadable fixture, or a corpus entry that disagrees with it) and when it refuses
-//! a scoreboard update. `ratchet` exits 1 on a violation.
+//! a scoreboard update. `ratchet` exits 1 on a violation. `groups --json` prints
+//! each group with its stable id, every member case, and the members' suites,
+//! languages, tiers and held-out cases (tiers and held-out cases from
+//! `corpus.json`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -118,6 +121,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let dims = groups::parse_dims(&by)?;
             let results = Results::load(&cli.results)?;
             let mut ranked = groups::group(&results.cases, &dims);
+            let corpus = Corpus::load(&cli.parity_dir.join("corpus.json"))?;
+            groups::annotate(&mut ranked, &corpus);
             if limit > 0 {
                 ranked.truncate(limit);
             }

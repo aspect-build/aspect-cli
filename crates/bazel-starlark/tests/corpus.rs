@@ -25,6 +25,20 @@
 //! everything else is reported without failing the test. Run with
 //! `ORION_UPDATE_PASSING=1` (on the committed sets) to rewrite the list from the
 //! gating cases that pass now. No Go runs here.
+//!
+//! With `ORION_BUILDFILE_RESULTS=<path>` the test also writes every case's
+//! outcome to that file as JSON, before checking the ratchet, for the agent loop
+//! in `orion/parity/loop/`:
+//!
+//! ```text
+//! {"cases": [{"id": ..., "gating": bool, "status": "pass" | "fail",
+//!             "category": ..., "detail": ..., "input": ..., "golden": ...,
+//!             "kinds": [...]}]}
+//! ```
+//!
+//! `category` and `detail` are empty for a passing case; `input` and `golden` are
+//! relative to the repository root when they lie inside it, and `golden` is empty
+//! for a syntax-error case.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -32,8 +46,12 @@ use std::time::Instant;
 
 use bazel_starlark::{FileType, Rewriter, file_type, parse_as, print};
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../orion/parity/buildfile")
+    repo_root().join("orion/parity/buildfile")
 }
 
 enum Check {
@@ -405,6 +423,10 @@ fn formatter_corpus() {
     }
     eprintln!("ran {} cases in {:.2?}", cases.len(), started.elapsed());
 
+    if let Some(path) = std::env::var_os("ORION_BUILDFILE_RESULTS") {
+        write_results(Path::new(&path), &cases, &failures);
+    }
+
     let gating: BTreeSet<&String> = cases.iter().filter(|c| c.gating).map(|c| &c.id).collect();
     if std::env::var_os("ORION_UPDATE_PASSING").is_some() {
         assert!(
@@ -454,4 +476,60 @@ fn formatter_corpus() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// `s` as a JSON string literal.
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `path` relative to the repository root when it lies inside it.
+fn display_path(path: &Path) -> String {
+    let rel = path.strip_prefix(repo_root()).unwrap_or(path);
+    rel.to_string_lossy().into_owned()
+}
+
+/// Writes the outcome of every case to `path` in the format the module docs give.
+fn write_results(path: &Path, cases: &[Case], failures: &[(String, Failure)]) {
+    let failed: std::collections::BTreeMap<&str, &Failure> =
+        failures.iter().map(|(id, f)| (id.as_str(), f)).collect();
+    let rows: Vec<String> = cases
+        .iter()
+        .map(|c| {
+            let (input, golden) = match &c.check {
+                Check::Format { input, golden, .. } => (display_path(input), display_path(golden)),
+                Check::SyntaxError { input, .. } => (display_path(input), String::new()),
+            };
+            let failure = failed.get(c.id.as_str());
+            let kinds: Vec<String> = c.kinds.iter().map(|k| json_string(k)).collect();
+            format!(
+                "{{\"id\": {}, \"gating\": {}, \"status\": \"{}\", \"category\": {}, \"detail\": {}, \"input\": {}, \"golden\": {}, \"kinds\": [{}]}}",
+                json_string(&c.id),
+                c.gating,
+                if failure.is_some() { "fail" } else { "pass" },
+                json_string(failure.map_or("", |f| f.category.as_str())),
+                json_string(failure.map_or("", |f| f.detail.as_str())),
+                json_string(&input),
+                json_string(&golden),
+                kinds.join(", "),
+            )
+        })
+        .collect();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let text = format!("{{\"cases\": [\n{}\n]}}\n", rows.join(",\n"));
+    std::fs::write(path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
