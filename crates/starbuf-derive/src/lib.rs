@@ -2204,7 +2204,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                         request.metadata(),
                     );
                     let inner = request.into_inner();
-                    let on_method = ::std::sync::Arc::clone(&self.#field_ident);
+                    let on_method = self.#field_ident;
                     // No CancelGuard here: cancellation of a server-stream
                     // surfaces as the receiver side of the channel being
                     // dropped, which `stream.push`/`stream.cancelled()`
@@ -2234,7 +2234,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                         request.metadata(),
                     );
                     let inner = request.into_inner();
-                    let on_method = ::std::sync::Arc::clone(&self.#field_ident);
+                    let on_method = self.#field_ident;
                     let rpc_inner =
                         ::axl_runtime::engine::grpc::context::RpcContextInner::new(metadata);
                     let guard = ::axl_runtime::engine::grpc::context::CancelGuard::new(
@@ -2265,7 +2265,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                         request.metadata(),
                     );
                     let inner = request.into_inner();
-                    let on_method = ::std::sync::Arc::clone(&self.#field_ident);
+                    let on_method = self.#field_ident;
                     let rpc_inner =
                         ::axl_runtime::engine::grpc::context::RpcContextInner::new(metadata);
                     let guard = ::axl_runtime::engine::grpc::context::CancelGuard::new(
@@ -2298,7 +2298,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
             return Some(quote! {
                 #[allow(non_snake_case)]
                 async fn #helper_ident(
-                    on_method: ::std::sync::Arc<::starlark::values::OwnedFrozenValue>,
+                    on_method: ::starlark::values::FrozenValue,
                     inner: ::tonic::Streaming<#req_ty>,
                     rpc_inner: ::std::sync::Arc<
                         ::axl_runtime::engine::grpc::context::RpcContextInner,
@@ -2310,9 +2310,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                         use ::starlark::values::ValueLike as _;
                         ::starlark::environment::Module::with_temp_heap(|module| {
                             let mut eval = ::starlark::eval::Evaluator::new(&module);
-                            let callable = eval
-                                .heap()
-                                .access_owned_frozen_value(&on_method);
+                            let callable = on_method.to_value();
                             let req_stream_value = eval.heap().alloc(#req_stream_ident {
                                 rt: rt.clone(),
                                 stream: ::std::cell::RefCell::new(
@@ -2371,7 +2369,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
             return Some(quote! {
                 #[allow(non_snake_case)]
                 fn #helper_ident(
-                    on_method: ::std::sync::Arc<::starlark::values::OwnedFrozenValue>,
+                    on_method: ::starlark::values::FrozenValue,
                     inner: #req_ty,
                     metadata: ::std::vec::Vec<(::std::string::String, ::std::string::String)>,
                 ) -> ::tokio::sync::mpsc::Receiver<
@@ -2397,9 +2395,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                         let outcome: ::core::result::Result<(), ::tonic::Status> =
                             ::starlark::environment::Module::with_temp_heap(|module| {
                                 let mut eval = ::starlark::eval::Evaluator::new(&module);
-                                let callable = eval
-                                    .heap()
-                                    .access_owned_frozen_value(&on_method);
+                                let callable = on_method.to_value();
                                 let req_value = eval.heap().alloc(inner);
                                 let stream_value = eval.heap().alloc(
                                     ::axl_runtime::engine::grpc::GrpcStream::new(
@@ -2446,7 +2442,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         Some(quote! {
             #[allow(non_snake_case)]
             async fn #helper_ident(
-                on_method: ::std::sync::Arc<::starlark::values::OwnedFrozenValue>,
+                on_method: ::starlark::values::FrozenValue,
                 inner: #req_ty,
                 rpc_inner: ::std::sync::Arc<
                     ::axl_runtime::engine::grpc::context::RpcContextInner,
@@ -2461,14 +2457,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
                 ::tokio::task::spawn_blocking(move || {
                     ::starlark::environment::Module::with_temp_heap(|module| {
                         let mut eval = ::starlark::eval::Evaluator::new(&module);
-                        // `access_owned_frozen_value` adds the source
-                        // frozen heap as a dependency of the eval heap and
-                        // brands the value with the eval heap's `'v`
-                        // lifetime — required because `eval_function`
-                        // expects `Value<'v>`.
-                        let callable = eval
-                            .heap()
-                            .access_owned_frozen_value(&on_method);
+                        let callable = on_method.to_value();
                         let req_value = eval.heap().alloc(inner);
                         let rpc_value = eval.heap().alloc(
                             ::axl_runtime::engine::grpc::context::GrpcRpcContext::new(
@@ -2699,8 +2688,13 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     let ctor_freezes = methods.iter().map(|m| {
         let on_ident = Ident::new(&format!("on_{}", m.method), m.method.span());
         let frozen_ident = Ident::new(&format!("frozen_{}", m.method), m.method.span());
+        let param = on_ident.to_string();
         quote! {
-            let #frozen_ident = ::axl_runtime::engine::util::freeze_value(#on_ident)?;
+            let #frozen_ident = ::axl_runtime::engine::grpc::frozen_handler(
+                stringify!(#ctor_ident),
+                #param,
+                #on_ident,
+            )?;
         }
     });
 
@@ -2708,7 +2702,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         let frozen_ident = Ident::new(&format!("frozen_{}", m.method), m.method.span());
         let field_ident = Ident::new(&format!("on_{}", m.method), m.method.span());
         quote! {
-            #field_ident: ::std::sync::Arc::new(#frozen_ident),
+            #field_ident: #frozen_ident,
         }
     });
 
@@ -2716,7 +2710,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         let field_ident = Ident::new(&format!("on_{}", m.method), m.method.span());
         quote! {
             #[allow(dead_code)]
-            pub #field_ident: ::std::sync::Arc<::starlark::values::OwnedFrozenValue>,
+            pub #field_ident: ::starlark::values::FrozenValue,
         }
     });
 
@@ -2770,7 +2764,8 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         }
 
         // Starlark constructor exposed to .axl as `<Name>Service`. Takes
-        // one named callable per RPC, freezes them, and returns a
+        // one named callable per RPC, each already frozen (see
+        // `axl_runtime::engine::grpc::frozen_handler`), and returns a
         // `GrpcService` wrapping the dispatch struct.
         #[::starlark::starlark_module]
         pub fn #module_ident(globals: &mut ::starlark::environment::GlobalsBuilder) {

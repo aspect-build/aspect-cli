@@ -9,8 +9,9 @@
 //! - `.run_task(idx)` — discover tasks via `MultiPhaseEval`, execute task `idx`.
 //!
 //! `.with_loader()` opts into a real `AxlLoader` so `load("@std//...")` works.
-//! `.with_module(name, files)` gives `run_task` a dependency module to
-//! `load("@<name>//...")` from.
+//! `.with_module(name, files)` gives `run_task` and `repr` a dependency
+//! module to `load("@<name>//...")` from. A loaded file is frozen, as in the
+//! CLI, while the snippet's own module never is.
 //!
 //! Macros at the crate root cover the two most common one-liners:
 //! `axl_eval!(c)` (= `eval(c).with_loader().repr()`) and
@@ -203,9 +204,9 @@ impl EvalBuilder {
         self
     }
 
-    /// Declare a dependency module `name` for [`EvalBuilder::run_task`],
-    /// made of `files` (`(subpath, contents)`), so the snippet can
-    /// `load("@<name>//<subpath>", ...)` from it.
+    /// Declare a dependency module `name` for [`EvalBuilder::run_task`] and
+    /// [`EvalBuilder::repr`], made of `files` (`(subpath, contents)`), so the
+    /// snippet can `load("@<name>//<subpath>", ...)` from it.
     pub fn with_module(mut self, name: &str, files: &[(&str, &str)]) -> Self {
         let files = files
             .iter()
@@ -234,17 +235,34 @@ impl EvalBuilder {
         })
     }
 
+    /// Write the [`EvalBuilder::with_module`] files under `dir/modules`.
+    fn write_modules(&self, dir: &std::path::Path) -> std::io::Result<Vec<Mod>> {
+        let mut modules = vec![];
+        for (name, files) in &self.modules {
+            let root = dir.join("modules").join(name);
+            for (subpath, code) in files {
+                let path = root.join(subpath);
+                std::fs::create_dir_all(path.parent().expect("a file has a parent"))?;
+                std::fs::write(path, code)?;
+            }
+            modules.push(Mod::new(root.clone(), name.clone(), root));
+        }
+        Ok(modules)
+    }
+
     /// Parse + evaluate, return `to_repr()` of the module's last value.
     pub fn repr(self) -> anyhow::Result<String> {
         let manifest_dir = manifest_dir();
         let rt = Runtime::new()?;
         let _g = rt.enter();
+        let tmp = tempfile::tempdir()?;
+        let modules = self.write_modules(tmp.path())?;
         let loader = Loader::new(
             "test".to_string(),
             manifest_dir.clone(),
             manifest_dir,
             None,
-            &[],
+            &modules,
         );
         let ast = AstModule::parse("test", self.code, &dialect()).map_err(|e| anyhow!("{}", e))?;
         Module::with_temp_heap(|module| {
@@ -328,16 +346,7 @@ impl EvalBuilder {
 
         let signals = self.signals.clone().unwrap_or_else(Signals::new);
         let result = ModuleEnv::with(|env| -> anyhow::Result<Option<u8>> {
-            let mut modules: Vec<Mod> = vec![];
-            for (name, files) in &self.modules {
-                let root = tmp.path().join("modules").join(name);
-                for (subpath, code) in files {
-                    let path = root.join(subpath);
-                    std::fs::create_dir_all(path.parent().expect("a file has a parent"))?;
-                    std::fs::write(path, code)?;
-                }
-                modules.push(Mod::new(root.clone(), name.clone(), root));
-            }
+            let modules = self.write_modules(tmp.path())?;
             let mut root_mod = Mod::new(
                 tmp.path().to_path_buf(),
                 "_root".to_string(),

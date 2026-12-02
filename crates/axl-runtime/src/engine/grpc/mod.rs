@@ -3,6 +3,8 @@
 //! Surface:
 //! - `grpc.Server(endpoint = ...)` — builder.
 //! - `srv.add(<service>)` — attach a `Service` value from a proto module.
+//! - `<Name>Service(on_<method> = f)`: `f` must be a top-level function of a
+//!   loaded file, so services are built inside tasks; see [`frozen_handler`].
 //! - `srv.serve()` — non-blocking; binds synchronously, returns a `ServerHandle`.
 //! - `h.endpoint` — resolved endpoint string.
 //! - `h.drain_and_quit(timeout = None)` — graceful shutdown.
@@ -33,7 +35,7 @@ mod tests;
 
 pub use context::{GrpcRpcContext, RpcContextInner};
 pub use server::{GrpcServer, GrpcServerHandle};
-pub use service::{GrpcService, ServiceHandle};
+pub use service::{GrpcService, ServiceHandle, frozen_handler};
 pub use status::{GrpcStatus, code_from_i32, into_tonic_status};
 pub use stream::{DynSender, GrpcStream};
 

@@ -358,6 +358,11 @@ mod tests {
     /// Write `files` (`(name, source)`) to a temp dir and evaluate `name`
     /// from it through the loader.
     fn eval_file(files: &[(&str, &str)], name: &str) -> FrozenModule {
+        try_eval_file(files, name).unwrap()
+    }
+
+    /// [`eval_file`], returning the loader's error instead of panicking.
+    fn try_eval_file(files: &[(&str, &str)], name: &str) -> Result<FrozenModule, EvalError> {
         let dir = tempfile::tempdir().unwrap();
         for (name, source) in files {
             fs::write(dir.path().join(name), source).unwrap();
@@ -374,7 +379,7 @@ mod tests {
             None,
             &modules,
         );
-        loader.eval_module(&modules[0], &root.join(name)).unwrap()
+        loader.eval_module(&modules[0], &root.join(name))
     }
 
     /// Evaluate `check.axl` among `files` (see [`eval_file`]) and return the
@@ -476,39 +481,37 @@ results = [answer(), twice(), loop_defs(), make(6)(), made()]
         assert_eq!(results, "[42, 84, [1, 2], 7, 10]");
     }
 
-    /// A gRPC service constructor freezes its handlers into a module of their
-    /// own while the module declaring them still runs. A sibling made by the
-    /// same `def` statement or comprehension is frozen later, by its own
-    /// module's freeze, and must still run from a module that loads it.
+    /// A module cannot hand one of its own module-scope functions to a gRPC
+    /// service constructor while it loads: that would freeze the function
+    /// before, and apart from, the module that declares it: the early freeze
+    /// the starlark patch's `DefInfo::release_body` also guards against.
     #[test]
-    fn a_sibling_of_an_early_frozen_handler_runs_after_its_module_is_frozen() {
-        let results = results_of_check(&[
-            (
-                "lib.axl",
-                r#"
+    fn a_module_scope_handler_is_refused_while_its_module_loads() {
+        for lib in [
+            r#"
 load("@bazel//proto/remote/execution/v2.axl", "v2")
 
 defs = []
 for _ in range(2):
     def _f(req = None, rpc = None):
-        x = 40
-        return x + 2
+        return 42
     defs.append(_f)
 v2.CapabilitiesService(on_get_capabilities = defs[0])
+"#,
+            r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
 
 lambdas = [lambda req = None, rpc = None: 42 for _ in range(2)]
 v2.CapabilitiesService(on_get_capabilities = lambdas[0])
 "#,
-            ),
-            (
-                "check.axl",
-                r#"
-load("./lib.axl", "defs", "lambdas")
-
-results = [defs[1](), lambdas[1]()]
-"#,
-            ),
-        ]);
-        assert_eq!(results, "[42, 42]");
+        ] {
+            let err = try_eval_file(&[("lib.axl", lib)], "lib.axl")
+                .expect_err("the handler must be refused");
+            let msg = format!("{err:?}");
+            assert!(
+                msg.contains("must be a function defined at the top level of a .axl file"),
+                "unexpected error: {msg}"
+            );
+        }
     }
 }

@@ -57,7 +57,6 @@ pub mod task_record;
 pub mod telemetry;
 pub mod temp_console;
 pub mod trait_map;
-pub mod util;
 
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
