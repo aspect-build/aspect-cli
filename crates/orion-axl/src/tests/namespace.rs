@@ -1,7 +1,7 @@
 //! The `orion` namespace's constructors and validation, the `api` check, and
 //! the loader's rules for what an extension may load.
 
-use super::{Fixture, language_file};
+use super::{Fixture, diamond, language_file};
 use crate::language::Hook;
 use crate::values::{DirectiveSpec, DirectiveType, KindSpec, SelectMerge, SourceMatcher};
 
@@ -344,5 +344,32 @@ fn module_prints_are_collected() {
     assert_eq!(
         fx.load("lang.axl", &["lang"]).unwrap().prints,
         vec!["hello"]
+    );
+}
+
+#[test]
+fn a_diamond_of_loads_evaluates_each_file_once() {
+    let fx = diamond(false);
+    let loaded = fx.load("lang.axl", &["lang"]).unwrap();
+    let names: Vec<&str> = loaded.languages[0]
+        .spec
+        .directives
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(names, ["d1", "d2", "d3"]);
+    let files: Vec<String> = loaded
+        .files
+        .iter()
+        .map(|f| f.strip_prefix(fx.root()).unwrap().display().to_string())
+        .collect();
+    assert_eq!(files, ["base.axl", "l.axl", "lang.axl", "r.axl"]);
+}
+
+#[test]
+fn module_prints_keep_load_order() {
+    assert_eq!(
+        diamond(true).load("lang.axl", &["lang"]).unwrap().prints,
+        vec!["base", "l", "r", "lang"]
     );
 }

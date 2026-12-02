@@ -61,3 +61,42 @@ pub(crate) fn language_file(preamble: &str, kwargs: &str) -> String {
         "load(\"@orion//orion.axl\", \"orion\")\n{preamble}\nlang = orion.language(name = \"lang\", {kwargs})\n"
     )
 }
+
+/// A diamond of loads: `lang.axl` loads `l.axl` and `r.axl`, which both load
+/// `base.axl`; with `prints`, each file prints its name.
+pub(crate) fn diamond(prints: bool) -> Fixture {
+    let print = |name: &str| {
+        if prints {
+            format!("print(\"{name}\")\n")
+        } else {
+            String::new()
+        }
+    };
+    Fixture::new(&[
+        ("base.axl", &format!("{}BASE = [1]\n", print("base"))),
+        (
+            "l.axl",
+            &format!(
+                "load(\"./base.axl\", \"BASE\")\n{}L = BASE + [2]\n",
+                print("l")
+            ),
+        ),
+        (
+            "r.axl",
+            &format!(
+                "load(\"base.axl\", \"BASE\")\n{}R = BASE + [3]\n",
+                print("r")
+            ),
+        ),
+        (
+            "lang.axl",
+            &language_file(
+                &format!(
+                    "load(\"./l.axl\", \"L\")\nload(\"./r.axl\", \"R\")\n{}_ALL = L + R\n",
+                    print("lang")
+                ),
+                "api = 0, directives = {\"d%d\" % i: orion.directive.string() for i in _ALL}",
+            ),
+        ),
+    ])
+}

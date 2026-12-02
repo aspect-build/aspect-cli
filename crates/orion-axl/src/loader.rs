@@ -16,11 +16,18 @@
 //! every worker thread that calls a callback (see [`crate::generate`]), which is
 //! why extension code can hold no state of its own: what a module computes at
 //! load time is frozen, and a callback that tries to change it fails.
+//!
+//! [`load`] parses the files on several threads, following each file's `load`
+//! statements, and evaluates each file as soon as the files it loads are
+//! frozen, while the first thread builds the globals. Evaluation has no effect
+//! beyond the frozen module but what it prints, so when a file fails, prints,
+//! or the loads form a cycle, the files are evaluated again one at a time, in
+//! load order, by [`Loader`], whose errors and prints are those of the run.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
 use starlark::eval::{Evaluator, FileLoader};
@@ -81,8 +88,14 @@ pub fn dialect() -> Dialect {
 }
 
 /// The globals of extension files: the standard library and AXL's value
-/// types. The `orion` namespace is not among them; a file loads it.
+/// types. The `orion` namespace is not among them; a file loads it. Built once
+/// per process.
 pub fn globals() -> Globals {
+    static GLOBALS: OnceLock<Globals> = OnceLock::new();
+    GLOBALS.get_or_init(build_globals).clone()
+}
+
+fn build_globals() -> Globals {
     GlobalsBuilder::extended_by(&[
         LibraryExtension::EnumType,
         LibraryExtension::Filter,
@@ -118,13 +131,38 @@ pub(crate) fn orion_module() -> anyhow::Result<FrozenModule> {
 /// file that does not load, an exported name that is missing or is not an
 /// `orion.language(...)`, and two languages with one name.
 pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
+    if let Some(modules) = load_parallel(refs) {
+        let mut files: Vec<PathBuf> = modules.keys().cloned().collect();
+        files.sort();
+        return Ok(Extensions {
+            languages: languages(refs, |_, path| Ok(modules[path].clone()))?,
+            prints: Vec::new(),
+            files,
+        });
+    }
     let loader = Loader::new();
+    let languages = languages(refs, |r, path| loader.eval(&r.root, path))?;
+    let mut files: Vec<PathBuf> = loader.modules.borrow().keys().cloned().collect();
+    files.sort();
+    Ok(Extensions {
+        languages,
+        prints: loader.prints(),
+        files,
+    })
+}
+
+/// The languages `refs` export, for [`load`], each file's frozen module from
+/// `module`.
+fn languages(
+    refs: &[ExtensionRef],
+    module: impl Fn(&ExtensionRef, &Path) -> anyhow::Result<FrozenModule>,
+) -> anyhow::Result<Vec<LoadedLanguage>> {
     let mut languages: Vec<LoadedLanguage> = Vec::new();
     let mut names = BTreeSet::new();
     for r in refs {
         let path = confine(&r.root, &r.file)
             .map_err(|e| anyhow::anyhow!("module `{}`: {}: {e}", r.module, r.file.display()))?;
-        let module = loader.eval(&r.root, &path)?;
+        let module = module(r, &path)?;
         for symbol in &r.symbols {
             let value = module.get(symbol).map_err(|_| {
                 anyhow::anyhow!(
@@ -150,16 +188,10 @@ pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
             });
         }
     }
-    let mut files: Vec<PathBuf> = loader.modules.borrow().keys().cloned().collect();
-    files.sort();
-    Ok(Extensions {
-        languages,
-        prints: loader.prints(),
-        files,
-    })
+    Ok(languages)
 }
 
-/// Evaluates the files of extension modules, each once.
+/// Evaluates the files of extension modules, each once, one at a time.
 pub(crate) struct Loader {
     dialect: Dialect,
     globals: Globals,
@@ -171,6 +203,7 @@ pub(crate) struct Loader {
 }
 
 /// Where a load path leads.
+#[derive(Clone)]
 enum Target {
     /// `@orion//orion.axl`.
     Orion,
@@ -236,36 +269,42 @@ impl Loader {
     }
 
     fn resolve(&self, load: &str) -> anyhow::Result<Target> {
-        if load == ORION_MODULE {
-            return Ok(Target::Orion);
-        }
-        if let Some(i) = crate::stdlib::find(load) {
-            return Ok(Target::Library(i));
-        }
-        if load.starts_with('@') {
-            anyhow::bail!(
-                "an Orion extension may load only {ORION_MODULE}, Orion's library under @orion// \
-                 and files of its own module, not {load:?}"
-            );
-        }
-        if !load.ends_with(".axl") {
-            anyhow::bail!("load path {load:?} must name a .axl file");
-        }
         let stack = self.stack.borrow();
         let (root, parent) = stack
             .last()
             .ok_or_else(|| anyhow::anyhow!("load {load:?} outside an extension file"))?;
-        let rel = if load.starts_with("./") || load.starts_with("../") {
-            let dir = parent
-                .parent()
-                .and_then(|d| d.strip_prefix(root).ok())
-                .unwrap_or(Path::new(""));
-            dir.join(load)
-        } else {
-            PathBuf::from(load)
-        };
-        Ok(Target::File(root.clone(), confine(root, &rel)?))
+        resolve(load, root, parent)
     }
+}
+
+/// Where `load`, a load path in file `parent` of the module rooted at `root`,
+/// leads.
+fn resolve(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Target> {
+    if load == ORION_MODULE {
+        return Ok(Target::Orion);
+    }
+    if let Some(i) = crate::stdlib::find(load) {
+        return Ok(Target::Library(i));
+    }
+    if load.starts_with('@') {
+        anyhow::bail!(
+            "an Orion extension may load only {ORION_MODULE}, Orion's library under @orion// \
+             and files of its own module, not {load:?}"
+        );
+    }
+    if !load.ends_with(".axl") {
+        anyhow::bail!("load path {load:?} must name a .axl file");
+    }
+    let rel = if load.starts_with("./") || load.starts_with("../") {
+        let dir = parent
+            .parent()
+            .and_then(|d| d.strip_prefix(root).ok())
+            .unwrap_or(Path::new(""));
+        dir.join(load)
+    } else {
+        PathBuf::from(load)
+    };
+    Ok(Target::File(root.to_path_buf(), confine(root, &rel)?))
 }
 
 impl FileLoader for Loader {
@@ -277,6 +316,284 @@ impl FileLoader for Loader {
         };
         module.map_err(starlark::Error::new_other)
     }
+}
+
+/// The most threads [`load_parallel`] runs on, its own included.
+const LOAD_THREADS: usize = 4;
+
+/// A file of the load graph, for [`load_parallel`].
+struct GraphFile {
+    /// The parsed file, until it is evaluated.
+    ast: Option<AstModule>,
+    /// Each load path the file names and where it leads.
+    loads: Vec<(String, Target)>,
+    /// The files it loads that are not frozen yet.
+    waiting: usize,
+    frozen: Option<FrozenModule>,
+}
+
+/// What a thread of [`load_parallel`] does next.
+enum Job {
+    Parse { root: PathBuf, path: PathBuf },
+    Library(usize),
+    Eval(PathBuf),
+}
+
+/// The shared state of [`load_parallel`].
+#[derive(Default)]
+struct Graph {
+    files: HashMap<PathBuf, GraphFile>,
+    /// The files found so far, parsed or not, by path, with their root.
+    found: HashMap<PathBuf, PathBuf>,
+    libraries: HashSet<usize>,
+    /// The files that wait for each file to be frozen.
+    dependents: HashMap<PathBuf, Vec<PathBuf>>,
+    jobs: VecDeque<Job>,
+    /// Jobs queued or running.
+    open: usize,
+    failed: bool,
+}
+
+impl Graph {
+    fn push(&mut self, job: Job) {
+        self.open += 1;
+        self.jobs.push_back(job);
+    }
+
+    /// Queues the parse of `path`, of the module rooted at `root`, unless it
+    /// was found before; fails when it was found under another root.
+    fn find(&mut self, root: &Path, path: &Path) {
+        match self.found.get(path) {
+            Some(r) if r != root => self.failed = true,
+            Some(_) => {}
+            None => {
+                self.found.insert(path.to_path_buf(), root.to_path_buf());
+                self.push(Job::Parse {
+                    root: root.to_path_buf(),
+                    path: path.to_path_buf(),
+                });
+            }
+        }
+    }
+
+    /// Records `path`, parsed, and queues what it loads; queues its
+    /// evaluation when nothing it loads is waiting.
+    fn parsed(&mut self, path: PathBuf, ast: AstModule, loads: Vec<(String, Target)>) {
+        let mut deps = BTreeSet::new();
+        for (_, target) in &loads {
+            match target {
+                Target::Orion => {}
+                Target::Library(i) => {
+                    if self.libraries.insert(*i) {
+                        self.push(Job::Library(*i));
+                    }
+                }
+                Target::File(r, p) => {
+                    self.find(r, p);
+                    if self.files.get(p).is_none_or(|f| f.frozen.is_none()) {
+                        deps.insert(p.clone());
+                    }
+                }
+            }
+        }
+        for d in &deps {
+            self.dependents
+                .entry(d.clone())
+                .or_default()
+                .push(path.clone());
+        }
+        if deps.is_empty() {
+            self.push(Job::Eval(path.clone()));
+        }
+        self.files.insert(
+            path,
+            GraphFile {
+                ast: Some(ast),
+                loads,
+                waiting: deps.len(),
+                frozen: None,
+            },
+        );
+    }
+
+    /// Records `path`'s module and queues the files that waited only for it.
+    fn frozen(&mut self, path: &Path, module: FrozenModule) {
+        if let Some(f) = self.files.get_mut(path) {
+            f.frozen = Some(module);
+        }
+        for d in self.dependents.remove(path).unwrap_or_default() {
+            let f = self.files.get_mut(&d).expect("a dependent is parsed");
+            f.waiting -= 1;
+            if f.waiting == 0 {
+                self.push(Job::Eval(d));
+            }
+        }
+    }
+}
+
+/// The frozen module of every file `refs` reach, by path, evaluated on up to
+/// [`LOAD_THREADS`] threads; `None` when a file does not load, prints, or the
+/// loads form a cycle, for [`Loader`] to evaluate them again one at a time
+/// (see the module docs).
+fn load_parallel(refs: &[ExtensionRef]) -> Option<HashMap<PathBuf, FrozenModule>> {
+    let mut graph = Graph::default();
+    for r in refs {
+        graph.find(&r.root, &confine(&r.root, &r.file).ok()?);
+    }
+    if graph.failed {
+        return None;
+    }
+    if graph.open == 0 {
+        return Some(HashMap::new());
+    }
+    let state = (Mutex::new(graph), Condvar::new());
+    let dialect = dialect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(LOAD_THREADS);
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(|| work(&state, &dialect));
+        }
+        globals();
+        if orion_module().is_err() {
+            fail(&state);
+        }
+        work(&state, &dialect);
+    });
+    let graph = state.0.into_inner().ok()?;
+    if graph.failed {
+        return None;
+    }
+    graph
+        .files
+        .into_iter()
+        .map(|(path, f)| Some((path, f.frozen?)))
+        .collect()
+}
+
+fn fail(state: &(Mutex<Graph>, Condvar)) {
+    state.0.lock().unwrap().failed = true;
+    state.1.notify_all();
+}
+
+/// Runs the jobs of [`load_parallel`] until none is left or one fails.
+fn work(state: &(Mutex<Graph>, Condvar), dialect: &Dialect) {
+    let (lock, ready) = state;
+    loop {
+        let job = {
+            let mut graph = lock.lock().unwrap();
+            loop {
+                if graph.failed || graph.open == 0 {
+                    return;
+                }
+                if let Some(job) = graph.jobs.pop_front() {
+                    if let Job::Eval(path) = &job {
+                        let f = graph.files.get_mut(path).expect("a queued file is parsed");
+                        let ast = f.ast.take().expect("a file is evaluated once");
+                        let loads = f
+                            .loads
+                            .clone()
+                            .into_iter()
+                            .map(|(load, target)| {
+                                let module = match &target {
+                                    Target::File(_, p) => graph.files[p].frozen.clone(),
+                                    _ => None,
+                                };
+                                (load, target, module)
+                            })
+                            .collect::<Vec<_>>();
+                        drop(graph);
+                        break (job, Some((ast, loads)));
+                    }
+                    break (job, None);
+                }
+                graph = ready.wait(graph).unwrap();
+            }
+        };
+        let ok = match job {
+            (Job::Parse { root, path }, _) => match parse(&root, &path, dialect) {
+                Some((ast, loads)) => {
+                    lock.lock().unwrap().parsed(path, ast, loads);
+                    true
+                }
+                None => false,
+            },
+            (Job::Library(i), _) => crate::stdlib::module(i).is_ok(),
+            (Job::Eval(path), Some((ast, loads))) => match evaluate(ast, &loads, &globals()) {
+                Some(module) => {
+                    lock.lock().unwrap().frozen(&path, module);
+                    true
+                }
+                None => false,
+            },
+            (Job::Eval(_), None) => unreachable!("an evaluation takes its file"),
+        };
+        let mut graph = lock.lock().unwrap();
+        graph.open -= 1;
+        graph.failed |= !ok;
+        ready.notify_all();
+    }
+}
+
+/// `path` parsed, with where each of its loads leads.
+fn parse(
+    root: &Path,
+    path: &Path,
+    dialect: &Dialect,
+) -> Option<(AstModule, Vec<(String, Target)>)> {
+    let source = std::fs::read_to_string(path).ok()?;
+    let ast = AstModule::parse(&path.to_string_lossy(), source, dialect).ok()?;
+    let loads = ast
+        .loads()
+        .iter()
+        .map(|l| {
+            Some((
+                l.module_id.to_owned(),
+                resolve(l.module_id, root, path).ok()?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((ast, loads))
+}
+
+/// Serves an evaluation of [`load_parallel`] the modules its file loads.
+struct Frozen<'a>(&'a [(String, Target, Option<FrozenModule>)]);
+
+impl FileLoader for Frozen<'_> {
+    fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
+        let (_, target, module) = self
+            .0
+            .iter()
+            .find(|(load, ..)| load == path)
+            .ok_or_else(|| starlark::Error::new_other(anyhow::anyhow!("no load {path:?}")))?;
+        match (target, module) {
+            (Target::Orion, _) => orion_module(),
+            (Target::Library(i), _) => crate::stdlib::module(*i),
+            (Target::File(..), Some(module)) => Ok(module.clone()),
+            (Target::File(_, p), None) => Err(anyhow::anyhow!("{} is not frozen", p.display())),
+        }
+        .map_err(starlark::Error::new_other)
+    }
+}
+
+/// `ast` evaluated and frozen, or `None` when it fails or prints.
+fn evaluate(
+    ast: AstModule,
+    loads: &[(String, Target, Option<FrozenModule>)],
+    globals: &Globals,
+) -> Option<FrozenModule> {
+    let prints = Log::default();
+    let loader = Frozen(loads);
+    let module = Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        eval.set_loader(&loader);
+        eval.set_print_handler(&prints);
+        eval.eval_module(ast, globals).ok()?;
+        drop(eval);
+        module.freeze().ok()
+    })?;
+    prints.take().is_empty().then_some(module)
 }
 
 /// `rel` joined onto `root`, refusing a path that leaves `root` or is absolute.
@@ -318,5 +635,30 @@ mod tests {
         );
         assert!(confine(root, Path::new("../b.axl")).is_err());
         assert!(confine(root, Path::new("/etc/b.axl")).is_err());
+    }
+
+    fn refs(fx: &crate::tests::Fixture, file: &str) -> Vec<ExtensionRef> {
+        vec![ExtensionRef {
+            module: "fixture".to_owned(),
+            root: fx.root(),
+            file: PathBuf::from(file),
+            symbols: vec!["lang".to_owned()],
+        }]
+    }
+
+    #[test]
+    fn files_load_in_parallel_unless_one_prints_fails_or_loads_in_a_cycle() {
+        use crate::tests::diamond;
+        let modules = load_parallel(&refs(&diamond(false), "lang.axl")).unwrap();
+        assert_eq!(modules.len(), 4);
+        assert!(load_parallel(&refs(&diamond(true), "lang.axl")).is_none());
+        let fx = crate::tests::Fixture::new(&[
+            ("a.axl", "load(\"./b.axl\", \"B\")\nA = 1\n"),
+            ("b.axl", "load(\"./a.axl\", \"A\")\nB = 1\n"),
+            ("c.axl", "C = 1 // 0\n"),
+        ]);
+        assert!(load_parallel(&refs(&fx, "a.axl")).is_none());
+        assert!(load_parallel(&refs(&fx, "c.axl")).is_none());
+        assert!(load_parallel(&refs(&fx, "missing.axl")).is_none());
     }
 }
