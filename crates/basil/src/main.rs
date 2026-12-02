@@ -4,10 +4,13 @@
 //!
 //! Verbs:
 //!   - `info <key>...`  — prints `key: value` lines; supports `server_pid`,
-//!     `release`, `output_base`. The pid printed defaults to the basil
-//!     process's own pid; tests can override via `BASIL_SERVER_PID` so a
-//!     long-lived holder process stands in for the server whose open files
-//!     the `bazel` crate's streams ask about, for the whole test.
+//!     `release`, `output_base`, `install_base`. The pid printed defaults to
+//!     the basil process's own pid; tests can override via `BASIL_SERVER_PID`
+//!     so a long-lived holder process stands in for the server whose open files
+//!     the `bazel` crate's streams ask about, for the whole test. The output
+//!     base is `BASIL_OUTPUT_BASE`, else `/tmp/basil-<pid>`; the install base,
+//!     where the CLI materializes its aspects, is `BASIL_INSTALL_BASE`, else
+//!     `<output base>/install`.
 //!   - `--version` — prints `bazel <release>`, from `BASIL_RELEASE` as `info`'s
 //!     `release` is; with any other argument beside it, fails as Bazel does.
 //!   - `build` / `test` — finds `--build_event_binary_file <path>`, finds
@@ -38,6 +41,13 @@
 //!     When `--build_event_json_file <path>` is present, a scenario with
 //!     `json_bep_tests` writes the loading-only test selection that
 //!     `aspect cache diff` establishes its scope from — see [`write_json_bep`].
+//!
+//!     When the build applies the `runinfo` aspect and requests its output
+//!     group, as `ctx.bazel.run` and `ctx.bazel.run_all` do, and
+//!     `BASIL_RUNNABLES` names a fixture, the build is answered from the
+//!     fixture instead of the scenario's event stream: every target on the
+//!     command line gets real files under the output base and the events
+//!     Bazel writes for them. See [`runnables`].
 //!
 //! Flags are read with `bazel::rc::last_flag_value` for the invocation's verb — the
 //! same resolver the CLI decides with, so the fake sees argv the way Bazel does:
@@ -74,6 +84,8 @@ use axl_proto::build_event_stream::{
 use axl_proto::tools::protos::{ExecLogEntry, exec_log_entry};
 use axl_proto::workspace_log::WorkspaceEvent;
 use prost::Message;
+
+mod runnables;
 
 /// What basil writes at `--profile <path>`, standing in for a trace profile.
 const BASIL_PROFILE: &[u8] = b"basil profile\n";
@@ -176,8 +188,7 @@ fn run_info(args: &[String]) {
     // to ask across the lifetime of the test.
     let pid: u32 = bazel::rc::last_flag_value(args, "--basil-server-pid", "info")
         .and_then(|s| s.parse().ok())
-        .or_else(|| env::var("BASIL_SERVER_PID").ok()?.parse().ok())
-        .unwrap_or_else(process::id);
+        .unwrap_or_else(server_pid);
     let release = release();
 
     for key in args.iter().filter(|a| !a.starts_with('-') && *a != "info") {
@@ -185,15 +196,36 @@ fn run_info(args: &[String]) {
             "server_pid" => println!("server_pid: {pid}"),
             "release" => println!("release: {release}"),
             "output_base" => {
-                let base =
-                    env::var("BASIL_OUTPUT_BASE").unwrap_or_else(|_| format!("/tmp/basil-{pid}"));
-                let _ = fs::create_dir_all(format!("{base}/server"));
-                let _ = fs::write(format!("{base}/server/server.pid.txt"), pid.to_string());
-                println!("{base}");
+                let base = output_base(pid);
+                let _ = fs::create_dir_all(base.join("server"));
+                let _ = fs::write(base.join("server/server.pid.txt"), pid.to_string());
+                println!("{}", base.display());
+            }
+            "install_base" => {
+                let base = env::var_os("BASIL_INSTALL_BASE")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| output_base(pid).join("install"));
+                println!("{}", base.display());
             }
             _ => {}
         }
     }
+}
+
+/// The pid basil reports as the server's: `BASIL_SERVER_PID`, else its own.
+fn server_pid() -> u32 {
+    env::var("BASIL_SERVER_PID")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(process::id)
+}
+
+/// The output base for the server `pid`: `BASIL_OUTPUT_BASE`, else
+/// `/tmp/basil-<pid>`.
+fn output_base(pid: u32) -> PathBuf {
+    env::var_os("BASIL_OUTPUT_BASE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/basil-{pid}")))
 }
 
 fn run_build(args: &[String], verb: &str) {
@@ -239,7 +271,11 @@ fn run_build(args: &[String], verb: &str) {
         let _ = fs::write(Path::new(&dir).join("args"), args.join("\n"));
         let _ = SCRATCH.set(PathBuf::from(dir));
     }
-    let s = scenario(&scenario_name);
+    let mut s = scenario(&scenario_name);
+    if let Some((events, code)) = runnables::answer(args, verb, &output_base(server_pid())) {
+        s.attempts = vec![events];
+        s.exit = ExitBehavior::Code(code);
+    }
     // The last `--color` wins, as it does for bazel.
     let colour = std::env::args()
         .filter(|a| a.starts_with("--color="))

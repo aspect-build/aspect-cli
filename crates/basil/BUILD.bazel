@@ -1,4 +1,4 @@
-load("//bazel/rust:defs.bzl", "rust_binary")
+load("//bazel/rust:defs.bzl", "rust_binary", "rust_test")
 
 rust_binary(
     name = "basil",
@@ -12,6 +12,14 @@ rust_binary(
         "//crates/axl-proto",
         "//crates/bazel",
         "@crates//:prost",
+        "@crates//:serde",
+        "@crates//:serde_json",
         "@crates//:zstd",
     ],
+)
+
+rust_test(
+    name = "test",
+    size = "small",
+    crate = ":basil",
 )
