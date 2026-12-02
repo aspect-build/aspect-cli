@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
-use super::credential_store::CredentialStore;
+use super::credential_store::{CredentialStore, KeychainNeedsDialog};
 use crate::eval::TaskExit;
 
 /// A deployment the CLI can authenticate against: the built-in Aspect
@@ -1907,6 +1907,40 @@ fn load_credential(profile: &str, deployment: &str) -> anyhow::Result<Option<Cre
         .cloned())
 }
 
+/// Whether the latest best-effort read went on logged out because the macOS
+/// Keychain needs a dialog no one can answer ([`best_effort`]). A later one
+/// that reads the store clears it (a long-lived process whose keychain was
+/// unlocked meanwhile).
+static KEYCHAIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `read` for a caller that can go on without credentials (`required` false):
+/// a Keychain that needs a dialog no one can answer ([`KeychainNeedsDialog`])
+/// reads as `empty`, warned once per process, and noted for
+/// `keychain_refused()`. Any other error, or any error where `required`,
+/// stays an error.
+fn best_effort<T>(
+    read: anyhow::Result<T>,
+    required: bool,
+    empty: impl FnOnce() -> T,
+) -> anyhow::Result<T> {
+    use std::sync::atomic::Ordering;
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    match read {
+        Err(e) if !required && e.downcast_ref::<KeychainNeedsDialog>().is_some() => {
+            KEYCHAIN_REFUSED.store(true, Ordering::SeqCst);
+            WARNED.call_once(|| {
+                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"))
+            });
+            Ok(empty())
+        }
+        Ok(value) if !required => {
+            KEYCHAIN_REFUSED.store(false, Ordering::SeqCst);
+            Ok(value)
+        }
+        read => read,
+    }
+}
+
 /// Put `entry` at `(profile, deployment)`, leaving every other profile and every
 /// other deployment in this one untouched. Split from [`store_credential`] so the
 /// nesting is testable without a credential store behind it.
@@ -2761,8 +2795,7 @@ fn build_authorize_url(
 }
 
 fn is_remote_session(get: impl Fn(&str) -> Option<String>) -> bool {
-    let set = |key: &str| get(key).is_some_and(|value| !value.is_empty());
-    if !(set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY")) {
+    if !crate::ssh::in_ssh_session(|key| get(key).map(Into::into)) {
         return false;
     }
     let forwarded_display = get("DISPLAY").is_some_and(|display| {
@@ -4302,28 +4335,33 @@ fn deployment_summary_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// Build the summaries for `ctx.aspect.auth.list()`: the built-in Aspect Cloud entry
-/// (`builtin`) plus every configured deployment, each tagged with whether it is
-/// the default and whether a credential is stored under its profile. The account
-/// is always included (the `auth status` task renders it in its own section, logged
-/// in or not); when no configured deployment is the default, Aspect Cloud is the
-/// effective default (matching [`select_deployment`]).
 /// Everything [`summarize_deployment`] needs, read once: the configured
 /// deployments, the selected profile's credentials, and whether any configured
 /// deployment claims the default (which decides whether Aspect Cloud shows as it).
 ///
 /// The credentials are the selected profile's alone — a login held by another
 /// identity is not one this shell can use, so reporting it as logged in would be a
-/// lie.
-fn summary_inputs() -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
+/// lie. Where not `required`, a Keychain no one can let the CLI into reads as no
+/// credentials ([`best_effort`]).
+fn summary_inputs(required: bool) -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
     let deployments = load_deployments()?;
-    let creds = load_profile_credentials(&resolve_profile(None))?;
+    let creds = best_effort(
+        load_profile_credentials(&resolve_profile(None)),
+        required,
+        ProfileCredentials::default,
+    )?;
     let any_default = any_configured_default(&deployments);
     Ok((deployments, creds, any_default))
 }
 
-fn list_deployment_summaries() -> anyhow::Result<Vec<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs()?;
+/// Build the summaries for `ctx.aspect.auth.list()`: the built-in Aspect Cloud entry
+/// (`builtin`) plus every configured deployment, each tagged with whether it is
+/// the default and whether a credential is stored under its profile. The account
+/// is always included (the `auth status` task renders it in its own section, logged
+/// in or not); when no configured deployment is the default, Aspect Cloud is the
+/// effective default (matching [`select_deployment`]).
+fn list_deployment_summaries(required: bool) -> anyhow::Result<Vec<DeploymentSummary>> {
+    let (deployments, creds, any_default) = summary_inputs(required)?;
     // Reported here rather than at load: `auth status` is where a user is looking
     // at their deployments, so it is where a clash between two of them is
     // actionable.
@@ -4385,7 +4423,7 @@ fn summarize_deployment(
 /// such deployment is configured. Used by `configure` to render the recorded
 /// deployment with the same detail as `list`.
 fn one_deployment_summary(name: &str) -> anyhow::Result<Option<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs()?;
+    let (deployments, creds, any_default) = summary_inputs(true)?;
     Ok(deployments
         .iter()
         .find(|d| d.name == name)
@@ -4712,13 +4750,25 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// List every effective deployment (built-in seed + configured) as
-    /// [`DeploymentSummary`] rows for the `auth status` task.
+    /// [`DeploymentSummary`] rows for the `auth status` task. With
+    /// `required = False`, for a caller that only asks whether it could
+    /// authenticate, a macOS Keychain no one can let the CLI into reads as
+    /// logged out, with a warning ([`best_effort`]), rather than an error.
     fn list<'v>(
         #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = true)] required: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let summaries = list_deployment_summaries()?;
+        let summaries = list_deployment_summaries(required)?;
         Ok(heap.alloc(summaries))
+    }
+
+    /// Whether the latest best-effort read (`credentials(required = False)`,
+    /// `list(required = False)`) went on logged out because the macOS
+    /// Keychain needs a dialog no one can answer. Its warning has already said
+    /// how to let the CLI in, so a caller need not send the user to log in.
+    fn keychain_refused<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
+        Ok(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// The `config.json` deployments ignored for claiming a name reserved by the
@@ -4771,6 +4821,10 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// `profile`'s credential for `deployment`, or `None` when it holds none.
+    /// A `required = False` caller also gets `None`, with a warning, where the
+    /// macOS Keychain needs a dialog no one can answer ([`best_effort`]); a
+    /// `required` one gets that error ([`KeychainNeedsDialog`]), which says how
+    /// to let the CLI in.
     ///
     /// `deployment` is taken as given rather than normalized: callers pass a name
     /// `deployment_for_host` resolved, which is already canonical. An expired
@@ -4794,7 +4848,8 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         if let Some(entry) = credentials_from_api_token_env(&deployment)? {
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
-        let Some(entry) = load_credential(&profile, &deployment)? else {
+        let Some(entry) = best_effort(load_credential(&profile, &deployment), required, || None)?
+        else {
             return Ok(values::Value::new_none());
         };
         // Never hand back a known-expired token (an endpoint would 401 on it).
@@ -8968,6 +9023,22 @@ mod tests {
             refusal("").to_string(),
             "token exchange failed (HTTP 401 Unauthorized): "
         );
+    }
+
+    #[test]
+    fn a_best_effort_read_goes_on_logged_out_of_a_keychain_no_one_can_open() {
+        let refused = || -> anyhow::Result<Option<u8>> {
+            Err(KeychainNeedsDialog { why: "a CI job" }.into())
+        };
+        assert_eq!(best_effort(refused(), false, || None).unwrap(), None);
+        assert!(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
+        let required = best_effort(refused(), true, || None).unwrap_err();
+        assert!(required.downcast_ref::<KeychainNeedsDialog>().is_some());
+        let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), false, || None);
+        assert_eq!(other.unwrap_err().to_string(), "disk on fire");
+        assert_eq!(best_effort(Ok(Some(3u8)), false, || None).unwrap(), Some(3));
+        // A best-effort read that reaches the store clears the flag.
+        assert!(!KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

@@ -42,7 +42,7 @@ def _ctx(endpoints, deployment = "", remote = "", env = {}, exits = [], logged_i
         ),
         aspect = struct(auth = struct(
             deployment_endpoints = lambda deployment: endpoints,
-            list = lambda: [struct(name = endpoints.name, logged_in = logged_in)],
+            list = lambda required = True: [struct(name = endpoints.name, logged_in = logged_in)],
         )),
     )
 

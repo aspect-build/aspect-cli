@@ -1,9 +1,10 @@
 //! Detection of recognized CI/CD hosts.
 //!
 //! A single source of truth so the several places that change behavior on CI
-//! (cancellation strategy, task-header formatting, auto task naming) agree on
-//! what "on CI" means. Color asks the narrower [`renders_ansi`], and the
-//! console's Buildkite log sections ask [`buildkite_from`].
+//! (cancellation strategy, task-header formatting, auto task naming, macOS
+//! Keychain dialogs) agree on what "on CI" means. Color asks the narrower
+//! [`renders_ansi`], and the console's Buildkite log sections ask
+//! [`buildkite_from`].
 
 use std::path::PathBuf;
 
@@ -23,8 +24,9 @@ pub fn on_recognized_ci() -> bool {
 }
 
 /// Pure core of [`on_recognized_ci`], parameterized over the env lookup so it
-/// can be tested without mutating the process-global environment.
-fn is_ci_from(present: impl Fn(&str) -> bool) -> bool {
+/// can be tested without mutating the process-global environment, and asked
+/// over another lookup (the credential store's).
+pub(crate) fn is_ci_from(present: impl Fn(&str) -> bool) -> bool {
     CI_MARKERS.iter().any(|var| present(var))
 }
 
