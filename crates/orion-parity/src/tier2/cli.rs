@@ -138,6 +138,9 @@ pub enum Command {
         /// Record Orion's stage and callback timings with each Orion run.
         #[arg(long)]
         timings: bool,
+        /// Orion's worker threads; 0 for the available parallelism.
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
     },
     /// One timed Orion run of `tier2 bench`, on a case tree it prepared.
     #[command(hide = true)]
@@ -220,6 +223,7 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
             out,
             work,
             timings,
+            jobs,
         } => {
             let or_all = |v: Vec<String>, all: &[&str]| {
                 if v.is_empty() {
@@ -239,6 +243,7 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
                     work: work.unwrap_or_else(|| std::env::temp_dir().join("orion-bench")),
                     out,
                     timings,
+                    jobs,
                 },
             )
         }

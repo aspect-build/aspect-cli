@@ -71,6 +71,8 @@ pub struct Options {
     pub out: PathBuf,
     /// Record Orion's stage and callback timings.
     pub timings: bool,
+    /// Orion's worker threads; 0 for the available parallelism.
+    pub jobs: usize,
 }
 
 pub const SCENARIOS: &[&str] = &["regenerate", "noop"];
@@ -192,6 +194,7 @@ pub fn command(parity_dir: &Path, repos: &Repos, opts: &Options) -> Result<ExitC
             home: &home,
             reference: reference.as_ref(),
             timings: opts.timings,
+            jobs: opts.jobs,
         };
         for run in 1..=opts.runs {
             for s in &scenarios {
@@ -264,6 +267,7 @@ struct Bench<'a> {
     home: &'a Path,
     reference: Option<&'a ReferenceEngine>,
     timings: bool,
+    jobs: usize,
 }
 
 /// What one timed process cost and whether it wrote the expected files.
@@ -318,6 +322,8 @@ impl Bench<'_> {
             .arg(root)
             .arg("--cache")
             .arg(cache)
+            .arg("--jobs")
+            .arg(self.jobs.to_string())
             .current_dir(root)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
