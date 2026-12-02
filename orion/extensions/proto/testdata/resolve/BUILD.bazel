@@ -1,0 +1,1 @@
+# gazelle:resolve proto override/x.proto //third_party:x_proto

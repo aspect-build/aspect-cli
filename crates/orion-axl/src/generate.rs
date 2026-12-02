@@ -544,19 +544,12 @@ impl Targets {
             .expect("orion.Targets methods are called on an orion.Targets")
     }
 
-    fn check(&self, kind: &str, name: &str) -> anyhow::Result<()> {
+    fn check_kind(&self, kind: &str) -> anyhow::Result<()> {
         if !self.kinds.iter().any(|k| k == kind) {
             anyhow::bail!(
                 "kind `{kind}` is not declared by the language; declared: {}",
                 self.kinds.join(", ")
             );
-        }
-        let emitted = self.emitted.lock().unwrap();
-        if !name.is_empty()
-            && (emitted.targets.iter().any(|t| t.name == name)
-                || emitted.empty.iter().any(|(_, n)| n == name))
-        {
-            anyhow::bail!("rule `{name}` is emitted twice");
         }
         Ok(())
     }
@@ -587,7 +580,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         private: UnpackDictEntries<String, Value<'v>>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
-        this.check(kind, name)?;
+        this.check_kind(kind)?;
+        if !name.is_empty() && this.emitted.lock().unwrap().targets.iter().any(|t| t.name == name) {
+            anyhow::bail!("rule `{name}` is emitted twice");
+        }
         let convert = |what: &str, entries: Vec<(String, Value<'v>)>| {
             entries
                 .into_iter()
@@ -616,19 +612,22 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Mark an existing rule of `kind` named `name` for deletion when it has no
-    /// sources left.
+    /// sources left. A rule may be both marked empty and emitted: the
+    /// existing rule is then emptied first and the emitted one merges into
+    /// what is left, as Gazelle merges. Marking a rule twice is marking it
+    /// once.
     fn empty<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
         #[starlark(require = pos)] name: &str,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
-        this.check(kind, name)?;
-        this.emitted
-            .lock()
-            .unwrap()
-            .empty
-            .push((kind.to_owned(), name.to_owned()));
+        this.check_kind(kind)?;
+        let mut emitted = this.emitted.lock().unwrap();
+        let entry = (kind.to_owned(), name.to_owned());
+        if !emitted.empty.contains(&entry) {
+            emitted.empty.push(entry);
+        }
         Ok(starlark::values::none::NoneType)
     }
 }

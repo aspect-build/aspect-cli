@@ -1,0 +1,16 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+# gazelle:proto file
+
+proto_library(
+    name = "one_proto",
+    srcs = ["one.proto"],
+    visibility = ["//visibility:public"],
+    deps = [":two_proto"],
+)
+
+proto_library(
+    name = "two_proto",
+    srcs = ["two.proto"],
+    visibility = ["//visibility:public"],
+)

@@ -12,9 +12,14 @@
 //! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,
 //! `-name=value` or `-name value`, booleans needing `=` for a value) up to
 //! the first argument that is not one, then directories. Flags of the core
-//! map to options; flags of reference languages Orion does not have yet are
-//! dropped with their values; any other flag fails the case as Gazelle
-//! fails it. Cases settled by a Gazelle v1 core (`gazelle-v1`,
+//! map to options; a language's flag that sets the root value of its
+//! directive of the same name (`-proto`) becomes a flag directive; flags of
+//! reference languages Orion does not have yet are dropped with their
+//! values; any other flag fails the case as Gazelle fails it.
+//!
+//! A `generated_rules` case runs [`orion_core::run::generate_rules`], which
+//! renders each `BUILD.want` directory's generated rules alone, as
+//! Gazelle's `TestGenerateRules` does; a `tree` case runs the pipeline. Cases settled by a Gazelle v1 core (`gazelle-v1`,
 //! `aspect-gazelle`) recurse and index everything by default, as v1 does,
 //! and aspect-gazelle's cases format as the buildtools commit it vendors.
 
@@ -26,6 +31,7 @@ use orion_axl::{ExtensionRef, LanguageSpec};
 use orion_core::{Index, Mode, Options, Recursive};
 use starlark_cst::Buildtools;
 
+use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput, EngineOutput};
 
 /// Where each Orion language's extension lives, relative to `orion/`: the
@@ -37,6 +43,7 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
         "visibility.axl",
         "visibility",
     ),
+    ("proto", "extensions/proto", "proto.axl", "proto"),
     (
         "test_filegroup",
         "parity/languages",
@@ -83,12 +90,13 @@ const FOREIGN_FLAGS: &[(&str, Arity)] = &[
     ("go_proto_compiler", Arity::Value),
     ("go_repository_mode", Arity::Bool),
     ("go_repository_module_mode", Arity::Bool),
-    ("proto", Arity::Value),
-    ("proto_group", Arity::Value),
-    ("proto_import_prefix", Arity::Value),
     ("custom-load", Arity::Value),
     ("gitignore", Arity::Bool),
 ];
+
+/// Flags of reference languages that set the root value of the directive of
+/// the same name, for the languages that declare it.
+const LANGUAGE_FLAGS: &[&str] = &["proto", "proto_group", "proto_import_prefix"];
 
 /// Flags of the core: Gazelle's `fix`/`update` flags.
 const CORE_FLAGS: &[(&str, Arity)] = &[
@@ -211,6 +219,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             .chain(FOREIGN_FLAGS)
             .find(|(n, _)| *n == name)
             .map(|(_, a)| *a)
+            .or_else(|| LANGUAGE_FLAGS.contains(&name).then_some(Arity::Value))
             .ok_or_else(|| ArgError(format!("flag provided but not defined: -{name}")))?;
         let value = match (arity, inline) {
             (_, Some(v)) => v,
@@ -252,6 +261,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             "remove_noop_keep_comments" => o.remove_noop_keep_comments = boolean()?,
             "exclude" => o.excludes.push(value),
             "build_file_name" => o.build_file_names = value.split(',').map(str::to_owned).collect(),
+            _ if LANGUAGE_FLAGS.contains(&name) => o.flag_directives.push((name.to_owned(), value)),
             _ => {}
         }
     }
@@ -287,12 +297,22 @@ impl Engine for OrionEngine {
             Ok(s) => s,
             Err(e) => return failure(format!("{e:#}")),
         };
-        let out = orion_core::run(&specs, &options);
+        let (generated, out) = match input.oracle {
+            Oracle::Tree => (BTreeMap::new(), orion_core::run(&specs, &options)),
+            Oracle::GeneratedRules => {
+                let (rendered, out) = orion_core::run::generate_rules(&specs, &options);
+                let rendered = rendered
+                    .into_iter()
+                    .map(|(dir, text)| (dir, String::from_utf8_lossy(&text).into_owned()))
+                    .collect();
+                (rendered, out)
+            }
+        };
         EngineOutput {
             exit_code: out.exit_code,
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: out.stderr,
-            generated: BTreeMap::new(),
+            generated,
         }
     }
 }
@@ -300,7 +320,6 @@ impl Engine for OrionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::Oracle;
 
     fn opts(reference: &str, args: &[&str]) -> Result<Options, ArgError> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -348,6 +367,12 @@ mod tests {
         assert_eq!(o.build_file_names, vec!["BUILD", "BUILD.bazel"]);
         assert_eq!(o.index, Index::Lazy);
         assert_eq!(o.recursive, Recursive::Auto);
+        let o = opts("gazelle-v2", &["-proto", "package", "-proto_import_prefix=/bar", "d"]).unwrap();
+        assert_eq!(
+            o.flag_directives,
+            vec![("proto".into(), "package".into()), ("proto_import_prefix".into(), "/bar".into())]
+        );
+        assert_eq!(o.dirs, vec!["d"]);
     }
 
     #[test]

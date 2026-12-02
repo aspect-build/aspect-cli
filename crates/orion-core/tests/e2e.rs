@@ -1,5 +1,5 @@
-//! The pipeline end to end, with real AXL languages: the visibility
-//! extension's testdata cases, the output modes and their exit codes, errors
+//! The pipeline end to end, with real AXL languages: the visibility and
+//! proto extensions' testdata cases, the output modes and their exit codes, errors
 //! and their severities, `map_kind` and `alias_kind`, resolution through the
 //! index, and a parallel run giving exactly what a serial run gives.
 //!
@@ -91,7 +91,7 @@ fn options(root: &Path) -> Options {
 
 /// Runs each case of `orion/extensions/<ext>/testdata`: `X.in` files are
 /// inputs `X`, `X.out` files what `X` must be after a fix run, other files
-/// inputs that must not change.
+/// inputs that must not change. The run may create no other file.
 fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
     let testdata = orion_dir().join("extensions").join(ext).join("testdata");
     let mut cases: Vec<_> = std::fs::read_dir(&testdata).unwrap().flatten().map(|e| e.path()).collect();
@@ -117,6 +117,8 @@ fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
         for (path, content) in &want {
             assert_eq!(got.get(path), Some(content), "{}: {path}", case.display());
         }
+        let extra: Vec<&String> = got.keys().filter(|p| !want.contains_key(*p)).collect();
+        assert!(extra.is_empty(), "{}: unexpected files {extra:?}", case.display());
     }
 }
 
@@ -124,6 +126,12 @@ fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
 fn visibility_testdata() {
     let specs = repo_languages(&[("extensions/visibility", "visibility.axl", "visibility")]);
     run_testdata("visibility", &specs);
+}
+
+#[test]
+fn proto_testdata() {
+    let specs = repo_languages(&[("extensions/proto", "proto.axl", "proto")]);
+    run_testdata("proto", &specs);
 }
 
 fn filegroup() -> Vec<LanguageSpec> {

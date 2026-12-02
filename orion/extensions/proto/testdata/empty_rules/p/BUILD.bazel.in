@@ -1,0 +1,20 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+SRCS = ["v.proto"]
+
+proto_library(
+    name = "dead_proto",
+    srcs = ["gone.proto"],
+)
+
+proto_library(
+    name = "var_proto",
+    srcs = SRCS,
+)
+
+# A comment the merge keeps.
+proto_library(
+    name = "custom_name",
+    srcs = ["live.proto"],
+    visibility = ["//visibility:private"],
+)

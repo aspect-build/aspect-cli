@@ -1,0 +1,73 @@
+"""Slash-separated path helpers with the semantics of Go's `path` package and Gazelle's `pathtools`."""
+
+def _clean(p: str) -> str:
+    """Go's `path.Clean`."""
+    if p == "":
+        return "."
+    rooted = p.startswith("/")
+    out = []
+    for part in p.split("/"):
+        if part == "" or part == ".":
+            continue
+        if part == "..":
+            if out and out[-1] != "..":
+                out.pop()
+            elif not rooted:
+                out.append("..")
+            continue
+        out.append(part)
+    joined = "/".join(out)
+    if rooted:
+        return "/" + joined
+    return joined or "."
+
+def _join(*parts) -> str:
+    """Go's `path.Join`: the non-empty parts joined and cleaned, or `""` when all are empty."""
+    kept = [p for p in parts if p != ""]
+    if not kept:
+        return ""
+    return _clean("/".join(kept))
+
+def _dir(p: str) -> str:
+    """Go's `path.Dir`: `"."` for a path without a slash."""
+    i = p.rfind("/")
+    return _clean(p[:i + 1])
+
+def _base(p: str) -> str:
+    """Go's `path.Base`."""
+    if p == "":
+        return "."
+    trimmed = p.rstrip("/")
+    if trimmed == "":
+        return "/"
+    return trimmed[trimmed.rfind("/") + 1:]
+
+def _trim_trailing_slash(p: str) -> str:
+    trimmed = p.rstrip("/")
+    return trimmed if trimmed else p[:1]
+
+def _has_prefix(p: str, prefix: str) -> bool:
+    """`pathtools.HasPrefix`: whether `prefix` is `p` or a directory above it."""
+    p = _trim_trailing_slash(p)
+    prefix = _trim_trailing_slash(prefix)
+    return prefix == "" or p == prefix or p.startswith(prefix + "/")
+
+def _trim_prefix(p: str, prefix: str) -> str:
+    """`pathtools.TrimPrefix`: `p` without the directory `prefix`, or `p` when it is not under it."""
+    orig = p
+    p = _trim_trailing_slash(p)
+    prefix = _trim_trailing_slash(prefix)
+    if prefix == "":
+        return orig
+    if prefix == p:
+        return ""
+    return p.removeprefix(prefix + "/")
+
+paths = namespace(
+    clean = _clean,
+    join = _join,
+    dir = _dir,
+    base = _base,
+    has_prefix = _has_prefix,
+    trim_prefix = _trim_prefix,
+)

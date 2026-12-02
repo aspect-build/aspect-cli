@@ -1,0 +1,17 @@
+"""The protos Gazelle's proto language resolves without the index: its `proto.csv`, proto import to `proto_library` label."""
+
+KNOWN_IMPORTS = {
+    "google/protobuf/any.proto": "@protobuf//:any_proto",
+    "google/protobuf/api.proto": "@protobuf//:api_proto",
+    "google/protobuf/compiler/plugin.proto": "@protobuf//:compiler_plugin_proto",
+    "google/protobuf/descriptor.proto": "@protobuf//:descriptor_proto",
+    "google/protobuf/duration.proto": "@protobuf//:duration_proto",
+    "google/protobuf/empty.proto": "@protobuf//:empty_proto",
+    "google/protobuf/go_features.proto": "@protobuf//:go_features_proto",
+    "google/protobuf/field_mask.proto": "@protobuf//:field_mask_proto",
+    "google/protobuf/source_context.proto": "@protobuf//:source_context_proto",
+    "google/protobuf/struct.proto": "@protobuf//:struct_proto",
+    "google/protobuf/timestamp.proto": "@protobuf//:timestamp_proto",
+    "google/protobuf/type.proto": "@protobuf//:type_proto",
+    "google/protobuf/wrappers.proto": "@protobuf//:wrappers_proto",
+}
