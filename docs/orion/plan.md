@@ -1374,13 +1374,13 @@ mimalloc in secure mode as the CLI ships it.
 
 `orion/parity/perf/results.md` records the measurements. The first found Orion slower
 than the references on all five repositories timed. After the changes it lists, one
-per measured hotspot, Orion is faster than the references in every cell but one
-repository's: bazel-contrib-publish-to-bcr's no-op, about 9 ms behind cold and 3 ms
-warm, where loading the JS extension (about 8 ms of AXL) is most of the gap.
-Cockroach runs in 0.77-0.86 s against 1.54 s. Peak memory is 1.3x to 2.8x the
-references'; secure mode explains 37% to 60% of that gap on the larger repositories
-and all of it on the smallest, and the rest is live data (parsed BUILD files,
-per-directory configuration, generated copies).
+per measured hotspot, Orion is faster than the references in every cell but one:
+bazel-contrib-publish-to-bcr's no-op cold, about 5 ms behind, where extracting the JS
+sources on an empty cache and loading the extension (5 ms of AXL) make the gap.
+Cockroach runs in 0.74-0.87 s against 1.51 s. Peak memory is 1.3x to 2.2x the
+references'. Live data peaks below the references' whole RSS on the smaller
+repositories; the rest is mimalloc's secure mode, whose pages each thread touches
+more of than it uses.
 
 How the core uses threads follows from those measurements: a stage of n jobs runs on
 at most n / 16 threads (`pool::threads_for`), the directory listing adds threads as
