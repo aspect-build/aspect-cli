@@ -221,9 +221,13 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         let cli_version = cargo_pkg_short_version();
 
         ModuleEnv::with(|env| -> Result<ExitCode, anyhow::Error> {
-            // Never dropped: freeing every loaded file's frozen heap costs ~9ms
-            // per command. They hold only what module-level code built, which
-            // has no `ctx` and so owns no file or child; process exit releases
+            // Never dropped, and this is required for memory safety: gRPC
+            // dispatch and wasm host functions hold bare `FrozenValue`s from
+            // loaded files, so the loader must outlive every server and wasm
+            // instance (see `axl_runtime::engine::frozen_handler`). It is also
+            // cheaper: freeing every loaded file's frozen heap costs ~9ms per
+            // command. They hold only what module-level code built, which has
+            // no `ctx` and so owns no file or child; process exit releases
             // them. The task heap, which can, is still dropped.
             let loader = std::mem::ManuallyDrop::new(Loader::new(
                 cli_version.clone(),

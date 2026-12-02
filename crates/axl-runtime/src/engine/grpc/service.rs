@@ -10,9 +10,9 @@ use tonic::service::Routes;
 /// Implemented by macro-generated per-proto-service dispatch types.
 ///
 /// The `service_server` proc-macro emits one impl per proto service. The
-/// dispatch owns the Starlark callables for each RPC and any shared state,
-/// and `install` clones the dispatch into a fresh tonic-generated
-/// `*Server<T>` and registers it on the given `Routes`.
+/// dispatch holds the Starlark callable for each RPC (see
+/// [`crate::engine::frozen_handler`]), and `install` clones the dispatch into
+/// a fresh tonic-generated `*Server<T>` and registers it on the given `Routes`.
 pub trait ServiceHandle: Send + Sync + std::fmt::Debug {
     /// Canonical fully-qualified proto service path,
     /// e.g. `"build.bazel.remote.execution.v2.ActionCache"`.

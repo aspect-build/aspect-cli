@@ -44,6 +44,7 @@ pub mod config_theme;
 pub mod console;
 pub mod feature_context;
 pub mod feature_map;
+pub mod frozen_handler;
 pub mod history;
 pub(crate) mod module_values;
 pub mod store;
@@ -57,7 +58,6 @@ pub mod task_record;
 pub mod telemetry;
 pub mod temp_console;
 pub mod trait_map;
-pub mod util;
 
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
