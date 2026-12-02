@@ -695,6 +695,12 @@ go = orion.language(
 - Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
   the callback returns is what the directory's other callbacks and its subdirectories
   see. Every other callback gets it frozen, so a write there fails the callback.
+- A directory's data is a frozen layer over its parent's: the core freezes it once
+  after `configure`, and every callback of the directory and every directory below it
+  shares the values it did not replace, so a large table set at the root exists once
+  per run. In `configure` the keys are writable, but an inherited value is frozen:
+  replace it (`ctx.data["k"] = ctx.data["k"] + [x]`) rather than change it in place
+  (`ctx.data["k"].append(x)` fails at that line).
 
 **Views of BUILD files**
 

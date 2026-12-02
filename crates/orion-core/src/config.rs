@@ -190,8 +190,9 @@ pub struct MappedKind {
 pub struct LangConfig {
     /// Typed values of the directives the language declares, `ctx.config`.
     pub values: Vec<(String, AttrValue)>,
-    /// What its `configure` callbacks derived, `ctx.data`.
-    pub data: Vec<(String, AttrValue)>,
+    /// What its `configure` callbacks derived, `ctx.data`: a frozen layer
+    /// over the parent directory's, shared by every callback.
+    pub data: orion_axl::Data,
 }
 
 /// `resolve` and `resolve_regexp` overrides in effect in a directory.

@@ -378,7 +378,7 @@ fn the_default_chain_runs_skip_override_index_finders_and_fallback() {
         finders: Arc::new(vec![Finder {
             language: finder,
             config: vec![("flavor".into(), AttrValue::String("x".into()))],
-            data: vec![],
+            data: crate::Data::default(),
         }]),
         host: HostRef::new(ChainHost),
         ..Default::default()

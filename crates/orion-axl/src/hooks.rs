@@ -14,7 +14,8 @@
 //!   absolute path), and writes `ctx.data`, which starts as the parent
 //!   directory's.
 //!   What `ctx.data` holds when the callback returns is what the directory's
-//!   other callbacks and its subdirectories see.
+//!   other callbacks and its subdirectories see; values inherited from the
+//!   parent are frozen ([`crate::data`]).
 //! - `fix(ctx)` runs in each updated directory with a BUILD file, before any
 //!   language generates there. `ctx.build_file` is editable (see
 //!   [`crate::view::FileEdit`]); `ctx.should_fix` says whether destructive
@@ -64,9 +65,10 @@ use starlark::values::{
     Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, Value, ValueLike, starlark_value,
 };
 
+use crate::data::Data;
 use crate::generate::{
-    AttrValue, CallbackError, Worker, alloc_build_file, alloc_data, alloc_files, alloc_frozen_data,
-    alloc_struct, attr_value, data_entries,
+    AttrValue, CallbackError, Worker, alloc_build_file, alloc_files, alloc_struct, attr_value,
+    frozen_data,
 };
 use crate::host::HostRef;
 use crate::language::{Callback, Hook, LanguageSpec};
@@ -83,7 +85,7 @@ pub struct ConfigureRequest {
     /// This directory's directives the language declares, in file order.
     pub directives: Vec<(String, String)>,
     /// The parent directory's `ctx.data`.
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Data,
     pub build_file: Option<Arc<BuildFileView>>,
     /// Whether the run allows destructive fixes, `ctx.should_fix`.
     pub should_fix: bool,
@@ -104,7 +106,7 @@ pub struct ConfigureRequest {
 /// What a `configure` call left in `ctx.data`, and what it said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigureOutput {
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Data,
     pub messages: Vec<Message>,
 }
 
@@ -113,7 +115,7 @@ pub struct ConfigureOutput {
 pub struct FixRequest {
     pub rel: String,
     pub config: Vec<(String, AttrValue)>,
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Data,
     /// The directory's BUILD file, which the callback may edit.
     pub build_file: Arc<BuildFileView>,
     pub should_fix: bool,
@@ -148,7 +150,7 @@ pub struct LifecycleOutput {
 pub struct Finder {
     pub language: LanguageSpec,
     pub config: Vec<(String, AttrValue)>,
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Data,
 }
 
 impl PartialEq for Finder {
@@ -167,7 +169,7 @@ pub struct RuleRequest {
     /// The directory of the rule's BUILD file.
     pub rel: String,
     pub config: Vec<(String, AttrValue)>,
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Data,
     pub rule: Arc<RuleView>,
     /// The rule's label, absolute, `ctx.label`.
     pub label: String,
@@ -605,7 +607,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             let ctx = heap.alloc_complex_no_freeze(RuleContext {
                 rel: this.rel,
                 config: alloc_struct(heap, &finder.config),
-                data: alloc_frozen_data(heap, &finder.data, &finder.language.name),
+                data: frozen_data(heap, &finder.data, &finder.language.name),
                 label: this.label,
                 files: this.files,
                 language: alloc_language(heap, &finder.language),
@@ -766,7 +768,7 @@ fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest, language: &LanguageSp
     heap.alloc_complex_no_freeze(RuleContext {
         rel: heap.alloc(request.rel.as_str()),
         config: alloc_struct(heap, &request.config),
-        data: alloc_frozen_data(heap, &request.data, &language.name),
+        data: frozen_data(heap, &request.data, &language.name),
         label: heap.alloc(request.label.as_str()),
         files: heap.alloc(request.files.iter().map(String::as_str).collect::<Vec<_>>()),
         language: alloc_language(heap, language),
@@ -813,7 +815,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         };
         let _timed = crate::timing::callback(Hook::Configure, &language.name);
         let heap = self.eval.heap();
-        let data = alloc_data(heap, &request.data, &language.name);
+        let data = {
+            let _timed = crate::timing::data(&language.name);
+            request.data.thaw(heap)
+        };
         let directives = heap.alloc(
             request
                 .directives
@@ -861,7 +866,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                     v.get_type()
                 ),
             )),
-            Ok(_) => match data_entries(data, &language.name) {
+            Ok(_) => match {
+                let _timed = crate::timing::data(&language.name);
+                request.data.after_configure(data)
+            } {
                 Ok(data) => Ok(ConfigureOutput {
                     data,
                     messages: self.log.take(),
@@ -887,7 +895,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let ctx = heap.alloc_complex_no_freeze(FixContext {
             rel: heap.alloc(request.rel.as_str()),
             config: alloc_struct(heap, &request.config),
-            data: alloc_frozen_data(heap, &request.data, &language.name),
+            data: frozen_data(heap, &request.data, &language.name),
             build_file: heap.alloc(BuildFile {
                 view: request.build_file.clone(),
                 edits: Some(edits.clone()),

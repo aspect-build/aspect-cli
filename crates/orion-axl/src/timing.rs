@@ -14,10 +14,10 @@
 //! `extract.save` inside `extract`, counts in both. A callback is timed on
 //! the worker thread that runs it, so callback totals add up time across
 //! threads and can exceed the stage that ran them; they include the Rust
-//! work the callback asks the core for through its ctx. Converting a
-//! language's `ctx.data` between Rust and Starlark values, which every
-//! callback's ctx and every finder's does, is also totalled per language,
-//! as part of the callbacks' time.
+//! work the callback asks the core for through its ctx. Handing a
+//! language's `ctx.data` to a callback or finder, and building the layer a
+//! `configure` call leaves ([`crate::data`]), is also totalled per
+//! language, as part of the callbacks' time.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -34,7 +34,7 @@ struct Totals {
     stages: Vec<(&'static str, Duration, u64)>,
     /// (hook, language) to (total, calls).
     callbacks: BTreeMap<(Hook, String), (Duration, u64)>,
-    /// Language to (total, conversions) of its `ctx.data`.
+    /// Language to (total, calls) of handling its `ctx.data`.
     data: BTreeMap<String, (Duration, u64)>,
     /// Free-form lines a stage adds, such as cache counts.
     notes: Vec<String>,
@@ -132,7 +132,7 @@ pub fn callback(hook: Hook, language: &str) -> Guard {
     Guard(enabled().then(|| (Instant::now(), Slot::Callback(hook, language.to_owned()))))
 }
 
-/// Times one conversion of `language`'s `ctx.data` until the guard drops.
+/// Times one handling of `language`'s `ctx.data` until the guard drops.
 pub fn data(language: &str) -> Guard {
     Guard(enabled().then(|| (Instant::now(), Slot::Data(language.to_owned()))))
 }

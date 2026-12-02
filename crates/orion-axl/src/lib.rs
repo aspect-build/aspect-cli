@@ -30,6 +30,7 @@
 //! so it builds and tests without the task runtime.
 
 pub mod api;
+pub mod data;
 pub mod driver;
 mod fs;
 pub mod generate;
@@ -45,6 +46,7 @@ pub mod timing;
 pub mod values;
 pub mod view;
 
+pub use data::Data;
 pub use driver::{DirInfo, Driver, Pipeline};
 pub use generate::{
     AttrValue, CallbackError, Contribution, ExistingEdit, Extracted, Files, GenerateOutput,

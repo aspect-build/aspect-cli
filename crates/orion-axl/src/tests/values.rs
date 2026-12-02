@@ -179,7 +179,8 @@ def _configure(ctx):
         )
     })
     .unwrap();
-    let get = |k: &str| out.data.iter().find(|(key, _)| key == k).unwrap().1.clone();
+    let entries = out.data.entries().unwrap();
+    let get = |k: &str| entries.iter().find(|(key, _)| key == k).unwrap().1.clone();
     assert_eq!(get("repos"), strs(&["go_repository:r:example.com/r"]));
     assert_eq!(get("names"), strs(&["BUILD"]));
     assert_eq!(get("index"), s("lazy"));

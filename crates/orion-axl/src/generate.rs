@@ -29,8 +29,8 @@
 //! The `generate` ctx carries `ctx.rel`, `ctx.repo_name` (the repository's
 //! name, or `""`), `ctx.dir_name` (the directory's base name, the root
 //! directory's own name at the root), `ctx.config` (the language's typed
-//! directive values), `ctx.data` (what its `configure` callbacks derived, a
-//! copy whose changes are dropped), `ctx.files` (`regular`, `subdirs` and
+//! directive values), `ctx.data` (what its `configure` callbacks derived,
+//! the directory's frozen layer, see [`crate::data`]), `ctx.files` (`regular`, `subdirs` and
 //! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
 //! when the directory has no BUILD file), `ctx.sources.<group>` (a list of
 //! sources, each with `.path` and `.extracted`, a struct of the language's
@@ -56,16 +56,17 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic, Module};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
-use starlark::values::dict::{AllocDict, DictRef, UnpackDictEntries};
+use starlark::values::dict::{DictRef, UnpackDictEntries};
 use starlark::values::list::{ListRef, UnpackList};
 use starlark::values::none::NoneOr;
 use starlark::values::structs::AllocStruct;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{
-    Heap, NoSerialize, OwnedFrozenValue, ProvidesStaticType, StarlarkValue, Trace, UnpackValue,
-    Value, ValueLike, starlark_value,
+    Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, UnpackValue, Value, ValueLike,
+    starlark_value,
 };
 
+use crate::data::Data;
 use crate::host::HostRef;
 use crate::language::{Hook, LanguageSpec};
 use crate::report::{Log, Message};
@@ -93,7 +94,7 @@ pub struct GenerateRequest {
     /// The language's typed directive values, `ctx.config`.
     pub config: Vec<(String, AttrValue)>,
     /// What the language's `configure` callbacks derived, `ctx.data`.
-    pub data: Vec<(String, AttrValue)>,
+    pub data: Data,
     /// The directory's files, `ctx.files`.
     pub files: Files,
     /// The directory's BUILD file, `ctx.build_file`.
@@ -319,7 +320,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             repo_name: heap.alloc(request.repo_name.as_str()),
             dir_name: heap.alloc(request.dir_name.as_str()),
             config: alloc_struct(heap, &request.config),
-            data: alloc_frozen_data(heap, &request.data, &language.name),
+            data: frozen_data(heap, &request.data, &language.name),
             files: alloc_files(heap, &request.files),
             build_file: alloc_build_file(heap, &request.build_file),
             sources: alloc_sources(heap, language, request),
@@ -375,55 +376,11 @@ pub(crate) fn alloc_struct<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) 
     ))
 }
 
-/// `entries` as a dict, for `ctx.data`.
-/// A language's `ctx.data` as a Starlark dict, timed when timings are on.
-pub(crate) fn alloc_data<'v>(
-    heap: Heap<'v>,
-    entries: &[(String, AttrValue)],
-    language: &str,
-) -> Value<'v> {
+/// `data` as the `ctx.data` of every callback but `configure`, the frozen
+/// layer itself ([`Data::frozen`]), timed when timings are on.
+pub(crate) fn frozen_data<'v>(heap: Heap<'v>, data: &Data, language: &str) -> Value<'v> {
     let _timed = crate::timing::data(language);
-    alloc_dict(heap, entries)
-}
-
-pub(crate) fn alloc_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) -> Value<'v> {
-    heap.alloc(AllocDict(
-        entries
-            .iter()
-            .map(|(k, v)| (k.as_str(), alloc_value(heap, v)))
-            .collect::<Vec<_>>(),
-    ))
-}
-
-/// A language's `ctx.data` as a frozen dict ([`alloc_frozen_dict`]), timed
-/// when timings are on.
-pub(crate) fn alloc_frozen_data<'v>(
-    heap: Heap<'v>,
-    entries: &[(String, AttrValue)],
-    language: &str,
-) -> Value<'v> {
-    let _timed = crate::timing::data(language);
-    alloc_frozen_dict(heap, entries)
-}
-
-/// `entries` as a frozen dict, for the `ctx.data` of every callback but
-/// `configure`: data flows only top-down, so a write anywhere else fails at
-/// the line that makes it instead of being dropped.
-pub(crate) fn alloc_frozen_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) -> Value<'v> {
-    fn freeze(entries: &[(String, AttrValue)]) -> OwnedFrozenValue {
-        Module::with_temp_heap(|m| {
-            m.set("data", alloc_dict(m.heap(), entries));
-            m.freeze()
-                .map_err(|e| anyhow::anyhow!("{e:?}"))
-                .and_then(|f| f.get("data"))
-                .expect("a dict of plain values freezes")
-        })
-    }
-    static EMPTY: std::sync::OnceLock<OwnedFrozenValue> = std::sync::OnceLock::new();
-    if entries.is_empty() {
-        return heap.access_owned_frozen_value(EMPTY.get_or_init(|| freeze(&[])));
-    }
-    heap.access_owned_frozen_value(&freeze(entries))
+    data.frozen(heap)
 }
 
 /// `build_file` as `ctx.build_file`: an `orion.BuildFile`, or None.
@@ -447,15 +404,6 @@ pub(crate) fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
         ("subdirs", list(&files.subdirs)),
         ("generated", list(&files.generated)),
     ]))
-}
-
-/// A language's `ctx.data` back as plain entries, timed when timings are on.
-pub(crate) fn data_entries(
-    value: Value,
-    language: &str,
-) -> anyhow::Result<Vec<(String, AttrValue)>> {
-    let _timed = crate::timing::data(language);
-    dict_entries(value)
 }
 
 /// The entries of `ctx.data` after a call, converted to plain values.

@@ -1136,7 +1136,7 @@ impl Session {
             }
             root_lang.push(Arc::new(LangConfig {
                 values,
-                data: Vec::new(),
+                data: orion_axl::Data::default(),
             }));
         }
         let apparent = Arc::new(apparent);

@@ -197,7 +197,7 @@ fn configure_and_resolve_read_the_host() {
             )
             .unwrap();
         assert_eq!(
-            out.data,
+            out.data.entries().unwrap(),
             vec![
                 ("fix".into(), AttrValue::Bool(true)),
                 ("go".into(), s("io_bazel_rules_go")),
@@ -432,7 +432,7 @@ fn only_configure_may_write_ctx_data() {
             .languages
             .remove(0)
             .spec;
-        let data = vec![("k".to_owned(), s("v"))];
+        let data = crate::Data::from_entries(&[("k".to_owned(), s("v"))]);
         let err = if callback == "_generate" {
             generate(
                 &spec,
