@@ -173,7 +173,7 @@ and underlined where colour is shown, and `https://` URLs are underlined.
         ctx.features[Console].args.collapse_matches = [r"^WARNING: .* is deprecated"]
         ctx.features[Console].args.drop_matches = [r"^DEBUG: .*rules_python"]
         # Leave out a default stage by name.
-        ctx.features[Console].args.disable = ["relativize_paths"]
+        ctx.features[Console].args.disable_stage = ["relativize_paths"]
         # Repeat up to 20 errors at the end, rather than 10.
         ctx.features[Console].args.recap_max = 20
 
@@ -257,7 +257,7 @@ def _console_impl(ctx: FeatureContext):
         profile = "agent" if under_agent(ctx.std) else "human"
     got = default_stages(
         profile = profile,
-        disable = ctx.args.disable,
+        disable = ctx.args.disable_stage,
         collapse = ctx.args.collapse_matches,
         drop = ctx.args.drop_matches,
         recap_max = ctx.args.recap_max,
@@ -446,7 +446,7 @@ Console = feature(
             values = ["auto"] + PROFILES,
             description = "How Bazel's console is shown: `human`; `agent`, for a coding agent reading the console, which shows plain lines without Bazel's progress rather than its live UI; or `auto` (the default), `agent` when a coding agent's environment variables are set. Your own `--curses` decides under either, unless `--noshow_progress` asks for plain lines.",
         ),
-        "disable": args.string_list(
+        "disable_stage": args.string_list(
             description = "A default console stage to leave out: " + ", ".join(STAGE_NAMES) + ". Repeat for several.",
         ),
         "recap_max": args.int(

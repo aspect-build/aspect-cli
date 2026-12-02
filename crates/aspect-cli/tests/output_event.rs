@@ -421,7 +421,7 @@ fn an_agent_gets_the_agent_profile() {
 #[test]
 fn a_bad_console_setting_warns_instead_of_failing() {
     let (_dir, stderr) = noisy_build(
-        &["--console:disable=bogus", "--console:drop-matches=("],
+        &["--console:disable-stage=bogus", "--console:drop-matches=("],
         &[],
     );
     assert!(
