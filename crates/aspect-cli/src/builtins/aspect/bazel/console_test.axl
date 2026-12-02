@@ -19,7 +19,7 @@ def _eq(label, got, want):
 def _names(stages):
     return [s.name for s in stages]
 
-def _test_default_stages_per_profile(_):
+def _test_default_stages_per_view(_):
     human = default_stages("human")
     _eq("human drops nothing", _names(human.stages), STAGE_NAMES)
     _eq("human keeps the terminal", (human.display, human.progress), ("auto", True))
@@ -49,7 +49,7 @@ def _test_a_bad_setting_is_reported_not_raised(_):
 def _test_tip_rules_and_recap_are_configurable(_):
     """Each console tip rule becomes an `aggregate` stage; a rule whose
     pattern does not compile, or names a capture it lacks, is left out and
-    reported; recap_max is the recap's max whatever the profile."""
+    reported; recap_max is the recap's max whatever the view."""
     rule = lambda id, p, **kw: tip_rule(id = id, when = on_console_line(p), severity = TIP_INFO, title = "t", body = "b", **kw)
     _eq("no rules, no aggregate", "aggregate" in _names(default_stages("human").stages), False)
     _eq("no rules, no stage", bazel_console.tip_stages([]).stages, [])
@@ -115,7 +115,7 @@ def _test_processor_follows_the_trait(ctx):
     _eq("the user's --color is what shows", "--color=yes" in bazel_console.processor_for(trait, False, False, color = False).flags, True)
 
 def _test_impl(ctx: TaskContext) -> int:
-    _test_default_stages_per_profile(ctx)
+    _test_default_stages_per_view(ctx)
     _test_default_stages_can_be_left_out(ctx)
     _test_a_bad_setting_is_reported_not_raised(ctx)
     _test_root_is_read_only_when_relativizing(ctx)

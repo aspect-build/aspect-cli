@@ -204,14 +204,14 @@ A feature of your own adds a stage by appending a `bazel.output.<stage>(...)`
 to `ctx.traits[BazelTrait].output_stages`; stages run in a fixed order of
 kinds, so it does not matter which feature appends first.
 
-`--console:profile` picks how the console is shown. `auto`, the default, is
+`--console:bazel-view` picks how Bazel's console is shown. `auto`, the default, is
 `agent` when a coding agent's environment variables are set and `human`
 otherwise. Bazel is always captured with its curses UI, which tells the
 stages where each action's output ends; a terminal shows it, and anything
 else gets plain lines with Bazel's status line every few seconds. The agent
-profile shows plain lines on a terminal too, and no status line, since an
+view shows plain lines on a terminal too, and no status line, since an
 agent reads the console rather than watching it. Your own `--curses` (in an
-rc or `--bazel-flag`) decides what is shown, under either profile, unless
+rc or `--bazel-flag`) decides what is shown, under either view, unless
 you turned progress off (`--noshow_progress`), which shows plain lines
 without the status line.
 
@@ -229,7 +229,7 @@ A template that does not compile, unlike these, fails the run before the
 task starts.
 """
 
-load("@aspect//bazel/console.axl", "PROFILES", "RECAP_MAX", "STAGE_NAMES", "console_tip_rules", "default_stages", "emit_tips", "tip_stages")
+load("@aspect//bazel/console.axl", "RECAP_MAX", "STAGE_NAMES", "VIEWS", "console_tip_rules", "default_stages", "emit_tips", "tip_stages")
 load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//tips.axl", "TipsTrait")
 load("../private/lib/agent.axl", "under_agent")
@@ -252,11 +252,11 @@ def _history_pointer(task_ctx):
 def _console_impl(ctx: FeatureContext):
     if ctx.args.recap_max < 1:
         ctx.std.process.exit(1, "--console:recap-max=%d: the most failures the summary lists must be 1 or more" % ctx.args.recap_max)
-    profile = ctx.args.profile
-    if profile == "auto":
-        profile = "agent" if under_agent(ctx.std) else "human"
+    view = ctx.args.bazel_view
+    if view == "auto":
+        view = "agent" if under_agent(ctx.std) else "human"
     got = default_stages(
-        profile = profile,
+        view = view,
         disable = ctx.args.disable_stage,
         collapse = ctx.args.collapse_matches,
         drop = ctx.args.drop_matches,
@@ -441,9 +441,9 @@ Console = feature(
                           "Control+click, but in a progress row Bazel redraws. URLs are links " +
                           "whatever it says.",
         ),
-        "profile": args.string(
+        "bazel_view": args.string(
             default = "auto",
-            values = ["auto"] + PROFILES,
+            values = ["auto"] + VIEWS,
             description = "How Bazel's console is shown: `human`; `agent`, for a coding agent reading the console, which shows plain lines without Bazel's progress rather than its live UI; or `auto` (the default), `agent` when a coding agent's environment variables are set. Your own `--curses` decides under either, unless `--noshow_progress` asks for plain lines.",
         ),
         "disable_stage": args.string_list(

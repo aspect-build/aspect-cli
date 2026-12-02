@@ -395,7 +395,7 @@ fn the_users_own_curses_choice_decides_the_output() {
         "curses kept for an agent that asked:\n{stderr}"
     );
     let (_dir, stderr) = noisy_build(
-        &["--bazel-flag=--curses=no", "--console:profile=human"],
+        &["--bazel-flag=--curses=no", "--console:bazel-view=human"],
         &[],
     );
     assert!(!stderr.contains("\x1b[1A"), "{stderr}");
