@@ -253,7 +253,10 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
         make_parent(root, &dest).map_err(at)?;
         if entry.is_symlink() {
             let mut target = String::new();
-            entry.read_to_string(&mut target).map_err(at)?;
+            entry
+                .read_to_string(&mut target)
+                .map_err(corrupt)
+                .map_err(at)?;
             symlink_target_inside(root, &rel, Path::new(&target)).map_err(at)?;
             match fs::remove_file(&dest) {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(at(err)),
@@ -761,6 +764,25 @@ mod tests {
         }
     }
 
+    /// A zip holding one symbolic link whose target is deflated (as some
+    /// zip tools store it) and whose compressed data starts with a reserved
+    /// block type, which the inflater rejects as `invalid_input`.
+    fn zip_with_bad_deflated_link() -> Vec<u8> {
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .external_attributes(0o120777 << 16);
+        w.start_file("link", opts).unwrap();
+        w.write_all(b"tool").unwrap();
+        let mut zip = w.finish().unwrap().into_inner();
+        let header = zip.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+        let field = |at: usize| u16::from_le_bytes([zip[at], zip[at + 1]]) as usize;
+        let data = header + 30 + field(header + 26) + field(header + 28);
+        zip[data] = 0xff;
+        zip
+    }
+
     /// A bad archive is `invalid_data` in every format, however it is bad,
     /// leaving `invalid_input` to mean a format not known.
     #[test]
@@ -777,6 +799,7 @@ mod tests {
             + 40;
         flipped_zip[body] ^= 0xff;
         for (label, name, bytes) in [
+            ("damaged zip link", "t.zip", zip_with_bad_deflated_link()),
             ("not gzip", "t.tar.gz", b"not gzip at all".to_vec()),
             ("truncated gzip", "t.tar.gz", gz[..gz.len() / 2].to_vec()),
             ("not a tar", "t.tar", vec![7u8; 1024]),
