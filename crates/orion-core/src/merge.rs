@@ -1,0 +1,667 @@
+//! Merging a generated rule's attributes into an existing rule: Gazelle's
+//! `rule.MergeRules` and the value merges under it.
+//!
+//! For each mergeable attribute, values the generated rule has replace the
+//! existing ones, except what `# keep` protects: a rule, an attribute or a
+//! list entry marked `# keep` survives. A mergeable attribute only the
+//! existing rule has loses its unkept values and goes when nothing is left.
+//! Values merge when they have the shape Gazelle generates: a scalar, a list
+//! of strings, `select()`s keyed by platform, or a list plus such selects.
+//! Anything else cannot be merged: the existing value stays, and the run logs
+//! the position.
+
+use starlark_cst::{BinaryExpr, CallExpr, Comments, DictExpr, Expr, KeyValueExpr, ListExpr};
+
+use crate::label::Label;
+use crate::rule::{Rule, remove_keep, should_keep, string_value};
+
+/// Options of a merge.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MergeOptions {
+    /// Drop `# keep` comments that keep nothing, because the generated value
+    /// equals the kept one.
+    pub remove_noop_keep_comments: bool,
+}
+
+/// Merges `src` into `dst` for the attributes in `mergeable`, as Gazelle's
+/// `MergeRules`. Messages about values that could not be merged go to `log`,
+/// prefixed with `filename`.
+pub fn merge_rules(
+    src: &Rule,
+    dst: &mut Rule,
+    mergeable: &[String],
+    filename: &str,
+    opts: MergeOptions,
+    log: &mut Vec<String>,
+) {
+    if dst.should_keep() {
+        return;
+    }
+    let is_mergeable = |k: &str| mergeable.iter().any(|m| m == k);
+
+    for key in dst.attr_names() {
+        if src.has_attr(&key) || !is_mergeable(&key) {
+            continue;
+        }
+        let assign = dst.attr_assign_mut(&key).expect("a listed key is an attribute");
+        if should_keep(&assign.comments) {
+            continue;
+        }
+        match merge_attr_values(None, assign, opts) {
+            Err(()) => log.push(could_not_merge(filename, &assign.rhs)),
+            Ok(None) => dst.del_attr(&key),
+            Ok(Some(v)) => dst.set_attr(&key, v),
+        }
+    }
+
+    for key in src.attr_names() {
+        let src_assign = src.attr_assign(&key).expect("a listed key is an attribute");
+        match dst.attr_assign_mut(&key) {
+            None => dst.set_attr(&key, src_assign.rhs.clone()),
+            Some(dst_assign) if is_mergeable(&key) => {
+                match merge_attr_values(Some(&src_assign.clone()), dst_assign, opts) {
+                    Err(()) => log.push(could_not_merge(filename, &dst_assign.rhs)),
+                    Ok(None) => dst.del_attr(&key),
+                    Ok(Some(v)) => dst.set_attr(&key, v),
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    dst.private = src.private.clone();
+}
+
+fn could_not_merge(filename: &str, e: &Expr) -> String {
+    let (start, end) = e.span();
+    format!(
+        "{filename}:{}.{}-{}.{}: could not merge expression",
+        start.line, start.line_rune, end.line, end.line_rune
+    )
+}
+
+fn is_scalar(e: &Expr) -> bool {
+    matches!(e, Expr::String(_) | Expr::Literal(_) | Expr::Ident(_))
+}
+
+fn are_scalars_and_equal(x: &Expr, y: &Expr) -> bool {
+    match (x, y) {
+        (Expr::Literal(x), Expr::Literal(y)) => x.token == y.token,
+        (Expr::String(x), Expr::String(y)) => x.value == y.value,
+        (Expr::Ident(x), Expr::Ident(y)) => x.name == y.name,
+        _ => false,
+    }
+}
+
+/// The merged value of an attribute: `Ok(None)` to delete it, `Err(())` when
+/// the values cannot be merged. May drop no-op `# keep` comments from `dst`.
+fn merge_attr_values(
+    src: Option<&starlark_cst::AssignExpr>,
+    dst: &mut starlark_cst::AssignExpr,
+    opts: MergeOptions,
+) -> Result<Option<Expr>, ()> {
+    let merged_scalar_dst = should_keep(&dst.comments).then(|| dst.rhs.clone());
+    if should_keep(dst.rhs.comments()) {
+        return Ok(merged_scalar_dst);
+    }
+    if src.is_none() && is_scalar(&dst.rhs) {
+        return Ok(merged_scalar_dst);
+    }
+    if let Some(src) = src
+        && is_scalar(&src.rhs)
+    {
+        if are_scalars_and_equal(&src.rhs, &dst.rhs) && opts.remove_noop_keep_comments {
+            dst.comments = remove_keep(&dst.comments);
+        } else if merged_scalar_dst.is_some() {
+            return Ok(merged_scalar_dst);
+        }
+        return Ok(Some(src.rhs.clone()));
+    }
+    if should_keep(&dst.comments) {
+        return Ok(merged_scalar_dst);
+    }
+    let src_exprs = match src {
+        Some(s) => extract_platform_strings(&s.rhs)?,
+        None => PlatformStrings::default(),
+    };
+    let dst_exprs = extract_platform_strings(&dst.rhs)?;
+    let merged = merge_platform_strings(&src_exprs, &dst_exprs, opts)?;
+    Ok(make_platform_strings_expr(merged))
+}
+
+/// The parts of a value shaped like Gazelle's `PlatformStrings`: a list plus
+/// selects keyed by OS, by architecture and by OS and architecture, each
+/// optional, combined with `+` in any order.
+#[derive(Debug, Clone, Default)]
+struct PlatformStrings {
+    generic: Option<ListExpr>,
+    os: Option<DictExpr>,
+    arch: Option<DictExpr>,
+    platform: Option<DictExpr>,
+}
+
+/// GOOS/GOARCH pairs rules_go knows, which select keys are matched against.
+const KNOWN_PLATFORMS: &[(&str, &str)] = &[
+    ("aix", "ppc64"),
+    ("android", "386"),
+    ("android", "amd64"),
+    ("android", "arm"),
+    ("android", "arm64"),
+    ("darwin", "386"),
+    ("darwin", "amd64"),
+    ("darwin", "arm"),
+    ("darwin", "arm64"),
+    ("dragonfly", "amd64"),
+    ("freebsd", "386"),
+    ("freebsd", "amd64"),
+    ("freebsd", "arm"),
+    ("freebsd", "arm64"),
+    ("illumos", "amd64"),
+    ("ios", "amd64"),
+    ("ios", "arm64"),
+    ("js", "wasm"),
+    ("linux", "386"),
+    ("linux", "amd64"),
+    ("linux", "arm"),
+    ("linux", "arm64"),
+    ("linux", "mips"),
+    ("linux", "mips64"),
+    ("linux", "mips64le"),
+    ("linux", "mipsle"),
+    ("linux", "ppc64"),
+    ("linux", "ppc64le"),
+    ("linux", "riscv64"),
+    ("linux", "s390x"),
+    ("netbsd", "386"),
+    ("netbsd", "amd64"),
+    ("netbsd", "arm"),
+    ("netbsd", "arm64"),
+    ("openbsd", "386"),
+    ("openbsd", "amd64"),
+    ("openbsd", "arm"),
+    ("openbsd", "arm64"),
+    ("osx", "386"),
+    ("osx", "amd64"),
+    ("osx", "arm"),
+    ("osx", "arm64"),
+    ("qnx", "386"),
+    ("qnx", "amd64"),
+    ("qnx", "arm"),
+    ("qnx", "arm64"),
+    ("plan9", "386"),
+    ("plan9", "amd64"),
+    ("plan9", "arm"),
+    ("solaris", "amd64"),
+    ("windows", "386"),
+    ("windows", "amd64"),
+    ("windows", "arm"),
+    ("windows", "arm64"),
+];
+
+fn known_os(s: &str) -> bool {
+    KNOWN_PLATFORMS.iter().any(|(os, _)| *os == s)
+}
+
+fn known_arch(s: &str) -> bool {
+    KNOWN_PLATFORMS.iter().any(|(_, arch)| *arch == s)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Os,
+    Arch,
+    Platform,
+}
+
+fn extract_platform_strings(expr: &Expr) -> Result<PlatformStrings, ()> {
+    let mut ps = PlatformStrings::default();
+    let mut parts = Vec::new();
+    let mut e = expr;
+    loop {
+        match e {
+            Expr::Binary(b) => {
+                parts.push(&b.y);
+                e = &b.x;
+            }
+            _ => {
+                parts.push(e);
+                break;
+            }
+        }
+    }
+    for part in parts {
+        match part {
+            Expr::List(l) => {
+                if ps.generic.is_some() {
+                    return Err(());
+                }
+                ps.generic = Some((**l).clone());
+            }
+            Expr::Call(c) => {
+                if c.x.as_ident() != Some("select") || c.list.len() != 1 {
+                    return Err(());
+                }
+                let Expr::Dict(arg) = &c.list[0] else {
+                    return Err(());
+                };
+                let mut which = None;
+                for kv in &arg.list {
+                    let Expr::KeyValue(kv) = kv else { return Err(()) };
+                    let Some(k) = string_value(&kv.key) else {
+                        return Err(());
+                    };
+                    if k == "//conditions:default" {
+                        continue;
+                    }
+                    let key = Label::parse(&k).map_err(|_| ())?;
+                    which = Some(if known_os(&key.name) {
+                        Which::Os
+                    } else if known_arch(&key.name) {
+                        Which::Arch
+                    } else {
+                        let parts: Vec<&str> = key.name.split('_').collect();
+                        if parts.len() != 2 || !known_os(parts[0]) || !known_arch(parts[1]) {
+                            return Err(());
+                        }
+                        Which::Platform
+                    });
+                    break;
+                }
+                let slot = match which.unwrap_or(Which::Platform) {
+                    Which::Os => &mut ps.os,
+                    Which::Arch => &mut ps.arch,
+                    Which::Platform => &mut ps.platform,
+                };
+                if slot.is_some() {
+                    return Err(());
+                }
+                *slot = Some((**arg).clone());
+            }
+            _ => {}
+        }
+    }
+    Ok(ps)
+}
+
+fn merge_platform_strings(
+    src: &PlatformStrings,
+    dst: &PlatformStrings,
+    opts: MergeOptions,
+) -> Result<PlatformStrings, ()> {
+    Ok(PlatformStrings {
+        generic: merge_list(src.generic.as_ref(), dst.generic.as_ref(), opts),
+        os: merge_dict(src.os.as_ref(), dst.os.as_ref(), opts)?,
+        arch: merge_dict(src.arch.as_ref(), dst.arch.as_ref(), opts)?,
+        platform: merge_dict(src.platform.as_ref(), dst.platform.as_ref(), opts)?,
+    })
+}
+
+/// Merges two lists of strings, as Gazelle's `MergeList`: strings in `src`
+/// stay (with `dst`'s comments when `dst` has them too), strings only in
+/// `dst` go unless kept. `None` when nothing is left.
+pub fn merge_list(
+    src: Option<&ListExpr>,
+    dst: Option<&ListExpr>,
+    opts: MergeOptions,
+) -> Option<ListExpr> {
+    let Some(dst) = dst else {
+        return src.cloned();
+    };
+    let empty = ListExpr::default();
+    let src = src.unwrap_or(&empty);
+    let src_set: std::collections::BTreeSet<String> = src
+        .list
+        .iter()
+        .filter_map(string_value)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut merged = Vec::new();
+    let mut kept = std::collections::BTreeSet::new();
+    let mut keep_comment = false;
+    for v in &dst.list {
+        let s = string_value(v).unwrap_or_default();
+        let keep = should_keep(v.comments());
+        let in_src = !s.is_empty() && src_set.contains(&s);
+        if keep || in_src {
+            let mut v = v.clone();
+            if in_src && opts.remove_noop_keep_comments {
+                *v.comments_mut() = remove_keep(v.comments());
+            } else {
+                keep_comment = keep_comment || keep;
+            }
+            merged.push(v);
+            if !s.is_empty() {
+                kept.insert(s);
+            }
+        }
+    }
+    for v in &src.list {
+        let s = string_value(v).unwrap_or_default();
+        if kept.contains(&s) {
+            continue;
+        }
+        merged.push(v.clone());
+    }
+    if merged.is_empty() {
+        return None;
+    }
+    Some(ListExpr {
+        list: merged,
+        force_multi_line: src.force_multi_line || dst.force_multi_line || keep_comment,
+        ..ListExpr::default()
+    })
+}
+
+/// Merges two dicts from strings to lists of strings, as Gazelle's
+/// `MergeDict`: cases merge with [`merge_list`], sorted, the default case
+/// last and kept even when empty.
+fn merge_dict(
+    src: Option<&DictExpr>,
+    dst: Option<&DictExpr>,
+    opts: MergeOptions,
+) -> Result<Option<DictExpr>, ()> {
+    let Some(dst) = dst else {
+        return Ok(src.cloned());
+    };
+    let empty = DictExpr::default();
+    let src = src.unwrap_or(&empty);
+
+    struct Entry {
+        key: String,
+        dst: Option<ListExpr>,
+        src: Option<ListExpr>,
+        merged: Option<ListExpr>,
+    }
+    let mut entries: Vec<Entry> = Vec::new();
+    for kv in &dst.list {
+        let (k, v) = dict_entry(kv)?;
+        if entries.iter().any(|e| e.key == k) {
+            return Err(());
+        }
+        entries.push(Entry {
+            key: k,
+            dst: Some(v),
+            src: None,
+            merged: None,
+        });
+    }
+    for kv in &src.list {
+        let (k, v) = dict_entry(kv)?;
+        match entries.iter_mut().find(|e| e.key == k) {
+            Some(e) => e.src = Some(v),
+            None => entries.push(Entry {
+                key: k,
+                dst: None,
+                src: Some(v),
+                merged: None,
+            }),
+        }
+    }
+    let mut keys = Vec::new();
+    let mut have_default = false;
+    for e in &mut entries {
+        e.merged = merge_list(e.src.as_ref(), e.dst.as_ref(), opts);
+        if e.key == "//conditions:default" {
+            have_default = true;
+            if e.merged.is_none() {
+                e.merged = Some(ListExpr::default());
+            }
+        } else if e.merged.is_some() {
+            keys.push(e.key.clone());
+        } else if e.src.as_ref().is_some_and(|s| s.list.is_empty()) {
+            e.merged = Some(ListExpr::default());
+            keys.push(e.key.clone());
+        }
+    }
+    let default_empty = entries
+        .iter()
+        .find(|e| e.key == "//conditions:default")
+        .and_then(|e| e.merged.as_ref())
+        .is_none_or(|l| l.list.is_empty());
+    if keys.is_empty() && (!have_default || default_empty) {
+        return Ok(None);
+    }
+    keys.sort();
+    if have_default {
+        keys.push("//conditions:default".to_owned());
+    }
+    let list = keys
+        .iter()
+        .map(|k| {
+            let e = entries.iter_mut().find(|e| &e.key == k).unwrap();
+            Expr::KeyValue(Box::new(KeyValueExpr {
+                comments: Comments::default(),
+                key: Expr::string(k.as_str()),
+                colon: Default::default(),
+                value: Expr::List(Box::new(e.merged.take().unwrap_or_default())),
+            }))
+        })
+        .collect();
+    Ok(Some(DictExpr {
+        list,
+        force_multi_line: true,
+        ..DictExpr::default()
+    }))
+}
+
+fn dict_entry(e: &Expr) -> Result<(String, ListExpr), ()> {
+    let Expr::KeyValue(kv) = e else { return Err(()) };
+    let k = string_value(&kv.key).ok_or(())?;
+    let Expr::List(v) = &kv.value else {
+        return Err(());
+    };
+    Ok((k, (**v).clone()))
+}
+
+fn select(dict: DictExpr) -> Expr {
+    Expr::Call(Box::new(CallExpr {
+        comments: Comments::default(),
+        x: Expr::ident("select"),
+        list_start: Default::default(),
+        list: vec![Expr::Dict(Box::new(dict))],
+        end: Default::default(),
+        force_compact: false,
+        force_multi_line: false,
+    }))
+}
+
+fn make_platform_strings_expr(ps: PlatformStrings) -> Option<Expr> {
+    let mut parts = Vec::new();
+    if let Some(g) = ps.generic {
+        parts.push(Expr::List(Box::new(g)));
+    }
+    for d in [ps.os, ps.arch, ps.platform].into_iter().flatten() {
+        parts.push(select(d));
+    }
+    if parts.len() <= 1 {
+        return parts.pop();
+    }
+    let force = |e: &mut Expr| match e {
+        Expr::List(l) => l.force_multi_line = true,
+        Expr::Call(c) => {
+            if let Some(Expr::Dict(d)) = c.list.first_mut() {
+                d.force_multi_line = true;
+            }
+        }
+        _ => {}
+    };
+    let mut parts = parts.into_iter();
+    let mut expr = parts.next().unwrap();
+    force(&mut expr);
+    for mut part in parts {
+        force(&mut part);
+        expr = Expr::Binary(Box::new(BinaryExpr {
+            comments: Comments::default(),
+            x: expr,
+            op_start: Default::default(),
+            op: "+".to_owned(),
+            line_break: false,
+            y: part,
+        }));
+    }
+    Some(expr)
+}
+
+/// `e` with `f` applied to each string inside it, as Gazelle's
+/// `MapExprStrings`: a string `f` maps to empty goes, and so do lists, dicts
+/// and selects left empty.
+pub fn map_expr_strings(e: &Expr, f: &dyn Fn(&str) -> String) -> Option<Expr> {
+    match e {
+        Expr::String(s) => {
+            let mapped = f(&String::from_utf8_lossy(&s.value));
+            if mapped.is_empty() {
+                return None;
+            }
+            let mut out = (**s).clone();
+            out.value = mapped.into_bytes();
+            out.token.clear();
+            Some(Expr::String(Box::new(out)))
+        }
+        Expr::List(l) => {
+            let list: Vec<Expr> = l.list.iter().filter_map(|e| map_expr_strings(e, f)).collect();
+            if list.is_empty() && !l.list.is_empty() {
+                return None;
+            }
+            let mut out = (**l).clone();
+            out.list = list;
+            Some(Expr::List(Box::new(out)))
+        }
+        Expr::Dict(d) => {
+            let mut cases = Vec::new();
+            let mut is_empty = true;
+            for kv in &d.list {
+                let Expr::KeyValue(kv) = kv else { continue };
+                if let Some(value) = map_expr_strings(&kv.value, f) {
+                    if string_value(&kv.key).as_deref() != Some("//conditions:default") {
+                        is_empty = false;
+                    }
+                    cases.push(Expr::KeyValue(Box::new(KeyValueExpr {
+                        comments: Comments::default(),
+                        key: kv.key.clone(),
+                        colon: Default::default(),
+                        value,
+                    })));
+                }
+            }
+            if is_empty {
+                return None;
+            }
+            let mut out = (**d).clone();
+            out.list = cases;
+            Some(Expr::Dict(Box::new(out)))
+        }
+        Expr::Call(c) if c.x.as_ident() == Some("select") && c.list.len() == 1 => {
+            let arg = map_expr_strings(&c.list[0], f)?;
+            let mut out = (**c).clone();
+            out.list[0] = arg;
+            Some(Expr::Call(Box::new(out)))
+        }
+        Expr::Binary(b) => {
+            let x = map_expr_strings(&b.x, f);
+            let y = map_expr_strings(&b.y, f);
+            match (x, y) {
+                (None, y) => y,
+                (x, None) => x,
+                (Some(x), Some(y)) => {
+                    let mut out = (**b).clone();
+                    out.x = x;
+                    out.y = y;
+                    Some(Expr::Binary(Box::new(out)))
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rule::File;
+    use std::path::Path;
+
+    fn rules(src: &str) -> Vec<Rule> {
+        File::from_data(Path::new("BUILD"), "", src.as_bytes().to_vec())
+            .unwrap()
+            .rules
+    }
+
+    fn merged(gen_src: &str, old_src: &str, mergeable: &[&str], opts: MergeOptions) -> String {
+        let src = rules(gen_src).remove(0);
+        let mut f = File::from_data(Path::new("BUILD"), "", old_src.as_bytes().to_vec()).unwrap();
+        let mergeable: Vec<String> = mergeable.iter().map(|s| s.to_string()).collect();
+        let mut log = Vec::new();
+        merge_rules(&src, &mut f.rules[0], &mergeable, "BUILD", opts, &mut log);
+        String::from_utf8(f.format()).unwrap()
+    }
+
+    #[test]
+    fn mergeable_lists_keep_kept_entries_and_comments() {
+        let got = merged(
+            "x(name = \"n\", srcs = [\"a\", \"c\"])",
+            "x(\n    name = \"n\",\n    srcs = [\n        \"a\",  # why\n        \"b\",  # keep\n        \"d\",\n    ],\n)\n",
+            &["srcs"],
+            MergeOptions::default(),
+        );
+        assert_eq!(
+            got,
+            "x(\n    name = \"n\",\n    srcs = [\n        \"a\",  # why\n        \"b\",  # keep\n        \"c\",\n    ],\n)\n"
+        );
+    }
+
+    #[test]
+    fn an_unmergeable_attribute_of_the_existing_rule_stays() {
+        let got = merged(
+            "x(name = \"n\", srcs = [\"a\"], visibility = [\"//v\"])",
+            "x(name = \"n\", visibility = [\"//w\"], data = [\"d\"])\n",
+            &["srcs", "data"],
+            MergeOptions::default(),
+        );
+        assert_eq!(
+            got,
+            "x(\n    name = \"n\",\n    srcs = [\"a\"],\n    visibility = [\"//w\"],\n)\n"
+        );
+    }
+
+    #[test]
+    fn a_kept_scalar_survives_and_a_noop_keep_can_be_dropped() {
+        let old = "x(\n    name = \"n\",\n    importpath = \"a\",  # keep\n)\n";
+        assert_eq!(
+            merged("x(name = \"n\", importpath = \"b\")", old, &["importpath"], MergeOptions::default()),
+            old
+        );
+        assert_eq!(
+            merged(
+                "x(name = \"n\", importpath = \"a\")",
+                old,
+                &["importpath"],
+                MergeOptions {
+                    remove_noop_keep_comments: true
+                }
+            ),
+            "x(\n    name = \"n\",\n    importpath = \"a\",\n)\n"
+        );
+    }
+
+    #[test]
+    fn selects_merge_by_case_with_the_default_last() {
+        let got = merged(
+            "x(name = \"n\", srcs = [\"a\"] + select({\"@io_bazel_rules_go//go/platform:linux\": [\"l\"], \"//conditions:default\": []}))",
+            "x(name = \"n\", srcs = [\"a\", \"z\"] + select({\"@io_bazel_rules_go//go/platform:darwin\": [\"d\"], \"//conditions:default\": [\"k\"]}))\n",
+            &["srcs"],
+            MergeOptions::default(),
+        );
+        assert_eq!(
+            got,
+            "x(\n    name = \"n\",\n    srcs = [\n        \"a\",\n    ] + select({\n        \"@io_bazel_rules_go//go/platform:linux\": [\"l\"],\n        \"//conditions:default\": [],\n    }),\n)\n"
+        );
+    }
+
+    #[test]
+    fn substitution_maps_strings_and_drops_empties() {
+        let e = Expr::string_list([":a", ":b"]);
+        let out = map_expr_strings(&e, &|s| if s == ":a" { ":c".into() } else { String::new() }).unwrap();
+        let Expr::List(l) = out else { unreachable!() };
+        assert_eq!(l.list.len(), 1);
+        assert_eq!(string_value(&l.list[0]).unwrap(), ":c");
+    }
+}

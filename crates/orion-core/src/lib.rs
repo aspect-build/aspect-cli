@@ -1,0 +1,31 @@
+//! Orion's core: the language-agnostic half of BUILD file generation, a port
+//! of Gazelle v2's driver around language extensions written in AXL
+//! (`orion-axl`). [`run`] runs the pipeline; `docs/orion/plan.md` is the
+//! design.
+//!
+//! - [`walk`] lists directories and decides which are visited and updated;
+//!   [`config`] builds each directory's configuration from its directives
+//!   ([`directive`]); [`glob`] matches the walk's patterns.
+//! - [`rule`] edits BUILD files rule by rule on top of `bazel-starlark`;
+//!   [`merge`] and [`merger`] merge generated rules into them and fix their
+//!   loads; [`label`] reads and writes labels.
+//! - [`language`] holds the run's languages and their kinds; [`index`]
+//!   indexes rules and resolves imports; [`pool`] runs callbacks on worker
+//!   threads; [`diff`] prints unified diffs.
+
+pub mod config;
+pub mod diff;
+pub mod directive;
+pub mod glob;
+pub mod index;
+pub mod label;
+pub mod language;
+pub mod merge;
+pub mod merger;
+pub mod pool;
+pub mod rule;
+pub mod run;
+pub mod walk;
+
+pub use config::{Index, Mode, Options, Recursive};
+pub use run::{Output, run};

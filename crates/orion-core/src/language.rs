@@ -1,0 +1,250 @@
+//! The languages of a run, as the core uses them: each extension's
+//! [`LanguageSpec`] with its kinds as [`KindInfo`]s, the kind tables merging
+//! and indexing look rules up in, and the `.bzl` loads the kinds need.
+//!
+//! A kind is loaded from its `loaded_from` file, with the module name in the
+//! label mapped to the apparent name `MODULE.bazel` gives it (or, without one,
+//! to the WORKSPACE name Gazelle knows for `gazelle`, `protobuf` and
+//! `rules_go`). The symbol loaded is the kind's name up to its first `.`, so
+//! a kind such as `selects.config_setting_group` loads `selects`. When two
+//! kinds share a symbol, the first language's load wins.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use orion_axl::LanguageSpec;
+use orion_axl::values::KindSpec;
+
+use crate::config::{Config, MappedKind};
+use crate::label::Label;
+use crate::merger::LoadInfo;
+use crate::rule::{KindInfo, generic_kind};
+
+/// A language of the run.
+#[derive(Debug, Clone)]
+pub struct Language {
+    pub spec: LanguageSpec,
+    /// Its kinds, in declaration order.
+    pub kinds: Vec<Arc<KindInfo>>,
+    /// The directives it declares.
+    pub directives: BTreeSet<String>,
+}
+
+/// The languages of a run and the tables built from their kinds.
+#[derive(Debug, Clone, Default)]
+pub struct Languages {
+    pub langs: Vec<Language>,
+    /// Kind info by kind name for rules no language generated: the generic
+    /// kinds, then each language's, a later language's winning.
+    pub kinds: BTreeMap<String, Arc<KindInfo>>,
+    /// The language that indexes and resolves existing rules of a kind, the
+    /// last to declare it.
+    pub builtins: BTreeMap<String, usize>,
+}
+
+/// Gazelle's own load, which its generic kinds use.
+fn generic_loads() -> Vec<LoadInfo> {
+    vec![LoadInfo {
+        name: "@bazel_gazelle//:def.bzl".to_owned(),
+        symbols: vec!["gazelle".to_owned()],
+        after: Vec::new(),
+    }]
+}
+
+/// WORKSPACE names of modules Gazelle knows, used when `MODULE.bazel` gives
+/// no apparent name.
+const LEGACY_REPO_NAMES: &[(&str, &str)] = &[
+    ("gazelle", "bazel_gazelle"),
+    ("protobuf", "com_google_protobuf"),
+    ("rules_go", "io_bazel_rules_go"),
+];
+
+fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
+    let loaded_from = match &spec.loaded_from {
+        Some(l) => Some(Label::parse(l).map_err(|e| anyhow::anyhow!("kind `{}`: {e}", spec.name))?),
+        None => None,
+    };
+    Ok(KindInfo {
+        name: spec.name.clone(),
+        loaded_from,
+        match_any: spec.match_any,
+        match_attrs: spec.match_attrs.clone(),
+        non_empty: spec.non_empty.clone(),
+        substitute: spec.substitute.clone(),
+        mergeable: spec.mergeable.clone(),
+        resolve: spec.resolve.clone(),
+    })
+}
+
+impl Languages {
+    /// The tables for `specs`, in run order.
+    pub fn new(specs: &[LanguageSpec]) -> anyhow::Result<Languages> {
+        let mut out = Languages::default();
+        for g in ["alias", "filegroup"] {
+            out.kinds.insert(g.to_owned(), Arc::new(generic_kind(g).unwrap()));
+        }
+        for (i, spec) in specs.iter().enumerate() {
+            let mut kinds = Vec::new();
+            for k in &spec.kinds {
+                let info = Arc::new(kind_info(k)?);
+                out.kinds.insert(k.name.clone(), info.clone());
+                out.builtins.insert(k.name.clone(), i);
+                kinds.push(info);
+            }
+            out.langs.push(Language {
+                spec: spec.clone(),
+                kinds,
+                directives: spec.directives.iter().map(|(n, _)| n.clone()).collect(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// The kind info language `lang` declares for `kind`.
+    pub fn kind_of(&self, lang: usize, kind: &str) -> Option<Arc<KindInfo>> {
+        self.langs[lang].kinds.iter().find(|k| k.name == kind).cloned()
+    }
+
+    /// The loads the run's kinds need, as Gazelle's `AddKindToLoadList`
+    /// builds them, after Gazelle's own.
+    pub fn loads(&self, c: &Config) -> Vec<LoadInfo> {
+        let mut loads = generic_loads();
+        for lang in &self.langs {
+            for kind in &lang.kinds {
+                let Some(from) = &kind.loaded_from else { continue };
+                if kind.name.is_empty() {
+                    continue;
+                }
+                let symbol = kind.name.split('.').next().unwrap_or_default().to_owned();
+                if loads.iter().any(|l| l.symbols.contains(&symbol)) {
+                    continue;
+                }
+                let mut from = from.clone();
+                let apparent = c.apparent_name(&from.repo);
+                if !apparent.is_empty() {
+                    from.repo = apparent;
+                } else if let Some((_, legacy)) = LEGACY_REPO_NAMES.iter().find(|(m, _)| *m == from.repo) {
+                    from.repo = (*legacy).to_owned();
+                }
+                let name = from.to_string();
+                match loads.iter_mut().find(|l| l.name == name) {
+                    Some(l) => {
+                        if !l.symbols.contains(&symbol) {
+                            l.symbols.push(symbol);
+                        }
+                    }
+                    None => loads.push(LoadInfo {
+                        name,
+                        symbols: vec![symbol],
+                        after: Vec::new(),
+                    }),
+                }
+            }
+        }
+        loads
+    }
+
+    /// Every directive a reader knows: the core's, the walk's and the
+    /// languages'.
+    pub fn known_directives(&self) -> BTreeSet<String> {
+        let mut known: BTreeSet<String> = crate::config::CORE_DIRECTIVES
+            .iter()
+            .chain(crate::walk::WALK_DIRECTIVES)
+            .map(|s| s.to_string())
+            .collect();
+        for l in &self.langs {
+            known.extend(l.directives.iter().cloned());
+        }
+        known
+    }
+}
+
+/// `loads` with the `.bzl` files of `map_kind` replacements added.
+pub fn apply_kind_mappings(mapped: &[MappedKind], loads: &[LoadInfo]) -> Vec<LoadInfo> {
+    let mut out = loads.to_vec();
+    for m in mapped {
+        match out.iter_mut().find(|l| l.name == m.kind_load) {
+            Some(l) => l.symbols.push(m.kind_name.clone()),
+            None => out.push(LoadInfo {
+                name: m.kind_load.clone(),
+                symbols: vec![m.kind_name.clone()],
+                after: Vec::new(),
+            }),
+        }
+    }
+    out
+}
+
+/// The replacement `map_kind` gives `kind`, followed transitively; an error
+/// on a loop.
+pub fn lookup_map_kind(
+    kind_map: &BTreeMap<String, MappedKind>,
+    kind: &str,
+) -> Result<Option<MappedKind>, String> {
+    let mut mapped = None;
+    let mut seen = BTreeSet::new();
+    let mut path = vec![kind.to_owned()];
+    let mut kind = kind.to_owned();
+    while let Some(repl) = kind_map.get(&kind) {
+        path.push(repl.kind_name.clone());
+        if !seen.insert(repl.kind_name.clone()) {
+            return Err(format!(
+                "found loop of map_kind replacements: {}",
+                path.join(" -> ")
+            ));
+        }
+        mapped = Some(repl.clone());
+        if kind == repl.kind_name {
+            break;
+        }
+        kind = repl.kind_name.clone();
+    }
+    Ok(mapped)
+}
+
+/// `alias_kind`'s map with each wrapped kind replaced by its `map_kind`
+/// replacement, so it names the kinds generated rules carry after mapping.
+pub fn resolve_alias_map(
+    alias_map: &BTreeMap<String, String>,
+    kind_map: &BTreeMap<String, MappedKind>,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let mut out = BTreeMap::new();
+    let mut errs = Vec::new();
+    for (alias, wrapped) in alias_map {
+        let mut wrapped = wrapped.clone();
+        match lookup_map_kind(kind_map, &wrapped) {
+            Err(e) => errs.push(e),
+            Ok(Some(r)) => wrapped = r.kind_name,
+            Ok(None) => {}
+        }
+        out.insert(alias.clone(), wrapped);
+    }
+    (out, errs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(from: &str, to: &str) -> MappedKind {
+        MappedKind {
+            from_kind: from.into(),
+            kind_name: to.into(),
+            kind_load: "//:x.bzl".into(),
+        }
+    }
+
+    #[test]
+    fn map_kind_follows_chains_and_reports_loops() {
+        let m = BTreeMap::from([("a".to_owned(), mk("a", "b")), ("b".to_owned(), mk("b", "c"))]);
+        assert_eq!(lookup_map_kind(&m, "a").unwrap().unwrap().kind_name, "c");
+        assert_eq!(lookup_map_kind(&m, "z").unwrap(), None);
+        let looped = BTreeMap::from([("a".to_owned(), mk("a", "b")), ("b".to_owned(), mk("b", "a"))]);
+        assert_eq!(
+            lookup_map_kind(&looped, "a").unwrap_err(),
+            "found loop of map_kind replacements: a -> b -> a -> b"
+        );
+        let aliases = BTreeMap::from([("w".to_owned(), "a".to_owned())]);
+        assert_eq!(resolve_alias_map(&aliases, &m).0["w"], "c");
+    }
+}

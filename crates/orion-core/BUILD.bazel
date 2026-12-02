@@ -1,0 +1,28 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "orion-core",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = [
+        "//crates/axl-runtime:__pkg__",
+    ],
+    deps = [
+        "//crates/bazel-starlark",
+        "//crates/orion-axl",
+        "//crates/starlark-cst",
+        "@crates//:anyhow",
+        "@crates//:regex",
+    ],
+)
+
+rust_test(
+    name = "orion-core_test",
+    size = "small",
+    # The end-to-end tests load the extensions they run.
+    compile_data = [
+        "//orion/extensions/visibility:files",
+        "//orion/parity/languages:files",
+    ],
+    crate = ":orion-core",
+    deps = ["@crates//:tempfile"],
+)

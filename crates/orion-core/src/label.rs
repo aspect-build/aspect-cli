@@ -1,0 +1,236 @@
+//! Bazel labels as Gazelle's `label` package reads and writes them: parsed
+//! loosely, printed in their shortest form, made absolute against a package
+//! and relative to one.
+
+use std::fmt;
+
+/// A label: `@repo//pkg:name`, or `:name` when relative.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Label {
+    /// The repository name without `@`; `@` itself for the main repository
+    /// spelled `@//`.
+    pub repo: String,
+    pub pkg: String,
+    pub name: String,
+    /// Written without a repository or package, as `:name` or `name`.
+    pub relative: bool,
+    /// Written with `@@`.
+    pub canonical: bool,
+}
+
+/// Why a string is not a label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError(String);
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+fn is_repo_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '~' | '+' | '-')
+}
+
+/// Printable ASCII except `:` and `\`, the characters Gazelle accepts in a
+/// package or a target name.
+fn is_pkg_char(c: char) -> bool {
+    matches!(c, '\x20'..='\x39' | '\x3B'..='\x5B' | '\x5D'..='\x7E')
+}
+
+impl Label {
+    /// A label for target `name` in package `pkg` of repository `repo`.
+    pub fn new(repo: &str, pkg: &str, name: &str) -> Label {
+        Label {
+            repo: repo.to_owned(),
+            pkg: pkg.to_owned(),
+            name: name.to_owned(),
+            relative: false,
+            canonical: false,
+        }
+    }
+
+    /// Parses `s`, as Gazelle's `label.Parse`.
+    pub fn parse(s: &str) -> Result<Label, ParseError> {
+        let orig = s;
+        let err = |what: &str| Err(ParseError(format!("label parse error: {what}: {orig:?}")));
+        let mut s = s;
+        let mut relative = true;
+        let mut canonical = false;
+        let mut repo = String::new();
+        if s.starts_with("@@") {
+            s = &s[1..];
+            canonical = true;
+        }
+        let owned;
+        if let Some(rest) = s.strip_prefix('@') {
+            relative = false;
+            match rest.find("//") {
+                Some(0) => {
+                    repo = "@".to_owned();
+                    s = rest;
+                }
+                Some(end) => {
+                    repo = rest[..end].to_owned();
+                    s = &rest[end..];
+                }
+                None => {
+                    repo = rest.to_owned();
+                    owned = format!("//:{rest}");
+                    s = &owned;
+                }
+            }
+            if repo != "@" && !repo.chars().all(is_repo_char) {
+                return err("repository has invalid characters");
+            }
+        }
+        let mut pkg = String::new();
+        if let Some(rest) = s.strip_prefix("//") {
+            relative = false;
+            match rest.find(':') {
+                None => {
+                    pkg = rest.to_owned();
+                    s = "";
+                }
+                Some(end) => {
+                    pkg = rest[..end].to_owned();
+                    s = &rest[end..];
+                }
+            }
+            if !pkg.chars().all(is_pkg_char) {
+                return err("package has invalid characters");
+            }
+        }
+        if s == ":" {
+            return err("empty name");
+        }
+        let mut name = s.strip_prefix(':').unwrap_or(s).to_owned();
+        if !name.chars().all(is_pkg_char) {
+            return err("name has invalid characters");
+        }
+        if pkg.is_empty() && name.is_empty() {
+            return err("empty package and name");
+        }
+        if name.is_empty() {
+            name = base(&pkg).to_owned();
+        }
+        Ok(Label {
+            repo,
+            pkg,
+            name,
+            relative,
+            canonical,
+        })
+    }
+
+    /// The label with a relative one made absolute in package `pkg` of
+    /// repository `repo`.
+    pub fn abs(&self, repo: &str, pkg: &str) -> Label {
+        if !self.relative {
+            return self.clone();
+        }
+        Label::new(repo, pkg, &self.name)
+    }
+
+    /// The label written as briefly as it can be from package `pkg` of
+    /// repository `repo`.
+    pub fn rel(&self, repo: &str, pkg: &str) -> Label {
+        if self.relative || self.repo != repo {
+            return self.clone();
+        }
+        if self.pkg == pkg {
+            return Label {
+                name: self.name.clone(),
+                relative: true,
+                ..Label::default()
+            };
+        }
+        Label {
+            pkg: self.pkg.clone(),
+            name: self.name.clone(),
+            ..Label::default()
+        }
+    }
+
+    /// Whether two labels name the same target the same way, ignoring
+    /// `canonical`.
+    pub fn same(&self, other: &Label) -> bool {
+        self.repo == other.repo
+            && self.pkg == other.pkg
+            && self.name == other.name
+            && self.relative == other.relative
+    }
+}
+
+/// `path.Base` for a slash-separated path.
+fn base(p: &str) -> &str {
+    if p.is_empty() {
+        return ".";
+    }
+    let p = p.trim_end_matches('/');
+    if p.is_empty() {
+        return "/";
+    }
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.relative {
+            return write!(f, ":{}", self.name);
+        }
+        let mut repo = if !self.repo.is_empty() && self.repo != "@" {
+            format!("@{}", self.repo)
+        } else {
+            self.repo.clone()
+        };
+        if self.canonical && repo.starts_with('@') {
+            repo.insert(0, '@');
+        }
+        if base(&self.pkg) == self.name {
+            return write!(f, "{repo}//{}", self.pkg);
+        }
+        if self.pkg.is_empty() && !repo.is_empty() && repo[1..] == self.name {
+            return f.write_str(&repo);
+        }
+        write!(f, "{repo}//{}:{}", self.pkg, self.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_prints_like_gazelle() {
+        for (input, printed) in [
+            ("//:same_kind_1.bzl", "//:same_kind_1.bzl"),
+            ("@rules_go//go:def.bzl", "@rules_go//go:def.bzl"),
+            ("//foo/bar:bar", "//foo/bar"),
+            ("//foo/bar", "//foo/bar"),
+            ("@repo", "@repo"),
+            ("@repo//:repo", "@repo"),
+            (":x", ":x"),
+            ("x", ":x"),
+            ("@//a:b", "@//a:b"),
+            ("@@canon//a:b", "@@canon//a:b"),
+        ] {
+            assert_eq!(Label::parse(input).unwrap().to_string(), printed, "{input}");
+        }
+        assert!(Label::parse(":").is_err());
+        assert!(Label::parse("//a:b\\c").is_err());
+        assert!(Label::parse("@a b//x").is_err());
+    }
+
+    #[test]
+    fn abs_and_rel() {
+        let l = Label::parse(":x").unwrap().abs("", "a/b");
+        assert_eq!(l.to_string(), "//a/b:x");
+        assert_eq!(l.rel("", "a/b").to_string(), ":x");
+        assert_eq!(l.rel("", "c").to_string(), "//a/b:x");
+        assert_eq!(l.rel("other", "a/b").to_string(), "//a/b:x");
+        assert_eq!(Label::new("", "", "same_kind_1.bzl").to_string(), "//:same_kind_1.bzl");
+    }
+}

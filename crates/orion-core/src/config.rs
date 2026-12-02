@@ -1,0 +1,716 @@
+//! Per-directory configuration, built top-down and immutable once built.
+//!
+//! The root [`Config`] comes from the run's [`Options`] and the repository:
+//! its root, its module name, the apparent repository names `MODULE.bazel`
+//! gives its dependencies. Each directory's config is its parent's plus its
+//! own directives, interpreted in Gazelle's order: the core's (`map_kind`,
+//! `alias_kind`, `lang`), the walk's (already applied by the directory cache,
+//! see [`crate::walk`]), `resolve` and `resolve_regexp`, then each language's
+//! typed directives and `configure` callback.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use orion_axl::AttrValue;
+use orion_axl::values::DirectiveSpec;
+
+use crate::directive::Directive;
+use crate::label::Label;
+use crate::walk::WalkConfig;
+
+/// What a run writes for the BUILD files it generates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Write them.
+    Fix,
+    /// Print a unified diff against the files on disk; exit 1 when there is
+    /// one.
+    Diff,
+    /// Print every file.
+    Print,
+}
+
+/// Which directories' rules are indexed for resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Index {
+    /// Every directory in the repository.
+    All,
+    /// The directories updated, and those languages ask for.
+    Lazy,
+    /// None.
+    None,
+}
+
+/// Whether the run descends into subdirectories of the directories given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recursive {
+    /// Recursive only when no directories are given.
+    Auto,
+    True,
+    False,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
+        Ok(match s {
+            "fix" => Mode::Fix,
+            "diff" => Mode::Diff,
+            "print" => Mode::Print,
+            _ => anyhow::bail!("unrecognized emit mode: {s:?}"),
+        })
+    }
+}
+
+impl Index {
+    /// Gazelle's `-index` values, including the boolean spellings.
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
+        Ok(match s {
+            "true" | "all" => Index::All,
+            "lazy" => Index::Lazy,
+            "false" | "none" => Index::None,
+            _ => anyhow::bail!(
+                "invalid value for -index={s}; valid values are 'none', 'all', 'lazy'"
+            ),
+        })
+    }
+}
+
+impl Recursive {
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
+        Ok(match s {
+            "auto" => Recursive::Auto,
+            "true" => Recursive::True,
+            "false" => Recursive::False,
+            _ => anyhow::bail!(
+                "invalid value for -r={s}; valid values are 'auto', 'true', 'false'"
+            ),
+        })
+    }
+}
+
+/// The options of one run.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub mode: Mode,
+    pub index: Index,
+    pub recursive: Recursive,
+    /// The languages to run; empty for all.
+    pub langs: Vec<String>,
+    /// Exit 1 when an error is reported.
+    pub strict: bool,
+    /// Allow destructive fixes.
+    pub fix: bool,
+    /// The directories to update, relative to `work_dir` or absolute; empty
+    /// for the repository root.
+    pub dirs: Vec<String>,
+    /// The directory relative paths are read against.
+    pub work_dir: PathBuf,
+    /// The repository root; by default the nearest directory at or above
+    /// `work_dir` with a `MODULE.bazel`, `REPO.bazel` or `WORKSPACE` file.
+    pub repo_root: Option<PathBuf>,
+    /// File names a BUILD file may have; the first names new files.
+    pub build_file_names: Vec<String>,
+    /// Globs of paths to leave out, relative to the repository root.
+    pub excludes: Vec<String>,
+    /// In fix mode, print the path of each file written, each followed by a
+    /// NUL byte.
+    pub print0: bool,
+    /// In diff mode, write the diff to this file instead of stdout.
+    pub patch: Option<PathBuf>,
+    /// Drop `# keep` comments that keep nothing.
+    pub remove_noop_keep_comments: bool,
+    /// What every logged message starts with.
+    pub log_prefix: String,
+    /// Worker threads; 0 for the available parallelism.
+    pub jobs: usize,
+    /// The buildtools commit whose parser and formatter BUILD files go
+    /// through.
+    pub buildtools: starlark_cst::Buildtools,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            mode: Mode::Fix,
+            index: Index::Lazy,
+            recursive: Recursive::Auto,
+            langs: Vec::new(),
+            strict: false,
+            fix: false,
+            dirs: Vec::new(),
+            work_dir: PathBuf::from("."),
+            repo_root: None,
+            build_file_names: vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()],
+            excludes: Vec::new(),
+            print0: false,
+            patch: None,
+            remove_noop_keep_comments: false,
+            log_prefix: "orion: ".to_owned(),
+            jobs: 0,
+            buildtools: starlark_cst::Buildtools::default(),
+        }
+    }
+}
+
+/// A `map_kind` replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MappedKind {
+    pub from_kind: String,
+    pub kind_name: String,
+    /// The `.bzl` file the replacement is loaded from.
+    pub kind_load: String,
+}
+
+/// A language's configuration in one directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LangConfig {
+    /// Typed values of the directives the language declares, `ctx.config`.
+    pub values: Vec<(String, AttrValue)>,
+    /// What its `configure` callbacks derived, `ctx.data`.
+    pub data: Vec<(String, AttrValue)>,
+}
+
+/// `resolve` and `resolve_regexp` overrides in effect in a directory.
+#[derive(Debug, Clone, Default)]
+pub struct ResolveConfig {
+    /// `(import language, rule language, import)` to label, later first.
+    pub overrides: Vec<((String, String, String), Label)>,
+    pub regexp_overrides: Vec<RegexpOverride>,
+}
+
+/// A `resolve_regexp` override.
+#[derive(Debug, Clone)]
+pub struct RegexpOverride {
+    pub imp_lang: String,
+    pub regex: regex::Regex,
+    /// The rule language it applies to; empty for any.
+    pub lang: String,
+    pub dep: Label,
+}
+
+impl ResolveConfig {
+    /// The label a user override gives import `imp` of language `imp_lang`
+    /// from a rule of language `lang`: the deepest, latest exact override,
+    /// else the latest matching regexp override.
+    pub fn find(&self, imp_lang: &str, imp: &str, lang: &str) -> Option<Label> {
+        if let Some((_, l)) = self
+            .overrides
+            .iter()
+            .find(|((il, rl, i), _)| il == imp_lang && rl == lang && i == imp)
+        {
+            return Some(l.clone());
+        }
+        for o in self.regexp_overrides.iter().rev() {
+            if o.imp_lang == imp_lang
+                && o.regex.is_match(imp)
+                && (o.lang.is_empty() || o.lang == lang)
+            {
+                let dep = o.dep.to_string();
+                if !dep.contains('$') {
+                    return Some(o.dep.clone());
+                }
+                let replaced = o.regex.replace_all(imp, dep.as_str()).into_owned();
+                return Some(Label::parse(&replaced).unwrap_or_else(|_| o.dep.clone()));
+            }
+        }
+        None
+    }
+}
+
+/// The configuration of one directory.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub repo_root: PathBuf,
+    /// The repository's module name, or its WORKSPACE name.
+    pub repo_name: String,
+    pub valid_build_file_names: Vec<String>,
+    pub should_fix: bool,
+    pub strict: bool,
+    pub index_libraries: bool,
+    pub index_lazy: bool,
+    pub kind_map: BTreeMap<String, MappedKind>,
+    pub alias_map: BTreeMap<String, String>,
+    /// The languages to run; empty for all.
+    pub langs: Vec<String>,
+    /// Module name to apparent repository name, from `MODULE.bazel`.
+    pub apparent_names: Arc<BTreeMap<String, String>>,
+    pub walk: Arc<WalkConfig>,
+    pub resolve: Arc<ResolveConfig>,
+    /// Each language's configuration, in the run's language order.
+    pub lang: Vec<Arc<LangConfig>>,
+}
+
+impl Config {
+    /// The name new BUILD files get.
+    pub fn default_build_file_name(&self) -> &str {
+        &self.valid_build_file_names[0]
+    }
+
+    /// The apparent name of module `module`, or empty when `MODULE.bazel`
+    /// does not depend on it.
+    pub fn apparent_name(&self, module: &str) -> String {
+        self.apparent_names.get(module).cloned().unwrap_or_default()
+    }
+
+    /// Whether language `name` runs in this directory.
+    pub fn lang_enabled(&self, name: &str) -> bool {
+        self.langs.is_empty() || self.langs.iter().any(|l| l == name)
+    }
+}
+
+/// The directives the core itself reads, besides the walk's.
+pub const CORE_DIRECTIVES: &[&str] = &["map_kind", "alias_kind", "lang", "resolve", "resolve_regexp"];
+
+/// Applies the core's directives of a directory to `c`, as Gazelle's
+/// `CommonConfigurer` and `resolve.Configurer`. Returns the errors.
+pub fn configure_core(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec<String> {
+    let mut errs = configure_common(c, directives);
+    errs.extend(configure_resolve(c, rel, directives));
+    errs
+}
+
+/// `map_kind`, `alias_kind` and `lang`. The first malformed directive ends
+/// the directory's configuration, as an error from Gazelle's
+/// `CommonConfigurer` does.
+fn configure_common(c: &mut Config, directives: &[Directive]) -> Vec<String> {
+    let mut errs = Vec::new();
+    for d in directives {
+        match d.key.as_str() {
+            "map_kind" => {
+                let vals: Vec<&str> = d.value.split_whitespace().collect();
+                if vals.len() != 3 {
+                    errs.push(format!(
+                        "expected three arguments (gazelle:map_kind from_kind to_kind load_file), got {}",
+                        go_list(&vals)
+                    ));
+                    return errs;
+                }
+                c.kind_map.insert(
+                    vals[0].to_owned(),
+                    MappedKind {
+                        from_kind: vals[0].to_owned(),
+                        kind_name: vals[1].to_owned(),
+                        kind_load: vals[2].to_owned(),
+                    },
+                );
+            }
+            "alias_kind" => {
+                let vals: Vec<&str> = d.value.split_whitespace().collect();
+                if vals.len() != 2 {
+                    errs.push(format!(
+                        "expected two arguments (gazelle:alias_kind alias_kind underlying_kind), got {}",
+                        go_list(&vals)
+                    ));
+                    return errs;
+                }
+                if vals[0] == vals[1] {
+                    errs.push(format!(
+                        "alias_kind: alias kind {:?} is the same as the underlying kind {:?}",
+                        vals[0], vals[1]
+                    ));
+                    return errs;
+                }
+                c.alias_map.insert(vals[0].to_owned(), vals[1].to_owned());
+            }
+            "lang" => {
+                c.langs = if d.value.is_empty() {
+                    Vec::new()
+                } else {
+                    d.value.split(',').map(str::to_owned).collect()
+                };
+            }
+            _ => {}
+        }
+    }
+    errs
+}
+
+/// Go's `%v` of a string slice.
+fn go_list(vals: &[&str]) -> String {
+    format!("[{}]", vals.join(" "))
+}
+
+fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec<String> {
+    let mut errs = Vec::new();
+    let mut added = Vec::new();
+    let mut regexps = Vec::new();
+    for d in directives {
+        let parts: Vec<&str> = d.value.split_whitespace().collect();
+        match d.key.as_str() {
+            "resolve" => {
+                let (key, lbl) = match parts.len() {
+                    3 => ((parts[0], parts[0], parts[1]), parts[2]),
+                    4 => ((parts[0], parts[1], parts[2]), parts[3]),
+                    _ => {
+                        errs.push(format!(
+                            "could not parse directive: {}\n\texpected gazelle:resolve source-language [import-language] import-string label",
+                            d.value
+                        ));
+                        continue;
+                    }
+                };
+                match Label::parse(lbl) {
+                    Ok(dep) => added.push((
+                        (key.0.to_owned(), key.1.to_owned(), key.2.to_owned()),
+                        dep.abs("", rel),
+                    )),
+                    Err(e) => errs.push(format!("gazelle:resolve {}: {e}", d.value)),
+                }
+            }
+            "resolve_regexp" => {
+                let (imp_lang, lang, re, lbl) = match parts.len() {
+                    3 => (parts[0], "", parts[1], parts[2]),
+                    4 => (parts[0], parts[1], parts[2], parts[3]),
+                    _ => {
+                        errs.push(format!(
+                            "could not parse directive: {}\n\texpected gazelle:resolve_regexp source-language [import-language] import-string-regex label",
+                            d.value
+                        ));
+                        continue;
+                    }
+                };
+                let regex = match regex::Regex::new(re) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        errs.push(format!("gazelle:resolve_regexp {}: {e}", d.value));
+                        continue;
+                    }
+                };
+                match Label::parse(lbl) {
+                    Ok(dep) => regexps.push(RegexpOverride {
+                        imp_lang: imp_lang.to_owned(),
+                        regex,
+                        lang: lang.to_owned(),
+                        dep: dep.abs("", rel),
+                    }),
+                    Err(e) => errs.push(format!("gazelle:resolve_regexp {}: {e}", d.value)),
+                }
+            }
+            _ => {}
+        }
+    }
+    if !added.is_empty() || !regexps.is_empty() {
+        let mut rc = (*c.resolve).clone();
+        added.reverse();
+        let mut overrides = added;
+        overrides.extend(rc.overrides);
+        rc.overrides = overrides;
+        rc.regexp_overrides.extend(regexps);
+        c.resolve = Arc::new(rc);
+    }
+    errs
+}
+
+/// The typed values of a language's directives in a directory: the parent's,
+/// updated by this directory's lines. A string or enum takes the last line's
+/// value, a list the last line's whitespace-separated values (every line's,
+/// one list per line, when repeated), a bool `true` or `false`.
+pub fn typed_values(
+    specs: &[(String, DirectiveSpec)],
+    parent: &[(String, AttrValue)],
+    directives: &[Directive],
+) -> (Vec<(String, AttrValue)>, Vec<String>) {
+    let mut errs = Vec::new();
+    let mut values = Vec::with_capacity(specs.len());
+    for (name, spec) in specs {
+        let mut value = parent
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| default_value(spec));
+        for d in directives.iter().filter(|d| &d.key == name) {
+            match spec {
+                DirectiveSpec::String { .. } => value = AttrValue::String(d.value.clone()),
+                DirectiveSpec::List { args, repeated } => {
+                    let items: Vec<AttrValue> = d
+                        .value
+                        .split_whitespace()
+                        .map(|s| AttrValue::String(s.to_owned()))
+                        .collect();
+                    if let Some(n) = args
+                        && items.len() != *n as usize
+                    {
+                        errs.push(format!(
+                            "gazelle:{name} takes {n} arguments, got {}: {:?}",
+                            items.len(),
+                            d.value
+                        ));
+                        continue;
+                    }
+                    if *repeated {
+                        if let AttrValue::List(lines) = &mut value {
+                            lines.push(AttrValue::List(items));
+                        }
+                    } else {
+                        value = AttrValue::List(items);
+                    }
+                }
+                DirectiveSpec::Enum { values: allowed, .. } => {
+                    if allowed.contains(&d.value) {
+                        value = AttrValue::String(d.value.clone());
+                    } else {
+                        errs.push(format!(
+                            "gazelle:{name}: {:?} is not one of {}",
+                            d.value,
+                            allowed.join(", ")
+                        ));
+                    }
+                }
+                DirectiveSpec::Bool { .. } => match parse_bool(&d.value) {
+                    Some(b) => value = AttrValue::Bool(b),
+                    None => errs.push(format!(
+                        "gazelle:{name}: {:?} is not a boolean",
+                        d.value
+                    )),
+                },
+            }
+        }
+        values.push((name.clone(), value));
+    }
+    (values, errs)
+}
+
+/// Go's `strconv.ParseBool`.
+fn parse_bool(s: &str) -> Option<bool> {
+    match s {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+        _ => None,
+    }
+}
+
+fn default_value(spec: &DirectiveSpec) -> AttrValue {
+    match spec {
+        DirectiveSpec::String { default } | DirectiveSpec::Enum { default, .. } => default
+            .as_ref()
+            .map_or(AttrValue::None, |d| AttrValue::String(d.clone())),
+        DirectiveSpec::List { .. } => AttrValue::List(Vec::new()),
+        DirectiveSpec::Bool { default } => AttrValue::Bool(*default),
+    }
+}
+
+/// The nearest directory at or above `dir` holding a file that marks a
+/// repository root, as Gazelle's `FindRepoRoot`.
+pub fn find_repo_root(dir: &Path) -> Option<PathBuf> {
+    const MARKERS: &[&str] = &["WORKSPACE.bazel", "WORKSPACE", "REPO.bazel", "MODULE.bazel"];
+    let mut dir = Some(dir);
+    while let Some(d) = dir {
+        if MARKERS.iter().any(|m| d.join(m).is_file()) {
+            return Some(d.to_path_buf());
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// The path of the repository's WORKSPACE file, existing or not.
+pub fn workspace_file(root: &Path) -> PathBuf {
+    for name in ["WORKSPACE.bazel", "WORKSPACE"] {
+        let p = root.join(name);
+        if p.is_file() {
+            return p;
+        }
+    }
+    root.join("WORKSPACE")
+}
+
+/// The calls of a parsed Starlark file with their kind and `name`.
+fn calls(f: &starlark_cst::File) -> impl Iterator<Item = (&str, Option<String>, &starlark_cst::CallExpr)> {
+    f.stmts.iter().filter_map(|s| {
+        let c = s.as_call()?;
+        let kind = c.x.as_ident()?;
+        let name = c.kwarg("name").and_then(crate::rule::string_value);
+        Some((kind, name, c))
+    })
+}
+
+fn parse_starlark(path: &Path) -> Result<Option<starlark_cst::File>, String> {
+    let data = match std::fs::read_to_string(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    starlark_cst::parse(&path.to_string_lossy(), &data)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// The repository's name: `module(name = ...)` in `MODULE.bazel`, else
+/// `workspace(name = ...)` in the WORKSPACE file, else empty.
+pub fn repo_name(root: &Path) -> Result<String, String> {
+    if let Some(f) = parse_starlark(&root.join("MODULE.bazel"))? {
+        if let Some(name) = calls(&f).find_map(|(k, n, _)| (k == "module").then_some(n).flatten()) {
+            return Ok(name);
+        }
+        if calls(&f).any(|(k, _, _)| k == "module") {
+            return Ok(String::new());
+        }
+    }
+    let Ok(Some(f)) = parse_starlark(&workspace_file(root)) else {
+        return Ok(String::new());
+    };
+    let name = calls(&f)
+        .find_map(|(k, n, _)| (k == "workspace").then(|| n.unwrap_or_default()))
+        .unwrap_or_default();
+    Ok(if name == "com_google_googleapis" {
+        "go_googleapis".to_owned()
+    } else {
+        name
+    })
+}
+
+/// Module name to apparent repository name for each `bazel_dep` and the
+/// `module` of `MODULE.bazel` and the files it `include`s.
+pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut names = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut queue = vec![PathBuf::from("MODULE.bazel")];
+    while let Some(rel) = queue.pop() {
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        let path = root.join(&rel);
+        let f = match parse_starlark(&path)? {
+            Some(f) => f,
+            None if rel == Path::new("MODULE.bazel") => return Ok(BTreeMap::new()),
+            None => return Err(format!("open {}: no such file or directory", path.display())),
+        };
+        for (kind, name, call) in calls(&f) {
+            if name.is_none() {
+                if kind == "include"
+                    && call.list.len() == 1
+                    && let Some(l) = crate::rule::string_value(&call.list[0])
+                {
+                    let l = Label::parse(&l).map_err(|e| {
+                        format!("failed to parse include label {l:?}: {e}")
+                    })?;
+                    queue.insert(0, Path::new(&l.pkg).join(&l.name));
+                }
+                continue;
+            }
+            if kind != "module" && kind != "bazel_dep" {
+                continue;
+            }
+            let name = name.unwrap();
+            if name.is_empty() {
+                continue;
+            }
+            let repo_name = call
+                .kwarg("repo_name")
+                .and_then(crate::rule::string_value)
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| name.clone());
+            names.insert(name, repo_name);
+        }
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(key: &str, value: &str) -> Directive {
+        Directive {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn typed_values_follow_each_schema() {
+        let specs = vec![
+            ("s".to_owned(), DirectiveSpec::String { default: Some("x".into()) }),
+            ("l".to_owned(), DirectiveSpec::List { args: None, repeated: false }),
+            ("r".to_owned(), DirectiveSpec::List { args: Some(2), repeated: true }),
+            ("e".to_owned(), DirectiveSpec::Enum { values: vec!["a".into(), "b".into()], default: None }),
+            ("b".to_owned(), DirectiveSpec::Bool { default: true }),
+        ];
+        let (root, errs) = typed_values(&specs, &[], &[]);
+        assert!(errs.is_empty());
+        assert_eq!(root[0].1, AttrValue::String("x".into()));
+        assert_eq!(root[4].1, AttrValue::Bool(true));
+        let (vals, errs) = typed_values(
+            &specs,
+            &root,
+            &[d("s", "y"), d("l", "p q"), d("r", "a b"), d("r", "c d"), d("r", "e"), d("e", "z"), d("b", "false")],
+        );
+        let s = |v: &str| AttrValue::String(v.into());
+        assert_eq!(vals[0].1, s("y"));
+        assert_eq!(vals[1].1, AttrValue::List(vec![s("p"), s("q")]));
+        assert_eq!(
+            vals[2].1,
+            AttrValue::List(vec![AttrValue::List(vec![s("a"), s("b")]), AttrValue::List(vec![s("c"), s("d")])])
+        );
+        assert_eq!(vals[3].1, AttrValue::None);
+        assert_eq!(vals[4].1, AttrValue::Bool(false));
+        assert_eq!(errs.len(), 2, "{errs:?}");
+    }
+
+    #[test]
+    fn core_directives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = root_config_for_tests(dir.path());
+        let errs = configure_core(
+            &mut c,
+            "pkg",
+            &[
+                d("map_kind", "go_library my_library //:my.bzl"),
+                d("alias_kind", "my_macro go_library"),
+                d("lang", "go,proto"),
+                d("resolve", "go example.com/x :x"),
+                d("resolve_regexp", "go ^example.com/(.*)$ //third_party/$1"),
+            ],
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(c.kind_map["go_library"].kind_name, "my_library");
+        assert_eq!(c.alias_map["my_macro"], "go_library");
+        assert_eq!(c.langs, vec!["go", "proto"]);
+        assert_eq!(c.resolve.find("go", "example.com/x", "go").unwrap().to_string(), "//pkg:x");
+        assert_eq!(c.resolve.find("go", "example.com/y/z", "go").unwrap().to_string(), "//third_party/y/z");
+        let errs = configure_core(&mut c, "", &[d("map_kind", "a b")]);
+        assert_eq!(errs, vec!["expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]"]);
+    }
+
+    pub(crate) fn root_config_for_tests(root: &Path) -> Config {
+        Config {
+            repo_root: root.to_path_buf(),
+            repo_name: String::new(),
+            valid_build_file_names: vec!["BUILD.bazel".into(), "BUILD".into()],
+            should_fix: false,
+            strict: false,
+            index_libraries: true,
+            index_lazy: true,
+            kind_map: BTreeMap::new(),
+            alias_map: BTreeMap::new(),
+            langs: Vec::new(),
+            apparent_names: Arc::default(),
+            walk: Arc::new(WalkConfig::root(root, &[], &["BUILD.bazel".into()], &mut Vec::new())),
+            resolve: Arc::default(),
+            lang: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn module_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("MODULE.bazel"),
+            "module(name = \"main\")\nbazel_dep(name = \"rules_go\", version = \"1\", repo_name = \"io_bazel_rules_go\")\nbazel_dep(name = \"gazelle\", version = \"1\")\ninclude(\"//deps:more.MODULE.bazel\")\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("deps")).unwrap();
+        std::fs::write(
+            dir.path().join("deps/more.MODULE.bazel"),
+            "bazel_dep(name = \"rules_x\", version = \"1\", repo_name = \"x\")\n",
+        )
+        .unwrap();
+        assert_eq!(repo_name(dir.path()).unwrap(), "main");
+        let names = apparent_names(dir.path()).unwrap();
+        assert_eq!(names["rules_go"], "io_bazel_rules_go");
+        assert_eq!(names["gazelle"], "gazelle");
+        assert_eq!(names["main"], "main");
+        assert_eq!(names["rules_x"], "x");
+    }
+}

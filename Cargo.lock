@@ -394,6 +394,7 @@ dependencies = [
  "minijinja",
  "nix 0.30.1",
  "orion-axl",
+ "orion-core",
  "pagable",
  "prost",
  "rand 0.8.5",
@@ -3233,8 +3234,21 @@ dependencies = [
  "derive_more 2.0.1",
  "mimalloc",
  "starlark",
+ "starlark-cst",
  "tempfile",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "orion-core"
+version = "0.0.0-dev"
+dependencies = [
+ "anyhow",
+ "bazel-starlark",
+ "orion-axl",
+ "regex",
+ "starlark-cst",
+ "tempfile",
 ]
 
 [[package]]
@@ -3243,8 +3257,11 @@ version = "0.0.0-dev"
 dependencies = [
  "anyhow",
  "clap",
+ "orion-axl",
+ "orion-core",
  "serde",
  "serde_json",
+ "starlark-cst",
  "tempfile",
 ]
 

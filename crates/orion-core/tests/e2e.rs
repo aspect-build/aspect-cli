@@ -1,0 +1,359 @@
+//! The pipeline end to end, with real AXL languages: the visibility
+//! extension's testdata cases, the output modes and their exit codes, errors
+//! and their severities, `map_kind` and `alias_kind`, resolution through the
+//! index, and a parallel run giving exactly what a serial run gives.
+//!
+//! Each test builds its own repository in a temporary directory and passes
+//! the repository root explicitly, so nothing on the machine answers.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use orion_axl::{ExtensionRef, LanguageSpec};
+use orion_core::{Index, Mode, Options, Output, Recursive, run};
+
+fn orion_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../orion")
+}
+
+/// The languages `refs` name: (module directory under `orion/`, file,
+/// symbol).
+fn repo_languages(refs: &[(&str, &str, &str)]) -> Vec<LanguageSpec> {
+    let refs: Vec<ExtensionRef> = refs
+        .iter()
+        .map(|(root, file, symbol)| ExtensionRef {
+            module: "test".into(),
+            root: orion_dir().join(root),
+            file: PathBuf::from(file),
+            symbols: vec![symbol.to_string()],
+        })
+        .collect();
+    orion_axl::load(&refs)
+        .unwrap()
+        .languages
+        .into_iter()
+        .map(|l| l.spec)
+        .collect()
+}
+
+/// A language written in the test, from AXL source `src` exporting `lang`.
+fn inline_language(src: &str) -> (tempfile::TempDir, Vec<LanguageSpec>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lang.axl"), src).unwrap();
+    let specs = orion_axl::load(&[ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: vec!["lang".into()],
+    }])
+    .unwrap()
+    .languages
+    .into_iter()
+    .map(|l| l.spec)
+    .collect();
+    (dir, specs)
+}
+
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (p, c) in files {
+        let p = root.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, c).unwrap();
+    }
+}
+
+fn read_tree(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                out.insert(rel, std::fs::read_to_string(&p).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+fn options(root: &Path) -> Options {
+    Options {
+        work_dir: root.to_path_buf(),
+        repo_root: Some(root.to_path_buf()),
+        log_prefix: "orion: ".into(),
+        jobs: 1,
+        ..Options::default()
+    }
+}
+
+/// Runs each case of `orion/extensions/<ext>/testdata`: `X.in` files are
+/// inputs `X`, `X.out` files what `X` must be after a fix run, other files
+/// inputs that must not change.
+fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
+    let testdata = orion_dir().join("extensions").join(ext).join("testdata");
+    let mut cases: Vec<_> = std::fs::read_dir(&testdata).unwrap().flatten().map(|e| e.path()).collect();
+    cases.sort();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let mut want = BTreeMap::new();
+        for (rel, content) in read_tree(&case) {
+            if let Some(input) = rel.strip_suffix(".in") {
+                write_tree(&root, &[(input, &content)]);
+            } else if let Some(output) = rel.strip_suffix(".out") {
+                want.insert(output.to_owned(), content);
+            } else {
+                write_tree(&root, &[(&rel, &content)]);
+                want.insert(rel, content);
+            }
+        }
+        let out = run(specs, &options(&root));
+        assert_eq!(out.exit_code, 0, "{}: {}", case.display(), out.stderr);
+        let got = read_tree(&root);
+        for (path, content) in &want {
+            assert_eq!(got.get(path), Some(content), "{}: {path}", case.display());
+        }
+    }
+}
+
+#[test]
+fn visibility_testdata() {
+    let specs = repo_languages(&[("extensions/visibility", "visibility.axl", "visibility")]);
+    run_testdata("visibility", &specs);
+}
+
+fn filegroup() -> Vec<LanguageSpec> {
+    repo_languages(&[("parity/languages", "test_filegroup.axl", "test_filegroup")])
+}
+
+#[test]
+fn diff_mode_prints_and_exits_1_and_print_mode_prints_everything() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("a/x.txt", "")]);
+    let out = run(&filegroup(), &Options { mode: Mode::Diff, ..options(&root) });
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.starts_with("--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ a/BUILD.bazel"), "{stdout}");
+    assert!(stdout.contains("\n+++ BUILD.bazel\t"), "{stdout}");
+    assert!(!root.join("BUILD.bazel").exists());
+
+    let out = run(&filegroup(), &Options { mode: Mode::Print, ..options(&root) });
+    assert_eq!(out.exit_code, 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains(&format!(">>> {}\n", root.join("a/BUILD.bazel").display())), "{stdout}");
+
+}
+
+#[test]
+fn only_the_given_directories_update_unless_recursive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("a/x", ""), ("a/b/y", ""), ("c/z", "")]);
+    let out = run(&filegroup(), &Options { dirs: vec!["a".into()], ..options(&root) });
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(root.join("a/BUILD.bazel").exists());
+    assert!(!root.join("a/b/BUILD.bazel").exists());
+    assert!(!root.join("c/BUILD.bazel").exists());
+    assert!(!root.join("BUILD.bazel").exists());
+    let out = run(
+        &filegroup(),
+        &Options {
+            dirs: vec!["a".into()],
+            recursive: Recursive::True,
+            index: Index::All,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(root.join("a/b/BUILD.bazel").exists());
+    assert!(!root.join("c/BUILD.bazel").exists());
+}
+
+#[test]
+fn errors_fail_only_under_strict_and_a_failed_run_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("BUILD.bazel", "# gazelle:no_such_directive x\n"), ("a/x", "")],
+    );
+    let out = run(&filegroup(), &options(&root));
+    assert_eq!(out.exit_code, 0);
+    assert!(out.stderr.contains("unknown directive: gazelle:no_such_directive"), "{}", out.stderr);
+    std::fs::remove_file(root.join("a/BUILD.bazel")).unwrap();
+    let out = run(&filegroup(), &Options { strict: true, ..options(&root) });
+    assert_eq!(out.exit_code, 1);
+    assert!(!root.join("a/BUILD.bazel").exists());
+}
+
+#[test]
+fn a_failing_callback_is_critical() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+def _generate(ctx):
+    print("about to fail in " + ctx.rel)
+    fail("boom")
+lang = orion.language(name = "lang", api = 0, generate = _generate)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", "")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1);
+    assert!(out.stderr.contains("about to fail in \n"), "{}", out.stderr);
+    assert!(out.stderr.contains(": critical: lang"), "{}", out.stderr);
+    assert!(out.stderr.contains("boom"), "{}", out.stderr);
+}
+
+const LIBRARY: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if not srcs:
+        return
+    deps = []
+    for s in srcs:
+        if s.startswith("use_"):
+            deps.append(orion.Import("lang", s.removeprefix("use_").removesuffix(".src")))
+    name = ctx.rel.split("/")[-1] if ctx.rel else "root"
+    ctx.targets.add(
+        "lib",
+        name,
+        attrs = {"srcs": srcs, "deps": deps},
+        provides = [orion.Symbol("lang", name)],
+    )
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(
+        name = "lib",
+        loaded_from = "@rules_lang//:defs.bzl",
+        non_empty = ["srcs"],
+        mergeable = ["srcs"],
+        resolve = ["deps"],
+    )],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+)
+"#;
+
+#[test]
+fn imports_resolve_through_the_index_and_overrides() {
+    let (_dir, specs) = inline_language(LIBRARY);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("MODULE.bazel", "bazel_dep(name = \"rules_lang\", version = \"1\", repo_name = \"my_rules\")\n"),
+            ("BUILD.bazel", "# gazelle:resolve lang ext //third_party:ext\n"),
+            ("a/a.src", ""),
+            ("b/b.src", ""),
+            ("b/use_a.src", ""),
+            ("b/use_ext.src", ""),
+            ("b/use_missing.src", ""),
+        ],
+    );
+    let out = run(&specs, &Options { index: Index::All, ..options(&root) });
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap(),
+        r#"load("@my_rules//:defs.bzl", "lib")
+
+lib(
+    name = "b",
+    srcs = [
+        "b.src",
+        "use_a.src",
+        "use_ext.src",
+        "use_missing.src",
+    ],
+    deps = [
+        "//a",
+        "//third_party:ext",
+    ],
+)
+"#
+    );
+    let again = run(&specs, &Options { mode: Mode::Diff, index: Index::All, ..options(&root) });
+    assert_eq!((again.exit_code, again.stdout.len()), (0, 0), "a fixed tree has no diff");
+}
+
+#[test]
+fn map_kind_renames_rules_and_loads_the_replacement() {
+    let (_dir, specs) = inline_language(LIBRARY);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:map_kind lib my_lib //tools:lib.bzl\n"),
+            ("a/a.src", ""),
+            ("w/BUILD.bazel", "# gazelle:alias_kind wrapped_lib lib\n\nwrapped_lib(\n    name = \"w\",\n    srcs = [\"gone.src\"],\n)\n"),
+            ("w/w.src", ""),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(root.join("a/BUILD.bazel")).unwrap(),
+        "load(\"//tools:lib.bzl\", \"my_lib\")\n\nmy_lib(\n    name = \"a\",\n    srcs = [\"a.src\"],\n)\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("w/BUILD.bazel")).unwrap(),
+        "# gazelle:alias_kind wrapped_lib lib\n\nwrapped_lib(\n    name = \"w\",\n    srcs = [\"w.src\"],\n)\n"
+    );
+}
+
+/// A tree of `n` directories, each with a source and a use of its parent's.
+fn wide_tree(root: &Path, n: usize) {
+    write_tree(root, &[("WORKSPACE", "")]);
+    for i in 0..n {
+        let dir = format!("p{}/q{}", i % 7, i);
+        write_tree(
+            root,
+            &[
+                (&format!("{dir}/q{i}.src"), ""),
+                (&format!("{dir}/use_p{}.src", i % 7), ""),
+                (&format!("p{}/p{}.src", i % 7, i % 7), ""),
+            ],
+        );
+    }
+}
+
+fn run_with_jobs(jobs: usize) -> (Output, BTreeMap<String, String>) {
+    let (_dir, specs) = inline_language(LIBRARY);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    wide_tree(&root, 120);
+    let out = run(
+        &specs,
+        &Options {
+            jobs,
+            index: Index::All,
+            log_prefix: String::new(),
+            ..options(&root)
+        },
+    );
+    (out, read_tree(&root))
+}
+
+#[test]
+fn a_parallel_run_gives_what_a_serial_run_gives() {
+    let (serial, serial_tree) = run_with_jobs(1);
+    assert_eq!(serial.exit_code, 0, "{}", serial.stderr);
+    assert!(serial_tree["p3/q10/BUILD.bazel"].contains("\"//p3\""));
+    for jobs in [2, 8, 16] {
+        let (out, tree) = run_with_jobs(jobs);
+        assert_eq!(out, serial, "{jobs} jobs");
+        assert_eq!(tree, serial_tree, "{jobs} jobs");
+    }
+}
