@@ -2060,13 +2060,22 @@ impl Pipeline for Session {
         let index = match &st.finished {
             Some(ix) => ix.clone(),
             None => {
-                let mut index = std::mem::take(&mut st.index);
-                let mut log = Vec::new();
-                index.finish(&mut log);
+                let index = std::mem::take(&mut st.index);
+                let (ix, log) = match &self.memo {
+                    Some(memo) => {
+                        let f = memo.finish(index);
+                        (f.index.clone(), f.log.clone())
+                    }
+                    None => {
+                        let mut index = index;
+                        let mut log = Vec::new();
+                        index.finish(&mut log);
+                        (Arc::new(index), log)
+                    }
+                };
                 for l in log {
                     st.rep.report(Event::Log(l));
                 }
-                let ix = Arc::new(index);
                 st.finished = Some(ix.clone());
                 ix
             }

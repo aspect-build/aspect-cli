@@ -17,7 +17,7 @@ use orion_axl::values::ImportSpec;
 use crate::label::Label;
 
 /// A rule in the index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Record {
     pub label: Label,
     pub kind: String,
@@ -59,6 +59,11 @@ impl RuleIndex {
     /// Adds a record. Records must all be added before [`RuleIndex::finish`].
     pub fn add(&mut self, record: Record) {
         self.records.push(record);
+    }
+
+    /// The records added, in order.
+    pub fn records(&self) -> &[Record] {
+        &self.records
     }
 
     /// Builds the lookup tables. A second record with a label already indexed

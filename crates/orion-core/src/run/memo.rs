@@ -18,14 +18,19 @@
 //! they read, which count as changed when a path that changed since the
 //! previous cycle is the path, a directory above it or, for a directory read,
 //! an entry of it ([`Changed`]); and the index lookups of resolution, which
-//! are asked again of the new index and must find the same rules.
+//! must find the same rules in the new index. An index of the same records
+//! as the previous cycle's is that index, and answers every lookup as it
+//! did; otherwise only lookups of the imports the changed records provide
+//! are asked again, or all of them when a changed record takes part in
+//! embedding or shares its label ([`Dirty`]).
 //!
 //! A reused result is the result the stage would compute, so a cycle gives
 //! what a fresh run gives on the same tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use orion_axl::values::ImportSpec;
 use orion_axl::{Contribution, Found};
 
 use crate::config::{Config, LangConfig};
@@ -104,18 +109,25 @@ impl Reads {
     }
 
     /// Whether the reads would be answered as before: no path read changed
-    /// and each lookup finds the same rules in `index`.
-    fn same(&self, changed: &Changed, index: Option<&RuleIndex>) -> bool {
+    /// and each lookup finds the same rules in `index`, asked again unless
+    /// `dirty` says its import's answer is the same.
+    fn same(&self, changed: &Changed, index: Option<(&RuleIndex, &Dirty)>) -> bool {
         if self.paths.iter().any(|r| changed.touches(r)) {
             return false;
         }
-        match index {
-            None => self.lookups.is_empty(),
-            Some(ix) => self
-                .lookups
-                .iter()
-                .all(|l| find_in(ix, &l.lang, &l.imp, &l.provider, &l.from) == l.found),
-        }
+        let Some((ix, dirty)) = index else {
+            return self.lookups.is_empty();
+        };
+        self.lookups.iter().all(|l| {
+            let clean = match dirty {
+                Dirty::All => false,
+                Dirty::Specs(specs) => !specs.contains(&ImportSpec {
+                    lang: l.lang.clone(),
+                    imp: l.imp.clone(),
+                }),
+            };
+            clean || find_in(ix, &l.lang, &l.imp, &l.provider, &l.from) == l.found
+        })
     }
 }
 
@@ -218,6 +230,71 @@ pub(super) struct EmitEntry {
     pub emitted: Result<super::Emission, String>,
 }
 
+/// Which imports the index may answer differently than the previous
+/// cycle's.
+#[derive(Debug, Default)]
+enum Dirty {
+    /// Any.
+    #[default]
+    All,
+    /// Only these.
+    Specs(HashSet<ImportSpec>),
+}
+
+impl Dirty {
+    /// The imports an index of `now` may answer differently than one of
+    /// `prev`: those of the records only one has. An index answers an import
+    /// with the records providing it, in order, and their embeds, and a
+    /// record of a label already indexed is dropped; so a changed record
+    /// that embeds or is embedded, that shares its label with another, or
+    /// a change in the order of the records both have, may change any
+    /// answer.
+    fn between(prev: &[Record], now: &[Record]) -> Dirty {
+        let mut count: HashMap<&Record, i64> = HashMap::new();
+        for r in prev {
+            *count.entry(r).or_default() += 1;
+        }
+        for r in now {
+            *count.entry(r).or_default() -= 1;
+        }
+        let changed: Vec<&Record> = count
+            .iter()
+            .filter(|(_, n)| **n != 0)
+            .map(|(r, _)| *r)
+            .collect();
+        let kept_prev = prev.iter().filter(|r| count[r] == 0);
+        if !kept_prev.eq(now.iter().filter(|r| count[r] == 0)) {
+            return Dirty::All;
+        }
+        if changed.is_empty() {
+            return Dirty::Specs(HashSet::new());
+        }
+        let labels: HashSet<&Label> = changed.iter().map(|r| &r.label).collect();
+        let tangled = changed.iter().any(|r| !r.embeds.is_empty())
+            || prev.iter().chain(now).any(|r| {
+                r.embeds.iter().any(|e| labels.contains(e))
+                    || (count[r] == 0 && labels.contains(&r.label))
+            });
+        if tangled {
+            return Dirty::All;
+        }
+        Dirty::Specs(
+            changed
+                .iter()
+                .flat_map(|r| r.imported_as.iter().cloned())
+                .collect(),
+        )
+    }
+}
+
+/// A finished index, with the records it was built from and what finishing
+/// it logged.
+pub(super) struct Finished {
+    records: Vec<Record>,
+    pub index: Arc<RuleIndex>,
+    pub log: Vec<String>,
+}
+
 /// Each directory's entries of one cycle, by directory.
 #[derive(Default)]
 pub(crate) struct Tables {
@@ -228,6 +305,7 @@ pub(crate) struct Tables {
     index: HashMap<String, Arc<IndexEntry>>,
     resolve: HashMap<String, Arc<ResolveEntry>>,
     emit: HashMap<String, Arc<EmitEntry>>,
+    finished: Option<Arc<Finished>>,
 }
 
 /// The entries of the previous cycle, those of this one as its stages run,
@@ -236,6 +314,9 @@ pub(crate) struct Memo {
     prev: Tables,
     next: Mutex<Tables>,
     changed: Changed,
+    /// Which imports this cycle's index may answer differently than the
+    /// previous cycle's, once it is finished.
+    dirty: Mutex<Dirty>,
 }
 
 /// Whether two lists of listings are the same listings.
@@ -257,6 +338,7 @@ impl Memo {
             prev,
             next: Mutex::default(),
             changed,
+            dirty: Mutex::default(),
         }
     }
 
@@ -458,6 +540,32 @@ impl Memo {
         self.next.lock().unwrap().index.insert(rel.to_owned(), e);
     }
 
+    /// The index of the records `index` holds, finished, and what finishing
+    /// it logged: the previous cycle's when the records are the same.
+    pub(super) fn finish(&self, mut index: RuleIndex) -> Arc<Finished> {
+        let (finished, dirty) = match &self.prev.finished {
+            Some(f) if f.records == index.records() => (f.clone(), Dirty::Specs(HashSet::new())),
+            prev => {
+                let records = index.records().to_vec();
+                let dirty = match prev {
+                    Some(f) => Dirty::between(&f.records, &records),
+                    None => Dirty::All,
+                };
+                let mut log = Vec::new();
+                index.finish(&mut log);
+                let f = Arc::new(Finished {
+                    records,
+                    index: Arc::new(index),
+                    log,
+                });
+                (f, dirty)
+            }
+        };
+        *self.dirty.lock().unwrap() = dirty;
+        self.next.lock().unwrap().finished = Some(finished.clone());
+        finished
+    }
+
     pub(super) fn resolved(
         &self,
         rel: &str,
@@ -465,7 +573,8 @@ impl Memo {
         index: &RuleIndex,
     ) -> Option<Arc<ResolveEntry>> {
         let e = self.prev.resolve.get(rel)?;
-        (Arc::ptr_eq(&e.merged, merged) && e.reads.same(&self.changed, Some(index)))
+        let dirty = self.dirty.lock().unwrap();
+        (Arc::ptr_eq(&e.merged, merged) && e.reads.same(&self.changed, Some((index, &dirty))))
             .then(|| e.clone())
     }
 
@@ -524,4 +633,85 @@ pub(super) struct Entries {
     pub merged: Option<Arc<MergeEntry>>,
     pub resolved: Option<Arc<ResolveEntry>>,
     pub carried: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(name: &str, imp: &str, embeds: &[&str]) -> Record {
+        Record {
+            label: Label::parse(&format!("//p:{name}")).unwrap(),
+            kind: "lib".into(),
+            imported_as: vec![ImportSpec {
+                lang: "l".into(),
+                imp: imp.into(),
+            }],
+            embeds: embeds
+                .iter()
+                .map(|e| Label::parse(&format!("//p:{e}")).unwrap())
+                .collect(),
+            lang: "l".into(),
+        }
+    }
+
+    fn specs(d: Dirty) -> Option<Vec<String>> {
+        match d {
+            Dirty::All => None,
+            Dirty::Specs(s) => {
+                let mut v: Vec<String> = s.into_iter().map(|s| s.imp).collect();
+                v.sort();
+                Some(v)
+            }
+        }
+    }
+
+    #[test]
+    fn dirty_imports_are_those_of_changed_records_unless_embeds_labels_or_order_tangle_them() {
+        let (a, b, c) = (
+            record("a", "x", &[]),
+            record("b", "y", &[]),
+            record("c", "z", &[]),
+        );
+        let prev = vec![a.clone(), b.clone()];
+        assert_eq!(specs(Dirty::between(&prev, &prev)), Some(vec![]));
+        assert_eq!(
+            specs(Dirty::between(&prev, &[a.clone(), c.clone()])),
+            Some(vec!["y".into(), "z".into()])
+        );
+        assert_eq!(
+            specs(Dirty::between(&prev, &[b.clone(), a.clone()])),
+            None,
+            "reordered"
+        );
+        let embedding = record("e", "w", &["a"]);
+        assert_eq!(
+            specs(Dirty::between(&prev, &[a.clone(), b.clone(), embedding])),
+            None,
+            "embeds"
+        );
+        let embedded = vec![b.clone(), record("e", "w", &["b"])];
+        assert_eq!(
+            specs(Dirty::between(
+                &embedded,
+                &[record("b", "v", &[]), record("e", "w", &["b"])]
+            )),
+            None,
+            "embedded"
+        );
+        assert_eq!(
+            specs(Dirty::between(
+                &embedded,
+                &[b.clone(), record("e", "w", &["b"]), c]
+            )),
+            Some(vec!["z".into()]),
+            "an unrelated record added"
+        );
+        let twin = record("a", "v", &[]);
+        assert_eq!(
+            specs(Dirty::between(&prev, &[a, b, twin])),
+            None,
+            "a label indexed twice"
+        );
+    }
 }
