@@ -186,14 +186,14 @@ pub fn isolate_writes() {
 /// (`TERM`), and none of the developer's `COLORTERM`, `NO_COLOR`, or the
 /// variables that say which terminal or session it is (hyperlinks, SSH).
 /// `PATH` stays. `HOME`, the task history and the CLI's cache are the test
-/// run's own folders ([`isolate_writes`]).
+/// run's own folders ([`isolate_writes`]), as is basil's `install_base`
+/// (`BASIL_INSTALL_BASE`, `run_dir()/basil-install`).
 #[allow(dead_code)]
 pub fn base_env() -> std::collections::HashMap<String, String> {
     hang_diag::watch_for_hangs();
     const DROP_NAMES: &[&str] = &[
         "BUILDKITE",
         "CI",
-        "CI_JOB_TOKEN",
         "CLICOLOR_FORCE",
         "COLORFGBG",
         "COLORTERM",
@@ -210,6 +210,7 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         "ASPECT_",
         "BASIL_",
         "BUILDKITE_",
+        "CI_",
         "CIRCLE",
         "GITHUB_",
         "GITLAB_",

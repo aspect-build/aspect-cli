@@ -9,8 +9,8 @@
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A
 //! `build_end` hook prints each run's exit code and phase, and a
 //! `task_update` hook marks each run's conclusion (`concluded`) and the
-//! session's closing update (`closed`) with their repro commands, and the
-//! closing update of a gazelle or run session with its Bazel stream's state.
+//! session's closing update (`closed`) with their repro commands, and every
+//! session's closing update with its Bazel stream's state.
 //! The fake's state and the CLI's own files live beside the workspace, not in
 //! it, so the only change the session sees is the one the test makes.
 
@@ -374,11 +374,15 @@ fn a_rerun_stopped_as_it_starts_bazel_closes_on_the_run_before() {
     session.edit("1");
     session.wait_until_held();
     let (_status, stderr, _runs) = session.interrupt();
-    let closed = stderr
+    let repro_commands = stderr
         .lines()
-        .find(|l| l.starts_with("closed "))
+        .find_map(|l| l.strip_prefix("closed repro_commands="))
         .unwrap_or_else(|| panic!("no closing update:\n{stderr}"));
-    assert_ne!(closed, "closed repro_commands=0", "{stderr}");
+    assert_ne!(repro_commands, "0", "{stderr}");
+    assert!(
+        stderr.lines().any(|l| l == "closed stream=finished"),
+        "{stderr}"
+    );
 }
 
 /// gazelle and run too: Ctrl-C while a rerun starts Bazel ends the session
