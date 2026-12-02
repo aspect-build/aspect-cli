@@ -79,6 +79,10 @@ Body-template variables:
     entries        - per-task entry dicts, alphabetical by (job, kind, name).
                      `entry.kind` is the task kind (the command); `entry.name`
                      is the per-invocation name. Rows render as `<name> [<kind>]`.
+                     Delivery entries also carry `entry.delivery` (`prefix`,
+                     `mode`, `dry_run`, `track_state`, `counts`, and `deliveries`
+                     with `label`, `outcome`, `message`, `output_sha`,
+                     `is_forced`, `metadata`, and optional `delivered`).
     sections       - `entries` bucketed by status (see `_bucket_entries`);
                      count one with `sections.failed|length`.
     build_snippets / test_snippets / repro_rows / fix_rows - selected items per section.
@@ -841,6 +845,46 @@ def _progress_dict(progress_styles):
         "short": progress_styles.short or "",
     }
 
+def _delivery_subset(data: dict) -> dict | None:
+    """Slice `data["delivery"]` to the JSON-safe fields a status-comment
+    template needs. Drops `custom` (alias of `metadata`) and local runner
+    paths (`entrypoint_path`, `runfiles_dir`, ...). Returns None for
+    non-delivery tasks so other kinds carry no extra payload."""
+    d = data.get("delivery")
+    if type(d) != "dict":
+        return None
+    deliveries = []
+    for item in (d.get("deliveries") or []):
+        if type(item) != "dict":
+            continue
+        raw_meta = item.get("metadata")
+        meta = {}
+        if type(raw_meta) == "dict" and raw_meta:
+            err, encoded = catch(json.encode, raw_meta)
+            if not err:
+                meta = json.decode(encoded)
+        row = {
+            "label": item.get("label", "") or "",
+            "outcome": item.get("outcome", "") or "",
+            "message": item.get("message", "") or "",
+            "output_sha": item.get("output_sha", "") or "",
+            "is_forced": bool(item.get("is_forced", False)),
+            "metadata": meta,
+        }
+        delivered = item.get("delivered")
+        if type(delivered) == "dict" and delivered:
+            row["delivered"] = dict(delivered)
+        deliveries.append(row)
+    counts = d.get("counts")
+    return {
+        "prefix": d.get("prefix", "") or "",
+        "mode": d.get("mode", "") or "",
+        "dry_run": bool(d.get("dry_run", False)),
+        "track_state": bool(d.get("track_state", True)),
+        "counts": dict(counts) if type(counts) == "dict" else {},
+        "deliveries": deliveries,
+    }
+
 def _results_subset(
         data,
         elapsed_ms,
@@ -864,7 +908,7 @@ def _results_subset(
     can't re-derive them. The renderer dedupes them across tasks and
     sticky-selects against the global budget."""
     bz = data.get("bazel", {})
-    return {
+    subset = {
         "elapsed_ms": elapsed_ms,
         # Earliest producer start; render picks the min across siblings.
         "start_time_ms": start_time_ms or 0,
@@ -886,6 +930,10 @@ def _results_subset(
         # detail text only, rendered when `aborted` is set.
         "abort_reason": bz.get("abort_reason", ""),
     }
+    delivery = _delivery_subset(data)
+    if delivery != None:
+        subset["delivery"] = delivery
+    return subset
 
 # Global cap on inline failure snippets shown in the whole PR comment, across
 # all tasks. The per-task producer cap (SURFACE_PR_COMMENT) bounds what each job

@@ -80,6 +80,7 @@ load(
     "make_test_running_flaky_only",
 )
 load("../lib/bazel_results.axl", "compute_reproducer_command")
+load("../lib/delivery_results.axl", delivery_add_result = "add_result", delivery_init_data = "init_data")
 load("../lib/github.axl", "github")
 load("../lib/lifecycle.axl", "phases")
 load("../lib/repro_commands.axl", "rehydrate_commands")
@@ -1752,6 +1753,128 @@ def _check_render_body_no_state_block_when_state_none(ctx):
     )
     _eq("render_body — no state block when state is None", parse_state(body), None)
 
+def _check_results_subset_delivery(ctx):
+    """`results_subset` forwards structured `data["delivery"]` for delivery
+    tasks, omits it for other kinds, strips `custom` and runner-local paths,
+    deep-copies `metadata`, and survives the state-block round-trip into
+    custom `body_template` rendering."""
+    non_delivery = results_subset(make_build_passed(), 1000)
+    _eq("non-delivery omits delivery key", "delivery" in non_delivery, False)
+
+    data = delivery_init_data()
+    data["delivery"]["prefix"] = "tenant-checks:v3"
+    data["delivery"]["mode"] = "selective"
+    data["delivery"]["dry_run"] = False
+    data["delivery"]["track_state"] = True
+    delivery_add_result(
+        data,
+        "//pkg:app",
+        "ok",
+        message = "https://github.com/org/repo/actions/runs/101",
+        output_sha = "abcdef123456",
+        is_forced = False,
+        metadata = {"run_url": "https://github.com/org/repo/actions/runs/201", "nested": {"count": 2}},
+        delivered = {
+            "label": "//pkg:app",
+            "build_url": "https://github.com/org/repo/actions/runs/101",
+            "commit_sha": "aaa111",
+            "at": "2026-12-01T12:00:00Z",
+        },
+    )
+    delivery_add_result(
+        data,
+        "//pkg:lib",
+        "skip",
+        message = "https://github.com/org/repo/actions/runs/99",
+        output_sha = "987654fedcba",
+        is_forced = False,
+        metadata = {"run_url": "https://github.com/org/repo/actions/runs/199"},
+        delivered = {
+            "label": "//pkg:lib",
+            "build_url": "https://github.com/org/repo/actions/runs/99",
+            "commit_sha": "bbb222",
+            "at": "2026-11-30T09:00:00Z",
+        },
+    )
+    delivery_add_result(
+        data,
+        "//pkg:broken",
+        "fail",
+        message = "exit 1",
+        output_sha = "deadbeef0000",
+        is_forced = True,
+        metadata = {"failed_jobs": [{"name": "unit"}]},
+    )
+
+    # Attach ephemeral runner-local paths the way delivery.axl's target hook does.
+    data["delivery"]["deliveries"][0]["entrypoint_path"] = "/tmp/runner/app"
+    data["delivery"]["deliveries"][0]["runfiles_dir"] = "/tmp/runner/app.runfiles"
+    data["delivery"]["deliveries"][0]["runfiles_workspace_dir"] = "/tmp/runner/app.runfiles/_main"
+    data["delivery"]["deliveries"][0]["default_outputs"] = ["/tmp/runner/app"]
+
+    subset = results_subset(data, 4200)
+    _eq("delivery key present", "delivery" in subset, True)
+    d = subset["delivery"]
+    _eq("delivery prefix", d["prefix"], "tenant-checks:v3")
+    _eq("delivery mode", d["mode"], "selective")
+    _eq("delivery dry_run", d["dry_run"], False)
+    _eq("delivery track_state", d["track_state"], True)
+    _eq("delivery counts", d["counts"], {"ok": 1, "skip": 1, "fail": 1})
+    _eq("delivery entries count", len(d["deliveries"]), 3)
+
+    ok_row, skip_row, fail_row = d["deliveries"]
+    _eq("ok label", ok_row["label"], "//pkg:app")
+    _eq("ok outcome", ok_row["outcome"], "ok")
+    _eq("ok metadata", ok_row["metadata"], {"run_url": "https://github.com/org/repo/actions/runs/201", "nested": {"count": 2}})
+    _eq("ok delivered", ok_row["delivered"]["commit_sha"], "aaa111")
+    for stripped in ("custom", "entrypoint_path", "runfiles_dir", "runfiles_workspace_dir", "default_outputs"):
+        _eq("stripped field " + stripped, stripped in ok_row, False)
+
+    # Mutating source metadata after results_subset must not leak into the subset.
+    data["delivery"]["deliveries"][0]["metadata"]["nested"]["count"] = 99
+    _eq("metadata deep-copied", ok_row["metadata"]["nested"]["count"], 2)
+
+    _eq("skip outcome", skip_row["outcome"], "skip")
+    _eq("skip delivered build_url", skip_row["delivered"]["build_url"], "https://github.com/org/repo/actions/runs/99")
+    _eq("fail omits delivered", "delivered" in fail_row, False)
+    _eq("fail is_forced", fail_row["is_forced"], True)
+    _eq("fail metadata", fail_row["metadata"], {"failed_jobs": [{"name": "unit"}]})
+
+    # State-block round-trip + custom body_template access.
+    entry = dict(subset)
+    entry["kind"] = "delivery"
+    entry["name"] = "tenant-checks"
+    entry["job"] = "tenant-checks"
+    entry["status"] = "failed"
+    entry["workflow_run_id"] = "101"
+    state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "101", "workflow_name": "ci"}],
+        "entries": [entry],
+    }
+    tmpl = """{{ marker }}
+{% for e in entries %}{% if e.delivery %}{% for r in e.delivery.deliveries %}{{ r.label }}={{ r.outcome }}:{{ r.metadata.run_url | default("") }}:{{ r.delivered.build_url | default("") if r.delivered is defined else "" }}
+{% endfor %}{% endif %}{% endfor %}"""
+    prepared = prepare_for_render(state["entries"])
+    body = render_body(
+        ctx,
+        MARKER_FMT % 42,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        tmpl,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+        state = state,
+    )
+    _eq("template renders ok metadata", "//pkg:app=ok:https://github.com/org/repo/actions/runs/201:https://github.com/org/repo/actions/runs/101" in body, True)
+    _eq("template renders skip delivered", "//pkg:lib=skip:https://github.com/org/repo/actions/runs/199:https://github.com/org/repo/actions/runs/99" in body, True)
+    _eq("template renders fail without delivered", "//pkg:broken=fail::" in body, True)
+
+    parsed = parse_state(body)
+    _eq("state round-trip preserves delivery counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 1, "skip": 1, "fail": 1})
+    _eq("state round-trip preserves delivery entries", parsed["entries"][0]["delivery"]["deliveries"], d["deliveries"])
+
 def _check_row_renders_name_and_kind(ctx):
     """Per-task rows lead with the invocation name; the kind is bracketed
     only when it differs from the name (`<name> [<kind>]`). When name == kind
@@ -2096,6 +2219,7 @@ def _test_impl(ctx):
     _check_merge_state_entries_sorted()
     _check_render_body_emits_state_block(ctx)
     _check_render_body_no_state_block_when_state_none(ctx)
+    _check_results_subset_delivery(ctx)
     _check_row_renders_name_and_kind(ctx)
     _check_ci_host_link_label(ctx)
     _check_select_snippets(ctx)
