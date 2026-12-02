@@ -7,8 +7,10 @@ target that built, and a message for each that didn't.
 
 `targets.prepare(ctx, git_root, modules)` does both for the target tools of
 `modules` (`engine.linter` / `engine.formatter` values) under the task's
-bazelrc, returning `(built, errors)`: `built` maps each label that built to
-`struct(runnable, identity)`, the shape `runner.new(built = ...)` takes.
+bazelrc, and builds the linters' `build` targets, returning
+`(built, errors)`: `built` maps each tool label that built to
+`struct(runnable, identity)`, the shape `runner.new(built = ...)` takes, and
+`errors` each label, tool or `build` target, that didn't build to why.
 
 `targets.identity(ctx, git_root, runnable)` is the target's identity in the
 result cache: a digest of its label, `args`, environment, and the git object
@@ -159,18 +161,30 @@ def _identity(ctx: TaskContext, cwd: str, runnable) -> str | None:
 
 def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
     labels = []
+    extra = []
     for m in modules:
         label = getattr(m.tool, "label", None)
         if label and label not in labels:
             labels.append(label)
-    if not labels:
+        for b in getattr(m, "build", []):
+            if b not in extra:
+                extra.append(b)
+    if not labels and not extra:
         return ({}, {})
     rc, _ = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])
-    result = _build(ctx, labels, rc)
+    errors = {}
+    if extra:
+        status = ctx.bazel.build(rc = rc, directory = ctx.std.env.bazel_root_dir(), *extra).wait()
+        if not status.success:
+            for b in extra:
+                errors[b] = "the build failed"
     built = {}
-    for label, r in result.runnables.items():
-        built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
-    return (built, result.errors)
+    if labels:
+        result = _build(ctx, labels, rc)
+        for label, r in result.runnables.items():
+            built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
+        errors.update(result.errors)
+    return (built, errors)
 
 targets = namespace(
     Built = Built,

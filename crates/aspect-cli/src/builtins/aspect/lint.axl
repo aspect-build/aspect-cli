@@ -838,18 +838,28 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     scopes = {}
     for linter in native:
         whole_tree = unscoped or strategy_for(linter.name).filter == filter_all
-        scopes[linter.name] = everything if whole_tree else changed
+        if linter.scope == engine.PROJECT:
+            # The whole repository, whatever the change set: a finding on a
+            # changed line can come from a change anywhere.
+            scopes[linter.name] = [f.path for f in files]
+        else:
+            scopes[linter.name] = everything if whole_tree else changed
 
-    # Tools that are Bazel targets build first, those with files to lint.
+    # Tools that are Bazel targets, and the `build` targets of linters,
+    # build first: those of linters with files to lint.
     built, tool_errors = targets.prepare(ctx, git_root, [l for l in native if select(scopes[l.name], l.srcs)])
     failed = False
+    tool_labels = [getattr(l.tool, "label", None) for l in native]
     for label, why in tool_errors.items():
-        error(ctx.std, "The lint tool %s can't run: %s" % (label, why))
+        if label in tool_labels:
+            error(ctx.std, "The lint tool %s can't run: %s" % (label, why))
+        else:
+            error(ctx.std, "%s, which the linters need built first, didn't build: %s" % (label, why))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [], built = built)
     mismatches = []
     for linter in native:
         strategy = strategy_for(linter.name)
-        if getattr(linter.tool, "label", None) in tool_errors:
+        if [label for label in [getattr(linter.tool, "label", None)] + linter.build if label in tool_errors]:
             lint_tools_run[linter.name] = True
             failed_linters[linter.name] = True
             failed = True

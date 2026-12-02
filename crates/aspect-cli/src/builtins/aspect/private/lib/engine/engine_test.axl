@@ -12,6 +12,7 @@ load("@aspect//engine/ktlint.axl", ktlint_parse = "parse")
 load("@aspect//engine/pmd.axl", "pmd", pmd_parse = "parse")
 load("@aspect//engine/rubocop.axl", rubocop_parse = "parse")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
+load("@aspect//engine/ty.axl", "ty", ty_parse = "parse")
 load("@aspect//engine.axl", "engine", "tool_name")
 load("./remote_cache.axl", "remote_cache", "testonly_headers")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
@@ -170,6 +171,7 @@ def _test_remote_result_shapes(_ctx):
 _ESLINT_OUT = "[{\"filePath\": \"/repo/ws-js/src/a.js\", \"messages\": [{\"ruleId\": \"no-unused-vars\", \"severity\": 1, \"message\": \"'a' is assigned a value but never used.\", \"line\": 1, \"column\": 7, \"endLine\": 1, \"endColumn\": 8}, {\"ruleId\": \"no-undef\", \"severity\": 2, \"message\": \"'b' is not defined.\", \"line\": 2, \"column\": 5, \"endLine\": 2, \"endColumn\": 6}]}, {\"filePath\": \"/repo/ws-js/src/bad.js\", \"messages\": [{\"ruleId\": null, \"fatal\": true, \"severity\": 2, \"message\": \"Parsing error: The keyword 'let' is reserved\", \"line\": 1, \"column\": 1}]}]"
 _KTLINT_OUT = "[{\"file\": \"/repo/ws-kt/A.kt\", \"errors\": [{\"line\": 2, \"column\": 10, \"message\": \"Missing spacing around \\\"=\\\"\", \"rule\": \"standard:op-spacing\"}, {\"line\": 3, \"column\": 1, \"message\": \"Unexpected indentation (2) (should be 4)\", \"rule\": \"standard:indent\"}]}, {\"file\": \"/repo/ws-kt/Bad.kt\", \"errors\": [{\"line\": 1, \"column\": 12, \"message\": \"Not a valid Kotlin file (1:12 expecting ')')\", \"rule\": \"\"}]}]"
 _RUBOCOP_OUT = "{\"files\": [{\"path\": \"a.rb\", \"offenses\": [{\"severity\": \"convention\", \"message\": \"Missing frozen string literal comment.\", \"cop_name\": \"Style/FrozenStringLiteralComment\", \"corrected\": false, \"correctable\": true, \"location\": {\"start_line\": 1, \"start_column\": 1, \"last_line\": 1, \"last_column\": 1, \"length\": 1, \"line\": 1, \"column\": 1}}, {\"severity\": \"convention\", \"message\": \"Space inside parentheses detected.\", \"cop_name\": \"Layout/SpaceInsideParens\", \"corrected\": false, \"correctable\": true, \"location\": {\"start_line\": 1, \"start_column\": 7, \"last_line\": 1, \"last_column\": 7, \"length\": 1, \"line\": 1, \"column\": 7}}]}, {\"path\": \"bad.rb\", \"offenses\": [{\"severity\": \"fatal\", \"message\": \"unexpected token $end\\n(Using Ruby 2.6 parser; configure using `TargetRubyVersion` parameter, under `AllCops`)\", \"cop_name\": \"Lint/Syntax\", \"corrected\": false, \"correctable\": false, \"location\": {\"start_line\": 2, \"start_column\": 1, \"last_line\": 2, \"last_column\": 1, \"length\": 0, \"line\": 2, \"column\": 1}}]}]}"
+_TY_OUT = "[{\"check_name\": \"invalid-assignment\", \"description\": \"invalid-assignment: Object of type `str` is not assignable to `int`\", \"severity\": \"major\", \"location\": {\"path\": \"pkg/a.py\", \"positions\": {\"begin\": {\"line\": 3, \"column\": 10}, \"end\": {\"line\": 3, \"column\": 18}}}}, {\"check_name\": \"import-not-found\", \"description\": \"import-not-found: Cannot resolve imported module `requests`\", \"severity\": \"major\", \"location\": {\"path\": \"pkg/a.py\", \"positions\": {\"begin\": {\"line\": 4, \"column\": 8}, \"end\": {\"line\": 4, \"column\": 16}}}}]"
 _PMD_OUT = "{\"version\": \"2.1.0\", \"runs\": [{\"tool\": {\"driver\": {\"name\": \"PMD\"}}, \"results\": [{\"ruleId\": \"EmptyCatchBlock\", \"ruleIndex\": 0, \"message\": {\"text\": \"Avoid empty catch blocks\"}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"file:///repo/ws-java/A.java\"}, \"region\": {\"startLine\": 2, \"startColumn\": 45, \"endLine\": 2, \"endColumn\": 68}}}]}], \"invocations\": [{\"executionSuccessful\": false, \"toolConfigurationNotifications\": [], \"toolExecutionNotifications\": [{\"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"file:///repo/ws-java/Bad.java\"}}}], \"message\": {\"text\": \"ParseException: Parse exception in file '/repo/ws-java/Bad.java' at line 2, column 1: Encountered <EOF>.\\nWas expecting:\\n    \\\"}\\\" ...\"}}]}]}]}"
 
 def _brief(found):
@@ -234,6 +236,21 @@ def _test_parse_manifest(_ctx):
         ["_main/sp ace", "/abs/x\\y\nz"],
     ])
 
+def _test_ty_parse(_ctx):
+    found = ty_parse(_TY_OUT, "")
+    _eq("ty", _brief(found), [
+        ("pkg/a.py", 3, "invalid-assignment", "error"),
+        ("pkg/a.py", 4, "import-not-found", "error"),
+    ])
+    _eq("message without the rule", found[0]["message"], "Object of type `str` is not assignable to `int`")
+    lint = ty.linter(python = ".venv", extra_search_paths = ["bazel-bin"], build = ["//proto:py"])
+    _eq("project scope", lint.scope, engine.PROJECT)
+    _eq("build", lint.build, ["//proto:py"])
+    _eq("argv", lint.check(["a.py"]), ["check", "--output-format=gitlab", "--no-progress", "--python", ".venv", "--extra-search-path", "bazel-bin"])
+
+def _test_scope_validated(_ctx):
+    _eq("default scope", shellcheck.linter.scope, engine.FILE)
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -258,6 +275,8 @@ _UNIT_TESTS = [
     _test_place,
     _test_target_tools,
     _test_parse_manifest,
+    _test_ty_parse,
+    _test_scope_validated,
 ]
 
 def _test_impl(ctx):

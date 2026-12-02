@@ -23,15 +23,20 @@ work tree that is exactly HEAD's uploads HEAD's manifest. `cache = "verify"`
 runs every file and reports where a recorded result differs.
 """
 
-load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF", "tool_name")
+load("@aspect//engine.axl", "ENGINE_VERSION", "PROJECT", "SARIF", "tool_name")
 load("@aspect//tools.axl", "tools")
+load("@std//hash.axl", "sha256")
 load("@std//time.axl", "sleep_iter")
 load("./remote_cache.axl", "remote_cache")
 load("./result_cache.axl", "result_cache")
-load("../argv.axl", "chunk_args")
+load("../argv.axl", "ARGV_BUDGET_CHARS", "chunk_args")
 load("../git_files.axl", "git_files")
 load("../path_glob.axl", "match_any")
 load("../sarif.axl", "sarif_diagnostics")
+
+# The path a project-scoped linter's one result is recorded under; its oid is
+# the digest of every file the run covered.
+_PROJECT = "<project>"
 
 # Placeholder for the file list when recording a module's argument template.
 _FILES_PLACEHOLDER = "{files}"
@@ -429,11 +434,62 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             mismatches = sorted(mismatches),
         )
 
+    def _lint_project(linter, matched: list[str]) -> LintRun:
+        """One run over all of `matched`, cached as a whole."""
+        key = tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER]))
+        cached = enabled and key != None
+        h = sha256()
+        h.update(json.encode([[p, oids[p]] for p in matched]))
+        tree = h.hexdigest()
+        store = result_cache.open(ctx, key or "", enabled = cached)
+        recorded = store.get(_PROJECT, tree) if cached else None
+        if recorded == None and cached and remote:
+            v = remote.get(remote_cache.file_key(key, _PROJECT, tree))
+            if v != None and _findings(v):
+                recorded = v
+                store.put(_PROJECT, tree, v)
+                store.flush()
+        if recorded != None and not verify:
+            return LintRun(name = linter.name, matched = len(matched), cached = len(matched), diagnostics = recorded, failures = [])
+        argv = linter.check(_tool_files(linter.tool, matched))
+        if len(" ".join(argv)) > ARGV_BUDGET_CHARS:
+            # One process can't take this many paths (`E2BIG`); a project
+            # tool usually finds the project's files itself, as ty does.
+            result = ProcessResult(exit_code = -1, stdout = "", stderr = (
+                "not run: its arguments for %d files are over the %d-character command-line budget; " +
+                "a project-scoped module's check should leave the file list out and let the tool find the files"
+            ) % (len(matched), ARGV_BUDGET_CHARS))
+        else:
+            result = _run_pool(ctx, [_command(linter.tool, argv)], git_root, 1)[0]
+        if linter.exit_codes.get(result.exit_code) == None:
+            return LintRun(name = linter.name, matched = len(matched), cached = 0, diagnostics = [], failures = [BatchFailure(
+                tool = linter.name,
+                exit_code = result.exit_code,
+                files = matched,
+                stderr = _tail(result.stderr or result.stdout),
+            )])
+        found = parse_findings(linter, result.stdout, result.stderr, git_root)
+        known = {p: True for p in matched}
+        for d in found:
+            f = d.get("file") or ""
+            if f not in known:
+                d["file"] = place(f, matched) or f
+        mismatches = ["(project)"] if verify and recorded != None and recorded != found else []
+        if cached:
+            store.put(_PROJECT, tree, found)
+            store.flush()
+            if remote and remote.upload and not remote.failed():
+                remote.put(remote_cache.file_key(key, _PROJECT, tree), found)
+        return LintRun(name = linter.name, matched = len(matched), cached = 0, diagnostics = found, failures = [], mismatches = mismatches)
+
     def lint(linter, paths: list[str]) -> LintRun:
         """Run `linter` over the files among `paths` its `srcs` match, taking
         each file's findings from the cache when its current content was
-        linted before. Findings carry git-root-relative `file` paths."""
+        linted before. Findings carry git-root-relative `file` paths. A
+        project-scoped linter runs once over all of them, cached as one."""
         matched = [p for p in select(paths, linter.srcs) if p in oids]
+        if matched and linter.scope == PROJECT:
+            return _lint_project(linter, matched)
         if not matched:
             return LintRun(name = linter.name, matched = 0, cached = 0, diagnostics = [], failures = [])
         key = tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER]))

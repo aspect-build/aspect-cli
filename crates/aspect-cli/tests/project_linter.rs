@@ -1,0 +1,260 @@
+//! `aspect lint` with a project-scoped linter (`scope = engine.PROJECT`):
+//! it runs once over every file its `srcs` match in the repository, whatever
+//! the change set, its findings are cached as one result until any of those
+//! files changes, and its `build` targets are built first (by basil, the fake
+//! Bazel, with a `/bin/sleep` standing in for the server).
+//!
+//! Spawns the real CLI in a scratch git repository.
+
+mod common;
+
+use common::{aspect_cli, base_env, basil_bin, multitool_host, serve};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output};
+
+/// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
+/// it is given and exits 1 when it printed any. Appends its arguments to
+/// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead.
+const FAKELINT: &[u8] = br#"#!/bin/sh
+if [ -n "$FAKELINT_FAIL" ]; then echo "boom" >&2; exit 3; fi
+echo "$*" >> "$FAKELINT_LOG"
+grep -Hn TODO "$@" && exit 1
+exit 0
+"#;
+
+const MODULE: &str = r#"
+load("@aspect//engine.axl", "engine")
+
+def _parse(stdout, _stderr):
+    out = []
+    for line in stdout.splitlines():
+        file, n, text = line.split(":", 2)
+        out.append({
+            "tool": "fakelint",
+            "file": file,
+            "line": int(n),
+            "end_line": int(n),
+            "rule_id": "todo",
+            "severity": "error",
+            "message": text.strip(),
+            "has_fix": False,
+            "related_files": [],
+        })
+    return out
+
+fakelint = engine.linter(
+    name = "fakelint",
+    tool = engine.binary("fakelint"),
+    srcs = ["**/*.txt"],
+    inputs = ["fakelint.cfg"],
+    check = lambda files: files,
+    parse = _parse,
+    scope = engine.PROJECT,
+    build = ["//gen:py"],
+)
+"#;
+
+fn git(root: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+        .args(args)
+        .current_dir(root)
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
+
+struct Repo {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    cache: PathBuf,
+    log: PathBuf,
+    daemon: Child,
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+/// A git repository with `fakelint` pinned and selected in config.axl:
+/// `main` holds `old.txt` (one TODO) and `clean.txt`; the checked-out
+/// branch `feature` adds `new.txt` (one TODO).
+fn repo() -> Repo {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("repo");
+    let aspect = root.join(".aspect");
+    std::fs::create_dir_all(&aspect).unwrap();
+    std::fs::write(root.join("MODULE.bazel"), "").unwrap();
+    std::fs::write(aspect.join("fakelint.axl"), MODULE).unwrap();
+    std::fs::write(
+        aspect.join("config.axl"),
+        "load(\"./fakelint.axl\", \"fakelint\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n",
+    )
+    .unwrap();
+    let (os, cpu) = multitool_host();
+    let sha256: String = Sha256::digest(FAKELINT)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let lock = serde_json::json!({
+        "fakelint": {"binaries": [{
+            "kind": "file",
+            "url": format!("{}/fakelint", serve(vec![("/fakelint", FAKELINT.to_vec())]).0),
+            "sha256": sha256,
+            "os": os,
+            "cpu": cpu,
+        }]},
+    });
+    std::fs::write(aspect.join("tools.lock.json"), lock.to_string()).unwrap();
+    std::fs::write(root.join("fakelint.cfg"), "v1\n").unwrap();
+    std::fs::write(root.join("old.txt"), "x\nTODO old\n").unwrap();
+    std::fs::write(root.join("clean.txt"), "fine\n").unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "init"]);
+    git(&root, &["checkout", "-qb", "feature"]);
+    std::fs::write(root.join("new.txt"), "TODO new\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "feature"]);
+    let daemon = Command::new("/bin/sleep")
+        .arg("600")
+        .spawn()
+        .expect("spawning the daemon stand-in");
+    Repo {
+        cache: dir.path().join("cache"),
+        log: dir.path().join("calls.log"),
+        root,
+        _dir: dir,
+        daemon,
+    }
+}
+
+impl Repo {
+    /// `aspect lint --base-ref=main <args>`, clearing the call log first.
+    fn lint(&self, args: &[&str], fail: bool) -> Output {
+        let _ = std::fs::remove_file(&self.log);
+        let mut cmd = Command::new(aspect_cli());
+        cmd.arg("lint")
+            .args([
+                "--base-ref=main",
+                "--remote-result-cache=off",
+                "--bazel-startup-flag=--nosystem_rc",
+                "--bazel-startup-flag=--nohome_rc",
+            ])
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_CLI_CACHE", &self.cache)
+            .env("HOME", self.root.parent().unwrap().join("home"))
+            .env("FAKELINT_LOG", &self.log)
+            .env("BAZEL_REAL", basil_bin())
+            .env("BASIL_SERVER_PID", self.daemon.id().to_string())
+            .env(
+                "BASIL_OUTPUT_BASE",
+                self.root.parent().unwrap().join("output_base"),
+            )
+            .env(
+                "ASPECT_CREDENTIALS_FILE",
+                self.root.parent().unwrap().join("credentials.json"),
+            )
+            .env(
+                "ASPECT_HISTORY_DIR",
+                self.root.parent().unwrap().join("history"),
+            );
+        if fail {
+            cmd.env("FAKELINT_FAIL", "1");
+        }
+        cmd.output().expect("spawn aspect-cli")
+    }
+
+    /// The file lists fakelint was run with since the last `lint`.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn assert_exit(output: &Output, code: i32) {
+    assert_eq!(output.status.code(), Some(code), "{}", text(output));
+}
+
+#[test]
+fn a_project_linter_runs_once_over_every_file_and_keeps_changed_lines() {
+    let repo = repo();
+    let output = repo.lint(&[], false);
+    assert_exit(&output, 1);
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+    assert!(
+        text(&output).contains("new.txt:1 · fakelint · todo — TODO new"),
+        "{}",
+        text(&output)
+    );
+    assert!(!text(&output).contains("TODO old"), "{}", text(&output));
+}
+
+#[test]
+fn its_result_is_reused_until_any_file_changes() {
+    let repo = repo();
+    assert_exit(&repo.lint(&[], false), 1);
+    let again = repo.lint(&[], false);
+    assert_exit(&again, 1);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+    assert!(
+        text(&again).contains("new.txt:1 · fakelint · todo — TODO new"),
+        "{}",
+        text(&again)
+    );
+
+    // A file outside the change set changes: the whole project runs again.
+    std::fs::write(repo.root.join("clean.txt"), "still fine\n").unwrap();
+    assert_exit(&repo.lint(&[], false), 1);
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+}
+
+#[test]
+fn a_build_target_that_fails_fails_the_run() {
+    let repo = repo();
+    let output = repo.lint(&["--bazel-flag=--scenario=nonzero_exit"], false);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains("//gen:py, which the linters need built first, didn't build"),
+        "{}",
+        text(&output)
+    );
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn a_project_run_over_the_command_line_budget_fails_without_running() {
+    let repo = repo();
+    // 2,000 paths of about 70 characters: past the 128,000-character budget.
+    let pad = repo.root.join("pad");
+    std::fs::create_dir(&pad).unwrap();
+    for i in 0..2000 {
+        std::fs::write(pad.join(format!("{i:05}-{}.txt", "x".repeat(55))), "fine\n").unwrap();
+    }
+    let output = repo.lint(&[], false);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains("command-line budget"),
+        "{}",
+        text(&output)
+    );
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
