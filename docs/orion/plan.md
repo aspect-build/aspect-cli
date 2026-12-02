@@ -1291,7 +1291,15 @@ Workflows runners, skip the `orion` head branch:
   GitHub Actions cache keyed on `repos.json`; results go to
   `orion/parity/tier2/scoreboard.json` under the same ratchet as tier 1.
 - **Before merging to `main`:**
-  - restore full CI;
+  - restore full CI: remove the `head_ref != 'orion'` conditions from `ci.yaml` and the
+    Buildkite pipeline;
+  - keep `orion.yaml`, triggered on every pull request to `main` that touches Orion's
+    paths (`crates/orion-*`, `crates/starlark-cst`, `crates/bazel-starlark*`,
+    `crates/tree-sitter-typescript-orion`, `orion/`, the `configure` task), because
+    `main`'s CI has no cargo step and the parity run, both ratchets, tier 2,
+    `check-tracked` and the loop's tests run nowhere else (the fixtures hold BUILD
+    files and are in `.bazelignore`, so they cannot move to Bazel);
+  - land the nightly workflow on `main`;
   - run a final critical review;
   - run every existing suite.
 
