@@ -1593,7 +1593,8 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
     then `origin/main`.
 
     On total failure returns `{files: None, unscoped: True, source: <reason>}`
-    rather than raising; callers WARN and degrade to `--scope=all`.
+    rather than raising; each caller decides what that means (format fails,
+    lint shows every finding, gazelle updates the whole repository).
 
     Returns:
       {
@@ -1671,7 +1672,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
         auth_reason = {}
         token, fallback, token_class = _preferred_token_pair(ctx, pr["owner"], pr["repo"], roles = ["prs.read"], _reason = auth_reason)
         if not token:
-            warn(ctx.std, "%s and the GitHub PR Files API fallback can't authenticate (%s). Degrading to --scope=all." % (
+            warn(ctx.std, "%s and the GitHub PR Files API fallback can't authenticate (%s)." % (
                 _local_diff_exhausted_prefix(diff_base_source),
                 auth_reason.get("reason", "unknown"),
             ))
@@ -1727,7 +1728,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
 
                 # `modified` +0/-0 → stale diff cache; local git already
                 # exhausted (step 4). Visible-broken entries are a canary
-                # for silently-omitted ones, so degrade to --scope=all
+                # for silently-omitted ones, so report no change set
                 # rather than ship a partial list.
                 if suspects:
                     suspect_count = pluralize(len(suspects), "entry", plural = "entries")
@@ -1736,8 +1737,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                                    "%s\n" +
                                    "This usually means GitHub's PR diff cache is stale (common after a rebase). " +
                                    "Push an empty commit (`git commit --allow-empty -m 'refresh PR diff' && git push`) " +
-                                   "or rebase onto the current base branch to force a refresh. " +
-                                   "Degrading to --scope=all.") % (
+                                   "or rebase onto the current base branch to force a refresh.") % (
                         suspect_count,
                         pr["owner"],
                         pr["repo"],
@@ -1747,7 +1747,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                     return {
                         "files": None,
                         "skipped": skipped,
-                        "source": "GitHub PR Files API returned %s on %s/%s#%d; degraded to --scope=all" % (
+                        "source": "GitHub PR Files API returned %s on %s/%s#%d" % (
                             suspect_count,
                             pr["owner"],
                             pr["repo"],
@@ -1763,7 +1763,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 )
                 return {"files": files, "skipped": skipped, "source": source, "unscoped": False}
 
-            warn(ctx.std, "%s and the GitHub PR Files API call failed too (%s). Degrading to --scope=all." % (
+            warn(ctx.std, "%s and the GitHub PR Files API call failed too (%s)." % (
                 _local_diff_exhausted_prefix(diff_base_source),
                 result.get("error", "unknown"),
             ))

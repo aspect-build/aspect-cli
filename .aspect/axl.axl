@@ -15,8 +15,10 @@ load("@aspect//feature/github_status_comments.axl", "dropped_terminal_contribute
 load(
     "@aspect//lint.axl",
     "LintEndResult",
+    "Strategy",
     "StrategyHard",
     "StrategyHoldTheLine",
+    "StrategySoft",
     "fails_on_severity",
     "filter_all",
     "filter_changeset",
@@ -24,10 +26,10 @@ load(
     "gating_linter_errors",
     "linter_error_message",
     "merge_lint_end_results",
+    "needs_change_set",
     "parse_linter_strategies",
     "parse_patch_hunks",
     "report_diagnostics",
-    "resolve_strategy_overrides",
     "strategy_lookup",
     "unmatched_overrides",
     lint_filter_suggestions_by_strategy = "testonly_filter_suggestions_by_strategy",
@@ -2925,14 +2927,12 @@ def test_lint_per_linter_strategy(tc: int) -> int:
     err, _ = catch(parse_linter_strategies, ["Ruff=hard", "ruff=soft"])
     tc = test_case(tc, err != None and "twice" in err.message, "parse_linter_strategies: rejects linters differing only in case")
 
-    # Without change context, scoped overrides fall back to hard; soft and hard keep.
-    mixed = {"ruff": "hard", "eslint": "soft", "pylint": "hold-the-line", "mypy": "hold-the-file"}
-    tc = test_case(tc, resolve_strategy_overrides(mixed, unscoped = False) == mixed, "resolve_strategy_overrides: unchanged when scoped")
-    tc = test_case(
-        tc,
-        resolve_strategy_overrides(mixed, unscoped = True) == {"ruff": "hard", "eslint": "soft", "pylint": "hard", "mypy": "hard"},
-        "resolve_strategy_overrides: unscoped degrades hold-the-* only",
-    )
+    # Only a strategy that scopes findings to the change set needs one.
+    tc = test_case(tc, not needs_change_set(StrategyHard, {"ruff": "soft"}), "needs_change_set: hard and soft need none")
+    tc = test_case(tc, needs_change_set(StrategyHoldTheLine, {}), "needs_change_set: hold-the-line run")
+    tc = test_case(tc, needs_change_set(StrategySoft, {"mypy": "hold-the-file"}), "needs_change_set: a hold-the-file override")
+    custom_all = Strategy(filter = filter_all, fail_on_severity = None)
+    tc = test_case(tc, not needs_change_set(custom_all, {}), "needs_change_set: a custom strategy keeping every finding")
 
     # Keys match rules_lint linter names case-insensitively.
     strategy_for = strategy_lookup(StrategyHoldTheLine, overrides)

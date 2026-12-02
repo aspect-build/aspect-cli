@@ -504,35 +504,30 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         # line_level=False → bare filenames, no +/- counts.
         print_changed_files_listing(ctx, detect_result)
         if detect_result.get("unscoped"):
-            # Degrade to --scope=all: no positionals, formatter walks the tree.
-            warn(ctx.std, "Could not determine the changed-file set (%s). Formatting all files in scope (equivalent to --scope=all). Override with --merge-base=<sha> or set --base-ref to a ref available locally." % detect_result["source"])
-            format_args = []
-        else:
-            changed_files = _filter_by_patterns(ctx, detect_result["files"], include_patterns, exclude_patterns)
-            changed_files = _normalize_files_for_formatter(ctx, changed_files)
-            if not changed_files:
-                info(ctx.std, "No files to format")
-                data["format"]["no_files_to_format"] = True
-                return _emit_final(ph, 0)
+            # Formatting more than was asked for would be a surprise, so stop.
+            return _emit_final(ph, 1, message = "Could not determine the changed files: %s. Pass --merge-base=<sha>, set --base-ref to a ref available locally, or choose --scope=git or --scope=all." % detect_result["source"])
+        changed_files = _filter_by_patterns(ctx, detect_result["files"], include_patterns, exclude_patterns)
+        changed_files = _normalize_files_for_formatter(ctx, changed_files)
+        if not changed_files:
+            info(ctx.std, "No files to format")
+            data["format"]["no_files_to_format"] = True
+            return _emit_final(ph, 0)
 
-            # Post-filter count for the Configuration row's `Scope: changed — N file(s)`.
-            data["changed_files_count"] = len(changed_files)
-            format_args = changed_files
+        # Post-filter count for the Configuration row's `Scope: changed — N file(s)`.
+        data["changed_files_count"] = len(changed_files)
+        format_args = changed_files
     elif ctx.args.scope == "git":
         listed = git_files.index(ctx, ctx.std.env.git_root_dir(), ctx.std.env.current_dir())
         if listed == None:
-            # Not a git work tree, or git failed: the formatter walks the tree.
-            warn(ctx.std, "Could not list the files git knows about. Formatting all files in scope (equivalent to --scope=all).")
-            format_args = []
-        else:
-            known = _filter_by_patterns(ctx, [f.path for f in listed], include_patterns, exclude_patterns)
-            known = _normalize_files_for_formatter(ctx, known)
-            if not known:
-                info(ctx.std, "No files to format")
-                data["format"]["no_files_to_format"] = True
-                return _emit_final(ph, 0)
-            data["changed_files_count"] = len(known)
-            format_args = known
+            return _emit_final(ph, 1, message = "Could not list the files git knows about: this is not a git work tree, or git failed. Choose --scope=all to let the formatter find files itself.")
+        known = _filter_by_patterns(ctx, [f.path for f in listed], include_patterns, exclude_patterns)
+        known = _normalize_files_for_formatter(ctx, known)
+        if not known:
+            info(ctx.std, "No files to format")
+            data["format"]["no_files_to_format"] = True
+            return _emit_final(ph, 0)
+        data["changed_files_count"] = len(known)
+        format_args = known
 
     # Snapshot pre-format tracked state to detect formatter changes
     # independently of pre-existing dirty files. Non-destructive; "" = clean.
@@ -689,7 +684,7 @@ format = task(
         "scope": args.string(
             default = "changed",
             values = ["changed", "git", "all"],
-            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base - the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`. 'git' formats every file under the current directory that git tracks and is on disk, or that is untracked and not ignored, skipping submodules, symlinks and files marked generated in `.gitattributes` (`aspect-format-ignored`, `rules-lint-ignored`, `linguist-generated`, `gitlab-generated`); outside a git work tree it falls back to 'all'. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). 'git' and 'all' suit a nightly job and introducing a new formatter to a repo.",
+            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base - the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`; when neither can say which files changed, the task fails rather than format more than was asked. 'git' formats every file under the current directory that git tracks and is on disk, or that is untracked and not ignored, skipping submodules, symlinks and files marked generated in `.gitattributes` (`aspect-format-ignored`, `rules-lint-ignored`, `linguist-generated`, `gitlab-generated`); outside a git work tree it fails. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). 'git' and 'all' suit a nightly job and introducing a new formatter to a repo.",
         ),
         "severity": args.string(
             default = "auto",
@@ -739,7 +734,7 @@ format = task(
         ),
         "formatter_args_for_tree_walk": args.string_list(
             long = "formatter-arg-for-tree-walk",
-            description = "Extra positional arguments appended to the formatter binary's argv only when no positional files would otherwise reach it, i.e. when `aspect format` is invoked without explicit file args AND the scope produced no file list (typically `--scope=all`, but also `--scope=changed` or `--scope=git` runs that degraded to scope-all). Appended after the (empty) file list and after `formatter_args`. Designed for bare formatter binaries that need an explicit tree-walk flag to do anything useful when the task delegates discovery to them. Example: `formatter_args_for_tree_walk = [\"-r\", \".\"]` for `@buildifier_prebuilt//buildifier`. Has no effect when the formatter receives at least one file (positionally or via `--scope=changed` / `--scope=git`), so it cannot accidentally turn a per-file invocation into a whole-tree rewrite. Wrapper targets like `format_multirun` from rules_lint walk on their own and don't need this.",
+            description = "Extra positional arguments appended to the formatter binary's argv only when no positional files would otherwise reach it, i.e. when `aspect format` is invoked without explicit file args AND the scope produced no file list (that is, `--scope=all`). Appended after the (empty) file list and after `formatter_args`. Designed for bare formatter binaries that need an explicit tree-walk flag to do anything useful when the task delegates discovery to them. Example: `formatter_args_for_tree_walk = [\"-r\", \".\"]` for `@buildifier_prebuilt//buildifier`. Has no effect when the formatter receives at least one file (positionally or via `--scope=changed` / `--scope=git`), so it cannot accidentally turn a per-file invocation into a whole-tree rewrite. Wrapper targets like `format_multirun` from rules_lint walk on their own and don't need this.",
         ),
         # Positional file list: when non-empty the formatter gets these directly
         # (change-detection + --scope/--base-ref/--merge-base/--include-/
