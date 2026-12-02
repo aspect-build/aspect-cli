@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Selects the committed formatter corpus sets from the full sets.
 
-Usage: python3 -I minimise.py [--work=DIR] [--full=DIR] [--no-write]
+Usage: python3 -I minimise.py [--work=DIR] [--full=DIR] [--set=NAME]... [--no-write]
 
 The full sets (`<full>/corpus` from import.py and `<full>/mutants` from
 mutate.py, default `<work>/full`) are too large to commit and most of their
 cases exercise nothing the others do not. This script keeps, for each set, the
 smallest set of cases it finds whose features cover the features of the whole
 set, and writes it to `corpus/` and `mutants/` next to this script (unless
-`--no-write`).
+`--no-write`). `--set` limits it to the named sets, so each can run on its own.
 
 A case's features come from `crates/bazel-starlark/examples/corpus_features.rs`,
 built with `-C instrument-coverage` (and branch coverage) in `<work>/cov`, which
 formats it at both buildtools commits: its file type, node kinds in context,
 comment slots, printer and rewrite decisions at each commit, and every coverage
-counter of starlark-cst and bazel-starlark that formatting it increments. Mutants add `kind <file name> <mutation kind>`, so every mutation kind
-stays represented for every file name it was applied to, and `eaa4 <file name>
-<mutation kind>` for cases whose eaa4d125b423 output differs from the default
+counter of starlark-cst and bazel-starlark that formatting it increments.
+Mutants add `kind <file name> <mutation kind>`, so every mutation kind stays
+represented for every file name it was applied to, and `eaa4 <file name>
+<mutation kind>` for cases whose eaa4d125b423 result differs from the default
 commit's. The cover is greedy: repeatedly the case adding the most uncovered features, ties
 going to the smaller input. Every case whose features include one no other case
 has is kept.
@@ -75,9 +76,9 @@ def llvm_tool(name):
     return os.path.join(sysroot, "lib", "rustlib", host, "bin", name)
 
 
-def case_features(tool, full):
+def case_features(tool, full, names):
     out = subprocess.run(
-        [tool, "features"] + [os.path.join(full, s) for s in SETS],
+        [tool, "features"] + [os.path.join(full, s) for s in names],
         env=dict(os.environ, LLVM_PROFILE_FILE=os.devnull),
         capture_output=True,
         check=True,
@@ -228,14 +229,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--work", default=sets.DEFAULT_WORK)
     parser.add_argument("--full")
+    parser.add_argument("--set", action="append", choices=SETS, dest="sets")
     parser.add_argument("--no-write", action="store_true")
     args = parser.parse_args()
     full = args.full or os.path.join(args.work, "full")
+    names = args.sets or list(SETS)
 
     tool = build_tool(args.work)
-    feats = case_features(tool, full)
-    mutant_features(full, feats)
-    for s in SETS:
+    feats = case_features(tool, full, names)
+    if "mutants" in names:
+        mutant_features(full, feats)
+    for s in names:
         set_dir = os.path.join(full, s)
         cases = sorted(c for c in feats if c.startswith(s + "/"))
         size = {c: os.path.getsize(os.path.join(full, c + ".in")) for c in cases}
