@@ -1,0 +1,250 @@
+"""Generates `kt_jvm_library` and `kt_jvm_binary` rules and resolves their imports: a port of aspect-gazelle's Kotlin language (`language/kotlin`, Apache 2.0).
+
+A directory's `.kt` and `.kts` files make one `kt_jvm_library`, named after
+the directory (the repository, or `root`, at the root), except the files that
+declare a top-level `main`, which each make a `kt_jvm_binary` named after the
+file. A library provides the Kotlin packages its files declare; existing rules
+provide nothing, as only generated rules carry the reference's packages.
+
+An import resolves to the label a `resolve` directive gives it, else to the
+one indexed library providing it (several are an error), else to nothing
+when it is Kotlin's own or the Java standard library's, else to the one
+artifact of the root's `maven_install.json` providing it; failing all of
+these, its parent package is tried the same way, and an import with no
+parent left is an unknown dependency. Generation and resolution errors end
+the run, as the reference's are fatal, and so does a lock file with a
+coordinate that does not parse; a missing or unreadable one resolves nothing.
+
+State that the reference keeps for the whole run lives in `ctx.data["cfg"]`
+(whether generation is enabled here, and the lock file, read from the
+root's directives only, as the reference builds its Maven resolver once) and
+in each generated rule's private data (`_kotlin`: the imports to resolve,
+each with the file it came from, and the repository name).
+"""
+
+load("@orion//orion.axl", "orion")
+load("@orion//labels.axl", "labels")
+load("@orion//paths.axl", "paths")
+load("./jvm.axl", "jvm")
+load("./maven.axl", "maven")
+
+LANG = "kotlin"
+INFO_KEY = "_kotlin"
+KT_JVM_LIBRARY = "kt_jvm_library"
+KT_JVM_BINARY = "kt_jvm_binary"
+MAVEN_INSTALL_FILE = "maven_install.json"
+MAVEN_REPOSITORY = "maven"
+
+DIRECTIVE_ENABLED = "kotlin"
+DIRECTIVE_MAVEN_INSTALL_FILE = "java_maven_install_file"
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    """`Configure`: the parent's configuration with the directory's `kotlin` directives applied; at the root also the lock file, which fails the run when a coordinate in it does not parse, as the reference's resolver does when it is built."""
+    parent = ctx.data.get("cfg")
+    cfg = dict(parent) if parent != None else {"enabled": True, "maven_install": MAVEN_INSTALL_FILE}
+    for d in ctx.directives:
+        if d.key == DIRECTIVE_ENABLED:
+            value = d.value.strip()
+            if value == "enabled":
+                cfg["enabled"] = True
+            elif value == "disabled":
+                cfg["enabled"] = False
+            else:
+                fail("Invalid directive %s enabled/disabled value: %s" % (d.key, d.value))
+        elif d.key == DIRECTIVE_MAVEN_INSTALL_FILE and parent == None:
+            cfg["maven_install"] = paths.clean(d.value.lstrip("/"))
+    ctx.data["cfg"] = cfg
+    if parent == None:
+        _maven_packages(ctx, cfg["maven_install"])
+
+def _existing(ctx: orion.GenerateContext, name: str, kind: str | None = None) -> orion.Rule | None:
+    """The first rule of the BUILD file named `name`, and of `kind` when given."""
+    if ctx.build_file == None:
+        return None
+    for r in ctx.build_file.rules:
+        if r.name == name and (kind == None or r.kind == kind):
+            return r
+    return None
+
+def _library_name(ctx: orion.GenerateContext) -> str:
+    """`toDefaultTargetName`: the directory's name, or at the root the repository's, else `root`."""
+    if ctx.rel == "":
+        return ctx.repo_name or "root"
+    return paths.base(ctx.rel)
+
+def _binary_name(f: str) -> str:
+    """`toBinaryTargetName`: the file's base name without its extension, lowercased, with `_bin`."""
+    base = paths.base(f)
+    return base[:len(base) - len(paths.ext(base))].lower() + "_bin"
+
+def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
+    """`CheckCollisionErrors`: fails when a rule named `name` exists whose kind is not the library's, `map_kind` applied."""
+    existing = _existing(ctx, name)
+    mapped = ctx.map_kind(KT_JVM_LIBRARY)
+    if existing == None or existing.kind == mapped:
+        return
+    target = labels.format(labels.Label(pkg = ctx.rel, name = name))
+    fail("Source rule generation error: failed to generate target %r of kind %r: a target of kind %r with the same name already exists." % (
+        target,
+        mapped,
+        existing.kind,
+    ))
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    """`GenerateRules`: the library of the directory's files without a `main`, and a binary per file with one."""
+    cfg = ctx.data["cfg"]
+    if not cfg["enabled"]:
+        return
+    parsed = {s.path: s.extracted.info for s in ctx.sources.kt}
+    lib_files = []
+    packages = {}
+    lib_imports = {}
+    bins = {}
+    for f in ctx.files.regular:
+        p = parsed.get(f)
+        if p == None:
+            continue
+        if p.errors:
+            print("%s parse error(s):" % f)
+            for e in p.errors:
+                print(e)
+        if p.has_main:
+            imports = {}
+            bins[f] = {"package": p.package, "imports": imports}
+        else:
+            lib_files.append(f)
+            if p.package != "":
+                packages[p.package] = True
+            imports = lib_imports
+        for i in p.imports:
+            imports[i.name] = f
+    name = _library_name(ctx)
+    _check_collision(ctx, name)
+    if lib_files:
+        ctx.targets.add(
+            KT_JVM_LIBRARY,
+            name,
+            attrs = {"srcs": sorted(lib_files)},
+            provides = [orion.Symbol(LANG, p) for p in sorted(packages.keys())],
+            private = {INFO_KEY: _info(ctx, lib_imports)},
+        )
+    elif _existing(ctx, name, KT_JVM_LIBRARY) != None:
+        ctx.targets.empty(KT_JVM_LIBRARY, name)
+    for f in sorted(bins.keys()):
+        b = bins[f]
+        main_class = f.removesuffix(".kt")
+        if b["package"] != "":
+            main_class = b["package"] + "." + main_class
+        ctx.targets.add(
+            KT_JVM_BINARY,
+            _binary_name(f),
+            attrs = {"srcs": [f], "main_class": main_class},
+            private = {INFO_KEY: _info(ctx, b["imports"])},
+        )
+
+def _info(ctx: orion.GenerateContext, imports: dict[str, str]) -> dict[str, typing.Any]:
+    """A rule's private data: its imports, sorted, each with the file it came from, and the repository name its error messages use."""
+    return {
+        "imports": [[imp, imports[imp]] for imp in sorted(imports.keys())],
+        "repo": ctx.repo_name,
+    }
+
+def _display(label: str, repo: str) -> str:
+    """A label as the reference prints it in messages, with the repository name."""
+    l = labels.parse(label)
+    if l == None or l.relative or l.repo != "":
+        return label
+    return labels.format(labels.Label(repo = repo, pkg = l.pkg, name = l.name))
+
+def _resolve_import(ctx: orion.RuleContext, state: dict[str, typing.Any], imp: str, src: str) -> str | None:
+    """`resolveImport`: the label `imp` resolves to, `""` when it needs none, or None when nothing knows it or a parent package. `state` holds the repository name for messages and, once read, the lock file's packages."""
+    for _ in range(imp.count(".") + 1):
+        override = ctx.override(LANG, imp)
+        if override != None:
+            return override
+        found = ctx.find(LANG, imp)
+        if found:
+            others = [f.label for f in found if not f.self_import]
+            if len(others) > 1:
+                fail(("Resolution error Import %r from %r resolved to multiple targets (%s) - this must be fixed using the %r directive") % (
+                    imp,
+                    src,
+                    ", ".join([_display(l, state["repo"]) for l in others]),
+                    "gazelle:resolve",
+                ))
+            return others[0] if others else ""
+        if jvm.is_native(imp):
+            return ""
+        if "maven" not in state:
+            state["maven"] = _maven_packages(ctx, ctx.data["cfg"]["maven_install"])
+        label = maven.resolve(state["maven"], imp, MAVEN_REPOSITORY)
+        if label != None:
+            return label
+        if "." not in imp:
+            break
+        imp = imp[:imp.rfind(".")]
+    return None
+
+def _maven_packages(ctx, path: str) -> dict[str, typing.Any]:
+    """The artifacts of each package of the lock file at `path`: none when it is missing, outside the repository or unusable, and a failed run when one of its coordinates does not parse."""
+    if path in [".", ".."] or path.startswith("../"):
+        return {}
+    found = ctx.extract("maven", path)
+    if found == None or found.error:
+        return {}
+    packages, err = maven.packages(found.value)
+    if packages == None:
+        fail(err)
+    return packages
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    """`Resolve`: the rule's `deps`, each import resolved, the rule itself left out; unknown imports end the run."""
+    info = rule.private(INFO_KEY)
+    if info == None:
+        return
+    state = {"repo": info["repo"]}
+    deps = {}
+    errors = []
+    for imp, src in info["imports"]:
+        label = _resolve_import(ctx, state, imp, src)
+        if label == None:
+            errors.append("Import %r from %r is an unknown %s dependency" % (imp, src, LANG))
+        elif label != "" and not ctx.is_self(label):
+            deps[ctx.relative(label)] = True
+    if errors:
+        fail("Resolution error " + "\n".join(errors))
+    if deps:
+        rule.set_attr("deps", sorted(deps.keys()))
+
+kotlin = orion.language(
+    name = LANG,
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = KT_JVM_LIBRARY,
+            loaded_from = "@rules_kotlin//kotlin:jvm.bzl",
+            workspace_repo = "io_bazel_rules_kotlin",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+        orion.kind(
+            name = KT_JVM_BINARY,
+            loaded_from = "@rules_kotlin//kotlin:jvm.bzl",
+            workspace_repo = "io_bazel_rules_kotlin",
+            non_empty = ["srcs", "main_class"],
+        ),
+    ],
+    directives = {
+        DIRECTIVE_ENABLED: orion.directive.string(gazelle_prefix = True),
+        DIRECTIVE_MAVEN_INSTALL_FILE: orion.directive.string(gazelle_prefix = True),
+    },
+    sources = {"kt": orion.match.extensions(".kt", ".kts")},
+    extract = {
+        "info": orion.extract.kotlin_file(filter = "*.{kt,kts}"),
+        "maven": orion.extract.jsonc(filter = "*.json"),
+    },
+    configure = _configure,
+    generate = _generate,
+    resolve = _resolve,
+)

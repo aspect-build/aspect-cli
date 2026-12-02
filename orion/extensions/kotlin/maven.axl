@@ -1,0 +1,92 @@
+"""Maven packages from a rules_jvm_external `maven_install.json`, as rules_jvm's Gazelle `maven` resolver (v0.34.0, Apache 2.0) reads and resolves them.
+
+A lock file is the version 0.1.0 format (`dependency_tree.dependencies`, each
+with `coord` and `packages`) or the version 2 and 3 format (`artifacts` with
+their `version`, and `packages` by artifact). Each package maps to the
+artifacts that provide it, written as rules_jvm_external's `artifact()` macro
+takes them (`group:artifact`, with `:classifier` when there is one). A package
+resolves to `@<repository>//:<artifact>`, every run of non-word characters
+replaced by `_`, when exactly one artifact provides it.
+"""
+
+def _coordinate(s: str) -> str | None:
+    """`ParseCoordinate` then `ArtifactString`: the artifact of a Maven coordinate, or None when it has fewer than three parts."""
+    parts = s.split(":")
+    if len(parts) < 3:
+        return None
+    out = [parts[0], parts[1]]
+    if len(parts) > 4 and parts[3] != "":
+        out.append(parts[3])
+    return ":".join(out)
+
+def _dict(v) -> dict:
+    return v if type(v) == "dict" else {}
+
+def _list(v) -> list:
+    return v if type(v) == "list" else []
+
+def _str(v) -> str:
+    return v if type(v) == "string" else ""
+
+def _packages(doc) -> tuple:
+    """`NewResolver`: `(packages, error)`, the artifacts of each package of the lock file `doc` (a decoded JSON value), or an empty dict and why the lock file is unusable. A coordinate that does not parse is an error the reference exits on, returned as `(None, error)`."""
+    if type(doc) != "dict":
+        return {}, "not loading maven dependencies: not a lock file"
+    out = {}
+
+    def add(coord, pkgs):
+        artifact = _coordinate(coord)
+        if artifact == None:
+            return 'error creating Maven resolver: failed to parse coordinate <nil>: invalid Maven coordinate "%s" - needed at least 2 :s' % coord
+        for p in pkgs:
+            if type(p) == "string":
+                out.setdefault(p, {})[artifact] = True
+        return None
+
+    version = _str(doc.get("version"))
+    if version in ["2", "3"]:
+        artifacts = _dict(doc.get("artifacts"))
+        packages = _dict(doc.get("packages"))
+        for name in sorted(artifacts.keys()):
+            err = add(name + ":" + _str(_dict(artifacts[name]).get("version")), _list(packages.get(name)))
+            if err != None:
+                return None, err
+        return out, ""
+    tree = _dict(doc.get("dependency_tree"))
+    if _str(tree.get("version")) == "0.1.0":
+        deps = [_dict(d) for d in _list(tree.get("dependencies"))]
+        first = {}
+        for d in deps:
+            first.setdefault(_str(d.get("coord")), d)
+        for d in deps:
+            coord = _str(d.get("coord"))
+            err = add(coord, _list(first[coord].get("packages")))
+            if err != None:
+                return None, err
+        return out, ""
+    return {}, "not loading maven dependencies: unknown lock file version"
+
+def _cleanup_label(s: str) -> str:
+    """`CleanupLabel`: every run of characters outside `[0-9A-Za-z_]` replaced by `_`."""
+    out = []
+    in_run = False
+    for c in s.elems():
+        if ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or ("0" <= c and c <= "9") or c == "_":
+            out.append(c)
+            in_run = False
+        elif not in_run:
+            out.append("_")
+            in_run = True
+    return "".join(out)
+
+def _resolve(packages: dict, pkg: str, repository: str) -> str | None:
+    """`Resolve`: the label of the one artifact providing `pkg`, or None when none or several do."""
+    artifacts = packages.get(pkg)
+    if artifacts == None or len(artifacts) != 1:
+        return None
+    return "@%s//:%s" % (repository, _cleanup_label(list(artifacts.keys())[0]))
+
+maven = namespace(
+    packages = _packages,
+    resolve = _resolve,
+)

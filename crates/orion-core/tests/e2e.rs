@@ -1,10 +1,11 @@
 //! The pipeline end to end, with real AXL languages: the visibility, bzl,
-//! proto, python and Go extensions' testdata cases, what `generate` learns of its
-//! directory's name, other directories and `alias_kind`, an AST query over a
-//! shared grammar, the output modes and their exit codes, errors and their
-//! severities, `ctx.report`, `fix`, the lifecycle callbacks, `map_kind` and
-//! `alias_kind`, resolution through the index, lazy indexing, drivers of
-//! their own, and a parallel run giving exactly what a serial run gives.
+//! proto, python, Go and Kotlin extensions' testdata cases, what `generate`
+//! learns of its directory's name, other directories and `alias_kind`, an AST
+//! query over a shared grammar, the output modes and their exit codes, errors
+//! and their severities, `ctx.report`, `fix`, the lifecycle callbacks,
+//! `map_kind` and `alias_kind`, resolution through the index, lazy indexing,
+//! drivers of their own, and a parallel run giving exactly what a serial run
+//! gives.
 //!
 //! Each test builds its own repository in a temporary directory and passes
 //! the repository root explicitly, so nothing on the machine answers.
@@ -153,6 +154,39 @@ fn bzl_testdata() {
 fn python_testdata() {
     let specs = repo_languages(&[("extensions/python", "python.axl", "python")]);
     run_testdata("python", &specs);
+}
+
+#[test]
+fn kotlin_testdata() {
+    let specs = repo_languages(&[("extensions/kotlin", "kotlin.axl", "kotlin")]);
+    run_testdata("kotlin", &specs);
+}
+
+#[test]
+fn kotlin_fails_on_a_bad_lock_file_or_an_invalid_directive_and_writes_nothing() {
+    let specs = repo_languages(&[("extensions/kotlin", "kotlin.axl", "kotlin")]);
+    for (files, want) in [
+        (
+            vec![(
+                "maven_install.json",
+                r#"{"version": "2", "artifacts": {"short": {"version": "1"}}, "packages": {"short": ["a"]}}"#,
+            )],
+            r#"invalid Maven coordinate "short:1""#,
+        ),
+        (
+            vec![("BUILD.bazel", "# gazelle:kotlin maybe\n")],
+            "Invalid directive kotlin enabled/disabled value: maybe",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("MODULE.bazel", ""), ("a/A.kt", "package a\n")]);
+        write_tree(&root, &files);
+        let out = run(&specs, &options(&root));
+        assert_eq!(out.exit_code, 1, "{}", out.stderr);
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert!(!root.join("a/BUILD.bazel").exists());
+    }
 }
 
 #[test]
