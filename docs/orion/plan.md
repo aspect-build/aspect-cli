@@ -314,10 +314,16 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | --- | --- | --- |
 | `go_file` | package clause, imports, build constraints, cgo directives, `go:embed` | planned |
 | `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer | planned |
-| `js_module` | the oxc visitor lifted from aspect-gazelle | planned |
+| `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors: aspect-gazelle's oxc visitor, lifted | version 1; the file's source type joins the cache key |
+| `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1 |
+| `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 1 |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports, `if __name__` main detection, comment annotations | planned |
 | `starlark_loads` | load statements, via `starlark-cst` | planned |
+
+A kind's result depends on the content alone unless the kind names the part of the
+path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`
+one); that part then joins the cache key.
 
 **Pipeline.** After configuration, the core runs each language's extractions over the
 files its source groups claim in the directories it updates, in parallel; a file is
@@ -470,13 +476,29 @@ go = orion.language(
     unchanged, comments included.
   - `rule.private(key, default = None)` is the rule's private data (see below).
 
-**Methods every ctx has.** `ctx.apparent_name(module)` is the apparent name
-`MODULE.bazel` gives a module, or `""` when it has no `bazel_dep` on it.
+**Methods every ctx has.**
+
+- `ctx.apparent_name(module)` is the apparent name `MODULE.bazel` gives a module, or
+  `""` when it has no `bazel_dep` on it.
+- `ctx.extract(key, path)` runs the language's extraction `key` on any repository file
+  through the extraction cache, whatever its filter: the result, or `None` when the
+  file does not exist. It is how a language reads files outside its source groups,
+  such as JS's `tsconfig.json` chain, `package.json` files and pnpm lockfile.
+- `ctx.has_file(path)` is whether the walk listed the regular file `path`, so a file
+  the walk leaves out does not count.
+
+**Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
+doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
+value when it is a literal), `.glob` (`patterns` and `excludes` of a `glob(...)` call,
+as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `+`).
+`rule.attr_keep(key)` is whether an attribute's assignment is marked `# keep`, and
+`rule.kept_items(key)` the strings of its list marked `# keep`.
 
 **`generate(ctx)`**
 
 - Reads:
-  - `ctx.rel`, `ctx.config`, `ctx.data`;
+  - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
+    `ctx.config`, `ctx.data`;
   - `ctx.files` (`regular`, `subdirs`, `generated`);
   - `ctx.sources.<group>`, each a source with `.path` and `.extracted` (see
     `orion-extract`);
@@ -488,6 +510,7 @@ go = orion.language(
     would merge into, as the merge matches (name and kind, then `match_attrs`, then
     `match_any`), or `None`. A language that names its rule after the existing one,
     as Gazelle's proto does, makes the name other languages see the final one;
+  - `ctx.map_kind(kind)`: the kind a `map_kind` directive in effect maps a kind to;
   - `ctx.dir(rel)`: a cached, exclusion-aware view of another directory's files and
     extraction results;
   - `ctx.contributions(key)`.
@@ -502,6 +525,14 @@ go = orion.language(
     - `private` is the rule's private data.
   - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
     existing rule is emptied first, then the emitted one merges, as in Gazelle.
+  - `ctx.targets.provide(name, provides)`: indexes file `name` of the directory, by
+    its label, as providing `provides`. Nothing reaches the BUILD file. JS indexes
+    every file by the paths it can be imported as, under its own import language, so
+    a raw file reference resolves to the file's label.
+  - `ctx.targets.edit_existing(name, kind = None, remove = [])`: changes the kind of
+    the BUILD file's rule `name` and removes attributes (`# keep` notwithstanding)
+    before generated rules merge into it, as aspect-gazelle's JS language turns a
+    `ts_project` into a `js_library`.
   - `ctx.index_dirs(rels)`.
   - `ctx.contribute(ancestor_rel, key, value)`.
   - `ctx.report(severity, message, path = None)`.
@@ -515,7 +546,8 @@ go = orion.language(
 - Returns `orion.Indexed(imports = [orion.ImportSpec(lang, imp)], embeds = [...],
   importable = ...)` for a rule of one of the language's kinds, or `None` when the rule
   cannot be imported.
-- `ctx` has `.rel`, `.config`, `.data` and `.label` (the rule's label). A generated
+- `ctx` has `.rel`, `.config`, `.data`, `.label` (the rule's label) and `.files` (the
+  regular files of its package, so a `glob()` in `srcs` can be expanded). A generated
   rule that declares `provides` is indexed by them, without a call.
 
 **`resolve(ctx, rule)`**
@@ -524,14 +556,16 @@ go = orion.language(
   holds the attributes `generate` gave it, placeholders included, and its private
   data. Without the callback, the default chain replaces the rule's placeholders.
   Setting an attribute to `None` or `[]` removes it.
-- `ctx` has `.rel`, `.config`, `.data` and `.label`, and the steps of the chain as
+- `ctx` has `.rel`, `.config`, `.data`, `.label` and `.files`, and the steps of the chain as
   methods, so a language can put its own steps between them (Gazelle's proto checks
   its known imports after the overrides and before the index):
   - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
     effect gives the import, or `None`;
-  - `ctx.find(lang, imp)`: the indexed rules of this language that provide it, as
-    `orion.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
-    resolved, or one embedding it); offline indexes and finders join it when they land;
+  - `ctx.find(lang, imp, provider = None)`: the indexed rules of this language, or of
+    language `provider`, that provide it, as `orion.FindResult`s with `.label`,
+    `.embeds` and `.self_import` (the rule being resolved, or one embedding it);
+    offline indexes and finders join it when they land. JS finds `proto_library`
+    rules with `provider = "proto"`;
   - `ctx.relative(label)`: the label as written in the rule's package.
 
   These are primitives (an override lookup, an index lookup, label arithmetic); the
@@ -567,7 +601,8 @@ generator's name and meaning: the directive is then read under `# gazelle:` as w
 error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
 **Not implemented yet** in API version 0: `ctx.dir`, `ctx.contributions`,
-`ctx.index_dirs` (so proto's `proto_search` is read but drives no lazy indexing),
+`ctx.index_dirs` (so proto's `proto_search` is read but drives no lazy indexing, and
+JS's lazily indexed pnpm workspaces and `package.json` targets are not reached),
 `ctx.contribute`, `ctx.report`, and the `fix`, `skip`, `find`, `fallback`,
 `on_start`, `on_resolve` and `on_finish` callbacks (so proto's `Fix` of deprecated
 `rules_proto` loads and its `Find` for Go are not ported yet). Extensions have no
