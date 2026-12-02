@@ -442,6 +442,16 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("jsonc", Vec::new(), filter, NoneOr::None)
     }
 
+    /// A YAML file's first document, untyped, as Go's `yaml.v2` decodes it
+    /// into string fields: a struct with `value` (dicts, lists, scalars as
+    /// their text, and None for a null or for a file that does not parse)
+    /// and `error` (why it does not parse, or `""`).
+    fn yaml_document(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("yaml_document", Vec::new(), filter, NoneOr::None)
+    }
+
     /// A pnpm lockfile's projects: a struct with `projects` (a dict of
     /// project directory to a dict of package name to version) and `error`
     /// (why the lockfile cannot be read, or `""`).
@@ -461,7 +471,11 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("proto_file", Vec::new(), filter, NoneOr::None)
     }
 
-    /// A Python module's imports, main detection and comment annotations.
+    /// A Python module's imports, main detection and comments, as
+    /// rules_python's Gazelle plugin reads them over the shared `python`
+    /// grammar: a struct with `modules` (each with `name`, `lineno`,
+    /// `from_module` and `type_checking_only`), `comments`, `has_main` and
+    /// `has_error`.
     fn python_module(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {

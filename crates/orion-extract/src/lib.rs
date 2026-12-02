@@ -10,10 +10,12 @@
 //!   extractions share; native extractors walk those trees.
 //! - [`go`] is the `go_file` native extractor, over the Go grammar;
 //!   [`proto`] the `proto_file` native extractor, [`js`] `js_module`
-//!   (aspect-gazelle's oxc import extractor), [`json`] `jsonc`, [`pnpm`]
-//!   `pnpm_lock` and [`starlark`] `starlark_loads` (over `starlark-cst`, the
-//!   formatter's parser); [`query`] holds the `regex` and `raw` query kinds,
-//!   and [`ast`] the `ast` query kind, a tree-sitter query over a shared grammar.
+//!   (aspect-gazelle's oxc import extractor), [`python`] `python_module`
+//!   (rules_python's import parser over the shared `python` grammar),
+//!   [`json`] `jsonc`, [`yaml`] `yaml_document`, [`pnpm`] `pnpm_lock` and
+//!   [`starlark`] `starlark_loads` (over `starlark-cst`, the formatter's
+//!   parser); [`query`] holds the `regex` and `raw` query kinds, and [`ast`]
+//!   the `ast` query kind, a tree-sitter query over a shared grammar.
 //! - [`engine`] runs extractions over many files in parallel.
 //! - [`cache`] keeps results by content hash and extraction, in memory
 //!   across runs and on disk with bincode.
@@ -35,10 +37,12 @@ pub mod js;
 pub mod json;
 pub mod pnpm;
 pub mod proto;
+pub mod python;
 pub mod query;
 pub mod registry;
 pub mod starlark;
 pub mod value;
+pub mod yaml;
 
 pub use cache::{Cache, Outcome};
 pub use engine::{FileJob, extract};

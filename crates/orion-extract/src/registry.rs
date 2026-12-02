@@ -3,12 +3,13 @@
 //! an extension asks for.
 //!
 //! A [`Kind`] is either a native extractor (`go_file`, `proto_file`,
-//! `js_module`, `jsonc`, `pnpm_lock`, `starlark_loads`, taking no arguments)
-//! or a query kind (`regex`, `raw`, taking the query text, and `ast`, taking a
-//! grammar and a tree-sitter query). Adding
+//! `js_module`, `python_module`, `jsonc`, `yaml_document`, `pnpm_lock`,
+//! `starlark_loads`, taking no arguments) or a query kind (`regex`, `raw`,
+//! taking the query text, and `ast`, taking a grammar and a tree-sitter
+//! query). Adding
 //! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
-//! engine, the cache and the AXL bindings need no change. C preprocessor and
-//! Python extractors plug in that way, over the shared
+//! engine, the cache and the AXL bindings need no change. C preprocessor
+//! extractors plug in that way, over the shared
 //! grammars of [`crate::grammar`], and so do the JSON, YAML and TOML query
 //! kinds; a kind the registry does not
 //! have is refused when an extension declares it, with a message naming it.
@@ -154,8 +155,9 @@ pub struct Registry {
 
 impl Registry {
     /// The kinds this CLI ships: the `go_file`, `proto_file`, `js_module`,
-    /// `jsonc`, `pnpm_lock` and `starlark_loads` native extractors and the
-    /// `regex`, `raw` and `ast` query kinds.
+    /// `python_module`, `jsonc`, `yaml_document`, `pnpm_lock` and
+    /// `starlark_loads` native extractors and the `regex`, `raw` and `ast`
+    /// query kinds.
     pub fn builtin() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
@@ -167,6 +169,8 @@ impl Registry {
             r.register(Arc::new(crate::js::JsModule));
             r.register(Arc::new(crate::json::Jsonc));
             r.register(Arc::new(crate::pnpm::PnpmLock));
+            r.register(Arc::new(crate::python::PythonModule));
+            r.register(Arc::new(crate::yaml::YamlDocument));
             r.register(Arc::new(crate::starlark::StarlarkLoads));
             r.register(Arc::new(crate::query::RegexKind));
             r.register(Arc::new(crate::query::RawKind));
@@ -255,7 +259,12 @@ mod tests {
         let r = Registry::builtin();
         let err = r.compile(&spec("json", &[".a"])).unwrap_err();
         assert!(err.contains("orion.extract.json is not available"), "{err}");
-        assert!(err.contains("ast, go_file, js_module, jsonc, pnpm_lock, proto_file, raw, regex, starlark_loads"), "{err}");
+        assert!(
+            err.contains(
+                "ast, go_file, js_module, jsonc, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, yaml_document"
+            ),
+            "{err}"
+        );
         assert!(r.compile(&spec("proto_file", &["x"])).is_err());
         assert!(r.compile(&spec("regex", &["("])).is_err());
         let mut bad_filter = spec("raw", &[]);
