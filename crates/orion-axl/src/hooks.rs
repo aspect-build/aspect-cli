@@ -219,7 +219,11 @@ pub struct ConfigureContext<'v> {
     data: Value<'v>,
     build_file: Value<'v>,
     should_fix: bool,
-    repos: Value<'v>,
+    /// Allocated as `ctx.repos` only when read: most directories never read
+    /// it, and a repository configuration can hold thousands of rules.
+    #[trace(static)]
+    #[allocative(skip)]
+    repos: Arc<Vec<Arc<RuleView>>>,
     build_file_names: Value<'v>,
     index: Value<'v>,
     repo_root: Value<'v>,
@@ -230,7 +234,7 @@ pub struct ConfigureContext<'v> {
 
 #[starlark_value(type = "orion.ConfigureContext")]
 impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
-    fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "rel" => Some(self.rel),
             "config" => Some(self.config),
@@ -238,7 +242,14 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
             "data" => Some(self.data),
             "build_file" => Some(self.build_file),
             "should_fix" => Some(Value::new_bool(self.should_fix)),
-            "repos" => Some(self.repos),
+            "repos" => Some(
+                heap.alloc(
+                    self.repos
+                        .iter()
+                        .map(|r| Rule::read_only(r.clone()))
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             "build_file_names" => Some(self.build_file_names),
             "index" => Some(self.index),
             "repo_root" => Some(self.repo_root),
@@ -838,13 +849,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             data,
             build_file: alloc_build_file(heap, &request.build_file),
             should_fix: request.should_fix,
-            repos: heap.alloc(
-                request
-                    .repos
-                    .iter()
-                    .map(|r| Rule::read_only(r.clone()))
-                    .collect::<Vec<_>>(),
-            ),
+            repos: request.repos.clone(),
             build_file_names: heap.alloc(
                 request
                     .build_file_names
