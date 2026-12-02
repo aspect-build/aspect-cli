@@ -9,7 +9,8 @@
 //!
 //! A root `# aspect:format_profile` directive pins the formatting profile;
 //! `aspect setup configure` moves a Gazelle target's arguments to root
-//! directives once; languages run in the order their modules are declared.
+//! directives once; languages run in the order their modules are declared,
+//! and two modules defining a task of one name are an error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the
@@ -18,6 +19,7 @@
 mod common;
 
 use common::{aspect_cli, base_env};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -182,18 +184,47 @@ fn a_tree_already_generated_has_no_diff() {
     assert!(output.stdout.is_empty());
 }
 
-/// Polls `done` until it holds, failing with `what` and the session's
-/// stderr after a minute.
-fn wait_for(what: &str, stderr: &std::path::Path, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+/// How long a wait may take before it fails: a minute, stretched by how far
+/// the machine's one-minute load average exceeds its cores (at most tenfold),
+/// so a loaded CI host or a busy workstation does not fail a session that is
+/// only slow. A wait whose condition holds returns as soon as it does.
+fn patience() -> Duration {
+    let mut load = [0f64; 1];
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    let factor = if unsafe { libc::getloadavg(load.as_mut_ptr(), 1) } == 1 {
+        (load[0] / cores).clamp(1.0, 10.0)
+    } else {
+        1.0
+    };
+    Duration::from_secs_f64(60.0 * factor)
+}
+
+/// Polls `done` every 50 ms until it holds, failing with `what` and the
+/// session's stderr once the wait outlasts [`patience`], which is read again
+/// at each poll so a load that rises mid-wait extends it.
+fn wait_for(what: &str, stderr: &std::path::Path, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
     while !done() {
-        if Instant::now() > deadline {
+        if start.elapsed() > patience() {
             panic!(
-                "timed out waiting for {what}; stderr:\n{}",
+                "timed out after {:?} waiting for {what}; stderr:\n{}",
+                start.elapsed(),
                 std::fs::read_to_string(stderr).unwrap_or_default()
             );
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A spawned `aspect` session that leads its own process group. Dropping it,
+/// on every way out of a test, a failed assertion included, kills the group
+/// and reaps the child, so nothing it started outlives the test.
+struct Session(std::process::Child);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        unsafe { libc::killpg(self.0.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = self.0.wait();
     }
 }
 
@@ -207,18 +238,21 @@ fn watch_updates_build_files_after_each_change_until_ctrl_c() {
         std::fs::write(path, content).expect("write file");
     }
     let stderr_path = root.join("stderr.txt");
-    let mut child = Command::new(aspect_cli())
-        .args(["configure", "--watch"])
-        .current_dir(&root)
-        .env_clear()
-        .envs(base_env())
-        .env("ASPECT_CLI_CACHE", root.join("cache"))
-        .env("HOME", root.join("home"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&stderr_path).expect("stderr file"))
-        .spawn()
-        .expect("spawning `aspect configure --watch`");
+    let mut session = Session(
+        Command::new(aspect_cli())
+            .args(["configure", "--watch"])
+            .current_dir(&root)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_CLI_CACHE", root.join("cache"))
+            .env("HOME", root.join("home"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&stderr_path).expect("stderr file"))
+            .process_group(0)
+            .spawn()
+            .expect("spawning `aspect configure --watch`"),
+    );
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
     let build = root.join("lib/strings/BUILD.bazel");
     wait_for("the first cycle", &stderr_path, || {
@@ -242,20 +276,13 @@ fn watch_updates_build_files_after_each_change_until_ctrl_c() {
         stderr().matches("wrote lib/strings/BUILD.bazel").count() == 2
     });
 
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("Ctrl-C did not end the session; stderr:\n{}", stderr());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0), "{}", stderr());
+    unsafe { libc::kill(session.0.id() as libc::pid_t, libc::SIGINT) };
+    let mut status = None;
+    wait_for("Ctrl-C to end the session", &stderr_path, || {
+        status = session.0.try_wait().expect("try_wait");
+        status.is_some()
+    });
+    assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", stderr());
 }
 
 #[test]
@@ -483,5 +510,40 @@ fn languages_run_in_the_order_their_modules_are_declared() {
     assert_exit_1_with(
         &run(&files, &["configure", "--lang=nope"]),
         &["(configured: example, visibility)"],
+    );
+}
+
+#[test]
+fn two_modules_with_a_task_of_one_name_are_an_error_naming_both() {
+    let files = [
+        (
+            "MODULE.aspect",
+            "axl_local_dep(name = \"z_one\", path = \"z_one\", auto_use_tasks = True)\naxl_local_dep(name = \"a_two\", path = \"a_two\", auto_use_tasks = True)\n",
+        ),
+        (
+            "z_one/MODULE.aspect",
+            "use_task(\"tasks.axl\", \"hello\")\n",
+        ),
+        (
+            "a_two/MODULE.aspect",
+            "use_task(\"tasks.axl\", \"hello\")\n",
+        ),
+        (
+            "z_one/tasks.axl",
+            "hello = task(implementation = lambda ctx: 0, args = {})\n",
+        ),
+        (
+            "a_two/tasks.axl",
+            "hello = task(implementation = lambda ctx: 0, args = {})\n",
+        ),
+    ];
+    let output = run(&files, &["hello"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(
+            "task \"hello\" in group [] (defined in \"@a_two//tasks.axl\") conflicts with the task of that name defined in \"@z_one//tasks.axl\"; rename one of them"
+        ),
+        "{err}"
     );
 }

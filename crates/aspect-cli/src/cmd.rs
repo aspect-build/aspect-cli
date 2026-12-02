@@ -81,8 +81,13 @@ const TASK_GROUP_DISPLAY_ORDER: usize = 1;
 pub enum CmdError {
     #[error("task {0:?} (defined in {1:?}) cannot have more than {2} group levels")]
     TooManyGroups(String, String, usize),
-    #[error("task {0:?} in group {1:?} (defined in {2:?}) conflicts with another task or group")]
-    NameConflict(String, Vec<String>, String),
+    /// Two tasks, or a task and a group, of one name: the name, the group
+    /// path, where the later one is defined, and what it conflicts with.
+    /// Tasks register in module order (the builtin module, then the root
+    /// module's deps in declaration order, then the root module), so the
+    /// later one is the one whose module comes after; neither wins.
+    #[error("task {0:?} in group {1:?} (defined in {2:?}) conflicts with {3}; rename one of them")]
+    NameConflict(String, Vec<String>, String, String),
     #[error(
         "task {0:?} (defined in {1:?}) uses the reserved command name {2:?}; \
          rename it or nest it under a group"
@@ -2530,6 +2535,9 @@ fn passthrough_notes(task: &dyn TaskLike<'_>) -> Vec<String> {
 struct Tree {
     subgroups: BTreeMap<String, Tree>,
     tasks: BTreeMap<String, Command>,
+    /// Where each task and subgroup was first defined: the label of the task
+    /// that created it.
+    labels: BTreeMap<String, String>,
 }
 
 impl Tree {
@@ -2568,15 +2576,28 @@ impl Tree {
         label: &str,
         cmd: Command,
     ) -> Result<(), CmdError> {
+        let existing = |key: &str| {
+            let what = if self.tasks.contains_key(key) {
+                "the task"
+            } else {
+                "the group"
+            };
+            format!(
+                "{what} of that name defined in {:?}",
+                self.labels.get(key).map(String::as_str).unwrap_or_default()
+            )
+        };
         if remaining.is_empty() {
             if self.subgroups.contains_key(name) || self.tasks.contains_key(name) {
                 return Err(CmdError::NameConflict(
                     name.to_owned(),
                     full_group.to_vec(),
                     label.to_owned(),
+                    existing(name),
                 ));
             }
             self.tasks.insert(name.to_owned(), cmd);
+            self.labels.insert(name.to_owned(), label.to_owned());
             return Ok(());
         }
         let head = &remaining[0];
@@ -2585,8 +2606,12 @@ impl Tree {
                 head.clone(),
                 full_group.to_vec(),
                 label.to_owned(),
+                existing(head),
             ));
         }
+        self.labels
+            .entry(head.clone())
+            .or_insert_with(|| label.to_owned());
         let sub = self.subgroups.entry(head.clone()).or_default();
         sub.insert_at(name, full_group, &remaining[1..], label, cmd)
     }
@@ -2636,14 +2661,24 @@ impl Tree {
                 .help_template(template);
             subcmd = sub.attach(subcmd, version)?;
             if root.find_subcommand(&name).is_some() {
-                return Err(CmdError::NameConflict(name, vec![], String::new()));
+                return Err(CmdError::NameConflict(
+                    name,
+                    vec![],
+                    String::new(),
+                    "a builtin command".to_owned(),
+                ));
             }
             root = root.subcommand(subcmd);
         }
         // Leaf task subcommands.
         for (name, subcmd) in self.tasks {
             if root.find_subcommand(&name).is_some() {
-                return Err(CmdError::NameConflict(name, vec![], String::new()));
+                return Err(CmdError::NameConflict(
+                    name,
+                    vec![],
+                    String::new(),
+                    "a builtin command".to_owned(),
+                ));
             }
             root = root.subcommand(subcmd);
         }
