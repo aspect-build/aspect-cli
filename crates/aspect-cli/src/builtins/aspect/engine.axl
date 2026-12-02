@@ -1,0 +1,128 @@
+"""Linters and formatters that `aspect lint` and `aspect format` run directly.
+
+A module describes one tool with `engine.linter(...)` or
+`engine.formatter(...)`; `config.axl` selects modules through the tasks'
+`linters` and `formatters` args. The engine owns everything else: listing
+files, batching, running processes in parallel and caching results per file.
+See docs/lint-format-engine.md for the contract a module makes.
+"""
+
+# Bump when a change to the engine invalidates every cached result.
+ENGINE_VERSION = "1"
+
+# `parse` value for a tool that prints a SARIF document on stdout.
+SARIF = "sarif"
+
+Binary = record(
+    # Tool name in the tools lockfiles (`@aspect//tools.axl`).
+    name = str,
+)
+
+Linter = record(
+    name = str,
+    tool = Binary,
+    srcs = list[str],
+    inputs = list[str],
+    check = typing.Callable[[list[str]], list[str]],
+    parse = str | typing.Callable[[str, str], list[dict]],
+    exit_codes = dict[int, str],
+    version = str,
+    batch_size = int,
+)
+
+Formatter = record(
+    name = str,
+    tool = Binary,
+    srcs = list[str],
+    inputs = list[str],
+    format = typing.Callable[[list[str]], list[str]],
+    exit_codes = dict[int, str],
+    version = str,
+    batch_size = int,
+)
+
+# Files per process invocation when a module sets no `batch_size`. Small
+# enough to spread a large run across cores, large enough to amortize start-up.
+DEFAULT_BATCH_SIZE = 64
+
+_OUTCOMES = ("clean", "findings")
+
+def _binary(name: str) -> Binary:
+    """A tool pinned in the tools lockfiles, downloaded on first use."""
+    return Binary(name = name)
+
+def _check_exit_codes(name: str, exit_codes: dict[int, str]) -> None:
+    for code, outcome in exit_codes.items():
+        if outcome not in _OUTCOMES:
+            fail("%s: exit code %d maps to %r; use one of %s" % (name, code, outcome, ", ".join(_OUTCOMES)))
+
+def _linter(
+        name: str,
+        tool: Binary,
+        srcs: list[str],
+        check: typing.Callable[[list[str]], list[str]],
+        parse: str | typing.Callable[[str, str], list[dict]] = SARIF,
+        inputs: list[str] = [],
+        exit_codes: dict[int, str] = {0: "clean", 1: "findings"},
+        version: str = "1",
+        batch_size: int = DEFAULT_BATCH_SIZE) -> Linter:
+    """A linter the engine runs on batches of files.
+
+    `check(files)` returns the tool's arguments for one batch. `parse` is
+    `SARIF` when the tool prints SARIF on stdout, or a function
+    `(stdout, stderr) -> findings` returning dicts in `lib/sarif.axl`'s
+    `sarif_diagnostics` shape. `exit_codes` maps each exit code that means the
+    tool ran to `"clean"` or `"findings"`; any other code is a tool failure.
+    Bump `version` when a change to the module changes its results.
+    """
+    _check_exit_codes(name, exit_codes)
+    if type(parse) == "string" and parse != SARIF:
+        fail("%s: parse must be engine.SARIF or a function, got %r" % (name, parse))
+    return Linter(
+        name = name,
+        tool = tool,
+        srcs = srcs,
+        inputs = inputs,
+        check = check,
+        parse = parse,
+        exit_codes = exit_codes,
+        version = version,
+        batch_size = batch_size,
+    )
+
+def _formatter(
+        name: str,
+        tool: Binary,
+        srcs: list[str],
+        format: typing.Callable[[list[str]], list[str]],
+        inputs: list[str] = [],
+        exit_codes: dict[int, str] = {0: "clean"},
+        version: str = "1",
+        batch_size: int = DEFAULT_BATCH_SIZE) -> Formatter:
+    """A formatter the engine runs on batches of files, rewriting them in place.
+
+    `format(files)` returns the tool's arguments for one batch. `exit_codes`
+    lists the exit codes that mean the tool ran; any other code is a tool
+    failure. Bump `version` when a change to the module changes its output.
+    """
+    _check_exit_codes(name, exit_codes)
+    return Formatter(
+        name = name,
+        tool = tool,
+        srcs = srcs,
+        inputs = inputs,
+        format = format,
+        exit_codes = exit_codes,
+        version = version,
+        batch_size = batch_size,
+    )
+
+engine = namespace(
+    Binary = Binary,
+    Formatter = Formatter,
+    Linter = Linter,
+    SARIF = SARIF,
+    binary = _binary,
+    formatter = _formatter,
+    linter = _linter,
+)

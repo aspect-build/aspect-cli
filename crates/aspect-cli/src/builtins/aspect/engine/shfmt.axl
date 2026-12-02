@@ -1,0 +1,16 @@
+"""shfmt (https://github.com/mvdan/sh) as an `aspect format` formatter.
+
+shfmt takes its settings from `.editorconfig` files, so they are inputs.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+shfmt = namespace(
+    formatter = engine.formatter(
+        name = "shfmt",
+        tool = engine.binary("shfmt"),
+        srcs = ["**/*.sh", "**/*.bash"],
+        inputs = ["**/.editorconfig"],
+        format = lambda files: ["-w", "--"] + files,
+    ),
+)

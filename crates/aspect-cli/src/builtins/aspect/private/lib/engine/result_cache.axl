@@ -1,0 +1,107 @@
+"""The engine's local result cache: one append-only log per tool key.
+
+A tool key (`tool_key`) names everything that can change a linter's or
+formatter's result except the file itself. Under it, a result is stored per
+`(path, oid)`, `oid` being the git object id of the file's content
+(`lib/git_files.axl`).
+
+The log lives at `<aspect cache dir>/results/v1/<tool key>.jsonl`. Each run
+that records anything appends one line, `{"e": [[path, oid, value], ...]}`, so
+concurrent runs never rewrite each other's data, and a line that fails to
+decode (a run killed mid-write) is skipped. When a log reaches
+`COMPACT_AFTER_LINES` lines, the run that opened it rewrites it as one line
+through a temporary file and a rename. `aspect gc` ages logs out by their
+modification time.
+"""
+
+load("@std//hash.axl", "sha256")
+load("../random.axl", "random_hex")
+
+COMPACT_AFTER_LINES = 32
+
+_LOG_DIR = "results/v1"
+
+def tool_key(parts: dict) -> str:
+    """sha256 of `parts`, JSON-encoded with sorted keys. `parts` holds only
+    strings, numbers, lists and dicts."""
+    h = sha256()
+    h.update(json.encode(_sorted(parts)))
+    return h.hexdigest()
+
+def _sorted(v):
+    if type(v) == "dict":
+        return [[k, _sorted(v[k])] for k in sorted(v.keys())]
+    if type(v) == "list":
+        return [_sorted(x) for x in v]
+    return v
+
+def parse_log(content: str) -> tuple:
+    """`(entries, lines)` from a log's text: entries keyed `path + "\\n" + oid`,
+    later lines winning, and the number of lines read, malformed ones
+    included."""
+    entries = {}
+    lines = 0
+    for line in content.split("\n"):
+        if not line:
+            continue
+        lines += 1
+        doc = json.try_decode(line, None)
+        if type(doc) != "dict":
+            continue
+        for e in doc.get("e") or []:
+            if type(e) == "list" and len(e) == 3:
+                entries[e[0] + "\n" + e[1]] = e[2]
+    return entries, lines
+
+def encode_line(pending: list) -> str:
+    return json.encode({"e": pending}) + "\n"
+
+def _open(ctx: TaskContext, key: str, enabled: bool = True):
+    """The results recorded under `key`, as a handle with `get(path, oid)`,
+    `put(path, oid, value)` and `flush()`. With `enabled = False` nothing is
+    read and nothing is written: every `get` misses."""
+    root = ctx.std.env.aspect_cache_dir() + "/" + _LOG_DIR
+    path = root + "/" + key + ".jsonl"
+    entries = {}
+    lines = 0
+    if enabled:
+        content = ctx.std.fs.try_read_to_string(path)
+        if content:
+            entries, lines = parse_log(content)
+
+            # A log is as fresh as its last use, which `aspect gc` ages by.
+            ctx.std.fs.touch(path)
+    state = {"pending": [], "compact": lines >= COMPACT_AFTER_LINES}
+
+    def get(file_path: str, oid: str):
+        if not enabled:
+            return None
+        return entries.get(file_path + "\n" + oid)
+
+    def put(file_path: str, oid: str, value) -> None:
+        entries[file_path + "\n" + oid] = value
+        state["pending"].append([file_path, oid, value])
+
+    def flush() -> None:
+        if not enabled or not (state["pending"] or state["compact"]):
+            return
+        ctx.std.fs.create_dir_all(root)
+        if state["compact"]:
+            everything = []
+            for k, v in entries.items():
+                p, o = k.split("\n", 1)
+                everything.append([p, o, v])
+            tmp = "%s.%s.tmp" % (path, random_hex(ctx, 8))
+            ctx.std.fs.write(tmp, encode_line(everything))
+            ctx.std.fs.rename(tmp, path)
+            state["compact"] = False
+        else:
+            ctx.std.fs.try_append(path, encode_line(state["pending"]))
+        state["pending"] = []
+
+    return struct(get = get, put = put, flush = flush, path = path)
+
+result_cache = namespace(
+    open = _open,
+    tool_key = tool_key,
+)

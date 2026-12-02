@@ -1,0 +1,17 @@
+"""gofumpt (https://github.com/mvdan/gofumpt) as an `aspect format` formatter.
+
+gofumpt reads the Go language version and module path from the nearest
+`go.mod`, so `go.mod` files are inputs.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+gofumpt = namespace(
+    formatter = engine.formatter(
+        name = "gofumpt",
+        tool = engine.binary("gofumpt"),
+        srcs = ["**/*.go"],
+        inputs = ["**/go.mod"],
+        format = lambda files: ["-w", "--"] + files,
+    ),
+)

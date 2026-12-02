@@ -47,6 +47,7 @@ load("@aspect//private/lib/deliveryd_test.axl", "deliveryd_tests")
 load("@aspect//private/lib/deployment_flags_test.axl", "deployment_flags_tests")
 load("@aspect//private/lib/deployment_rc_test.axl", "deployment_rc_tests")
 load("@aspect//private/lib/duration_test.axl", "duration_tests")
+load("@aspect//private/lib/engine/engine_test.axl", "engine_tests")
 load("@aspect//private/lib/environment.axl", "info")
 load("@aspect//private/lib/errors_test.axl", "errors_tests")
 load("@aspect//private/lib/execlog_test.axl", "execlog_tests")
@@ -741,6 +742,10 @@ def config(ctx: ConfigContext):
     # Work-tree file index with content ids, and argv batching.
     # Run with: aspect dev test-git-files
     ctx.tasks.add(git_files_tests)
+
+    # Lint/format engine: selection, batching, process pool, result cache.
+    # Run with: aspect dev test-engine
+    ctx.tasks.add(engine_tests)
 
     # gazelle_results template snapshots.
     # Run with: aspect dev test-gazelle-template-snapshots

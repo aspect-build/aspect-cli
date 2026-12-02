@@ -1,0 +1,31 @@
+"""buildifier (https://github.com/bazelbuild/buildtools) as an `aspect format` formatter.
+
+`buildifier.formatter` formats Starlark build files with `-mode=fix`, which
+also applies buildifier's safe automatic rewrites, and leaves linting to a
+linter. buildifier picks the file type from the file name, so `srcs` lists
+the names it recognizes.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+SRCS = [
+    "**/BUILD",
+    "**/BUILD.bazel",
+    "**/*.BUILD",
+    "**/*.bzl",
+    "**/*.star",
+    "**/MODULE.bazel",
+    "**/*.MODULE.bazel",
+    "**/WORKSPACE",
+    "**/WORKSPACE.bazel",
+    "**/WORKSPACE.bzlmod",
+]
+
+buildifier = namespace(
+    formatter = engine.formatter(
+        name = "buildifier",
+        tool = engine.binary("buildifier"),
+        srcs = SRCS,
+        format = lambda files: ["-mode=fix", "-lint=off", "--"] + files,
+    ),
+)
