@@ -1,0 +1,4 @@
+bzl_library(
+    name = "defs",
+    srcs = ["defs.bzl"],
+)
