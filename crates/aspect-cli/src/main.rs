@@ -257,12 +257,14 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 .map_err(|err| unloadable.reporting(err.into()))?;
             // Finalize the surface (this is what injects `--help`) so routing
             // sees every flag Clap knows, then let the selected task collect the
-            // flags Clap would reject — see `Cmd::route_unrecognized_flags`.
+            // flags Clap would reject (see `Cmd::route_unrecognized_flags`).
             // Nothing to route means argv comes back verbatim, so a task that
             // forwards nothing still gets Clap's parse error. Building it in
             // full here means the parse only recomputes names `build()`
             // already set, so the help and error paths below render the same
-            // surface after it.
+            // surface after it. That relies on `Cmd::build` giving the root
+            // `.bin_name("aspect")`: without one, the parse would take it from
+            // argv[0].
             root_cmd.build();
             let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
             let typed: Vec<String> = argv

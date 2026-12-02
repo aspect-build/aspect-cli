@@ -355,9 +355,9 @@ mod tests {
     use super::*;
     use crate::module::Mod;
 
-    /// Write `files` (`(name, source)`) to a temp dir, evaluate `check.axl`
-    /// from it through the loader, and return the repr of its `results`.
-    fn results_of_check(files: &[(&str, &str)]) -> String {
+    /// Write `files` (`(name, source)`) to a temp dir and evaluate `name`
+    /// from it through the loader.
+    fn eval_file(files: &[(&str, &str)], name: &str) -> FrozenModule {
         let dir = tempfile::tempdir().unwrap();
         for (name, source) in files {
             fs::write(dir.path().join(name), source).unwrap();
@@ -374,10 +374,50 @@ mod tests {
             None,
             &modules,
         );
-        let check = loader
-            .eval_module(&modules[0], &root.join("check.axl"))
-            .unwrap();
-        check.get("results").unwrap().value().to_repr()
+        loader.eval_module(&modules[0], &root.join(name)).unwrap()
+    }
+
+    /// Evaluate `check.axl` among `files` (see [`eval_file`]) and return the
+    /// repr of its `results`.
+    fn results_of_check(files: &[(&str, &str)]) -> String {
+        eval_file(files, "check.axl")
+            .get("results")
+            .unwrap()
+            .value()
+            .to_repr()
+    }
+
+    /// Freezing a module releases the compiled body of each `def` and
+    /// `lambda` its code declares outside every function, and keeps the body
+    /// of a nested def, which its enclosing function can instantiate later.
+    #[test]
+    fn freezing_releases_module_scope_bodies_and_keeps_nested_ones() {
+        let files = [
+            (
+                "lib.axl",
+                r#"
+def add_one(x):
+    return x + 1
+
+twice = lambda: add_one(1) * 2
+
+def make(n):
+    def inner():
+        return add_one(n)
+    return inner
+"#,
+            ),
+            (
+                "user.axl",
+                "load(\"./lib.axl\", \"make\")\n\nmade = make(9)\n",
+            ),
+        ];
+        let lib = eval_file(&files, "lib.axl");
+        assert_eq!(lib.def_body_released("add_one"), Some(true));
+        assert_eq!(lib.def_body_released("twice"), Some(true));
+        assert_eq!(lib.def_body_released("make"), Some(true));
+        let user = eval_file(&files, "user.axl");
+        assert_eq!(user.def_body_released("made"), Some(false));
     }
 
     /// Frozen modules drop the compiled body of every `def` and `lambda`
