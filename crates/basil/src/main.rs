@@ -1091,6 +1091,9 @@ fn scenario(name: &str) -> Scenario {
     }
 }
 
+/// `BuildStarted`, naming the invocation as Bazel always does: a UUID of
+/// basil's process, the same for each attempt, as Bazel restarting a build
+/// in place keeps its invocation.
 fn build_started() -> BuildEvent {
     BuildEvent {
         // `id` is required for AXL's `event.kind` accessor (renamed from
@@ -1100,7 +1103,10 @@ fn build_started() -> BuildEvent {
             id: Some(Id::Started(BuildStartedId {})),
         }),
         last_message: false,
-        payload: Some(Payload::Started(BuildStarted::default())),
+        payload: Some(Payload::Started(BuildStarted {
+            uuid: format!("00000000-0000-4000-8000-{:012x}", process::id()),
+            ..Default::default()
+        })),
         ..Default::default()
     }
 }

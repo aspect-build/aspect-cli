@@ -26,8 +26,8 @@ whole, found by its ID, or the start of one, in any workspace (a start
 several IDs share is refused, naming them): its command line, where it ran
 (the directory, and the git branch and commit), each Bazel invocation with
 its counts and its failures, each with the logs the history kept for it,
-or when its files were removed (a task keeps only its newest builds'
-files), and the folder holding the run's files, or when a prune removed
+or when its files were removed (a task keeps the files of its newest 10
+builds), and the folder holding the run's files, or when a prune removed
 them.
 `--output=json` prints the records as `task.json` has them, redacted, times
 in UTC, for a script. Both print only that: no header or verdict line
@@ -143,7 +143,7 @@ def _show_impl(ctx: TaskContext) -> int:
         index = json.try_decode(got[0], None)
         return index if type(index) == "dict" else {}
 
-    for line in show_lines(record, indexed = indexed):
+    for line in show_lines(record, indexed = indexed, builds_kept = ctx.std.history.builds_kept()):
         out.write(line + "\n")
     return 0
 

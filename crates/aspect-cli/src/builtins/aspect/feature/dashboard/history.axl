@@ -20,7 +20,7 @@ load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "monotonic", "now_ms")
 load("../../private/lib/failure_records.axl", "failure_records")
 load("../../private/lib/history_query.axl", "history_query")
-load("../../private/lib/history_records.axl", "civil", "command_parts", "local_parts", "show_lines", "unlinked_under")
+load("../../private/lib/history_records.axl", "builds_kept_text", "civil", "command_parts", "local_parts", "show_lines", "unlinked_under")
 load("../../private/lib/results_pages.axl", "results_pages")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/text.axl", "printable")
@@ -1068,14 +1068,15 @@ def _size_text(n: int) -> str:
 # trimming it (`add_lines`), with the line naming the older ones.
 _REPLAY_LINES = _MAX_LOG - _MAX_LOG // 10 - 1
 
-def _removed_builds_line(record: dict, show: str) -> str:
+def _removed_builds_line(record: dict, show: str, builds_kept: int | None) -> str:
     """The line saying how many of `record`'s builds had their files
-    removed (their `evicted`), for `show` to list; "" for none."""
+    removed (their `evicted`) and why (`builds_kept_text`), for `show` to
+    list; "" for none."""
     builds = record.get("bazel", [])
     removed = len([b for b in builds if b.get("evicted")])
     if not removed:
         return ""
-    return "Files of %d of this run's %d builds removed; the task keeps only its newest builds' · %s" % (removed, len(builds), show)
+    return "Files of %d of this run's %d builds removed: %s · %s" % (removed, len(builds), builds_kept_text(builds_kept), show)
 
 def past_run(state: dict, record: dict) -> dict:
     """The run of a history `record` (`ctx.std.history`), read back as the
@@ -1089,8 +1090,10 @@ def past_run(state: dict, record: dict) -> dict:
     left out; `replayed`), or, kept but unreadable (a mode-000 file, a
     folder), why in its place, the rest of the run shown as ever. A run that
     started no build has a line of its record first, and one some of whose
-    builds' files the task removed, keeping only its newest builds', a line
-    counting those (`_removed_builds_line`); one whose files a prune
+    builds' files the task removed, keeping only its newest (`builds_kept`,
+    `use_context`'s), a line counting those (`_removed_builds_line`), which
+    are not replayed, even with their folder still there (a removal noted,
+    then cut off); one whose files a prune
     removed, or that went since the list was read, shows its record in words
     (`show_lines`, as `aspect history show` does). Ended, its time from its
     start to its last build's end (else its duration), its results pages
@@ -1102,7 +1105,7 @@ def past_run(state: dict, record: dict) -> dict:
     def kept(path):
         return path if path and state["read"](path, 0) != None else None
 
-    builds = [(b, kept(b.get("build_events"))) for b in record.get("bazel", [])]
+    builds = [(b, kept(b.get("build_events"))) for b in record.get("bazel", []) if not b.get("evicted")]
     builds = [(b, events) for b, events in builds if events]
     output, unreadable = None, ""
     if not gone and not record.get("evicted"):
@@ -1115,14 +1118,14 @@ def past_run(state: dict, record: dict) -> dict:
     def read(s):
         s["files_gone"] = gone
         if r["evicted"]:
-            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(r["evicted_ms"], now_ms()), show), ""] + show_lines(record), cli = True)
+            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(r["evicted_ms"], now_ms()), show), ""] + show_lines(record, builds_kept = state.get("builds_kept")), cli = True)
             return
         if gone:
-            _add_lines(s, ["This run's files were removed since the list was read · " + show, ""] + show_lines(record), cli = True)
+            _add_lines(s, ["This run's files were removed since the list was read · " + show, ""] + show_lines(record, builds_kept = state.get("builds_kept")), cli = True)
             return
         if not r["builds"]:
             _add_lines(s, [" · ".join([p for p in [command_parts(r)[0], r["outcome_text"], r["took"], show] if p])], cli = True)
-        removed = _removed_builds_line(record, show)
+        removed = _removed_builds_line(record, show, state.get("builds_kept"))
         if removed:
             _add_lines(s, [removed], cli = True)
         for build, events in builds:

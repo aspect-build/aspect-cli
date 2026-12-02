@@ -165,8 +165,9 @@ pub struct BazelRecord {
     /// What its build event stream said, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
-    /// When its folder was removed, RFC 3339: the task keeps only its newest
-    /// Bazel invocations' files (see `history::trim_builds`).
+    /// When its folder was given up, RFC 3339, noted just before it is
+    /// removed: the task keeps only its newest Bazel invocations' folders
+    /// (see `history::trim_builds`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evicted: Option<String>,
 }

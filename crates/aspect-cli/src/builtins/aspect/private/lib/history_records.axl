@@ -160,7 +160,14 @@ def _missing_reason(index) -> str:
         return "it could not be kept"
     return ""
 
-def show_lines(record, offset: int | None = None, indexed = None) -> list:
+def builds_kept_text(builds_kept: int | None) -> str:
+    """Why a build's files went: a task keeps those of only its newest
+    `builds_kept` builds (`std.history.builds_kept()`), unsaid where None."""
+    if builds_kept == None:
+        return "a task keeps the files of only its newest builds"
+    return "a task keeps the files of its newest %d builds" % builds_kept
+
+def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None) -> list:
     """One run, whole, from its row (`history_query.row`) and its builds'
     record, its times local (`when`, `offset` as there), its builds' counts
     in all where it ran more than one, each line safe to draw
@@ -173,8 +180,8 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
     it could not keep give (`not_kept`): not on this machine to copy (a
     remote cache's), or a copy that failed; else only that it was not
     kept. A build whose files the task removed, keeping only its newest
-    builds' (its record's `evicted`), says when, and that its failures'
-    logs went with them."""
+    `builds_kept` (its record's `evicted`), says when and why
+    (`builds_kept_text`), and that its failed tests' logs went with them."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
@@ -215,7 +222,7 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
         lines.append("Bazel %d   %s" % (n + 1, head))
         evicted = build.get("evicted")
         if evicted:
-            lines.append("          files removed %s; the task keeps only its newest builds'" % when(evicted, offset))
+            lines.append("          files removed %s: %s" % (when(evicted, offset), builds_kept_text(builds_kept)))
         summary = build.get("summary")
         if not summary:
             continue
@@ -231,16 +238,16 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
         # Why a failed test's log is missing, once a build: its index read
         # only where a listed failure needs it.
         missing = None
-        if evicted:
-            missing = "this build's files were removed"
-        elif indexed != None and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
+        if indexed != None and not evicted and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
             missing = _missing_reason(indexed(build))
         for f in failures[:_MAX_FAILURES_SHOWN]:
             mark = "~" if _flaky(f) else "✗"
             lines.append("          %s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
             for log in f.get("logs", []):
                 lines.append("              %s/%s" % (dir, log))
-            if f.get("kind") == "test" and not f.get("logs"):
+            if f.get("kind") == "test" and not f.get("logs") and evicted:
+                lines.append("              test log removed with this build's files")
+            elif f.get("kind") == "test" and not f.get("logs"):
                 lines.append("              test log not kept in the history" + ((" (%s)" % missing) if missing else ""))
         more = len(failures) - _MAX_FAILURES_SHOWN + summary.get("failures_not_listed", 0)
         if more > 0:

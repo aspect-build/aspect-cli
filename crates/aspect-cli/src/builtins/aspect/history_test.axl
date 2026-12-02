@@ -144,15 +144,19 @@ def _test_show_lines(_ctx):
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)
     removed = dict(record["bazel"][0], evicted = "2026-11-21T16:00:00.000Z")
     removed["summary"] = dict(removed["summary"], failures = [dict(f, logs = []) for f in removed["summary"]["failures"]])
-    trimmed = "\n".join(show_lines(dict(record, bazel = [removed] + record["bazel"][1:]), 0, indexed = lambda build: fail("read the index of a build whose files went"))) + "\n"
+    trimmed_record = dict(record, bazel = [removed] + record["bazel"][1:])
+    trimmed = "\n".join(show_lines(trimmed_record, 0, indexed = lambda build: fail("read the index of a build whose files went"), builds_kept = 10)) + "\n"
     for want in [
-        "Bazel 1   build //... · exit 1\n          files removed 2026-11-21 16:00:00 +00:00; the task keeps only its newest builds'\n          targets 3 built",
-        "test log not kept in the history (this build's files were removed)\n",
+        "Bazel 1   build //... · exit 1\n          files removed 2026-11-21 16:00:00 +00:00: a task keeps the files of its newest 10 builds\n          targets 3 built",
+        "✗ //t:fail  attempt 1\n              test log removed with this build's files\n",
         "Bazel 2   test · ended by a signal\nBazel 3",
         "Files     /h/20261121T153939143Z-0123\n",
     ]:
         if want not in trimmed:
             fail("show_lines: a build whose files went, %r missing from:\n%s" % (want, trimmed))
+    unnumbered = "\n".join(show_lines(trimmed_record, 0))
+    if "files removed 2026-11-21 16:00:00 +00:00: a task keeps the files of only its newest builds\n" not in unnumbered:
+        fail("show_lines: without builds_kept, why unnumbered:\n" + unnumbered)
 
 def _args(**kw):
     """`aspect history list`'s args, its defaults under `kw`."""

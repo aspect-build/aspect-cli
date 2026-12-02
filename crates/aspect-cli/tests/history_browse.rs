@@ -589,7 +589,7 @@ fn show_lists_a_build_whose_files_were_removed() {
         .unwrap_or_else(|| panic!("{stdout}"));
     assert!(
         lines[first + 1].starts_with("          files removed 2026-11-0")
-            && lines[first + 1].ends_with("; the task keeps only its newest builds'"),
+            && lines[first + 1].ends_with(": a task keeps the files of its newest 10 builds"),
         "{stdout}"
     );
     assert!(
