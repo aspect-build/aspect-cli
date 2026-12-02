@@ -12,6 +12,8 @@
 //! | `ctx.find(lang, imp, provider = None)` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import |
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
 //! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to |
+//! | `ctx.alias_kind(kind)` | `generate` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
+//! | `ctx.dir(rel)` | `generate` | the files the walk lists in another directory |
 //! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |
@@ -24,7 +26,7 @@
 
 use std::sync::Arc;
 
-use crate::generate::AttrValue;
+use crate::generate::{AttrValue, Files};
 
 /// A rule the index found for an import: `orion.FindResult`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +70,19 @@ pub trait Host: Send + Sync {
     /// The kind a `map_kind` directive in effect maps `kind` to, or `kind`.
     fn map_kind(&self, _kind: &str) -> Result<String, String> {
         Err("ctx.map_kind is available only in generate".to_owned())
+    }
+
+    /// The kind an `alias_kind` directive in effect declares `kind` a
+    /// wrapper of, or `None`.
+    fn alias_kind(&self, _kind: &str) -> Result<Option<String>, String> {
+        Err("ctx.alias_kind is available only in generate".to_owned())
+    }
+
+    /// The files the walk lists in directory `rel`, relative to the
+    /// repository root, or `None` when it leaves the directory out or the
+    /// directory does not exist.
+    fn dir(&self, _rel: &str) -> Result<Option<Files>, String> {
+        Err("ctx.dir is available only in generate".to_owned())
     }
 
     fn relative(&self, _label: &str) -> Result<String, String> {

@@ -336,21 +336,35 @@ impl DirCache {
         if path == "." || path == ".." || path.starts_with("../") || path.starts_with('/') {
             return false;
         }
-        let parts: Vec<&str> = path.split('/').collect();
-        let mut rel = String::new();
-        for (i, part) in parts.iter().enumerate() {
-            let Ok((info, _)) = self.get(&rel, &mut Vec::new()) else {
-                return false;
-            };
-            if i == parts.len() - 1 {
-                return info.regular_files.iter().any(|f| f == part);
-            }
-            if !info.subdirs.iter().any(|d| d == part) {
-                return false;
-            }
-            rel = join(&rel, part);
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((d, n)) => (d, n),
+            None => ("", path.as_str()),
+        };
+        self.listing(dir)
+            .is_some_and(|info| info.regular_files.iter().any(|f| f == name))
+    }
+
+    /// Directory `rel`, relative to the repository root, as the walk lists
+    /// it, when each directory on the way, listed now if need be, has the
+    /// next as a subdirectory the walk does not leave out; `None` otherwise.
+    pub fn listing(&self, rel: &str) -> Option<Arc<DirInfo>> {
+        let rel = clean(rel);
+        if rel == ".." || rel.starts_with("../") || rel.starts_with('/') {
+            return None;
         }
-        false
+        let mut info = self.get("", &mut Vec::new()).ok()?.0;
+        if rel == "." {
+            return Some(info);
+        }
+        let mut at = String::new();
+        for part in rel.split('/') {
+            if !info.subdirs.iter().any(|d| d == part) {
+                return None;
+            }
+            at = join(&at, part);
+            info = self.get(&at, &mut Vec::new()).ok()?.0;
+        }
+        Some(info)
     }
 
     /// The directory `rel` and the errors listing it hit; its parent must have

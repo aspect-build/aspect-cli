@@ -485,6 +485,18 @@ struct Run {
     apparent: Arc<BTreeMap<String, String>>,
 }
 
+/// The base name of directory `rel` of the repository at `root`, as Go's
+/// `filepath.Base` of the directory's absolute path.
+fn dir_name(root: &Path, rel: &str) -> String {
+    match rel.rsplit('/').next() {
+        Some(base) if !rel.is_empty() => base.to_owned(),
+        _ => root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".to_owned()),
+    }
+}
+
 /// What callbacks may read of the repository's files: the walk's listing,
 /// extended on demand, and each language's extractions, run through the
 /// extraction cache.
@@ -531,6 +543,15 @@ impl RepoFiles {
     /// `ctx.has_file(path)`.
     fn has_file(&self, path: &str) -> bool {
         self.dirs.has_file(path)
+    }
+
+    /// `ctx.dir(rel)`.
+    fn dir(&self, rel: &str) -> Option<Files> {
+        self.dirs.listing(rel).map(|info| Files {
+            regular: info.regular_files.clone(),
+            subdirs: info.subdirs.clone(),
+            generated: info.gen_files.clone(),
+        })
     }
 }
 
@@ -608,6 +629,14 @@ impl Host for GenerateHost {
 
     fn map_kind(&self, kind: &str) -> Result<String, String> {
         Ok(self.kind_map.get(kind).map_or_else(|| kind.to_owned(), |m| m.kind_name.clone()))
+    }
+
+    fn alias_kind(&self, kind: &str) -> Result<Option<String>, String> {
+        Ok(self.alias_map.get(kind).cloned())
+    }
+
+    fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
+        Ok(self.files.dir(rel))
     }
 }
 
@@ -1584,6 +1613,7 @@ fn generate_langs(
         let request = GenerateRequest {
             rel: v.rel.clone(),
             repo_name: c.repo_name.clone(),
+            dir_name: dir_name(&run.root, &v.rel),
             config: c.lang[li].values.clone(),
             data: c.lang[li].data.clone(),
             files: files.clone(),

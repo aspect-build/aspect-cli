@@ -1,9 +1,10 @@
 //! The pipeline end to end, with real AXL languages: the visibility, bzl and
-//! proto extensions' testdata cases, an AST query over a shared grammar, the
-//! output modes and their exit codes, errors and their severities,
-//! `ctx.report`, `fix`, the lifecycle callbacks, `map_kind` and `alias_kind`,
-//! resolution through the index, lazy indexing, drivers of their own, and a
-//! parallel run giving exactly what a serial run gives.
+//! proto extensions' testdata cases, what `generate` learns of its
+//! directory's name, other directories and `alias_kind`, an AST query over a
+//! shared grammar, the output modes and their exit codes, errors and their
+//! severities, `ctx.report`, `fix`, the lifecycle callbacks, `map_kind` and
+//! `alias_kind`, resolution through the index, lazy indexing, drivers of
+//! their own, and a parallel run giving exactly what a serial run gives.
 //!
 //! Each test builds its own repository in a temporary directory and passes
 //! the repository root explicitly, so nothing on the machine answers.
@@ -140,6 +141,59 @@ fn proto_testdata() {
 fn bzl_testdata() {
     let specs = repo_languages(&[("extensions/bzl", "bzl.axl", "bzl")]);
     run_testdata("bzl", &specs);
+}
+
+#[test]
+fn generate_sees_its_directory_name_other_directories_and_alias_kinds() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    if ctx.rel != "":
+        return
+    sub = ctx.dir("a")
+    ctx.targets.add("info", ctx.dir_name, attrs = {
+        "regular": sub.regular,
+        "subdirs": sub.subdirs,
+        "nested": ctx.dir("a/b").regular,
+        "missing": ctx.dir("nope") == None,
+        "alias": ctx.alias_kind("wrapper") or "",
+        "plain": ctx.alias_kind("info") == None,
+    })
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "info", mergeable = ["regular", "subdirs", "nested", "missing", "alias", "plain"])],
+    generate = _generate,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("myrepo");
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:alias_kind wrapper info\n"),
+            ("a/x.txt", ""),
+            ("a/b/y.txt", ""),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let build = std::fs::read_to_string(root.join("BUILD.bazel")).unwrap();
+    for want in [
+        "name = \"myrepo\"",
+        "regular = [\"x.txt\"]",
+        "subdirs = [\"b\"]",
+        "nested = [\"y.txt\"]",
+        "missing = True",
+        "alias = \"info\"",
+        "plain = True",
+    ] {
+        assert!(build.contains(want), "{want} not in {build}");
+    }
 }
 
 fn filegroup() -> Vec<LanguageSpec> {

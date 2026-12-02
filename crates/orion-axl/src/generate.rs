@@ -27,7 +27,8 @@
 //! one. See `docs/orion/spikes/parallel-axl.md`.
 //!
 //! The `generate` ctx carries `ctx.rel`, `ctx.repo_name` (the repository's
-//! name, or `""`), `ctx.config` (the language's typed
+//! name, or `""`), `ctx.dir_name` (the directory's base name, the root
+//! directory's own name at the root), `ctx.config` (the language's typed
 //! directive values), `ctx.data` (what its `configure` callbacks derived, a
 //! copy whose changes are dropped), `ctx.files` (`regular`, `subdirs` and
 //! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
@@ -38,7 +39,8 @@
 //! run generated and marked empty in this directory, as `orion.Rule`s with
 //! their private data), `ctx.targets` (`add`, `empty`, `provide` and
 //! `edit_existing`), and the methods `ctx.apparent_name`, `ctx.match`,
-//! `ctx.map_kind`, `ctx.extract` and `ctx.has_file` (see [`crate::host`]),
+//! `ctx.map_kind`, `ctx.alias_kind`, `ctx.dir`, `ctx.extract` and
+//! `ctx.has_file` (see [`crate::host`]),
 //! `ctx.index_dirs(rels)` (directories whose rules resolution needs indexed,
 //! visited when indexing is lazy) and `ctx.report`. The other callbacks are
 //! in [`crate::hooks`].
@@ -81,6 +83,9 @@ pub struct GenerateRequest {
     /// The repository's name, `ctx.repo_name`: the `module` name of
     /// `MODULE.bazel` or the `workspace` name of `WORKSPACE`, or empty.
     pub repo_name: String,
+    /// The directory's base name, `ctx.dir_name`: the last element of `rel`,
+    /// or the name of the repository root directory at the root.
+    pub dir_name: String,
     /// The language's typed directive values, `ctx.config`.
     pub config: Vec<(String, AttrValue)>,
     /// What the language's `configure` callbacks derived, `ctx.data`.
@@ -277,6 +282,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let ctx = heap.alloc_complex_no_freeze(GenerateContext {
             rel: heap.alloc(request.rel.as_str()),
             repo_name: heap.alloc(request.repo_name.as_str()),
+            dir_name: heap.alloc(request.dir_name.as_str()),
             config: alloc_struct(heap, &request.config),
             data: alloc_dict(heap, &request.data),
             files: alloc_files(heap, &request.files),
@@ -412,6 +418,7 @@ fn alloc_sources<'v>(
 pub struct GenerateContext<'v> {
     rel: Value<'v>,
     repo_name: Value<'v>,
+    dir_name: Value<'v>,
     config: Value<'v>,
     data: Value<'v>,
     files: Value<'v>,
@@ -439,6 +446,7 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
         match attr {
             "rel" => Some(self.rel),
             "repo_name" => Some(self.repo_name),
+            "dir_name" => Some(self.dir_name),
             "config" => Some(self.config),
             "data" => Some(self.data),
             "files" => Some(self.files),
@@ -455,6 +463,7 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
         [
             "rel",
             "repo_name",
+            "dir_name",
             "config",
             "data",
             "files",
@@ -497,6 +506,26 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// repository root.
     fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
         GenerateContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
+    }
+
+    /// The kind an `alias_kind` directive in effect in the directory
+    /// declares `kind` a wrapper of, or None.
+    fn alias_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<NoneOr<String>> {
+        let found = GenerateContext::of(this).host.0.alias_kind(kind).map_err(anyhow::Error::msg)?;
+        Ok(NoneOr::from_option(found))
+    }
+
+    /// The files of directory `rel`, relative to the repository root, as
+    /// the walk lists them, listing the directories on the way when it has
+    /// not: a struct with `regular`, `subdirs` and `generated`, as
+    /// `ctx.files` has, or None for a directory the walk leaves out or that
+    /// does not exist.
+    fn dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let found = GenerateContext::of(this).host.0.dir(rel).map_err(anyhow::Error::msg)?;
+        Ok(match found {
+            Some(files) => alloc_files(heap, &files),
+            None => Value::new_none(),
+        })
     }
 
     /// The kind a `map_kind` directive in effect in the directory maps

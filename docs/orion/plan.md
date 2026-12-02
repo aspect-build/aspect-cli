@@ -369,8 +369,9 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1 on aspect-gazelle's oxc visitor, a stopgap: it moves onto the shared TypeScript, TSX and JavaScript grammars, measured file by file against the oxc results (`examples/dump.rs`), and keeps oxc only for constructs shown to need it |
 | `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, its own strip and serde_json; moves onto the shared JSON grammar where that matches exactly |
 | `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 1 on yaml-rust; moves onto the shared YAML grammar or a query kind where that matches exactly |
+| `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
-| `python_module` | imports, `if __name__` main detection, comment annotations | planned |
+| `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.1 pins) |
 | `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses as buildtools 2eb4fcc does whatever the case's reference, until the run's formatter profile reaches extraction |
 
 A kind's result depends on the content alone unless the kind names the part of the
@@ -570,6 +571,8 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
 
 - Reads:
   - `ctx.rel`, `ctx.repo_name` (the `module` or `workspace` name, or `""`),
+    `ctx.dir_name` (the directory's base name, and the repository root directory's
+    own name at the root, as Gazelle languages name rules after `filepath.Base(args.Dir)`),
     `ctx.config`, `ctx.data`;
   - `ctx.files` (`regular`, `subdirs`, `generated`);
   - `ctx.sources.<group>`, each a source with `.path` and `.extracted` (see
@@ -583,8 +586,15 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     `match_any`), or `None`. A language that names its rule after the existing one,
     as Gazelle's proto does, makes the name other languages see the final one;
   - `ctx.map_kind(kind)`: the kind a `map_kind` directive in effect maps a kind to;
-  - `ctx.dir(rel)`: a cached, exclusion-aware view of another directory's files and
-    extraction results;
+  - `ctx.alias_kind(kind)`: the kind an `alias_kind` directive in effect declares
+    `kind` a wrapper of, or `None`, for a language that checks an existing rule's
+    kind itself, as rules_python's `kindMatches` does;
+  - `ctx.dir(rel)`: another directory's files as the walk lists them, listing the
+    directories on the way when the walk has not (as `ctx.has_file` does): a struct
+    with `regular`, `subdirs` and `generated` like `ctx.files`, or `None` for a
+    directory the walk leaves out or that does not exist. Its files' extraction
+    results come through `ctx.extract`. rules_python's `project` generation mode
+    walks the subdirectories of a package with it;
   - `ctx.contributions(key)`.
 - Emits:
   - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {})`.
@@ -693,7 +703,7 @@ Python and C++ read it to generate their `*_proto_library` rules. In Orion:
   `options`, `has_services`), `_gazelle_imports` (the sorted imports to resolve),
   and each file option under its own name, as Gazelle does.
 - Private data lives for one run and one directory; a language that needs another
-  directory's data reads that directory through the index or, later, `ctx.dir`.
+  directory's data reads that directory through the index or `ctx.dir`.
 
 **Loads.** A kind with `loaded_from` is loaded from that file, the module name mapped to
 its apparent name in `MODULE.bazel`. The symbol loaded is the kind's name up to its first
@@ -705,7 +715,7 @@ generator's name and meaning: the directive is then read under `# gazelle:` as w
 `# aspect:`. Without it the directive is Orion-only, and `# gazelle:` spelling it is an
 error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
-**Not implemented yet** in API version 0: `ctx.dir`, `ctx.contributions`,
+**Not implemented yet** in API version 0: `ctx.contributions`,
 `ctx.contribute`, offline index files (`resolution.offline` knows nothing yet), and
 the `ancestor` flag of `orion.Import`, which no step reads. Nor does a `resolve`
 ctx say whether indexing is on, so the bzl extension cannot take skylib's
