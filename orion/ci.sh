@@ -6,7 +6,8 @@
 # in its Cargo.toml (the Starlark crates starlark-cst and bazel-starlark, whose
 # tests include the formatter parity corpus), after checking that those crates
 # are rustfmt-clean, then every tier-1 parity case and the ratchet against
-# orion/parity/scoreboard.json, and the importer's tests.
+# orion/parity/scoreboard.json, watch mode held to fresh runs on the tier-1
+# cases (`orion-parity watch`), and the importer's tests.
 # Each suite is time-bounded by the calling CI job.
 #
 # The engine that scores is the branch's single setting, `engine::DEFAULT` in
@@ -33,3 +34,4 @@ fi
 cargo run --locked -q -p orion-parity -- run
 cargo run --locked -q -p orion-parity -- ratchet
 cargo run --locked -q -p orion-parity -- groups --limit 20
+cargo run --locked -q -p orion-parity -- watch

@@ -360,7 +360,11 @@ fn go_edits_match_a_fresh_run_after_every_cycle() {
         "edit the root BUILD file without changing its directives",
         &["BUILD.bazel"],
     );
-    assert_eq!(c.regenerated, vec![""], "the configuration below is unchanged");
+    assert_eq!(
+        c.regenerated,
+        vec![""],
+        "the configuration below is unchanged"
+    );
 
     s.write(
         "api/api.proto",

@@ -6,8 +6,8 @@ and runs a cycle per settled batch of file changes from the workspace watcher
 leaves the tree as a one-shot run would. Ctrl-C ends the session.
 """
 
-load("@std//time.axl", "sleep_iter")
 load("@aspect//starlark_format/profiles.axl", "profiles")
+load("@std//time.axl", "sleep_iter")
 load("./private/lib/watch.axl", "watch")
 
 _TICK_MS = 100

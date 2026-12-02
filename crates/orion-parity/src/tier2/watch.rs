@@ -81,14 +81,18 @@ pub fn command(
                     v.sort_by(f64::total_cmp);
                     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
                 };
+                let own = if b.own.is_empty() {
+                    "none written".to_owned()
+                } else {
+                    format!("{:.1} ms", median(&b.own))
+                };
                 println!(
-                    "{}: {} directories updated; first cycle {:.0} ms; one-file change: cycle median {:.1} ms (regenerated {:?}), its own writes {:.1} ms, fresh run median {:.1} ms",
+                    "{}: {} directories updated; first cycle {:.0} ms; one-file change: cycle median {:.1} ms (regenerated {:?}), its own writes {own}, fresh run median {:.1} ms",
                     repo.id,
                     b.updated,
                     ms(&b.first),
                     median(&b.cycles),
                     b.regenerated,
-                    median(&b.own),
                     median(&b.fresh),
                 );
                 report(Ok(Vec::new()))
