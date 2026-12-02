@@ -195,6 +195,9 @@ def _test_tool_cache_goes_by_last_use(ctx):
     found = testonly_scan_tool_cache(ctx, root, cutoff)
     _eq("the unused ones", sorted([e.path for e in found]), [staging, old])
     _eq("no tool cache is nothing to do", testonly_scan_tool_cache(ctx, root + "/missing", cutoff), [])
+    not_a_folder = root + ".file"
+    ctx.std.fs.write(not_a_folder, "")
+    _eq("a cache it cannot list is nothing to do", testonly_scan_tool_cache(ctx, not_a_folder, cutoff), [])
     plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], cache_cutoff_us = cutoff, tools = found)
     _eq("listed in the action", testonly_action(plan, False), "remove 2 cached tool binaries")
     ctx.std.fs.touch(staging)

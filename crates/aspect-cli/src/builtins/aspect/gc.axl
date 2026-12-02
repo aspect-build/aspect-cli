@@ -275,11 +275,13 @@ def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int) -> list:
     """The entries of the tool cache at `root` last used before `cutoff_us`,
     each a `_CacheEntry`: an entry's last use is its folder's mtime, which
     `tools.axl` touches on every use, and a staging folder an interrupted
-    download left ages the same way."""
-    if not ctx.std.fs.exists(root):
+    download left ages the same way. A cache it cannot read, or a `root`
+    that is not a folder, has none."""
+    err, entries = catch(ctx.std.fs.read_dir, root, types = [std.io.Error])
+    if err != None:
         return []
     old = []
-    for entry in ctx.std.fs.read_dir(root):
+    for entry in entries:
         if not entry.is_dir:
             continue
         path = root + "/" + entry.path
