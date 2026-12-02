@@ -2,9 +2,9 @@
 //!
 //! A single source of truth so the several places that change behavior on CI
 //! (cancellation strategy, task-header formatting, auto task naming, macOS
-//! Keychain dialogs) agree on
-//! what "on CI" means. Color asks the narrower [`renders_ansi`], and the
-//! console's Buildkite log sections ask [`buildkite_from`].
+//! Keychain dialogs) agree on what "on CI" means. Color asks the narrower
+//! [`renders_ansi`], and the console's Buildkite log sections ask
+//! [`buildkite_from`].
 
 use std::path::PathBuf;
 

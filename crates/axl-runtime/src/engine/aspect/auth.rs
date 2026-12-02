@@ -1907,8 +1907,10 @@ fn load_credential(profile: &str, deployment: &str) -> anyhow::Result<Option<Cre
         .cloned())
 }
 
-/// Whether a best-effort read this process went on logged out because the
-/// macOS Keychain needs a dialog no one can answer ([`best_effort`]).
+/// Whether the latest best-effort read went on logged out because the macOS
+/// Keychain needs a dialog no one can answer ([`best_effort`]). A later one
+/// that reads the store clears it (a long-lived process whose keychain was
+/// unlocked meanwhile).
 static KEYCHAIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `read` for a caller that can go on without credentials (`required` false):
@@ -1921,12 +1923,19 @@ fn best_effort<T>(
     required: bool,
     empty: impl FnOnce() -> T,
 ) -> anyhow::Result<T> {
+    use std::sync::atomic::Ordering;
+    static WARNED: std::sync::Once = std::sync::Once::new();
     match read {
         Err(e) if !required && e.downcast_ref::<KeychainNeedsDialog>().is_some() => {
-            if !KEYCHAIN_REFUSED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"));
-            }
+            KEYCHAIN_REFUSED.store(true, Ordering::SeqCst);
+            WARNED.call_once(|| {
+                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"))
+            });
             Ok(empty())
+        }
+        Ok(value) if !required => {
+            KEYCHAIN_REFUSED.store(false, Ordering::SeqCst);
+            Ok(value)
         }
         read => read,
     }
@@ -4756,8 +4765,8 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         Ok(heap.alloc(summaries))
     }
 
-    /// Whether a best-effort read (`credentials(required = False)`,
-    /// `list(required = False)`) this run went on logged out because the macOS
+    /// Whether the latest best-effort read (`credentials(required = False)`,
+    /// `list(required = False)`) went on logged out because the macOS
     /// Keychain needs a dialog no one can answer. Its warning has already said
     /// how to let the CLI in, so a caller need not send the user to log in.
     fn keychain_refused<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
@@ -9030,6 +9039,8 @@ mod tests {
         let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), false, || None);
         assert_eq!(other.unwrap_err().to_string(), "disk on fire");
         assert_eq!(best_effort(Ok(Some(3u8)), false, || None).unwrap(), Some(3));
+        // A best-effort read that reaches the store clears the flag.
+        assert!(!KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

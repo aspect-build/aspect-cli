@@ -21,12 +21,14 @@ that the fake does not have to be revisited the next time a caller changes.
 FAKE_ASPECT_CLOUD_DEPLOYMENT = "aspect-cloud"
 FAKE_ASPECT_CLOUD_API_URL = "https://api.aspect.build"
 
-def fake_auth(credentials = None, owned_hosts = None):
+def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False):
     """`ctx.aspect.auth` returning `credentials` from every lookup.
 
     `owned_hosts` maps a host to the deployment that owns it, for the endpoint
     auth path; an unlisted host resolves to `None`, the "no configured deployment
-    claims it" answer."""
+    claims it" answer. `keychain_refused` is what `keychain_refused()` reports:
+    whether a best-effort read went on logged out of a macOS Keychain no one
+    could let the CLI into."""
     owned = owned_hosts or {}
     return struct(
         aspect_cloud_deployment = FAKE_ASPECT_CLOUD_DEPLOYMENT,
@@ -34,4 +36,5 @@ def fake_auth(credentials = None, owned_hosts = None):
         deployment_for_host = lambda host: owned.get(host),
         credentials = lambda deployment = None, profile = None, required = True: credentials,
         login_profile = lambda deployment = None: deployment or FAKE_ASPECT_CLOUD_DEPLOYMENT,
+        keychain_refused = lambda: keychain_refused,
     )
