@@ -393,6 +393,27 @@ rust_test(
     ],
 )
 
+# `aspect lint` without a change set, against basil: a scoped strategy fails
+# before the build and ends its Buildkite annotation; `hard` builds.
+rust_test(
+    name = "lint_change_set_test",
+    size = "medium",
+    srcs = ["tests/lint_change_set.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/lint_change_set.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_test(
     name = "interrupt_test",
     srcs = ["tests/interrupt.rs"] + INTEGRATION_TEST_COMMON_SRCS,
