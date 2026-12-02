@@ -30,41 +30,41 @@ for s in json.load(open(sys.argv[1]))["synced"]:
 chain=()
 seen=()
 for entry in "${entries[@]}"; do
-  read -r commit goyacc_version features <<<"$entry"
-  [ "$features" = "-" ] && features=""
-  dir="$work/buildtools-${commit:0:12}"
-  if [ ! -d "$dir" ]; then
-    git init -q "$dir"
-    git -C "$dir" remote add origin https://github.com/bazelbuild/buildtools
-    git -C "$dir" sparse-checkout set --no-cone /build/
-    git -C "$dir" fetch -q --depth=1 origin "$commit"
-    git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
-  fi
-  bin="$work/goyacc-$goyacc_version"
-  if [ ! -x "$bin/goyacc" ]; then
-    GOBIN="$bin" go install "golang.org/x/tools/cmd/goyacc@$goyacc_version"
-  fi
-  out="$work/parse-${commit:0:12}.y.go"
-  (cd "$dir" && "$bin/goyacc" -o "$out" -v /dev/null build/parse.y >/dev/null)
-  if ! cmp -s "$out" "$dir/build/parse.y.go" && ! tail -n +3 "$out" | cmp -s - "$dir/build/parse.y.go"; then
-    echo "gentables.sh: goyacc $goyacc_version does not reproduce build/parse.y.go at $commit" >&2
-    exit 1
-  fi
-  shared=""
-  for prev in "${seen[@]+"${seen[@]}"}"; do
-    if cmp -s "$dir/build/parse.y.go" "$work/buildtools-$prev/build/parse.y.go"; then
-      shared="$prev"
+    read -r commit goyacc_version features <<<"$entry"
+    [ "$features" = "-" ] && features=""
+    dir="$work/buildtools-${commit:0:12}"
+    if [ ! -d "$dir" ]; then
+        git init -q "$dir"
+        git -C "$dir" remote add origin https://github.com/bazelbuild/buildtools
+        git -C "$dir" sparse-checkout set --no-cone /build/
+        git -C "$dir" fetch -q --depth=1 origin "$commit"
+        git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
     fi
-  done
-  if [ -n "$shared" ]; then
-    echo "buildtools $commit shares the tables of $shared"
-    continue
-  fi
-  seen+=("${commit:0:12}")
-  chain+=("$dir/build/parse.y")
-  file="tables_${commit:0:12}.rs"
-  python3 -I "$here/gentables.py" "$dir/build/parse.y.go" "$commit" "$features" "${chain[@]}" >"$work/$file"
-  rustfmt --edition 2024 "$work/$file"
-  cp "$work/$file" "$src/$file"
-  echo "wrote $src/$file from buildtools $commit"
+    bin="$work/goyacc-$goyacc_version"
+    if [ ! -x "$bin/goyacc" ]; then
+        GOBIN="$bin" go install "golang.org/x/tools/cmd/goyacc@$goyacc_version"
+    fi
+    out="$work/parse-${commit:0:12}.y.go"
+    (cd "$dir" && "$bin/goyacc" -o "$out" -v /dev/null build/parse.y >/dev/null)
+    if ! cmp -s "$out" "$dir/build/parse.y.go" && ! tail -n +3 "$out" | cmp -s - "$dir/build/parse.y.go"; then
+        echo "gentables.sh: goyacc $goyacc_version does not reproduce build/parse.y.go at $commit" >&2
+        exit 1
+    fi
+    shared=""
+    for prev in "${seen[@]+"${seen[@]}"}"; do
+        if cmp -s "$dir/build/parse.y.go" "$work/buildtools-$prev/build/parse.y.go"; then
+            shared="$prev"
+        fi
+    done
+    if [ -n "$shared" ]; then
+        echo "buildtools $commit shares the tables of $shared"
+        continue
+    fi
+    seen+=("${commit:0:12}")
+    chain+=("$dir/build/parse.y")
+    file="tables_${commit:0:12}.rs"
+    python3 -I "$here/gentables.py" "$dir/build/parse.y.go" "$commit" "$features" "${chain[@]}" >"$work/$file"
+    rustfmt --edition 2024 "$work/$file"
+    cp "$work/$file" "$src/$file"
+    echo "wrote $src/$file from buildtools $commit"
 done

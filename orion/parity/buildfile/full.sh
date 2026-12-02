@@ -26,21 +26,24 @@ mutate_args=()
 minimise=false
 test=true
 for arg in "$@"; do
-  case "$arg" in
+    case "$arg" in
     --work=*) work="${arg#--work=}" ;;
     --seed=* | --count=*) mutate_args+=("$arg") ;;
     --minimise) minimise=true ;;
     --no-test) test=false ;;
-    *) echo "full.sh: unknown argument $arg" >&2; exit 2 ;;
-  esac
+    *)
+        echo "full.sh: unknown argument $arg" >&2
+        exit 2
+        ;;
+    esac
 done
 
 python3 -I "$here/import.py" --work="$work"
 python3 -I "$here/mutate.py" --work="$work" "${mutate_args[@]+"${mutate_args[@]}"}"
 if $minimise; then
-  python3 -I "$here/minimise.py" --work="$work"
+    python3 -I "$here/minimise.py" --work="$work"
 fi
 if $test; then
-  cd "$repo"
-  ORION_BUILDFILE_SETS="$work/full" cargo test -p bazel-starlark --test corpus -- --nocapture
+    cd "$repo"
+    ORION_BUILDFILE_SETS="$work/full" cargo test -p bazel-starlark --test corpus -- --nocapture
 fi

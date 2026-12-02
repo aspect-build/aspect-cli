@@ -19,15 +19,15 @@ orion/check-tracked.sh
 python3 -I orion/parity/loop/test_loop.py
 python3 -I orion/parity/import/test_import.py
 
-mapfile -t crates < <(cargo metadata --no-deps --format-version 1 \
-  | jq -r '.packages[] | select((.name | startswith("orion-")) or (.metadata.orion.ci == true)) | .name' | sort)
+mapfile -t crates < <(cargo metadata --no-deps --format-version 1 |
+    jq -r '.packages[] | select((.name | startswith("orion-")) or (.metadata.orion.ci == true)) | .name' | sort)
 if [ "${#crates[@]}" -eq 0 ]; then
-  echo "No Orion crates in the workspace."
+    echo "No Orion crates in the workspace."
 else
-  args=()
-  for c in "${crates[@]}"; do args+=(-p "$c"); done
-  cargo fmt --check "${args[@]}"
-  cargo test --locked "${args[@]}"
+    args=()
+    for c in "${crates[@]}"; do args+=(-p "$c"); done
+    cargo fmt --check "${args[@]}"
+    cargo test --locked "${args[@]}"
 fi
 
 cargo run --locked -q -p orion-parity -- run
