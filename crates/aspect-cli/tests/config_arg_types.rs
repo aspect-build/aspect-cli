@@ -1,9 +1,9 @@
-//! A `config.axl` assignment to a task arg is checked against the arg's
-//! declared type at the assignment: `args.custom` types (records, lists of
-//! records, callables) as well as the typed CLI args. Every value is checked
-//! again once the configs have run, for a list mutated in place. A value that
-//! matches reaches the task intact, lambdas and records defined in other
-//! modules included.
+//! A `config.axl` assignment to a task or feature arg is checked against the
+//! arg's declared type at the assignment: `args.custom` types (records, lists
+//! of records, callables) as well as the typed CLI args. Every value is
+//! checked again once the configs have run, for a list mutated in place. A
+//! value that matches reaches the task intact, lambdas and records defined in
+//! other modules included, and so does an int too wide for its CLI flag.
 //!
 //! Spawns the real CLI so the error reaches the user as it would in a repo.
 
@@ -39,6 +39,7 @@ def _impl(ctx):
     if ctx.args.transform:
         print("transformed " + ctx.args.transform("x"))
     print("verbose {} count {} wide {}".format(repr(ctx.args.verbose), ctx.args.count, ctx.args.wide))
+    print("counts {} offsets {}".format(ctx.args.counts, ctx.args.offsets))
     return 0
 
 check = task(
@@ -54,7 +55,20 @@ check = task(
         "wide": args.int(default = 1),
         "tags": args.string_list(),
         "counts": args.uint_list(),
+        "offsets": args.int_list(),
     },
+)
+"#;
+
+const FEATURE: &str = r#"
+def _impl(ctx):
+    pass
+
+Tagger = feature(
+    implementation = _impl,
+    summary = "Holds tags.",
+    enabled = False,
+    args = {"tags": args.string_list()},
 )
 "#;
 
@@ -62,14 +76,19 @@ check = task(
 /// `config_body`, under an empty `$HOME` so no user-level `config.axl` applies.
 fn run(config_body: &str) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    std::fs::write(
+        dir.path().join("MODULE.aspect"),
+        "use_feature(\".aspect/feature.axl\", \"Tagger\")\n",
+    )
+    .expect("MODULE.aspect");
     let aspect = dir.path().join(".aspect");
     std::fs::create_dir(&aspect).expect(".aspect");
     std::fs::write(aspect.join("records.axl"), RECORDS).expect("records.axl");
     std::fs::write(aspect.join("items.axl"), ITEMS).expect("items.axl");
     std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
+    std::fs::write(aspect.join("feature.axl"), FEATURE).expect("feature.axl");
     let config = format!(
-        "load(\"./items.axl\", \"shared\")\nload(\"./records.axl\", \"item\")\n\ndef config(ctx):\n    pass\n{}",
+        "load(\"./items.axl\", \"shared\")\nload(\"./records.axl\", \"item\")\nload(\"./feature.axl\", \"Tagger\")\n\ndef config(ctx):\n    pass\n{}",
         config_body
             .lines()
             .map(|l| format!("    {l}\n"))
@@ -186,16 +205,36 @@ ctx.tasks["check"].args.tags.append(True)"#);
     );
 }
 
+#[test]
+fn a_feature_arg_is_checked_too() {
+    assert_fails_with(
+        &run(r#"ctx.features[Tagger].args.tags = "a""#),
+        r#"arg "tags": expected list of string, got 'string'"#,
+    );
+    let output = run(r#"ctx.features[Tagger].args.tags = ["a"]
+ctx.features[Tagger].args.tags.append(3)"#);
+    assert_fails_with(
+        &output,
+        r#"after running config files, feature "tagger" arg "tags": expected list of string, got 'int' at index 1"#,
+    );
+}
+
 /// Config may pass an int wider than the CLI flag's 32 bits; the task owns
 /// its bounds.
 #[test]
 fn a_wide_int_reaches_the_task() {
     let output = run(r#"ctx.tasks["check"].args.count = 4294967296
-ctx.tasks["check"].args.wide = -1099511627776"#);
+ctx.tasks["check"].args.wide = -1099511627776
+ctx.tasks["check"].args.counts = [1, 4294967296]
+ctx.tasks["check"].args.offsets = [-1099511627776, 2]"#);
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(
         err.contains("count 4294967296 wide -1099511627776"),
+        "{err}"
+    );
+    assert!(
+        err.contains("counts [1, 4294967296] offsets [-1099511627776, 2]"),
         "{err}"
     );
 }

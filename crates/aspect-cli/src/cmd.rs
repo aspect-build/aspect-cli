@@ -5277,11 +5277,12 @@ mod tests {
     }
 
     /// A config.axl int too wide for the flag is not Clap's default, but help
-    /// shows it rather than the schema default the task never gets.
+    /// shows it rather than the schema default the task never gets, and a
+    /// required flag stops being required, as with any override.
     #[test]
     fn help_shows_an_override_too_wide_for_the_flag() {
         let count = Arg::UInt {
-            required: false,
+            required: true,
             default: 1,
             short: None,
             long: None,
@@ -5298,7 +5299,7 @@ mod tests {
         );
         assert!(!help.contains("[default: 1]"), "{help}");
         cmd.try_get_matches_from_mut(["t"])
-            .expect("no default for Clap to refuse");
+            .expect("neither a default for Clap to refuse nor a required flag");
     }
 
     // ── `--task:*` flags: help visibility and parse positions ──────────────
