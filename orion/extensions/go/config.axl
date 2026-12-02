@@ -51,7 +51,7 @@ def _new_config(ctx: orion.ConfigureContext) -> dict[str, typing.Any]:
             if value in NAMING_CONVENTIONS:
                 gc[key] = value
             else:
-                print("unknown naming convention %r" % value)
+                ctx.report("info", "unknown naming convention %r" % value)
     for key, flag in [("proto_compilers", "go_proto_compilers"), ("grpc_compilers", "go_grpc_compilers")]:
         value = getattr(c, flag)
         if value != None and _no_directive(ctx, flag):
@@ -123,7 +123,7 @@ def _add_repos(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) -> None:
         elif attr in NAMING_CONVENTIONS:
             repo_nc[name] = attr
         else:
-            print("in go_repository named %r: unknown naming convention %r" % (name, attr))
+            ctx.report("info", "in go_repository named %r: unknown naming convention %r" % (name, attr))
         if importpath.startswith(gc["prefix"] + "/"):
             submodules.append([r.name, importpath])
         known.append({"prefix": importpath, "name": name, "prefix_dir": _attr_string(r, "prefix_dir")})
@@ -204,13 +204,13 @@ def _split_value(value: str) -> list[str]:
     """Gazelle's `splitValue`: comma-separated values, each trimmed."""
     return [p.strip() for p in value.split(",")]
 
-def _append_compiler_flags(flags: list[str] | None, value: str) -> list[str] | None:
+def _append_compiler_flags(ctx: orion.ConfigureContext, flags: list[str] | None, value: str) -> list[str] | None:
     """Gazelle's `appendCompilerFlags`: an empty value resets the flags."""
     if value == "":
         return []
     fields = fileinfo.split_quoted(value)
     if fields == None:
-        print("unclosed quote or unfinished escaping in %r" % value)
+        ctx.report("info", "unclosed quote or unfinished escaping in %r" % value)
         return flags
     return list(flags or []) + fields
 
@@ -343,21 +343,21 @@ def configure(ctx: orion.ConfigureContext) -> None:
                 if r.kind == "gazelle":
                     prefix = _attr_string(r, "prefix")
                     if prefix != "":
-                        _set_prefix(gc, rel, prefix)
+                        _set_prefix(ctx, gc, rel, prefix)
         if not gc["prefix_set"]:
             content = go_mod if go_mod != None else _read_go_mod(ctx)
             if content != None:
                 module = _go_mod_module(content)
                 if module == None:
-                    print("parsing %s: no module directive" % paths.join(rel, "go.mod"))
+                    ctx.report("info", "parsing go.mod: no module directive", path = paths.join(rel, "go.mod"))
                 else:
-                    _set_prefix(gc, rel, module)
+                    _set_prefix(ctx, gc, rel, module)
     if gc["nc"] == "":
         gc["nc"] = _detect_naming_convention(ctx)
 
-def _set_prefix(gc: dict[str, typing.Any], rel: str, prefix: str) -> None:
+def _set_prefix(ctx: orion.ConfigureContext, gc: dict[str, typing.Any], rel: str, prefix: str) -> None:
     if not _check_prefix(prefix):
-        print("invalid prefix: %r" % prefix)
+        ctx.report("info", "invalid prefix: %r" % prefix)
         return
     gc["prefix"] = prefix
     gc["prefix_set"] = True
@@ -373,15 +373,15 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
         if k == "build_tags":
             for t in (v.split(",") if v != "" else []):
                 if t.startswith("!"):
-                    print("build tags can't be negated: %s" % t)
+                    ctx.report("info", "build tags can't be negated: %s" % t)
                     break
         elif k in ["go_gc_goopts", "go_gc_linkopts", "go_copts", "go_cppopts", "go_cxxopts", "go_clinkopts"]:
             key = k.removeprefix("go_")
-            gc[key] = _append_compiler_flags(gc[key], v)
+            gc[key] = _append_compiler_flags(ctx, gc[key], v)
         elif k == "go_generate_proto":
             b = {"1": True, "t": True, "T": True, "TRUE": True, "true": True, "True": True, "0": False, "f": False, "F": False, "FALSE": False, "false": False, "False": False}.get(v)
             if b == None:
-                print("parsing go_generate_proto: strconv.ParseBool: parsing %r: invalid syntax" % v)
+                ctx.report("info", "parsing go_generate_proto: strconv.ParseBool: parsing %r: invalid syntax" % v)
             else:
                 gc["generate_proto"] = b
         elif k == "go_naming_convention" or k == "go_naming_convention_external":
@@ -391,7 +391,7 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
             elif v in NAMING_CONVENTIONS:
                 gc[key] = v
             else:
-                print("unknown naming convention %r" % v)
+                ctx.report("info", "unknown naming convention %r" % v)
         elif k == "go_grpc_compilers" or k == "go_proto_compilers":
             key = "grpc_compilers" if k == "go_grpc_compilers" else "proto_compilers"
             gc[key] = None if v == "" else _split_value(v)
@@ -401,10 +401,10 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
                 continue
             args = fileinfo.split_quoted(v)
             if args == None:
-                print("unclosed quote or unfinished escaping in %r" % v)
+                ctx.report("info", "unclosed quote or unfinished escaping in %r" % v)
                 continue
             if len(args) == 0 or len(args) > 2:
-                print("# gazelle:go_search: got %d arguments, expected 1 or 2, a relative directory path and a go prefix" % len(args))
+                ctx.report("info", "# gazelle:go_search: got %d arguments, expected 1 or 2, a relative directory path and a go prefix" % len(args))
                 continue
             search_rel = paths.join(rel, args[0])
             if search_rel == ".":
@@ -414,14 +414,14 @@ def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) ->
             if v in ["default", "file"]:
                 gc["test_mode"] = v
             else:
-                print("unrecognized go_test mode: %r" % v)
+                ctx.report("info", "unrecognized go_test mode: %r" % v)
         elif k == "go_visibility":
             gc["visibility"] = list(gc["visibility"]) + [v.strip()]
         elif k == "importmap_prefix":
             gc["importmap_prefix"] = v
             gc["importmap_prefix_rel"] = rel
         elif k == "prefix":
-            _set_prefix(gc, rel, v)
+            _set_prefix(ctx, gc, rel, v)
 
 def generic_tags(ctx: typing.Any) -> dict[str, bool]:
     """Gazelle's `genericTags`: `gc` and every `build_tags` value in effect, up to a negated tag in each."""

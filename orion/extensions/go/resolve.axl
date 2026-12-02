@@ -287,7 +287,7 @@ def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
     def dep(imp):
         label, err = resolve_one(ctx, gc, imp)
         if err != None:
-            print(err)
+            ctx.report("info", err)
             return ""
         if label == _SKIP or absolute(label) in embeds:
             return ""

@@ -96,7 +96,7 @@ def _target_add_file(g: struct, t: dict[str, typing.Any], info: dict[str, typing
         for embed in info["embeds"]:
             srcs = _resolve_embed(er, embed)
             if type(srcs) == "string":
-                print("%s:%d:%d: pattern %s: %s" % (paths.join(g.rel, info["name_info"]["name"]), embed.line, embed.column, embed.pattern, srcs))
+                g.report("info", "%d:%d: pattern %s: %s" % (embed.line, embed.column, embed.pattern, srcs), path = paths.join(g.rel, info["name_info"]["name"]))
                 continue
             platforms.add(t["embed_srcs"], how, srcs)
     for f in info["cgo_flags"]:
@@ -149,7 +149,7 @@ def _go_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.An
         return info
     path = paths.join(g.rel, name)
     for e in extracted.errors:
-        print("%s: %s" % (path, e))
+        g.report("info", e, path = path)
     package = extracted.package
     if ni["is_test"] and package.endswith("_test"):
         package = package[:-len("_test")]
@@ -158,12 +158,12 @@ def _go_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.An
     info["imports"] = extracted.imports
     info["cgo"] = extracted.cgo
     if extracted.cgo and ni["is_test"]:
-        print("%s: warning: use of cgo in test not supported" % path)
+        g.report("info", "warning: use of cgo in test not supported", path = path)
     flags = []
     for f in extracted.cgo_flags:
         opts = [_srcdir_opt(o, g.srcdir) for o in f.opts]
         if None in opts:
-            print("%s: malformed #cgo argument" % path)
+            g.report("info", "malformed #cgo argument", path = path)
             break
         flags.append(struct(verb = f.verb, opts = opts, constraint = f.constraint, constraint_tags = f.constraint_tags))
     info["cgo_flags"] = flags
@@ -191,7 +191,7 @@ def _other_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing
     if ni["kind"] == "unknown" or extracted == None:
         return info
     if extracted.header_error != None:
-        print("%s: error reading file: %s" % (paths.join(g.rel, name), extracted.header_error))
+        g.report("info", "error reading file: %s" % extracted.header_error, path = paths.join(g.rel, name))
         return info
     info["constraint"] = extracted.header_constraint
     info["constraint_tags"] = extracted.header_constraint_tags
@@ -781,6 +781,7 @@ def generate(ctx: orion.GenerateContext) -> None:
         constraint_prefix = "@%s//go/platform:" % gc["rules_go"],
         set_visibility = _should_set_visibility(ctx),
         build_file_names = gc["build_file_names"],
+        report = ctx.report,
     )
 
     extracted = {}
@@ -830,13 +831,13 @@ def generate(ctx: orion.GenerateContext) -> None:
     else:
         pkg = buildable.get(paths.base(ctx.rel) if ctx.rel != "" else gc["root_name"])
         if pkg == None:
-            print("%s: found packages %s in %s" % (ctx.rel or ".", " and ".join(sorted(buildable.keys())), ctx.rel or "."))
+            ctx.report("info", "found packages %s" % " and ".join(sorted(buildable.keys())), path = ctx.rel)
 
     if pkg != None:
         if pkg["import_path"] == "":
             if not gc["prefix_set"]:
                 if _first_go_file(pkg):
-                    print("%s: go prefix is not set, so importpath can't be determined for rules. Set a prefix with a '# gazelle:prefix' comment or with -go_prefix on the command line" % (ctx.rel or "."))
+                    ctx.report("info", "go prefix is not set, so importpath can't be determined for rules. Set a prefix with a '# gazelle:prefix' comment or with -go_prefix on the command line", path = ctx.rel)
             else:
                 pkg["import_path"] = config.infer_import_path(gc, ctx.rel)
         for name in proto_rule_names:
