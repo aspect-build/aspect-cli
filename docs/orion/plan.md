@@ -253,13 +253,18 @@ gives.
 - **Incremental stages:** every cycle runs the AXL driver as a run does, so custom
   drivers keep working, but each stage reuses a directory's previous result when
   what it was computed from is the same:
-  - configure: same listing (by identity) and same parent configuration;
+  - configure: same listing (by identity) and same parent configuration; a
+    directory configured again to the same values keeps its previous configuration,
+    so its `ctx.data` layer, which compares by identity, stays the one below it saw;
   - extract: same listings and enabled languages;
   - generate: same listings, configuration, sources and contributions from below;
   - merge: the same generation; index: the same merge, configuration and listings;
   - resolve: the same merge, and each recorded index lookup (`ctx.find`) finding the
     same rules in the new index, which is how a change of providers reaches the
-    directories that import them;
+    directories that import them. An index of the same records is the previous
+    cycle's and is not asked again; otherwise only lookups of the imports the
+    changed records provide are, unless a changed record embeds, is embedded or
+    shares its label;
   - emit: the same resolution, so only files whose bytes change are written.
 
   Paths a callback reads through its host (`ctx.extract`, `ctx.has_file`,
@@ -272,7 +277,14 @@ gives.
   that reads them back, which changes nothing unless a language is not idempotent,
   and once read back, they start no cycle at all.
 - **Modes:** `fix`, `diff` and `print` all mean per cycle what they mean for one
-  run, so none is refused with `--watch`.
+  run, so none is refused with `--watch`. The task prints a line per cycle
+  (directories regenerated out of those updated, files written, time) and the
+  messages and output that differ from the cycle before.
+- **Checks:** `crates/orion-core/tests/watch.rs` drives scripted edits through a
+  session and compares each cycle with a fresh run; `orion-parity watch` (in
+  `orion/ci.sh`) and `orion-parity tier2 watch` (in the nightly) do the same over
+  the tier-1 cases and tier-2 repositories with edits derived from each tree, and
+  `tier2 watch --bench N` times a one-file change against a fresh run.
 
 ### Merge
 
