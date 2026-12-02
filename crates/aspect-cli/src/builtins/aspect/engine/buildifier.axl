@@ -1,9 +1,10 @@
-"""buildifier (https://github.com/bazelbuild/buildtools) as an `aspect format` formatter.
+"""buildifier (https://github.com/bazelbuild/buildtools) for `aspect format` and `aspect lint`.
 
 `buildifier.formatter` formats Starlark build files with `-mode=fix`, which
-also applies buildifier's safe automatic rewrites, and leaves linting to a
-linter. buildifier picks the file type from the file name, so `srcs` lists
-the names it recognizes.
+also applies buildifier's safe automatic rewrites. `buildifier.linter` runs
+buildifier's lint checks with `-mode=check -lint=warn -format=json` and
+reports its warnings; formatting is left to the formatter. buildifier picks
+the file type from the file name, so `SRCS` lists the names it recognizes.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -21,11 +22,40 @@ SRCS = [
     "**/WORKSPACE.bzlmod",
 ]
 
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from `buildifier -format=json` output."""
+    doc = json.try_decode(stdout or "{}", {})
+    out = []
+    for f in doc.get("files") or []:
+        for w in f.get("warnings") or []:
+            out.append({
+                "tool": "buildifier",
+                "file": f.get("filename", ""),
+                "line": (w.get("start") or {}).get("line", 0),
+                "end_line": (w.get("end") or {}).get("line", 0),
+                "rule_id": w.get("category", ""),
+                "severity": "warning",
+                "message": w.get("message", ""),
+                "has_fix": False,
+                "related_files": [],
+            })
+    return out
+
 buildifier = namespace(
     formatter = engine.formatter(
         name = "buildifier",
         tool = engine.binary("buildifier"),
         srcs = SRCS,
         format = lambda files: ["-mode=fix", "-lint=off", "--"] + files,
+    ),
+    linter = engine.linter(
+        name = "buildifier",
+        tool = engine.binary("buildifier"),
+        srcs = SRCS,
+        # In check mode buildifier exits 4 for lint warnings and 3 for a file
+        # that needs formatting, which is the formatter's to report.
+        check = lambda files: ["-mode=check", "-lint=warn", "-format=json", "--"] + files,
+        parse = parse,
+        exit_codes = {0: "clean", 3: "findings", 4: "findings"},
     ),
 )

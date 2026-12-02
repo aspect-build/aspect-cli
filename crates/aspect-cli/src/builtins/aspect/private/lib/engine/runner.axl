@@ -2,23 +2,26 @@
 
 `runner.new(ctx, git_root, files, cache = True)` takes the repository's file
 index (`lib/git_files.axl`, git-root-relative, the whole repository) and
-returns a handle whose `format(formatter, paths)` runs one formatter over the
-given subset of it. Tools run with the git root as their working directory
+returns a handle whose `format(formatter, paths)` runs one formatter, and
+`lint(linter, paths)` one linter, over the given subset of it. Tools run with the git root as their working directory
 and git-root-relative paths, in batches of the module's `batch_size` (and
 under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
 
 A batch whose exit code the module declares is recorded in the result cache
 (`result_cache.axl`) under the module's tool key; any other exit code fails
-the batch, and nothing of it is recorded.
+the batch, and nothing of it is recorded. A formatter records that a file's
+new content is formatted; a linter records each file's findings, so a file
+whose content and inputs are unchanged reports them again without running.
 """
 
-load("@aspect//engine.axl", "ENGINE_VERSION")
+load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF")
 load("@aspect//tools.axl", "tools")
 load("@std//time.axl", "sleep_iter")
 load("./result_cache.axl", "result_cache")
 load("../argv.axl", "chunk_args")
 load("../git_files.axl", "git_files")
 load("../path_glob.axl", "match_any")
+load("../sarif.axl", "sarif_diagnostics")
 
 # Placeholder for the file list when recording a module's argument template.
 _FILES_PLACEHOLDER = "{files}"
@@ -43,6 +46,18 @@ FormatRun = record(
     matched = int,
     # Matched files whose content was already known to be formatted.
     cached = int,
+    failures = list[BatchFailure],
+)
+
+LintRun = record(
+    name = str,
+    # Files the linter matched.
+    matched = int,
+    # Matched files whose findings came from the result cache.
+    cached = int,
+    # Findings, each a dict in `lib/sarif.axl`'s diagnostic shape with a
+    # git-root-relative `file`.
+    diagnostics = list[dict],
     failures = list[BatchFailure],
 )
 
@@ -139,6 +154,33 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
 def _tail(text: str, lines: int = 20) -> str:
     return "\n".join(text.rstrip().split("\n")[-lines:])
 
+def relative_path(path: str, git_root: str) -> str:
+    """A path a tool reported, as a git-root-relative path: a `file://` URI
+    or an absolute path under `git_root` loses the prefix, and a leading
+    `./` goes. Anything else is returned as given."""
+    if path.startswith("file://"):
+        path = path[len("file://"):]
+    if path.startswith(git_root + "/"):
+        path = path[len(git_root) + 1:]
+    if path.startswith("./"):
+        path = path[2:]
+    return path
+
+def parse_findings(linter, stdout: str, stderr: str, git_root: str) -> list[dict]:
+    """`linter`'s findings from one run's output, through its `parse` (or
+    as SARIF), with git-root-relative paths."""
+    if linter.parse == SARIF:
+        found = sarif_diagnostics(json.try_decode(stdout or "{}", {}))
+    else:
+        found = linter.parse(stdout, stderr)
+    out = []
+    for d in found:
+        d = dict(d)
+        d["file"] = relative_path(d.get("file") or "", git_root)
+        d["related_files"] = [relative_path(f, git_root) for f in d.get("related_files") or []]
+        out.append(d)
+    return out
+
 def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
     """A runner over `files` (`git_files.File`s for the whole repository).
     With `cache = False` every file runs and nothing is recorded."""
@@ -204,11 +246,69 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
             failures = failures,
         )
 
-    return struct(format = format)
+    def lint(linter, paths: list[str]) -> LintRun:
+        """Run `linter` over the files among `paths` its `srcs` match, taking
+        each file's findings from the cache when its current content was
+        linted before. Findings carry git-root-relative `file` paths."""
+        matched = [p for p in select(paths, linter.srcs) if p in oids]
+        if not matched:
+            return LintRun(name = linter.name, matched = 0, cached = 0, diagnostics = [], failures = [])
+        store = result_cache.open(
+            ctx,
+            tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER])),
+            enabled = cache,
+        )
+        diagnostics = []
+        todo = []
+        for p in matched:
+            hit = store.get(p, oids[p])
+            if hit == None:
+                todo.append(p)
+            else:
+                diagnostics.extend(hit)
+        groups = batches(todo, linter.batch_size)
+        if groups:
+            exe = resolver.path(linter.tool.name)
+            results = _run_pool(ctx, [[exe] + linter.check(g) for g in groups], git_root, parallelism)
+        else:
+            results = []
+        failures = []
+        for group, result in zip(groups, results):
+            if linter.exit_codes.get(result.exit_code) == None:
+                failures.append(BatchFailure(
+                    tool = linter.name,
+                    exit_code = result.exit_code,
+                    files = group,
+                    stderr = _tail(result.stderr or result.stdout),
+                ))
+                continue
+            found = parse_findings(linter, result.stdout, result.stderr, git_root)
+            by_file = {p: [] for p in group}
+            for d in found:
+                if d.get("file") in by_file:
+                    by_file[d["file"]].append(d)
+                else:
+                    # Outside the batch: the per-file contract can't place
+                    # it, so it is reported but never cached.
+                    diagnostics.append(d)
+            for p in group:
+                store.put(p, oids[p], by_file[p])
+                diagnostics.extend(by_file[p])
+        store.flush()
+        return LintRun(
+            name = linter.name,
+            matched = len(matched),
+            cached = len(matched) - len(todo),
+            diagnostics = diagnostics,
+            failures = failures,
+        )
+
+    return struct(format = format, lint = lint)
 
 runner = namespace(
     BatchFailure = BatchFailure,
     FormatRun = FormatRun,
+    LintRun = LintRun,
     new = _new,
 )
 

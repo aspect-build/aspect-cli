@@ -1,6 +1,7 @@
-"""ruff (https://docs.astral.sh/ruff/) as an `aspect format` formatter.
+"""ruff (https://docs.astral.sh/ruff/) for `aspect lint` and `aspect format`.
 
-`ruff.formatter` runs `ruff format`. ruff reads its settings from the nearest
+`ruff.linter` runs `ruff check` with SARIF output, and `ruff.formatter` runs
+`ruff format`. ruff reads its settings from the nearest
 `pyproject.toml`, `ruff.toml` or `.ruff.toml`, so every one of those files is
 an input. `--force-exclude` keeps ruff's own `exclude` settings in force for
 files passed by name, and `--no-cache` keeps ruff's cache out of the tree; the
@@ -13,6 +14,15 @@ _SRCS = ["**/*.py", "**/*.pyi"]
 _INPUTS = ["**/pyproject.toml", "**/ruff.toml", "**/.ruff.toml"]
 
 ruff = namespace(
+    linter = engine.linter(
+        name = "ruff",
+        tool = engine.binary("ruff"),
+        srcs = _SRCS,
+        inputs = _INPUTS,
+        # ruff exits 1 with findings and 2 when it could not run.
+        check = lambda files: ["check", "--force-exclude", "--no-cache", "--no-fix", "--output-format=sarif", "--"] + files,
+        parse = engine.SARIF,
+    ),
     formatter = engine.formatter(
         name = "ruff",
         tool = engine.binary("ruff"),
