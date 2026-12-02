@@ -1,0 +1,10 @@
+--- a/tools/network_infrastructure_maintenance/internal/shared/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/shared/BUILD.bazel
+@@ -12,7 +12,6 @@
+ 
+ go_test(
+     name = "shared_test",
+-    size = "small",
+     srcs = ["terminal_test.go"],
+     embed = [":shared"],
+ )

@@ -1,0 +1,45 @@
+--- a/credentialz/BUILD.bazel
++++ b/credentialz/BUILD.bazel
+@@ -6,12 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-proto_library(
+-    name = "credentialz_proto",
+-    srcs = ["credentialz.proto"],
+-    import_prefix = "github.com/openconfig/gnsi",
+-)
+-
+ ##############################################################################
+ # C++
+ ##############################################################################
+@@ -31,6 +25,18 @@
+ # Go
+ ##############################################################################
+ 
++go_library(
++    name = "credentialz",
++    embed = [":credentialz_go_proto"],
++    importpath = "github.com/openconfig/gnsi/credentialz",
++)
++
++proto_library(
++    name = "credentialz_proto",
++    srcs = ["credentialz.proto"],
++    import_prefix = "github.com/openconfig/gnsi",
++)
++
+ go_proto_library(
+     name = "credentialz_go_proto",
+     compilers = [
+@@ -39,10 +45,4 @@
+     ],
+     importpath = "github.com/openconfig/gnsi/credentialz",
+     proto = ":credentialz_proto",
+-)
+-
+-go_library(
+-    name = "credentialz",
+-    embed = [":credentialz_go_proto"],
+-    importpath = "github.com/openconfig/gnsi/credentialz",
+ )

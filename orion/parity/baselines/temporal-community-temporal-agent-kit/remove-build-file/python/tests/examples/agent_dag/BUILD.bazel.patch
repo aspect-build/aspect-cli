@@ -1,0 +1,28 @@
+--- a/python/tests/examples/agent_dag/BUILD.bazel
++++ b/python/tests/examples/agent_dag/BUILD.bazel
+@@ -5,14 +5,14 @@
+     name = "__init__",
+     srcs = ["__init__.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+ )
+ 
+ py_library(
+     name = "_check_parent",
+     srcs = ["_check_parent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/agent_dag:workflow",
+         "//python/temporal_agent_kit:agent",
+@@ -26,7 +26,7 @@
+     name = "_echo_step_agent",
+     srcs = ["_echo_step_agent.py"],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//python/examples/agent_dag:models",
+         "//python/examples/agent_dag:step_agent",

@@ -1,0 +1,17 @@
+--- a/bazel/nogo/unused/BUILD.bazel
++++ b/bazel/nogo/unused/BUILD.bazel
+@@ -17,6 +17,8 @@
+ 
+ package(default_package_metadata = ["//:package_metadata"])
+ 
++license_check()
++
+ go_library(
+     name = "unused",
+     srcs = ["unused.go"],
+@@ -24,5 +26,3 @@
+     visibility = ["//visibility:public"],
+     deps = ["@co_honnef_go_tools//unused"],
+ )
+-
+-license_check()

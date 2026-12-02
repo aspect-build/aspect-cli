@@ -3256,6 +3256,7 @@ name = "orion-parity"
 version = "0.0.0-dev"
 dependencies = [
  "anyhow",
+ "bazel-starlark",
  "clap",
  "orion-axl",
  "orion-core",

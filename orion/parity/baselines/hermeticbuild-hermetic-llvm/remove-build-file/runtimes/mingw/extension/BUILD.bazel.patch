@@ -1,0 +1,11 @@
+--- a/runtimes/mingw/extension/BUILD.bazel
++++ b/runtimes/mingw/extension/BUILD.bazel
+@@ -6,8 +6,6 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_features//:features",
+-        "@bazel_tools//tools/build_defs/repo:cache.bzl",
+         "@bazel_tools//tools/build_defs/repo:http.bzl",
+-        "@bazel_tools//tools/build_defs/repo:utils.bzl",
+     ],
+ )

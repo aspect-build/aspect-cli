@@ -1,0 +1,90 @@
+--- a/snapshots/go/cmd/snapshots/BUILD.bazel
++++ b/snapshots/go/cmd/snapshots/BUILD.bazel
+@@ -1,5 +1,26 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++PLATFORMS = [
++    ("linux", "amd64"),
++    ("linux", "arm64"),
++    ("darwin", "amd64"),
++    ("darwin", "arm64"),
++]
++
++[
++    go_binary(
++        name = "snapshots-{goos}-{goarch}".format(
++            goarch = goarch,
++            goos = goos,
++        ),
++        embed = [":snapshots_lib"],
++        goarch = goarch,
++        goos = goos,
++        visibility = ["//visibility:public"],
++    )
++    for (goos, goarch) in PLATFORMS
++]
++
+ go_library(
+     name = "snapshots_lib",
+     srcs = [
+@@ -35,27 +56,6 @@
+     embed = [":snapshots_lib"],
+     visibility = ["//visibility:public"],
+ )
+-
+-PLATFORMS = [
+-    ("linux", "amd64"),
+-    ("linux", "arm64"),
+-    ("darwin", "amd64"),
+-    ("darwin", "arm64"),
+-]
+-
+-[
+-    go_binary(
+-        name = "snapshots-{goos}-{goarch}".format(
+-            goarch = goarch,
+-            goos = goos,
+-        ),
+-        embed = [":snapshots_lib"],
+-        goarch = goarch,
+-        goos = goos,
+-        visibility = ["//visibility:public"],
+-    )
+-    for (goos, goarch) in PLATFORMS
+-]
+ 
+ go_test(
+     name = "snapshots_test",
+--- a/snapshots/go/pkg/cache/BUILD.bazel
++++ b/snapshots/go/pkg/cache/BUILD.bazel
+@@ -24,9 +24,6 @@
+         "cache_test.go",
+         "grpc_client_test.go",
+     ],
+-    data = [
+-        "cache_test.go",  # the test needs a file to read
+-    ],
+     embed = [":cache"],
+     deps = [
+         "@com_github_stretchr_testify//require",
+--- a/snapshots/go/pkg/digester/BUILD.bazel
++++ b/snapshots/go/pkg/digester/BUILD.bazel
+@@ -5,7 +5,5 @@
+     srcs = ["digester.go"],
+     importpath = "github.com/cognitedata/bazel-snapshots/snapshots/go/pkg/digester",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "//snapshots/go/pkg/models",
+-    ],
++    deps = ["//snapshots/go/pkg/models"],
+ )
+--- a/tests/BUILD.bazel
++++ b/tests/BUILD.bazel
+@@ -3,7 +3,6 @@
+ go_test(
+     name = "tests_test",
+     srcs = ["import_snippets_test.go"],
+-    data = ["//:.github/scripts/import_snippets.sh"],
+     deps = [
+         "@com_github_stretchr_testify//assert",
+         "@com_github_stretchr_testify//require",

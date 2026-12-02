@@ -1,0 +1,23 @@
+--- a/pkg/util/uuidx/BUILD.bazel
++++ b/pkg/util/uuidx/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "uuidx",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["range.go"],
+     importpath = "go.atoms.co/splitter/pkg/util/uuidx",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -16,7 +13,7 @@
+ 
+ go_test(
+     name = "uuidx_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["range_test.go"],
+     deps = [
+         ":uuidx",
+         "@co_atoms_go_lib//testing/assertx",

@@ -1,0 +1,13 @@
+--- a/shim/BUILD.bazel
++++ b/shim/BUILD.bazel
+@@ -21,10 +21,7 @@
+ 
+ go_binary(
+     name = "shim",
+-    basename = "redoma-shim",
+     embed = [":shim_lib"],
+-    # Pure Go: one static binary, the runtime image's entrypoint.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+ )
+ 

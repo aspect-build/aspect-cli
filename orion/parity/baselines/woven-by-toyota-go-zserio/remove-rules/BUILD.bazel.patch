@@ -1,0 +1,40 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -32,19 +32,6 @@
+     lint_warnings = ["all"],
+ )
+ 
+-go_library(
+-    name = "go-zserio",
+-    srcs = [
+-        "doc.go",
+-        "iface.go",
+-        "marshal.go",
+-        "packing_context_node.go",
+-    ],
+-    importpath = "github.com/woven-planet/go-zserio",
+-    visibility = ["//visibility:public"],
+-    deps = ["//zstream"],
+-)
+-
+ # This is to ensure that common CLI tools are added to the PATH when using direnv.
+ bazel_env(
+     name = "bazel_env",
+@@ -64,4 +51,17 @@
+         "java": "$(JAVA)",
+         "python": "$(PYTHON3)",
+     },
++)
++
++go_library(
++    name = "go-zserio",
++    srcs = [
++        "doc.go",
++        "iface.go",
++        "marshal.go",
++        "packing_context_node.go",
++    ],
++    importpath = "github.com/woven-planet/go-zserio",
++    visibility = ["//visibility:public"],
++    deps = ["//zstream"],
+ )

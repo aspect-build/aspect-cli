@@ -1,0 +1,18 @@
+--- a/public/BUILD.bazel
++++ b/public/BUILD.bazel
+@@ -36,6 +36,7 @@
+         "parity_test.mjs",
+         "pedersen.js",
+         "pedersen_parity_test.mjs",
++        "petri-colors.js",
+         "petri-sim.js",
+         "petri-solver.js",
+         "petri-view.css",
+@@ -62,7 +63,6 @@
+         "wasm_roundtrip_diag.mjs",
+         "witness-builder.js",
+         "witness_v3_parity.mjs",
+-        "petri-colors.js",
+     ],
+     importpath = "github.com/stackdump/bitwrap-io/public",
+     visibility = ["//visibility:public"],

@@ -5,6 +5,7 @@
 //! cargo run -p orion-parity -- ratchet
 //! cargo run -p orion-parity -- groups [--by suite,shape,kind,attr] [--limit N] [--json]
 //! cargo run -p orion-parity -- settle --case C [--expect-exit-code N]
+//! cargo run -p orion-parity -- tier2 fetch|cases|settle|run|ratchet [--repo ID] [--size tiny,small]
 //! ```
 //!
 //! `run` scores with the engine `--engine` names, else `ORION_PARITY_ENGINE`, else
@@ -34,6 +35,7 @@ use orion_parity::groups;
 use orion_parity::repos::Repos;
 use orion_parity::runner::{self, Results, Status};
 use orion_parity::scoreboard::{self, Scoreboard};
+use orion_parity::tier2;
 
 #[derive(Parser)]
 #[command(name = "orion-parity", about = "Orion parity harness")]
@@ -42,8 +44,8 @@ struct Cli {
     #[arg(long, global = true, default_value_os_t = default_parity_dir())]
     parity_dir: PathBuf,
     /// The results file `run` writes and `ratchet` and `groups` read.
-    #[arg(long, global = true, default_value_os_t = default_results())]
-    results: PathBuf,
+    #[arg(long, global = true)]
+    results: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -79,6 +81,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Tier 2: open-source repositories pinned by commit. Its `run` writes
+    /// `target/orion-parity/tier2.json` unless `--results` is given.
+    Tier2 {
+        #[command(subcommand)]
+        command: tier2::cli::Command,
+    },
 }
 
 #[derive(clap::Args)]
@@ -109,8 +117,8 @@ fn default_parity_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../orion/parity")
 }
 
-fn default_results() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/orion-parity/results.json")
+fn target_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/orion-parity")
 }
 
 fn main() -> ExitCode {
@@ -125,16 +133,25 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
+    if let Command::Tier2 { command } = cli.command {
+        let results = cli
+            .results
+            .unwrap_or_else(|| tier2::cli::default_results(&target_dir()));
+        return tier2::cli::dispatch(&cli.parity_dir, &results, command);
+    }
+    let results_path = cli
+        .results
+        .unwrap_or_else(|| target_dir().join("results.json"));
     match cli.command {
-        Command::Run(args) => run(&cli.parity_dir, &cli.results, &args),
+        Command::Run(args) => run(&cli.parity_dir, &results_path, &args),
         Command::Settle {
             case,
             expect_exit_code,
         } => settle(&cli.parity_dir, &case, expect_exit_code),
-        Command::Ratchet => ratchet(&cli.parity_dir, &cli.results),
+        Command::Ratchet => ratchet(&cli.parity_dir, &results_path),
         Command::Groups { by, limit, json } => {
             let dims = groups::parse_dims(&by)?;
-            let results = Results::load(&cli.results)?;
+            let results = Results::load(&results_path)?;
             let mut ranked = groups::group(&results.cases, &dims);
             let corpus = Corpus::load(&cli.parity_dir.join("corpus.json"))?;
             groups::annotate(&mut ranked, &corpus);
@@ -148,6 +165,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Tier2 { .. } => unreachable!("handled above"),
     }
 }
 
@@ -161,7 +179,7 @@ fn run(
     let corpus = Corpus::load(&parity_dir.join("corpus.json"))?;
     if let Some(repos) = Repos::load_if_present(&parity_dir.join("repos.json"))? {
         eprintln!(
-            "repos.json: {} tier-2 repositories (case generation not implemented yet)",
+            "repos.json: {} tier-2 repositories (run them with `tier2 run`)",
             repos.repos.len()
         );
     }

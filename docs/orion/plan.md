@@ -589,7 +589,11 @@ its checked-in BUILD files are the expected output. No reference build is needed
   - It prefers repos whose `MODULE.bazel` already pins generator versions near the
     reference versions.
 - **Housekeeping.**
-  - Repos are cloned shallowly into a local cache.
+  - `orion-parity tier2 fetch` fetches each pinned commit once (`git init`,
+    `git fetch --depth 1 <sha>`, detached checkout, verified by `HEAD`) into
+    `${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-corpus/<id>/<commit>/`, read-only
+    after the fetch. Every case works in its own copy, cloned file by file
+    (`clonefile` on APFS, `copy_file_range` reflinks on Linux).
   - A tagged slice is held out: fixing agents see only pass or fail for it.
 
 **Cases generated from each repo.** A no-op run alone is a weak test, since a generator
@@ -607,6 +611,31 @@ Orion to put it back.
 Directives and hand-written rules are inputs the generator reads, so they are never
 removed.
 
+How the cases are built (`orion-parity tier2 cases`, recipes in
+`orion/parity/tier2/cases.json`):
+
+- **Generated kinds.** `orion/parity/tier2/kinds.json` lists the kinds each reference
+  binary generates per language, with their `KindInfo` attribute sets, evaluated from
+  each language's `Kinds()` at the pinned commits by `orion/parity/tier2/kinds/gen.sh`.
+  Inherited `map_kind` and `alias_kind` directives map other kinds onto them.
+- **Hand-written rules** are found by a probe: one reference run on the repo with every
+  generated-kind rule removed. A rule that does not come back (by path, kind and name)
+  is one the reference does not generate, and no mutation touches it.
+- **Edits** go through `bazel-starlark` and print without rewriting, so the rest of the
+  file keeps its layout. Whole-line comments of a removed rule stay in its place; in a
+  blanked list, entries with a comment stay.
+- **Sampling.** Each per-file mutation samples at most the repo's budget of eligible
+  files: 20 for tiny repos, 8 small, 5 medium, 3 large. The sample is a seeded shuffle
+  of the sorted eligible files (seed, repo id, mutation), so `tier2 cases --full`
+  reproduces the whole per-file set from the same manifest.
+- **The generator invocation** is the repo's own: `orion/parity/tier2/invocations.json`
+  transcribes the target and the `--` arguments of its CI command; the rule's
+  attributes, its languages and Bzlmod come from the repo's BUILD and `MODULE.bazel`
+  files, and the arguments are assembled as bazel-gazelle's runner script does, with
+  every `-mode` dropped so the run fixes in place.
+- Each case records a digest of its mutated files, so a change in how a recipe
+  applies shows up as a stale case rather than a silently different input.
+
 **Settling expected output, once per case.** When the harness creates a case, it runs
 the pinned reference binary directly on the mutated tree, without building anything in
 the repo. Generator inputs come from the repo itself: `go.mod`, `gazelle_python.yaml`,
@@ -619,6 +648,14 @@ the pnpm lockfile, and gazelle_cc's built-in index.
 
 After that the case never runs the reference again. The loop's inner iterations only run
 Orion, so every tier-2 case is fast and runs locally.
+
+Settling is `orion-parity tier2 settle`, which records `"expected": "checked-in"` or the
+baseline's path (`orion/parity/baselines/<case id>.patch`) per case, and prints the
+restore rate per repo and mutation. The one input the repo cannot supply by itself is
+what Bazel computes from it: under Bzlmod, bazel-gazelle's runner passes `-bzlmod` and
+`-repo_config` naming the configuration the `go_deps` extension writes from `go.mod`.
+The harness writes the same `# gazelle:repository` directives from the `go.mod` or
+`go.work` that `MODULE.bazel` names, beside each case's tree.
 
 **Tier 3: differential fuzzing.**
 
@@ -725,13 +762,15 @@ Workflows runners, skip the `orion` head branch:
   - the performance comparison.
 
   GitHub only runs `schedule` triggers from workflow files on the default branch, so
-  the GitHub nightly is one small workflow on `main` that checks out `orion` and runs
-  its nightly script. It lands on `main` once the tier-2 runner exists.
+  the GitHub nightly is one small workflow on `main` (drafted as
+  `orion/ci/nightly-main.yaml`) that checks out `orion` and runs `orion/nightly.sh`.
 - **Tier-2 repos** are never committed. A run fetches each pinned commit once
   (`git fetch --depth 1`) into a cache outside the repo, clones it per case, applies the
   case's recipe from the manifest, and compares with the checked-in files plus any
-  baseline patch. The `orion` PR job runs the tiny and small repos, with the repo cache
-  in the GitHub Actions cache keyed on `repos.json`.
+  baseline patch. The `orion` PR job runs the tiny and small repos that are not held
+  out (`orion/tier2.sh --size tiny,small --no-holdout`), with the repo cache in the
+  GitHub Actions cache keyed on `repos.json`; results go to
+  `orion/parity/tier2/scoreboard.json` under the same ratchet as tier 1.
 - **Before merging to `main`:**
   - restore full CI;
   - run a final critical review;

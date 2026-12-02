@@ -1,0 +1,35 @@
+--- a/3rd_party/llvm-project/x.x/compiler-rt/BUILD.bazel
++++ b/3rd_party/llvm-project/x.x/compiler-rt/BUILD.bazel
+@@ -6,12 +6,18 @@
+ ])
+ 
+ bzl_library(
++    name = "filter_builtin_sources",
++    srcs = ["filter_builtin_sources.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "targets",
+     srcs = ["targets.bzl"],
+     visibility = ["//visibility:public"],
+     deps = [
+         "@bazel_lib//lib:copy_file",
+-        "@rules_cc//cc:core_rules",
++        "@rules_cc//cc:cc_library",
+     ],
+ )
+ 
+@@ -22,11 +28,6 @@
+     deps = [
+         "@bazel_skylib//rules:diff_test",
+         "@bazel_skylib//rules:write_file",
++        "@llvm-project//:vars",
+     ],
+-)
+-
+-bzl_library(
+-    name = "filter_builtin_sources",
+-    srcs = ["filter_builtin_sources.bzl"],
+-    visibility = ["//visibility:public"],
+ )

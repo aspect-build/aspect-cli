@@ -1,0 +1,10 @@
+--- a/internal/teststorage/BUILD.bazel
++++ b/internal/teststorage/BUILD.bazel
+@@ -2,7 +2,6 @@
+ 
+ go_library(
+     name = "teststorage",
+-    testonly = True,
+     srcs = ["storage.go"],
+     importpath = "github.com/deepinthebuild/bushel/internal/teststorage",
+     visibility = ["//:__subpackages__"],

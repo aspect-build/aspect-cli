@@ -1,0 +1,197 @@
+//! The `tier2` subcommand of `orion-parity`.
+//!
+//! ```text
+//! orion-parity tier2 fetch  [SELECTION]
+//! orion-parity tier2 cases  [SELECTION] [--full]
+//! orion-parity tier2 settle [SELECTION] [--resettle] [--dry-run] [--no-inputs] [--report FILE]
+//! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard]
+//! orion-parity tier2 ratchet
+//! ```
+//!
+//! SELECTION is `--repo ID` (repeatable), `--size tiny,small,...` and
+//! `--no-holdout`. `run` writes its results to `target/orion-parity/tier2.json`
+//! by default (the global `--results` flag overrides it), which `ratchet` and the
+//! top-level `groups` read.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::Result;
+use clap::{Args, Subcommand};
+
+use super::{Selection, fetch};
+use crate::engine;
+use crate::repos::Repos;
+
+#[derive(Args, Debug, Clone)]
+pub struct SelectionArgs {
+    /// Only this repository. Repeatable.
+    #[arg(long = "repo")]
+    repos: Vec<String>,
+    /// Only repositories of these size classes: tiny, small, medium, large.
+    #[arg(long = "size", value_delimiter = ',')]
+    sizes: Vec<String>,
+    /// Leave out held-out repositories.
+    #[arg(long)]
+    no_holdout: bool,
+    /// Worker threads; defaults to the available parallelism.
+    #[arg(long)]
+    jobs: Option<usize>,
+}
+
+impl SelectionArgs {
+    fn selection(&self) -> Selection {
+        Selection {
+            repos: self.repos.clone(),
+            sizes: self.sizes.clone(),
+            exclude_holdout: self.no_holdout,
+        }
+    }
+
+    fn jobs(&self) -> usize {
+        self.jobs
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+    }
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum Command {
+    /// Fetch the selected repositories into the cache at their pinned commits.
+    Fetch {
+        #[command(flatten)]
+        sel: SelectionArgs,
+    },
+    /// Write the selected repositories' case recipes into tier2/cases.json: probe
+    /// which rules the reference generates, then sample each mutation kind.
+    Cases {
+        #[command(flatten)]
+        sel: SelectionArgs,
+        /// Print every eligible case instead of the budgeted sample, without
+        /// writing cases.json.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Run the pinned reference once per case and record the expected output:
+    /// the checked-in files, or a baseline patch.
+    Settle {
+        #[command(flatten)]
+        sel: SelectionArgs,
+        /// Also write the per-repository restore rates as JSON here.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Settle every selected case again, not only the unsettled ones.
+        #[arg(long)]
+        resettle: bool,
+        /// Run the reference on every selected case and report the restore
+        /// rates, without writing cases.json or baselines.
+        #[arg(long)]
+        dry_run: bool,
+        /// Run the reference without the supplied generator inputs (the Go
+        /// repository configuration), to measure what they change.
+        #[arg(long)]
+        no_inputs: bool,
+    },
+    /// Run the selected cases with an engine and write the results file.
+    Run {
+        #[command(flatten)]
+        sel: SelectionArgs,
+        /// The engine to score; defaults to `ORION_PARITY_ENGINE`, else the
+        /// branch's default engine, as for tier 1.
+        #[arg(long, default_value_t = engine::default_name(), value_parser = clap::builder::PossibleValuesParser::new(engine::NAMES))]
+        engine: String,
+        /// Record the results in tier2/scoreboard.json. Refused if a recorded pass
+        /// fails.
+        #[arg(long)]
+        update_scoreboard: bool,
+    },
+    /// Fail if a case tier2/scoreboard.json records as passing did not pass in the
+    /// last run, or if an unfiltered run and the scoreboard disagree on the cases.
+    Ratchet,
+}
+
+/// The default results file of `tier2 run`.
+pub fn default_results(target_dir: &Path) -> PathBuf {
+    target_dir.join("tier2.json")
+}
+
+pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<ExitCode> {
+    let repos = Repos::load_if_present(&parity_dir.join("repos.json"))?
+        .ok_or_else(|| anyhow::anyhow!("{}/repos.json does not exist", parity_dir.display()))?;
+    match command {
+        Command::Fetch { sel } => fetch_all(&repos, &sel),
+        Command::Cases { sel, full } => {
+            super::cases::command(parity_dir, &repos, &sel.selection(), sel.jobs(), full)
+        }
+        Command::Settle {
+            sel,
+            report,
+            resettle,
+            dry_run,
+            no_inputs,
+        } => super::settle::command(
+            parity_dir,
+            &repos,
+            &sel.selection(),
+            sel.jobs(),
+            &super::settle::Options {
+                resettle,
+                dry_run,
+                no_inputs,
+                report,
+            },
+        ),
+        Command::Run {
+            sel,
+            engine,
+            update_scoreboard,
+        } => super::run::command(
+            parity_dir,
+            results,
+            &repos,
+            &sel.selection(),
+            sel.jobs(),
+            &engine,
+            update_scoreboard,
+        ),
+        Command::Ratchet => super::run::ratchet(parity_dir, results),
+    }
+}
+
+fn fetch_all(repos: &Repos, sel: &SelectionArgs) -> Result<ExitCode> {
+    let cache = fetch::cache_root()?;
+    let selected = sel.selection().apply(&repos.repos)?;
+    let start = std::time::Instant::now();
+    let results = super::parallel(&selected, sel.jobs().min(8), |r| fetch::fetch(&cache, r));
+    let mut failed = 0;
+    let mut fetched = 0;
+    for (r, res) in selected.iter().zip(&results) {
+        match res {
+            Ok(f) => {
+                fetched += usize::from(f.fetched);
+                let size = fetch::tree_size(&f.dir).unwrap_or(0);
+                println!(
+                    "{:<40} {:>8} {:>7.1}s {:>8.1} MB",
+                    r.id,
+                    if f.fetched { "fetched" } else { "cached" },
+                    f.millis as f64 / 1000.0,
+                    size as f64 / 1e6
+                );
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("{}: {e:#}", r.id);
+            }
+        }
+    }
+    println!(
+        "{} repositories ({fetched} fetched) in {:.1}s; cache {}",
+        selected.len(),
+        start.elapsed().as_secs_f64(),
+        cache.display()
+    );
+    Ok(if failed > 0 {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    })
+}

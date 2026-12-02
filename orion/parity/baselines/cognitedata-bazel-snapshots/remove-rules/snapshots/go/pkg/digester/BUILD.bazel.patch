@@ -1,0 +1,11 @@
+--- a/snapshots/go/pkg/digester/BUILD.bazel
++++ b/snapshots/go/pkg/digester/BUILD.bazel
+@@ -5,7 +5,5 @@
+     srcs = ["digester.go"],
+     importpath = "github.com/cognitedata/bazel-snapshots/snapshots/go/pkg/digester",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "//snapshots/go/pkg/models",
+-    ],
++    deps = ["//snapshots/go/pkg/models"],
+ )

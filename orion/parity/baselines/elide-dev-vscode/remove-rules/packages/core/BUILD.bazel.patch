@@ -1,0 +1,70 @@
+--- a/packages/core/BUILD.bazel
++++ b/packages/core/BUILD.bazel
+@@ -6,6 +6,19 @@
+ # Tests run under Bun (`bun:test`) from their sources and, as before, are not part of the tsc project.
+ # gazelle:exclude test
+ 
++bun_test(
++    name = "test",
++    size = "small",
++    srcs = glob(["test/**/*.test.ts"]),
++    data = glob(
++        [
++            "src/**/*.ts",
++            "test/**",
++        ],
++        exclude = ["test/**/*.test.ts"],
++    ),
++)
++
+ npm_link_all_packages(name = "node_modules")
+ 
+ ts_project(
+@@ -55,32 +68,6 @@
+     deps = [":node_modules/@types/node"],
+ )
+ 
+-ts_config(
+-    name = "tsconfig",
+-    src = "tsconfig.json",
+-    visibility = [
+-        ":__subpackages__",
+-        "//packages/vscode:__pkg__",  # packages/vscode/tsconfig.json references this project
+-    ],
+-    deps = [
+-        ":package.json",
+-        "//:tsconfig_base",
+-    ],
+-)
+-
+-bun_test(
+-    name = "test",
+-    size = "small",
+-    srcs = glob(["test/**/*.test.ts"]),
+-    data = glob(
+-        [
+-            "src/**/*.ts",
+-            "test/**",
+-        ],
+-        exclude = ["test/**/*.test.ts"],
+-    ),
+-)
+-
+ js_library(
+     name = "pkg",
+     srcs = [
+@@ -89,4 +76,14 @@
+     ],
+     visibility = ["//:__pkg__"],
+     deps = [":core"],
++)
++
++ts_config(
++    name = "tsconfig",
++    src = "tsconfig.json",
++    visibility = [":__subpackages__"],
++    deps = [
++        ":package.json",
++        "//:tsconfig_base",
++    ],
+ )

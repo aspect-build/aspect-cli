@@ -1,0 +1,282 @@
+//! `tier2 run` and `tier2 ratchet`: score an engine on the settled tier-2 cases.
+//!
+//! Each case runs in its own copy of the pinned checkout with its mutation
+//! applied, and passes when the engine's exit code is the settled one and every
+//! BUILD file in the tree equals the expected one byte for byte: the checked-in
+//! file, or the baseline patch's. Results use the tier-1 result format
+//! ([`crate::runner::Results`]), with the repository id as the suite, so the
+//! top-level `groups` reads them. A held-out repository's cases report only
+//! pass or fail: no mismatches and no directives.
+//!
+//! The scoreboard is `tier2/scoreboard.json`, held by the same ratchet as tier 1.
+//! A case that cannot run (an unsettled case, a stale recipe, a missing
+//! checkout) is an `error` result.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use anyhow::{Context as _, Result, bail};
+
+use super::case::{self, RepoTree};
+use super::fetch;
+use super::kinds::KindsTable;
+use super::manifest::{CaseRecipe, Manifest, RepoCases};
+use super::{Selection, tier2_dir};
+use crate::engine::{self, Engine};
+use crate::repos::Repos;
+use crate::runner::{CaseResult, Results, Status};
+use crate::scoreboard::{self, Scoreboard};
+
+#[allow(clippy::too_many_arguments)]
+pub fn command(
+    parity_dir: &Path,
+    results_path: &Path,
+    repos: &Repos,
+    sel: &Selection,
+    jobs: usize,
+    engine_name: &str,
+    update_scoreboard: bool,
+) -> Result<ExitCode> {
+    let start = Instant::now();
+    let dir = tier2_dir(parity_dir);
+    let manifest = Manifest::load(&dir.join("cases.json"))?;
+    let kinds = KindsTable::load(&dir.join("kinds.json"))?;
+    let selected = sel.apply(&repos.repos)?;
+    let engine = engine::by_name(engine_name, parity_dir)?;
+    let cache = fetch::cache_root()?;
+
+    struct Repo<'a> {
+        rc: &'a RepoCases,
+        holdout: bool,
+        tree: Result<RepoTree>,
+    }
+    let mut loaded = Vec::new();
+    for repo in &selected {
+        let Some(rc) = manifest.repo(&repo.id) else {
+            bail!("{} has no cases; run `tier2 cases` first", repo.id);
+        };
+        let tree = (|| {
+            if rc.commit != repo.commit {
+                bail!(
+                    "cases.json is for {}, repos.json pins {}",
+                    rc.commit,
+                    repo.commit
+                );
+            }
+            let pristine = fetch::repo_dir(&cache, repo);
+            fetch::verify(&pristine, &repo.commit).context("run `tier2 fetch` first")?;
+            RepoTree::load(
+                pristine,
+                &repo.url,
+                kinds.generated(&rc.reference, &rc.languages)?,
+                rc.hand_written.iter().cloned().collect(),
+                rc.repo_config,
+            )
+        })();
+        loaded.push(Repo {
+            rc,
+            holdout: repo.holdout,
+            tree,
+        });
+    }
+    let work: Vec<(usize, usize)> = loaded
+        .iter()
+        .enumerate()
+        .flat_map(|(r, repo)| (0..repo.rc.cases.len()).map(move |c| (r, c)))
+        .collect();
+    let mut cases = super::parallel(&work, jobs, |&(r, c)| {
+        let repo = &loaded[r];
+        let mut res = run_case(
+            engine.as_ref(),
+            parity_dir,
+            repo.rc,
+            repo.tree.as_ref(),
+            &repo.rc.cases[c],
+        );
+        if repo.holdout {
+            res.mismatches.clear();
+            res.directives.clear();
+        }
+        res
+    });
+    cases.sort_by(|a, b| a.id.cmp(&b.id));
+    let results = Results {
+        engine: engine.name().to_string(),
+        filtered: sel.filtered(),
+        cases,
+    };
+    results.save(results_path)?;
+
+    let mut per_repo: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
+    let columns = [Status::Pass, Status::Fail, Status::Error, Status::Skip];
+    for c in &results.cases {
+        per_repo.entry(c.suite.as_str()).or_default()
+            [columns.iter().position(|s| *s == c.status).expect("listed")] += 1;
+    }
+    println!(
+        "{:<40} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "repository", "cases", "pass", "fail", "error", "skip"
+    );
+    let mut total = [0usize; 4];
+    for (id, n) in &per_repo {
+        println!(
+            "{:<40} {:>6} {:>6} {:>6} {:>6} {:>6}",
+            id,
+            n.iter().sum::<usize>(),
+            n[0],
+            n[1],
+            n[2],
+            n[3]
+        );
+        for i in 0..4 {
+            total[i] += n[i];
+        }
+    }
+    let all: usize = total.iter().sum();
+    println!(
+        "{:.1}% of {all} tier-2 cases passing with engine {:?} in {:.1}s; results in {}",
+        100.0 * total[0] as f64 / all.max(1) as f64,
+        results.engine,
+        start.elapsed().as_secs_f64(),
+        results_path.display()
+    );
+    for c in results.cases.iter().filter(|c| c.status == Status::Error) {
+        eprintln!("error: {}: {}", c.id, c.error.as_deref().unwrap_or(""));
+    }
+    if total[2] > 0 {
+        bail!("{} cases could not be run", total[2]);
+    }
+    if update_scoreboard {
+        let path = dir.join("scoreboard.json");
+        let board = Scoreboard::load(&path)?;
+        match scoreboard::update(&board, &results) {
+            Ok(next) => {
+                next.save(&path)?;
+                println!(
+                    "tier2/scoreboard.json: {} of {} cases passing",
+                    next.passing(),
+                    next.cases.len()
+                );
+            }
+            Err(regressions) => {
+                for id in &regressions {
+                    eprintln!("regression: {id}");
+                }
+                bail!(
+                    "not updating tier2/scoreboard.json: {} recorded passes now fail",
+                    regressions.len()
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_case(
+    engine: &dyn Engine,
+    parity_dir: &Path,
+    rc: &RepoCases,
+    tree: Result<&RepoTree, &anyhow::Error>,
+    cr: &CaseRecipe,
+) -> CaseResult {
+    let start = Instant::now();
+    let mut result = CaseResult {
+        id: cr.id.clone(),
+        suite: rc.id.clone(),
+        languages: rc.languages.clone(),
+        reference: rc.reference.clone(),
+        status: Status::Error,
+        mismatches: Vec::new(),
+        stdout_match: None,
+        stderr_match: None,
+        directives: Vec::new(),
+        error: None,
+        millis: 0,
+    };
+    let outcome = (|| -> Result<()> {
+        let tree = tree.map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let Some(expected) = cr.expected.as_deref() else {
+            bail!("not settled; run `tier2 settle`");
+        };
+        let changes = tree.mutate(cr.mutation, cr.path.as_deref())?;
+        if case::digest(&changes) != cr.input {
+            bail!(
+                "the recipe no longer produces its recorded input; re-run `tier2 cases` and `tier2 settle`"
+            );
+        }
+        // Mutations never remove a directive, so the checkout's are the case's.
+        let directives: BTreeSet<&String> = tree.scan.iter().flat_map(|f| &f.directives).collect();
+        result.directives = directives.into_iter().cloned().collect();
+        if let Some(reason) = case::skip_reason(engine, rc) {
+            result.status = Status::Skip;
+            result.error = Some(reason);
+            return Ok(());
+        }
+        let want = case::expected(tree, parity_dir, expected)?;
+        let m = case::materialize(tree, &changes)?;
+        let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            case::run_engine(engine, rc, &m.root)
+        })) {
+            Ok(out) => out,
+            Err(_) => {
+                result.status = Status::Fail;
+                result.mismatches = vec![crate::compare::Mismatch {
+                    shape: crate::compare::Shape::Panic,
+                    path: None,
+                    kind: None,
+                    attr: None,
+                }];
+                return Ok(());
+            }
+        };
+        let got = super::tree::build_files(&m.root)?;
+        result.mismatches = case::compare(&want, &got, cr.exit_code, out.exit_code);
+        result.status = if result.mismatches.is_empty() {
+            Status::Pass
+        } else {
+            Status::Fail
+        };
+        Ok(())
+    })();
+    if let Err(e) = outcome {
+        result.status = Status::Error;
+        result.error = Some(format!("{e:#}"));
+    }
+    result.millis = start.elapsed().as_millis() as u64;
+    result
+}
+
+pub fn ratchet(parity_dir: &Path, results_path: &Path) -> Result<ExitCode> {
+    let path = tier2_dir(parity_dir).join("scoreboard.json");
+    if !path.exists() {
+        bail!(
+            "{} does not exist; create it with `tier2 run --update-scoreboard`",
+            path.display()
+        );
+    }
+    let board = Scoreboard::load(&path)?;
+    let results = Results::load(results_path)?;
+    let r = scoreboard::ratchet(&board, &results);
+    for id in &r.regressions {
+        eprintln!("regression: {id} is recorded as passing but did not pass");
+    }
+    for id in &r.unrecorded {
+        eprintln!("unrecorded: {id} ran but is not in tier2/scoreboard.json");
+    }
+    for id in &r.missing {
+        eprintln!("missing: {id} is in tier2/scoreboard.json but did not run");
+    }
+    if r.ok() {
+        println!(
+            "tier-2 ratchet: ok ({} of {} recorded cases passing)",
+            board.passing(),
+            board.cases.len()
+        );
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("tier-2 ratchet: failed");
+        Ok(ExitCode::from(1))
+    }
+}

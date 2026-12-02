@@ -1,0 +1,19 @@
+--- a/bazel/stamp/BUILD.bazel
++++ b/bazel/stamp/BUILD.bazel
+@@ -2,16 +2,5 @@
+ 
+ go_test(
+     name = "stamp_test",
+-    size = "small",
+     srcs = ["stamp_test.go"],
+-    # Read by relative path rather than imported, so Gazelle cannot infer these.
+-    # keep
+-    data = [
+-        "//:.bazelrc",
+-        "//:BUILD.bazel",
+-        "//:main.go",
+-        "//bazel:workspace_status.sh",
+-        "//bazel/image:defs.bzl",
+-        "//engine:BUILD",
+-    ],
+ )

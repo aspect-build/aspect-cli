@@ -1,0 +1,54 @@
+--- a/api/redoma/relay/v1/BUILD.bazel
++++ b/api/redoma/relay/v1/BUILD.bazel
+@@ -3,6 +3,21 @@
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ load("//bazel:protoc.bzl", "resolved_protoc")
+ 
++# relay.proto's descriptors with their comments (proto_library's own
++# descriptor set has none): //api/redoma/relay/v1:relay_test checks from it
++# that every element is documented.
++genrule(
++    name = "relay_source_info",
++    srcs = ["relay.proto"],
++    outs = ["relay_source_info.binpb"],
++    cmd = "$(execpath :protoc) --include_source_info --descriptor_set_out=$@ --proto_path=api $(execpath relay.proto)",
++    tools = [":protoc"],
++)
++
++# The protoc proto_library runs (the prebuilt one, .bazelrc), not
++# @protobuf//:protoc, which is always built from source.
++resolved_protoc(name = "protoc")
++
+ proto_library(
+     name = "relayv1_proto",
+     srcs = ["relay.proto"],
+@@ -34,9 +49,7 @@
+         "doc_test.go",
+         "wire_test.go",
+     ],
+-    data = glob(["testdata/**"]) + [
+-        ":relay_source_info",  # keep
+-    ],
++    data = glob(["testdata/**"]),
+     deps = [
+         ":relay",
+         "@org_golang_google_protobuf//proto",
+@@ -45,18 +58,3 @@
+         "@org_golang_google_protobuf//types/descriptorpb",
+     ],
+ )
+-
+-# relay.proto's descriptors with their comments (proto_library's own
+-# descriptor set has none): //api/redoma/relay/v1:relay_test checks from it
+-# that every element is documented.
+-genrule(
+-    name = "relay_source_info",
+-    srcs = ["relay.proto"],
+-    outs = ["relay_source_info.binpb"],
+-    cmd = "$(execpath :protoc) --include_source_info --descriptor_set_out=$@ --proto_path=api $(execpath relay.proto)",
+-    tools = [":protoc"],
+-)
+-
+-# The protoc proto_library runs (the prebuilt one, .bazelrc), not
+-# @protobuf//:protoc, which is always built from source.
+-resolved_protoc(name = "protoc")

@@ -1,0 +1,14 @@
+--- a/pkg/testing/model/BUILD.bazel
++++ b/pkg/testing/model/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "model",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["ownership.go"],
+     importpath = "go.atoms.co/splitter/pkg/testing/model",
+     visibility = ["//visibility:public"],
+     deps = [

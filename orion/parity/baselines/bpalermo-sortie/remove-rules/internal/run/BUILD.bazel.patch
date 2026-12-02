@@ -1,0 +1,10 @@
+--- a/internal/run/BUILD.bazel
++++ b/internal/run/BUILD.bazel
+@@ -22,7 +22,6 @@
+ 
+ go_test(
+     name = "run_test",
+-    size = "small",
+     srcs = [
+         "cap_test.go",
+         "deadline_internal_test.go",

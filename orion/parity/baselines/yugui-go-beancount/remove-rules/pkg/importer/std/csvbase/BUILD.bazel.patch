@@ -1,0 +1,10 @@
+--- a/pkg/importer/std/csvbase/BUILD.bazel
++++ b/pkg/importer/std/csvbase/BUILD.bazel
+@@ -36,7 +36,6 @@
+         "steps_test.go",
+     ],
+     embed = [":csvbase"],
+-    race = "on",
+     deps = [
+         "//pkg/core/ast",
+         "//pkg/importer",

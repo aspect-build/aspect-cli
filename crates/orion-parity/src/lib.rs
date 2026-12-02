@@ -22,6 +22,8 @@
 //!   on the inputs and writes it ([`settle`]).
 //! - `corpus.json`: every case ([`corpus`]).
 //! - `repos.json`: the tier-2 repository manifest ([`repos`]), when present.
+//! - `tier2/` and `baselines/`: the tier-2 kinds table, invocations, case recipes,
+//!   scoreboard and baseline patches ([`tier2`]).
 //! - `scoreboard.json`: pass or fail per case ([`scoreboard`]).
 //! - `schema/`: JSON schemas of `corpus.json` and `repos.json`.
 //!
@@ -86,8 +88,9 @@
 //! ```
 //!
 //! `evidence` comes from the GitHub checks API, and `check_conclusion` must be
-//! `success`. The harness validates the manifest on every run; generating tier-2
-//! cases from it is not implemented yet.
+//! `success`. The harness validates the manifest on every run; [`tier2`] fetches
+//! the repositories, builds their cases, settles them and runs them
+//! (`orion-parity tier2 ...`).
 //!
 //! # Gates, scoreboard and ratchet
 //!
@@ -109,3 +112,4 @@ pub mod repos;
 pub mod runner;
 pub mod scoreboard;
 pub mod settle;
+pub mod tier2;

@@ -1,0 +1,11 @@
+--- a/python/temporal_agent_kit/ai_sdks/openai_agents/BUILD.bazel
++++ b/python/temporal_agent_kit/ai_sdks/openai_agents/BUILD.bazel
+@@ -24,7 +24,7 @@
+         "workflow.py",
+     ],
+     imports = ["../../.."],
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//python:__subpackages__"],
+     deps = [
+         "//bazel/excluded:temporal_nexus_mcp",
+         "//python/temporal_agent_kit:agent_workflow",

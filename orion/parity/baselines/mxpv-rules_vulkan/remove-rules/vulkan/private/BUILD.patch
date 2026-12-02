@@ -1,0 +1,72 @@
+--- a/vulkan/private/BUILD
++++ b/vulkan/private/BUILD
+@@ -9,14 +9,9 @@
+ )
+ 
+ bzl_library(
+-    name = "install",
+-    srcs = ["install.bzl"],
++    name = "common",
++    srcs = ["common.bzl"],
+     visibility = ["//vulkan:__subpackages__"],
+-    deps = [
+-        ":bzl_lib",
+-        ":resolve",
+-        "@aspect_bazel_lib//lib:repo_utils",
+-    ],
+ )
+ 
+ bzl_library(
+@@ -42,13 +37,30 @@
+ )
+ 
+ bzl_library(
++    name = "install",
++    srcs = ["install.bzl"],
++    visibility = ["//vulkan:__subpackages__"],
++    deps = [
++        ":resolve",
++        "@aspect_bazel_lib//lib:repo_utils",
++    ],
++)
++
++bzl_library(
++    name = "resolve",
++    srcs = ["resolve.bzl"],
++    visibility = ["//vulkan:__subpackages__"],
++    deps = ["@aspect_bazel_lib//lib:repo_utils"],
++)
++
++bzl_library(
+     name = "shader_group",
+     srcs = ["shader_group.bzl"],
+     visibility = ["//vulkan:__subpackages__"],
+     deps = [
+         "//vulkan:providers",
+         "@bazel_skylib//lib:paths",
+-        "@rules_pkg//pkg:providers.bzl",
++        "@rules_pkg//pkg:providers",
+     ],
+ )
+ 
+@@ -68,20 +80,4 @@
+     srcs = ["spirv_cross.bzl"],
+     visibility = ["//vulkan:__subpackages__"],
+     deps = ["//vulkan:providers"],
+-)
+-
+-bzl_library(
+-    name = "resolve",
+-    srcs = ["resolve.bzl"],
+-    visibility = ["//vulkan:__subpackages__"],
+-    deps = [
+-        ":bzl_lib",
+-        "@aspect_bazel_lib//lib:repo_utils",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "common",
+-    srcs = ["common.bzl"],
+-    visibility = ["//vulkan:__subpackages__"],
+ )

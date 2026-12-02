@@ -1,0 +1,283 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -13,8 +13,6 @@
+ load("@aspect_rules_ts//ts:defs.bzl", "ts_config")
+ load("@npm//:defs.bzl", "npm_link_all_packages")
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+ # Extended by each package's tsconfig.json; Gazelle resolves the `extends` to this target.
+ ts_config(
+     name = "tsconfig_base",
+@@ -28,3 +26,5 @@
+     languages = ["js"],
+     with_check = True,
+ )
++
++npm_link_all_packages(name = "node_modules")
+--- a/packages/core/BUILD.bazel
++++ b/packages/core/BUILD.bazel
+@@ -6,6 +6,19 @@
+ # Tests run under Bun (`bun:test`) from their sources and, as before, are not part of the tsc project.
+ # gazelle:exclude test
+ 
++bun_test(
++    name = "test",
++    size = "small",
++    srcs = glob(["test/**/*.test.ts"]),
++    data = glob(
++        [
++            "src/**/*.ts",
++            "test/**",
++        ],
++        exclude = ["test/**/*.test.ts"],
++    ),
++)
++
+ npm_link_all_packages(name = "node_modules")
+ 
+ ts_project(
+@@ -55,32 +68,6 @@
+     deps = [":node_modules/@types/node"],
+ )
+ 
+-ts_config(
+-    name = "tsconfig",
+-    src = "tsconfig.json",
+-    visibility = [
+-        ":__subpackages__",
+-        "//packages/vscode:__pkg__",  # packages/vscode/tsconfig.json references this project
+-    ],
+-    deps = [
+-        ":package.json",
+-        "//:tsconfig_base",
+-    ],
+-)
+-
+-bun_test(
+-    name = "test",
+-    size = "small",
+-    srcs = glob(["test/**/*.test.ts"]),
+-    data = glob(
+-        [
+-            "src/**/*.ts",
+-            "test/**",
+-        ],
+-        exclude = ["test/**/*.test.ts"],
+-    ),
+-)
+-
+ js_library(
+     name = "pkg",
+     srcs = [
+@@ -89,4 +76,14 @@
+     ],
+     visibility = ["//:__pkg__"],
+     deps = [":core"],
++)
++
++ts_config(
++    name = "tsconfig",
++    src = "tsconfig.json",
++    visibility = [":__subpackages__"],
++    deps = [
++        ":package.json",
++        "//:tsconfig_base",
++    ],
+ )
+--- a/packages/vscode/BUILD.bazel
++++ b/packages/vscode/BUILD.bazel
+@@ -11,97 +11,6 @@
+ # gazelle:exclude package-vsix.cjs
+ # gazelle:exclude test
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+-ts_project(
+-    name = "vscode",
+-    srcs = [
+-        "src/activity.ts",
+-        "src/android.ts",
+-        "src/androidDatabase.ts",
+-        "src/androidDatabaseHtml.ts",
+-        "src/androidDebug.ts",
+-        "src/androidDeployment.ts",
+-        "src/androidDeploymentState.ts",
+-        "src/androidLogcat.ts",
+-        "src/androidReadiness.ts",
+-        "src/androidStackLinks.ts",
+-        "src/androidStackSource.ts",
+-        "src/androidTesting.ts",
+-        "src/androidWireless.ts",
+-        "src/androidWirelessHtml.ts",
+-        "src/buildExtensions.ts",
+-        "src/codelens.ts",
+-        "src/composeAgent.ts",
+-        "src/composeAgentMcp.ts",
+-        "src/composeAgentSource.ts",
+-        "src/composeBackend.ts",
+-        "src/composeCompiler.ts",
+-        "src/composeKomodo.ts",
+-        "src/composePreview.ts",
+-        "src/composePreviewHtml.ts",
+-        "src/composeProcessing.ts",
+-        "src/composeRender.ts",
+-        "src/composeRuntime.ts",
+-        "src/composeSource.ts",
+-        "src/composeWorker.ts",
+-        "src/config.ts",
+-        "src/debug.ts",
+-        "src/explorer.ts",
+-        "src/extension.ts",
+-        "src/failures.ts",
+-        "src/gitExclude.ts",
+-        "src/jetbrains.ts",
+-        "src/komodoDebug.ts",
+-        "src/komodoDistribution.ts",
+-        "src/komodoLsp.ts",
+-        "src/kotlinAnalysis.ts",
+-        "src/kotlinLspPlugin.ts",
+-        "src/manifestModules.ts",
+-        "src/mcpServer.ts",
+-        "src/nativeDebug.ts",
+-        "src/newProject.ts",
+-        "src/output.ts",
+-        "src/projects.ts",
+-        "src/targetShortcuts.ts",
+-        "src/taskProgress.ts",
+-        "src/taskProgressView.ts",
+-        "src/taskRunner.ts",
+-        "src/tasks.ts",
+-        "src/testing.ts",
+-        "src/workspaceMembers.ts",
+-        "src/workspacePaths.ts",
+-    ],
+-    declaration = False,
+-    no_emit = True,
+-    out_dir = "dist",
+-    root_dir = "src",
+-    source_map = True,
+-    tsconfig = ":tsconfig",
+-    deps = [
+-        ":node_modules/@elide/ide-core",
+-        ":node_modules/@types/node",
+-        ":node_modules/@types/qrcode",
+-        ":node_modules/@types/vscode",
+-        ":node_modules/@types/yauzl",
+-        ":node_modules/qrcode",
+-        ":node_modules/vscode-languageclient",
+-        ":node_modules/yauzl",
+-    ],
+-)
+-
+-ts_config(
+-    name = "tsconfig",
+-    src = "tsconfig.json",
+-    visibility = [":__subpackages__"],
+-    deps = [
+-        ":media/typescript/package.json",
+-        ":package.json",
+-        "//:tsconfig_base",
+-        "//packages/core:tsconfig",
+-    ],
+-)
+-
+ # bazel-bin/packages/vscode is the extension: the bundle at the manifest's `main` with the manifest and assets beside it.
+ # The Extension Development Host, the integration runner and vsce all load it from there.
+ esbuild(
+@@ -288,4 +197,95 @@
+     # the runfiles.
+     patch_node_fs = False,
+     tags = ["manual"],
++)
++
++npm_link_all_packages(name = "node_modules")
++
++ts_project(
++    name = "vscode",
++    srcs = [
++        "src/activity.ts",
++        "src/android.ts",
++        "src/androidDatabase.ts",
++        "src/androidDatabaseHtml.ts",
++        "src/androidDebug.ts",
++        "src/androidDeployment.ts",
++        "src/androidDeploymentState.ts",
++        "src/androidLogcat.ts",
++        "src/androidReadiness.ts",
++        "src/androidStackLinks.ts",
++        "src/androidStackSource.ts",
++        "src/androidTesting.ts",
++        "src/androidWireless.ts",
++        "src/androidWirelessHtml.ts",
++        "src/buildExtensions.ts",
++        "src/codelens.ts",
++        "src/composeAgent.ts",
++        "src/composeAgentMcp.ts",
++        "src/composeAgentSource.ts",
++        "src/composeBackend.ts",
++        "src/composeCompiler.ts",
++        "src/composeKomodo.ts",
++        "src/composePreview.ts",
++        "src/composePreviewHtml.ts",
++        "src/composeProcessing.ts",
++        "src/composeRender.ts",
++        "src/composeRuntime.ts",
++        "src/composeSource.ts",
++        "src/composeWorker.ts",
++        "src/config.ts",
++        "src/debug.ts",
++        "src/explorer.ts",
++        "src/extension.ts",
++        "src/failures.ts",
++        "src/gitExclude.ts",
++        "src/jetbrains.ts",
++        "src/komodoDebug.ts",
++        "src/komodoDistribution.ts",
++        "src/komodoLsp.ts",
++        "src/kotlinAnalysis.ts",
++        "src/kotlinLspPlugin.ts",
++        "src/manifestModules.ts",
++        "src/mcpServer.ts",
++        "src/nativeDebug.ts",
++        "src/newProject.ts",
++        "src/output.ts",
++        "src/projects.ts",
++        "src/targetShortcuts.ts",
++        "src/taskProgress.ts",
++        "src/taskProgressView.ts",
++        "src/taskRunner.ts",
++        "src/tasks.ts",
++        "src/testing.ts",
++        "src/workspaceMembers.ts",
++        "src/workspacePaths.ts",
++    ],
++    declaration = False,
++    no_emit = True,
++    out_dir = "dist",
++    root_dir = "src",
++    source_map = True,
++    tsconfig = ":tsconfig",
++    deps = [
++        ":node_modules/@elide/ide-core",
++        ":node_modules/@types/node",
++        ":node_modules/@types/qrcode",
++        ":node_modules/@types/vscode",
++        ":node_modules/@types/yauzl",
++        ":node_modules/qrcode",
++        ":node_modules/vscode-languageclient",
++        ":node_modules/yauzl",
++    ],
++)
++
++ts_config(
++    name = "tsconfig",
++    src = "tsconfig.json",
++    visibility = [":__subpackages__"],
++    deps = [
++        ":media/typescript/package.json",
++        ":package.json",
++        "//:tsconfig_base",
++        "//packages/core:tsconfig",
++    ],
+ )

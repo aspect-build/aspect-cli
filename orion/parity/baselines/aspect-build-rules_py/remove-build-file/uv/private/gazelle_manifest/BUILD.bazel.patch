@@ -1,0 +1,10 @@
+--- a/uv/private/gazelle_manifest/BUILD.bazel
++++ b/uv/private/gazelle_manifest/BUILD.bazel
+@@ -6,6 +6,6 @@
+     visibility = ["//uv:__subpackages__"],
+     deps = [
+         "@bazel_lib//lib:transitions",
+-        "@rules_shell//shell:rules_bzl",
++        "@rules_shell//shell:sh_binary",
+     ],
+ )

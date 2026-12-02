@@ -1,8 +1,8 @@
 //! `orion/parity/repos.json`: the tier-2 repository manifest. The schema is
 //! `orion/parity/schema/repos.schema.json`; the crate docs describe each field.
 //!
-//! The harness loads and validates the manifest; generating tier-2 cases from it
-//! is not implemented yet.
+//! The harness loads and validates the manifest; [`crate::tier2`] generates and
+//! runs the tier-2 cases from it.
 
 use std::collections::BTreeSet;
 use std::fs;

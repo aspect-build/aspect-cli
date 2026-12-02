@@ -1,0 +1,59 @@
+--- a/tools/network_infrastructure_maintenance/cmd/netbox_audit/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/cmd/netbox_audit/BUILD.bazel
+@@ -28,16 +28,9 @@
+ 
+ go_test(
+     name = "netbox_audit_test",
+-    size = "small",
+     srcs = [
+         "config_docs_test.go",
+         "main_test.go",
+-    ],
+-    # config_docs_test.go reads the docs as test data; they are prose that hand-copies the
+-    # policy schema, and a wrong copy fails nowhere else.
+-    data = [
+-        "CHECKS.md",
+-        "CONFIG.md",
+     ],
+     embed = [":netbox_audit_lib"],
+     deps = [
+--- a/tools/network_infrastructure_maintenance/internal/audit/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/audit/BUILD.bazel
+@@ -32,7 +32,6 @@
+ 
+ go_test(
+     name = "audit_test",
+-    size = "small",
+     srcs = ["audit_test.go"],
+     embed = [":audit"],
+     deps = ["//tools/network_infrastructure_maintenance/internal/netbox"],
+--- a/tools/network_infrastructure_maintenance/internal/netbox/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/netbox/BUILD.bazel
+@@ -13,7 +13,6 @@
+ 
+ go_test(
+     name = "netbox_test",
+-    size = "small",
+     srcs = [
+         "client_test.go",
+         "snapshot_test.go",
+--- a/tools/network_infrastructure_maintenance/internal/shared/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/shared/BUILD.bazel
+@@ -12,7 +12,6 @@
+ 
+ go_test(
+     name = "shared_test",
+-    size = "small",
+     srcs = ["terminal_test.go"],
+     embed = [":shared"],
+ )
+--- a/tools/network_infrastructure_maintenance/internal/ui/progress/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/ui/progress/BUILD.bazel
+@@ -19,7 +19,6 @@
+ 
+ go_test(
+     name = "progress_test",
+-    size = "small",
+     srcs = [
+         "plain_test.go",
+         "reporter_test.go",

@@ -1,0 +1,239 @@
+--- a/api/stevedore/v1/BUILD.bazel
++++ b/api/stevedore/v1/BUILD.bazel
+@@ -3,6 +3,13 @@
+ load("@rules_go//go:def.bzl", "go_library")
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ 
++buf_lint_test(
++    name = "stevedorev1_proto_lint_test",
++    size = "small",
++    config = "//api:buf.yaml",
++    targets = [":stevedorev1_proto"],
++)
++
+ proto_library(
+     name = "stevedorev1_proto",
+     srcs = [
+@@ -43,11 +50,4 @@
+     embed = [":stevedorev1_go_proto"],
+     importpath = "github.com/bpalermo/stevedore/api/stevedore/v1",
+     visibility = ["//visibility:public"],
+-)
+-
+-buf_lint_test(
+-    name = "stevedorev1_proto_lint_test",
+-    size = "small",
+-    config = "//api:buf.yaml",
+-    targets = [":stevedorev1_proto"],
+ )
+--- a/common/version/BUILD.bazel
++++ b/common/version/BUILD.bazel
+@@ -5,10 +5,6 @@
+     srcs = ["version.go"],
+     importpath = "github.com/bpalermo/stevedore/common/version",
+     visibility = ["//visibility:public"],
+-    # Every binary linking this package gets the version of the commit it is
+-    # built from. Stamping is on by default (.bazelrc), so a binary links
+-    # again on every commit; nothing else rebuilds.
+-    x_defs = {"Version": "{STABLE_GIT_VERSION}"},
+ )
+ 
+ go_test(
+--- a/csi/BUILD.bazel
++++ b/csi/BUILD.bazel
+@@ -2,6 +2,18 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":csi",
++    load_tag = "localhost/stevedore-csi:e2e",
++    path = "/stevedore-csi",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("csi"),
++    # Mounts into kubelet pod directories from a privileged DaemonSet.
++    user = "0",
++)
++
+ go_library(
+     name = "csi_lib",
+     srcs = ["main.go"],
+@@ -24,21 +36,6 @@
+ 
+ go_binary(
+     name = "csi",
+-    basename = "stevedore-csi",
+     embed = [":csi_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":csi",
+-    load_tag = "localhost/stevedore-csi:e2e",
+-    path = "/stevedore-csi",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("csi"),
+-    # Mounts into kubelet pod directories from a privileged DaemonSet.
+-    user = "0",
+ )
+--- a/e2e/BUILD.bazel
++++ b/e2e/BUILD.bazel
+@@ -1,6 +1,12 @@
+ load("@rules_go//go:def.bzl", "go_test")
+ load("@rules_shell//shell:sh_library.bzl", "sh_library")
+ 
++# For the shellcheck aspect (--config=lint); nothing depends on it.
++sh_library(
++    name = "scripts",
++    srcs = glob(["*.sh"]),
++)
++
+ go_test(
+     name = "e2e_test",
+     srcs = [
+@@ -13,22 +19,10 @@
+         "telemetry_test.go",
+         "tls_test.go",
+     ],
+-    # Needs a cluster and kubectl: excluded from `bazel test //...` by the e2e
+-    # tag (see .bazelrc) and run unsandboxed by e2e/run.sh.
+-    tags = [
+-        "e2e",
+-        "local",
+-    ],
+     deps = [
+         "//api/stevedore/v1:stevedore",
+         "//common/bundle",
+         "//common/rollout",
+         "@org_golang_google_protobuf//proto",
+     ],
+-)
+-
+-# For the shellcheck aspect (--config=lint); nothing depends on it.
+-sh_library(
+-    name = "scripts",
+-    srcs = glob(["*.sh"]),
+ )
+--- a/providers/file/BUILD.bazel
++++ b/providers/file/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":file",
++    load_tag = "localhost/stevedore-provider-file:e2e",
++    path = "/stevedore-provider-file",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("provider-file"),
++)
++
+ go_library(
+     name = "file_lib",
+     srcs = ["main.go"],
+@@ -21,19 +31,6 @@
+ 
+ go_binary(
+     name = "file",
+-    basename = "stevedore-provider-file",
+     embed = [":file_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":file",
+-    load_tag = "localhost/stevedore-provider-file:e2e",
+-    path = "/stevedore-provider-file",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("provider-file"),
+ )
+--- a/providers/s3/BUILD.bazel
++++ b/providers/s3/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":s3",
++    load_tag = "localhost/stevedore-provider-s3:e2e",
++    path = "/stevedore-provider-s3",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("provider-s3"),
++)
++
+ go_library(
+     name = "s3_lib",
+     srcs = ["main.go"],
+@@ -23,19 +33,6 @@
+ 
+ go_binary(
+     name = "s3",
+-    basename = "stevedore-provider-s3",
+     embed = [":s3_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":s3",
+-    load_tag = "localhost/stevedore-provider-s3:e2e",
+-    path = "/stevedore-provider-s3",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("provider-s3"),
+ )
+--- a/server/BUILD.bazel
++++ b/server/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":server",
++    load_tag = "localhost/stevedore-server:e2e",
++    path = "/stevedore-server",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("server"),
++)
++
+ go_library(
+     name = "server_lib",
+     srcs = ["main.go"],
+@@ -23,19 +33,6 @@
+ 
+ go_binary(
+     name = "server",
+-    basename = "stevedore-server",
+     embed = [":server_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":server",
+-    load_tag = "localhost/stevedore-server:e2e",
+-    path = "/stevedore-server",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("server"),
+ )

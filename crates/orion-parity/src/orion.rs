@@ -31,16 +31,36 @@ use crate::engine::{Engine, EngineInput, EngineOutput};
 /// Where each Orion language's extension lives, relative to `orion/`: the
 /// module directory, the file and the exported symbol.
 const LANGUAGES: &[(&str, &str, &str, &str)] = &[
-    ("visibility", "extensions/visibility", "visibility.axl", "visibility"),
-    ("test_filegroup", "parity/languages", "test_filegroup.axl", "test_filegroup"),
+    (
+        "visibility",
+        "extensions/visibility",
+        "visibility.axl",
+        "visibility",
+    ),
+    (
+        "test_filegroup",
+        "parity/languages",
+        "test_filegroup.axl",
+        "test_filegroup",
+    ),
     (
         "test_load_for_packed_rules",
         "parity/languages",
         "test_load_for_packed_rules.axl",
         "test_load_for_packed_rules",
     ),
-    ("test_same_kind_1", "parity/languages", "test_same_kind.axl", "test_same_kind_1"),
-    ("test_same_kind_2", "parity/languages", "test_same_kind.axl", "test_same_kind_2"),
+    (
+        "test_same_kind_1",
+        "parity/languages",
+        "test_same_kind.axl",
+        "test_same_kind_1",
+    ),
+    (
+        "test_same_kind_2",
+        "parity/languages",
+        "test_same_kind.axl",
+        "test_same_kind_2",
+    ),
 ];
 
 /// How a flag takes its value.
@@ -204,7 +224,8 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
                 v
             }
         };
-        let bad = |e: anyhow::Error| ArgError(format!("invalid value {value:?} for flag -{name}: {e}"));
+        let bad =
+            |e: anyhow::Error| ArgError(format!("invalid value {value:?} for flag -{name}: {e}"));
         let boolean = || match value.as_str() {
             "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
             "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
@@ -216,7 +237,13 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             "repo_root" => o.repo_root = Some(input.root.join(&value)),
             "index" => o.index = Index::parse(&value).map_err(bad)?,
             "strict" => o.strict = boolean()?,
-            "lang" => o.langs = value.split(',').map(str::to_owned).filter(|s| !s.is_empty()).collect(),
+            "lang" => {
+                o.langs = value
+                    .split(',')
+                    .map(str::to_owned)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            }
             "mode" => o.mode = Mode::parse(&value).map_err(bad)?,
             "fix" => o.fix = o.fix || boolean()?,
             "r" => o.recursive = Recursive::parse(&value).map_err(bad)?,
@@ -291,13 +318,32 @@ mod tests {
 
     #[test]
     fn translates_gazelle_arguments() {
-        let o = opts("gazelle-v2", &["fix", "-mode", "diff", "-r=false", "-index", "-go_prefix", "x", "-go_repository_mode", "a", "b"]).unwrap();
+        let o = opts(
+            "gazelle-v2",
+            &[
+                "fix",
+                "-mode",
+                "diff",
+                "-r=false",
+                "-index",
+                "-go_prefix",
+                "x",
+                "-go_repository_mode",
+                "a",
+                "b",
+            ],
+        )
+        .unwrap();
         assert!(o.fix);
         assert_eq!(o.mode, Mode::Diff);
         assert_eq!(o.recursive, Recursive::False);
         assert_eq!(o.index, Index::All);
         assert_eq!(o.dirs, vec!["a", "b"]);
-        let o = opts("gazelle-v2", &["-lang", "nolang", "-build_file_name=BUILD,BUILD.bazel"]).unwrap();
+        let o = opts(
+            "gazelle-v2",
+            &["-lang", "nolang", "-build_file_name=BUILD,BUILD.bazel"],
+        )
+        .unwrap();
         assert_eq!(o.langs, vec!["nolang"]);
         assert_eq!(o.build_file_names, vec!["BUILD", "BUILD.bazel"]);
         assert_eq!(o.index, Index::Lazy);

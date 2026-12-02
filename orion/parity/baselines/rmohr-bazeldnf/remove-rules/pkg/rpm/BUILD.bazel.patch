@@ -1,0 +1,22 @@
+--- a/pkg/rpm/BUILD.bazel
++++ b/pkg/rpm/BUILD.bazel
+@@ -24,19 +24,7 @@
+         "rpm_test.go",
+         "tar_test.go",
+     ],
+-    data = [
+-        "@bazeldnf_internal_abseil-cpp-devel//rpm",
+-        "@bazeldnf_internal_libcom_err-devel//rpm",
+-        "@bazeldnf_internal_libvirt-devel//rpm",
+-        "@bazeldnf_internal_libvirt-libs//rpm",
+-    ],
+     embed = [":rpm"],
+-    env = {
+-        "CPP_DEVEL": "$(rlocationpath @bazeldnf_internal_abseil-cpp-devel//rpm)",
+-        "LIBCOM_ERR_DEVEL": "$(rlocationpath @bazeldnf_internal_libcom_err-devel//rpm)",
+-        "LIBVIRT_DEVEL": "$(rlocationpath @bazeldnf_internal_libvirt-devel//rpm)",
+-        "LIBVIRT_LIBS": "$(rlocationpath @bazeldnf_internal_libvirt-libs//rpm)",
+-    },
+     deps = [
+         "//pkg/api",
+         "@com_github_onsi_gomega//:gomega",

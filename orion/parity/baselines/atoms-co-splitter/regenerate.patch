@@ -1,0 +1,563 @@
+--- a/cmd/splitter/BUILD.bazel
++++ b/cmd/splitter/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "splitter_lib",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["main.go"],
+     importpath = "go.atoms.co/splitter/cmd/splitter",
+     visibility = ["//visibility:private"],
+     deps = ["//cmd/splitter/cmd"],
+--- a/cmd/splitter/cmd/BUILD.bazel
++++ b/cmd/splitter/cmd/BUILD.bazel
+@@ -2,10 +2,11 @@
+ 
+ go_library(
+     name = "cmd",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "root.go",
++        "start.go",
++        "util.go",
++    ],
+     importpath = "go.atoms.co/splitter/cmd/splitter/cmd",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/cmd/splitterctl/BUILD.bazel
++++ b/cmd/splitterctl/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "splitterctl_lib",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["main.go"],
+     importpath = "go.atoms.co/splitter/cmd/splitterctl",
+     visibility = ["//visibility:private"],
+     deps = ["//cmd/splitterctl/cmd"],
+--- a/cmd/splitterctl/cmd/BUILD.bazel
++++ b/cmd/splitterctl/cmd/BUILD.bazel
+@@ -2,10 +2,17 @@
+ 
+ go_library(
+     name = "cmd",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "domains.go",
++        "join.go",
++        "operations.go",
++        "placements.go",
++        "raft.go",
++        "root.go",
++        "services.go",
++        "tenants.go",
++        "util.go",
++    ],
+     importpath = "go.atoms.co/splitter/cmd/splitterctl/cmd",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -27,7 +34,7 @@
+ 
+ go_test(
+     name = "cmd_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["domains_test.go"],
+     embed = [":cmd"],
+     deps = [
+         "//pkg/model",
+--- a/pkg/allocation/BUILD.bazel
++++ b/pkg/allocation/BUILD.bazel
+@@ -2,10 +2,14 @@
+ 
+ go_library(
+     name = "allocation",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "action.go",
++        "allocation.go",
++        "grant.go",
++        "rule.go",
++        "work.go",
++        "worker.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/allocation",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -18,7 +22,7 @@
+ 
+ go_test(
+     name = "allocation_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["allocation_test.go"],
+     embed = [":allocation"],
+     deps = [
+         "@co_atoms_go_lib//mapx",
+--- a/pkg/cluster/BUILD.bazel
++++ b/pkg/cluster/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "cluster",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["cluster.go"],
+     importpath = "go.atoms.co/splitter/pkg/cluster",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -27,7 +24,7 @@
+ 
+ go_test(
+     name = "cluster_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["cluster_test.go"],
+     embed = [":cluster"],
+     deps = [
+         "//pkg/service/leader",
+--- a/pkg/core/BUILD.bazel
++++ b/pkg/core/BUILD.bazel
+@@ -2,10 +2,20 @@
+ 
+ go_library(
+     name = "core",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "client.go",
++        "cluster.go",
++        "consumer.go",
++        "context.go",
++        "grant.go",
++        "load.go",
++        "metrics.go",
++        "observer.go",
++        "placement.go",
++        "proxy.go",
++        "resolver.go",
++        "storage.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/core",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -38,7 +48,7 @@
+ 
+ go_test(
+     name = "core_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["placement_test.go"],
+     deps = [
+         ":core",
+         "@co_atoms_go_lib//uuidx",
+--- a/pkg/model/BUILD.bazel
++++ b/pkg/model/BUILD.bazel
+@@ -2,10 +2,28 @@
+ 
+ go_library(
+     name = "model",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "client.go",
++        "cluster.go",
++        "consumer.go",
++        "dispatcher.go",
++        "domain.go",
++        "errors.go",
++        "grant.go",
++        "grantlogging.go",
++        "instance.go",
++        "messages.go",
++        "metrics.go",
++        "operational.go",
++        "placement.go",
++        "pool.go",
++        "proxy.go",
++        "region.go",
++        "service.go",
++        "sharding.go",
++        "tenant.go",
++        "workpool.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/model",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -40,15 +58,22 @@
+ 
+ go_test(
+     name = "model_test",
+-    srcs = glob(["*_test.go"]),
+-    data = [
+-        "//testing/testcases/cluster",
++    srcs = [
++        "client_test.go",
++        "cluster_test.go",
++        "consumer_test.go",
++        "dispatcher_test.go",
++        "domain_test.go",
++        "grantlogging_test.go",
++        "operational_test.go",
++        "pool_test.go",
++        "prefab_test.go",
++        "proxy_test.go",
++        "region_test.go",
++        "sharding_test.go",
++        "workpool_test.go",
+     ],
+     embed = [":model"],
+-    env = {
+-        "BAZEL": "true",
+-    },
+-    rundir = ".",
+     deps = [
+         "//proto/atoms/splitter:splitter_go_proto",
+         "@co_atoms_go_iox//:iox",
+--- a/pkg/server/BUILD.bazel
++++ b/pkg/server/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "server",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["server.go"],
+     importpath = "go.atoms.co/splitter/pkg/server",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/service/consumer/BUILD.bazel
++++ b/pkg/service/consumer/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "consumer",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["consumer.go"],
+     importpath = "go.atoms.co/splitter/pkg/service/consumer",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/service/coordinator/BUILD.bazel
++++ b/pkg/service/coordinator/BUILD.bazel
+@@ -2,10 +2,14 @@
+ 
+ go_library(
+     name = "coordinator",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "allocation.go",
++        "consumer.go",
++        "coordinator.go",
++        "messages.go",
++        "observer.go",
++        "tracking.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/coordinator",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -40,7 +44,11 @@
+ 
+ go_test(
+     name = "coordinator_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = [
++        "allocation_test.go",
++        "coordinator_test.go",
++        "tracking_test.go",
++    ],
+     embed = [":coordinator"],
+     deps = [
+         "//pkg/allocation",
+--- a/pkg/service/frontend/BUILD.bazel
++++ b/pkg/service/frontend/BUILD.bazel
+@@ -2,10 +2,17 @@
+ 
+ go_library(
+     name = "frontend",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "cluster.go",
++        "consumer.go",
++        "coordinator.go",
++        "errors.go",
++        "leader.go",
++        "management.go",
++        "observer.go",
++        "operation.go",
++        "placement.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/frontend",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/service/leader/BUILD.bazel
++++ b/pkg/service/leader/BUILD.bazel
+@@ -2,10 +2,15 @@
+ 
+ go_library(
+     name = "leader",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "allocation.go",
++        "leader.go",
++        "manager.go",
++        "messages.go",
++        "proxy.go",
++        "worker.go",
++        "writer.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/leader",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -37,8 +42,11 @@
+ 
+ go_test(
+     name = "leader_test",
+-    srcs = glob(["*_test.go"]),
+-    visibility = ["//visibility:private"],
++    srcs = [
++        "allocation_test.go",
++        "leader_test.go",
++        "manager_test.go",
++    ],
+     deps = [
+         ":leader",
+         "//pkg/allocation",
+--- a/pkg/service/worker/BUILD.bazel
++++ b/pkg/service/worker/BUILD.bazel
+@@ -2,10 +2,10 @@
+ 
+ go_library(
+     name = "worker",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "grant.go",
++        "worker.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/worker",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -32,7 +32,7 @@
+ 
+ go_test(
+     name = "worker_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["worker_test.go"],
+     deps = [
+         ":worker",
+         "//pkg/core",
+--- a/pkg/storage/BUILD.bazel
++++ b/pkg/storage/BUILD.bazel
+@@ -2,10 +2,11 @@
+ 
+ go_library(
+     name = "storage",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "cache.go",
++        "mutation.go",
++        "storage.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/storage",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -17,7 +18,7 @@
+ 
+ go_test(
+     name = "storage_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["cache_test.go"],
+     embed = [":storage"],
+     deps = [
+         "//pkg/core",
+--- a/pkg/storage/memory/BUILD.bazel
++++ b/pkg/storage/memory/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "memory",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["memory.go"],
+     importpath = "go.atoms.co/splitter/pkg/storage/memory",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/storage/raft/BUILD.bazel
++++ b/pkg/storage/raft/BUILD.bazel
+@@ -2,10 +2,10 @@
+ 
+ go_library(
+     name = "raft",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "fsm.go",
++        "raft.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/storage/raft",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -22,7 +22,7 @@
+ 
+ go_test(
+     name = "raft_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["fsm_test.go"],
+     embed = [":raft"],
+     deps = [
+         "//pkg/core",
+--- a/pkg/testing/leader/BUILD.bazel
++++ b/pkg/testing/leader/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "leader",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["local.go"],
+     importpath = "go.atoms.co/splitter/pkg/testing/leader",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/testing/model/BUILD.bazel
++++ b/pkg/testing/model/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "model",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["ownership.go"],
+     importpath = "go.atoms.co/splitter/pkg/testing/model",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/util/hclog/BUILD.bazel
++++ b/pkg/util/hclog/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "hclog",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["hclog.go"],
+     importpath = "go.atoms.co/splitter/pkg/util/hclog",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/util/p2quantile/BUILD.bazel
++++ b/pkg/util/p2quantile/BUILD.bazel
+@@ -2,17 +2,14 @@
+ 
+ go_library(
+     name = "p2quantile",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["p2quantile.go"],
+     importpath = "go.atoms.co/splitter/pkg/util/p2quantile",
+     visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+     name = "p2quantile_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["p2quantile_test.go"],
+     embed = [":p2quantile"],
+     deps = [
+         "@com_github_stretchr_testify//assert",
+--- a/pkg/util/sessionx/BUILD.bazel
++++ b/pkg/util/sessionx/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "sessionx",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["connection.go"],
+     importpath = "go.atoms.co/splitter/pkg/util/sessionx",
+     visibility = ["//visibility:public"],
+     deps = [
+--- a/pkg/util/uuidx/BUILD.bazel
++++ b/pkg/util/uuidx/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "uuidx",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["range.go"],
+     importpath = "go.atoms.co/splitter/pkg/util/uuidx",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -16,7 +13,7 @@
+ 
+ go_test(
+     name = "uuidx_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["range_test.go"],
+     deps = [
+         ":uuidx",
+         "@co_atoms_go_lib//testing/assertx",
+--- a/testing/prefab/BUILD.bazel
++++ b/testing/prefab/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "prefab",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["consumer.go"],
+     importpath = "go.atoms.co/splitter/testing/prefab",
+     visibility = ["//visibility:public"],
+     deps = [

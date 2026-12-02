@@ -1,0 +1,93 @@
+--- a/internal/membership/pb/BUILD.bazel
++++ b/internal/membership/pb/BUILD.bazel
+@@ -4,17 +4,6 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ 
+-go_library(
+-    name = "pb",
+-    srcs = ["membership.pb.go"],
+-    importpath = "github.com/deepinthebuild/bushel/internal/membership/pb",
+-    visibility = ["//internal/membership:__subpackages__"],
+-    deps = [
+-        "@org_golang_google_protobuf//reflect/protoreflect",
+-        "@org_golang_google_protobuf//runtime/protoimpl",
+-    ],
+-)
+-
+ proto_library(
+     name = "membership_proto",
+     srcs = ["membership.proto"],
+@@ -54,4 +43,15 @@
+         "membership.pb.go",
+     ],
+     gotags = ["bazel"],
++)
++
++go_library(
++    name = "pb",
++    srcs = ["membership.pb.go"],
++    importpath = "github.com/deepinthebuild/bushel/internal/membership/pb",
++    visibility = ["//:__subpackages__"],
++    deps = [
++        "@org_golang_google_protobuf//reflect/protoreflect",
++        "@org_golang_google_protobuf//runtime/protoimpl",
++    ],
+ )
+--- a/internal/nattest/BUILD.bazel
++++ b/internal/nattest/BUILD.bazel
+@@ -19,5 +19,5 @@
+ go_binary(
+     name = "nattest",
+     embed = [":nattest_lib"],
+-    visibility = ["//visibility:public"],
++    visibility = ["//:__subpackages__"],
+ )
+--- a/internal/publication/pb/BUILD.bazel
++++ b/internal/publication/pb/BUILD.bazel
+@@ -4,18 +4,6 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ load("@rules_go//proto:def.bzl", "go_proto_library")
+ 
+-go_library(
+-    name = "pb",
+-    srcs = ["journal.pb.go"],
+-    importpath = "github.com/deepinthebuild/bushel/internal/publication/pb",
+-    visibility = ["//internal/publication:__subpackages__"],
+-    deps = [
+-        "@org_golang_google_protobuf//reflect/protoreflect",
+-        "@org_golang_google_protobuf//runtime/protoimpl",
+-        "@org_golang_google_protobuf//types/known/timestamppb",
+-    ],
+-)
+-
+ proto_library(
+     name = "journal_proto",
+     srcs = ["journal.proto"],
+@@ -56,4 +44,16 @@
+         "journal.pb.go",
+     ],
+     gotags = ["bazel"],
++)
++
++go_library(
++    name = "pb",
++    srcs = ["journal.pb.go"],
++    importpath = "github.com/deepinthebuild/bushel/internal/publication/pb",
++    visibility = ["//:__subpackages__"],
++    deps = [
++        "@org_golang_google_protobuf//reflect/protoreflect",
++        "@org_golang_google_protobuf//runtime/protoimpl",
++        "@org_golang_google_protobuf//types/known/timestamppb",
++    ],
+ )
+--- a/internal/teststorage/BUILD.bazel
++++ b/internal/teststorage/BUILD.bazel
+@@ -2,7 +2,6 @@
+ 
+ go_library(
+     name = "teststorage",
+-    testonly = True,
+     srcs = ["storage.go"],
+     importpath = "github.com/deepinthebuild/bushel/internal/teststorage",
+     visibility = ["//:__subpackages__"],

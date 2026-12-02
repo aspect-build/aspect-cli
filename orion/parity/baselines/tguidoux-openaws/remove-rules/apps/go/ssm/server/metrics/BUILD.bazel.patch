@@ -1,0 +1,11 @@
+--- a/apps/go/ssm/server/metrics/BUILD.bazel
++++ b/apps/go/ssm/server/metrics/BUILD.bazel
+@@ -5,7 +5,5 @@
+     srcs = ["metrics.go"],
+     importpath = "github.com/tguidoux/openaws/apps/go/ssm/server/metrics",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "@com_github_prometheus_client_golang//prometheus:go_default_library",
+-    ],
++    deps = ["@com_github_prometheus_client_golang//prometheus:go_default_library"],
+ )

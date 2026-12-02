@@ -1,0 +1,38 @@
+--- a/os/BUILD.bazel
++++ b/os/BUILD.bazel
+@@ -23,17 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "os_proto",
+-    srcs = ["os.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = [
+-        "//bootconfig:bootconfig_proto",
+-        "//common:common_proto",
+-        "//types:types_proto",
+-    ],
+-)
+-
+ cc_proto_library(
+     name = "os_cc_proto",
+     deps = [":os_proto"],
+@@ -44,6 +33,17 @@
+     srcs = [":os_proto"],
+     grpc_only = True,
+     deps = [":os_cc_proto"],
++)
++
++proto_library(
++    name = "os_proto",
++    srcs = ["os.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++    deps = [
++        "//bootconfig:bootconfig_proto",
++        "//common:common_proto",
++        "//types:types_proto",
++    ],
+ )
+ 
+ go_proto_library(

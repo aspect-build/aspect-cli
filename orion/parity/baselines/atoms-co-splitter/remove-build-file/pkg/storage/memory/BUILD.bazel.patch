@@ -1,0 +1,14 @@
+--- a/pkg/storage/memory/BUILD.bazel
++++ b/pkg/storage/memory/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "memory",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["memory.go"],
+     importpath = "go.atoms.co/splitter/pkg/storage/memory",
+     visibility = ["//visibility:public"],
+     deps = [

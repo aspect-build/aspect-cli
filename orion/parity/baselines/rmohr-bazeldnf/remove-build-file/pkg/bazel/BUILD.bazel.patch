@@ -1,0 +1,10 @@
+--- a/pkg/bazel/BUILD.bazel
++++ b/pkg/bazel/BUILD.bazel
+@@ -16,7 +16,6 @@
+ go_test(
+     name = "bazel_test",
+     srcs = ["bazel_test.go"],
+-    data = glob(["testdata/**"]),
+     embed = [":bazel"],
+     deps = [
+         "//pkg/api",

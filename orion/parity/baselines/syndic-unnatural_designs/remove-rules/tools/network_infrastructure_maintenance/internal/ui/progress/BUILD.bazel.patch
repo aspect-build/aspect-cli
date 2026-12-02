@@ -1,0 +1,10 @@
+--- a/tools/network_infrastructure_maintenance/internal/ui/progress/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/ui/progress/BUILD.bazel
+@@ -19,7 +19,6 @@
+ 
+ go_test(
+     name = "progress_test",
+-    size = "small",
+     srcs = [
+         "plain_test.go",
+         "reporter_test.go",
