@@ -195,6 +195,46 @@ class Lander:
                 problems.append("%s: em dash" % sha[:12])
         return problems
 
+    def _settled_cases(self, base):
+        """The hand-authored cases whose fixture files the branch changes, as
+        (case id, fixture directory relative to the checkout)."""
+        changed = self.git.out("diff", "--name-only", "%s..HEAD" % base).splitlines()
+        corpus = _json_or(self.git.show("HEAD", looplib.CORPUS), {"cases": []})
+        out = []
+        for c in corpus["cases"]:
+            fixture = c.get("source", {}).get("fixture")
+            if c["id"].split("/", 1)[0] != looplib.HAND_AUTHORED_SUITE or not fixture:
+                continue
+            fdir = "orion/parity/" + fixture
+            if any(p.startswith(fdir + "/") for p in changed):
+                out.append((c["id"], fdir))
+        return out
+
+    def _check_settled(self, base):
+        """Re-settles every hand-authored case the branch changes and reports
+        each whose committed expected output is not the reference's, so no
+        expected file is written by hand. Leaves the fixtures as committed."""
+        problems = []
+        for cid, fdir in self._settled_cases(base):
+            code_file = os.path.join(self.root, fdir, "expectedExitCode.txt")
+            expect = 0
+            if os.path.exists(code_file):
+                with open(code_file) as f:
+                    expect = int(f.read().strip() or 0)
+            ok, log = self.checks.settle(self.root, cid, expect)
+            if not ok:
+                problems.append({"id": cid, "problem": "settle failed", "tail": checks_mod.tail(log)})
+            else:
+                drift = sorted(
+                    self.git.out("diff", "--name-only", "HEAD", "--", fdir).splitlines()
+                    + self.git.out("ls-files", "--others", "--exclude-standard", "--", fdir).splitlines()
+                )
+                if drift:
+                    problems.append({"id": cid, "problem": "expected output is not the reference's", "files": drift})
+            self.git.run("checkout", "HEAD", "--", fdir)
+            self.git.run("clean", "-fdq", "--", fdir)
+        return problems
+
     def _restore_bookkeeping(self):
         for path in looplib.BOOKKEEPING:
             if self.git.show(self.tracking, path) is not None:
@@ -212,7 +252,9 @@ class Lander:
         branch and commit messages with Claude attribution, upstream issue
         references or em dashes. It then restores the bookkeeping files to the
         target's, scores the result, and refuses if a case the target records as
-        passing does not pass. Otherwise it regenerates the ratchet files, runs
+        passing does not pass, or if a hand-authored case the branch changes has
+        expected output other than what the pinned reference produces (it
+        re-settles each). Otherwise it regenerates the ratchet files, runs
         `orion/ci.sh`, records an attempt for each of `group_ids` in the state,
         with progress judged against `before_doc` (the groups document they were
         picked from), commits the bookkeeping and pushes. A push rejected because
@@ -250,6 +292,9 @@ class Lander:
                 regressed = looplib.regressions(passing, after)
                 if regressed:
                     return dict(result, status="regressed", regressions=regressed)
+                unsettled = self._check_settled(base)
+                if unsettled:
+                    return dict(result, status="unsettled", problems=unsettled)
                 self.checks.update_ratchets(self.root)
                 ok, log = self.checks.ci(self.root)
                 if not ok:

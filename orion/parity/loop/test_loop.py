@@ -231,6 +231,52 @@ class RatchetTest(unittest.TestCase):
                 looplib.parked_markdown(group, entry, bad)
 
 
+class DiffTest(unittest.TestCase):
+    def test_case_diffs(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "s/a")
+            for rel, text in [
+                ("expected/BUILD.bazel", "x(\n    name = \"a\",\n)\n"),
+                ("actual/BUILD.bazel", "x(\n    name = \"b\",\n)\n"),
+                ("expected/sub/BUILD", "y()\n"),
+                ("expected/long/BUILD", "".join("l%d\n" % i for i in range(100))),
+                ("actual/long/BUILD", ""),
+                ("expected_stderr.txt", "boom\n"),
+                ("stderr.txt", ""),
+            ]:
+                os.makedirs(os.path.dirname(os.path.join(base, rel)), exist_ok=True)
+                with open(os.path.join(base, rel), "w") as f:
+                    f.write(text)
+            ms = [
+                {"shape": "attr-differs", "path": "BUILD.bazel"},
+                {"shape": "attr-extra", "path": "BUILD.bazel"},
+                {"shape": "file-missing", "path": "sub/BUILD"},
+                {"shape": "rule-missing", "path": "long/BUILD"},
+                {"shape": "rule-missing", "path": "more/BUILD"},
+            ]
+            diffs = looplib.case_diffs(d, "s/a", ms)
+            self.assertEqual([x["path"] for x in diffs], ["BUILD.bazel", "sub/BUILD", "long/BUILD", ""])
+            self.assertIn('-    name = "a",\n+    name = "b",', diffs[0]["diff"])
+            self.assertTrue(diffs[0]["diff"].startswith("--- expected/BUILD.bazel\n+++ actual/BUILD.bazel"))
+            self.assertIn("+++ /dev/null", diffs[1]["diff"])
+            self.assertEqual(len(diffs[2]["diff"].split("\n")), looplib.MAX_DIFF_LINES + 1)
+            self.assertTrue(diffs[2]["diff"].endswith("more lines"))
+            self.assertEqual(diffs[3]["diff"], "... 1 more files differ")
+            diffs = looplib.case_diffs(d, "s/a", [{"shape": "exit-code", "attr": "1->0"}])
+            self.assertEqual(diffs[0]["path"], "stderr")
+            self.assertIn("--- expected_stderr.txt\n+++ stderr.txt", diffs[0]["diff"])
+            self.assertIn("-boom", diffs[0]["diff"])
+
+    def test_engine_setting_reaches_every_command(self):
+        saved = os.environ.pop(checks.ENGINE_ENV, None)
+        try:
+            self.assertNotIn(checks.ENGINE_ENV, checks.Checks()._env())
+            self.assertEqual(checks.Checks(engine="orion")._env(X="1")[checks.ENGINE_ENV], "orion")
+        finally:
+            if saved is not None:
+                os.environ[checks.ENGINE_ENV] = saved
+
+
 class BriefTest(unittest.TestCase):
     def test_fix_brief(self):
         doc = sample_doc()
@@ -242,7 +288,14 @@ class BriefTest(unittest.TestCase):
         self.assertIn("`go/a` (fixture `orion/parity/fixtures/go/a`)", b)
         self.assertIn("rule-missing path=`BUILD.bazel` kind=`go_library`", b)
         self.assertIn("/x/AGENTS.md", b)
+        self.assertIn("settle --case orion-regressions/<case>", b)
         self.assertNotIn("{{", b)
+
+    def test_fix_brief_shows_diffs(self):
+        doc = sample_doc()
+        doc["cases"]["go/a"]["diffs"] = [{"path": "BUILD.bazel", "diff": "--- expected/BUILD.bazel\n+++ actual/BUILD.bazel\n-a\n+b"}]
+        b = briefs.fix_brief(doc, looplib.empty_state(), "g-go-big", "s", "/r", "/a")["brief"]
+        self.assertIn("  ```diff\n  --- expected/BUILD.bazel\n  +++ actual/BUILD.bazel\n  -a\n  +b\n  ```", b)
 
     def test_fix_brief_hides_holdout_and_shows_history(self):
         doc = sample_doc()
@@ -344,6 +397,7 @@ class FakeChecks:
     def __init__(self, on_ci=None):
         self.on_ci = on_ci
         self.ci_calls = 0
+        self.settled = []
 
     def _statuses(self, root):
         with open(os.path.join(root, "status.json")) as f:
@@ -355,6 +409,18 @@ class FakeChecks:
     def update_ratchets(self, root):
         board = {"cases": {cid: "pass" if s == "pass" else "fail" for cid, s in self._statuses(root).items()}}
         looplib.write_json(os.path.join(root, looplib.SCOREBOARD), board)
+
+    def settle(self, root, case_id, expect_exit_code):
+        """Writes `ref` as the case's expected BUILD file, as the reference
+        would; fails when `settle_fail` exists in the checkout."""
+        self.settled.append((case_id, expect_exit_code))
+        if os.path.exists(os.path.join(root, "settle_fail")):
+            return False, os.path.join(root, "settle.log")
+        with open(os.path.join(root, looplib.CORPUS)) as f:
+            case = next(c for c in json.load(f)["cases"] if c["id"] == case_id)
+        with open(os.path.join(root, "orion/parity", case["source"]["fixture"], "BUILD.out"), "w") as f:
+            f.write("ref\n")
+        return True, os.path.join(root, "settle.log")
 
     def ci(self, root):
         self.ci_calls += 1
@@ -377,6 +443,10 @@ class LandTest(unittest.TestCase):
         self.write(seed, looplib.PASSING, "# passing\n")
         self.write(seed, looplib.STATE, looplib.empty_state())
         self.write(seed, "src.txt", "one\ntwo\n")
+        self.write(seed, looplib.CORPUS, {"cases": [
+            {"id": "orion-regressions/r", "source": {"fixture": "fixtures/orion-regressions/r"}},
+            {"id": "gazelle-go/x", "source": {"fixture": "fixtures/gazelle-go/x"}},
+        ]})
         self.commit(seed, "chore: seed")
         self.sh("git", "push", "--quiet", "origin", "HEAD:refs/heads/orion", cwd=seed)
         self.lander_dir = self.clone("lander")
@@ -471,6 +541,33 @@ class LandTest(unittest.TestCase):
         self.assertEqual(r["groups"]["G"]["no_progress"], 1)
         entry = json.loads(self.remote_show(looplib.STATE))["groups"]["G"]
         self.assertEqual(entry["last_outcome"], "landed-no-progress")
+
+    def test_hand_authored_cases_must_be_settled_by_the_reference(self):
+        fixture = "orion/parity/fixtures/orion-regressions/r/"
+        self.fix_branch(src="one\nTWO\n", extra={fixture + "BUILD.in": "", fixture + "BUILD.out": "mine\n"})
+        fake = FakeChecks()
+        r = self.lander(fake).land("fix")
+        self.assertEqual(r["status"], "unsettled", r)
+        self.assertEqual(r["problems"][0]["id"], "orion-regressions/r")
+        self.assertEqual(r["problems"][0]["files"], [fixture + "BUILD.out"])
+        self.assertEqual(fake.settled, [("orion-regressions/r", 0)])
+        self.assert_clean_on_tip()
+
+        self.sh("git", "branch", "-D", "fix", cwd=self.lander_dir)
+        self.fix_branch(
+            src="one\nTWO\n",
+            extra={fixture + "BUILD.in": "", fixture + "BUILD.out": "ref\n", fixture + "expectedExitCode.txt": "1\n"},
+        )
+        fake = FakeChecks()
+        r = self.lander(fake).land("fix")
+        self.assertEqual(r["status"], "landed", r)
+        self.assertEqual(fake.settled, [("orion-regressions/r", 1)])
+
+    def test_unchanged_hand_authored_cases_and_imported_fixtures_are_not_settled(self):
+        self.fix_branch(src="one\nTWO\n", extra={"orion/parity/fixtures/gazelle-go/x/BUILD.out": "x\n"})
+        fake = FakeChecks()
+        self.assertEqual(self.lander(fake).land("fix")["status"], "landed")
+        self.assertEqual(fake.settled, [])
 
     def test_refuses_regressions(self):
         tip = self.sh("git", "--git-dir", self.remote, "rev-parse", "orion")

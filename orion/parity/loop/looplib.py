@@ -16,8 +16,13 @@ The groups document (`score` writes it, `pick`, `brief` and `land` read it):
             "gating", "area", "rank"}
     case:  {"source", "status": "pass" | "fail" | "error" | "skip",
             "holdout", plus, when not passing, the source's details:
-            parity "fixture", "mismatches", "error";
+            parity "fixture", "mismatches", "error", "diffs";
             buildfile "input", "golden", "category", "detail", "kinds"}
+
+A failing parity case's `diffs` are unified diffs of the files its mismatches
+name, expected against actual, and of stderr when the exit code differs, read
+from the output `orion-parity run --keep-output` kept (`case_diffs`); truncated
+to `MAX_DIFF_LINES` lines a file and `MAX_DIFF_FILES` files a case.
 
 Formatter cases come from the bazel-starlark corpus test and are namespaced as
 `buildfile/<id>` so they cannot collide with parity case ids. Formatter groups
@@ -39,6 +44,7 @@ parked; a parked group becomes eligible again only when its member set differs
 from the one it was parked with (`parked_digest`).
 """
 
+import difflib
 import json
 import os
 import re
@@ -49,6 +55,8 @@ BUILDFILE_PREFIX = "buildfile/"
 BUILDFILE_DIMS = ["set", "category", "buildtools"]
 PARITY_DIMS = ["suite", "shape", "kind", "attr"]
 DEFAULT_BUILDTOOLS = "2eb4fccefb52"
+MAX_DIFF_FILES = 3
+MAX_DIFF_LINES = 60
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -62,6 +70,10 @@ PASSING = "orion/parity/buildfile/passing.txt"
 STATE = "orion/parity/loop/state.json"
 BOOKKEEPING = (SCOREBOARD, PASSING, STATE)
 PARKED_DIR = "orion/parity/parked"
+CORPUS = "orion/parity/corpus.json"
+# The hand-authored tier-1 suite, whose expected output `orion-parity settle`
+# writes from the pinned reference.
+HAND_AUTHORED_SUITE = "orion-regressions"
 
 
 class LoopError(Exception):
@@ -135,8 +147,8 @@ def area_of(areas, case):
 
 
 def sort_key(group):
-    """Pick order: language area, then tier, then held-out last, then
-    non-gating last, then larger groups first, then id."""
+    """Pick order: language area, then tier, then held-out last, then groups
+    with no gating member last, then larger groups first, then id."""
     all_holdout = bool(group["members"]) and len(group["holdout"]) == len(group["members"])
     return (
         group["rank"],
@@ -151,8 +163,50 @@ def sort_key(group):
 # Building the groups document.
 
 
-def parity_cases(results, corpus):
-    """Case entries for an `orion-parity run` results document."""
+def _read_text(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+
+
+def case_diffs(output_dir, case_id, mismatches):
+    """Unified diffs, expected against actual, of the files `mismatches` name,
+    from the output `run --keep-output=<output_dir>` kept for `case_id`, as
+    `{"path", "diff"}`; see the module docstring for the limits."""
+    base = os.path.join(output_dir, case_id)
+    pairs = []
+    if any(m["shape"] == "exit-code" for m in mismatches):
+        pairs.append(("stderr", "expected_stderr.txt", "stderr.txt"))
+    for m in mismatches:
+        path = m.get("path")
+        if path and all(p[0] != path for p in pairs):
+            pairs.append((path, "expected/" + path, "actual/" + path))
+    out = []
+    for path, want_rel, got_rel in pairs[:MAX_DIFF_FILES]:
+        want = _read_text(os.path.join(base, want_rel))
+        got = _read_text(os.path.join(base, got_rel))
+        lines = list(
+            difflib.unified_diff(
+                (want or "").splitlines(),
+                (got or "").splitlines(),
+                want_rel if want is not None else "/dev/null",
+                got_rel if got is not None else "/dev/null",
+                lineterm="",
+            )
+        )
+        if len(lines) > MAX_DIFF_LINES:
+            lines = lines[:MAX_DIFF_LINES] + ["... %d more lines" % (len(lines) - MAX_DIFF_LINES)]
+        out.append({"path": path, "diff": "\n".join(lines) or "(differs only in whitespace or line endings)"})
+    if len(pairs) > MAX_DIFF_FILES:
+        out.append({"path": "", "diff": "... %d more files differ" % (len(pairs) - MAX_DIFF_FILES)})
+    return out
+
+
+def parity_cases(results, corpus, output_dir=None):
+    """Case entries for an `orion-parity run` results document; with
+    `output_dir`, failing cases carry their diffs."""
     by_id = {c["id"]: c for c in corpus.get("cases", [])}
     cases = {}
     for r in results["cases"]:
@@ -170,6 +224,8 @@ def parity_cases(results, corpus):
             entry["mismatches"] = r.get("mismatches", [])
             if r.get("error"):
                 entry["error"] = r["error"]
+            if output_dir:
+                entry["diffs"] = case_diffs(output_dir, r["id"], entry["mismatches"])
         cases[r["id"]] = entry
     return cases
 
@@ -250,7 +306,7 @@ def buildfile_cases_and_groups(results, areas):
                 "languages": ["starlark"],
                 "tiers": [1],
                 "holdout": [],
-                "gating": sig[2] == DEFAULT_BUILDTOOLS,
+                "gating": any(cases[m]["gating"] for m in members),
                 "area": area,
                 "rank": rank,
             }
@@ -258,9 +314,12 @@ def buildfile_cases_and_groups(results, areas):
     return cases, groups
 
 
-def groups_document(commit, engine, parity_results, parity_groups_json, corpus, buildfile_results, areas):
-    """The groups document for one scored commit; see the module docstring."""
-    cases = parity_cases(parity_results, corpus)
+def groups_document(
+    commit, engine, parity_results, parity_groups_json, corpus, buildfile_results, areas, output_dir=None
+):
+    """The groups document for one scored commit; see the module docstring.
+    `output_dir` is where `run --keep-output` kept the cases' output, if it did."""
+    cases = parity_cases(parity_results, corpus, output_dir)
     groups = parity_groups(parity_groups_json, PARITY_DIMS, areas)
     if buildfile_results is not None:
         bcases, bgroups = buildfile_cases_and_groups(buildfile_results, areas)

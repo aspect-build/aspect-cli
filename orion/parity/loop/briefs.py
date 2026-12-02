@@ -17,6 +17,7 @@ import re
 import looplib
 
 TEMPLATES = os.path.join(looplib.HERE, "briefs")
+HAND_AUTHORED_SUITE = looplib.HAND_AUTHORED_SUITE
 MAX_DETAILED = 20
 MAX_MISMATCHES = 8
 
@@ -79,6 +80,8 @@ def _case_lines(cid, case):
         lines.append("  - " + " ".join(parts))
     if len(ms) > MAX_MISMATCHES:
         lines.append("  - ... and %d more mismatches" % (len(ms) - MAX_MISMATCHES))
+    for d in case.get("diffs", []):
+        lines += ["", "  ```diff"] + ["  " + l for l in d["diff"].split("\n")] + ["  ```"]
     return lines
 
 
@@ -126,15 +129,18 @@ def reproduce_block(group):
         )
     examples = [m for m in group["members"] if m not in set(group["holdout"])][:3]
     lines = ["```bash"]
-    lines += ["cargo run -q -p orion-parity -- run --case %s" % e for e in examples]
+    lines += ["cargo run -q -p orion-parity -- run --case %s --keep-output target/orion-parity/kept" % e for e in examples]
     lines += [
         "cargo run -q -p orion-parity -- groups --limit 0",
         "```",
         "",
         "`run` writes `target/orion-parity/results.json`, whose `mismatches` say",
-        "where our output differs. The fixture's `*.out` files and",
-        "`expected*.txt` are the reference's own expected output; every other file",
-        "is input.",
+        "where our output differs; with `--keep-output DIR` it also leaves each",
+        "case's `expected/` and `actual/` trees and its stdout, stderr and exit code",
+        "under `DIR/<case id>/`, so `diff -ru DIR/<id>/expected DIR/<id>/actual`",
+        "shows every difference. The diffs above are the first few, truncated. The",
+        "fixture's `*.out` files and `expected*.txt` are the reference's own expected",
+        "output; every other file is input.",
     ]
     return "\n".join(lines)
 
@@ -146,10 +152,24 @@ def fixture_hint(group):
             "golden and manifest row with `python3 -I orion/parity/buildfile/settle.py "
             "orion/parity/buildfile/regressions`, as the existing rows were."
         )
-    return (
-        "Do not add cases to `orion/parity/corpus.json`: the importer regenerates its "
-        "tier-1 entries. Put the minimised reproduction next to the code you changed, as "
-        "a unit test of the crate or a fixture under the extension's `testdata/`."
+    return "\n".join(
+        [
+            "Add it as a case of the hand-authored suite, never of an imported one:",
+            "",
+            "   - Write the inputs (and `arguments.txt` if any) under",
+            "     `orion/parity/fixtures/%s/<case>/`, as small as still shows the cause."
+            % HAND_AUTHORED_SUITE,
+            "   - Add its entry to `orion/parity/corpus.json`: id `%s/<case>`, tier 1,"
+            % HAND_AUTHORED_SUITE,
+            "     and the languages, reference, arguments and environment of the cases",
+            "     it minimises, keeping the file sorted by tier and id.",
+            "   - Settle its expected output with the pinned reference:",
+            "     `cargo run -q -p orion-parity -- settle --case %s/<case>`" % HAND_AUTHORED_SUITE,
+            "     (`--expect-exit-code N` when the reference must fail). Never write",
+            "     `.out` or `expected*.txt` files yourself, and never copy them from our",
+            "     own output; settle refuses if the reference cannot run the case.",
+            "   - The case must fail before your fix and pass after it.",
+        ]
     )
 
 

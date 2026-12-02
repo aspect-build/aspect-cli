@@ -8,6 +8,7 @@ binaries), and its output goes to a log file under
 """
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +23,7 @@ RESULTS_JSON = "target/orion-parity/loop/results.json"
 BUILDFILE_JSON = "target/orion-parity/loop/buildfile.json"
 
 PARITY = ["cargo", "run", "--locked", "-q", "-p", "orion-parity", "--"]
+ENGINE_ENV = "ORION_PARITY_ENGINE"
 FORMATTER_TEST = ["cargo", "test", "--locked", "-q", "-p", "bazel-starlark", "--test", "corpus"]
 
 
@@ -90,8 +92,10 @@ def tail(path, lines=40):
 class Checks:
     """The real parity suites, run with cargo in a checkout.
 
-    `engine` is passed to `orion-parity run` when set; otherwise its own default
-    engine scores, the same one `orion/ci.sh` uses.
+    The engine is the branch's single setting: `orion-parity` scores with
+    `ORION_PARITY_ENGINE` when set, else its `engine::DEFAULT`, in `run`,
+    `run --update-scoreboard` and `orion/ci.sh` alike. `engine`, when given,
+    sets `ORION_PARITY_ENGINE` for every command these checks run.
     """
 
     def __init__(self, engine=None, score_timeout=1200, ci_timeout=2400):
@@ -99,22 +103,32 @@ class Checks:
         self.score_timeout = score_timeout
         self.ci_timeout = ci_timeout
 
-    def _engine_args(self):
-        return ["--engine", self.engine] if self.engine else []
+    def _env(self, **extra):
+        env = dict(os.environ, **extra)
+        if self.engine:
+            env[ENGINE_ENV] = self.engine
+        return env
 
     def _log(self, root, name):
         return os.path.join(root, LOG_DIR, name + ".log")
 
     def score(self, root, commit, out=GROUPS_JSON):
         """Runs tier 1 and the formatter corpus in `root` and returns the groups
-        document for `commit`, also written to `out` (relative to `root`)."""
+        document for `commit`, also written to `out` (relative to `root`). Each
+        case's expected and actual output is kept beside it, in `<out minus
+        .json>-output/`, and failing parity cases carry their diffs."""
         results = os.path.join(root, RESULTS_JSON)
         buildfile = os.path.join(root, BUILDFILE_JSON)
+        keep = os.path.join(root, os.path.splitext(out)[0] + "-output")
         for p in (results, buildfile):
             if os.path.exists(p):
                 os.remove(p)
+        if os.path.exists(keep):
+            shutil.rmtree(keep)
         log = self._log(root, "parity-run")
-        code = run_bounded(PARITY + ["--results", results, "run"] + self._engine_args(), root, self.score_timeout, log)
+        code = run_bounded(
+            PARITY + ["--results", results, "run", "--keep-output", keep], root, self.score_timeout, log, env=self._env()
+        )
         if not os.path.exists(results):
             raise looplib.LoopError("orion-parity run wrote no results (exit %d):\n%s" % (code, tail(log)))
         log = self._log(root, "parity-groups")
@@ -129,7 +143,7 @@ class Checks:
         if code != 0:
             raise looplib.LoopError("orion-parity groups failed (exit %d):\n%s" % (code, tail(log)))
         groups_json = looplib.load_json(groups_out)
-        env = dict(os.environ, ORION_BUILDFILE_RESULTS=buildfile)
+        env = self._env(ORION_BUILDFILE_RESULTS=buildfile)
         env.pop("ORION_UPDATE_PASSING", None)
         env.pop("ORION_BUILDFILE_SETS", None)
         log = self._log(root, "formatter")
@@ -145,6 +159,7 @@ class Checks:
             looplib.load_json(os.path.join(root, "orion/parity/corpus.json")),
             looplib.load_json(buildfile),
             looplib.load_order(),
+            output_dir=keep,
         )
         looplib.write_json(os.path.join(root, out), doc)
         return doc
@@ -152,18 +167,30 @@ class Checks:
     def ci(self, root):
         """Runs `orion/ci.sh` in `root`; returns (passed, log path)."""
         log = self._log(root, "ci")
-        code = run_bounded(["orion/ci.sh"], root, self.ci_timeout, log)
+        code = run_bounded(["orion/ci.sh"], root, self.ci_timeout, log, env=self._env())
+        return code == 0, log
+
+    def settle(self, root, case_id, expect_exit_code):
+        """Re-settles hand-authored case `case_id` in `root` with the pinned
+        reference (`orion-parity settle`); returns (succeeded, log path). The
+        caller compares the fixture with what was committed."""
+        log = self._log(root, "settle")
+        code = run_bounded(
+            PARITY + ["settle", "--case", case_id, "--expect-exit-code", str(expect_exit_code)],
+            root,
+            self.score_timeout,
+            log,
+            env=self._env(),
+        )
         return code == 0, log
 
     def update_ratchets(self, root):
         """Rewrites `scoreboard.json` and `passing.txt` in `root` from fresh runs."""
         log = self._log(root, "update-scoreboard")
-        code = run_bounded(
-            PARITY + ["run", "--update-scoreboard"] + self._engine_args(), root, self.score_timeout, log
-        )
+        code = run_bounded(PARITY + ["run", "--update-scoreboard"], root, self.score_timeout, log, env=self._env())
         if code != 0:
             raise looplib.LoopError("run --update-scoreboard failed (exit %d):\n%s" % (code, tail(log)))
-        env = dict(os.environ, ORION_UPDATE_PASSING="1")
+        env = self._env(ORION_UPDATE_PASSING="1")
         env.pop("ORION_BUILDFILE_SETS", None)
         log = self._log(root, "update-passing")
         code = run_bounded(FORMATTER_TEST, root, self.score_timeout, log, env=env)

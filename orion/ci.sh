@@ -4,11 +4,17 @@
 # named orion-* or marked `[package.metadata.orion] ci = true` in its Cargo.toml
 # (the Starlark crates starlark-cst and bazel-starlark, whose tests include the
 # formatter parity corpus), then every tier-1 parity case and the ratchet against
-# orion/parity/scoreboard.json. Each suite is time-bounded by the calling CI job.
+# orion/parity/scoreboard.json, and the importer's tests. Each suite is
+# time-bounded by the calling CI job.
+#
+# The engine that scores is the branch's single setting, `engine::DEFAULT` in
+# crates/orion-parity, which ORION_PARITY_ENGINE overrides; the agent loop scores
+# with the same one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python3 -I orion/parity/loop/test_loop.py
+python3 -I orion/parity/import/test_import.py
 
 mapfile -t crates < <(cargo metadata --no-deps --format-version 1 \
   | jq -r '.packages[] | select((.name | startswith("orion-")) or (.metadata.orion.ci == true)) | .name' | sort)

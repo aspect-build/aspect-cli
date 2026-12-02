@@ -192,7 +192,9 @@ def parser():
             sp.add_argument("--land-branch", default="orion-land")
             sp.add_argument("--retries", type=int, default=3, help="pushes retried when the target moved")
         if run:
-            sp.add_argument("--engine", default=None, help="orion-parity engine (default: its own)")
+            sp.add_argument(
+                "--engine", default=None, help="sets ORION_PARITY_ENGINE for every run (default: the branch's engine)"
+            )
             sp.add_argument("--score-timeout", type=int, default=1200, help="seconds per scoring command")
             sp.add_argument("--ci-timeout", type=int, default=2400, help="seconds for orion/ci.sh")
         if files:

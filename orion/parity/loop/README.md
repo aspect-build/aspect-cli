@@ -40,9 +40,11 @@ cd <printed path> && cargo patch-crate
 1. **Sync.** `loop.py sync` fetches `orion` and resets `orion-land` to it.
    Prints `{"commit", "branch"}`.
 
-2. **Score.** `loop.py score` runs tier 1 (`orion-parity run` and
-   `groups --json --limit 0`) and the formatter corpus test, each time-bounded,
-   and writes the groups document to `target/orion-parity/loop/groups.json`.
+2. **Score.** `loop.py score` runs tier 1 (`orion-parity run --keep-output`
+   and `groups --json --limit 0`) and the formatter corpus test, each
+   time-bounded, and writes the groups document to
+   `target/orion-parity/loop/groups.json`, with each case's expected and actual
+   output kept in `target/orion-parity/loop/groups-output/<case id>/`.
    Prints `{"commit", "engine", "groups_json", "groups", "groups_by_area",
    "cases", "failing"}`. Copy the document to a per-tick file, say
    `target/orion-parity/loop/tick-<n>.json`, and pass it as `--groups` and
@@ -57,6 +59,9 @@ cd <printed path> && cargo patch-crate
                 "area", "rank"}, ...],     # in pick order
     "cases": {<id>: {"source", "status", "holdout", ...details when failing}}}
    ```
+
+   A failing parity case's details include `diffs`: unified diffs, expected
+   against actual, of up to 3 files its mismatches name, 60 lines each.
 
    Group ids are stable: `orion-parity groups` hashes the dimensions and the
    signature (FNV-1a), and formatter groups (`set,category,buildtools`) use the
@@ -74,7 +79,7 @@ cd <printed path> && cargo patch-crate
    ```
 
    Order: language area (`order.json`, the plan's language order), then tier,
-   then held-out groups last, then non-gating formatter groups last, then size.
+   then held-out groups last, then groups with no gating member last, then size.
    `--window 1` (the default) picks only from the first area that still has an
    eligible group; parked and in-flight groups are not eligible, so the window
    moves on when an area is done or fully in flight. No two picked or in-flight
@@ -110,13 +115,16 @@ cd <printed path> && cargo patch-crate
     # regressed:        "regressions": [{"id", "status"}]   (status "missing" if it did not run)
     # ci-failed:        "log", "tail"
     # rejected-commits: "problems": [...]
+    # unsettled:        "problems": [{"id", "problem", "files" | "tail"}]
     # empty, push-failed}
    ```
 
    It rebases the branch onto `origin/orion` in the lander checkout (the fix
    branch itself is not moved), refuses on conflicts outside the bookkeeping
    files, on Claude attribution, issue references or em dashes in commit
-   messages, and on any case recorded as passing that fails; then regenerates
+   messages, on any case recorded as passing that fails, and on a
+   hand-authored regression case whose committed expected output differs from
+   what `orion-parity settle` writes from the pinned reference; then regenerates
    `scoreboard.json` and `passing.txt`, runs `orion/ci.sh`, records the attempt
    in `state.json`, commits that, and pushes with `git push origin
    HEAD:refs/heads/orion` after checking `git branch --show-current`. When
@@ -125,7 +133,7 @@ cd <printed path> && cargo patch-crate
    (2400 s).
 
    On `landed`, release the agent's slot. On `conflict`, `regressed`,
-   `ci-failed` or `rejected-commits`, send the details to the fixing agent and
+   `unsettled`, `ci-failed` or `rejected-commits`, send the details to the fixing agent and
    land again after it commits. When the attempt is abandoned instead, go to
    step 7.
 
@@ -154,8 +162,27 @@ Merging `origin/main` into `orion` (daily) is not part of the tick.
 (`landed`, `landed-no-progress` or a `record` outcome), `last_branch`,
 `last_commit`, `size`, `members_digest`, `parked`, `parked_digest` and
 `analysis`. Only `land`, `record` and `park` change it, each as its own commit
-on `orion`; fix branches must not, and the lander drops their edits to it, to
-`orion/parity/scoreboard.json` and to `orion/parity/buildfile/passing.txt`.
+on `orion`. The lander drops a fix branch's edits to it, to
+`orion/parity/scoreboard.json` and to `orion/parity/buildfile/passing.txt`, and
+regenerates them; a fix branch touches the scoreboard only to record a case it
+adds (`orion-parity run --update-scoreboard`), so its own ratchet run passes.
+
+## Engine
+
+The engine that scores is one setting: `engine::DEFAULT` in
+`crates/orion-parity/src/engine.rs`, overridden by `ORION_PARITY_ENGINE`.
+`orion-parity run` (and so `orion/ci.sh`), `score` and `land` all use it;
+`--engine` on `score` and `land` sets `ORION_PARITY_ENGINE` for their runs.
+
+## Regression cases
+
+Fix agents add minimised regression cases to the hand-authored suite
+`orion/parity/fixtures/orion-regressions/<case>/` with their own `corpus.json`
+entries; the importer never rewrites that suite. Expected output comes only from
+`cargo run -q -p orion-parity -- settle --case orion-regressions/<case>`, which
+runs the pinned reference (the binaries `orion/parity/reference/build.sh`
+caches) and refuses if it cannot run the case or exits with another code than
+`--expect-exit-code`.
 
 ## Running commands with a time bound
 

@@ -29,8 +29,10 @@ Read `{{agents_md}}` first and follow it exactly. The rules that matter most her
   something runs in the background; kill a hung run and its leftovers and say so.
   Hand back with no background processes running.
 - A stall watchdog watches you. If it nudges you, reply with what you are doing.
-- Do not edit `orion/parity/scoreboard.json`, `orion/parity/buildfile/passing.txt`
-  or `orion/parity/loop/state.json`: the lander regenerates them.
+- Never edit `orion/parity/scoreboard.json`, `orion/parity/buildfile/passing.txt`
+  or `orion/parity/loop/state.json` by hand: the lander regenerates them. When
+  you add a case, the ratchet reports it as unrecorded until you record it with
+  `cargo run -q -p orion-parity -- run --update-scoreboard`.
 - AXL code follows `docs/axl.md`; the design is `docs/orion/plan.md`.
 
 ## Set up
