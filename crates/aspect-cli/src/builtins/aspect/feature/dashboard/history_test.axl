@@ -22,7 +22,8 @@ load("@aspect//history.axl", "testonly_browse_refusal")
 load("@std//time.axl", "sleep")
 load("../../private/lib/console_settings.axl", "console_settings")
 load("../../private/lib/failure_records.axl", "failure_records")
-load("../../private/lib/history_records.axl", "civil", "kept_reader", "show_lines", "stamp_ms", "unlinked_under")
+load("../../private/lib/history_query.axl", "history_query")
+load("../../private/lib/history_records.axl", "civil", "kept_reader", "show_lines", "unlinked_under")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/worktree_layout.axl", "slot_name")
 
@@ -49,7 +50,12 @@ use_kept_logs = dashboard_history.testonly_use_kept_logs
 within = dashboard_history.testonly_within
 cut_apart = dashboard_history.testonly_cut_apart
 label_forms = dashboard_history.testonly_label_forms
-workspace_names = dashboard_history.workspace_names
+
+def _names(roots):
+    """Each workspace root's name, as `history_query.workspaces` gives it."""
+    listed = struct(workspaces = lambda repo = None: [{"dir": "/h/%d" % i, "root": r} for i, r in enumerate(roots)])
+    return {w["root"]: w["name"] for w in history_query.workspaces(listed)}
+
 help_rows = dashboard_keys.help_rows
 on_key = dashboard_keys.on_key
 MAX_KEYS = dashboard_keys.MAX_KEYS
@@ -79,16 +85,16 @@ def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0
     asked = []
     censuses = []
 
-    def list(limit = 50, outcome = None, builds = False, workspace = None):
-        asked.append((outcome, builds, workspace))
+    def list(limit = 50, outcome = None, builds = False, workspace = None, tasks = None, kind = None, branch = None):
+        asked.append((outcome, builds, workspace) if tasks == None else (outcome, tasks, workspace))
         return [
             r
             for r in records
-            if (outcome == None or r["outcome"] == outcome) and (not builds or r["bazel"]) and (workspace == None or r.get("workspace") == workspace)
+            if (outcome == None or r["outcome"] == outcome) and (not builds or r["bazel"]) and (tasks == None or r["task"]["kind"] in tasks) and (workspace == "*" or r.get("workspace") == (workspace or "/ws"))
         ][:limit]
 
-    def census():
-        censuses.append(True)
+    def census(workspace = None):
+        censuses.append(workspace)
         return {"runs": len(records) if runs == None else runs, "unreadable": unreadable, "without_record": without_record, "newer": newer}
 
     def get(id):
@@ -100,9 +106,16 @@ def _history(records, runs = None, unreadable = 0, without_record = 0, newer = 0
             fail("cannot read " + record["dir"] + "/output.ansi: " + fails)
         return None
 
+    def workspaces(repo = None, dirs = None):
+        roots = [r.get("workspace", "") for r in records]
+        listed = [{"dir": _folder(w), "root": w, "gone": False} for i, w in enumerate(roots) if w and w not in roots[:i]]
+        return [w for w in listed if dirs == None or w["dir"] in dirs]
+
     return struct(
+        ALL = "*",
         list = list,
         get = get,
+        workspaces = workspaces,
         root = lambda: "/h",
         census = census,
         asked = asked,
@@ -119,12 +132,17 @@ def _record(id, ended = "ok", **kw):
         "started": "2026-11-21T15:39:39.143Z",
         "duration_ms": 6300,
         "exit_code": 0 if ended == "ok" else 1,
-        "dir": "/h/" + id,
         "workspace": "/ws",
         "bazel": [{"command": "build", "patterns": ["//..."]}],
     }
     record.update(kw)
+    if "dir" not in kw:
+        record["dir"] = _folder(record["workspace"]) + "/" + id
     return record
+
+def _folder(workspace):
+    """The fake history's folder for `workspace`'s runs."""
+    return "/h/" + workspace.strip("/").replace("/", "_")
 
 def _history_state(ctx, records, standalone = False, **kw):
     """A dashboard's state as the feature starts it, with a History screen
@@ -163,6 +181,24 @@ def _fake_screen(keys = [], output = []):
         release = lambda replay_stderr = False, dump_lines = 0, older = "": seen.update(released = True) or [],
         seen = seen,
     )
+
+def _test_default_tasks(ctx):
+    """With `default_tasks` set, the screen's first filter is the runs of
+    those tasks, named so, and `e` its failed ones."""
+    records = [
+        _record("aaaa1111", ended = "failed"),
+        _record("dddd0000", task = {"id": "dddd0000", "name": "deploy-x", "kind": "deploy", "group": []}, bazel = []),
+    ]
+    state = _history_state(ctx, records)
+    state["browser"] = new_browser(state["browser"]["history"], exclude = "live", workspace = "/ws", default = {"tasks": ["deploy"]})
+    open_history(state)
+    screen = _visible(render(state, 120, 20))
+    _eq("the deploy runs, named so", ("dddd0000" in screen, "aaaa1111" in screen, "Runs · deploy · this workspace" in screen), (True, False, True))
+    _eq("asked for the tasks", state["browser"]["history"].asked[-1], (None, ["deploy"], "/ws"))
+    on_key(state, "e", 10)
+    _eq("e: failed ones, named so", "failed · e: deploy" in _visible(render(state, 120, 20)), True)
+    say_note(state, "")
+    _eq("none failed: said in words", "No earlier failed runs of deploy in this workspace." in _visible(render(state, 120, 20)), True)
 
 def _test_screen(ctx):
     """The History screen (`h`): the live build first, in the runs' columns,
@@ -207,6 +243,7 @@ def _test_screen(ctx):
     _eq("at 40 the header keeps the live build whole, the count gone", _visible(render(state, 40, 20)).split("\n")[0].strip(), "aspect history · live ⠋ 21/35")
     _eq("at 60 the least wanted go first, f and w kept", _visible(render(state, 60, 20)).replace("\r", "").split("\n")[-1].strip(), "Enter open · f show · w where · Esc live · ? keys")
     _eq("asked for builds here", state["browser"]["history"].asked[-1], (None, True, "/ws"))
+    _eq("counted every workspace's runs", state["browser"]["history"].censuses, ["*"])
     _eq("a row: status, when, time, command, id last", [l for l in lines if "aaaa1111" in l][0].strip("│ ").startswith("✗ exit 1"), True)
     _eq("no aspect before the command", " aspect build" in [l for l in lines if "bbbb2222" in l][0], False)
     _eq("the chosen row in reverse video alone, no marker in the border", ("┃" in screen, _role("active") in render(state, 120, 20)), (False, True))
@@ -245,7 +282,7 @@ def _test_screen(ctx):
     _eq("w says whose runs, and how to go back", "every workspace · w: this one" in _visible(render(state, 120, 20)), True)
     say_note(state, "")
     every = _visible(render(state, 120, 20))
-    _eq("f: all runs, w: every workspace", ("hhhh0000" in every, "oooo0000" in every, "Runs · all runs · every workspace" in every, state["browser"]["history"].asked[-1]), (True, True, True, (None, False, None)))
+    _eq("f: all runs, w: every workspace", ("hhhh0000" in every, "oooo0000" in every, "Runs · all runs · every workspace" in every, state["browser"]["history"].asked[-1]), (True, True, True, (None, False, "*")))
     other = [l for l in every.split("\n") if "oooo0000" in l][0]
     _eq("every workspace's runs, a workspace column", (" other " in other, " ws " in [l for l in every.split("\n") if "bbbb2222" in l][0]), (True, True))
     on_key(state, "f", 10)
@@ -296,15 +333,16 @@ def _test_screen(ctx):
     _eq("no console kept says so", state["log"][-1], "console not kept for this run · aspect history show bbbb2222")
     stopped = past_run(state, _record("ssss0000", "cancelled", cancelled = True))
     _eq("a cancelled run, ■", past_header(dict(state, past = stopped["past"])).startswith(" History · ■"), True)
-    state["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    state["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     demo = _record("llll0000", "failed", duration_ms = 3600, argv = ["/bin/aspect", "build", "//examples/dashboard:demo", "--keep_going", "--action_env=X=<REDACTED>"], bazel = [{"patterns": ["//examples/dashboard:demo"]}])
     at = lambda cols: past_header(dict(state, past = demo), cols).rstrip()
-    _eq("wide: the flags, the outcome, the time and the age", at(120), " History · ✗ build //examples/dashboard:demo --keep_going --action_env=X=<REDACTED> · exit 1 · 3.6s · 2m ago")
-    _eq("then the redacted flag first, marked", at(86), " History · ✗ build //examples/dashboard:demo --keep_going … · exit 1 · 3.6s · 2m ago")
-    _eq("then every flag, still marked", at(80), " History · ✗ build //examples/dashboard:demo … · exit 1 · 3.6s · 2m ago")
+    _eq("wide: the flags, the outcome, the time, the age and where", at(120), " History · ✗ build //examples/dashboard:demo --keep_going --action_env=X=<REDACTED> · exit 1 · 3.6s · 2m ago · ws")
+    _eq("then the redacted flag first, marked", at(91), " History · ✗ build //examples/dashboard:demo --keep_going … · exit 1 · 3.6s · 2m ago · ws")
+    _eq("then every flag, still marked", at(80), " History · ✗ build //examples/dashboard:demo … · exit 1 · 3.6s · 2m ago · ws")
+    _eq("then where it ran", at(70), " History · ✗ build //examples/dashboard:demo · exit 1 · 3.6s · 2m ago")
     _eq("at 60: the age then gone before the target is cut", at(60), " History · ✗ build //examples/dashboard:demo · exit 1 · 3.6s")
     _eq("at 40: the duration too, then the package, never the name, ` …` for the flags", at(40), " History · ✗ build //…:demo … · exit 1")
-    _eq("a start that does not read: no age", past_header(dict(state, past = dict(demo, started = "not a stamp")), 120).rstrip(), " History · ✗ build //examples/dashboard:demo --keep_going --action_env=X=<REDACTED> · exit 1 · 3.6s")
+    _eq("a start that does not read: no age", past_header(dict(state, past = dict(demo, started = "not a stamp")), 120).rstrip(), " History · ✗ build //examples/dashboard:demo --keep_going --action_env=X=<REDACTED> · exit 1 · 3.6s · ws")
     for cols in (120, 80, 60, 50, 40, 30):
         _eq("the header fits %d" % cols, text_width(at(cols)) <= cols, True)
     going = dict(state, past = _record("llll0000", "running", duration_ms = None, argv = demo["argv"], bazel = demo["bazel"]))
@@ -398,7 +436,7 @@ def _test_screen(ctx):
     one = _history_state(ctx, [_record("live", "running")])
     open_history(one)
     lone = _visible(render(one, 120, 20))
-    _eq("no earlier build: said under the live row", ("No earlier builds in this workspace." in lone, "(0 + live)" in lone), (True, True))
+    _eq("no earlier build: said under the live row, from the library", ("No earlier runs that started Bazel in this workspace; f twice shows all 1 run." in lone, "(0 + live)" in lone), (True, True))
 
     # The chosen run stays chosen as newer runs come above it.
     runs = [_record("aaaa1111"), _record("bbbb2222"), _record("cccc3333")]
@@ -436,10 +474,10 @@ def _test_screen(ctx):
     _eq("Enter on nothing does nothing", (on_key(empty, "enter", 10), empty["mode"]), (False, "history"))
 
     # When a run started, as the local clock tells it.
-    now = stamp_ms("2026-11-21T15:47:39.000Z")
-    _eq("minutes ago", ago("2026-11-21T15:39:39.143Z", now), "7m ago")
-    _eq("just now", ago("2026-11-21T15:47:00.000Z", now), "just now")
-    _eq("long ago, a date", ago("2024-03-02T10:00:00.000Z", now).startswith("2024-03-0"), True)
+    now = history_query.stamp_ms("2026-11-21T15:47:39.000Z")
+    _eq("minutes ago", ago(history_query.stamp_ms("2026-11-21T15:39:39.143Z"), now), "7m ago")
+    _eq("just now", ago(history_query.stamp_ms("2026-11-21T15:47:00.000Z"), now), "just now")
+    _eq("long ago, a date", ago(history_query.stamp_ms("2024-03-02T10:00:00.000Z"), now).startswith("2024-03-0"), True)
 
 def _test_layout(ctx):
     """The list's columns at every width: a column as wide as its widest
@@ -496,16 +534,16 @@ def _test_layout(ctx):
     _eq("the last cut: trailing targets dropped whole, ` …` for them, else cut straight after what is left", [command_cell("test //a/b:c //d/e/f/g:h", [], w) for w in (16, 12, 11, 6)], ["test //…:c //…:h", "test //…:c …", "test //…:c…", "test…"])
     recursed = _history_state(ctx, [_record("rrrr0001", argv = ["/bin/aspect", "build", "//examples/dashboard/...", "--config=ci"], bazel = [{"command": "build", "patterns": ["//examples/dashboard/..."]}])], standalone = True)
     history_records(recursed)
-    recursed["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    recursed["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("in the list, a recursive pattern never drops below its last folder", [w for w in range(36, 81) if "dashboard/..." not in _visible(table_rows(recursed, history_rows(recursed), w, -1)[0])], [])
     external = _history_state(ctx, [_record("eeee0001", argv = ["/bin/aspect", "build", "@rules_foo//very/deep/package/path:target"], bazel = [{"command": "build", "patterns": ["@rules_foo//very/deep/package/path:target"]}])], standalone = True)
     history_records(external)
-    external["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    external["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("in the list, an external label's target name stays whole", [w for w in range(40, 81) if ":target" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
     _eq("its whole width no longer forcing the narrow plan", [w for w in range(51, 81) if "✔ ok" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
     imaged = _history_state(ctx, [_record("iiii0001", argv = ["/bin/aspect", "build", "//services/payments/api:server_image", "--config=ci"], bazel = [{"command": "build", "patterns": ["//services/payments/api:server_image"]}])], standalone = True)
     history_records(imaged)
-    imaged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    imaged["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     image_at = lambda w: _visible(table_rows(imaged, history_rows(imaged), w, -1)[0])
     _eq("in the list, as many folders as the column holds", [w for w in range(72, 79) if "build //…/payments/api:server_image" not in image_at(w)], [])
     _eq("and the label whole where it fits, ` …` beside it", [w for w in range(81, 91) if "build //services/payments/api:server_image …" not in image_at(w)], [])
@@ -517,14 +555,14 @@ def _test_layout(ctx):
         "build //…/api:server_image …",
         "build //…:server_image …",
     ])
-    _eq("a workspace by the end that tells it apart", workspace_names(["/a/slots/aspect-worktree-1", "/a/slots/aspect-worktree-2", "/b/repo", "/a/repo"]), {"/a/slots/aspect-worktree-1": "aspect-worktree-1", "/a/slots/aspect-worktree-2": "aspect-worktree-2", "/b/repo": "b/repo", "/a/repo": "a/repo"})
+    _eq("a workspace by the end that tells it apart", _names(["/a/slots/aspect-worktree-1", "/a/slots/aspect-worktree-2", "/b/repo", "/a/repo"]), {"/a/slots/aspect-worktree-1": "aspect-worktree-1", "/a/slots/aspect-worktree-2": "aspect-worktree-2", "/b/repo": "b/repo", "/a/repo": "a/repo"})
     runs = [
         _record("aaaa1111", "failed", argv = ["/bin/aspect", "build", "//examples/dashboard:demo"] + flags, bazel = [{"patterns": ["//examples/dashboard:demo"]}]),
         _record("bbbb2222", evicted = "2026-11-20T10:00:00.000Z"),
     ]
     state = _history_state(ctx, runs, standalone = True)
     history_records(state)
-    state["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    state["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     wide = [_visible(r) for r in table_rows(state, history_rows(state), 130, -1)]
     _eq("wide: every column and flag, the ID beside the widest command", ("--action_env=X=1  aaaa1111" in wide[0], "--config=<REDACTED>" in wide[0]), (True, True))
     _eq("a pruned run says so where its ID goes, dimmed", ("pruned" in wide[1], table_rows(state, history_rows(state), 116, -1)[1].startswith(_role("muted"))), (True, True))
@@ -538,7 +576,7 @@ def _test_layout(ctx):
     _eq("at 50: the duration gone, the label's last folder and name whole, the status words kept", tighter[0].startswith("✗ exit 1  2m ago        build //…/dashboard:demo"), True)
     deep = _history_state(ctx, runs + [_record("dddd4444", started = "2026-11-21T15:30:39.143Z", argv = ["/bin/aspect", "build", "//a/very/deep/package/path/that/goes/on/and/on/for/ever:t"], bazel = [{"patterns": ["//a/very/deep/package/path/that/goes/on/and/on/for/ever:t"]}])], standalone = True)
     history_records(deep)
-    deep["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    deep["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     kept = [_visible(r) for r in table_rows(deep, history_rows(deep), 96, -1)]
     _eq("one long label takes no column from the others: it is shortened", ("aaaa1111" in kept[0], "6.3s" in kept[0], "build //…/package/path/that/goes/on/and/on/for/ever:t  " in kept[2], "dddd4444" in kept[2], kept[0].startswith("✗ exit 1")), (True, True, True, True, True))
     tightest = [_visible(r) for r in table_rows(state, history_rows(state), 42, -1)]
@@ -548,30 +586,30 @@ def _test_layout(ctx):
         _record("uuuu0001", argv = ["/bin/aspect", "build", "//:ansi_dir", "--keep_going"], bazel = [{"command": "build"}]),
     ], standalone = True)
     history_records(unpatterned)
-    unpatterned["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    unpatterned["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("a run whose builds name no pattern: its command word, ` …` for the rest", _visible(table_rows(unpatterned, history_rows(unpatterned), 36, -1)[1]).rstrip(), "✔  2m    build …")
     valued = _history_state(ctx, [
         _record("pppp0002", argv = ["/bin/aspect", "build", "//examples/dashboard:demo"], bazel = [{"command": "build", "patterns": ["//examples/dashboard:demo"]}]),
         _record("vvvv0001", argv = ["/bin/aspect", "build", "//:abc", "--config", "ci", "-c", "opt", "--remote_cache", "grpc://c:1", "--platforms", "//p:linux", "--remote_header", "<REDACTED>"], bazel = [{"command": "build", "patterns": ["//:abc"]}]),
     ], standalone = True)
     history_records(valued)
-    valued["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    valued["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("no flag's value shown bare (not one that reads as a target either), nor a redacted one", _visible(table_rows(valued, history_rows(valued), 36, -1)[1]).rstrip(), "✔  2m    build //:abc …")
     step = _history_state(ctx, [_record("ssss0003", "failed", started = "2026-11-21T15:36:39.143Z", argv = ["/bin/aspect", "build", "//examples/dashboard:step3"], bazel = [{"patterns": ["//examples/dashboard:step3"]}])], standalone = True)
     history_records(step)
-    step["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    step["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("at 40: a glyph, the age short, its package shortened, the name whole", _visible(table_rows(step, history_rows(step), 36, -1)[0]).rstrip(), "✗  5m    build //…/dashboard:step3")
     _eq("at 30: no folder either, the target's name whole", "build //…:demo" in _visible(table_rows(state, history_rows(state), 30, -1)[0]), True)
     going = _history_state(ctx, [_record("rrrr0009", "running", duration_ms = None)], standalone = True)
     history_records(going)
-    going["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    going["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("a run still going elsewhere: its time so far, open-ended", "2m00s…" in _visible(table_rows(going, history_rows(going), 76, -1)[0]), True)
     pool = "/Users/u/.aspect/worktrees/github.com/aspect-build/aspect-cli/"
     demo = ["/bin/aspect", "build", "//examples/dashboard:demo"]
     slots = _history_state(ctx, [_record("ssss0001", workspace = pool + "aspect-worktree-e943aed214d5", argv = demo, bazel = [{"patterns": ["//examples/dashboard:demo"]}]), _record("ssss0002", workspace = pool + "aspect-worktree-9c1239a4beb3", argv = demo, bazel = [{"patterns": ["//examples/dashboard:demo"]}])], standalone = True)
     slots["browser"]["here"] = False
     history_records(slots)
-    slots["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    slots["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     rows_at = lambda width: [_visible(r) for r in table_rows(slots, history_rows(slots), width, -1)]
     _eq("a worktree slot named by its repository and id, as the pool lays it out", ("aspect-cli·e943aed2" in rows_at(100)[0], "aspect-cli·9c1239a4" in rows_at(100)[1]), (True, True))
     local = "/Users/u/.aspect/worktrees/local/users-u-src-my-repo-git/aspect-worktree-abcd1234ef56"
@@ -589,7 +627,7 @@ def _test_layout(ctx):
     flagged = _history_state(ctx, [_record("ssss0001", workspace = pool + "aspect-worktree-e943aed214d5", argv = demo + ["--keep_going", "--jobs=4"], bazel = [{"patterns": ["//examples/dashboard:demo"]}]), _record("ssss0002", workspace = pool + "aspect-worktree-9c1239a4beb3", argv = demo, bazel = [{"patterns": ["//examples/dashboard:demo"]}])], standalone = True)
     flagged["browser"]["here"] = False
     history_records(flagged)
-    flagged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    flagged["browser"]["now_ms"] = history_query.stamp_ms("2026-11-21T15:41:39.143Z")
     spare = lambda w: _visible(table_rows(flagged, history_rows(flagged), w, -1)[0])
     _eq("room past what the labels need goes to the workspace's name first", (spare(56).startswith("✔ ok  2m ago        …·e943aed2  build //…/dashboard:demo"), spare(62).startswith("✔ ok  2m ago        …ct-cli·e943aed2  build //…/dashboard:demo"), spare(80).startswith("✔ ok  2m ago        6.3s   aspect-cli·e943aed2  build //examples/dashboard:demo")), (True, True, True))
     _eq("every workspace's runs at 90: every column, the label whole", ("ssss0001" in rows_at(90)[0], "6.3s" in rows_at(90)[0], "aspect-cli·e943aed2" in rows_at(90)[0], "build //examples/dashboard:demo" in rows_at(90)[0]), (True, True, True, True))
@@ -600,8 +638,8 @@ def _test_layout(ctx):
     _eq("only then gone, the label whole in the room it leaves, no flags", rows_at(40)[0].rstrip(), "✔  2m    build //examples/dashboard:demo")
     _eq("names cut apart: from the left where that keeps them apart", cut_apart(["aspect-cli·e943aed2", "aspect-cli·9c1239a4", "ws2"], 10), {"aspect-cli·e943aed2": "…·e943aed2", "aspect-cli·9c1239a4": "…·9c1239a4", "ws2": "ws2"})
     _eq("else in the middle", cut_apart(["a/longname/x/repo", "b/longname/x/repo"], 10), {"a/longname/x/repo": "a/long…epo", "b/longname/x/repo": "b/long…epo"})
-    _eq("a workspace by the end that tells it apart, elsewhere", workspace_names(["/a/x/repo", "/b/x/repo", "/c/other"]), {"/a/x/repo": "a/x/repo", "/b/x/repo": "b/x/repo", "/c/other": "other"})
-    aging = lambda now: [_visible(r).index("build") for r in table_rows(dict(slots, browser = dict(slots["browser"], now_ms = stamp_ms(now))), history_rows(slots), 80, -1)]
+    _eq("a workspace by the end that tells it apart, elsewhere", _names(["/a/x/repo", "/b/x/repo", "/c/other"]), {"/a/x/repo": "a/x/repo", "/b/x/repo": "b/x/repo", "/c/other": "other"})
+    aging = lambda now: [_visible(r).index("build") for r in table_rows(dict(slots, browser = dict(slots["browser"], now_ms = history_query.stamp_ms(now))), history_rows(slots), 80, -1)]
     _eq("a row that ages from just now changes no column", aging("2026-11-21T15:39:50.000Z"), aging("2026-11-21T15:41:39.143Z"))
     for cols, rows in ((80, 24), (120, 40), (40, 12)):
         drawn = render(state, cols, rows).split("\r\n")
@@ -1043,7 +1081,7 @@ def _test_plan_ages(ctx):
     workspace's name widened into room the labels leave; an old row's age
     short in a narrow plan; an age that does not read, or comes after now,
     bounded."""
-    now = stamp_ms("2026-11-26T21:22:00.000Z")
+    now = history_query.stamp_ms("2026-11-26T21:22:00.000Z")
     ages = [10 * 1000, 9 * 60000, 3 * 3600000, 86400000, 3 * 86400000, 6 * 86400000, 37 * 86400000, 120 * 86400000, 397 * 86400000, 800 * 86400000]
     target = "//services/api:server"
     full = "build %s --dashboard --config ci --remote_cache grpc://c:1" % target
@@ -1079,7 +1117,7 @@ def _test_plan_ages(ctx):
     state["browser"]["now_ms"] = now
     shown = "\n".join([_visible(r) for r in table_rows(state, history_rows(state), 36, -1)])
     _eq("a year-old row in a narrow plan by its months, as short as the rest", ("13mo " in shown, "-10-" in shown), (True, False))
-    _eq("an age that does not read, or after now, bounded", (ago("not a stamp", now), ago("not a stamp", now, short = True), ago(_stamp(now + 3600000), now, short = True)), ("?", "?", "now"))
+    _eq("an age that does not read, or after now, bounded", (ago(None, now), ago(None, now, short = True), ago(now + 3600000, now, short = True)), ("?", "?", "now"))
 
 def _impl(ctx: TaskContext) -> int:
     _test_screen(ctx)
@@ -1091,6 +1129,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_files(ctx)
     _test_restart(ctx)
     _test_routing(ctx)
+    _test_default_tasks(ctx)
     print("history_test.axl: OK")
     return 0
 

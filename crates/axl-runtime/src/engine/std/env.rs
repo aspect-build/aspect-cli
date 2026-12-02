@@ -311,7 +311,7 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<bool> {
         let env = RuntimeEnv::from_eval(eval)?;
-        Ok(is_workspace_root(&env.bazel_root_dir))
+        Ok(crate::project_root::is_workspace_root(&env.bazel_root_dir))
     }
 
     /// Returns the operating system name.
@@ -349,14 +349,6 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// Whether `dir` is a workspace's root: a Bazel marker (`MODULE.bazel`,
-/// `WORKSPACE`, ...) or, with none above it, an Aspect one (`MODULE.aspect`,
-/// `.aspect/version.axl`) found there, as `bazel_root_dir()` finds the root it
-/// gives; outside any workspace that is only the current directory.
-fn is_workspace_root(dir: &std::path::Path) -> bool {
-    crate::project_root::find_bazel_root(dir).as_deref() == Some(dir)
-}
-
 #[cfg(test)]
 mod tests {
     /// A folder holding a Bazel or an Aspect marker is a workspace's root;
@@ -372,9 +364,9 @@ mod tests {
         }
         std::fs::write(bazel.join("MODULE.bazel"), "").unwrap();
         std::fs::write(aspect.join("MODULE.aspect"), "").unwrap();
-        assert!(super::is_workspace_root(&bazel));
-        assert!(super::is_workspace_root(&aspect));
-        assert!(!super::is_workspace_root(&bazel.join("sub")));
-        assert!(!super::is_workspace_root(&bare.join("sub")));
+        assert!(crate::project_root::is_workspace_root(&bazel));
+        assert!(crate::project_root::is_workspace_root(&aspect));
+        assert!(!crate::project_root::is_workspace_root(&bazel.join("sub")));
+        assert!(!crate::project_root::is_workspace_root(&bare.join("sub")));
     }
 }

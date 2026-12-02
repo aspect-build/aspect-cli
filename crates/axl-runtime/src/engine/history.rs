@@ -1,15 +1,32 @@
-//! Each task invocation's files, kept for later: one directory per invocation
-//! under the history root, named `<start>-<task-id>` where `<start>` is the UTC
-//! start time as `YYYYMMDDTHHMMSSmmmZ`, so the names alone list the history in
-//! order. A task ID names one run, so an explicit one already here is
-//! refused to a task that keeps a history (see [`History::earlier_run`]).
-//! A task that keeps a history (`task(keep_history = True)`) has its entry
-//! made when it starts, holding its record, `task.json` (see
-//! [`task_record`]): what ran, where, how it ended, and each of its Bazel
-//! invocations, with a summary of each one's build event stream; and its
-//! output, `output.log` and `output.ansi` (see [`crate::out::keep_output`]).
-//! A subfolder per Bazel invocation that keeps a file (`bazel/<n>`, counting
-//! only those) is made at its spawn.
+//! Each task invocation's files, kept for later. The history root holds one
+//! folder per Aspect workspace, the root `config.axl` and the task surface
+//! hang off (`std.env.aspect_root_dir()`), so a Bazel sub-workspace's runs go
+//! in its Aspect workspace's: the folder is named by the MD5 of the
+//! workspace root's resolved path, in hex ([`folder_name`]). A run outside
+//! any workspace goes in the folder of the directory it ran in. Each folder
+//! holds [`WORKSPACE_FILE`], `{"root": <path>, "created": <UTC time>}` with
+//! `"workspace": false` added for a directory that is no workspace, and, in a
+//! git repository, `repo`, its common git directory, which a clone and all
+//! its worktrees share, and `origin`, its `remote.origin.url` with any user
+//! information left out ([`shown_origin`]), when it has one ([`repo_of`]),
+//! for finding a repository's workspaces ([`History::workspaces_of_repo`]);
+//! git is asked only when those are due ([`repo_due`]), a failed answer kept
+//! as `"repo": null` with when it was asked (`checked`); and one entry per
+//! task invocation run there, named `<start>-<task-id>` where
+//! `<start>` is the UTC start time as `YYYYMMDDTHHMMSSmmmZ`, so the names
+//! alone list the history in order, across folders too. Nothing else under
+//! the root is read as history or pruned: folders not named so, and entries
+//! not in a workspace's folder, are passed over.
+//!
+//! A task ID names one run, so an explicit one already here, in any
+//! workspace's folder, is refused to a task that keeps a history (see
+//! [`History::earlier_run`]). A task that keeps a history (every task but one
+//! that sets `task(keep_history = False)`) has its entry made when it starts,
+//! holding its record, `task.json` (see [`task_record`]): what ran, where,
+//! how it ended, and each of its Bazel invocations, with a summary of each
+//! one's build event stream; and its output, `output.log` and `output.ansi`
+//! (see [`crate::out::keep_output`]). A subfolder per Bazel invocation that
+//! keeps a file (`bazel/<n>`, counting only those) is made at its spawn.
 //!
 //! A Bazel invocation's folder holds its compact execution log, workspace log,
 //! trace profile, build event stream and Bazel's raw log (`console.log`, with
@@ -25,33 +42,41 @@
 //! Bazel reads some of these files back after the build — it uploads the
 //! compact execution log as a build tool log, possibly after the client has
 //! exited — so nothing here is moved or deleted by the invocation that wrote
-//! it. A [`prune`] removes old invocations' files instead, keeping each one's
-//! record with its command line redacted, started in the background by an
-//! invocation's first Bazel build that keeps a file, unless another task
-//! pruned within
+//! it. A [`prune`] removes old invocations' files instead, across every
+//! workspace's folder, keeping each one's record with its command line
+//! redacted, started in the background by an invocation's first Bazel build
+//! that keeps a file, unless another task pruned within
 //! [`Retention::every`]: the oldest started first while the history is over
-//! [`Retention::budget`], never below [`Retention::keep`] invocations that built, and
-//! never one written to within [`Retention::guard`], which may be a build or an
-//! upload still running in another workspace, nor one whose record says its
-//! run is still going ([`task_record::still_running`]: another live process,
-//! the record written within a week). Past that, a run elsewhere that has
-//! gone longer than the guard without writing, and is not among the newest
-//! kept, can lose its files; its record, written again later, stays evicted. Entries with
-//! no build's files (a task that never built, one evicted) do not count toward
-//! `keep`; the output they hold counts toward the budget, measured by a stat
-//! of each file rather than a walk, and they are capped apart, their output
-//! with them, by [`Retention::records`] and [`Retention::record_age`]
-//! ([`prune_records`]), also at the end of a run that started no prune. Dotfiles at the root serve the prune: `.pruned`
-//! and `.pruned-records`, whose times are the last prune's and the last
-//! capping's, and `.sizes`, the sizes of invocations that have settled (and,
-//! briefly, its temp file).
+//! [`Retention::budget`], never below [`Retention::keep`] invocations that
+//! built, and never one written to within [`Retention::guard`], which may be
+//! a build or an upload still running in another workspace, nor one whose
+//! record says its run is still going ([`task_record::still_running`]:
+//! another live process, the record written within a week). Past that, a run
+//! elsewhere that has gone longer than the guard without writing, and is not
+//! among the newest kept, can lose its files; its record, written again
+//! later, stays evicted. Entries with no build's files (a task that never
+//! built, one evicted) do not count toward `keep`; the output they hold
+//! counts toward the budget, measured by a stat of each file rather than a
+//! walk, and they are capped apart, their output with them, by
+//! [`Retention::records`] and [`Retention::record_age`] in each workspace's
+//! folder and by [`Retention::records_total`] across them all
+//! ([`prune_records`]), also at the end of a run that started no prune.
+//! Dotfiles at the root serve the prune: `.pruned` and `.pruned-records`,
+//! whose times are the last prune's and the last capping's, and `.sizes`,
+//! the sizes of invocations that have settled (and, briefly, its temp file).
+//! A write cut off before its rename leaves a temp file a prune sweeps once
+//! past the guard ([`sweep_temps`]). A workspace's folder itself goes only by
+//! `aspect gc`, once its root is gone and its newest run is past the records'
+//! age ([`History::dead_workspaces`]).
 //!
-//! Reading the history back, [`History::scan`] reads every entry's record
-//! once and keeps them, each entry checked again by its record file's
+//! Reading the history back covers one workspace's folder or all of them
+//! ([`Scope`]); a run is found by its ID, or the start of one, in any, in one
+//! pass over them ([`History::find`], [`read_entry`]).
+//! [`History::scan`] reads every entry's record in its scope once and keeps
+//! them, a folder at a time, each entry checked again by its record file's
 //! stamp when used, and [`History::records`] answers from that once it is
-//! kept. A run whose task keeps no history, the default
-//! ([`History::keep_none`]), makes no entry and no build's folder, and
-//! starts no prune.
+//! kept. A run whose task keeps no history ([`History::keep_none`]) makes no
+//! entry and no build's folder, and starts no prune.
 
 use std::collections::HashMap;
 use std::fs;
@@ -69,6 +94,14 @@ use super::task_record::{
 
 /// The variable that moves the history root (see [`History::default_root`]).
 pub const ROOT_ENV: &str = "ASPECT_HISTORY_DIR";
+
+/// The file in a workspace's folder that says which workspace it is.
+pub const WORKSPACE_FILE: &str = "workspace.json";
+
+/// The most entries holding no build's files kept across every workspace's
+/// folder, beside [`Retention::records`] in each, so many workspaces do not
+/// add up without limit.
+pub const RECORDS_CEILING: usize = 20000;
 
 /// The folder of a task invocation's entry that holds one subfolder per Bazel
 /// invocation.
@@ -91,17 +124,132 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
+/// A workspace's root as the history names it: absolute, from the current
+/// directory, its symbolic links resolved, without a trailing `/`; one that
+/// does not resolve (since removed) as far as it does
+/// ([`resolved_in_part`]).
+pub fn resolved_root(workspace: &Path) -> PathBuf {
+    let path = std::path::absolute(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let path = fs::canonicalize(&path).unwrap_or_else(|_| resolved_in_part(&path));
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.len() == text.len() {
+        path
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+/// `path` with its `.` and `..` taken by name, as an editor reads a link.
+pub(crate) fn by_name(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut named = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                named.pop();
+            }
+            other => named.push(other),
+        }
+    }
+    named
+}
+
+/// `path`, which does not resolve whole, with its `.` and `..` taken by
+/// name, then its deepest folder that is there resolved (its links), the
+/// rest after it as given: a workspace since removed, under a folder
+/// reached through a link (`/tmp` for `/private/tmp`).
+fn resolved_in_part(path: &Path) -> PathBuf {
+    let named = by_name(path);
+    let mut base = named.clone();
+    let mut rest = vec![];
+    loop {
+        if let Ok(real) = fs::canonicalize(&base) {
+            return rest.iter().rev().fold(real, |at, name| at.join(name));
+        }
+        match (base.file_name().map(|n| n.to_owned()), base.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                base = parent.to_path_buf();
+            }
+            _ => return named,
+        }
+    }
+}
+
+/// The name of the folder for the workspace at `root`, resolved
+/// ([`resolved_root`]): the MD5 of its path, in lowercase hex.
+pub fn folder_name(root: &Path) -> String {
+    use md5::Digest;
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(root.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = root.to_string_lossy().into_owned().into_bytes();
+    md5::Md5::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether `name` is a workspace's folder's: 32 lowercase hex digits.
+fn is_folder_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| {
+        n.len() == 32
+            && n.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// The workspaces' folders under `root`, in no order.
+fn folders(root: &Path) -> Vec<PathBuf> {
+    let Ok(read) = fs::read_dir(root) else {
+        return vec![];
+    };
+    read.filter_map(|e| e.ok())
+        .filter(|e| is_folder_name(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// The entries in the workspace's folder `folder`, in no order.
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    let Ok(read) = fs::read_dir(folder) else {
+        return vec![];
+    };
+    read.filter_map(|e| e.ok())
+        .filter(|e| is_invocation_name(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// `dirs` the most recently started first, across folders: by name, which
+/// starts with the start time.
+fn newest_first(dirs: &mut [PathBuf]) {
+    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+}
+
+/// The entries in every workspace's folder under `root`, the most recently
+/// started first.
+pub(crate) fn all_entries(root: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = folders(root).iter().flat_map(|f| entries(f)).collect();
+    newest_first(&mut all);
+    all
+}
+
 /// What the history keeps.
 #[derive(Debug, Clone, Copy)]
 pub struct Retention {
-    /// The size the history is pruned down to. A prune runs only from a
-    /// task's first Bazel build that keeps a file, so entries holding only
-    /// their output are held to it only then, and otherwise only by
-    /// [`records`](Self::records) and [`record_age`](Self::record_age).
+    /// The size the history is pruned down to, every workspace's entries
+    /// together. A prune runs only from a task's first Bazel build that keeps
+    /// a file, so entries holding only their output are held to it only then,
+    /// and otherwise only by [`records`](Self::records),
+    /// [`records_total`](Self::records_total) and
+    /// [`record_age`](Self::record_age).
     pub budget: u64,
-    /// Invocations that built always kept, the most recently started,
-    /// whatever their size, besides the current one, which a prune never
-    /// removes.
+    /// Invocations that built always kept, the most recently started in any
+    /// workspace, whatever their size, besides the current one, which a prune
+    /// never removes.
     pub keep: usize,
     /// An invocation written to this recently is never pruned.
     pub guard: Duration,
@@ -111,11 +259,16 @@ pub struct Retention {
     /// measured again. Far longer than `guard`, so a build that went quiet and
     /// wrote again is still measured.
     pub settle: Duration,
-    /// The most records kept of runs with no build's files (ones that never
-    /// built, their output with them, and ones whose files a prune removed),
-    /// the most recently started first.
+    /// The most records kept in each workspace's folder of runs with no
+    /// build's files (ones that never built, their output with them, and ones
+    /// whose files a prune removed), the most recently started first.
     pub records: usize,
-    /// Such a record older than this goes, by its start.
+    /// The most such records kept across every workspace's folder
+    /// ([`RECORDS_CEILING`]).
+    pub records_total: usize,
+    /// Such a record older than this goes, by its start; and a workspace's
+    /// folder whose root is gone goes once its newest run is
+    /// ([`History::dead_workspaces`]).
     pub record_age: Duration,
 }
 
@@ -128,8 +281,304 @@ impl Default for Retention {
             every: Duration::from_secs(10 * 60),
             settle: Duration::from_secs(24 * 60 * 60),
             records: 5000,
+            records_total: RECORDS_CEILING,
             record_age: Duration::from_secs(90 * 24 * 60 * 60),
         }
+    }
+}
+
+/// The Aspect workspace a run's entry goes under: its root, resolved
+/// ([`resolved_root`]), whether it is a workspace at all (a run outside any
+/// goes under the directory it ran in, [`workspace_key`]), and the root of
+/// the git repository it is in, if any, whose identity its folder notes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Workspace {
+    pub root: PathBuf,
+    pub is_workspace: bool,
+    pub git_root: Option<PathBuf>,
+}
+
+/// The root a run in `dir` is filed under, as the CLI finds its own
+/// (`std.env.aspect_root_dir()`): the Aspect workspace `dir` is in (its
+/// `MODULE.aspect` or `.aspect/version.axl`, else its Bazel workspace's
+/// root), else `dir` itself, resolved ([`resolved_root`]).
+pub fn workspace_key(dir: &Path) -> PathBuf {
+    workspace_key_with_home(dir, dirs::home_dir().as_deref())
+}
+
+/// [`workspace_key`] with `home` the home directory, whose
+/// `.aspect/version.axl` marks no workspace
+/// ([`crate::project_root::find_aspect_root`]).
+pub fn workspace_key_with_home(dir: &Path, home: Option<&Path>) -> PathBuf {
+    let dir = resolved_root(dir);
+    crate::project_root::find_aspect_root_with_home(&dir, home)
+        .map(|root| resolved_root(&root))
+        .unwrap_or(dir)
+}
+
+/// `git <args>` in `dir` ([`task_record::git_output`]): trimmed stdout, None
+/// when it fails.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    task_record::git_output(std::process::Command::new("git"), dir, args)
+}
+
+/// The common git directory of the checkout at `dir` (`git rev-parse
+/// --git-common-dir`), absolute and resolved: the same for a clone and each
+/// of its worktrees. None when git does not answer.
+pub fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    let common = git(dir, &["rev-parse", "--git-common-dir"]).filter(|c| !c.is_empty())?;
+    Some(resolved_root(&dir.join(common)))
+}
+
+/// The repository of the checkout at `dir`: its [`common_git_dir`], and its
+/// `remote.origin.url` without credentials ([`shown_origin`]) when it has
+/// one. None when git does not answer.
+pub fn repo_of(dir: &Path) -> Option<(PathBuf, Option<String>)> {
+    let repo = common_git_dir(dir)?;
+    let origin = git(dir, &["config", "--get", "remote.origin.url"])
+        .filter(|url| !url.is_empty())
+        .map(|url| shown_origin(&url));
+    Some((repo, origin))
+}
+
+/// A remote's `url` without credentials: a scheme URL's login, found as the
+/// build event stream's redaction finds one ([`bazel::bes::redact::login_end`]:
+/// a password with a `/` in it too, never an `@` in a query), left out whole
+/// (`https://me:token@host/r.git` is `https://host/r.git`), but for an ssh
+/// URL's bare user name (`ssh://git@host/r.git`), which names an account
+/// rather than proving one; the scp form (`git@host:r.git`) as it is.
+pub fn shown_origin(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let Some(at) = bazel::bes::redact::login_end(rest) else {
+        return url.to_owned();
+    };
+    let ssh = matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "ssh" | "git+ssh" | "ssh+git"
+    );
+    if ssh && !rest[..at].contains(':') {
+        return url.to_owned();
+    }
+    format!("{scheme}://{}", &rest[at + 1..])
+}
+
+/// The [`WORKSPACE_FILE`] in `folder`, when it reads as an object naming a
+/// root: one with no `root`, or an empty one, is as good as none.
+fn read_workspace_file(folder: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let bytes = fs::read(folder.join(WORKSPACE_FILE)).ok()?;
+    match serde_json::from_slice::<serde_json::Value>(&bytes).ok()? {
+        serde_json::Value::Object(map)
+            if map
+                .get("root")
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| !r.is_empty()) =>
+        {
+            Some(map)
+        }
+        _ => None,
+    }
+}
+
+/// How long a failed check of a folder's repository stands before git is
+/// asked again, unless the checkout's `.git` changes first.
+const REPO_RECHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a folder's repository is to be checked again: its
+/// [`WORKSPACE_FILE`] (`info`, written at `written`) is new or names no
+/// repository; the one it names is gone, or its `config` (where `origin`
+/// lives) has changed since; or the last check failed (`"repo": null`) a
+/// day ago ([`REPO_RECHECK`]), or before the checkout's `.git` (under
+/// `git_root`) last changed.
+fn repo_due(
+    info: Option<&serde_json::Map<String, serde_json::Value>>,
+    written: Option<SystemTime>,
+    git_root: &Path,
+) -> bool {
+    let Some(info) = info else {
+        return true;
+    };
+    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    match info.get("repo") {
+        Some(serde_json::Value::String(repo)) => {
+            let repo = Path::new(repo);
+            !repo.exists() || mtime(&repo.join("config")) > written
+        }
+        Some(serde_json::Value::Null) => {
+            let checked = info
+                .get("checked")
+                .and_then(|c| c.as_str())
+                .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
+                .map(SystemTime::from);
+            checked.is_none_or(|at| {
+                idle_for(at, REPO_RECHECK) || mtime(&git_root.join(".git")) > Some(at)
+            })
+        }
+        _ => true,
+    }
+}
+
+/// Note in `info` the repository of the checkout at `root` ([`repo_of`]):
+/// `repo` and `origin`, or, when git does not answer, `"repo": null` and
+/// when that was found (`checked`), so the next task does not ask again at
+/// once ([`repo_due`]).
+fn note_repo(info: &mut serde_json::Map<String, serde_json::Value>, root: &Path) {
+    for key in ["repo", "origin", "checked"] {
+        info.remove(key);
+    }
+    match repo_of(root) {
+        Some((repo, origin)) => {
+            info.insert("repo".into(), repo.to_string_lossy().into_owned().into());
+            if let Some(origin) = origin {
+                info.insert("origin".into(), origin.into());
+            }
+        }
+        None => {
+            info.insert("repo".into(), serde_json::Value::Null);
+            info.insert(
+                "checked".into(),
+                task_record::timestamp(SystemTime::now()).into(),
+            );
+        }
+    }
+}
+
+/// The device `path` is on (`st_dev`); None where there is no such thing or
+/// it cannot be told.
+fn device_of(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        fs::metadata(path)
+            .ok()
+            .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The mount point `path` is under: its highest ancestor (itself included)
+/// on the same device (`st_dev`); None where that cannot be told. Recorded
+/// rather than the device, whose number a remount or a reboot can change.
+fn mount_point(path: &Path) -> Option<PathBuf> {
+    let device = device_of(path)?;
+    path.ancestors()
+        .take_while(|a| device_of(a) == Some(device))
+        .last()
+        .map(Path::to_path_buf)
+}
+
+/// Whether `dir` is a mount point now: `/`, or on another device than its
+/// parent.
+fn is_mount(dir: &Path) -> bool {
+    match dir.parent() {
+        None => true,
+        Some(parent) => device_of(dir).is_some_and(|d| device_of(parent) != Some(d)),
+    }
+}
+
+/// Whether the workspace root `root`, under the mount point `mount` when it
+/// was noted, is gone: the system says there is no such path, and that mount
+/// point is there and a mount point still. A root it cannot look at is not
+/// gone; nor is one whose mount point is gone or no longer a mount (its
+/// volume not mounted: `/Volumes/<name>`, `/mnt/<name>`), whose history stays
+/// until it is back. Without a mount point noted, no such path is gone.
+/// Two cases read as gone though the volume may come back, both accepted: a
+/// root under a bind mount on the same device (Linux) is not told from one
+/// under its filesystem's own mount point, so it reads as gone while the
+/// bind is not mounted; and a different volume mounted at the same path
+/// makes a root missing from it read as gone.
+fn root_gone(root: &Path, mount: Option<&Path>) -> bool {
+    match fs::symlink_metadata(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        _ => return false,
+    }
+    mount.is_none_or(|m| m.is_dir() && is_mount(m))
+}
+
+/// Those of `folders` whose `repo` is the git repository `repo` names, as
+/// [`History::workspaces_of_repo`] tells it.
+pub fn in_repo(folders: Vec<Folder>, repo: &Path) -> Vec<Folder> {
+    let mut wanted = vec![resolved_root(repo)];
+    wanted.extend(common_git_dir(repo));
+    folders
+        .into_iter()
+        .filter(|f| {
+            f.info
+                .get("repo")
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| wanted.iter().any(|w| w.as_os_str() == r))
+        })
+        .collect()
+}
+
+/// Which workspaces' entries a read covers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scope {
+    /// One workspace's folder.
+    Folder(PathBuf),
+    /// Every workspace's.
+    All,
+}
+
+/// A workspace's folder, as [`History::workspaces`] lists it.
+#[derive(Debug, Clone)]
+pub struct Folder {
+    pub dir: PathBuf,
+    /// Its [`WORKSPACE_FILE`] ([`read_workspace_file`]); empty when it has
+    /// none that reads.
+    pub info: serde_json::Map<String, serde_json::Value>,
+    /// Its newest entry, and when that started; None for a folder with none.
+    pub newest: Option<(PathBuf, SystemTime)>,
+}
+
+impl Folder {
+    fn of(dir: PathBuf) -> Folder {
+        let info = read_workspace_file(&dir).unwrap_or_default();
+        let newest = entries(&dir)
+            .into_iter()
+            .filter_map(|e| {
+                let started = started(e.file_name()?.to_str()?)?;
+                Some((e, started))
+            })
+            .max_by(|a, b| a.0.file_name().cmp(&b.0.file_name()));
+        Folder { dir, info, newest }
+    }
+
+    /// The root its [`WORKSPACE_FILE`] names, when that names one plainly:
+    /// not empty, and with no U+FFFD, which is what a path that is not UTF-8
+    /// was written as and names no file.
+    fn root(&self) -> Option<&str> {
+        self.info
+            .get("root")
+            .and_then(|r| r.as_str())
+            .filter(|r| !r.is_empty() && !r.contains('\u{FFFD}'))
+    }
+
+    /// Whether its root is gone ([`root_gone`]); false for a folder whose
+    /// file names no root plainly.
+    pub fn gone(&self) -> bool {
+        let mount = self
+            .info
+            .get("mount")
+            .and_then(|m| m.as_str())
+            .map(Path::new);
+        self.root()
+            .is_some_and(|root| root_gone(Path::new(root), mount))
+    }
+
+    /// When it was last used: its newest run's start, else when it was made.
+    fn last_used(&self) -> Option<SystemTime> {
+        if let Some((_, started)) = &self.newest {
+            return Some(*started);
+        }
+        let created = self.info.get("created").and_then(|c| c.as_str())?;
+        chrono::DateTime::parse_from_rfc3339(created)
+            .ok()
+            .map(SystemTime::from)
     }
 }
 
@@ -137,6 +586,9 @@ impl Default for Retention {
 #[derive(Debug)]
 pub struct History {
     root: PathBuf,
+    /// The workspace this run's entry goes under; see
+    /// [`in_workspace`](Self::in_workspace).
+    workspace: Workspace,
     /// This task's output files, as [`crate::out::keep_output`] numbered them.
     output: Mutex<Option<u64>>,
     retention: Retention,
@@ -156,19 +608,28 @@ pub struct History {
     task_record: Mutex<Option<Arc<RecordFile>>>,
     /// Its Bazel invocations' places in the record.
     slots: Mutex<Vec<Arc<BazelSlot>>>,
-    /// Every entry's record, read once by [`scan`](Self::scan) and kept
-    /// for it and [`records`](Self::records), each checked again as it is
-    /// used.
-    scanned: Mutex<Option<Arc<Scan>>>,
+    /// Each folder's entries' records, read once by [`scan`](Self::scan) and
+    /// kept for it and [`records`](Self::records), each checked again as it
+    /// is used.
+    scanned: Mutex<Scanned>,
     /// See [`keep_none`](Self::keep_none).
     off: AtomicBool,
 }
 
-/// Every entry of the history, read at once ([`History::scan`]).
+/// What [`History::scan`] has read: each folder's scan, and whether every
+/// folder was read at once.
+#[derive(Debug, Default)]
+struct Scanned {
+    folders: HashMap<PathBuf, Arc<Scan>>,
+    whole: bool,
+}
+
+/// Every entry in a scope of the history, read at once ([`History::scan`]).
 #[derive(Debug, Default)]
 pub struct Scan {
-    /// The root folder's modification time when it was read: an entry
-    /// added or removed since changes it.
+    /// The folder's modification time when it was read: an entry added or
+    /// removed since changes it. None for a scan of several folders, which
+    /// is not kept.
     stamp: Option<SystemTime>,
     /// Each entry, newest first, with its record file's stamp when it was
     /// read (None while it has none) and what it held.
@@ -256,6 +717,55 @@ fn read_held(path: &Path) -> Held {
     }
 }
 
+/// Each of `dirs` with its record file's stamp and what it holds, read.
+fn read_entries(dirs: Vec<PathBuf>) -> Vec<(PathBuf, Option<FileStamp>, Held)> {
+    dirs.into_iter()
+        .map(|dir| {
+            let path = dir.join(task_record::FILE_NAME);
+            let now = file_stamp(&path);
+            let held = read_held(&path);
+            (dir, now, held)
+        })
+        .collect()
+}
+
+/// The entries a run's ID names ([`History::find`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    None,
+    One(PathBuf),
+    /// Several runs whose IDs start so, newest first.
+    Several(Vec<PathBuf>),
+}
+
+/// What an entry holds, as [`read_entry`] reads it.
+#[derive(Debug, Clone)]
+pub enum Kept {
+    Record(Box<TaskRecord>),
+    /// A record a newer CLI wrote, of a schema this one cannot read, with the
+    /// version that wrote it ("" when it does not say).
+    Newer(String),
+    /// A record that does not read, or none yet (a run starting).
+    Unreadable,
+}
+
+/// What the entry at `dir` holds.
+pub fn read_entry(dir: &Path) -> Kept {
+    let path = dir.join(task_record::FILE_NAME);
+    match read_held(&path) {
+        Held::Record(record) => Kept::Record(record),
+        Held::Newer => {
+            let version = fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("cli_version")?.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            Kept::Newer(version)
+        }
+        Held::Missing | Held::Unreadable => Kept::Unreadable,
+    }
+}
+
 /// What a task's record starts with, beside its command line.
 #[derive(Debug, Clone, Default)]
 pub struct TaskStart {
@@ -275,10 +785,18 @@ struct Invocation {
 }
 
 impl History {
-    /// The history at `root`, which need not exist yet.
+    /// The history at `root`, which need not exist yet, its runs filed under
+    /// the current directory as no workspace until
+    /// [`in_workspace`](Self::in_workspace) says otherwise.
     pub fn at(root: PathBuf, retention: Retention) -> Self {
+        let here = std::env::current_dir().unwrap_or_default();
         Self {
             root,
+            workspace: Workspace {
+                root: resolved_root(&here),
+                is_workspace: false,
+                git_root: None,
+            },
             output: Mutex::new(None),
             retention,
             current: Mutex::new(None),
@@ -288,8 +806,102 @@ impl History {
             command_line: Mutex::new((vec![], vec![], vec![])),
             task_record: Mutex::new(None),
             slots: Mutex::new(vec![]),
-            scanned: Mutex::new(None),
+            scanned: Mutex::new(Scanned::default()),
             off: AtomicBool::new(false),
+        }
+    }
+
+    /// This history with its runs filed under the Aspect workspace at `root`,
+    /// or, when `is_workspace` is false, under `root` as the directory a run
+    /// outside any workspace is in, resolved ([`resolved_root`]). Its folder
+    /// notes the repository of the git checkout `root` is in, if any
+    /// ([`mark_folder`](Self::mark_folder)): the root's own, not the current
+    /// directory's, which may be another (a submodule, a checkout inside it).
+    pub fn in_workspace(mut self, root: &Path, is_workspace: bool) -> Self {
+        let root = resolved_root(root);
+        let git_root = crate::project_root::find_git_root(&root);
+        self.workspace = Workspace {
+            root,
+            is_workspace,
+            git_root,
+        };
+        self
+    }
+
+    /// The workspace this run's entry goes under.
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    /// What the history keeps.
+    pub fn retention(&self) -> Retention {
+        self.retention
+    }
+
+    /// The folder of this run's workspace.
+    pub fn folder(&self) -> PathBuf {
+        self.root.join(folder_name(&self.workspace.root))
+    }
+
+    /// The folder for runs in `dir`, as a run there is filed: under the
+    /// Aspect workspace it is in, else itself ([`workspace_key`]).
+    pub fn folder_of(&self, dir: &Path) -> PathBuf {
+        self.root.join(folder_name(&workspace_key(dir)))
+    }
+
+    /// Make `dir`, in this run's workspace's folder, and note the folder's
+    /// workspace ([`mark_folder`](Self::mark_folder)).
+    fn make_dir(&self, dir: &Path) -> io::Result<()> {
+        create_private_dir(dir)?;
+        self.mark_folder();
+        Ok(())
+    }
+
+    /// Write this run's workspace's folder's [`WORKSPACE_FILE`] when it has
+    /// none that reads, with the mount point the root is under (`mount`, for telling
+    /// a root removed from one on a volume not mounted, [`root_gone`]), and,
+    /// for a workspace whose root is in a git checkout, note its repository
+    /// ([`note_repo`]) when that is due ([`repo_due`]): git runs only then,
+    /// not for every task, and never for a root in no git checkout, whose
+    /// file has no `repo`, `origin` or `checked`. Best effort: a folder
+    /// without the file still holds its runs.
+    fn mark_folder(&self) {
+        let folder = self.folder();
+        let file = folder.join(WORKSPACE_FILE);
+        let kept = read_workspace_file(&folder);
+        let written = fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let check = self
+            .workspace
+            .git_root
+            .as_deref()
+            .is_some_and(|git_root| repo_due(kept.as_ref(), written, git_root));
+        if kept.is_some() && !check {
+            return;
+        }
+        let mut info = kept.unwrap_or_else(|| {
+            let mut info = serde_json::Map::new();
+            info.insert(
+                "root".into(),
+                self.workspace.root.to_string_lossy().into_owned().into(),
+            );
+            info.insert(
+                "created".into(),
+                task_record::timestamp(SystemTime::now()).into(),
+            );
+            if !self.workspace.is_workspace {
+                info.insert("workspace".into(), false.into());
+            }
+            if let Some(mount) = mount_point(&self.workspace.root) {
+                info.insert("mount".into(), mount.to_string_lossy().into_owned().into());
+            }
+            info
+        });
+        if check {
+            note_repo(&mut info, &self.workspace.root);
+        }
+        // Another run marking the folder at once writes the same.
+        if let Ok(bytes) = serde_json::to_vec_pretty(&info) {
+            let _ = task_record::write_private(&file, &bytes);
         }
     }
 
@@ -338,8 +950,9 @@ impl History {
             started: task_record::timestamp(SystemTime::now()),
             ..Default::default()
         };
-        let made =
-            create_private_dir(&dir).and_then(|()| RecordFile::begin(&dir, record, start.git_root));
+        let made = self
+            .make_dir(&dir)
+            .and_then(|()| RecordFile::begin(&dir, record, start.git_root));
         match made {
             Ok(file) => {
                 // Everything the task writes from now on, beside its record.
@@ -386,18 +999,26 @@ impl History {
         Some(slot)
     }
 
-    /// Up to `limit` records that `keep` takes (given each one's entry folder
-    /// and record), the most recently started first, with their entries'
-    /// folders; unreadable ones skipped.
+    /// Up to `limit` records in `scope` that `keep` takes (given each one's
+    /// entry folder and record), the most recently started first, with their
+    /// entries' folders; unreadable ones skipped.
     pub fn records(
         &self,
         limit: usize,
+        scope: &Scope,
         keep: impl Fn(&Path, &TaskRecord) -> bool,
     ) -> Vec<(PathBuf, TaskRecord)> {
         // Once scanned, answered from the scan, checked again.
-        if self.scanned.lock().unwrap().is_some() {
+        let scanned = {
+            let scanned = self.scanned.lock().unwrap();
+            match scope {
+                Scope::Folder(dir) => scanned.folders.contains_key(dir),
+                Scope::All => scanned.whole,
+            }
+        };
+        if scanned {
             return self
-                .scan()
+                .scan(scope)
                 .records
                 .iter()
                 .filter(|(dir, r)| keep(dir, r))
@@ -405,7 +1026,7 @@ impl History {
                 .cloned()
                 .collect();
         }
-        self.entry_dirs()
+        self.entry_dirs(scope)
             .into_iter()
             .filter_map(|dir| {
                 let record = task_record::read(&dir.join(task_record::FILE_NAME))?;
@@ -416,35 +1037,43 @@ impl History {
             .collect()
     }
 
-    /// The entries' folders, newest first.
-    fn entry_dirs(&self) -> Vec<PathBuf> {
-        let Ok(read) = fs::read_dir(&self.root) else {
-            return vec![];
-        };
-        let mut dirs: Vec<PathBuf> = read
-            .filter_map(|e| e.ok())
-            .filter(|e| is_invocation_name(&e.file_name()))
-            .map(|e| e.path())
-            .collect();
-        dirs.sort();
-        dirs.reverse();
-        dirs
+    /// The entries' folders in `scope`, newest first.
+    fn entry_dirs(&self, scope: &Scope) -> Vec<PathBuf> {
+        match scope {
+            Scope::Folder(dir) => {
+                let mut dirs = entries(dir);
+                newest_first(&mut dirs);
+                dirs
+            }
+            Scope::All => all_entries(&self.root),
+        }
     }
 
-    /// The root folder's modification time, which an entry added or
-    /// removed changes.
-    fn stamp(&self) -> Option<SystemTime> {
-        fs::metadata(&self.root).and_then(|m| m.modified()).ok()
+    /// Every entry's record in `scope`, read once a folder at a time and kept
+    /// for [`records`](Self::records): a folder read whole again when entries
+    /// were added to it or removed (its modification time), else each entry
+    /// whose record file changed since read anew: a run that ended or an
+    /// eviction rewrote it, or a run that was starting has written it.
+    pub fn scan(&self, scope: &Scope) -> Arc<Scan> {
+        match scope {
+            Scope::Folder(dir) => self.scan_folder(dir),
+            Scope::All => {
+                let scans: Vec<Arc<Scan>> = folders(&self.root)
+                    .iter()
+                    .map(|dir| self.scan_folder(dir))
+                    .collect();
+                self.scanned.lock().unwrap().whole = true;
+                let mut seen: Vec<_> = scans.iter().flat_map(|s| s.seen.iter().cloned()).collect();
+                seen.sort_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
+                Arc::new(Scan::of(None, seen))
+            }
+        }
     }
 
-    /// Every entry's record, read once and kept for [`records`]
-    /// (Self::records): read whole again when entries were added or removed
-    /// (the root's modification time), else each entry whose record file
-    /// changed since read anew: a run that ended or an eviction rewrote it,
-    /// or a run that was starting has written it.
-    pub fn scan(&self) -> Arc<Scan> {
-        let stamp = self.stamp();
-        let cached = self.scanned.lock().unwrap().clone();
+    /// [`scan`](Self::scan) of the one folder `dir`, kept.
+    fn scan_folder(&self, dir: &Path) -> Arc<Scan> {
+        let stamp = fs::metadata(dir).and_then(|m| m.modified()).ok();
+        let cached = self.scanned.lock().unwrap().folders.get(dir).cloned();
         let scan = match cached {
             Some(old) if old.stamp.is_some() && old.stamp == stamp => {
                 let mut changed = false;
@@ -466,50 +1095,186 @@ impl History {
                 }
                 Scan::of(stamp, seen)
             }
-            _ => self.scan_whole(stamp),
+            _ => Scan::of(
+                stamp,
+                read_entries(self.entry_dirs(&Scope::Folder(dir.into()))),
+            ),
         };
         let scan = Arc::new(scan);
-        *self.scanned.lock().unwrap() = Some(scan.clone());
+        self.scanned
+            .lock()
+            .unwrap()
+            .folders
+            .insert(dir.to_path_buf(), scan.clone());
         scan
     }
 
-    /// The entries from the newest down to `since` (an entry's folder),
-    /// read for this answer alone: what a list that stopped there passed.
-    pub fn scan_since(&self, since: &Path) -> Arc<Scan> {
+    /// The entries in `scope` from the newest down to `since` (an entry's
+    /// folder), read for this answer alone: what a list that stopped there
+    /// passed.
+    pub fn scan_since(&self, scope: &Scope, since: &Path) -> Arc<Scan> {
         let since = since.file_name();
-        let seen = self
-            .entry_dirs()
+        let dirs = self
+            .entry_dirs(scope)
             .into_iter()
             .take_while(|dir| since.is_none_or(|s| dir.file_name().is_some_and(|n| n >= s)))
-            .map(|dir| {
-                let path = dir.join(task_record::FILE_NAME);
-                let now = file_stamp(&path);
-                let held = read_held(&path);
-                (dir, now, held)
-            })
             .collect();
-        Arc::new(Scan::of(None, seen))
+        Arc::new(Scan::of(None, read_entries(dirs)))
     }
 
-    /// Every entry's record, read.
-    fn scan_whole(&self, stamp: Option<SystemTime>) -> Scan {
-        let seen = self
-            .entry_dirs()
+    /// Every workspace's folder, the one used most recently first (by its
+    /// newest run's start, else when it was made).
+    pub fn workspaces(&self) -> Vec<Folder> {
+        Self::newest_used_first(folders(&self.root).into_iter().map(Folder::of).collect())
+    }
+
+    /// The workspaces' folders of `dirs` alone, as
+    /// [`workspaces`](Self::workspaces) orders them: those that are a
+    /// workspace's folder in this history (a folder, not a symbolic link,
+    /// named so, right under the root), others passed over. Only those are
+    /// read, so a list names the folders its runs came from without reading
+    /// every folder.
+    pub fn workspaces_of(&self, dirs: &[PathBuf]) -> Vec<Folder> {
+        let mut seen: Vec<&PathBuf> = vec![];
+        for dir in dirs {
+            let ours = dir.parent() == Some(self.root.as_path())
+                && dir.file_name().is_some_and(is_folder_name)
+                && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+            if ours && !seen.contains(&dir) {
+                seen.push(dir);
+            }
+        }
+        Self::newest_used_first(seen.into_iter().cloned().map(Folder::of).collect())
+    }
+
+    /// `all` the one used most recently first.
+    fn newest_used_first(mut all: Vec<Folder>) -> Vec<Folder> {
+        all.sort_by(|a, b| {
+            b.last_used()
+                .cmp(&a.last_used())
+                .then_with(|| a.dir.cmp(&b.dir))
+        });
+        all
+    }
+
+    /// The [`workspaces`](Self::workspaces) of the git repository `repo`
+    /// names: a common git directory as a folder's `repo` holds it, or any
+    /// checkout of the repository (a clone's or a worktree's root, or a
+    /// folder in one), whose common git directory git gives
+    /// ([`common_git_dir`]).
+    pub fn workspaces_of_repo(&self, repo: &Path) -> Vec<Folder> {
+        in_repo(self.workspaces(), repo)
+    }
+
+    /// The folders of workspaces since removed, each with what it holds, in
+    /// bytes, as [`workspaces`](Self::workspaces) orders
+    /// them ([`dead`](Self::dead)).
+    pub fn dead_workspaces(&self) -> Vec<(Folder, u64)> {
+        self.workspaces()
             .into_iter()
-            .map(|dir| {
-                let path = dir.join(task_record::FILE_NAME);
-                let now = file_stamp(&path);
-                let held = read_held(&path);
-                (dir, now, held)
+            .filter_map(|folder| {
+                let size = self.dead(&folder)?;
+                Some((folder, size))
             })
-            .collect();
-        Scan::of(stamp, seen)
+            .collect()
+    }
+
+    /// The size of `folder` when it is a dead workspace's, else None
+    /// ([`dead_as`](Self::dead_as), the folder's own name the one its root's
+    /// must be).
+    fn dead(&self, folder: &Folder) -> Option<u64> {
+        let name = folder.dir.file_name()?.to_str()?.to_owned();
+        self.dead_as(folder, &name)
+    }
+
+    /// The size of `folder` when it is the dead workspace's whose folder is
+    /// named `name` (the folder itself, or renamed aside to be removed),
+    /// else None: its [`WORKSPACE_FILE`] names a root ([`Folder::root`])
+    /// whose folder is `name` ([`folder_name`]), and that root is gone
+    /// ([`Folder::gone`]: a root that cannot be looked at, or on a volume not
+    /// mounted, is not); its newest run started over
+    /// [`Retention::record_age`] ago (with none, the folder was made that
+    /// long ago); nothing in it was written within [`Retention::guard`]; and
+    /// no run in it is still going ([`still_going`]). Never this run's
+    /// workspace's.
+    fn dead_as(&self, folder: &Folder, name: &str) -> Option<u64> {
+        let root = folder.root()?;
+        if self.root.join(name) == self.folder() || folder_name(Path::new(root)) != name {
+            return None;
+        }
+        if !folder.gone() {
+            return None;
+        }
+        let oldest = SystemTime::now().checked_sub(self.retention.record_age)?;
+        if folder.last_used().is_none_or(|t| t >= oldest) {
+            return None;
+        }
+        let (size, newest) = tree_size_and_newest(&folder.dir);
+        if newest.is_none_or(|t| !idle_for(t, self.retention.guard)) {
+            return None;
+        }
+        let running = entries(&folder.dir).iter().any(|entry| still_going(entry));
+        (!running).then_some(size)
+    }
+
+    /// Remove the workspace's folder `dir` when it is still a dead
+    /// workspace's ([`dead`](Self::dead)), checked again now; whether this
+    /// call removed it (false for one already gone, another `aspect gc` at
+    /// once having got there first, or never there). It is first renamed
+    /// aside, out of the history's sight, and checked again there: that
+    /// check decides. A run that came into the folder before the rename
+    /// made it live, so it is put back ([`restore`]) with that run's entry,
+    /// though not necessarily the run's record (a run caught between making
+    /// its entry and writing its record keeps only the entry). A rename a
+    /// process left aside is put back by a later prune ([`sweep_removals`]).
+    /// A path that is no workspace's folder in this history, a symbolic link
+    /// among them, is refused.
+    pub fn remove_workspace(&self, dir: &Path) -> io::Result<bool> {
+        let named = dir.file_name().is_some_and(is_folder_name);
+        let refused = || {
+            io::Error::other(format!(
+                "{} is not a workspace's folder in the history at {}",
+                dir.display(),
+                self.root.display()
+            ))
+        };
+        if !named || dir.parent() != Some(self.root.as_path()) {
+            return Err(refused());
+        }
+        match fs::symlink_metadata(dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+            Ok(meta) if !meta.is_dir() => return Err(refused()),
+            Ok(_) => {}
+        }
+        if self.dead(&Folder::of(dir.to_path_buf())).is_none() {
+            return Ok(false);
+        }
+        self.scanned.lock().unwrap().folders.remove(dir);
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let aside = self.root.join(aside_name(name, SystemTime::now()));
+        match fs::rename(dir, &aside) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+            Ok(()) => {}
+        }
+        // The rename decides: what is aside now is what goes, if it is dead
+        // still; a run that came into it before the rename made it live.
+        if self.dead_as(&Folder::of(aside.clone()), name).is_none() {
+            restore(dir, &aside)?;
+            return Ok(false);
+        }
+        clear_but(&aside, WORKSPACE_FILE)?;
+        match fs::remove_dir_all(&aside) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(true),
+        }
     }
 
     /// Keep nothing of this run in the history: no entry, no builds'
     /// folders, no prune; its builds' logs go to the temp dir, as where the
-    /// history cannot be written, though with no warning (a task that does
-    /// not set `keep_history = True`).
+    /// history cannot be written, though with no warning (a task that sets
+    /// `keep_history = False`).
     pub fn keep_none(&self) {
         self.off.store(true, Ordering::SeqCst);
     }
@@ -528,51 +1293,48 @@ impl History {
         file.as_ref()?.path().parent().map(Path::to_path_buf)
     }
 
-    /// The record of the run with task ID `id`, compared ignoring ASCII
-    /// case, or the only one whose ID starts with it, or whose entry's
-    /// folder is named `id`.
+    /// The record of the run `id` names ([`find`](Self::find)), when it is
+    /// one that reads.
     pub fn record(&self, id: &str) -> Option<(PathBuf, TaskRecord)> {
-        let dir = self.entry_of(id)?;
-        let record = task_record::read(&dir.join(task_record::FILE_NAME))?;
-        Some((dir, record))
+        let Found::One(dir) = self.find(id) else {
+            return None;
+        };
+        match read_entry(&dir) {
+            Kept::Record(record) => Some((dir, *record)),
+            _ => None,
+        }
     }
 
-    /// The entry of the run `id` names (as [`record`](Self::record) finds
-    /// it) when a newer CLI wrote its record, of a schema this one cannot
-    /// read: its folder and the version that wrote it ("" when the record
-    /// does not say).
-    pub fn newer_record(&self, id: &str) -> Option<(PathBuf, String)> {
-        let dir = self.entry_of(id)?;
-        let bytes = fs::read(dir.join(task_record::FILE_NAME)).ok()?;
-        let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-        let schema = value.get("schema").and_then(|s| s.as_u64())?;
-        (schema > task_record::SCHEMA as u64).then(|| {
-            let version = value
-                .get("cli_version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            (dir, version.to_owned())
-        })
-    }
-
-    /// The entry's folder of the run `id` names (as [`record`](Self::record)
-    /// finds it) when it is there but its record does not read, of neither
-    /// this schema nor a newer one's, or it has none (yet: a run starting).
-    pub fn unreadable_record(&self, id: &str) -> Option<PathBuf> {
-        let dir = self.entry_of(id).filter(|dir| dir.is_dir())?;
-        let held = read_held(&dir.join(task_record::FILE_NAME));
-        matches!(held, Held::Unreadable | Held::Missing).then_some(dir)
-    }
-
-    /// The entry's folder for the run `id` names: its task ID ignoring
-    /// ASCII case, the folder's own name, or the only ID starting with it.
-    fn entry_of(&self, id: &str) -> Option<PathBuf> {
-        self.earlier_run(id)
-            .or_else(|| {
-                let dir = self.root.join(id);
-                is_invocation_name(id.as_ref()).then_some(dir)
-            })
-            .or_else(|| self.only_run_starting(id))
+    /// The entry of the run `id` names, in any workspace's folder, read in
+    /// one pass over them: its task ID ignoring ASCII case, the entry
+    /// folder's own name, or else the start of task IDs, which may name
+    /// several.
+    pub fn find(&self, id: &str) -> Found {
+        let prefix = id.to_ascii_lowercase();
+        let mut named = None;
+        let mut starting = vec![];
+        for dir in folders(&self.root).iter().flat_map(|f| entries(f)) {
+            let Some(task_id) = entry_task_id(&dir) else {
+                continue;
+            };
+            if task_id.eq_ignore_ascii_case(id) {
+                return Found::One(dir);
+            }
+            if dir.file_name().is_some_and(|n| n == id) {
+                named = Some(dir);
+            } else if !prefix.is_empty() && task_id.to_ascii_lowercase().starts_with(&prefix) {
+                starting.push(dir);
+            }
+        }
+        if let Some(dir) = named {
+            return Found::One(dir);
+        }
+        newest_first(&mut starting);
+        match starting.len() {
+            0 => Found::None,
+            1 => Found::One(starting.remove(0)),
+            _ => Found::Several(starting),
+        }
     }
 
     /// The values the task's secret flags were given on its command line.
@@ -627,8 +1389,8 @@ impl History {
         file.end(duration, exit_code, conclusion, error, cancelled);
         // A run that started no prune (it kept no build's files, or another
         // task had pruned) still caps the records, which runs like it add,
-        // unless one did within `every`: a walk of the root's names, cheap
-        // beside a prune.
+        // unless one did within `every`; and only past a cap, which the
+        // entries' names alone tell ([`over_a_cap`]), does it look at them.
         let pruned = self.pruning.lock().unwrap().is_some();
         if !pruned
             && let Some(current) = file.path().parent()
@@ -673,50 +1435,23 @@ impl History {
         &self.root
     }
 
-    /// The entry an earlier run of `task_id` left here, if it is still kept.
-    /// IDs are compared ignoring ASCII case, as a UUID is.
+    /// The entry an earlier run of `task_id` left in any workspace's folder,
+    /// if it is still kept. IDs are compared ignoring ASCII case, as a UUID
+    /// is.
     pub fn earlier_run(&self, task_id: &str) -> Option<PathBuf> {
-        fs::read_dir(&self.root)
-            .ok()?
-            .filter_map(|e| e.ok())
-            .find(|e| {
-                let name = e.file_name();
-                is_invocation_name(&name)
-                    && name
-                        .to_str()
-                        .is_some_and(|n| n[STAMP_LEN + 1..].eq_ignore_ascii_case(task_id))
-            })
-            .map(|e| e.path())
+        folders(&self.root)
+            .iter()
+            .flat_map(|f| entries(f))
+            .find(|dir| entry_task_id(dir).is_some_and(|id| id.eq_ignore_ascii_case(task_id)))
     }
 
-    /// The one entry whose task ID starts with `prefix`, ignoring ASCII
-    /// case; None for none or several.
-    fn only_run_starting(&self, prefix: &str) -> Option<PathBuf> {
-        if prefix.is_empty() {
-            return None;
-        }
-        let prefix = prefix.to_ascii_lowercase();
-        let mut found = fs::read_dir(&self.root)
-            .ok()?
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                let name = e.file_name();
-                is_invocation_name(&name)
-                    && name.to_str().is_some_and(|n| {
-                        n[STAMP_LEN + 1..].to_ascii_lowercase().starts_with(&prefix)
-                    })
-            })
-            .map(|e| e.path());
-        let first = found.next()?;
-        found.next().is_none().then_some(first)
-    }
-
-    /// Start the task invocation `task_id`, now. Nothing is created on disk
-    /// until its first Bazel invocation asks for a directory, unless
-    /// [`begin_task`](Self::begin_task) makes its record.
+    /// Start the task invocation `task_id`, now, in this run's workspace's
+    /// folder. Nothing is created on disk until its first Bazel invocation
+    /// asks for a directory, unless [`begin_task`](Self::begin_task) makes
+    /// its record.
     pub fn begin(&self, task_id: &str) {
         let dir = self
-            .root
+            .folder()
             .join(format!("{}-{task_id}", stamp(SystemTime::now())));
         *self.current.lock().unwrap() = Some(Invocation {
             dir,
@@ -754,7 +1489,7 @@ impl History {
                 .ok();
             *self.pruning.lock().unwrap() = handle;
         }
-        create_private_dir(&dir)?;
+        self.make_dir(&dir)?;
         Ok(dir)
     }
 
@@ -764,6 +1499,127 @@ impl History {
     pub(crate) fn wait_for_prune(&self) {
         if let Some(handle) = self.pruning.lock().unwrap().take() {
             handle.join().expect("the prune panicked");
+        }
+    }
+}
+
+/// What a workspace's folder being removed is renamed to before it goes,
+/// after a dot and its name, before when it was renamed (ms since 1970) and
+/// a UUID: no workspace's folder name, so nothing reads it as history
+/// meanwhile, and a run that starts in that workspace makes a folder of its
+/// own ([`aside_name`]).
+const REMOVING: &str = ".removing-";
+
+/// The name the workspace's folder `name` is renamed to at `at` to be
+/// removed: `.<name>.removing-<ms>-<uuid>`. Its time is in its name, for a
+/// renamed folder keeps the time it was last written to.
+fn aside_name(name: &str, at: SystemTime) -> String {
+    let ms = at
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    format!(".{name}{REMOVING}{ms}-{}", uuid::Uuid::new_v4())
+}
+
+/// The workspace's folder name and when it was renamed aside, from an
+/// [`aside_name`]; None for any other name.
+fn parse_aside(name: &str) -> Option<(&str, SystemTime)> {
+    let (folder, rest) = name.strip_prefix('.')?.split_once(REMOVING)?;
+    let ms: u64 = rest.split_once('-')?.0.parse().ok()?;
+    is_folder_name(folder.as_ref()).then_some((folder, UNIX_EPOCH + Duration::from_millis(ms)))
+}
+
+/// Put the workspace's folder `dir`, renamed to `aside`, back: renamed back
+/// while there is no `dir`; else, when `dir` is a folder (never through a
+/// symbolic link), its entries moved into the `dir` a run has made since
+/// ([`move_in`]) and the rest of it removed; else left aside for a later
+/// prune to try again ([`sweep_removals`]). An entry a run of it has written
+/// to since (a Bazel invocation's folder, its record) is merged; its record
+/// there replaces the one aside, the same run's (an entry's name is
+/// unique) and newer, and anything else it has too stays aside, for a later
+/// prune to try again.
+fn restore(dir: &Path, aside: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if fs::rename(aside, dir).is_ok() {
+                return Ok(());
+            }
+        }
+        Ok(meta) if meta.is_dir() => {}
+        _ => return Ok(()),
+    }
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let mut all = true;
+    for entry in entries(aside) {
+        if let Some(name) = entry.file_name() {
+            all &= move_in(&entry, &dir.join(name), 2);
+        }
+    }
+    if !all {
+        return Ok(());
+    }
+    clear_but(aside, WORKSPACE_FILE)?;
+    match fs::remove_dir_all(aside) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Move `from` to `to`, where there is nothing; where both are folders
+/// (neither a symbolic link) and `depth` is above 0, each thing in `from`
+/// moved the same way into `to`, a level less deep, and `from` removed once
+/// empty. Whether all of `from` moved: what is in the way stays, and one
+/// failure does not stop the rest; a record ([`task_record::FILE_NAME`]) in
+/// the way is dropped, for the one in `to` is the same run's, written since.
+/// [`restore`] merges an entry 2 deep, its files and its `bazel` folder, and
+/// no Bazel invocation's folder: a record names its folder by its number
+/// (`bazel/2`), so one in the way is never renumbered and stays.
+fn move_in(from: &Path, to: &Path, depth: u32) -> bool {
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to).is_ok(),
+        Ok(meta)
+            if meta.is_dir()
+                && depth > 0
+                && fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) =>
+        {
+            let Ok(read) = fs::read_dir(from) else {
+                return false;
+            };
+            let mut all = true;
+            for e in read.filter_map(|e| e.ok()) {
+                all &= move_in(&e.path(), &to.join(e.file_name()), depth - 1);
+            }
+            all && fs::remove_dir(from).is_ok()
+        }
+        Ok(meta)
+            if meta.is_file()
+                && from.file_name() == Some(task_record::FILE_NAME.as_ref())
+                && fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) =>
+        {
+            fs::remove_file(from).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// Put back each workspace's folder a removal renamed aside and a process
+/// left there ([`restore`]), once renamed longer ago than `guard` (as its
+/// name says, [`parse_aside`]; a newer one may be a removal still going):
+/// the next `aspect gc` decides again.
+fn sweep_removals(root: &Path, guard: Duration) {
+    for e in fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+    {
+        let name = e.file_name();
+        let Some((folder, at)) = name.to_str().and_then(parse_aside) else {
+            continue;
+        };
+        if idle_for(at, guard) && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = restore(&root.join(folder), &e.path());
         }
     }
 }
@@ -807,12 +1663,20 @@ struct Settled {
     newest: u64,
 }
 
-/// Remove old invocations' files under `root` as `retention` says, leaving
-/// `current` alone; each one's record stays ([`evict`]), and the records are
-/// then capped ([`prune_records`]). Only entries holding files count here,
-/// and only those with a build's toward [`Retention::keep`]; one holding only
-/// its output is sized by a stat of each output file and never indexed.
-/// Best effort: an entry that cannot be read or removed is skipped.
+/// An entry's key in the [`SIZES_INDEX`]: `<workspace's folder>/<entry>`.
+fn index_key(entry: &Path) -> Option<String> {
+    let name = entry.file_name()?.to_str()?;
+    let folder = entry.parent()?.file_name()?.to_str()?;
+    Some(format!("{folder}/{name}"))
+}
+
+/// Remove old invocations' files in every workspace's folder under `root` as
+/// `retention` says, leaving `current` alone; each one's record stays
+/// ([`evict`]), and the records are then capped ([`prune_records`]). Only
+/// entries holding files count here, and only those with a build's toward
+/// [`Retention::keep`]; one holding only its output is sized by a stat of
+/// each output file and never indexed. Best effort: an entry that cannot be
+/// read or removed is skipped.
 ///
 /// It runs beside the build and is not waited for: the CLI may exit midway,
 /// which leaves only a valid history: part of an entry it was removing, which
@@ -830,37 +1694,20 @@ struct Settled {
 /// written to since it settled is seen to be live and its own size is never
 /// taken on the index's word; the sizes of the newer entries counted before
 /// it are, so a file removed by hand from a settled entry leaves the total
-/// high until the entry is measured again. The index is a cache, rebuilt whenever it is missing or
-/// unreadable, and a prune running elsewhere at once costs at most a walk.
+/// high until the entry is measured again. The index is a cache, rebuilt
+/// whenever it is missing or unreadable, and a prune running elsewhere at
+/// once costs at most a walk.
 fn prune(root: &Path, retention: Retention, current: &Path) {
-    let Ok(read) = fs::read_dir(root) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = read
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter(|e| is_invocation_name(&e.file_name()))
-        .map(|e| e.path())
+    let entries: Vec<PathBuf> = all_entries(root)
+        .into_iter()
         .filter(|p| p != current && (holds_build(p) || output_size(p).0 > 0))
         .collect();
-    // Names start with the start time, so this is the most recent first.
-    entries.sort();
-    entries.reverse();
-    // An index write cut off before its rename leaves its temp file behind.
-    for e in fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-    {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        let stale = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| idle_for(t, retention.guard));
-        if name.starts_with(&format!("{SIZES_INDEX}.")) && name.ends_with(".tmp") && stale {
-            let _ = fs::remove_file(e.path());
-        }
+    // A write cut off before its rename leaves its temp file behind: the
+    // index's, and a workspace's folder's file's.
+    sweep_temps(root, SIZES_INDEX, retention.guard);
+    sweep_removals(root, retention.guard);
+    for folder in folders(root) {
+        sweep_temps(&folder, "workspace", retention.guard);
     }
     let index_path = root.join(SIZES_INDEX);
     let index = read_index(&index_path);
@@ -880,8 +1727,10 @@ fn prune(root: &Path, retention: Retention, current: &Path) {
         }
         let protected = builds < retention.keep;
         builds += 1;
-        let name = entry.file_name().unwrap().to_string_lossy().into_owned();
-        let known = index.get(&name).copied().filter(|s| {
+        let Some(key) = index_key(entry) else {
+            continue;
+        };
+        let known = index.get(&key).copied().filter(|s| {
             fs::metadata(entry.join(BAZEL_DIR))
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| secs(t) <= s.newest)
@@ -913,7 +1762,7 @@ fn prune(root: &Path, retention: Retention, current: &Path) {
         }
         if !candidate || total <= retention.budget || recent {
             if let Some(s) = settles {
-                settled.insert(name, s);
+                settled.insert(key, s);
             }
             continue;
         }
@@ -923,7 +1772,7 @@ fn prune(root: &Path, retention: Retention, current: &Path) {
             // size kept if it had settled.
             Ok(false) => {
                 if let Some(s) = settles {
-                    settled.insert(name, s);
+                    settled.insert(key, s);
                 }
             }
             // Part of it may be gone, so it is measured again next time.
@@ -935,6 +1784,28 @@ fn prune(root: &Path, retention: Retention, current: &Path) {
         write_index(&index_path, &settled);
     }
     prune_records(root, retention, current);
+}
+
+/// Remove the temp files in `dir` of a write of `<stem>.<ext>` that was cut
+/// off before its rename (`<stem>.<uuid>.tmp`, [`task_record::write_private`]
+/// and [`write_index`]), once older than `guard`: a newer one may be a write
+/// still in flight.
+fn sweep_temps(dir: &Path, stem: &str, guard: Duration) {
+    for e in fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+    {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| idle_for(t, guard));
+        if name.starts_with(&format!("{stem}.")) && name.ends_with(".tmp") && stale {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Whether the entry at `dir` holds a build's files, or at most its record
@@ -974,17 +1845,49 @@ fn evict(entry: &Path) -> io::Result<bool> {
 }
 
 fn evict_locked(entry: &Path, record_path: &Path) -> io::Result<bool> {
-    let record = task_record::read(record_path);
     // Its process would write its record over the eviction's at its end.
-    let written = fs::metadata(record_path).and_then(|m| m.modified()).ok();
-    if record
-        .as_ref()
-        .is_some_and(|r| task_record::still_running(r, written))
-    {
+    let (record, going) = record_and_going(entry);
+    if going {
         return Ok(false);
     }
-    for e in fs::read_dir(entry)?.filter_map(|e| e.ok()) {
-        if e.file_name() == task_record::FILE_NAME {
+    clear_but(entry, task_record::FILE_NAME)?;
+    // A record this CLI cannot read (a newer one's) is left as it is.
+    let Some(mut record) = record else {
+        return Ok(true);
+    };
+    record.evict(SystemTime::now());
+    let bytes = serde_json::to_vec_pretty(&record).map_err(io::Error::other)?;
+    task_record::write_private(record_path, &bytes).map(|()| true)
+}
+
+/// The record in the entry at `entry`, when it reads, and whether its run is
+/// still going ([`task_record::still_running`], by the record and when it
+/// was last written).
+fn record_and_going(entry: &Path) -> (Option<TaskRecord>, bool) {
+    let path = entry.join(task_record::FILE_NAME);
+    let record = task_record::read(&path);
+    let written = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let going = record
+        .as_ref()
+        .is_some_and(|r| task_record::still_running(r, written));
+    (record, going)
+}
+
+/// Whether the run of the entry at `entry` is still going
+/// ([`record_and_going`]).
+fn still_going(entry: &Path) -> bool {
+    record_and_going(entry).1
+}
+
+/// Remove everything in `dir` but its file `keep`; what is already gone (a
+/// prune or a `gc` at once got there first) is no error.
+fn clear_but(dir: &Path, keep: &str) -> io::Result<()> {
+    let read = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    for e in read.filter_map(|e| e.ok()) {
+        if e.file_name() == keep {
             continue;
         }
         let path = e.path();
@@ -998,56 +1901,90 @@ fn evict_locked(entry: &Path, record_path: &Path) -> io::Result<bool> {
             _ => {}
         }
     }
-    // A record this CLI cannot read (a newer one's) is left as it is.
-    let Some(mut record) = record else {
-        return Ok(true);
+    Ok(())
+}
+
+/// Whether the entries' names (`entries`, the most recently started first)
+/// put the history past a cap on records: a folder with more than
+/// [`Retention::records`] entries, more than [`Retention::records_total`] in
+/// all (entries with a build's files counted too, so it is never under when
+/// the records are over), or a record among those started over
+/// [`Retention::record_age`] ago, walked from the oldest while they are (a
+/// name whose start does not read counted as that), each looked at for a
+/// build's files ([`holds_build`]): an old build's entry, which the age does
+/// not remove, does not keep it over. Within the caps, nothing is looked at
+/// but names and those old entries.
+fn over_a_cap(entries: &[PathBuf], retention: Retention) -> bool {
+    if entries.len() > retention.records_total {
+        return true;
+    }
+    let mut in_folder: HashMap<&Path, usize> = HashMap::new();
+    for entry in entries {
+        let n = in_folder
+            .entry(entry.parent().unwrap_or(entry))
+            .or_insert(0);
+        *n += 1;
+        if *n > retention.records {
+            return true;
+        }
+    }
+    let too_old = |entry: &&PathBuf| {
+        entry
+            .file_name()
+            .and_then(|n| started(n.to_str()?))
+            .is_none_or(|t| idle_for(t, retention.record_age))
     };
-    record.evict(SystemTime::now());
-    let bytes = serde_json::to_vec_pretty(&record).map_err(io::Error::other)?;
-    task_record::write_private(record_path, &bytes).map(|()| true)
+    entries
+        .iter()
+        .rev()
+        .take_while(too_old)
+        .any(|e| !holds_build(e))
 }
 
 /// Remove the records of runs with no build's files, their output with them,
-/// past [`Retention::records`] of
-/// them, the most recently started first, or started over
-/// [`Retention::record_age`] ago; never `current`, nor one written to within
-/// [`Retention::guard`], nor one still running
-/// ([`task_record::still_running`]). They do not count toward
-/// [`Retention::keep`], which is for builds.
+/// the most recently started counted first: those past
+/// [`Retention::records`] of them in their workspace's folder, or started
+/// over [`Retention::record_age`] ago, and, of the rest, those past
+/// [`Retention::records_total`] across every folder. `current`, this run's
+/// own, is neither removed nor counted. A record kept anyway, one written to
+/// within [`Retention::guard`] or one still running ([`still_going`]),
+/// counts toward the total as one kept. They do not count toward
+/// [`Retention::keep`], which is for builds. Nothing is looked at but the
+/// entries' names unless they are past a cap ([`over_a_cap`]).
 fn prune_records(root: &Path, retention: Retention, current: &Path) {
-    let Ok(read) = fs::read_dir(root) else {
-        return;
-    };
-    let mut records: Vec<PathBuf> = read
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter(|e| is_invocation_name(&e.file_name()))
-        .map(|e| e.path())
-        .filter(|p| p != current && !holds_build(p))
+    let entries: Vec<PathBuf> = all_entries(root)
+        .into_iter()
+        .filter(|p| p != current)
         .collect();
-    records.sort();
-    records.reverse();
+    if !over_a_cap(&entries, retention) {
+        return;
+    }
+    let records: Vec<PathBuf> = entries.into_iter().filter(|p| !holds_build(p)).collect();
     let oldest = SystemTime::now().checked_sub(retention.record_age);
-    for (i, record) in records.iter().enumerate() {
+    let mut in_folder: HashMap<PathBuf, usize> = HashMap::new();
+    let mut kept = 0;
+    for record in &records {
+        let rank = in_folder
+            .entry(record.parent().unwrap_or(root).to_path_buf())
+            .or_insert(0);
+        let ranked = *rank;
+        *rank += 1;
         let name = record.file_name().unwrap().to_string_lossy().into_owned();
         let too_old = match (started(&name), oldest) {
             (Some(started), Some(oldest)) => started < oldest,
             _ => false,
         };
-        if i < retention.records && !too_old {
+        if ranked < retention.records && !too_old && kept < retention.records_total {
+            kept += 1;
             continue;
         }
         let (_, newest) = tree_size_and_newest(record);
-        if newest.is_none_or(|t| !idle_for(t, retention.guard)) {
-            continue;
-        }
         // Nor a run still going, however long it has been quiet.
-        let path = record.join(task_record::FILE_NAME);
-        let written = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if task_record::read(&path).is_some_and(|r| task_record::still_running(&r, written)) {
-            continue;
+        let spared = newest.is_none_or(|t| !idle_for(t, retention.guard)) || still_going(record);
+        if spared || fs::remove_dir_all(record).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+        {
+            kept += 1;
         }
-        let _ = fs::remove_dir_all(record);
     }
 }
 
@@ -1072,8 +2009,9 @@ fn secs(time: SystemTime) -> u64 {
         .as_secs()
 }
 
-/// The [`SIZES_INDEX`] at `path`: `<name> <size> <newest>` lines. A missing
-/// or unreadable index, or a line that does not parse, is as good as none.
+/// The [`SIZES_INDEX`] at `path`: `<key> <size> <newest>` lines, each key an
+/// [`index_key`]. A missing or unreadable index, or a line that does not
+/// parse, is as good as none.
 fn read_index(path: &Path) -> HashMap<String, Settled> {
     let Ok(text) = fs::read_to_string(path) else {
         return HashMap::new();
@@ -1081,11 +2019,14 @@ fn read_index(path: &Path) -> HashMap<String, Settled> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split(' ');
-            let name = fields.next()?;
+            let key = fields.next()?;
             let size = fields.next()?.parse().ok()?;
             let newest = fields.next()?.parse().ok()?;
-            (is_invocation_name(name.as_ref()) && fields.next().is_none())
-                .then(|| (name.to_owned(), Settled { size, newest }))
+            let (folder, name) = key.split_once('/')?;
+            (is_folder_name(folder.as_ref())
+                && is_invocation_name(name.as_ref())
+                && fields.next().is_none())
+            .then(|| (key.to_owned(), Settled { size, newest }))
         })
         .collect()
 }
@@ -1119,8 +2060,6 @@ fn stamp(time: SystemTime) -> String {
         .to_string()
 }
 
-/// An invocation directory's name: a [`stamp`], `-`, and a task ID, which is a
-/// UUID. Nothing else under the root is the history's to prune.
 /// The task ID a history entry's folder is named for (`<stamp>-<id>`), as
 /// `aspect history show` takes it; None for a folder that is not one.
 pub fn entry_task_id(dir: &Path) -> Option<String> {
@@ -1128,6 +2067,8 @@ pub fn entry_task_id(dir: &Path) -> Option<String> {
     is_invocation_name(name).then(|| name.to_str().unwrap_or("")[STAMP_LEN + 1..].to_string())
 }
 
+/// An invocation directory's name: a [`stamp`], `-`, and a task ID, which is a
+/// UUID. Nothing else in a workspace's folder is the history's to prune.
 fn is_invocation_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
@@ -1191,7 +2132,7 @@ mod tests {
     /// An invocation entry for task `n`, holding one file of `size` bytes, all
     /// of it last written `age` ago.
     fn entry(root: &Path, n: u32, size: u64, age: Duration) -> PathBuf {
-        let dir = root.join(name(n));
+        let dir = folder(root).join(name(n));
         let log = bazel_dir(&dir, 1).join(bazel::execlog::FILE_NAME);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         let file = fs::File::create(&log).unwrap();
@@ -1206,6 +2147,19 @@ mod tests {
 
     const OLD: Duration = Duration::from_secs(2 * 60 * 60);
 
+    /// The workspace the tests' runs are filed under, which is not there.
+    const WS: &str = "/no-such-workspace-for-history-tests";
+
+    /// The tests' workspace's folder in the history at `root`.
+    fn folder(root: &Path) -> PathBuf {
+        root.join(folder_name(&resolved_root(Path::new(WS))))
+    }
+
+    /// Task `n`'s entry's key in the sizes index.
+    fn key(n: u32) -> String {
+        format!("{}/{}", folder_name(&resolved_root(Path::new(WS))), name(n))
+    }
+
     fn history(root: &Path, budget: u64, keep: usize) -> History {
         History::at(
             root.to_path_buf(),
@@ -1216,9 +2170,11 @@ mod tests {
                 every: Duration::ZERO,
                 settle: Duration::from_secs(60 * 60),
                 records: 5000,
+                records_total: RECORDS_CEILING,
                 record_age: Duration::from_secs(90 * 24 * 60 * 60),
             },
         )
+        .in_workspace(Path::new(WS), true)
     }
 
     /// Give the entry at `dir` a record with a secret on its command line,
@@ -1303,7 +2259,7 @@ mod tests {
     #[test]
     fn the_records_cap_spares_a_live_run() {
         let root = tempfile::tempdir().unwrap();
-        let live = root.path().join(name(1));
+        let live = folder(root.path()).join(name(1));
         with_record(&live, OLD);
         let record = TaskRecord {
             schema: task_record::SCHEMA,
@@ -1334,14 +2290,16 @@ mod tests {
         let h = history(root.path(), 1 << 30, 10);
         h.begin_task(&id(2), TaskStart::default());
         assert!(h.record(&id(2)).is_some());
-        fs::create_dir_all(root.path().join(name(3))).unwrap();
-        fs::create_dir_all(root.path().join(name(4))).unwrap();
+        fs::create_dir_all(folder(root.path()).join(name(3))).unwrap();
+        fs::create_dir_all(folder(root.path()).join(name(4))).unwrap();
         fs::write(
-            root.path().join(name(4)).join(task_record::FILE_NAME),
+            folder(root.path())
+                .join(name(4))
+                .join(task_record::FILE_NAME),
             "not json",
         )
         .unwrap();
-        let scan = h.scan();
+        let scan = h.scan(&Scope::All);
         assert_eq!(
             (
                 scan.entries,
@@ -1352,7 +2310,7 @@ mod tests {
             (3, 1, 1, 1)
         );
         assert_eq!(
-            h.records(10, |_, _| true).len(),
+            h.records(10, &Scope::All, |_, _| true).len(),
             1,
             "answered from the scan"
         );
@@ -1363,7 +2321,7 @@ mod tests {
     #[test]
     fn a_record_rewritten_since_the_scan_reads_as_it_is_now() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(name(1));
+        let dir = folder(root.path()).join(name(1));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(task_record::FILE_NAME);
         let mut record = TaskRecord {
@@ -1373,17 +2331,20 @@ mod tests {
         };
         fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         let h = history(root.path(), 1 << 30, 10);
-        assert_eq!(h.scan().records[0].1.status, "running");
-        let stamp = fs::metadata(root.path()).unwrap().modified().unwrap();
+        assert_eq!(h.scan(&Scope::All).records[0].1.status, "running");
+        let stamp = fs::metadata(folder(root.path()))
+            .unwrap()
+            .modified()
+            .unwrap();
         record.status = "ended".into();
         record.exit_code = Some(0);
         fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-        fs::File::open(root.path())
+        fs::File::open(folder(root.path()))
             .unwrap()
             .set_modified(stamp)
             .unwrap();
-        assert_eq!(h.scan().records[0].1.status, "ended");
-        assert_eq!(h.records(1, |_, _| true)[0].1.status, "ended");
+        assert_eq!(h.scan(&Scope::All).records[0].1.status, "ended");
+        assert_eq!(h.records(1, &Scope::All, |_, _| true)[0].1.status, "ended");
     }
 
     /// A folder counted without a record when it was scanned (a run that
@@ -1392,9 +2353,9 @@ mod tests {
     #[test]
     fn a_record_written_after_the_scan_is_listed() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(name(1));
+        let dir = folder(root.path()).join(name(1));
         fs::create_dir_all(&dir).unwrap();
-        let newer = root.path().join(name(2));
+        let newer = folder(root.path()).join(name(2));
         fs::create_dir_all(&newer).unwrap();
         fs::write(
             newer.join(task_record::FILE_NAME),
@@ -1402,7 +2363,7 @@ mod tests {
         )
         .unwrap();
         let h = history(root.path(), 1 << 30, 10);
-        let scan = h.scan();
+        let scan = h.scan(&Scope::All);
         assert_eq!(
             (
                 scan.records.len(),
@@ -1412,7 +2373,10 @@ mod tests {
             ),
             (0, 1, 1, 0)
         );
-        let stamp = fs::metadata(root.path()).unwrap().modified().unwrap();
+        let stamp = fs::metadata(folder(root.path()))
+            .unwrap()
+            .modified()
+            .unwrap();
         let record = TaskRecord {
             schema: task_record::SCHEMA,
             status: "running".into(),
@@ -1423,11 +2387,11 @@ mod tests {
             serde_json::to_vec(&record).unwrap(),
         )
         .unwrap();
-        fs::File::open(root.path())
+        fs::File::open(folder(root.path()))
             .unwrap()
             .set_modified(stamp)
             .unwrap();
-        let scan = h.scan();
+        let scan = h.scan(&Scope::All);
         assert_eq!((scan.records.len(), scan.without_record), (1, 0));
     }
 
@@ -1436,7 +2400,7 @@ mod tests {
     #[test]
     fn a_newer_record_is_found_as_that() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join(name(5));
+        let dir = folder(root.path()).join(name(5));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(task_record::FILE_NAME),
@@ -1448,24 +2412,52 @@ mod tests {
         .unwrap();
         let h = history(root.path(), 1 << 30, 10);
         assert!(h.record(&id(5)).is_none());
-        assert_eq!(h.newer_record(&id(5)), Some((dir, "2099.1.0".to_owned())));
-        assert!(h.newer_record(&id(6)).is_none());
+        assert_eq!(h.find(&id(5)), Found::One(dir.clone()));
+        assert!(matches!(read_entry(&dir), Kept::Newer(v) if v == "2099.1.0"));
+        assert_eq!(h.find(&id(6)), Found::None);
     }
 
-    /// A record that does not read is found by its ID as that; one that
-    /// reads, or a newer CLI's, is not.
+    /// A record that does not read, or none yet, is found by its ID as that;
+    /// one that reads is not.
     #[test]
     fn an_unreadable_record_is_found_as_that() {
         let root = tempfile::tempdir().unwrap();
         let h = history(root.path(), 1 << 30, 10);
         h.begin_task(&id(2), TaskStart::default());
-        let dir = root.path().join(name(4));
+        let dir = folder(root.path()).join(name(4));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(task_record::FILE_NAME), "not json").unwrap();
+        let starting = folder(root.path()).join(name(5));
+        fs::create_dir_all(&starting).unwrap();
         assert!(h.record(&id(4)).is_none());
-        assert_eq!(h.unreadable_record(&id(4)), Some(dir));
-        assert!(h.unreadable_record(&id(2)).is_none());
-        assert!(h.unreadable_record(&id(9)).is_none());
+        assert_eq!(h.find(&id(4)), Found::One(dir.clone()));
+        assert!(matches!(read_entry(&dir), Kept::Unreadable));
+        assert!(matches!(read_entry(&starting), Kept::Unreadable));
+        let Found::One(kept) = h.find(&id(2)) else {
+            panic!("run 2 not found");
+        };
+        assert!(matches!(read_entry(&kept), Kept::Record(_)));
+    }
+
+    /// The start of several runs' IDs names them all, newest first, not one.
+    #[test]
+    fn the_start_of_several_ids_is_ambiguous() {
+        let root = tempfile::tempdir().unwrap();
+        let other = workspace_folder(root.path(), "/other-ws", OLD);
+        with_record(&folder(root.path()).join(name(11)), OLD);
+        with_record(&other.join(name(12)), OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        assert_eq!(
+            h.find("00000000-0000-0000-0000-00000000001"),
+            Found::Several(vec![
+                other.join(name(12)),
+                folder(root.path()).join(name(11))
+            ])
+        );
+        assert_eq!(
+            h.find("00000000-0000-0000-0000-000000000012"),
+            Found::One(other.join(name(12)))
+        );
     }
 
     /// Scanned down to an entry, only the entries from the newest to it are
@@ -1474,7 +2466,7 @@ mod tests {
     fn a_scan_since_an_entry_counts_down_to_it() {
         let root = tempfile::tempdir().unwrap();
         for n in [1, 3] {
-            let dir = root.path().join(name(n));
+            let dir = folder(root.path()).join(name(n));
             fs::create_dir_all(&dir).unwrap();
             fs::write(
                 dir.join(task_record::FILE_NAME),
@@ -1484,9 +2476,9 @@ mod tests {
         }
         let h = history(root.path(), 1 << 30, 10);
         h.begin_task(&id(2), TaskStart::default());
-        let scan = h.scan_since(&root.path().join(name(2)));
+        let scan = h.scan_since(&Scope::All, &folder(root.path()).join(name(2)));
         assert_eq!((scan.entries, scan.newer, scan.records.len()), (2, 1, 1));
-        assert_eq!(h.scan().newer, 2);
+        assert_eq!(h.scan(&Scope::All).newer, 2);
     }
 
     /// A run that keeps no history makes nothing in it, a build's included.
@@ -1520,6 +2512,942 @@ mod tests {
         assert_eq!(h.entry(), None, "after the run ends");
     }
 
+    /// A workspace's folder is named by the MD5 of its root's path, in hex.
+    #[test]
+    fn a_workspaces_folder_is_the_md5_of_its_root() {
+        assert_eq!(
+            folder_name(Path::new("/ws/a")),
+            "8189cf7cba27f454c013dac8895827b4"
+        );
+        assert!(is_folder_name(folder_name(Path::new("/x")).as_ref()));
+        assert!(!is_folder_name("8189CF7CBA27F454C013DAC8895827B4".as_ref()));
+        assert!(!is_folder_name(name(1).as_ref()));
+    }
+
+    /// A run's entry goes in its workspace's folder, which names the
+    /// workspace in its `workspace.json`.
+    #[test]
+    fn an_entry_goes_in_its_workspaces_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let h = History::at(root.path().to_path_buf(), Retention::default())
+            .in_workspace(ws.path(), true);
+        h.begin_task(&id(1), TaskStart::default());
+        let resolved = fs::canonicalize(ws.path()).unwrap();
+        let folder = root.path().join(folder_name(&resolved));
+        assert_eq!(h.entry().unwrap().parent(), Some(folder.as_path()));
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(folder.join(WORKSPACE_FILE)).unwrap()).unwrap();
+        assert_eq!(info["root"], resolved.to_string_lossy().as_ref());
+        assert!(info["created"].as_str().is_some_and(|c| c.ends_with('Z')));
+        assert!(info.get("workspace").is_none(), "{info}");
+    }
+
+    /// A run outside any workspace goes in the folder of the directory it
+    /// ran in, whose `workspace.json` says it is no workspace.
+    #[test]
+    fn a_run_outside_a_workspace_goes_in_its_directorys_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::at(root.path().to_path_buf(), Retention::default())
+            .in_workspace(dir.path(), false);
+        h.begin(&id(1));
+        let made = next(&h);
+        let folder = root
+            .path()
+            .join(folder_name(&fs::canonicalize(dir.path()).unwrap()));
+        assert!(made.starts_with(&folder), "{}", made.display());
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(folder.join(WORKSPACE_FILE)).unwrap()).unwrap();
+        assert_eq!(info["workspace"], false);
+    }
+
+    /// Run git in `dir` with a configuration of the test's own and none of
+    /// the caller's repository ([`task_record::git_in`]).
+    #[cfg(unix)]
+    fn git(dir: &Path, args: &[&str]) {
+        let mut cmd = task_record::git_in(std::process::Command::new("git"), dir);
+        let status = cmd
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A clone, `clone/`, with a commit, an origin with credentials in it,
+    /// and a worktree, `wt/`, under `top`; with `plain/`, in no repository.
+    #[cfg(unix)]
+    fn clone_and_worktree(top: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (clone, worktree, plain) = (top.join("clone"), top.join("wt"), top.join("plain"));
+        fs::create_dir_all(clone.join("sub")).unwrap();
+        fs::create_dir_all(&plain).unwrap();
+        git(&clone, &["init", "-q"]);
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(
+            &clone,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://me:s3cret@example.com/r.git",
+            ],
+        );
+        git(&clone, &["worktree", "add", "-q", "--detach", "../wt"]);
+        (clone, worktree, plain)
+    }
+
+    /// A clone, its worktree and a plain folder in the clone are noted as one
+    /// repo, its origin without credentials, a folder written without one
+    /// gaining it; a folder in no git checkout asks git nothing and notes no
+    /// repo.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_and_its_worktree_share_a_repo() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, worktree, plain) = clone_and_worktree(&top);
+        let root = top.join("history");
+        let stale = root.join(folder_name(&worktree));
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(
+            stale.join(WORKSPACE_FILE),
+            r#"{"root": "x", "created": "y"}"#,
+        )
+        .unwrap();
+        for (n, dir) in [(1, &clone), (2, &worktree), (3, &plain)] {
+            let h = History::at(root.clone(), Retention::default()).in_workspace(dir, true);
+            h.begin_task(&id(n), TaskStart::default());
+        }
+        let sub = clone.join("sub");
+        History::at(root.clone(), Retention::default())
+            .in_workspace(&sub, false)
+            .begin_task(&id(4), TaskStart::default());
+        let info = |dir: &Path| -> serde_json::Value {
+            let file = root.join(folder_name(dir)).join(WORKSPACE_FILE);
+            serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+        };
+        let repo = clone.join(".git").to_string_lossy().into_owned();
+        assert_eq!(
+            info(&sub)["workspace"],
+            false,
+            "a folder outside a workspace"
+        );
+        for dir in [&clone, &worktree, &sub] {
+            assert_eq!(info(dir)["repo"], repo.as_str(), "{}", dir.display());
+            assert_eq!(info(dir)["origin"], "https://example.com/r.git");
+            assert!(info(dir).get("checked").is_none());
+        }
+        assert_eq!(info(&worktree)["root"], "x", "the rest of the file kept");
+        let none = info(&plain);
+        assert!(
+            none.get("repo").is_none()
+                && none.get("origin").is_none()
+                && none.get("checked").is_none(),
+            "{none}"
+        );
+
+        let h = History::at(root.clone(), Retention::default());
+        let found = |repo: &Path| -> Vec<PathBuf> {
+            h.workspaces_of_repo(repo)
+                .into_iter()
+                .map(|f| f.dir)
+                .collect()
+        };
+        let mut both = vec![
+            root.join(folder_name(&clone)),
+            stale.clone(),
+            root.join(folder_name(&sub)),
+        ];
+        both.sort();
+        for repo in [
+            clone.join(".git"),
+            clone.clone(),
+            clone.join("sub"),
+            worktree.clone(),
+        ] {
+            let mut got = found(&repo);
+            got.sort();
+            assert_eq!(got, both, "{}", repo.display());
+        }
+        assert!(found(&plain).is_empty());
+    }
+
+    /// No folder outside a git repository asks git anything: its file has
+    /// no `repo`.
+    #[test]
+    fn a_folder_outside_git_notes_no_repo() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::at(root.path().to_path_buf(), Retention::default())
+            .in_workspace(dir.path(), true);
+        h.begin_task(&id(1), TaskStart::default());
+        let info = read_workspace_file(&h.folder()).unwrap();
+        assert!(info.get("repo").is_none() && info.get("checked").is_none());
+    }
+
+    /// git is asked again only when what it said may have changed: a new
+    /// file, a repository gone or whose `config` changed since, or a failed
+    /// check a day old or older than the checkout's last change.
+    #[test]
+    fn a_repo_is_checked_again_only_when_due() {
+        let top = tempfile::tempdir().unwrap();
+        let repo = top.path().join("repo.git");
+        let checkout = top.path().join("checkout");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(checkout.join(".git")).unwrap();
+        fs::write(repo.join("config"), "").unwrap();
+        let ago = |secs: u64| SystemTime::now() - Duration::from_secs(secs);
+        let set = |p: &Path, at: SystemTime| fs::File::open(p).unwrap().set_modified(at).unwrap();
+        set(&repo.join("config"), ago(7200));
+        set(&checkout.join(".git"), ago(7200));
+        let info = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let found = info(serde_json::json!({"root": "/w", "repo": repo.to_string_lossy()}));
+        assert!(repo_due(None, None, &checkout), "a new file");
+        assert!(repo_due(
+            Some(&info(serde_json::json!({"root": "/w"}))),
+            None,
+            &checkout
+        ));
+        assert!(!repo_due(Some(&found), Some(ago(60)), &checkout));
+        assert!(
+            repo_due(Some(&found), Some(ago(9000)), &checkout),
+            "config changed since"
+        );
+        let gone = info(serde_json::json!({"root": "/w", "repo": "/no/such/repo.git"}));
+        assert!(repo_due(Some(&gone), Some(ago(60)), &checkout));
+        let failed = |at: SystemTime| {
+            info(
+                serde_json::json!({"root": "/w", "repo": null, "checked": task_record::timestamp(at)}),
+            )
+        };
+        assert!(!repo_due(Some(&failed(ago(60))), Some(ago(60)), &checkout));
+        assert!(repo_due(
+            Some(&failed(ago(2 * 24 * 60 * 60))),
+            Some(ago(60)),
+            &checkout
+        ));
+        assert!(
+            repo_due(Some(&failed(ago(9000))), Some(ago(60)), &checkout),
+            ".git changed since"
+        );
+    }
+
+    /// An origin keeps no credentials: a scheme URL loses its user
+    /// information whole, an ssh URL keeps a bare user name, and the scp form
+    /// stays as it is.
+    #[test]
+    fn an_origin_keeps_no_credentials() {
+        for (url, want) in [
+            (
+                "https://me:s3cret@example.com/r.git",
+                "https://example.com/r.git",
+            ),
+            (
+                "https://token@example.com/r.git",
+                "https://example.com/r.git",
+            ),
+            ("https://example.com/r.git", "https://example.com/r.git"),
+            ("ssh://git@example.com/r.git", "ssh://git@example.com/r.git"),
+            ("ssh://me:pw@example.com/r.git", "ssh://example.com/r.git"),
+            ("git@example.com:acme/r.git", "git@example.com:acme/r.git"),
+            ("https://example.com/a@b.git", "https://example.com/a@b.git"),
+            (
+                "https://user:pa/ss@example.com/r.git",
+                "https://example.com/r.git",
+            ),
+            ("https://example.com?u=a@b", "https://example.com?u=a@b"),
+        ] {
+            assert_eq!(shown_origin(url), want, "{url}");
+        }
+    }
+
+    /// The history's git calls run in the directory given, whatever
+    /// repository the caller's environment (a git hook's) names.
+    #[test]
+    fn its_git_calls_ignore_the_callers_repository() {
+        let cmd = task_record::git_in(std::process::Command::new("git"), Path::new("/w"));
+        let envs: HashMap<_, _> = cmd.get_envs().collect();
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(var)), Some(&None), "{var}");
+        }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("GIT_OPTIONAL_LOCKS")),
+            Some(&Some(std::ffi::OsStr::new("0")))
+        );
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-C", "/w"]);
+    }
+
+    /// A run in a folder of an Aspect workspace is filed under the
+    /// workspace, a Bazel sub-workspace's runs with the rest; a Bazel
+    /// workspace with no Aspect marker is a workspace too; outside any, a run
+    /// is filed under the directory it ran in, a git repository's
+    /// subdirectory included.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_is_filed_under_its_workspace_or_directory() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let project = top.join("proj");
+        fs::create_dir_all(project.join("e2e/sub")).unwrap();
+        fs::write(project.join("MODULE.aspect"), "").unwrap();
+        fs::write(project.join("e2e/MODULE.bazel"), "").unwrap();
+        assert_eq!(workspace_key(&project.join("e2e/sub")), project);
+        assert_eq!(workspace_key(&project.join("e2e")), project);
+        let history = top.join("history");
+        let at = |root: &Path| {
+            History::at(history.clone(), Retention::default()).in_workspace(root, true)
+        };
+        assert_eq!(
+            at(&project).folder_of(&project.join("e2e/sub")),
+            at(&project).folder()
+        );
+        assert!(crate::project_root::is_aspect_root(&project));
+        assert!(!crate::project_root::is_aspect_root(&project.join("e2e")));
+        let ws = top.join("ws");
+        fs::create_dir_all(ws.join("a/b")).unwrap();
+        fs::write(ws.join("MODULE.bazel"), "").unwrap();
+        let repo = top.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        assert_eq!(workspace_key(&ws.join("a/b")), ws);
+        assert_eq!(workspace_key(&repo.join("sub")), repo.join("sub"));
+        let h = History::at(top.join("history"), Retention::default())
+            .in_workspace(&repo.join("sub"), false);
+        assert_eq!(
+            h.folder(),
+            top.join("history").join(folder_name(&repo.join("sub")))
+        );
+        assert_eq!(h.folder_of(&repo.join("sub")), h.folder());
+    }
+
+    /// The folder of the workspace `ws` under `root`, named by its
+    /// `workspace.json`, which is dated `age` ago with the folder.
+    fn workspace_folder(root: &Path, ws: &str, age: Duration) -> PathBuf {
+        let resolved = resolved_root(Path::new(ws));
+        let folder = root.join(folder_name(&resolved));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(WORKSPACE_FILE);
+        fs::write(
+            &file,
+            serde_json::json!({"root": resolved, "created": "1970-01-01T00:00:00.000Z"})
+                .to_string(),
+        )
+        .unwrap();
+        let when = SystemTime::now() - age;
+        fs::File::open(&file).unwrap().set_modified(when).unwrap();
+        fs::File::open(&folder).unwrap().set_modified(when).unwrap();
+        folder
+    }
+
+    /// A scan of one workspace's folder counts its entries alone; one of
+    /// them all, every folder's, newest first across them.
+    #[test]
+    fn a_scan_covers_its_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let other = workspace_folder(root.path(), "/other-ws", OLD);
+        for n in [1, 3] {
+            with_record(&folder(root.path()).join(name(n)), OLD);
+        }
+        with_record(&other.join(name(2)), OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        assert_eq!(h.scan(&Scope::Folder(h.folder())).records.len(), 2);
+        assert_eq!(h.scan(&Scope::Folder(other.clone())).records.len(), 1);
+        let all: Vec<_> = h
+            .records(10, &Scope::All, |_, _| true)
+            .into_iter()
+            .map(|(dir, _)| entry_task_id(&dir).unwrap())
+            .collect();
+        assert_eq!(all, [id(3), id(2), id(1)]);
+        assert_eq!(h.scan(&Scope::All).entries, 3);
+        assert_eq!(
+            h.records(10, &Scope::Folder(other), |_, _| true).len(),
+            1,
+            "answered from the scan"
+        );
+    }
+
+    /// Entries straight under the root, in no workspace's folder, are not
+    /// read: not listed, counted or found.
+    #[test]
+    fn entries_outside_a_workspaces_folder_are_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        with_record(&root.path().join(name(1)), OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        assert_eq!(h.scan(&Scope::All).entries, 0);
+        assert!(h.records(10, &Scope::All, |_, _| true).is_empty());
+        assert!(h.record(&id(1)).is_none());
+        assert!(h.earlier_run(&id(1)).is_none());
+        assert!(h.workspaces().is_empty());
+    }
+
+    /// A run is found by its ID, the start of one, or its folder's name, in
+    /// any workspace's folder; an earlier run of an ID too.
+    #[test]
+    fn a_run_is_found_in_any_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let other = workspace_folder(root.path(), "/other-ws", OLD);
+        let dir = other.join(name(7));
+        with_record(&dir, OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        assert_eq!(h.record(&id(7)).map(|(d, _)| d), Some(dir.clone()));
+        assert_eq!(h.record(&name(7)).map(|(d, _)| d), Some(dir.clone()));
+        assert_eq!(
+            h.record(&id(7)[..30]).map(|(d, _)| d),
+            Some(dir.clone()),
+            "the only ID starting so"
+        );
+        assert_eq!(h.earlier_run(&id(7).to_uppercase()), Some(dir));
+    }
+
+    /// Each workspace's folder is listed with its `workspace.json` and its
+    /// newest run, the one used most recently first.
+    #[test]
+    fn workspaces_are_listed_newest_first() {
+        let root = tempfile::tempdir().unwrap();
+        let older = workspace_folder(root.path(), "/older-ws", OLD);
+        let newer = workspace_folder(root.path(), "/newer-ws", OLD);
+        let empty = workspace_folder(root.path(), "/empty-ws", OLD);
+        for n in [1, 2] {
+            with_record(&older.join(name(n)), OLD);
+        }
+        with_record(&newer.join(name(5)), OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        let listed = h.workspaces();
+        let dirs: Vec<_> = listed.iter().map(|f| f.dir.clone()).collect();
+        assert_eq!(dirs, [newer.clone(), older.clone(), empty]);
+        assert_eq!(listed[0].info["root"], "/newer-ws");
+        assert_eq!(
+            listed[1].newest,
+            Some((older.join(name(2)), UNIX_EPOCH + Duration::from_secs(2)))
+        );
+        assert_eq!(listed[2].newest, None);
+    }
+
+    /// Records with no build's files are capped in each workspace's folder,
+    /// and across all of them, the most recently started kept.
+    #[test]
+    fn records_are_capped_per_workspace_and_across_them() {
+        let kept = |records: usize, records_total: usize| {
+            let root = tempfile::tempdir().unwrap();
+            let other = workspace_folder(root.path(), "/other-ws", OLD);
+            for n in 1..=6 {
+                let folder = if n % 2 == 1 {
+                    folder(root.path())
+                } else {
+                    other.clone()
+                };
+                with_record(&folder.join(name(n)), OLD);
+            }
+            let mut h = history(root.path(), 1 << 30, 0);
+            h.retention.records = records;
+            h.retention.records_total = records_total;
+            h.retention.record_age = Duration::from_secs(u32::MAX as u64 * 100);
+            h.begin_task(&id(99), TaskStart::default());
+            h.end_task(
+                Duration::from_millis(5),
+                Some(0),
+                String::new(),
+                String::new(),
+                false,
+            );
+            (1..=6)
+                .filter(|n| h.earlier_run(&id(*n)).is_some())
+                .collect::<Vec<u32>>()
+        };
+        assert_eq!(kept(2, 100), [3, 4, 5, 6], "two in each folder");
+        assert_eq!(kept(100, 3), [4, 5, 6], "three in all");
+        assert_eq!(kept(2, 3), [4, 5, 6]);
+    }
+
+    /// The ceiling across folders counts only the records the folders' own
+    /// caps keep: a folder whose runs are all newer than another's does not
+    /// use the other's share up with records its own cap removes.
+    #[test]
+    fn the_ceiling_counts_only_records_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let older = workspace_folder(root.path(), "/older-ws", OLD);
+        let newer = workspace_folder(root.path(), "/newer-ws", OLD);
+        for n in 1..=3 {
+            with_record(&older.join(name(n)), OLD);
+        }
+        for n in 4..=6 {
+            with_record(&newer.join(name(n)), OLD);
+        }
+        let mut h = history(root.path(), 1 << 30, 0);
+        h.retention.records = 2;
+        h.retention.records_total = 3;
+        h.retention.record_age = Duration::from_secs(u32::MAX as u64 * 100);
+        h.begin_task(&id(99), TaskStart::default());
+        h.end_task(
+            Duration::from_millis(5),
+            Some(0),
+            String::new(),
+            String::new(),
+            false,
+        );
+        let kept: Vec<u32> = (1..=6)
+            .filter(|n| h.earlier_run(&id(*n)).is_some())
+            .collect();
+        assert_eq!(
+            kept,
+            [3, 5, 6],
+            "4 over its folder's cap, 1 and 2 over the ceiling"
+        );
+    }
+
+    /// A workspace's folder whose root is gone: old, idle, no run going.
+    fn dead_folder(root: &Path, ws: &str, n: u32) -> PathBuf {
+        let folder = workspace_folder(root, ws, OLD);
+        with_record(&folder.join(name(n)), OLD);
+        fs::File::open(&folder)
+            .unwrap()
+            .set_modified(SystemTime::now() - OLD)
+            .unwrap();
+        folder
+    }
+
+    /// The folder of a workspace since removed goes, once its newest run is
+    /// past the records' age; one whose root is there, or cannot be looked
+    /// at, or used lately, written within the guard, with a run going, or
+    /// whose file names another root, stays; a symbolic link to a folder is
+    /// refused, and one already gone counts as removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_workspaces_folder_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let gone = dead_folder(root.path(), "/gone-ws-for-history-tests", 1);
+        let alive = dead_folder(root.path(), &ws.path().to_string_lossy(), 2);
+        let recent = workspace_folder(root.path(), "/gone-lately-ws", OLD);
+        let lately = recent.join(format!("{}-{}", stamp(SystemTime::now() - OLD), id(3)));
+        with_record(&lately, OLD);
+        fs::File::open(&recent)
+            .unwrap()
+            .set_modified(SystemTime::now() - OLD)
+            .unwrap();
+        let written = dead_folder(root.path(), "/gone-written-ws", 4);
+        fs::write(written.join(name(4)).join("output.log"), "late").unwrap();
+        let going = dead_folder(root.path(), "/gone-going-ws", 5);
+        let record = TaskRecord {
+            schema: task_record::SCHEMA,
+            status: "running".into(),
+            pid: std::os::unix::process::parent_id(),
+            ..Default::default()
+        };
+        let path = going.join(name(5)).join(task_record::FILE_NAME);
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        for p in [&path, &going.join(name(5)), &going] {
+            fs::File::open(p)
+                .unwrap()
+                .set_modified(SystemTime::now() - OLD)
+                .unwrap();
+        }
+        let misnamed = dead_folder(root.path(), "/gone-misnamed-ws", 6);
+        fs::write(
+            misnamed.join(WORKSPACE_FILE),
+            r#"{"root": "/some-other-root", "created": "1970-01-01T00:00:00.000Z"}"#,
+        )
+        .unwrap();
+        fs::File::open(misnamed.join(WORKSPACE_FILE))
+            .unwrap()
+            .set_modified(SystemTime::now() - OLD)
+            .unwrap();
+        let locked = tempfile::tempdir().unwrap();
+        let unseen = locked.path().join("ws");
+        let hidden = dead_folder(root.path(), &unseen.to_string_lossy(), 7);
+        let linked = root.path().join(folder_name(Path::new("/linked-ws")));
+        std::os::unix::fs::symlink(&gone, &linked).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        let dead: Vec<_> = h
+            .dead_workspaces()
+            .into_iter()
+            .map(|(f, size)| (f.dir, size > 0))
+            .collect();
+        let looked = fs::symlink_metadata(&unseen).is_ok();
+        fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut want = vec![(gone.clone(), true)];
+        if looked {
+            // Run as root, which looks anyway: the root is gone after all.
+            want.push((hidden.clone(), true));
+        }
+        want.sort();
+        let mut dead = dead;
+        dead.sort();
+        assert_eq!(dead, want, "only the gone and unseen ones");
+        for kept in [&alive, &recent, &written, &going, &misnamed] {
+            assert!(
+                h.remove_workspace(kept).is_ok_and(|removed| !removed),
+                "{}",
+                kept.display()
+            );
+        }
+        assert!(h.remove_workspace(&linked).is_err(), "a symbolic link");
+        assert!(
+            h.remove_workspace(&gone.join(name(1))).is_err(),
+            "not a folder"
+        );
+        assert!(h.remove_workspace(ws.path()).is_err(), "not in the history");
+        assert!(h.remove_workspace(&gone).unwrap());
+        assert!(!h.remove_workspace(&gone).unwrap(), "already gone");
+        let never = root.path().join(folder_name(Path::new("/never-there")));
+        assert!(!h.remove_workspace(&never).unwrap(), "never there");
+        assert!(!gone.exists() && alive.exists() && recent.exists() && hidden.exists());
+    }
+
+    /// A root that is not there is gone only while the mount point it was
+    /// under is there and a mount point still, whatever number its device
+    /// has now (a remount, a reboot); under one gone or no longer a mount, its
+    /// volume is not mounted, and its history stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_on_a_volume_not_mounted_is_not_gone() {
+        let top = tempfile::tempdir().unwrap();
+        let missing = top.path().join("volume/ws");
+        let mount = mount_point(top.path()).unwrap();
+        assert!(is_mount(&mount), "{}", mount.display());
+        assert!(
+            root_gone(&missing, Some(&mount)),
+            "its volume mounted: gone"
+        );
+        assert!(
+            !root_gone(&missing, Some(top.path())),
+            "a folder that is no mount point: the volume not mounted"
+        );
+        assert!(
+            !root_gone(&missing, Some(&top.path().join("nowhere"))),
+            "the mount point gone"
+        );
+        assert!(root_gone(&missing, None), "none noted: gone");
+        assert!(!root_gone(top.path(), Some(&mount)), "there");
+        let root = tempfile::tempdir().unwrap();
+        let unmounted = dead_folder(root.path(), &missing.to_string_lossy(), 1);
+        let collected = dead_folder(
+            root.path(),
+            &top.path().join("deleted").to_string_lossy(),
+            2,
+        );
+        for (folder, at) in [
+            (&unmounted, top.path().to_path_buf()),
+            (&collected, mount.clone()),
+        ] {
+            let mut info = read_workspace_file(folder).unwrap();
+            info.insert("mount".into(), at.to_string_lossy().into_owned().into());
+            fs::write(
+                folder.join(WORKSPACE_FILE),
+                serde_json::to_vec(&info).unwrap(),
+            )
+            .unwrap();
+            for p in [folder.join(WORKSPACE_FILE), folder.to_path_buf()] {
+                fs::File::open(&p)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - OLD)
+                    .unwrap();
+            }
+        }
+        let h = history(root.path(), 1 << 30, 10);
+        let dead: Vec<_> = h
+            .dead_workspaces()
+            .into_iter()
+            .map(|(f, _)| f.dir)
+            .collect();
+        assert_eq!(dead, [collected], "the one on a mounted volume, deleted");
+    }
+
+    /// A folder that keeps no run stays while its root is there: a run may
+    /// start in it any time.
+    #[test]
+    fn a_folder_with_no_run_stays_while_its_root_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let empty = workspace_folder(root.path(), &ws.path().to_string_lossy(), OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        assert!(h.dead_workspaces().is_empty());
+        assert!(!h.remove_workspace(&empty).unwrap());
+        assert!(empty.exists());
+    }
+
+    /// Only the folders asked for are read, those that are a workspace's.
+    #[test]
+    fn workspaces_of_reads_only_those_asked_for() {
+        let root = tempfile::tempdir().unwrap();
+        let a = workspace_folder(root.path(), "/a-ws", OLD);
+        workspace_folder(root.path(), "/b-ws", OLD);
+        let h = history(root.path(), 1 << 30, 10);
+        let got: Vec<_> = h
+            .workspaces_of(&[
+                a.clone(),
+                a.clone(),
+                root.path().join("not-ours"),
+                PathBuf::from("/elsewhere/x"),
+            ])
+            .into_iter()
+            .map(|f| f.dir)
+            .collect();
+        assert_eq!(got, [a]);
+    }
+
+    /// A removal decides on what it renamed aside: a folder a run came
+    /// into before the rename (written within the guard) is put back, else
+    /// it goes. Putting one back renames it while no other has been made,
+    /// moves its entries into a folder a run made since, and leaves it aside
+    /// rather than follow a symbolic link. A prune puts back an aside its
+    /// name says is old, and leaves a fresh one, whatever its folder's time.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_keeps_a_run_that_came_in_meanwhile() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        let dead = dead_folder(root.path(), "/raced-ws", 1);
+        let md5 = dead.file_name().unwrap().to_str().unwrap().to_owned();
+        let aside = root.path().join(aside_name(&md5, SystemTime::now()));
+        fs::rename(&dead, &aside).unwrap();
+        with_record(&aside.join(name(2)), Duration::from_secs(60));
+        assert!(
+            h.dead_as(&Folder::of(aside.clone()), &md5).is_none(),
+            "live now"
+        );
+        restore(&dead, &aside).unwrap();
+        assert!(dead.join(name(2)).exists() && !aside.exists(), "put back");
+
+        let aside = root.path().join(aside_name(&md5, SystemTime::now()));
+        fs::rename(&dead, &aside).unwrap();
+        with_record(&dead.join(name(3)), OLD);
+        restore(&dead, &aside).unwrap();
+        for n in [1, 2, 3] {
+            assert!(dead.join(name(n)).exists(), "{n}: moved into the new one");
+        }
+        assert!(!aside.exists());
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let linked = root.path().join(folder_name(Path::new("/linked-raced")));
+        std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
+        let stuck = root.path().join(aside_name(
+            "0123456789abcdef0123456789abcdef",
+            SystemTime::now(),
+        ));
+        fs::create_dir_all(stuck.join(name(4))).unwrap();
+        restore(&linked, &stuck).unwrap();
+        assert!(stuck.join(name(4)).exists(), "left aside, no link followed");
+        assert!(fs::read_dir(elsewhere.path()).unwrap().next().is_none());
+
+        let gone = dead_folder(root.path(), "/gone-for-good-ws", 5);
+        assert!(
+            h.remove_workspace(&gone).unwrap(),
+            "dead before and after the rename: gone"
+        );
+        assert!(!gone.exists());
+
+        let old = dead_folder(root.path(), "/swept-ws", 6);
+        let old_name = old.file_name().unwrap().to_str().unwrap().to_owned();
+        let stale = root
+            .path()
+            .join(aside_name(&old_name, SystemTime::now() - OLD));
+        fs::rename(&old, &stale).unwrap();
+        let other = dead_folder(root.path(), "/fresh-aside-ws", 7);
+        let other_name = other.file_name().unwrap().to_str().unwrap().to_owned();
+        let fresh = root.path().join(aside_name(&other_name, SystemTime::now()));
+        fs::rename(&other, &fresh).unwrap();
+        sweep_removals(root.path(), Duration::from_secs(60 * 60));
+        assert!(
+            old.join(name(6)).exists() && !stale.exists(),
+            "an old one put back"
+        );
+        assert!(
+            fresh.exists() && !other.exists(),
+            "a fresh one, its folder old, left"
+        );
+    }
+
+    /// Putting a folder back into one a run has made since merges an entry
+    /// both have: its files and Bazel invocations' folders not in the way
+    /// move, each other entry comes back, a record written since replaces
+    /// the one aside, and only an invocation's folder of the same number
+    /// stays aside, until a later try finds it out of the way; with nothing
+    /// else in the way, the aside goes at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_put_back_merges_an_entry_a_run_wrote_to_since() {
+        let root = tempfile::tempdir().unwrap();
+        let dead = dead_folder(root.path(), "/merged-ws", 1);
+        with_record(&dead.join(name(2)), OLD);
+        with_record(&dead.join(name(3)), OLD);
+        let md5 = dead.file_name().unwrap().to_str().unwrap().to_owned();
+        let one = dead.join(name(1));
+        fs::write(one.join("output.log"), "before").unwrap();
+        for n in [1, 2] {
+            fs::create_dir_all(bazel_dir(&one, n)).unwrap();
+            fs::write(bazel_dir(&one, n).join("old"), "before").unwrap();
+        }
+        let aside = root.path().join(aside_name(&md5, SystemTime::now()));
+        fs::rename(&dead, &aside).unwrap();
+        for n in [2, 3] {
+            fs::create_dir_all(bazel_dir(&one, n)).unwrap();
+        }
+        fs::write(one.join(task_record::FILE_NAME), "since").unwrap();
+
+        restore(&dead, &aside).unwrap();
+        for n in [2, 3] {
+            assert!(
+                dead.join(name(n)).join(task_record::FILE_NAME).exists(),
+                "{n} back"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(one.join("output.log")).unwrap(),
+            "before"
+        );
+        assert!(
+            bazel_dir(&one, 1).join("old").exists(),
+            "its first build moved"
+        );
+        assert!(bazel_dir(&one, 3).exists(), "the build since kept");
+        assert!(!bazel_dir(&one, 2).join("old").exists(), "never mixed");
+        assert_eq!(
+            fs::read_to_string(one.join(task_record::FILE_NAME)).unwrap(),
+            "since"
+        );
+        let left = aside.join(name(1));
+        assert!(
+            bazel_dir(&left, 2).join("old").exists(),
+            "in the way: aside"
+        );
+        assert!(
+            !left.join(task_record::FILE_NAME).exists(),
+            "the older record dropped"
+        );
+        assert!(!left.join("output.log").exists() && !bazel_dir(&left, 1).exists());
+
+        fs::remove_dir_all(bazel_dir(&one, 2)).unwrap();
+        restore(&dead, &aside).unwrap();
+        assert!(!aside.exists(), "out of the way, put back");
+        assert!(bazel_dir(&one, 2).join("old").exists());
+        assert_eq!(
+            fs::read_to_string(one.join(task_record::FILE_NAME)).unwrap(),
+            "since"
+        );
+
+        let only = dead_folder(root.path(), "/record-only-ws", 4);
+        let only_md5 = only.file_name().unwrap().to_str().unwrap().to_owned();
+        let aside = root.path().join(aside_name(&only_md5, SystemTime::now()));
+        fs::rename(&only, &aside).unwrap();
+        fs::create_dir_all(only.join(name(4))).unwrap();
+        fs::write(only.join(name(4)).join(task_record::FILE_NAME), "since").unwrap();
+        restore(&only, &aside).unwrap();
+        assert!(!aside.exists(), "only its record in the way: gone at once");
+        assert_eq!(
+            fs::read_to_string(only.join(name(4)).join(task_record::FILE_NAME)).unwrap(),
+            "since"
+        );
+    }
+
+    /// A workspace's file notes the mount point its root is under.
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_notes_its_mount_point() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let h = History::at(root.path().to_path_buf(), Retention::default())
+            .in_workspace(ws.path(), true);
+        h.begin_task(&id(1), TaskStart::default());
+        let info = read_workspace_file(&h.folder()).unwrap();
+        let mount = mount_point(&fs::canonicalize(ws.path()).unwrap()).unwrap();
+        assert_eq!(info["mount"], mount.to_string_lossy().as_ref());
+        assert!(info.get("device").is_none());
+    }
+
+    /// A home directory's `.aspect/version.axl` is no workspace: a Bazel
+    /// workspace and a plain folder under it each have their own folder.
+    #[test]
+    fn the_home_marker_keys_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(home.path()).unwrap();
+        fs::create_dir_all(home.join(".aspect")).unwrap();
+        fs::write(home.join(".aspect/version.axl"), "").unwrap();
+        fs::create_dir_all(home.join("ws/sub")).unwrap();
+        fs::write(home.join("ws/MODULE.bazel"), "").unwrap();
+        fs::create_dir_all(home.join("plain")).unwrap();
+        let ws = workspace_key_with_home(&home.join("ws/sub"), Some(&home));
+        let plain = workspace_key_with_home(&home.join("plain"), Some(&home));
+        assert_eq!(
+            (ws.clone(), plain.clone()),
+            (home.join("ws"), home.join("plain"))
+        );
+        assert_ne!(folder_name(&ws), folder_name(&plain));
+    }
+
+    /// The records' cap looks at nothing but names unless they put the
+    /// history past one: a folder's count, the total, or the oldest's age.
+    #[test]
+    fn the_cap_reads_names_first() {
+        let root = tempfile::tempdir().unwrap();
+        let other = workspace_folder(root.path(), "/other-ws", OLD);
+        let now = |n: u64| {
+            format!(
+                "{}-{}",
+                stamp(SystemTime::now() - Duration::from_secs(n)),
+                id(n as u32)
+            )
+        };
+        let entries = vec![
+            folder(root.path()).join(now(10)),
+            other.join(now(100)),
+            folder(root.path()).join(now(1000)),
+        ];
+        let retention = |records, records_total, age: u64| Retention {
+            records,
+            records_total,
+            record_age: Duration::from_secs(age),
+            ..Retention::default()
+        };
+        assert!(
+            !over_a_cap(&entries, retention(2, 3, 3600)),
+            "within every cap"
+        );
+        assert!(over_a_cap(&entries, retention(1, 3, 3600)), "a folder's");
+        assert!(over_a_cap(&entries, retention(2, 2, 3600)), "the total");
+        assert!(
+            over_a_cap(&entries, retention(2, 3, 500)),
+            "the oldest's age"
+        );
+        assert!(!over_a_cap(&[], retention(0, 0, 0)));
+        // The oldest a build's entry, which the age does not remove.
+        fs::create_dir_all(entries[2].join(BAZEL_DIR)).unwrap();
+        assert!(
+            !over_a_cap(&entries, retention(2, 3, 500)),
+            "an old build alone"
+        );
+        assert!(
+            over_a_cap(&entries, retention(2, 3, 50)),
+            "a record past it too"
+        );
+        let unread = folder(root.path()).join(format!("20261399T000000000Z-{}", id(9)));
+        let mut odd = entries.clone();
+        odd.push(unread);
+        assert!(
+            over_a_cap(&odd, retention(2, 4, 3600)),
+            "a start that does not read"
+        );
+    }
+
     /// A link is kept scrubbed of the task's secrets and URL credentials.
     #[test]
     fn a_link_is_kept_without_secrets() {
@@ -1547,7 +3475,7 @@ mod tests {
     fn a_run_without_a_build_caps_the_records() {
         let root = tempfile::tempdir().unwrap();
         for n in 1..=3 {
-            with_record(&root.path().join(name(n)), OLD);
+            with_record(&folder(root.path()).join(name(n)), OLD);
         }
         let mut h = history(root.path(), 1 << 30, 0);
         h.retention.records = 1;
@@ -1561,7 +3489,7 @@ mod tests {
             false,
         );
         let kept: Vec<bool> = (1..=3)
-            .map(|n| root.path().join(name(n)).exists())
+            .map(|n| folder(root.path()).join(name(n)).exists())
             .collect();
         assert_eq!(kept, [false, false, true]);
         assert!(h.root().join(RECORDS_PRUNED_MARKER).exists());
@@ -1595,7 +3523,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let files = entry(root.path(), 1, 100, OLD);
         for n in 2..=4 {
-            with_record(&root.path().join(name(n)), OLD);
+            with_record(&folder(root.path()).join(name(n)), OLD);
         }
         // `keep` 1 protects the newest entry with files, not a newer record.
         // Started at the epoch: no record is too old for this test.
@@ -1606,7 +3534,7 @@ mod tests {
         assert!(files.join(BAZEL_DIR).exists());
         for n in 2..=4 {
             assert!(
-                root.path()
+                folder(root.path())
                     .join(name(n))
                     .join(task_record::FILE_NAME)
                     .exists()
@@ -1634,7 +3562,7 @@ mod tests {
     #[test]
     fn output_files_count_toward_the_budget() {
         let root = tempfile::tempdir().unwrap();
-        let old = root.path().join(name(1));
+        let old = folder(root.path()).join(name(1));
         with_record(&old, OLD);
         for file in [crate::out::OUTPUT_LOG, crate::out::OUTPUT_ANSI] {
             fs::write(old.join(file), vec![b'x'; 1000]).unwrap();
@@ -1663,7 +3591,7 @@ mod tests {
         let build = entry(root.path(), 1, 1000, OLD);
         with_record(&build, OLD);
         for n in 2..=4 {
-            let dir = root.path().join(name(n));
+            let dir = folder(root.path()).join(name(n));
             with_output(&dir, 10);
         }
         let mut h = history(root.path(), 1, 1);
@@ -1679,7 +3607,7 @@ mod tests {
     fn output_alone_is_capped_with_the_records() {
         let root = tempfile::tempdir().unwrap();
         for n in 1..=3 {
-            with_output(&root.path().join(name(n)), 10);
+            with_output(&folder(root.path()).join(name(n)), 10);
         }
         let mut h = history(root.path(), 1 << 30, 0);
         h.retention.records = 1;
@@ -1687,7 +3615,7 @@ mod tests {
         h.begin(&id(99));
         next(&h);
         let kept: Vec<bool> = (1..=3)
-            .map(|n| root.path().join(name(n)).exists())
+            .map(|n| folder(root.path()).join(name(n)).exists())
             .collect();
         assert_eq!(kept, [false, false, true]);
     }
@@ -1699,9 +3627,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         // Started at the epoch onwards: past any age but the test's.
         for n in 1..=5 {
-            with_record(&root.path().join(name(n)), OLD);
+            with_record(&folder(root.path()).join(name(n)), OLD);
         }
-        let live = root.path().join(name(6));
+        let live = folder(root.path()).join(name(6));
         with_record(&live, Duration::from_secs(60));
         let mut h = history(root.path(), 1 << 30, 0);
         h.retention.records = 2;
@@ -1709,7 +3637,7 @@ mod tests {
         h.begin(&id(99));
         next(&h);
         let kept: Vec<bool> = (1..=6)
-            .map(|n| root.path().join(name(n)).exists())
+            .map(|n| folder(root.path()).join(name(n)).exists())
             .collect();
         assert_eq!(
             kept,
@@ -1717,10 +3645,14 @@ mod tests {
             "the newest two by start"
         );
         h.retention.record_age = Duration::from_secs(60 * 60);
-        let other = History::at(root.path().to_path_buf(), h.retention);
+        let other =
+            History::at(root.path().to_path_buf(), h.retention).in_workspace(Path::new(WS), true);
         other.begin(&id(98));
         next(&other);
-        assert!(!root.path().join(name(5)).exists(), "started too long ago");
+        assert!(
+            !folder(root.path()).join(name(5)).exists(),
+            "started too long ago"
+        );
         assert!(live.exists(), "written within the guard");
     }
 
@@ -1819,7 +3751,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         // A later-started, recent entry keeps the total over budget when the
         // empty folder is reached, so only the guard can keep it.
-        let fresh = bazel_dir(&root.path().join(name(1)), 1);
+        let fresh = bazel_dir(&folder(root.path()).join(name(1)), 1);
         fs::create_dir_all(&fresh).unwrap();
         entry(root.path(), 2, 1000, Duration::from_secs(60));
         let h = history(root.path(), 1, 0);
@@ -1906,7 +3838,8 @@ mod tests {
         h.begin(&id(1));
         let dir = next(&h);
         fs::write(dir.join(bazel::execlog::FILE_NAME), vec![0u8; 1000]).unwrap();
-        let other = History::at(root.path().to_path_buf(), h.retention);
+        let other =
+            History::at(root.path().to_path_buf(), h.retention).in_workspace(Path::new(WS), true);
         other.begin(&id(2));
         next(&other);
         assert!(dir.exists(), "written within the guard");
@@ -1921,7 +3854,8 @@ mod tests {
         h.begin(&id(99));
         next(&h);
         let old = entry(root.path(), 1, 1000, OLD);
-        let other = History::at(root.path().to_path_buf(), h.retention);
+        let other =
+            History::at(root.path().to_path_buf(), h.retention).in_workspace(Path::new(WS), true);
         other.begin(&id(98));
         next(&other);
         assert!(old.exists(), "pruned too recently to prune again");
@@ -1941,10 +3875,11 @@ mod tests {
         next(&h);
         assert!(older.exists(), "under budget");
         let index = fs::read_to_string(root.path().join(SIZES_INDEX)).unwrap();
-        let inflated = index.replace(&format!("{} 10 ", name(2)), &format!("{} 1000 ", name(2)));
+        let inflated = index.replace(&format!("{} 10 ", key(2)), &format!("{} 1000 ", key(2)));
         assert_ne!(index, inflated, "{index}");
         fs::write(root.path().join(SIZES_INDEX), inflated).unwrap();
-        let other = History::at(root.path().to_path_buf(), h.retention);
+        let other =
+            History::at(root.path().to_path_buf(), h.retention).in_workspace(Path::new(WS), true);
         other.begin(&id(98));
         next(&other);
         assert!(!older.exists(), "the index's size is the one counted");
@@ -1968,7 +3903,8 @@ mod tests {
         entry(root.path(), 2, 1000, OLD);
         let mut retention = h.retention;
         retention.keep = 2;
-        let other = History::at(root.path().to_path_buf(), retention);
+        let other =
+            History::at(root.path().to_path_buf(), retention).in_workspace(Path::new(WS), true);
         other.begin(&id(98));
         next(&other);
         assert!(settled.exists(), "written within the guard");
@@ -1985,7 +3921,7 @@ mod tests {
         h.begin(&id(99));
         next(&h);
         let index = fs::read_to_string(root.path().join(SIZES_INDEX)).unwrap_or_default();
-        assert!(!index.contains(&name(1)), "{index}");
+        assert!(!index.contains(&key(1)), "{index}");
     }
 
     /// A marker ahead of the clock, as after a clock set back, has expired.
@@ -2021,13 +3957,14 @@ mod tests {
             .unwrap()
             .set_len(1000)
             .unwrap();
-        let other = History::at(root.path().to_path_buf(), h.retention);
+        let other =
+            History::at(root.path().to_path_buf(), h.retention).in_workspace(Path::new(WS), true);
         other.begin(&id(98));
         next(&other);
         assert!(old.exists(), "written within the guard");
         let index = fs::read_to_string(root.path().join(SIZES_INDEX)).unwrap();
         assert!(
-            !index.contains(&name(1)),
+            !index.contains(&key(1)),
             "live again, so not settled: {index}"
         );
     }
@@ -2049,7 +3986,7 @@ mod tests {
             index,
             format!(
                 "{} 10 {}\n",
-                name(2),
+                key(2),
                 index.split(' ').nth(2).unwrap().trim()
             )
         );
@@ -2065,35 +4002,42 @@ mod tests {
         h.begin(&id(99));
         next(&h);
         let index = fs::read_to_string(root.path().join(SIZES_INDEX)).unwrap();
-        let inflated = index.replace(&format!("{} 10 ", name(1)), &format!("{} 1000 ", name(1)));
+        let inflated = index.replace(&format!("{} 10 ", key(1)), &format!("{} 1000 ", key(1)));
         assert_ne!(index, inflated, "{index}");
         fs::write(root.path().join(SIZES_INDEX), inflated).unwrap();
-        let other = History::at(root.path().to_path_buf(), h.retention);
+        let other =
+            History::at(root.path().to_path_buf(), h.retention).in_workspace(Path::new(WS), true);
         other.begin(&id(98));
         next(&other);
         assert!(settled.exists(), "10 bytes fit the budget");
     }
 
-    /// An index's temp file left by a cut-off write goes once past the guard.
+    /// An index's temp file, and a workspace's folder's file's, left by a
+    /// cut-off write go once past the guard.
     #[test]
-    fn a_stale_index_temp_file_is_removed() {
+    fn a_stale_temp_file_is_removed() {
         let root = tempfile::tempdir().unwrap();
-        let (stale, fresh) = (
+        let folder = workspace_folder(root.path(), "/temps-ws", OLD);
+        let (stale, fresh, stale_ws) = (
             root.path().join(format!("{SIZES_INDEX}.a.tmp")),
             root.path().join(format!("{SIZES_INDEX}.b.tmp")),
+            folder.join("workspace.c.tmp"),
         );
-        for path in [&stale, &fresh] {
+        for path in [&stale, &fresh, &stale_ws] {
             fs::write(path, b"").unwrap();
         }
-        fs::File::open(&stale)
-            .unwrap()
-            .set_modified(SystemTime::now() - OLD)
-            .unwrap();
+        for path in [&stale, &stale_ws] {
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - OLD)
+                .unwrap();
+        }
         let h = history(root.path(), 100, 0);
         h.begin(&id(99));
         next(&h);
-        assert!(!stale.exists());
+        assert!(!stale.exists() && !stale_ws.exists());
         assert!(fresh.exists(), "may be a write still in flight");
+        assert!(folder.join(WORKSPACE_FILE).exists());
     }
 
     /// An entry another task has made but not yet filled is recent by its own
@@ -2101,7 +4045,7 @@ mod tests {
     #[test]
     fn an_entry_folder_being_made_is_recent() {
         let root = tempfile::tempdir().unwrap();
-        let being_made = root.path().join(name(1));
+        let being_made = folder(root.path()).join(name(1));
         fs::create_dir_all(&being_made).unwrap();
         // Kept whatever its size, so the one being made is what a prune
         // would remove.

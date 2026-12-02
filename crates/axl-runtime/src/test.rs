@@ -370,12 +370,16 @@ impl EvalBuilder {
             if self.exporting {
                 loader.env.telemetry.export_everything();
             }
-            loader.env.history = Arc::new(History::at(
-                self.history
-                    .clone()
-                    .unwrap_or_else(|| tmp.path().join("history")),
-                Retention::default(),
-            ));
+            let workspace = loader.env.aspect_root_dir.clone();
+            loader.env.history = Arc::new(
+                History::at(
+                    self.history
+                        .clone()
+                        .unwrap_or_else(|| tmp.path().join("history")),
+                    Retention::default(),
+                )
+                .in_workspace(&workspace, crate::project_root::is_aspect_root(&workspace)),
+            );
             let mut mpe = MultiPhaseEval::new(env, &loader);
             let scripts = vec![script_path];
             raise_first(mpe.eval(&scripts, &root_mod, &modules))?;

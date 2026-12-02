@@ -45,6 +45,7 @@ load("../private/lib/bazel_results.axl", "bes_get")
 load("../private/lib/console_settings.axl", "console_settings")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
+load("../private/lib/history_settings.axl", "history_settings")
 load("../private/lib/results_pages.axl", "results_pages")
 load("../private/lib/term_text.axl", "term_text")
 load("../private/lib/tips.axl", "SURFACE_DASHBOARD", "collect_tips_sorted", "silence_tip", "unsilence_tip")
@@ -230,7 +231,7 @@ def _take(state: dict, task_ctx):
     state["tips_from"] = lambda: collect_tips_sorted(task_ctx, surface = SURFACE_DASHBOARD)
     state["draw"] = lambda: _draw_now(state)
     if state["browser"] == None:
-        state["browser"] = _new_browser(task_ctx.std.history, exclude = task_ctx.task.id, workspace = _workspace_of(task_ctx.std))
+        state["browser"] = _new_browser(task_ctx.std.history, exclude = task_ctx.task.id, workspace = _workspace_of(task_ctx.std), default = history_settings.default_filter(task_ctx))
 
 def _pre(state: dict, task_ctx):
     if task_ctx.task.kind not in _KINDS:

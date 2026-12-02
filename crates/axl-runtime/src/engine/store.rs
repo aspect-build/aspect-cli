@@ -46,8 +46,9 @@ pub struct Env {
     pub signals: Arc<Signals>,
     /// When each Bazel stream becomes spans; set through `ctx.telemetry`.
     pub telemetry: Arc<TelemetrySources>,
-    /// Where the task invocation keeps its files (see [`History`]). At
-    /// [`History::default_root`] unless a test harness gives the run its own.
+    /// Where the task invocation keeps its files (see [`History`]), in the
+    /// folder of `aspect_root_dir`'s workspace. At [`History::default_root`]
+    /// unless a test harness gives the run its own.
     pub history: Arc<History>,
     /// Whether stdout and stderr may carry ANSI color, behind
     /// `std.io.<stream>.color`. The process's own unless a test harness sets
@@ -96,6 +97,12 @@ impl Env {
         // First one wins: a process resolves the root once, and a later `Env`
         // (the test harness builds several) does not move it.
         let _ = ASPECT_ROOT_DIR.set(aspect_root_dir.clone());
+        let history = Arc::new(
+            History::at(History::default_root(), Retention::default()).in_workspace(
+                &aspect_root_dir,
+                crate::project_root::is_aspect_root(&aspect_root_dir),
+            ),
+        );
         let env = Self {
             cli_version,
             aspect_root_dir,
@@ -104,7 +111,7 @@ impl Env {
             rt: AsyncRuntime::new(),
             signals: Signals::global().clone(),
             telemetry: Arc::default(),
-            history: Arc::new(History::at(History::default_root(), Retention::default())),
+            history,
             stream_color: StreamColor::of_process(),
             theme: crate::theme::ThemeSlot::new(crate::theme::of_process()),
             theme_inputs: Arc::new(crate::theme::Inputs::of_process()),

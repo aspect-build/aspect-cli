@@ -140,7 +140,7 @@ in the task's history, which the end of the console names (a link on a
 terminal), with how many messages were hidden and, for each kind collapsed, a
 file beside the log holding all of them. They are kept and pruned with the
 rest of the history. A task that keeps no history (`task(keep_history =
-True)` not set) has its raw log in a temp folder instead (`aspect-console-*`),
+False)`) has its raw log in a temp folder instead (`aspect-console-*`),
 kept and named the same way when the build failed or the console hid lines,
 named the log itself or cut it short (a task with its own processor and no
 failure summary has it named, so kept, on every build), else removed when

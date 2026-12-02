@@ -38,12 +38,43 @@ pub const BAZEL_BOUNDARY_FILES: &[&str] = &[
 /// Aspect project root for axl / config loading.
 ///
 /// Deepest ancestor of `start` containing `.aspect/version.axl` or
-/// `MODULE.aspect`. Falls back to the deepest Bazel workspace marker so a
-/// pure-Bazel monorepo still resolves to a sane project anchor. `None` only when
-/// neither marker exists anywhere in the ancestry.
+/// `MODULE.aspect`, the home directory excepted, as the launcher excepts it:
+/// the user-level `~/.aspect/version.axl` supplies config, never a root.
+/// Falls back to the deepest Bazel workspace marker so a pure-Bazel monorepo
+/// still resolves to a sane project anchor. `None` only when neither marker
+/// exists anywhere in the ancestry.
 pub fn find_aspect_root(start: &Path) -> Option<PathBuf> {
-    find_ancestor_with_any(start, ASPECT_BOUNDARY_FILES, exists)
+    find_aspect_root_with_home(start, dirs::home_dir().as_deref())
+}
+
+/// [`find_aspect_root`] with `home` the home directory it excepts, however
+/// it is spelled ([`HomeDir`]).
+pub fn find_aspect_root_with_home(start: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let home = HomeDir::of(home);
+    find_ancestor_except(start, ASPECT_BOUNDARY_FILES, exists, &home)
         .or_else(|| find_ancestor_with_any(start, BAZEL_BOUNDARY_FILES, not_a_dir))
+}
+
+/// The home directory, as given (`$HOME` as written) and with its symbolic
+/// links resolved, since a path walked up from the current directory spells
+/// it physically: an ancestor that is either is home. Mirrored in the
+/// launcher's `config.rs`, whose root finding must agree.
+struct HomeDir {
+    given: Option<PathBuf>,
+    resolved: Option<PathBuf>,
+}
+
+impl HomeDir {
+    fn of(home: Option<&Path>) -> HomeDir {
+        HomeDir {
+            given: home.map(Path::to_path_buf),
+            resolved: home.and_then(|h| std::fs::canonicalize(h).ok()),
+        }
+    }
+
+    fn is(&self, dir: &Path) -> bool {
+        self.given.as_deref() == Some(dir) || self.resolved.as_deref() == Some(dir)
+    }
 }
 
 /// The Aspect project root of the current working directory, for a caller with
@@ -56,15 +87,39 @@ pub fn aspect_root_from_cwd() -> Option<PathBuf> {
 /// output paths.
 ///
 /// Deepest ancestor of `start` containing a Bazel marker, falling back to the
-/// deepest Aspect marker so a pure-Aspect workspace still resolves.
+/// deepest Aspect marker, the home directory's excepted as for
+/// [`find_aspect_root`], so a pure-Aspect workspace still resolves.
 ///
 /// Diverges from [`find_aspect_root`] when both markers exist in the ancestry:
 /// with `/proj/.aspect/version.axl` and `/proj/e2e/MODULE.bazel`, starting from
 /// `/proj/e2e/sub/` puts the Aspect root at `/proj` and the Bazel root at
 /// `/proj/e2e`.
 pub fn find_bazel_root(start: &Path) -> Option<PathBuf> {
+    find_bazel_root_with_home(start, dirs::home_dir().as_deref())
+}
+
+/// [`find_bazel_root`] with `home` the home directory its fallback to an
+/// Aspect marker excepts, however it is spelled.
+pub fn find_bazel_root_with_home(start: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let home = HomeDir::of(home);
     find_ancestor_with_any(start, BAZEL_BOUNDARY_FILES, not_a_dir)
-        .or_else(|| find_ancestor_with_any(start, ASPECT_BOUNDARY_FILES, exists))
+        .or_else(|| find_ancestor_except(start, ASPECT_BOUNDARY_FILES, exists, &home))
+}
+
+/// Whether `dir` is a workspace's root: a Bazel marker (`MODULE.bazel`,
+/// `WORKSPACE`, ...) or, with none above it, an Aspect one (`MODULE.aspect`,
+/// `.aspect/version.axl`) found there, as [`find_bazel_root`] finds the root
+/// it gives; outside any workspace that is only the current directory.
+pub fn is_workspace_root(dir: &Path) -> bool {
+    find_bazel_root(dir).as_deref() == Some(dir)
+}
+
+/// Whether `dir` is an Aspect workspace's root, as [`find_aspect_root`] finds
+/// it: a marker of either kind there, none of the first kind above it.
+/// False for a directory in no workspace at all, which the CLI then uses as
+/// its root.
+pub fn is_aspect_root(dir: &Path) -> bool {
+    find_aspect_root(dir).as_deref() == Some(dir)
 }
 
 /// Git repository root — the directory holding the `.git` entry, which is a
@@ -94,8 +149,19 @@ fn find_ancestor_with_any(
     markers: &[&str],
     counts: fn(&Path) -> bool,
 ) -> Option<PathBuf> {
+    find_ancestor_except(start, markers, counts, &HomeDir::of(None))
+}
+
+/// [`find_ancestor_with_any`], the home directory `home` passed over.
+fn find_ancestor_except(
+    start: &Path,
+    markers: &[&str],
+    counts: fn(&Path) -> bool,
+    home: &HomeDir,
+) -> Option<PathBuf> {
     start
         .ancestors()
+        .filter(|ancestor| !home.is(ancestor))
         .find(|ancestor| markers.iter().any(|marker| counts(&ancestor.join(marker))))
         .map(Path::to_path_buf)
 }
@@ -161,6 +227,50 @@ mod tests {
 
         assert_eq!(find_aspect_root(&cwd), Some(root.clone()));
         assert_eq!(find_bazel_root(&cwd), Some(root));
+    }
+
+    /// The home directory's `.aspect/version.axl` is config, not a root: a
+    /// Bazel workspace under it is its own root, and a plain folder has none,
+    /// whether home is given as the walk spells it or through a symbolic
+    /// link; the Bazel root's fallback to an Aspect marker excepts it too.
+    #[test]
+    fn the_home_marker_is_no_root() {
+        let (_tmp, home) = setup(&[".aspect/version.axl", "ws/MODULE.bazel", "plain/x"]);
+        let ws = subdir(&home, "ws/sub");
+        assert_eq!(
+            find_aspect_root_with_home(&ws, Some(&home)),
+            Some(home.join("ws"))
+        );
+        assert_eq!(
+            find_aspect_root_with_home(&home.join("plain"), Some(&home)),
+            None
+        );
+        assert_eq!(
+            find_aspect_root_with_home(&home.join("plain"), None),
+            Some(home.clone()),
+            "a marker anywhere else counts"
+        );
+        let pure = subdir(&home, "pure");
+        assert_eq!(
+            find_bazel_root_with_home(&pure, Some(&home)),
+            None,
+            "the Bazel root's fallback excepts home too"
+        );
+        assert_eq!(find_bazel_root_with_home(&pure, None), Some(home.clone()));
+        #[cfg(unix)]
+        {
+            let links = tempdir().unwrap();
+            let link = links.path().join("home");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            let physical = std::fs::canonicalize(&home).unwrap();
+            // The current directory, as `getcwd` gives it, spells it
+            // physically.
+            assert_eq!(
+                find_aspect_root_with_home(&physical.join("plain"), Some(&link)),
+                None,
+                "home given through a link"
+            );
+        }
     }
 
     /// Pure-Bazel monorepo → both roots resolve to the Bazel marker.

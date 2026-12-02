@@ -1,5 +1,5 @@
 //! Raw console logs of builds in a task that keeps no history
-//! (`task(keep_history = True)` not set), each in a private temp folder
+//! (`task(keep_history = False)`), each in a private temp folder
 //! `aspect-console-<random>` ([`PREFIX`]) of its own.
 //!
 //! The task and its hooks read a log while the task runs (`build.output_log`,

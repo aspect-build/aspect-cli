@@ -668,29 +668,35 @@ const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_COMMON_DIR",
 ];
 
-/// [`read_git`], each git command started from `git()`, less
-/// [`GIT_LOCAL_ENV_VARS`].
+/// `cmd`, a git command, made to run in the repository at `root` whatever
+/// the caller's environment names: less [`GIT_LOCAL_ENV_VARS`], with no
+/// optional locks (`git status` would otherwise take the index's lock to
+/// refresh it, and a `git commit` of the user's at once fail), stdin and
+/// stderr closed.
+pub(crate) fn git_in(mut cmd: Command, root: &Path) -> Command {
+    for var in GIT_LOCAL_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-C")
+        .arg(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
+/// What `git <args>`, started from `cmd` in `root` ([`git_in`]), wrote to
+/// stdout, trimmed (empty for nothing); None when it fails.
+pub(crate) fn git_output(cmd: Command, root: &Path, args: &[&str]) -> Option<String> {
+    let out = git_in(cmd, root).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// [`read_git`], each git command started from `git()` ([`git_output`]).
 fn read_git_with(root: &Path, tx: &mpsc::Sender<GitPart>, git: impl Fn() -> Command) {
-    let git = |args: &[&str]| -> Option<String> {
-        let mut cmd = git();
-        for var in GIT_LOCAL_ENV_VARS {
-            cmd.env_remove(var);
-        }
-        // No optional locks: `git status` would otherwise take the index's
-        // lock to refresh it, and a `git commit` of the user's at once fail.
-        let out = cmd
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    };
+    let git = |args: &[&str]| -> Option<String> { git_output(git(), root, args) };
     // The commit, then `HEAD`'s ref (`HEAD` itself when detached).
     let Some(head) = git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]) else {
         return;

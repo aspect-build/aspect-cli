@@ -14,7 +14,7 @@ the read-only directories Bazel leaves under `bazel-out/`, and it must not
 follow the execroot's symlinks out into the user's checkout.
 """
 
-load("@aspect//gc.axl", "testonly_action", "testonly_cache_entry", "testonly_collect", "testonly_decide", "testonly_document", "testonly_failure", "testonly_move_to_trash", "testonly_outcome", "testonly_own_base", "testonly_plan", "testonly_policy_entry", "testonly_policy_from_args", "testonly_preflight", "testonly_question", "testonly_reap", "testonly_remove_tree", "testonly_running_servers", "testonly_scan_download_cache", "testonly_scan_temp_consoles", "testonly_select", "testonly_shows_output_base", "testonly_stop", "testonly_summary", "testonly_swept", "testonly_unrecognized_root", "testonly_usage_error", "testonly_why")
+load("@aspect//gc.axl", "testonly_action", "testonly_cache_entry", "testonly_collect", "testonly_decide", "testonly_document", "testonly_failure", "testonly_history_lines", "testonly_move_to_trash", "testonly_outcome", "testonly_own_base", "testonly_plan", "testonly_policy_entry", "testonly_policy_from_args", "testonly_preflight", "testonly_question", "testonly_reap", "testonly_remove_dead_workspaces", "testonly_remove_tree", "testonly_running_servers", "testonly_scan_dead_workspaces", "testonly_scan_download_cache", "testonly_scan_temp_consoles", "testonly_select", "testonly_shows_output_base", "testonly_stop", "testonly_summary", "testonly_swept", "testonly_unrecognized_root", "testonly_usage_error", "testonly_why")
 load("./private/lib/output_bases.axl", "output_bases")
 load("./private/lib/output_bases_fixtures.axl", fx = "fixtures")
 load("./private/lib/wrapper.axl", "find_workspace_root")
@@ -212,6 +212,57 @@ def _test_a_temp_console_that_cannot_go_fails_no_run(ctx):
     if ctx.std.fs.exists(stuck):
         _eq("not counted as removed", outcome.consoles, 0)
     _eq("no failure", testonly_failure(plan, outcome), None)
+
+def _history_std(ctx, dead, removes = {}):
+    """A `std` whose `history` lists `dead` as its dead workspaces' folders
+    and answers `remove_workspace` from `removes` (path to True, False, or
+    an error's text), noting each path asked (`asked`); its `io` the run's
+    own."""
+    asked = []
+
+    def remove_workspace(path):
+        asked.append(path)
+        answer = removes.get(path, True)
+        if type(answer) == "string":
+            fail(answer)
+        return answer
+
+    history = struct(dead_workspaces = lambda: {"max_age_days": 90, "workspaces": dead}, remove_workspace = remove_workspace)
+    return struct(history = history, io = ctx.std.io, asked = asked)
+
+def _test_dead_workspaces_history_folders_are_removed(ctx):
+    """The task history's folders of removed workspaces are listed by their
+    roots, removed each through `remove_workspace` (which checks it again),
+    and counted only when it removed one; one it cannot remove is warned of
+    and fails nothing; the document gives each one's outcome."""
+    dead = [
+        {"dir": "/h/aaaa1111bbbb", "root": "/gone/a", "size": 2048, "gone": True},
+        {"dir": "/h/bbbb2222cccc", "root": "/home/me/gone/b", "size": 1, "gone": True},
+        {"dir": "/h/cccc3333dddd", "root": "/gone/c", "size": 1, "gone": True},
+    ]
+    std = _history_std(ctx, dead, removes = {"/h/bbbb2222cccc": False, "/h/cccc3333dddd": "cannot remove /h/cccc3333dddd: denied"})
+    age, found = testonly_scan_dead_workspaces(std.history)
+    _eq("the runtime's age", age, 90)
+    _eq("each with its root and size", [(w.path, w.root, w.kb) for w in found], [("/h/aaaa1111bbbb", "/gone/a", 2), ("/h/bbbb2222cccc", "/home/me/gone/b", 1), ("/h/cccc3333dddd", "/gone/c", 1)])
+    plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], workspaces = found, history_age_days = age)
+    _eq("listed in the action", testonly_action(plan, False), "remove 3 task history folders of removed workspaces")
+    _eq("and the question", testonly_question(plan, False), "Remove 3 task history folders of removed workspaces, freeing 4 KB?")
+    _eq("listed by root", testonly_history_lines(plan, "/home/me"), [
+        "  3 task history folders of removed workspaces, last used over 90 days ago, 4 KB:",
+        "    /gone/a  (workspace gone · aaaa1111…)",
+        "    ~/gone/b  (workspace gone · bbbb2222…)",
+        "    /gone/c  (workspace gone · cccc3333…)",
+    ])
+    _eq("work to do", testonly_decide(plan, False, False, True, False)[1], None)
+    removed, kb, results = testonly_remove_dead_workspaces(std, False, found)
+    _eq("each asked, one removed", (std.asked, removed, kb), (["/h/aaaa1111bbbb", "/h/bbbb2222cccc", "/h/cccc3333dddd"], 1, 2))
+    outcome = testonly_outcome(reaped = 0, reaped_kb = 0, skipped = 0, pruned = 0, pruned_kb = 0, workspaces = removed, workspaces_kb = kb, workspace_results = results)
+    _eq("no failure", testonly_failure(plan, outcome), None)
+    doc = testonly_document("/root", False, {}, plan, outcome)["task_history"]
+    _eq("in the document", (doc["max_age_days"], doc["removed"], doc["freed_kb"], [w["outcome"] for w in doc["dead_workspaces"]]), (90, 1, 2, ["removed", "skipped", "failed"]))
+    _eq("none is nothing to do", testonly_scan_dead_workspaces(_history_std(ctx, []).history), (90, []))
+    _eq("none, no lines", testonly_history_lines(testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = []), "/home/me"), [])
+    _eq("in the summary", testonly_summary(outcome, False), "reclaimed 2 KB")
 
 def _test_remove_tree_clears_read_only_directories(ctx):
     tmp = ctx.std.fs.mkdtemp(prefix = "aspect-gc-rm")
@@ -725,6 +776,7 @@ _UNIT_TESTS = [
     _test_temp_consoles_go_by_age,
     _test_temp_consoles_of_others_are_left_alone,
     _test_a_temp_console_that_cannot_go_fails_no_run,
+    _test_dead_workspaces_history_folders_are_removed,
     _test_remove_tree_clears_read_only_directories,
     _test_policy_from_args,
     _test_policy_entry_reports_the_flags_units,

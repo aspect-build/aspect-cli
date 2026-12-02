@@ -999,7 +999,7 @@ fn a_task_without_history_may_reuse_a_kept_runs_task_id() {
     let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
     std::fs::write(
         case.dir.path().join(".aspect/own.axl"),
-        "def _impl(ctx):\n    return 0\n\nown = task(implementation = _impl, summary = \"x\")\n",
+        "def _impl(ctx):\n    return 0\n\nown = task(implementation = _impl, summary = \"x\", keep_history = False)\n",
     )
     .expect("own.axl");
     let flag = "--task:id=9a9c7d0e-1111-4222-8333-444455556666";
@@ -1017,24 +1017,15 @@ fn a_task_without_history_may_reuse_a_kept_runs_task_id() {
     );
 }
 
-/// The builtin `build` opts in to the task history and keeps its record; a
-/// repo's own task that builds keeps nothing there unless it sets
-/// `keep_history = True`, and its failure summary names no `aspect history
-/// show`.
+/// The builtin `build` and a repo's own task that builds each keep their
+/// record in the task history by default; one that sets `keep_history =
+/// False` keeps nothing there, and its failure summary names no `aspect
+/// history show`.
 #[test]
-fn only_a_task_that_opts_in_keeps_a_history() {
+fn every_task_keeps_a_history_unless_it_declines() {
     let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
     let history = case.dir.path().join(HISTORY);
-    let entries = || -> Vec<PathBuf> {
-        std::fs::read_dir(&history)
-            .map(|d| {
-                d.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let entries = || -> Vec<PathBuf> { common::history_entries(&history) };
     let task = |name: &str, kwarg: &str| {
         format!(
             "def _impl(ctx):\n    return 0 if ctx.bazel.build(\"//...\").wait().success else 1\n\n{name} = task(implementation = _impl, summary = \"x\"{kwarg})\n"
@@ -1042,18 +1033,14 @@ fn only_a_task_that_opts_in_keeps_a_history() {
     };
     std::fs::write(
         case.dir.path().join(".aspect/own.axl"),
-        task("own", "") + &task("kept", ", keep_history = True"),
+        task("own", ", keep_history = False") + &task("kept", ""),
     )
     .expect("own.axl");
 
     let own = case.raw(&["own"]);
     let stderr = String::from_utf8_lossy(&own.stderr);
     assert!(own.status.success(), "{stderr}");
-    assert_eq!(
-        entries(),
-        Vec::<PathBuf>::new(),
-        "a task that does not opt in"
-    );
+    assert_eq!(entries(), Vec::<PathBuf>::new(), "a task that declines");
     assert!(!stderr.contains("aspect history show"), "{stderr}");
 
     for (args, kind) in [(&["build", "//..."][..], "build"), (&["kept"][..], "kept")] {

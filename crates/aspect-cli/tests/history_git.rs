@@ -22,7 +22,7 @@ def _impl(ctx):
     sleep(1000)
     return 0
 
-nap = task(summary = "Test fixture.", implementation = _impl, keep_history = True)
+nap = task(summary = "Test fixture.", implementation = _impl)
 "#;
 
 /// [`base_env`] with git confined to `root`, and the task history in it.
@@ -87,11 +87,7 @@ fn a_task_records_the_commit_branch_and_dirty_flag_it_ran_on() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
 
-    let runs: Vec<_> = std::fs::read_dir(root.join("history"))
-        .expect("the history")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-        .collect();
+    let runs = common::history_entries(&root.join("history"));
     assert_eq!(runs.len(), 1, "one run: {runs:?}");
     let record = task_record::read(&runs[0].join(task_record::FILE_NAME)).expect("its record");
     assert_eq!(

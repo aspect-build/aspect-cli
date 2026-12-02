@@ -1,9 +1,18 @@
 //! `ctx.std.history`: the task history's records of past runs (each entry's
 //! `task.json`; see `engine::task_record`), newest first (`list`, `get`),
 //! how many it keeps (`census`, which reads them all once for `list` to
-//! answer from), a run's kept output read back (`read_output`), and the
-//! current run's entry (`entry`, None for a task that keeps no history)
-//! and links.
+//! answer from), the workspaces it keeps runs of and their git repositories
+//! (`workspaces`), which runs a list shows when nothing else is asked for
+//! (`default_filter`), a run's
+//! kept output read back (`read_output`), and the current run's entry
+//! (`entry`, None for a task that keeps no history) and links. `aspect gc`
+//! removes the folders of workspaces since removed (`dead_workspaces`,
+//! `remove_workspace`).
+//!
+//! The history keeps one folder per Aspect workspace (`engine::history`).
+//! `list` and `census` read one workspace's at a time, the current run's
+//! unless given a directory in another, or every one's for `workspace =
+//! "*"`; `get` finds a run by its ID, or the start of one, in any.
 //!
 //! A record is handed out as a dict, its command line redacted, with keys of
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
@@ -20,13 +29,15 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
+use starlark::values::list::UnpackList;
 use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{
     self, NoSerialize, ProvidesStaticType, StarlarkValue, Value, starlark_value,
 };
 
+use crate::engine::history::{self as engine_history, Scope, by_name};
 use crate::engine::store::Env as RuntimeEnv;
-use crate::engine::task_record::TaskRecord;
+use crate::engine::task_record::{TaskIdentity, TaskRecord};
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<std.History>")]
@@ -48,20 +59,154 @@ impl<'v> StarlarkValue<'v> for History {
 
 starlark_simple_value!(History);
 
-/// A workspace's root as a record names it (`std.env.bazel_root_dir()`, as
-/// the CLI resolves it): absolute, from the current directory, its symbolic
-/// links resolved, without a trailing `/`; one that does not resolve (since
-/// removed) as far as it does (`resolved_in_part`).
-fn workspace_root(workspace: &str) -> String {
-    let path = std::path::absolute(workspace).unwrap_or_else(|_| workspace.into());
-    let path = std::fs::canonicalize(&path).unwrap_or_else(|_| resolved_in_part(&path));
-    let text = path.to_string_lossy();
-    let trimmed = text.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        text.into_owned()
-    } else {
-        trimmed.to_owned()
+/// What `workspace` names, for `list` and `census`, and the root it is for:
+/// None this run's workspace's folder, `*` every workspace's (no root), else
+/// the folder for runs in that directory, however spelled: the Aspect
+/// workspace it is in, else the directory itself, as the CLI files its own
+/// runs ([`engine_history::workspace_key`]). An empty one is
+/// an error.
+fn scope_of(
+    history: &engine_history::History,
+    workspace: Option<String>,
+) -> anyhow::Result<(Scope, Option<std::path::PathBuf>)> {
+    Ok(match workspace.as_deref() {
+        None => (
+            Scope::Folder(history.folder()),
+            Some(history.workspace().root.clone()),
+        ),
+        Some(ALL_WORKSPACES) => (Scope::All, None),
+        Some("") => anyhow::bail!(
+            "workspace is empty: give a directory, or history.ALL (\"{ALL_WORKSPACES}\") for every workspace"
+        ),
+        Some(word @ CLI_ALL) if !std::path::Path::new(word).is_dir() => anyhow::bail!(
+            "\"{CLI_ALL}\" is not a directory here; every workspace is history.ALL (\"{ALL_WORKSPACES}\")"
+        ),
+        Some(path) => {
+            let path = std::path::Path::new(path);
+            (
+                Scope::Folder(history.folder_of(path)),
+                Some(engine_history::workspace_key(path)),
+            )
+        }
+    })
+}
+
+/// The `workspace` that names every workspace's folder (`history.ALL`).
+const ALL_WORKSPACES: &str = "*";
+
+/// The word `aspect history list --workspace` takes for every workspace,
+/// refused as a `workspace` here unless it names a directory, so a caller
+/// passing the CLI's word on reads every workspace or fails, never one
+/// folder of that name.
+const CLI_ALL: &str = "all";
+
+/// A record's task as typed after `aspect`: its groups, then its kind
+/// (`build`, `history list`).
+fn typed(task: &TaskIdentity) -> String {
+    task.group
+        .iter()
+        .chain(std::iter::once(&task.kind))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Which runs `list` keeps, beside their scope: those that pass every
+/// filter given.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Filter {
+    /// Only runs of this task: its kind, or as typed ([`typed`]).
+    kind: Option<String>,
+    outcome: Option<String>,
+    branch: Option<String>,
+    /// Only runs that started Bazel.
+    builds: bool,
+    /// Only runs of these tasks, each as typed ([`typed`]).
+    tasks: Option<Vec<String>>,
+}
+
+impl Filter {
+    /// Whether `record`, `abandoned` as [`abandoned`] reads it, passes.
+    fn keeps(&self, record: &TaskRecord, abandoned: bool) -> bool {
+        self.kind
+            .as_ref()
+            .is_none_or(|k| &record.task.kind == k || &typed(&record.task) == k)
+            && self
+                .outcome
+                .as_ref()
+                .is_none_or(|o| outcome_of(record, abandoned) == o)
+            && self
+                .branch
+                .as_ref()
+                .is_none_or(|b| record.git.as_ref().and_then(|g| g.branch.as_ref()) == Some(b))
+            && (!self.builds || !record.bazel.is_empty())
+            && self
+                .tasks
+                .as_ref()
+                .is_none_or(|tasks| tasks.contains(&typed(&record.task)))
     }
+
+    /// The runs a list shows when nothing else is asked for: those of
+    /// `tasks` (as typed, empty names left out) when it names any, as
+    /// `config.axl` may through the History feature, else those that started
+    /// Bazel.
+    fn default_of(tasks: Vec<String>) -> Filter {
+        let tasks: Vec<String> = tasks
+            .into_iter()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tasks.is_empty() {
+            Filter {
+                builds: true,
+                ..Filter::default()
+            }
+        } else {
+            Filter {
+                tasks: Some(tasks),
+                ..Filter::default()
+            }
+        }
+    }
+
+    /// The `list` keyword arguments that ask for it: only those it sets.
+    fn as_kwargs(&self) -> serde_json::Value {
+        let mut kwargs = serde_json::Map::new();
+        if let Some(tasks) = &self.tasks {
+            kwargs.insert("tasks".into(), tasks.clone().into());
+        }
+        if self.builds {
+            kwargs.insert("builds".into(), true.into());
+        }
+        kwargs.into()
+    }
+}
+
+/// A workspace's folder as `workspaces` hands it out: its
+/// `workspace.json`, `workspace` added as True when a file that reads leaves
+/// it out, with `dir`, its folder, `newest`, its newest run's entry, and
+/// `newest_started`, when that started (UTC, as a record's `started`), both
+/// None for a folder with no run; and `gone`, whether its root is gone, by
+/// the rule `aspect gc` goes by (`Folder::gone`: a root it cannot look at,
+/// or on a volume not mounted, is not). A folder whose file does not read
+/// has only those four.
+fn shown_folder(folder: &engine_history::Folder) -> serde_json::Value {
+    let mut value = serde_json::Value::Object(folder.info.clone());
+    if !folder.info.is_empty() && value.get("workspace").is_none() {
+        value["workspace"] = true.into();
+    }
+    value["gone"] = folder.gone().into();
+    value["dir"] = folder.dir.to_string_lossy().into_owned().into();
+    let (newest, started) = match &folder.newest {
+        Some((dir, at)) => (
+            serde_json::Value::from(dir.to_string_lossy().into_owned()),
+            serde_json::Value::from(crate::engine::task_record::timestamp(*at)),
+        ),
+        None => (serde_json::Value::Null, serde_json::Value::Null),
+    };
+    value["newest"] = newest;
+    value["newest_started"] = started;
+    value
 }
 
 /// The file a link opens, decoded (`%XX` as UTF-8): a plain path as it is;
@@ -229,44 +374,6 @@ fn through_history(root: &std::path::Path, path: &std::path::Path) -> Option<std
     None
 }
 
-/// `path` with its `.` and `..` taken by name, as an editor reads a link.
-fn by_name(path: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut named = std::path::PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                named.pop();
-            }
-            other => named.push(other),
-        }
-    }
-    named
-}
-
-/// `path`, which does not resolve whole, with its `.` and `..` taken by
-/// name, then its deepest folder that is there resolved (its links), the
-/// rest after it as given: a workspace since removed, under a folder
-/// reached through a link (`/tmp` for `/private/tmp`).
-fn resolved_in_part(path: &std::path::Path) -> std::path::PathBuf {
-    let named = by_name(path);
-    let mut base = named.clone();
-    let mut rest = vec![];
-    loop {
-        if let Ok(real) = std::fs::canonicalize(&base) {
-            return rest.iter().rev().fold(real, |at, name| at.join(name));
-        }
-        match (base.file_name().map(|n| n.to_owned()), base.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                base = parent.to_path_buf();
-            }
-            _ => return named,
-        }
-    }
-}
-
 /// Whether `folder`, a build's folder as a record names it, is a path inside
 /// its entry: plain names only, none empty, absolute, `.` or `..`.
 fn within_entry(folder: &str) -> bool {
@@ -381,6 +488,13 @@ const OUTCOMES: &[&str] = &["ok", "failed", "error", "cancelled", "running", "ab
 
 #[starlark_module]
 fn history_methods(registry: &mut MethodsBuilder) {
+    /// The `workspace` that names every workspace's runs for `list` and
+    /// `census` (`"*"`); `aspect history list --workspace=all` passes it.
+    #[starlark(attribute)]
+    fn ALL<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<&'static str> {
+        Ok(ALL_WORKSPACES)
+    }
+
     /// The folder the history is kept in.
     fn root<'v>(
         #[allow(unused)] this: values::Value<'v>,
@@ -393,19 +507,24 @@ fn history_methods(registry: &mut MethodsBuilder) {
             .into_owned())
     }
 
-    /// The records of past runs, newest first: at most `limit` of them, only
-    /// those of task `kind`, those that ended `outcome` (`ok`, `failed`,
-    /// `error`, `cancelled`, `running`, `abandoned`), those run on git
-    /// `branch` and those run in `workspace` (a path to its root, resolved as
-    /// `std.env.bazel_root_dir()` gives it: absolute, from the current
-    /// directory, links resolved, no trailing `/`), when given, and with `builds`,
-    /// only those that started Bazel. Each is a dict, as `task.json` has it,
-    /// its command line redacted, with `dir` (the entry's folder), `outcome`,
-    /// and each build's `build_events` (its kept stream, for
-    /// `bazel.build_events.read`) where its folder has one. The current
-    /// run's own record is among them, `running`, when its task keeps a
-    /// history (`task(keep_history = True)`). Once `census()` has read the
-    /// history, the records come from that read, each checked again.
+    /// The records of past runs in one workspace, newest first: at most
+    /// `limit` of them, of the workspace `workspace` names: this run's own by
+    /// default; for a directory, however spelled, the Aspect workspace it is
+    /// in (as `std.env.aspect_root_dir()` finds one), else the directory
+    /// itself, as the CLI files a run there; every workspace's for `workspace = "*"`; an empty
+    /// one is an error. Only those of task `kind` (its kind, or as typed
+    /// after `aspect`: `build`, `worktree add`), those that ended `outcome` (`ok`, `failed`, `error`,
+    /// `cancelled`, `running`, `abandoned`), those run on git `branch` and
+    /// those of `tasks` (each as typed after `aspect`: `build`, `history
+    /// list`), when given, and with `builds`, only those that started Bazel;
+    /// `default_filter()` gives the ones a list shows when nothing else is
+    /// asked for. Each is a dict, as `task.json` has it, its command line
+    /// redacted, with `dir` (the entry's folder), `outcome`, and each build's
+    /// `build_events` (its kept stream, for `bazel.build_events.read`) where
+    /// its folder has one. The current run's own record is among them,
+    /// `running`, unless its task keeps no history (`task(keep_history =
+    /// False)`). Once `census()` has read the workspace's history, the
+    /// records come from that read, each checked again.
     fn list<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = 50)] limit: u32,
@@ -414,16 +533,19 @@ fn history_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] branch: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] workspace: NoneOr<String>,
         #[starlark(require = named, default = false)] builds: bool,
+        #[starlark(require = named, default = NoneOr::None)] tasks: NoneOr<UnpackList<String>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<Value<'v>>> {
-        let workspace = workspace.into_option().map(|w| workspace_root(&w));
         let history = RuntimeEnv::from_eval(eval)?.history.clone();
-        let (kind, wanted, branch) = (
-            kind.into_option(),
-            outcome.into_option(),
-            branch.into_option(),
-        );
-        if let Some(o) = &wanted
+        let (scope, _) = scope_of(&history, workspace.into_option())?;
+        let filter = Filter {
+            kind: kind.into_option(),
+            outcome: outcome.into_option(),
+            branch: branch.into_option(),
+            builds,
+            tasks: tasks.into_option().map(|t| t.items),
+        };
+        if let Some(o) = &filter.outcome
             && !OUTCOMES.contains(&o.as_str())
         {
             anyhow::bail!(
@@ -434,19 +556,10 @@ fn history_methods(registry: &mut MethodsBuilder) {
         // Whether each record kept is abandoned, read once, so its filter,
         // `status` and `outcome` agree.
         let seen = std::cell::RefCell::new(std::collections::HashMap::new());
-        let records = history.records(limit as usize, |dir, r| {
+        let records = history.records(limit as usize, &scope, |dir, r| {
             let gone = abandoned(dir, r);
-            let keep = kind.as_ref().is_none_or(|k| &r.task.kind == k)
-                && wanted.as_ref().is_none_or(|o| outcome_of(r, gone) == o)
-                && branch
-                    .as_ref()
-                    .is_none_or(|b| r.git.as_ref().and_then(|g| g.branch.as_ref()) == Some(b))
-                && workspace
-                    .as_ref()
-                    .is_none_or(|w| r.workspace.as_ref() == Some(w))
-                && (!builds || !r.bazel.is_empty());
             seen.borrow_mut().insert(dir.to_path_buf(), gone);
-            keep
+            filter.keeps(r, gone)
         });
         let seen = seen.into_inner();
         Ok(records
@@ -458,32 +571,146 @@ fn history_methods(registry: &mut MethodsBuilder) {
             .collect())
     }
 
-    /// How many runs the history keeps, as a dict: `runs`, those with a
-    /// record that reads, which `list` lists; `without_record`, folders with
-    /// no `task.json` (yet: a run starting); `newer`, records a newer CLI
+    /// The `list` keyword arguments for the runs a list shows when nothing
+    /// else is asked for, as a dict: `{"tasks": tasks}` when `tasks` (each
+    /// as typed after `aspect`) names any, as the History feature's
+    /// `default_tasks` does when `config.axl` sets it, else `{"builds":
+    /// True}`, the runs that started Bazel. Used so:
+    /// `history.list(**history.default_filter(tasks = names))`.
+    fn default_filter<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = UnpackList::default())] tasks: UnpackList<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(eval
+            .heap()
+            .alloc(Filter::default_of(tasks.items).as_kwargs()))
+    }
+
+    /// How many runs one workspace's history keeps (the scope `workspace`
+    /// names, as `list` reads it), as a dict: `runs`, those with a record
+    /// that reads, which `list` lists; `without_record`, folders with no
+    /// `task.json` (yet: a run starting); `newer`, records a newer CLI
     /// wrote, of a schema this one skips; and `unreadable`, those whose
-    /// record is there but does not read. It reads every record once, and `list` and
-    /// later calls answer from that read, a record rewritten since (a run
-    /// that ended) read again. With `since` (an entry's folder, as a
-    /// record's `dir` names it), only the entries from the newest down to
-    /// it, read for this answer alone: what a `list` that stopped there
-    /// passed.
+    /// record is there but does not read; and `workspace`, the root of the
+    /// workspace read, resolved (None for `"*"`). It reads every record in
+    /// the scope once, and `list` and later calls over it answer from that read,
+    /// a record rewritten since (a run that ended) read again. With `since`
+    /// (an entry's folder, as a record's `dir` names it), only the entries
+    /// from the newest down to it, read for this answer alone: what a `list`
+    /// that stopped there passed.
     fn census<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] since: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] workspace: NoneOr<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let history = &RuntimeEnv::from_eval(eval)?.history;
+        let (scope, root) = scope_of(history, workspace.into_option())?;
         let scan = match since.into_option() {
-            Some(since) => history.scan_since(std::path::Path::new(&since)),
-            None => history.scan(),
+            Some(since) => history.scan_since(&scope, std::path::Path::new(&since)),
+            None => history.scan(&scope),
         };
         Ok(eval.heap().alloc(serde_json::json!({
             "runs": scan.records.len(),
             "without_record": scan.without_record,
             "newer": scan.newer,
             "unreadable": scan.unreadable,
+            "workspace": root.map(|r| r.to_string_lossy().into_owned()),
         })))
+    }
+
+    /// Every workspace the history keeps runs of, the one used most recently
+    /// first, each a dict: its folder's `workspace.json`, `root` (the
+    /// workspace's root, or the directory a run outside any ran in),
+    /// `created` (UTC), `mount` (the mount point the root is under, for
+    /// telling a removed root from one whose volume is not mounted) and, for
+    /// one in a git repository, `repo` (its common
+    /// git directory, the same for a clone and its worktrees; None while git
+    /// could not tell, with `checked`, when it was asked) and `origin` (its
+    /// `remote.origin.url` without credentials, when it has one); with
+    /// `workspace` (False for a directory outside any workspace),
+    /// `dir` (its folder), `newest` (its newest run's entry folder, a
+    /// record's `dir`) and `newest_started` (when that started, UTC), both
+    /// None for a folder with no run, and `gone` (its root gone, by `aspect
+    /// gc`'s rule). A folder whose `workspace.json` does not read has only
+    /// those four. With `dirs` (workspaces' folders, as records' `dir`s are
+    /// in them), only those, read alone, so a list names the folders its
+    /// runs came from without reading every one. An empty `repo` is an error;
+    /// with one, only the workspaces of that git repository: its common git
+    /// directory as `repo` holds it, or any checkout of it (a clone's or a
+    /// worktree's root, a folder in one, `std.env.git_root_dir()`).
+    fn workspaces<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = NoneOr::None)] repo: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] dirs: NoneOr<UnpackList<String>>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Vec<Value<'v>>> {
+        let history = RuntimeEnv::from_eval(eval)?.history.clone();
+        let repo = repo.into_option();
+        if repo.as_deref() == Some("") {
+            anyhow::bail!("repo is empty: give a checkout of the repository, or its git directory");
+        }
+        let listed = match dirs.into_option() {
+            Some(dirs) => {
+                let dirs: Vec<_> = dirs.items.iter().map(std::path::PathBuf::from).collect();
+                history.workspaces_of(&dirs)
+            }
+            None => history.workspaces(),
+        };
+        let folders = match repo {
+            Some(repo) => engine_history::in_repo(listed, std::path::Path::new(&repo)),
+            None => listed,
+        };
+        Ok(folders
+            .iter()
+            .map(|folder| eval.heap().alloc(shown_folder(folder)))
+            .collect())
+    }
+
+    /// The folders of workspaces since removed, which `aspect gc` removes,
+    /// as a dict: `max_age_days`, how long a run is kept (the records' age,
+    /// which a dead workspace's newest run is past), and `workspaces`, each
+    /// as `workspaces` gives it with its `size` in bytes. A folder is dead
+    /// when the system says the root its `workspace.json` names is not there
+    /// (a root it cannot look at, or under a volume not mounted, is not
+    /// gone), its newest run (else its making) is past that age, nothing in
+    /// it was written within the hour, and no run in it is still going.
+    fn dead_workspaces<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let history = RuntimeEnv::from_eval(eval)?.history.clone();
+        let workspaces: Vec<serde_json::Value> = history
+            .dead_workspaces()
+            .iter()
+            .map(|(folder, size)| {
+                let mut value = shown_folder(folder);
+                value["size"] = (*size).into();
+                value
+            })
+            .collect();
+        let days = history.retention().record_age.as_secs() / (24 * 60 * 60);
+        Ok(eval.heap().alloc(serde_json::json!({
+            "max_age_days": days,
+            "workspaces": workspaces,
+        })))
+    }
+
+    /// Remove a dead workspace's folder (`dir`, as `dead_workspaces` gives
+    /// it), checked again now: whether it was removed (or another `aspect gc`
+    /// at once had), False when it is no longer dead (a run used it since).
+    /// An error for a path that is no
+    /// workspace's folder in the history, or a removal that failed.
+    fn remove_workspace<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] dir: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<bool> {
+        let history = RuntimeEnv::from_eval(eval)?.history.clone();
+        history
+            .remove_workspace(std::path::Path::new(dir))
+            .map_err(|e| anyhow::anyhow!("cannot remove {dir}: {e}"))
     }
 
     /// The output a run (`record`, as `list` gives it) kept, as it was shown
@@ -541,37 +768,47 @@ fn history_methods(registry: &mut MethodsBuilder) {
         }))))
     }
 
-    /// The record of the run with task ID `id` (or whose entry's folder is
-    /// named `id`), as `list` gives it; None when it is not kept. A record a
-    /// newer CLI wrote, of a schema this one cannot read, is a dict of only
-    /// `dir`, `cli_version` (the version that wrote it, "" when unknown) and
-    /// `newer` (True); one whose record does not read, or that has none yet,
-    /// of only `dir` and `unreadable` (True).
+    /// The record of the run with task ID `id`, in any workspace, or whose
+    /// entry's folder is named `id`, or whose ID alone starts with `id`, as
+    /// `list` gives it; None when it is not kept. A record a newer CLI wrote,
+    /// of a schema this one cannot read, is a dict of only `dir`,
+    /// `cli_version` (the version that wrote it, "" when unknown) and `newer`
+    /// (True); one whose record does not read, or that has none yet, of only
+    /// `dir` and `unreadable` (True); and a start of several runs' IDs a dict
+    /// of only `ambiguous` (True) and `matches`, their task IDs, newest first.
     fn get<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] id: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneOr<Value<'v>>> {
+        use engine_history::{Found, Kept};
         let history = RuntimeEnv::from_eval(eval)?.history.clone();
-        if let Some((dir, record)) = history.record(id) {
-            let gone = abandoned(&dir, &record);
-            return Ok(NoneOr::Other(eval.heap().alloc(shown(&dir, &record, gone))));
-        }
-        if let Some((dir, version)) = history.newer_record(id) {
-            return Ok(NoneOr::Other(eval.heap().alloc(serde_json::json!({
-                "dir": dir.to_string_lossy(),
-                "cli_version": version,
-                "newer": true,
-            }))));
-        }
-        Ok(NoneOr::from_option(history.unreadable_record(id).map(
-            |dir| {
-                eval.heap().alloc(serde_json::json!({
+        let value = match history.find(id) {
+            Found::None => return Ok(NoneOr::None),
+            Found::Several(dirs) => serde_json::json!({
+                "ambiguous": true,
+                "matches": dirs
+                    .iter()
+                    .filter_map(|d| engine_history::entry_task_id(d))
+                    .collect::<Vec<_>>(),
+            }),
+            Found::One(dir) => match engine_history::read_entry(&dir) {
+                Kept::Record(record) => {
+                    let gone = abandoned(&dir, &record);
+                    shown(&dir, &record, gone)
+                }
+                Kept::Newer(version) => serde_json::json!({
+                    "dir": dir.to_string_lossy(),
+                    "cli_version": version,
+                    "newer": true,
+                }),
+                Kept::Unreadable => serde_json::json!({
                     "dir": dir.to_string_lossy(),
                     "unreadable": true,
-                }))
+                }),
             },
-        )))
+        };
+        Ok(NoneOr::Other(eval.heap().alloc(value)))
     }
 
     /// Where a file a link opens is in the history, when it is in it: a link
@@ -597,8 +834,8 @@ fn history_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The folder of this run's entry in the history, as a record's `dir`
-    /// names it; None when it keeps none: its task does not set
-    /// `task(keep_history = True)`, or the history could not be written.
+    /// names it; None when it keeps none: its task sets
+    /// `task(keep_history = False)`, or the history could not be written.
     /// What points a reader at `aspect history show` checks it first.
     fn entry<'v>(
         #[allow(unused)] this: values::Value<'v>,
@@ -652,6 +889,71 @@ mod tests {
         ] {
             assert_eq!(outcome_of(&record, false), want, "{record:?}");
         }
+    }
+
+    /// `workspace` reads this run's folder by default, every one for `*`,
+    /// and a directory's as the CLI files a run there; an empty one is an
+    /// error.
+    #[test]
+    fn a_workspace_names_its_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join("MODULE.aspect"), "").unwrap();
+        std::fs::create_dir_all(ws.path().join("a/b")).unwrap();
+        let h = engine_history::History::at(root.path().to_path_buf(), Default::default())
+            .in_workspace(ws.path(), true);
+        let folder = h.folder();
+        assert_eq!(scope_of(&h, None).unwrap().0, Scope::Folder(folder.clone()));
+        assert_eq!(scope_of(&h, Some("*".into())).unwrap(), (Scope::All, None));
+        let sub = ws.path().join("a/b").to_string_lossy().into_owned();
+        let (scope, key) = scope_of(&h, Some(sub)).unwrap();
+        assert_eq!(scope, Scope::Folder(folder));
+        assert_eq!(key, Some(std::fs::canonicalize(ws.path()).unwrap()));
+        assert!(scope_of(&h, Some(String::new())).is_err());
+        assert!(
+            scope_of(&h, Some("all".into())).is_err(),
+            "the CLI's word, no directory here"
+        );
+    }
+
+    /// A record of task `kind` in `group`, with `builds` Bazel invocations.
+    fn run(group: &[&str], kind: &str, builds: usize) -> TaskRecord {
+        TaskRecord {
+            status: "ended".into(),
+            exit_code: Some(0),
+            task: TaskIdentity {
+                kind: kind.into(),
+                group: group.iter().map(|g| g.to_string()).collect(),
+                ..Default::default()
+            },
+            bazel: vec![Default::default(); builds],
+            ..TaskRecord::default()
+        }
+    }
+
+    /// With no tasks named, a list shows by default the runs that started
+    /// Bazel; with some, the runs of those tasks, each named as typed.
+    #[test]
+    fn the_default_filter_is_builds_unless_tasks_are_named() {
+        let build = run(&[], "build", 1);
+        let worktree = run(&["worktree"], "add", 0);
+        let deploy = run(&[], "deploy", 0);
+        let quiet = Filter::default_of(vec![]);
+        assert_eq!(quiet.as_kwargs(), serde_json::json!({"builds": true}));
+        assert_eq!(
+            [&build, &worktree, &deploy].map(|r| quiet.keeps(r, false)),
+            [true, false, false]
+        );
+        let named = Filter::default_of(vec!["deploy".into(), "worktree add".into()]);
+        assert_eq!(
+            named.as_kwargs(),
+            serde_json::json!({"tasks": ["deploy", "worktree add"]})
+        );
+        assert_eq!(
+            [&build, &worktree, &deploy].map(|r| named.keeps(r, false)),
+            [false, true, true]
+        );
+        assert_eq!(super::typed(&worktree.task), "worktree add");
     }
 
     /// A build's folder is looked in only where it is a path inside its
@@ -725,23 +1027,28 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_workspace_reads_as_its_resolved_root() {
+        let workspace_root = |w: &str| {
+            crate::engine::history::resolved_root(std::path::Path::new(w))
+                .to_string_lossy()
+                .into_owned()
+        };
         let root = tempfile::tempdir().unwrap();
         let real = std::fs::canonicalize(root.path()).unwrap().join("ws");
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, root.path().join("link")).unwrap();
         let want = real.to_string_lossy().into_owned();
         let linked = format!("{}/link/", root.path().display());
-        assert_eq!(super::workspace_root(&linked), want);
-        assert_eq!(super::workspace_root(&want), want);
-        assert_eq!(super::workspace_root(&format!("{want}/")), want);
-        assert_eq!(super::workspace_root("/gone/ws/"), "/gone/ws");
+        assert_eq!(workspace_root(&linked), want);
+        assert_eq!(workspace_root(&want), want);
+        assert_eq!(workspace_root(&format!("{want}/")), want);
+        assert_eq!(workspace_root("/gone/ws/"), "/gone/ws");
         let gone = format!("{}/nope/../gone/", root.path().display());
         let want_gone = std::fs::canonicalize(root.path()).unwrap().join("gone");
-        assert_eq!(super::workspace_root(&gone), want_gone.to_string_lossy());
-        assert_eq!(super::workspace_root("/gone/x/../ws"), "/gone/ws");
-        assert_eq!(super::workspace_root("/"), "/");
+        assert_eq!(workspace_root(&gone), want_gone.to_string_lossy());
+        assert_eq!(workspace_root("/gone/x/../ws"), "/gone/ws");
+        assert_eq!(workspace_root("/"), "/");
         let here = std::fs::canonicalize(".").unwrap();
-        assert_eq!(super::workspace_root("."), here.to_string_lossy());
+        assert_eq!(workspace_root("."), here.to_string_lossy());
     }
 
     /// A link's file is found in the history however the link spells the

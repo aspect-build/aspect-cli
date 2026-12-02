@@ -1,42 +1,19 @@
-"""A task history record (`ctx.std.history`) in words: how a run ended,
-when it started (in local time, `when`; a record's stamps are UTC) and how
-long it took, its command line and its parts (`command_parts`), a line of
-it for a list (`list_lines`) and the whole of it (`show_lines`), for
-`aspect history` and the Dashboard's History screen.
+"""A task history run laid out as text: when it started (in local time,
+`when`; a record's stamps are UTC), its command line in two parts
+(`command_parts`), a line of it for a list (`list_lines`), both from its
+row (`history_query.row`), and the whole of a record (`show_lines`), for
+`aspect history` and the Dashboard's History screen; and the one reader of
+a run's files (`kept_reader`). What a run is, how it ended and how long it
+took is history_query.axl's.
 """
 
 load("@std//time.axl", "local_offset_s")
+load("./history_query.axl", "history_query")
 load("./text.axl", "display_width", "printable")
 
+_stamp_ms = history_query.stamp_ms
+
 _MAX_FAILURES_SHOWN = 20
-
-def outcome(record) -> str:
-    """How a run ended, in a word or two: the `outcome` `ctx.std.history` gives
-    each record, with `failed` spelled `exit <n>`."""
-    word = record.get("outcome", "")
-    if word == "failed":
-        return "exit %d" % record.get("exit_code", 0)
-    return word
-
-def stamp_ms(stamp: str) -> int | None:
-    """A record's UTC timestamp (`2026-11-21T15:39:39.143Z`) as milliseconds
-    since 1970, or None for one it cannot read."""
-    date, _, time = stamp.rstrip("Z").partition("T")
-    parts = date.split("-")
-    clock, _, fraction = time.partition(".")
-    hms = clock.split(":")
-    if len(parts) != 3 or len(hms) != 3 or not all([p.isdigit() for p in parts + hms]):
-        return None
-    y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
-
-    # Days from the civil date (Howard Hinnant's days_from_civil).
-    y -= 1 if m <= 2 else 0
-    era = y // 400
-    yoe = y - era * 400
-    doy = (153 * (m + (-3 if m > 2 else 9)) + 2) // 5 + d - 1
-    days = era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
-    ms = int((fraction + "000")[:3]) if fraction.isdigit() else 0
-    return ((days * 24 + int(hms[0])) * 60 + int(hms[1])) * 60000 + int(hms[2]) * 1000 + ms
 
 def civil(day: int) -> tuple:
     """The `(year, month, day)` of a day counted from 1970-01-01 (Howard
@@ -68,9 +45,13 @@ def when(stamp: str, offset: int | None = None) -> str:
     """An RFC 3339 UTC time in local time (`offset` seconds ahead of UTC,
     the machine's zone's then by default) with its offset, as `2026-11-27
     21:10:55 -08:00`; a stamp that does not read, as it is."""
-    ms = stamp_ms(stamp)
+    return when_ms(_stamp_ms(stamp), offset, stamp)
+
+def when_ms(ms: int | None, offset: int | None = None, unread: str = "") -> str:
+    """`when` of a time in ms since 1970 (a row's `started_ms`); `unread`
+    for one not known."""
     if ms == None:
-        return stamp
+        return unread
     day, clock, seconds, offset = local_parts(ms, offset)
     y, m, d = civil(day)
     sign = "-" if offset < 0 else "+"
@@ -105,48 +86,19 @@ def kept_reader(fs, root: str):
     a symbolic link (`unlinked_under`), as for one that does not read."""
     return lambda path, limit: fs.try_read_tail(path, limit) if unlinked_under(fs, root, path) else None
 
-def duration(ms: int) -> str:
-    """A duration, `850ms`, `12.3s` or `4m05s`."""
-    if ms < 1000:
-        return "%dms" % ms
-    if ms < 60000:
-        return "%d.%ds" % (ms // 1000, ms % 1000 // 100)
-    s = ms // 1000
-    return "%dm%s" % (s // 60, _two(s % 60) + "s")
-
-def took(record) -> str:
-    """A run's duration (`duration`); empty while it runs."""
-    ms = record.get("duration_ms")
-    return duration(ms) if ms != None else ""
-
-def command(record) -> str:
-    """A run's command line, redacted, without the program."""
-    argv = record.get("argv", [])
-    return " ".join(["aspect"] + argv[1:]) if argv else ""
-
-def task_name(record) -> str:
-    """`<group> <kind>`, as typed."""
-    task = record.get("task", {})
-    return " ".join(task.get("group", []) + [task.get("kind", "")])
-
-def command_parts(record) -> tuple:
+def command_parts(row: dict) -> tuple:
     """`(label, flags)`, a run's command line as typed after `aspect`,
-    redacted, in two: the task as typed and the patterns its builds were
-    given (`bazel[].patterns`), each once, in order; then every other word,
-    in order (its flags and their values). A run that started no build is
-    all label."""
-    words = record.get("argv", [])[1:]
-    if not record.get("bazel"):
+    redacted, in two, from its row (`history_query.row`): the task as typed
+    and the patterns its builds were given, each once, in order; then every
+    other word, in order (its flags and their values). A run that started
+    no build is all label."""
+    words = row["words"]
+    if not row["builds"]:
         return (" ".join(words), [])
-    path = len([w for w in task_name(record).split(" ") if w])
-    patterns = []
-    for build in record.get("bazel", []):
-        for p in build.get("patterns", []) or []:
-            if type(p) == "string" and p not in patterns:
-                patterns.append(p)
+    path = len([w for w in row["task"].split(" ") if w])
     label = words[:path]
     flags = []
-    left = list(patterns)
+    left = list(row["patterns"])
     for w in words[path:]:
         if w in left:
             left.remove(w)
@@ -164,16 +116,24 @@ def _printable(line: str) -> str:
     recorded command line is shown rather than obeyed; a tab kept."""
     return printable(line, keep = "\t")
 
-def list_lines(records: list, offset: int | None = None) -> list:
-    """One line per record, in columns padded by what each cell shows (its
-    `_printable` text's width), started in local time (`when`, `offset` as
-    there)."""
-    rows = [[_printable(cell) for cell in (r.get("task", {}).get("id", "")[:8], when(r.get("started", ""), offset), outcome(r), took(r), task_name(r), command(r))] for r in records]
-    widths = [0, 0, 0, 0, 0]
-    for row in rows:
-        for i in range(5):
-            widths[i] = max(widths[i], display_width(row[i]))
-    return ["  ".join([_pad(row[i], widths[i]) for i in range(5)] + [row[5]]).rstrip() for row in rows]
+def list_lines(rows: list, places: list | None = None, offset: int | None = None) -> list:
+    """One line per run's row (`history_query.row`), in columns padded by
+    what each cell shows (its `_printable` text's width): its ID's start,
+    when it started in local time (`when`, `offset` as there), how it
+    ended, how long it took, where it ran when `places` says
+    (`history_query.places`), the task and its command line."""
+    lines = []
+    for i, r in enumerate(rows):
+        cells = [r["short_id"], when(r["started"], offset), r["outcome_text"], r["took"]]
+        if places != None:
+            cells.append(places[i])
+        lines.append([_printable(cell) for cell in cells + [r["task"], r["command"]]])
+    padded = len(lines[0]) - 1 if lines else 0
+    widths = [0] * padded
+    for line in lines:
+        for i in range(padded):
+            widths[i] = max(widths[i], display_width(line[i]))
+    return ["  ".join([_pad(line[i], widths[i]) for i in range(padded)] + [line[padded]]).rstrip() for line in lines]
 
 def _flaky(failure: dict) -> bool:
     return bool(failure.get("flaky"))
@@ -201,8 +161,10 @@ def _missing_reason(index) -> str:
     return ""
 
 def show_lines(record, offset: int | None = None, indexed = None) -> list:
-    """One run, whole, its times local (`when`, `offset` as there), each
-    line safe to draw (`_printable`). A flaky test's failed attempt is
+    """One run, whole, from its row (`history_query.row`) and its builds'
+    record, its times local (`when`, `offset` as there), its builds' counts
+    in all where it ran more than one, each line safe to draw
+    (`_printable`). A flaky test's failed attempt is
     marked `~`; a failed test attempt without a kept log says why, where
     `indexed` (given a build, the index of its test logs the history kept,
     `testlogs.json`, a dict, False for none or None where that cannot be
@@ -211,28 +173,30 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
     it could not keep give (`not_kept`): not on this machine to copy (a
     remote cache's), or a copy that failed; else only that it was not
     kept."""
-    task = record.get("task", {})
+    r = history_query.row(record, 0)
     lines = [
-        "Task      %s (%s)" % (task_name(record), task.get("name", "")),
-        "ID        %s" % task.get("id", ""),
-        "Command   %s" % command(record),
+        "Task      %s (%s)" % (r["task"], r["name"]),
+        "ID        %s" % r["id"],
+        "Command   %s" % r["command"],
     ]
-    ended = [outcome(record)]
-    if took(record):
-        ended.append(took(record))
-    if record.get("conclusion"):
-        ended.append(record["conclusion"])
-    if record.get("error"):
-        ended.append(record["error"])
-    lines.append("Started   %s · %s" % (when(record.get("started", ""), offset), " · ".join(ended)))
-    where = record.get("cwd", "")
-    git = record.get("git")
-    if git:
-        where += " · %s%s%s" % (git.get("branch", "") + "@" if git.get("branch") else "", git.get("commit", "")[:12], " (dirty)" if git.get("dirty") else "")
+    ended = [p for p in [r["outcome_text"], r["took"], r["conclusion"], r["error"]] if p]
+    lines.append("Started   %s · %s" % (when(r["started"], offset), " · ".join(ended)))
+    where = r["cwd"]
+    if r["commit"] != None:
+        where += " · %s%s%s" % (r["branch"] + "@" if r["branch"] else "", r["commit"][:12], " (dirty)" if r["dirty"] else "")
     lines.append("Where     %s" % where)
-    for link in record.get("links", []):
-        lines.append("Link      %s: %s" % (link.get("label", ""), link.get("url", "")))
-    dir = record.get("dir", "")
+    for link in r["links"]:
+        lines.append("Link      %s: %s" % (link["label"], link["url"]))
+    counts = r["counts"]
+    if counts["builds"] > 1:
+        lines.append("Builds    %d · targets %d built, %d failed · tests %d passed, %d failed" % (
+            counts["builds"],
+            counts["targets_built"],
+            counts["targets_failed"],
+            counts["tests_passed"],
+            counts["tests_failed"],
+        ))
+    dir = r["dir"]
     for n, build in enumerate(record.get("bazel", [])):
         head = " ".join([build.get("command", "")] + build.get("patterns", []))
         code = build.get("exit_code")
@@ -242,8 +206,8 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
             head += " · " + build["error"]
         elif build.get("ended"):
             head += " · ended by a signal"
-        elif record.get("status") in ("running", "abandoned"):
-            head += " · " + record["status"]
+        elif r["outcome"] in ("running", "abandoned"):
+            head += " · " + r["outcome"]
         else:
             head += " · not waited for"
         lines.append("Bazel %d   %s" % (n + 1, head))
@@ -274,8 +238,8 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
         more = len(failures) - _MAX_FAILURES_SHOWN + summary.get("failures_not_listed", 0)
         if more > 0:
             lines.append("          … %d more" % more)
-    if record.get("evicted"):
-        lines.append("Files     removed %s; only this record is kept" % when(record["evicted"], offset))
+    if r["evicted"]:
+        lines.append("Files     removed %s; only this record is kept" % when_ms(r["evicted_ms"], offset, record["evicted"]))
     else:
         lines.append("Files     %s" % dir)
     return [_printable(line) for line in lines]

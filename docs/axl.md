@@ -468,8 +468,8 @@ a bounded window to reach its backend.
 
 A child's streams the task does not set are the runtime's. Stdin is
 `/dev/null`; stdout and stderr are piped through the CLI, copied to the
-history's `output.log` (for a task that keeps one, `task(keep_history =
-True)`) and passed on. A child marked
+history's `output.log` (for a task that keeps one, any but one declared
+`task(keep_history = False)`) and passed on. A child marked
 `command(...).interactive(True)` gets the terminal instead, when there is one,
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the

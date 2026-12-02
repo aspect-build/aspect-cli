@@ -709,7 +709,7 @@ def _impl(ctx):
         fail("boom")
     return 3 if ctx.args.ending == "failure" else 0
 
-plain = task(implementation = _impl, summary = "x", args = {
+plain = task(implementation = _impl, summary = "x", keep_history = False, args = {
     "scenario": args.string(default = "success"),
     "ending": args.string(default = "ok"),
 })
@@ -768,7 +768,7 @@ def _impl(ctx):
     ctx.bazel.build(flags = ["--scenario=success"])
     return 0
 
-unwaited = task(implementation = _impl, summary = "x")
+unwaited = task(implementation = _impl, summary = "x", keep_history = False)
 "#;
     let (out, left, _dir) = run_in_scratch_tmp(UNWAITED, "unwaited", &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -790,7 +790,7 @@ def _impl(ctx):
     if not build.output_log_kept: return 9
     return 0
 
-blocked = task(implementation = _impl, summary = "x", keep_history = True)
+blocked = task(implementation = _impl, summary = "x")
 "#;
     let (out, left, _dir) = run_in_scratch_tmp(BLOCKED, "blocked", &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -824,7 +824,7 @@ fn a_build_keeps_its_console_and_its_logs_in_one_folder() {
     build.wait()
     return 0
 
-both = task(implementation = _impl, keep_history = True)
+both = task(implementation = _impl)
 "#,
             scratch = scratch.path().display()
         )
@@ -838,10 +838,8 @@ both = task(implementation = _impl, keep_history = True)
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let entries: Vec<_> = std::fs::read_dir(dir.path().join("history"))
-        .expect("history")
-        .flatten()
-        .map(|e| e.path())
+    let entries: Vec<_> = common::history_entries(&dir.path().join("history"))
+        .into_iter()
         .filter(|p| p.join("bazel/1").is_dir())
         .collect();
     assert_eq!(entries.len(), 1, "{entries:?}");

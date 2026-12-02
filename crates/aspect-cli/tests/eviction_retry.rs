@@ -84,11 +84,7 @@ fn invocations(root: &Path, verb: &str) -> Vec<String> {
 
 /// The `bazel/<n>` folders of the one task invocation in the history.
 fn bazel_folders(history: &Path) -> Vec<PathBuf> {
-    let invocations: Vec<PathBuf> = std::fs::read_dir(history)
-        .expect("the history")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-        .collect();
+    let invocations = common::history_entries(history);
     assert_eq!(invocations.len(), 1, "one task invocation: {invocations:?}");
     let mut folders: Vec<PathBuf> = std::fs::read_dir(invocations[0].join("bazel"))
         .expect("its bazel folder")

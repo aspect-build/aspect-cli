@@ -708,8 +708,9 @@ def _filter_note(state: dict) -> str:
         "errors": "errors only · e every line",
     }[state["filter"]]
 
-def _documented(keys: str, text: str, group: str, shown = _always) -> _Key:
-    """An overlay row for keys another layer reads (the mouse, the bar)."""
+def _documented(keys: str, text, group: str, shown = _always) -> _Key:
+    """An overlay row for keys another layer reads (the mouse, the bar);
+    `text` a string, or a function of the state giving one."""
     return _key([], shown, None, help = (keys, text), group = group, shown = shown)
 
 KEYS = [
@@ -721,8 +722,8 @@ KEYS = [
     _documented("Enter", "open it; on the live build's row, back to it", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
     _documented("K J  Home End", "the newest; the oldest", "History", shown = _history_open),
     _documented("u d  PgUp PgDn", "half a page; a page (b and Space too)", "History", shown = _history_open),
-    _documented("f", "show builds, failed builds or all runs", "History", shown = _history_open),
-    _documented("e", "failed builds only, and back", "History", shown = _history_open),
+    _documented("f", lambda s: "show %s, %s or %s" % (s["browser"]["labels"]["builds"], s["browser"]["labels"]["failed builds"], s["browser"]["labels"]["all runs"]), "History", shown = _history_open),
+    _documented("e", lambda s: "%s only, and back" % s["browser"]["labels"]["failed builds"], "History", shown = _history_open),
     _documented("w", "this workspace's runs, or every workspace's", "History", shown = lambda s: _history_open(s) and bool(s["browser"]["workspace"])),
     _documented("q  Esc", "quit", "History", shown = lambda s: _history_open(s) and s["browser"]["standalone"]),
     _documented("q  Esc  h", "back to the live build", "History", shown = lambda s: _history_open(s) and not s["browser"]["standalone"]),
@@ -787,7 +788,7 @@ def help_rows(state: dict, width: int = 0) -> list:
         if not entries:
             continue
         rows.append(group)
-        rows += ["  " + _fit(k.help[0], 20) + " " + k.help[1] for k in entries]
+        rows += ["  " + _fit(k.help[0], 20) + " " + (k.help[1](state) if type(k.help[1]) == "function" else k.help[1]) for k in entries]
     if _history_open(state):
         return rows
     return rows + _wrapped_key("Actions", _ACTIONS_KEY, width) + _key_rows("Tests", _TESTS_KEY, width) + _wrapped_key("Targets", _TARGETS_KEY, width)
