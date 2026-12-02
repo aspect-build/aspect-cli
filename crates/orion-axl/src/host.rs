@@ -92,7 +92,7 @@ pub trait Host: Send + Sync {
     /// repository root, or `None` when it leaves the directory out or the
     /// directory does not exist.
     fn dir(&self, _rel: &str) -> Result<Option<Files>, String> {
-        Err("ctx.dir is available only in generate".to_owned())
+        Err("ctx.dir is available only in generate and the callbacks of a rule".to_owned())
     }
 
     fn relative(&self, _label: &str) -> Result<String, String> {

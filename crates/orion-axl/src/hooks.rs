@@ -46,8 +46,9 @@
 //! (optionally of another `provider` language), `ctx.finders`, `ctx.is_self`
 //! and `ctx.relative`. Every ctx has `ctx.apparent_name` and `ctx.report`;
 //! the `configure`, `generate` and rule ctx have `ctx.extract` and
-//! `ctx.has_file`, and the `configure` ctx `ctx.list_dir` and
-//! `ctx.read_build_file`. The methods ask the core (see [`crate::host`]).
+//! `ctx.has_file`, the `configure` ctx `ctx.list_dir` and
+//! `ctx.read_build_file`, and the `generate` and rule ctx `ctx.dir`. The
+//! methods ask the core (see [`crate::host`]).
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -64,7 +65,7 @@ use starlark::values::{
 };
 
 use crate::generate::{
-    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_struct, attr_value, dict_entries,
+    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_files, alloc_struct, attr_value, dict_entries,
 };
 use crate::host::HostRef;
 use crate::language::{Callback, Hook, LanguageSpec};
@@ -647,6 +648,19 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// repository root.
     fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
         RuleContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
+    }
+
+    /// The files of directory `rel`, relative to the repository root, as
+    /// `generate`'s `ctx.dir` lists them: a struct with `regular`, `subdirs`
+    /// and `generated`, or None for a directory the walk leaves out or that
+    /// does not exist. gazelle_cc expands a `glob()` in `hdrs` over the
+    /// package's subdirectories this way.
+    fn dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let found = RuleContext::of(this).host.0.dir(rel).map_err(anyhow::Error::msg)?;
+        Ok(match found {
+            Some(files) => alloc_files(heap, &files),
+            None => Value::new_none(),
+        })
     }
 
     /// Report `message` with `severity` ("info", "warning" or "error"), about

@@ -520,7 +520,8 @@ struct RepoFiles {
 }
 
 impl RepoFiles {
-    /// `ctx.extract(key, path)` for language `li`.
+    /// `ctx.extract(key, path)` for language `li`: the extraction runs on any
+    /// file, whatever its filter.
     fn extract(&self, li: usize, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
         let Some((_, compiled)) = self.extract[li].iter().find(|(k, _)| k == key) else {
             let keys: Vec<&str> = self.extract[li].iter().map(|(k, _)| k.as_str()).collect();
@@ -534,10 +535,12 @@ impl RepoFiles {
         if !abs.is_file() {
             return Ok(None);
         }
+        let mut unfiltered = (**compiled).clone();
+        unfiltered.spec.filter = None;
         let job = FileJob {
             path: abs,
             rel: clean,
-            extractions: vec![compiled.clone()],
+            extractions: vec![Arc::new(unfiltered)],
         };
         match orion_extract::extract(&self.cache, std::slice::from_ref(&job), 1)
             .pop()
@@ -772,6 +775,10 @@ impl Host for RuleHost {
 
     fn has_file(&self, path: &str) -> Result<bool, String> {
         Ok(self.files.has_file(path))
+    }
+
+    fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
+        Ok(self.files.dir(rel))
     }
 }
 
