@@ -26,6 +26,7 @@ load("./private/lib/argv.axl", "chunk_args")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
+load("./private/lib/engine/remote_cache.axl", "remote_cache")
 load("./private/lib/engine/runner.axl", "runner")
 load("./private/lib/environment.axl", "detail", "error", "info", "warn")
 load("./private/lib/format_results.axl", fmt_init_data = "init_data", format_conclusion = "conclusion")
@@ -155,6 +156,8 @@ def _progress(status, data):
 # Above this many files, the producer truncates the positional list and adds a
 # re-discovery fallback using the detection flags.
 _DEFAULT_FORMATTER_TARGET = "//tools/format"
+
+_MISMATCH_HELP = "A result cache mismatch means a recorded result differs from what the tool gives now for the same content, inputs and tool: the module breaks the per-file contract (its result depends on something it doesn't declare in `inputs`), or a cache entry is wrong."
 
 _FIX_FILES_LIMIT = 20
 
@@ -352,11 +355,12 @@ def _git_root_relative(ctx, paths):
             out.append(full[len(root) + 1:])
     return out
 
-def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_patterns):
+def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_patterns, diff_base):
     """Run the `engine.formatter` modules over `scope` (git-root-relative
     paths; None for every file under the current directory, through the
-    pattern filters). Returns the task's conclusion when a formatter failed,
-    else None."""
+    pattern filters). `diff_base` is the commit the change set was taken
+    against, if known, whose results the remote cache may hold. Returns the
+    task's conclusion when a formatter failed, else None."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -370,13 +374,20 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
             scope = [p for p in scope if match_any(include_patterns, p)]
         if exclude_patterns:
             scope = [p for p in scope if not match_any(exclude_patterns, p)]
-    run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
+    run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [])
     failures = []
+    mismatches = []
     for formatter in native:
         result = run.format(formatter, scope)
         if result.matched:
             detail(ctx.std, "%s: %s, %d already formatted" % (formatter.name, pluralize(result.matched, "file"), result.cached))
         failures.extend(result.failures)
+        mismatches.extend(["%s: %s" % (formatter.name, p) for p in result.mismatches])
+    if mismatches:
+        error(ctx.std, "--result-cache=verify: %s recorded as formatted changed when formatted again:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
+        data["format"]["formatter_error"] = True
+        data["format"]["formatter_error_code"] = 1
+        return _emit_final(ph, 1)
     if not failures:
         return None
     for f in failures:
@@ -541,6 +552,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # Git-root-relative paths the native formatters may touch; None means
     # every file under the current directory.
     native_scope = None
+    diff_base = None
     format_args = []
     if explicit_files:
         native_scope = _git_root_relative(ctx, explicit_files)
@@ -594,6 +606,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                     detail(ctx.std, "Filtered %d file(s) via --exclude-pattern." % n_excluded)
                 changed_files = kept
             native_scope = list(changed_files)
+            diff_base = detect_result.get("base")
             changed_files = _normalize_files_for_formatter(ctx, changed_files)
             if not changed_files:
                 info(ctx.std, "No files to format")
@@ -636,7 +649,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         )
 
     if native:
-        done = _run_native_formatters(ctx, ph, native, native_scope, include_patterns, exclude_patterns)
+        done = _run_native_formatters(ctx, ph, native, native_scope, include_patterns, exclude_patterns, diff_base)
         if done:
             return done
 
@@ -802,8 +815,12 @@ format = task(
         ),
         "result_cache": args.string(
             default = "on",
-            values = ["on", "off"],
-            description = "Whether the formatters from `formatters` skip files they already formatted. 'on' (default) records each formatted file's content per formatter and skips it next time; 'off' runs every file in scope and records nothing.",
+            values = ["on", "off", "verify"],
+            description = "Whether the formatters from `formatters` skip files they already formatted. 'on' (default) records each formatted file's content per formatter and skips it next time; 'off' runs every file in scope and records nothing; 'verify' runs every file in scope and fails if one recorded as formatted changes.",
+        ),
+        "remote_result_cache": args.string(
+            default = "auto",
+            description = "Where the formatters from config.axl share results beyond this machine: a Bazel remote cache (REAPI) endpoint, 'auto' (default) for the bazelrc's `--remote_cache` with its `--remote_instance_name` and `--remote_header` metadata, or 'off'. Results are written unless the bazelrc says `--noremote_upload_local_results`. A cache error turns it off for the rest of the run, with a warning, and never fails the run.",
         ),
         "run_in": args.string(
             default = "",

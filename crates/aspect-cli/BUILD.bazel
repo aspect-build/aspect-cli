@@ -256,6 +256,26 @@ rust_test(
 )
 
 rust_test(
+    name = "remote_result_cache_test",
+    srcs = ["tests/remote_result_cache.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/remote_result_cache.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-proto",
+        "//crates/axl-runtime",
+        "@crates//:futures",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
     name = "help_commands_test",
     srcs = ["tests/help_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/help_commands.rs",
