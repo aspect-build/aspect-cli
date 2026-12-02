@@ -2171,11 +2171,14 @@ impl Pipeline for Session {
         let st = &mut *st;
         for &i in dirs {
             let d = &mut st.dirs[i];
-            if d.entries.carried
-                && let Some(r) = &d.entries.resolved
-            {
+            if d.entries.carried {
                 let memo = self.memo.as_ref().expect("carried in a watch cycle");
-                match memo.emitted(&d.visit.rel, r) {
+                let emitted = d
+                    .entries
+                    .resolved
+                    .as_ref()
+                    .and_then(|r| memo.emitted(&d.visit.rel, r));
+                match emitted {
                     Some(e) => {
                         memo.keep_emit_entry(&d.visit.rel, e.clone());
                         st.apply(e.emitted.clone());

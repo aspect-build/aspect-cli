@@ -8,9 +8,10 @@
 //! source files and directories, changing imports, adding directives,
 //! editing generated BUILD files by hand, renaming packages, paths only
 //! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
-//! above, a failing cycle, a batch of only the session's own writes, and a
-//! rescan. Some steps also pin which directories were generated again, so
-//! the cycles stay incremental.
+//! above, a failing cycle, a batch of only the session's own writes, a
+//! rescan, and a driver of the repository's own that skips resolution. Some
+//! steps also pin which directories were generated again, so the cycles stay
+//! incremental.
 //!
 //! Nothing races a clock: cycles are driven directly, without a watcher.
 
@@ -461,4 +462,47 @@ fn contributions_reads_and_failures_match_a_fresh_run() {
         &["a/bad.src", "b"],
     );
     assert!(!s.read("BUILD.bazel").contains("\"b\""));
+}
+
+/// A driver that merges and emits without resolving.
+const UNRESOLVED_DRIVER: &str = r#"def run(run):
+    dirs = run.walk()
+    run.configure(dirs)
+    run.extract(dirs)
+    run.generate(dirs)
+    run.merge(dirs)
+    run.emit(dirs)
+"#;
+
+fn own_driver(root: &Path) -> Options {
+    Options {
+        driver: orion_axl::Driver::File {
+            root: root.to_path_buf(),
+            file: PathBuf::from("tools/driver.axl"),
+            symbol: "run".into(),
+        },
+        ..index_all(root)
+    }
+}
+
+#[test]
+fn a_driver_of_its_own_matches_a_fresh_run() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("tools/driver.axl", UNRESOLVED_DRIVER),
+            ("a/a.src", ""),
+            ("b/b.src", ""),
+        ],
+        own_driver,
+    );
+    s.cycle("the first cycle", &[]);
+    s.write("a/c.src", "");
+    let c = s.cycle("add a source file", &["a/c.src"]);
+    assert_eq!(c.regenerated, vec!["a"], "what a contributes is unchanged");
+    s.write("b/BUILD.bazel", "# by hand\n");
+    s.cycle("edit a BUILD file by hand", &["b/BUILD.bazel"]);
 }
