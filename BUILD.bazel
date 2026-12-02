@@ -2,6 +2,8 @@
 # user-facing fixture content (not part of the bazel build) so we
 # exclude it from gazelle's BUILD-file generation.
 # gazelle:exclude examples
+# The Orion extensions' testdata trees are generator inputs, not Bazel packages.
+# gazelle:exclude orion/extensions/*/testdata
 
 alias(
     name = "launcher",

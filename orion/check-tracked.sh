@@ -16,6 +16,8 @@ report() {
   local what="$1" list="$2"
   if [ -n "$list" ]; then
     echo "check-tracked: $what:" >&2
+    # Indents every line, which a parameter expansion can't.
+    # shellcheck disable=SC2001
     sed 's/^/  /' <<<"$list" >&2
     status=1
   fi
