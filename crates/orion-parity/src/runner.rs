@@ -213,6 +213,7 @@ fn try_run_case(
         arguments: &case.arguments,
         env: &case.env,
         languages: &case.languages,
+        module: fixture.module.as_deref(),
         reference: &case.reference,
         reference_skew: case.reference_skew.as_deref(),
         oracle: case.oracle,
@@ -357,6 +358,7 @@ mod tests {
             tags: vec![],
             holdout: false,
             reference_skew: None,
+            retired: None,
             check_stdio: true,
         }
     }

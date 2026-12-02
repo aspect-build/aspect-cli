@@ -922,11 +922,20 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
 # Resolution
 
 def _find(ctx: orion.RuleContext, imp: str) -> list[typing.Any]:
-    """`FindRulesByImportWithConfig`: the index, else the cross-resolution of npm packages and subpath imports."""
+    """`FindRulesByImportWithConfig`: the index, else what the `find` callbacks of the languages enabled here report, this language's `_find_for` among them, in run order."""
     found = ctx.find(LANG, imp)
-    if found:
-        return [(f.label, f.self_import) for f in found]
-    return [(l, False) for l in _cross_resolve(ctx, imp)]
+    if not found:
+        found = ctx.finders(LANG, imp)
+    return [(f.label, f.self_import) for f in found]
+
+def _find_for(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
+    """`CrossResolve`: a `js` import of any language through `_cross_resolve`, and for another language also the rules this language indexed under it."""
+    if imp.lang != LANG:
+        return []
+    results = [orion.FindResult(l) for l in _cross_resolve(ctx, imp.imp)]
+    if lang != LANG:
+        results.extend([orion.FindResult(f.label, embeds = f.embeds) for f in ctx.find(LANG, imp.imp, provider = LANG)])
+    return results
 
 def _cross_resolve(ctx: orion.RuleContext, imp: str) -> list[str]:
     """`CrossResolve`: npm packages, self-references and `package.json` subpath imports."""
@@ -957,7 +966,7 @@ def _find_subpath_import(ctx: orion.RuleContext, imp: str) -> list[str]:
     results = []
     for target in node.resolve_import(pkg["json"], imp):
         if target.startswith("./"):
-            results.extend([f.label for f in ctx.find(LANG, paths.join(pkg["rel"], target))])
+            results.extend([f.label for f in ctx.find(LANG, paths.join(pkg["rel"], target), provider = LANG)])
         else:
             name, sub = node.parse_import_path(target)
             if name != "":
@@ -969,7 +978,7 @@ def _find_package_import(ctx: orion.RuleContext, name: str, sub: str) -> list[st
     if pkg != None and pkg["json"]["name"] == name:
         results = []
         for f in node.resolve_export(pkg["json"], sub):
-            results.extend([r.label for r in ctx.find(LANG, paths.join(pkg["rel"], f))])
+            results.extend([r.label for r in ctx.find(LANG, paths.join(pkg["rel"], f), provider = LANG)])
         if results:
             return results
     label = _find_package(ctx, name)
@@ -1198,4 +1207,5 @@ js = orion.language(
     generate = _generate,
     imports = _imports,
     resolve = _resolve,
+    find = _find_for,
 )

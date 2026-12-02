@@ -19,7 +19,7 @@ fn a_full_language_round_trips_into_its_spec() {
         "go_naming_convention": orion.directive.enum(["import", "go_default_library"], default = "import"),
         "go_generate_proto": orion.directive.bool(default = True),
     },
-    sources = {"go": orion.match.extensions(".go"), "mod": orion.match.files("go.mod"), "s": orion.match.globs("**/*.s")},
+    sources = {"go": orion.match.extensions(".go"), "mod": orion.match.files("go.mod"), "s": orion.match.globs("**/*.s", exclude = ["gen/**"])},
     extract = {"info": orion.extract.proto_file(filter = "*.proto"), "pkg": orion.extract.regex("^name: (.*)$", prefilter = "name")},
     configure = _cb, generate = _cb, resolve = _cb, on_finish = _cb,"#,
     );
@@ -72,7 +72,13 @@ fn a_full_language_round_trips_into_its_spec() {
         vec![
             ("go".into(), SourceMatcher::Extensions(vec![".go".into()])),
             ("mod".into(), SourceMatcher::Files(vec!["go.mod".into()])),
-            ("s".into(), SourceMatcher::Globs(vec!["**/*.s".into()])),
+            (
+                "s".into(),
+                SourceMatcher::Globs {
+                    patterns: vec!["**/*.s".into()],
+                    exclude: vec!["gen/**".into()],
+                }
+            ),
         ]
     );
     assert_eq!(
@@ -200,6 +206,16 @@ fn constructors_refuse_invalid_arguments() {
             "",
             r#"api = 0, extract = {"q": orion.extract.raw(filter = "[")}"#,
             "is not a valid glob",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"s": orion.match.globs("**/[")}"#,
+            "orion.match.globs: \"**/[\" is not a valid glob",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"s": orion.match.globs("**", exclude = ["["])}"#,
+            "orion.match.globs: \"[\" is not a valid glob",
         ),
         ("", r#"api = 0, generate = "not a function""#, "generate"),
         ("", r#"api = 0, kinds = ["go_library"]"#, "kinds"),

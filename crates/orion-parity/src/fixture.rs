@@ -6,7 +6,10 @@
 //! every other file is both an input and an expected file that must be unchanged.
 //! `arguments.txt` and the three `expected*.txt` files are read as configuration
 //! wherever they appear, later files in walk order winning, and are not part of the
-//! tree, as in Gazelle's runner.
+//! tree, as in Gazelle's runner. A `MODULE.aspect` at the case root is
+//! configuration too: the extensions a case of aspect-gazelle's orion carries,
+//! declared with `use_orion_language`, as the reference took them from
+//! `ORION_EXTENSIONS_DIR` rather than from a file of the tree.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,6 +21,7 @@ pub const ARGUMENTS: &str = "arguments.txt";
 pub const EXPECTED_STDOUT: &str = "expectedStdout.txt";
 pub const EXPECTED_STDERR: &str = "expectedStderr.txt";
 pub const EXPECTED_EXIT_CODE: &str = "expectedExitCode.txt";
+pub const MODULE: &str = "MODULE.aspect";
 
 /// The file that marks an expected rendering in a `generated_rules` case.
 pub const BUILD_WANT: &str = "BUILD.want";
@@ -33,6 +37,9 @@ pub struct Fixture {
     pub expected_stderr: String,
     /// Expected exit code; 0 when the fixture has no `expectedExitCode.txt`.
     pub expected_exit_code: i32,
+    /// The case root's `MODULE.aspect`, declaring the extensions the case
+    /// carries, if it has one.
+    pub module: Option<String>,
     /// Input files by slash-separated path relative to the case root.
     pub inputs: BTreeMap<String, Vec<u8>>,
     /// Files that must exist after the run, with their expected content.
@@ -49,6 +56,7 @@ impl Fixture {
             let name = rel.rsplit('/').next().unwrap_or(&rel);
             let content = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             match name {
+                MODULE if rel == MODULE => fixture.module = Some(utf8(&path, content)?),
                 ARGUMENTS => fixture.arguments = parse_arguments(&content),
                 EXPECTED_STDOUT => fixture.expected_stdout = utf8(&path, content)?,
                 EXPECTED_STDERR => fixture.expected_stderr = utf8(&path, content)?,
@@ -221,6 +229,16 @@ mod tests {
         let f = Fixture::load(dir.path()).unwrap();
         assert_eq!(f.arguments, vec!["-b"]);
         assert!(f.inputs.is_empty());
+    }
+
+    #[test]
+    fn a_root_module_is_config_and_a_nested_one_an_input() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "MODULE.aspect", "use_orion_language(\"x.axl\", \"x\")\n");
+        write(dir.path(), "sub/MODULE.aspect", "");
+        let f = Fixture::load(dir.path()).unwrap();
+        assert_eq!(f.module.as_deref(), Some("use_orion_language(\"x.axl\", \"x\")\n"));
+        assert_eq!(f.inputs.keys().collect::<Vec<_>>(), vec!["sub/MODULE.aspect"]);
     }
 
     #[test]

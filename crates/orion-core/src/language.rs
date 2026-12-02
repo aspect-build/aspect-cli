@@ -43,6 +43,9 @@ pub struct Languages {
     /// The language that indexes and resolves existing rules of a kind, the
     /// last to declare it.
     pub builtins: BTreeMap<String, usize>,
+    /// The kinds the languages declare, which any language of the run may
+    /// emit.
+    pub declared: Arc<Vec<String>>,
 }
 
 /// Gazelle's own load, which its generic kinds use.
@@ -112,6 +115,7 @@ impl Languages {
                 extract,
             });
         }
+        out.declared = Arc::new(out.builtins.keys().cloned().collect());
         Ok(out)
     }
 

@@ -347,3 +347,45 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
     });
     assert_eq!(out.attrs, vec![("deps".into(), l(&["//proto:p.proto", "a.x"]))]);
 }
+
+#[test]
+fn only_configure_may_write_ctx_data() {
+    for (callback, kwargs) in [
+        ("_generate", "api = 0, generate = _generate"),
+        ("_resolve", "api = 0, resolve = _resolve"),
+    ] {
+        let src = language_file(
+            &format!(
+                "def {callback}(ctx, *rule):\n    if ctx.data.get(\"k\") != \"v\":\n        fail(\"inherited data is readable\")\n    ctx.data[\"k\"] = \"w\"\n"
+            ),
+            kwargs,
+        );
+        let fx = Fixture::new(&[("lang.axl", &src)]);
+        let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
+        let data = vec![("k".to_owned(), s("v"))];
+        let err = if callback == "_generate" {
+            generate(
+                &spec,
+                &GenerateRequest {
+                    data,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+        } else {
+            with_worker(|w| {
+                w.resolve(
+                    &spec,
+                    &RuleRequest {
+                        label: "//:x".into(),
+                        data,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap_err()
+        };
+        assert!(!err.message.contains("inherited data is readable"), "{callback}: {}", err.message);
+        assert!(err.message.contains("ctx.data[\"k\"] = \"w\""), "{callback}: {}", err.message);
+    }
+}

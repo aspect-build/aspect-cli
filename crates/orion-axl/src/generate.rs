@@ -62,7 +62,7 @@ use starlark::values::none::NoneOr;
 use starlark::values::structs::AllocStruct;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{
-    Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, UnpackValue, Value, ValueLike,
+    Heap, NoSerialize, OwnedFrozenValue, ProvidesStaticType, StarlarkValue, Trace, UnpackValue, Value, ValueLike,
     starlark_value,
 };
 
@@ -109,6 +109,9 @@ pub struct GenerateRequest {
     /// What directories below contributed to this one, `ctx.contributions`,
     /// ordered by contributing directory, then by call.
     pub contributions: Arc<Vec<Contribution>>,
+    /// The kinds the run's other languages declare, which the language may
+    /// emit too; the core merges such a rule as the declaring language's kind.
+    pub run_kinds: Arc<Vec<String>>,
     /// What the ctx methods ask the core.
     pub host: HostRef,
 }
@@ -292,6 +295,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let emitted = Arc::new(Mutex::new(Emitted::default()));
         let targets = heap.alloc_complex_no_freeze(Targets {
             kinds: language.kind_names(),
+            run_kinds: request.run_kinds.clone(),
             emitted: emitted.clone(),
         });
         let rules = |views: &[Arc<RuleView>]| {
@@ -307,7 +311,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             repo_name: heap.alloc(request.repo_name.as_str()),
             dir_name: heap.alloc(request.dir_name.as_str()),
             config: alloc_struct(heap, &request.config),
-            data: alloc_dict(heap, &request.data),
+            data: alloc_frozen_dict(heap, &request.data),
             files: alloc_files(heap, &request.files),
             build_file: alloc_build_file(heap, &request.build_file),
             sources: alloc_sources(heap, language, request),
@@ -371,6 +375,26 @@ pub(crate) fn alloc_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) ->
             .map(|(k, v)| (k.as_str(), alloc_value(heap, v)))
             .collect::<Vec<_>>(),
     ))
+}
+
+/// `entries` as a frozen dict, for the `ctx.data` of every callback but
+/// `configure`: data flows only top-down, so a write anywhere else fails at
+/// the line that makes it instead of being dropped.
+pub(crate) fn alloc_frozen_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) -> Value<'v> {
+    fn freeze(entries: &[(String, AttrValue)]) -> OwnedFrozenValue {
+        Module::with_temp_heap(|m| {
+            m.set("data", alloc_dict(m.heap(), entries));
+            m.freeze()
+                .map_err(|e| anyhow::anyhow!("{e:?}"))
+                .and_then(|f| f.get("data"))
+                .expect("a dict of plain values freezes")
+        })
+    }
+    static EMPTY: std::sync::OnceLock<OwnedFrozenValue> = std::sync::OnceLock::new();
+    if entries.is_empty() {
+        return heap.access_owned_frozen_value(EMPTY.get_or_init(|| freeze(&[])));
+    }
+    heap.access_owned_frozen_value(&freeze(entries))
 }
 
 /// `build_file` as `ctx.build_file`: an `orion.BuildFile`, or None.
@@ -740,9 +764,12 @@ pub const GENERIC_KINDS: &[&str] = &["alias", "filegroup"];
 #[display("orion.Targets")]
 pub struct Targets {
     /// The kinds the language declares; a rule of any other kind is refused,
-    /// except the core's generic kinds, [`GENERIC_KINDS`].
+    /// except the core's generic kinds, [`GENERIC_KINDS`], and the kinds
+    /// other languages of the run declare, `run_kinds`.
     #[trace(static)]
     kinds: Arc<Vec<String>>,
+    #[trace(static)]
+    run_kinds: Arc<Vec<String>>,
     /// Shared with the worker, which reads it after the call.
     #[trace(static)]
     #[allocative(skip)]
@@ -777,9 +804,10 @@ impl Targets {
     }
 
     fn check_kind(&self, kind: &str) -> anyhow::Result<()> {
-        if !self.kinds.iter().any(|k| k == kind) && !GENERIC_KINDS.contains(&kind) {
+        let declared = |kinds: &[String]| kinds.iter().any(|k| k == kind);
+        if !declared(&self.kinds) && !declared(&self.run_kinds) && !GENERIC_KINDS.contains(&kind) {
             anyhow::bail!(
-                "kind `{kind}` is not declared by the language; declared: {}",
+                "kind `{kind}` is declared by no language of the run; the language declares: {}",
                 self.kinds.join(", ")
             );
         }
@@ -789,8 +817,9 @@ impl Targets {
 
 #[starlark_module]
 fn targets_methods(registry: &mut MethodsBuilder) {
-    /// Emit a rule of one of the language's kinds, or of a generic kind
-    /// (`alias`, `filegroup`). `name` may be empty for a rule without one,
+    /// Emit a rule of one of the language's kinds, of a kind another
+    /// language of the run declares, merged as that language's kind, or of a
+    /// generic kind (`alias`, `filegroup`). `name` may be empty for a rule without one,
     /// such as `package`. Attribute values are bools, ints, strings, lists,
     /// string-keyed dicts, `orion.Import` placeholders, `orion.Expr`
     /// expressions and `orion.Select` and `orion.Glob` values; an attribute

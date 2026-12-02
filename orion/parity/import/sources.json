@@ -141,6 +141,15 @@
         "rule-removal": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
         "starlark_load": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established."
       },
+      "retired": {
+        "bad_axl": "Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.",
+        "context-attrs": "The expected output lists the attributes of the old API's callback contexts (`dir(ctx)`), which the AXL API's contexts do not reproduce.",
+        "deprecated_names": "Tests the old API's deprecated aliases `register_rule_kind` and `register_configure_extension`, which the AXL API has no counterpart of.",
+        "kind-from-load": "Tests that the old API refused `gazelle_rule_kind` in a file another plugin loads; AXL extensions declare kinds as values of the exported `orion.language`, wherever they are built.",
+        "load-error": "Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.",
+        "query-bad-content-filter": "Tests the old API's regex `content_filter`; the AXL API's `prefilter` is plain text, so there is no malformed one to refuse.",
+        "register-from-load": "Tests that the old API refused `orion_extension` in a file another plugin loads; AXL extensions are the `orion.language` values `MODULE.aspect` names, wherever they are built."
+      },
       "languages": ["orion"],
       "tags": ["extensions-in-tree"],
       "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "."},

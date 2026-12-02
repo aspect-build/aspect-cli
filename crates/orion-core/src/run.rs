@@ -409,18 +409,23 @@ fn apply_fix(f: &mut File, edits: Vec<FileEdit>) -> Result<(), String> {
 }
 
 /// The files of a directory each of `spec`'s source groups claims, in the
-/// directory's file order.
-fn sources(spec: &LanguageSpec, files: &[String]) -> Vec<(String, Vec<String>)> {
+/// directory's file order. The directory's BUILD file, any of
+/// `build_file_names`, is no source of any group. A glob group claims a file
+/// that matches one of its patterns and none of its excludes.
+fn sources(spec: &LanguageSpec, files: &[String], build_file_names: &[String]) -> Vec<(String, Vec<String>)> {
     spec.sources
         .iter()
         .map(|(group, m)| {
             let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_owned();
             let claimed = files
                 .iter()
+                .filter(|f| !build_file_names.contains(f))
                 .filter(|f| match m {
                     SourceMatcher::Extensions(exts) => exts.iter().any(|e| base(f).ends_with(e.as_str())),
                     SourceMatcher::Files(names) => names.contains(&base(f)),
-                    SourceMatcher::Globs(globs) => glob::matches_any(globs, f),
+                    SourceMatcher::Globs { patterns, exclude } => {
+                        glob::matches_any(patterns, f) && !glob::matches_any(exclude, f)
+                    }
                 })
                 .cloned()
                 .collect();
@@ -816,7 +821,7 @@ fn extract_sources(
             if !v.config.lang_enabled(&lang.spec.name) {
                 continue;
             }
-            let groups = sources(&lang.spec, &v.regular_files);
+            let groups = sources(&lang.spec, &v.regular_files, &v.config.valid_build_file_names);
             if !lang.extract.is_empty() {
                 let mut seen = BTreeSet::new();
                 for path in groups.iter().flat_map(|(_, ps)| ps) {
@@ -1779,6 +1784,7 @@ fn generate_langs(
             other_gen: out.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
             other_empty: out.empty.iter().map(|r| rule_view(r, r.kind())).collect(),
             contributions: contributions.get(li).cloned().unwrap_or_default(),
+            run_kinds: langs.declared.clone(),
             host: HostRef::new(GenerateHost {
                 names: run.apparent.clone(),
                 files: run.files.clone(),
@@ -2088,7 +2094,10 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker) -> (Vec<Record>, Vec<Event
 }
 
 /// Adds `r`, a rule of directory `rel`, to the index when its language says
-/// how it is imported.
+/// how it is imported: a generated rule by its `provides`, else through the
+/// `imports` hook of the language that generated it or, for a rule of a kind
+/// another language declares, of that language, as Gazelle indexes a rule
+/// by its kind.
 #[allow(clippy::too_many_arguments)]
 fn index_rule(
     run: &Run,
@@ -2102,6 +2111,11 @@ fn index_rule(
     events: &mut Vec<Event>,
 ) {
     let Some((li, inverse)) = state.resolver(&run.langs, r) else { return };
+    let kind = inverse.as_deref().unwrap_or(r.kind());
+    let li = match run.langs.builtins.get(kind) {
+        Some(&owner) if r.private.provides.is_empty() && run.langs.kind_of(li, kind).is_none() => owner,
+        _ => li,
+    };
     let lang = &run.langs.langs[li];
     if !c.lang_enabled(&lang.spec.name) {
         return;

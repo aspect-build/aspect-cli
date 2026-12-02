@@ -23,6 +23,9 @@ pub struct EngineInput<'a> {
     pub env: &'a BTreeMap<String, String>,
     /// Orion languages enabled for the case.
     pub languages: &'a [String],
+    /// The case root's `MODULE.aspect`, which declares the extensions the case
+    /// carries (see [`crate::fixture::MODULE`]).
+    pub module: Option<&'a str>,
     /// The reference whose core behaviour the case pins, such as `gazelle-v1`.
     pub reference: &'a str,
     /// The case's recorded reason the reference binary does not reproduce its

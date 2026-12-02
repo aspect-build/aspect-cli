@@ -359,7 +359,7 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
     for (rel, want) in [
         ("append", "mmutable"),
         ("set", "mmutable"),
-        ("kind", "kind `other_kind` is not declared"),
+        ("kind", "kind `other_kind` is declared by no language of the run"),
         ("twice", "rule `a` is emitted twice"),
         ("struct", "a `struct` cannot be an attribute value"),
         ("key", "dict keys must be strings"),
@@ -377,6 +377,24 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
         .unwrap_err();
         assert!(err.message.contains(want), "{rel}: {err}");
     }
+}
+
+#[test]
+fn a_kind_another_language_declares_may_be_emitted() {
+    let fx = Fixture::new(&[("m.axl", MISUSE)]);
+    let spec = fx.load("m.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone();
+    let out = generate(
+        &spec,
+        &GenerateRequest {
+            rel: "kind".into(),
+            run_kinds: std::sync::Arc::new(vec!["other_kind".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(out.targets[0].kind, "other_kind");
 }
 
 /// How many of `requests` the language `label` generates without failing:

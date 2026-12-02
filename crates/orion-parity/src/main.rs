@@ -195,7 +195,7 @@ fn run(
     let selected: Vec<&Case> = corpus
         .cases
         .iter()
-        .filter(|c| c.tier == 1)
+        .filter(|c| c.tier == 1 && c.retired.is_none())
         .filter(|c| suites.is_empty() || suites.iter().any(|s| s == c.suite()))
         .filter(|c| {
             cases.is_empty()

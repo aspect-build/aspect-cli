@@ -65,7 +65,7 @@ use starlark::values::{
 };
 
 use crate::generate::{
-    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_files, alloc_struct, attr_value, dict_entries,
+    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_frozen_dict, alloc_files, alloc_struct, attr_value, dict_entries,
 };
 use crate::host::HostRef;
 use crate::language::{Callback, Hook, LanguageSpec};
@@ -573,7 +573,7 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
             let ctx = heap.alloc_complex_no_freeze(RuleContext {
                 rel: this.rel,
                 config: alloc_struct(heap, &finder.config),
-                data: alloc_dict(heap, &finder.data),
+                data: alloc_frozen_dict(heap, &finder.data),
                 label: this.label,
                 files: this.files,
                 language: alloc_language(heap, &finder.language),
@@ -691,7 +691,7 @@ fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest, language: &LanguageSp
     heap.alloc_complex_no_freeze(RuleContext {
         rel: heap.alloc(request.rel.as_str()),
         config: alloc_struct(heap, &request.config),
-        data: alloc_dict(heap, &request.data),
+        data: alloc_frozen_dict(heap, &request.data),
         label: heap.alloc(request.label.as_str()),
         files: heap.alloc(request.files.iter().map(String::as_str).collect::<Vec<_>>()),
         language: alloc_language(heap, language),
@@ -797,7 +797,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let ctx = heap.alloc_complex_no_freeze(FixContext {
             rel: heap.alloc(request.rel.as_str()),
             config: alloc_struct(heap, &request.config),
-            data: alloc_dict(heap, &request.data),
+            data: alloc_frozen_dict(heap, &request.data),
             build_file: heap.alloc(BuildFile {
                 view: request.build_file.clone(),
                 edits: Some(edits.clone()),

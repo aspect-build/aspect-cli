@@ -15,7 +15,9 @@
 //!   `corpus.json`. Re-run it with `python3 -I orion/parity/import/import.py`.
 //! - `fixtures/<suite>/<case>/`: tier-1 fixtures; `fixtures/NOTICE` records where
 //!   each imported suite came from. The importer owns the suites `sources.json`
-//!   lists and rewrites only those.
+//!   lists and rewrites only those, keeping the hand-written files
+//!   `import/rewrites.json` lists: the extensions of aspect-gazelle's orion and
+//!   runner cases, rewritten to Orion's AXL API.
 //! - `fixtures/orion-regressions/<case>/`: hand-authored minimised regression
 //!   cases, with their own `corpus.json` entries. Their expected output is never
 //!   written by hand: `orion-parity settle --case <id>` runs the pinned reference
@@ -42,6 +44,10 @@
 //! - `arguments.txt` (one argument per line), `expectedStdout.txt`,
 //!   `expectedStderr.txt` and `expectedExitCode.txt` (default 0) configure the run
 //!   and are not part of the tree.
+//! - A `MODULE.aspect` at the case root is configuration too: the
+//!   `use_orion_language` declarations of the extensions a case of
+//!   aspect-gazelle's orion or runner suites carries, which run as the case's
+//!   `orion` language.
 //!
 //! # Corpus
 //!
@@ -61,6 +67,7 @@
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
 //! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`) |
+//! | `retired` | why the case no longer runs: its expected output depends only on a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops (optional); `run` leaves it out |
 //!
 //! The `tree` oracle compares the files on disk after a full run, as
 //! `gazelle_generation_test` does. The `generated_rules` oracle is Gazelle's

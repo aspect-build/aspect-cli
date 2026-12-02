@@ -14,7 +14,12 @@ same bytes.
 
 The importer owns exactly the suites `sources.json` lists (`owned_suites`): it
 replaces their fixture directories and corpus entries and leaves every other
-fixture directory and corpus entry as it is. The hand-authored suite
+fixture directory and corpus entry as it is. Within those suites, the files
+`rewrites.json` lists are hand-written, not imported: the extensions of
+aspect-gazelle's orion and runner suites, rewritten to Orion's AXL extension API
+(see `load_rewrites`). An import keeps them as they are, leaves out the upstream
+files they stand in for, and fails when one of those upstream files changed since
+the rewrite, so the rewrite is redone rather than silently kept. The hand-authored suite
 `orion-regressions` is not listed, so it is never rewritten; its expected output
 comes from `orion-parity settle`, which runs the pinned reference.
 
@@ -49,6 +54,7 @@ Symlinks are copied as the files they point to, as runfiles present them.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -59,6 +65,7 @@ import sys
 PARITY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(os.path.dirname(PARITY_DIR))
 SOURCES = os.path.join(PARITY_DIR, "import", "sources.json")
+REWRITES = os.path.join(PARITY_DIR, "import", "rewrites.json")
 VERSIONS = os.path.join(PARITY_DIR, "reference", "versions.json")
 FIXTURES = os.path.join(PARITY_DIR, "fixtures")
 CORPUS = os.path.join(PARITY_DIR, "corpus.json")
@@ -100,6 +107,8 @@ def main():
     checkouts = fetch_all(manifest, args.cache, args.offline)
 
     owned = owned_suites(manifest)
+    rewrites = load_rewrites(REWRITES)
+    kept = keep_rewritten(rewrites, FIXTURES)
     if os.path.isdir(FIXTURES):
         for name in os.listdir(FIXTURES):
             path = os.path.join(FIXTURES, name)
@@ -111,13 +120,17 @@ def main():
     report = []
     for source in manifest["sources"]:
         root = os.path.join(checkouts[source["repo"]], source["subpath"])
-        cases, skipped = convert(source, root)
+        cases, skipped = convert(source, root, rewrites, kept)
         for case in cases:
             entries.append(case)
         report.append((source, len(cases), skipped))
 
+    unused = sorted(set(rewrites) - {c["source"]["fixture"].split("/", 1)[1] for c in entries})
+    if unused:
+        raise SourceError("%s: rewrites of cases the import does not have: %s" % (REWRITES, unused))
+
     write_licenses(manifest, checkouts)
-    write_notice(manifest, report)
+    write_notice(manifest, report, rewrites)
     write_corpus(entries, owned)
 
     for source, count, skipped in report:
@@ -211,8 +224,12 @@ def git(cwd, *args):
     ).stdout
 
 
-def convert(source, root):
-    """Converts one source; returns (corpus entries, [(case, reason)] skipped)."""
+def convert(source, root, rewrites=None, kept=None):
+    """Converts one source; returns (corpus entries, [(case, reason)] skipped).
+
+    `rewrites` and `kept` are `load_rewrites` and `keep_rewritten`: a case with
+    hand-written files gets them in place of the upstream files they stand in for.
+    """
     if not os.path.isdir(root):
         raise SourceError("%s: %s is not a directory" % (source["suite"], root))
     kind = source["converter"]
@@ -230,7 +247,8 @@ def convert(source, root):
 
     exclude = source.get("exclude", {})
     skew = source.get("reference_skew", {})
-    unknown = sorted((set(exclude) | set(skew)) - set(case_dirs))
+    retired = source.get("retired", {})
+    unknown = sorted((set(exclude) | set(skew) | set(retired)) - set(case_dirs))
     if unknown:
         raise SourceError("%s: excluded or skewed cases not found: %s" % (source["suite"], unknown))
 
@@ -249,6 +267,8 @@ def convert(source, root):
             files, config = suffix_strip_files(source, case_root)
         else:
             files, config = generate_rules_files(source, case, case_root)
+        if rewrites and rel in rewrites:
+            files = apply_rewrite(rel, rewrites[rel], files, kept)
         for path, data in sorted(files.items()):
             write(os.path.join(out, *path.split("/")), data)
         for name in CONFIG_FILES:
@@ -461,6 +481,11 @@ def corpus_entry(source, case, rel, config, all_cases):
     does not reproduce the suite's expected output for it, for that reason. The
     expected output stays the upstream one.
 
+    A case listed in its source's `retired` gets the reason in `retired`: its
+    expected output depends only on a detail of aspect-gazelle's Starlark orion API
+    that Orion's AXL API drops, so the harness leaves it out. Its fixture is
+    imported unchanged.
+
     `arguments` mirrors the fixture's arguments.txt as Gazelle's test runner reads
     it: CRLF made LF, the whole text trimmed, one argument per non-empty line.
     """
@@ -499,6 +524,9 @@ def corpus_entry(source, case, rel, config, all_cases):
         tags = sorted(set(tags) | {"reference-skew"})
         entry["reference_skew"] = reason
     entry["tags"] = tags
+    retired = source.get("retired", {}).get(case)
+    if retired:
+        entry["retired"] = retired
     entry["holdout"] = False
     if source["converter"] == "generate_rules" or source.get("expect") == "exit_zero":
         entry["check_stdio"] = False
@@ -518,6 +546,73 @@ def gazelle_versions(case, all_cases):
     return ["v1", "v2"]
 
 
+def load_rewrites(path):
+    """The hand-written files of imported cases, by case (its fixture path below
+    `fixtures/`), from `rewrites.json`.
+
+    Each entry names the case, `files`, the files of the case that are written by
+    hand and kept across imports (paths relative to the case root, as the fixture
+    names them), and `upstream`, the upstream files they stand in for, each with
+    the git blob id of its content at the pinned commit. A missing file is an
+    empty dict.
+    """
+    if not os.path.isfile(path):
+        return {}
+    with open(path) as f:
+        doc = json.load(f)
+    out = {}
+    for entry in doc["rewrites"]:
+        case = entry["case"]
+        if case in out:
+            raise SourceError("%s: %s is listed twice" % (path, case))
+        if not entry["files"]:
+            raise SourceError("%s: %s lists no files" % (path, case))
+        out[case] = entry
+    return out
+
+
+def keep_rewritten(rewrites, fixtures):
+    """Reads every hand-written file `rewrites` lists from the fixture tree, before
+    the import replaces it, as {case: {path: bytes}}."""
+    kept = {}
+    for case, entry in sorted(rewrites.items()):
+        kept[case] = {}
+        for path in entry["files"]:
+            full = os.path.join(fixtures, *case.split("/"), *path.split("/"))
+            if not os.path.isfile(full):
+                raise SourceError("%s: hand-written file %s is missing" % (case, path))
+            with open(full, "rb") as f:
+                kept[case][path] = f.read()
+    return kept
+
+
+def git_blob(data):
+    """The git blob id of `data`, as `git hash-object` computes it."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def apply_rewrite(case, entry, files, kept):
+    """`files` with the upstream files `entry` stands in for left out and its
+    hand-written files added. Fails when an upstream file is gone or changed since
+    the rewrite, or a hand-written file would shadow an upstream file the entry
+    does not name."""
+    files = dict(files)
+    for path, blob in sorted(entry["upstream"].items()):
+        if path not in files:
+            raise SourceError("%s: upstream file %s that the rewrite stands in for is gone" % (case, path))
+        actual = git_blob(files.pop(path))
+        if actual != blob:
+            raise SourceError(
+                "%s: upstream %s changed since it was rewritten (blob %s, rewritten from %s); "
+                "port the change and update %s" % (case, path, actual, blob, os.path.relpath(REWRITES, PARITY_DIR))
+            )
+    for path in entry["files"]:
+        if path in files:
+            raise SourceError("%s: hand-written %s shadows an upstream file the rewrite does not name" % (case, path))
+        files[path] = kept[case][path]
+    return files
+
+
 def write(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
@@ -532,7 +627,7 @@ def write_licenses(manifest, checkouts):
             write(os.path.join(d, "LICENSE." + key), f.read())
 
 
-def write_notice(manifest, report):
+def write_notice(manifest, report, rewrites=None):
     out = [
         "Orion parity fixtures: third-party notices",
         "",
@@ -549,6 +644,17 @@ def write_notice(manifest, report):
         "  expectedStderr.txt and expectedExitCode.txt are taken from each case's",
         "  test.yaml where one exists.",
         "- generate_rules sources: each case directory is nested under its own name.",
+        "",
+        "Some cases of aspect-gazelle's orion and runner suites carry extensions",
+        "written against aspect-gazelle's Starlark orion API. Orion's AXL extension",
+        "API replaces that API, so those extensions are rewritten to it by hand,",
+        "keeping their behaviour, with a MODULE.aspect that declares them. The",
+        "rewritten files are listed under each source as `rewritten`, with the",
+        "upstream files they stand in for; orion/parity/import/rewrites.json records",
+        "them, and the importer keeps them. Expected outputs stay the upstream ones.",
+        "A case whose expected output depends only on a detail of the old API that",
+        "the AXL API drops is listed as `retired`, with the reason; its fixture stays",
+        "as imported and the harness leaves it out.",
         "",
         "The license text of each repository is in licenses/LICENSE.<repo>.",
         "",
@@ -570,6 +676,16 @@ def write_notice(manifest, report):
             out.append("  notes:      " + source["notes"])
         for case, reason in skipped:
             out.append("  skipped:    %s: %s" % (case, reason))
+        for case, reason in sorted(source.get("retired", {}).items()):
+            out.append("  retired:    %s: %s" % (case, reason))
+        prefix = where + "/"
+        for case, entry in sorted((rewrites or {}).items()):
+            if not case.startswith(prefix) or "/" in case[len(prefix):]:
+                continue
+            out.append(
+                "  rewritten:  %s: %s in place of %s"
+                % (case[len(prefix):], ", ".join(entry["files"]), ", ".join(sorted(entry["upstream"])) or "nothing")
+            )
         out.append("")
     out += ["Not imported:", ""]
     for item in manifest.get("not_imported", []):

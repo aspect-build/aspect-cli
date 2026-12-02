@@ -1,8 +1,13 @@
 """The default resolution chain for `orion.Import` placeholders, one function per step over the core's index primitives. A language without a `resolve` callback gets `resolution.resolve_rule`; one with its own calls the steps it keeps, in its own order, with its own steps between them.
 
-Each step takes the `resolve` ctx and the placeholder and returns absolute labels, `[]` when the step resolves the import to nothing (the rule itself provides it), or None when the step does not know the import and the chain goes on."""
+Each step takes the `resolve` ctx and the placeholder and returns absolute labels, `[]` when the step resolves the import to nothing (the rule itself provides it), or None when the step does not know the import and the chain goes on.
+
+What the chain does with an import nothing resolves (`unresolved`) and with a single-valued import several rules provide (`ambiguous`) is the caller's choice: a severity, `"ignore"`, `"info"`, `"warning"`, `"error"` or `"critical"`, the last failing the run, as a callback's `fail()` does. `ambiguous` may also be `"first"`, the default, which takes the first label.
+
+Labels are written as in the rule's package, as Gazelle's `Label.Rel` writes them: one of another repository stays absolute, and so does one written without a repository, such as a `resolve` directive's, when the rule's repository has a name. `main_repo = True` reads a label without a repository as one of the rule's own, as aspect-gazelle's languages do, so it is written relative too."""
 
 load("@orion//orion.axl", "orion")
+load("@orion//labels.axl", "labels")
 load("@orion//paths.axl", "paths")
 
 def _skip(ctx: orion.RuleContext, imp: orion.Import) -> bool:
@@ -46,26 +51,72 @@ def _fallback(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
         return [result]
     return list(result)
 
-def _unresolved(ctx: orion.RuleContext, imp: orion.Import, severity: str = "ignore") -> None:
-    """Step 7: reports an import nothing resolved, as `severity` ("ignore", "info", "warning" or "error"); an optional import is never reported."""
-    if imp.optional or severity == "ignore":
+def _report(ctx: orion.RuleContext, imp: orion.Import, severity: str, message: str) -> None:
+    if severity == "ignore":
         return
-    path = paths.join(ctx.rel, imp.src) if imp.src else None
-    ctx.report(severity, "%s: no rule provides import %r of language %s" % (ctx.label, imp.imp, imp.lang), path = path)
+    if severity == "critical":
+        fail(message)
+    ctx.report(severity, message, path = paths.join(ctx.rel, imp.src) if imp.src else None)
+
+def _unresolved(ctx: orion.RuleContext, imp: orion.Import, severity: str = "ignore") -> None:
+    """Step 7: reports an import nothing resolved, as `severity`; an optional import is never reported."""
+    if imp.optional:
+        return
+    _report(ctx, imp, severity, "%s: no rule provides import %r of language %s" % (ctx.label, imp.imp, imp.lang))
+
+def _ambiguous(ctx: orion.RuleContext, imp: orion.Import, found: list[str], severity: str) -> None:
+    """Reports a single-valued import that several rules provide, as `severity`."""
+    _report(ctx, imp, severity, "%s: import %r of language %s resolves to several rules: %s" % (
+        ctx.label,
+        imp.imp,
+        imp.lang,
+        ", ".join(found),
+    ))
 
 _STEPS = [_override, _index, _offline, _finders, _fallback]
 
-def _resolve_import(ctx: orion.RuleContext, imp: orion.Import, unresolved: str = "ignore") -> list[str]:
-    """The labels the chain resolves `imp` to, written as in the rule's package: the first step that knows the import decides, and gives every label when `imp.multiple`, else at most its first."""
+def _candidates(ctx: orion.RuleContext, imp: orion.Import) -> list[orion.Import]:
+    """The imports the chain tries for `imp`: itself, or for an `ancestor` import, `imp.imp` below the rule's package and each of its ancestors, nearest first, then `imp.imp` alone."""
+    if not imp.ancestor:
+        return [imp]
+    out = []
+    rel = ctx.rel
+    for _ in range(rel.count("/") + 1 if rel else 0):
+        out.append(orion.Import(imp.lang, rel + "/" + imp.imp, optional = imp.optional, src = imp.src))
+        rel = paths.split_dir(rel)
+    out.append(orion.Import(imp.lang, imp.imp, optional = imp.optional, src = imp.src))
+    return out
+
+def _write(ctx: orion.RuleContext, label: str, main_repo: bool) -> str:
+    """`label` as written in the rule's package; with `main_repo`, a label without a repository is one of the rule's own."""
+    if main_repo and label.startswith("//"):
+        own = labels.parse(ctx.label)
+        if own != None and own.repo:
+            label = "@" + own.repo + label
+    return ctx.relative(label)
+
+def _resolve_import(ctx: orion.RuleContext, imp: orion.Import, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False) -> list[str]:
+    """The labels the chain resolves `imp` to, written as in the rule's package: the first step that knows the import decides, and gives every label when `imp.multiple`, else one. An `ancestor` import resolves as the first of its candidates (see `_candidates`) that a step resolves to a label. With several labels for a single import, `ambiguous` decides: `"first"` takes the first, a severity reports them and resolves to nothing."""
     if _skip(ctx, imp):
         return []
-    for step in _STEPS:
-        labels = step(ctx, imp)
-        if labels != None:
-            labels = labels if imp.multiple else labels[:1]
-            return [ctx.relative(l) for l in labels]
-    _unresolved(ctx, imp, unresolved)
-    return []
+    found = None
+    for candidate in _candidates(ctx, imp):
+        for step in _STEPS:
+            known = step(ctx, candidate)
+            if known != None:
+                break
+        if known != None and (known or not imp.ancestor):
+            found = known
+            break
+    if found == None:
+        _unresolved(ctx, imp, unresolved)
+        return []
+    if not imp.multiple and len(found) > 1:
+        if ambiguous != "first":
+            _ambiguous(ctx, imp, found, ambiguous)
+            return []
+        found = found[:1]
+    return [_write(ctx, l, main_repo) for l in found]
 
 def _has_import(value) -> bool:
     if type(value) == "orion.Import":
@@ -76,29 +127,32 @@ def _has_import(value) -> bool:
         return any([_has_import(v) for v in value.values()])
     return False
 
-def _resolve_value(ctx: orion.RuleContext, value, unresolved: str = "ignore"):
-    """`value` with each placeholder replaced: inside a list by all its labels, elsewhere by the first, or None."""
+def _resolve_value(ctx: orion.RuleContext, value, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False):
+    """`value` with each placeholder replaced: inside a list by all its labels, elsewhere by its one label, or None. A `multiple` placeholder outside a list that resolves to several labels is ambiguous, as `_resolve_import` treats a single one."""
     if type(value) == "orion.Import":
-        labels = _resolve_import(ctx, value, unresolved)
-        return labels[0] if labels else None
+        found = _resolve_import(ctx, value, unresolved, ambiguous, main_repo)
+        if len(found) > 1 and ambiguous != "first":
+            _ambiguous(ctx, value, found, ambiguous)
+            return None
+        return found[0] if found else None
     if type(value) in ["list", "tuple"]:
         out = []
         for item in value:
             if type(item) == "orion.Import":
-                out.extend(_resolve_import(ctx, item, unresolved))
+                out.extend(_resolve_import(ctx, item, unresolved, ambiguous, main_repo))
             else:
-                out.append(_resolve_value(ctx, item, unresolved))
+                out.append(_resolve_value(ctx, item, unresolved, ambiguous, main_repo))
         return out
     if type(value) == "dict":
-        return {k: _resolve_value(ctx, v, unresolved) for k, v in value.items()}
+        return {k: _resolve_value(ctx, v, unresolved, ambiguous, main_repo) for k, v in value.items()}
     return value
 
-def _resolve_rule(ctx: orion.RuleContext, rule: orion.Rule, unresolved: str = "ignore") -> None:
+def _resolve_rule(ctx: orion.RuleContext, rule: orion.Rule, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False) -> None:
     """The default `resolve`: sets each attribute that holds a placeholder to its resolved value, which removes it when nothing is left."""
     for key in rule.attrs:
         value = rule.attr(key)
         if _has_import(value):
-            rule.set_attr(key, _resolve_value(ctx, value, unresolved))
+            rule.set_attr(key, _resolve_value(ctx, value, unresolved, ambiguous, main_repo))
 
 resolution = namespace(
     skip = _skip,

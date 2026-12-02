@@ -1,7 +1,8 @@
 //! The `@orion//` library's helpers, `ctx.report`, and the callbacks the
 //! core calls besides `generate`: `fix`, the lifecycle callbacks, and the
 //! resolution chain's `skip`, `find` and `fallback` through
-//! `resolution.resolve_rule`.
+//! `resolution.resolve_rule`, with its ancestor imports and its handling of
+//! unresolved and ambiguous imports.
 
 use std::sync::Arc;
 
@@ -397,4 +398,120 @@ def _resolve(ctx, rule):
             path: Some("me/a.x".into()),
         }]
     );
+}
+
+/// A host whose index knows `a/cfg` and `cfg` once each, and `two` twice.
+struct AncestorHost;
+
+impl Host for AncestorHost {
+    fn override_label(&self, _lang: &str, _imp: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn find(&self, _lang: &str, imp: &str) -> Result<Vec<Found>, String> {
+        let found = |label: &str| Found {
+            label: label.into(),
+            embeds: vec![],
+            self_import: false,
+        };
+        Ok(match imp {
+            "a/cfg" => vec![found("//a:cfg")],
+            "cfg" => vec![found("//:cfg")],
+            "two" => vec![found("//x:one"), found("//x:two")],
+            _ => vec![],
+        })
+    }
+
+    fn relative(&self, label: &str) -> Result<String, String> {
+        Ok(label.to_owned())
+    }
+
+    fn is_self(&self, _label: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+/// Sets each of `attrs` on a rule in `a/b` to `resolve_value(ctx, value,
+/// <kwargs>)`.
+fn resolve_in_a_b(attrs: &str, kwargs: &str) -> Result<crate::ResolveOutput, crate::CallbackError> {
+    let src = language_file(
+        &format!(
+            r#"
+load("@orion//resolve.axl", "resolution")
+
+def _resolve(ctx, rule):
+    for key, value in {attrs}.items():
+        rule.set_attr(key, resolution.resolve_value(ctx, value, {kwargs}))
+"#
+        ),
+        "api = 0, resolve = _resolve",
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
+    let request = RuleRequest {
+        rel: "a/b".into(),
+        label: "//a/b:me".into(),
+        host: HostRef::new(AncestorHost),
+        ..Default::default()
+    };
+    with_worker(|w| w.resolve(&spec, &request))
+}
+
+#[test]
+fn ancestor_imports_resolve_to_the_nearest_candidate() {
+    let out = resolve_in_a_b(
+        r#"{"deps": [orion.Import("lang", "cfg", ancestor = True)], "one": orion.Import("lang", "two")}"#,
+        "",
+    )
+    .unwrap();
+    let s = |v: &str| AttrValue::String(v.into());
+    assert_eq!(
+        out.attrs,
+        vec![("deps".into(), AttrValue::List(vec![s("//a:cfg")])), ("one".into(), s("//x:one"))]
+    );
+}
+
+#[test]
+fn ambiguous_imports_are_reported_at_the_severity_asked_for() {
+    let out = resolve_in_a_b(
+        r#"{"deps": [orion.Import("lang", "two")], "one": orion.Import("lang", "two", multiple = True)}"#,
+        r#"ambiguous = "error""#,
+    )
+    .unwrap();
+    assert_eq!(
+        out.attrs,
+        vec![("deps".into(), AttrValue::List(vec![])), ("one".into(), AttrValue::None)]
+    );
+    let messages: Vec<&str> = out
+        .messages
+        .iter()
+        .map(|m| match m {
+            Message::Report { message, .. } => message.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "//a/b:me: import \"two\" of language lang resolves to several rules: //x:one, //x:two";
+            2
+        ]
+    );
+}
+
+#[test]
+fn critical_imports_fail_the_callback() {
+    let err = resolve_in_a_b(r#"{"deps": [orion.Import("lang", "gone")]}"#, r#"unresolved = "critical""#).unwrap_err();
+    assert!(
+        err.message.contains("no rule provides import \"gone\" of language lang"),
+        "{}",
+        err.message
+    );
+    let err = resolve_in_a_b(r#"{"deps": [orion.Import("lang", "two")]}"#, r#"ambiguous = "critical""#).unwrap_err();
+    assert!(err.message.contains("resolves to several rules"), "{}", err.message);
+    let optional = resolve_in_a_b(
+        r#"{"deps": [orion.Import("lang", "gone", optional = True)]}"#,
+        r#"unresolved = "critical""#,
+    );
+    assert!(optional.is_ok());
 }

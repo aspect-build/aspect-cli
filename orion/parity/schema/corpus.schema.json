@@ -43,7 +43,12 @@
         "tags": {"type": "array", "items": {"type": "string"}},
         "holdout": {"type": "boolean", "default": false},
         "check_stdio": {"type": "boolean", "default": true},
-        "reference_skew": {"type": "string", "minLength": 1, "description": "Why the reference binary pinned in orion/parity/reference/versions.json does not reproduce the expected output; the case is also tagged reference-skew."}
+        "retired": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Why the case no longer runs: its expected output depends only on a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops. The importer writes it from sources.json; the harness leaves the case out."
+    },
+    "reference_skew": {"type": "string", "minLength": 1, "description": "Why the reference binary pinned in orion/parity/reference/versions.json does not reproduce the expected output; the case is also tagged reference-skew."}
       }
     }
   }

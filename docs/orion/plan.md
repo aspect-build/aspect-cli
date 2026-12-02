@@ -282,14 +282,26 @@ goes on:
    directory (`ctx.finders`), less self-imports;
 6. `resolution.fallback`: the language's `fallback` callback;
 7. `resolution.unresolved(ctx, imp, severity)`: reports what nothing resolved as
-   `"ignore"` (the default chain's choice), `"info"`, `"warning"` or `"error"`;
-   an optional import is never reported.
+   `"ignore"` (the default chain's choice), `"info"`, `"warning"`, `"error"` or
+   `"critical"`, which fails the run as a callback's `fail()` does; an optional
+   import is never reported.
 
-`resolution.resolve_import(ctx, imp, unresolved = "ignore")` runs the chain for one
-placeholder and writes the labels as in the rule's package; `resolve_value` replaces
-the placeholders of an attribute value (inside a list by every label, elsewhere by
-the first); `resolve_rule(ctx, rule, unresolved = "ignore")` is the `resolve` of a
-language without one, and the core calls it only for rules holding placeholders.
+`resolution.resolve_import(ctx, imp, unresolved = "ignore", ambiguous = "first")`
+runs the chain for one placeholder and writes the labels as in the rule's package.
+A `multiple` placeholder takes every label of the step that knows it; a single one
+takes one, and when that step gives several, `ambiguous` decides: `"first"` (the
+default chain's choice) takes the first, a severity reports them and resolves to
+nothing. An `ancestor` placeholder tries `<package>/<imp>` for the rule's package
+and each of its ancestors, nearest first, then `<imp>` alone, and resolves as the
+first candidate a step resolves to a label; `orion.Import` refuses `ancestor`
+together with `multiple`. `resolve_value` replaces the placeholders of an attribute
+value (inside a list by every label, elsewhere by its one label, a `multiple`
+placeholder there resolving to several labels being ambiguous);
+`resolve_rule(ctx, rule, unresolved = "ignore", ambiguous = "first")` is the
+`resolve` of a language without one, and the core calls it only for rules holding
+placeholders. A language that fails its run on an import nothing or several rules
+provide, as aspect-gazelle's orion does, resolves with
+`resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical")`.
 A language that needs full control supplies `resolve`, and can still call the
 library's steps it wants to keep; placeholders left in what its `resolve` sets are
 replaced by `resolve_value`.
@@ -655,7 +667,7 @@ go = orion.language(
   (`all`, `lazy` or `none`) and `ctx.repo_root` (the root's absolute path).
 - Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
   the callback returns is what the directory's other callbacks and its subdirectories
-  see.
+  see. Every other callback gets it frozen, so a write there fails the callback.
 
 **Views of BUILD files**
 
@@ -737,8 +749,13 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
 - Emits:
   - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {})`.
     - `name` may be empty, for a rule without one, such as `package`.
-    - `kind` is one of the language's kinds, or a generic kind of the core (`alias`,
-      `filegroup`), which Gazelle's languages emit without declaring.
+    - `kind` is one of the language's kinds, a kind another language of the run
+      declares, merged and loaded as that language declares it (as a Gazelle
+      language may generate any kind of the binary), or a generic kind of the core
+      (`alias`, `filegroup`), which Gazelle's languages emit without declaring. The
+      emitting language resolves the rule. It is indexed by its `provides`, or
+      without them through the `imports` hook of the language that declares its
+      kind, as Gazelle indexes a rule by its kind.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
       `orion.Expr` values, `orion.Import(...)` placeholders, `orion.Select(branches)`
       (a `select`; `+` concatenates it with lists and other selects, written as
@@ -875,8 +892,7 @@ generator's name and meaning: the directive is then read under `# gazelle:` as w
 error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
 **Not implemented yet** in API version 0: offline index files (`resolution.offline`
-knows nothing yet), and
-the `ancestor` flag of `orion.Import`, which no step reads. Nor does a `resolve`
+knows nothing yet). Nor does a `resolve`
 ctx say whether indexing is on, so the bzl extension cannot take skylib's
 `-index=false` path, which guesses each loaded file's label instead of finding it in
 the index. Extensions have no
@@ -923,6 +939,10 @@ file relative to the repository root. The stages are in Pipeline.
 - Used in attribute values. The default chain replaces it with labels as written in
   the rule's package.
 - Self-imports are dropped.
+- `optional` leaves an import nothing provides unreported, `multiple` takes every
+  rule that provides it, and `ancestor` the nearest of `imp` below the rule's
+  package and its ancestors (see Index and resolve); `multiple` and `ancestor`
+  exclude each other.
 
 `orion.Symbol(lang, imp)`
 
@@ -953,7 +973,20 @@ The orion and runner fixtures (`aspect-gazelle-orion`, `aspect-gazelle-runner`) 
 behaviour tests: their extension `.axl` files are rewritten to the AXL API, and their
 expected BUILD output still comes from the reference. A case whose expected output
 depends only on a detail of the old API that the new design drops is retired with a
-recorded reason, rather than bending the API to match it. Byte parity still holds for
+recorded reason, rather than bending the API to match it.
+
+- Each rewritten case declares its extensions in a `MODULE.aspect` beside them, as a
+  repository's root module does; the harness runs them for the case's `orion`
+  language, after its other languages.
+- `orion/parity/import/rewrites.json` lists each case's hand-written files and the
+  upstream files they stand in for, with each upstream file's git blob id. The
+  importer keeps the hand-written files, leaves out the upstream ones, and fails
+  when an upstream file changed since its rewrite; `fixtures/NOTICE` lists them.
+- A retired case is listed with its reason under `retired` in `sources.json`; the
+  importer copies the reason into the case's corpus entry, and the harness leaves
+  the case out. Its fixture stays as imported.
+- Migrating extensions and repositories is described in
+  [`migrating-from-aspect-gazelle.md`](migrating-from-aspect-gazelle.md). Byte parity still holds for
 every Go-implemented reference language (Gazelle's, rules_python's, skylib's,
 gazelle_cc's, and aspect-gazelle's JS and Kotlin).
 
@@ -975,7 +1008,9 @@ How the runner works:
 - It runs each case with the Orion languages the case names that exist, plus
   `visibility` for Gazelle v2 cases, as v2's `gazelle_binary` always includes it.
   Gazelle's own test languages (`internal/language/`) are ported to AXL in
-  `orion/parity/languages/`.
+  `orion/parity/languages/`. For a case's `orion` language, aspect-gazelle's host
+  for extensions in `ORION_EXTENSIONS_DIR`, it runs the languages the
+  `MODULE.aspect` in that directory declares.
 - It runs the engine in-process, with no subprocess and no Bazel, so tier-1 cases take
   milliseconds each.
 - Gazelle's Go and proto testdata compare each directory's generated rules alone with
@@ -1001,7 +1036,8 @@ How the runner works:
 - reference id;
 - arguments;
 - tags;
-- `holdout`.
+- `holdout`;
+- `retired`: why a case no longer runs (see Relationship to aspect-gazelle's orion).
 
 **Tier 1: ported fixtures.**
 

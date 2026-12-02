@@ -364,6 +364,7 @@ mod tests {
             root: Path::new("/nonexistent"),
             arguments,
             env,
+            module: None,
             languages,
             reference,
             reference_skew: None,

@@ -13,6 +13,11 @@
 //! A case with a recorded reference skew keeps to its own languages, as the
 //! test binary that wrote its expected output had no others.
 //!
+//! A case that enables `orion`, aspect-gazelle's host for extensions loaded
+//! from `ORION_EXTENSIONS_DIR`, runs after its other languages the ones its
+//! `MODULE.aspect` declares with `use_orion_language`, files relative to that
+//! directory, as a repository's root module declares them for `aspect orion`.
+//!
 //! Arguments are read as Gazelle's flag parser reads them: an optional
 //! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,
 //! `-name=value` or `-name value`, booleans needing `=` for a value) up to
@@ -155,12 +160,9 @@ impl OrionEngine {
         }
     }
 
-    /// The languages Orion has of `names`, in that order, loaded once.
-    fn languages(&self, names: &[String]) -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
-        if let Some(l) = self.loaded.lock().unwrap().get(names) {
-            return Ok(l.clone());
-        }
-        let refs: Vec<ExtensionRef> = names
+    /// The extension files of the languages Orion has of `names`, in that order.
+    fn refs(&self, names: &[String]) -> Vec<ExtensionRef> {
+        names
             .iter()
             .filter_map(|n| LANGUAGES.iter().find(|(l, ..)| l == n))
             .map(|(_, root, file, symbol)| ExtensionRef {
@@ -169,20 +171,82 @@ impl OrionEngine {
                 file: PathBuf::from(file),
                 symbols: vec![(*symbol).to_owned()],
             })
-            .collect();
-        let specs = Arc::new(
-            orion_axl::load(&refs)?
-                .languages
-                .into_iter()
-                .map(|l| l.spec)
-                .collect::<Vec<_>>(),
-        );
+            .collect()
+    }
+
+    /// The languages Orion has of `names`, in that order, then those `module`
+    /// declares. Languages of `names` alone are loaded once; a case's own
+    /// module is loaded with them on every run, so a language it declares
+    /// under a name another one has fails the case.
+    fn languages(&self, names: &[String], module: Option<&CaseModule>) -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
+        let load = |refs: &[ExtensionRef]| -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
+            Ok(Arc::new(orion_axl::load(refs)?.languages.into_iter().map(|l| l.spec).collect()))
+        };
+        if let Some(module) = module {
+            let mut refs = self.refs(names);
+            refs.extend(module.refs.iter().cloned());
+            return load(&refs);
+        }
+        if let Some(l) = self.loaded.lock().unwrap().get(names) {
+            return Ok(l.clone());
+        }
+        let specs = load(&self.refs(names))?;
         self.loaded
             .lock()
             .unwrap()
             .insert(names.to_vec(), specs.clone());
         Ok(specs)
     }
+}
+
+/// The case language that stands for the extensions a case carries in its own
+/// tree, as aspect-gazelle's `orion` language loads them from
+/// `ORION_EXTENSIONS_DIR`.
+const CASE_EXTENSIONS: &str = "orion";
+
+/// The extensions a case carries: the `use_orion_language` declarations of its
+/// `MODULE.aspect` (see [`crate::fixture::MODULE`]), files relative to the
+/// directory its `ORION_EXTENSIONS_DIR` names, as a repository's root module
+/// declares its languages.
+struct CaseModule {
+    refs: Vec<ExtensionRef>,
+}
+
+/// The module of the case `input`, or None when the case does not enable
+/// [`CASE_EXTENSIONS`] or has no `MODULE.aspect`.
+fn case_module(input: &EngineInput<'_>) -> anyhow::Result<Option<CaseModule>> {
+    if !input.languages.iter().any(|l| l == CASE_EXTENSIONS) {
+        return Ok(None);
+    }
+    let Some(text) = input.module else {
+        return Ok(None);
+    };
+    let dir = input.root.join(input.env.get("ORION_EXTENSIONS_DIR").map_or(".", String::as_str));
+    let parsed = bazel_starlark::parse("MODULE.aspect", text).map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
+    let mut refs = Vec::new();
+    for call in parsed.file.calls() {
+        if call.function_name().as_deref() != Some("use_orion_language") {
+            continue;
+        }
+        let args: Vec<String> = call
+            .positional()
+            .map(|e| {
+                e.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("MODULE.aspect: use_orion_language takes string arguments"))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        let Some((file, symbols)) = args.split_first().filter(|(_, s)| !s.is_empty()) else {
+            anyhow::bail!("MODULE.aspect: use_orion_language names a file and at least one language");
+        };
+        refs.push(ExtensionRef {
+            module: "root".to_owned(),
+            root: dir.clone(),
+            file: PathBuf::from(file),
+            symbols: symbols.to_vec(),
+        });
+    }
+    Ok(Some(CaseModule { refs }))
 }
 
 /// Why a case's arguments cannot run.
@@ -343,7 +407,7 @@ impl Engine for OrionEngine {
                 }
             }
         }
-        let specs = match self.languages(&names) {
+        let specs = match case_module(input).and_then(|m| self.languages(&names, m.as_ref())) {
             Ok(s) => s,
             Err(e) => return failure(format!("{e:#}")),
         };
@@ -405,6 +469,7 @@ mod tests {
             arguments: &args,
             env: &env,
             languages: &[],
+            module: None,
             reference,
             reference_skew: None,
             oracle: Oracle::Tree,

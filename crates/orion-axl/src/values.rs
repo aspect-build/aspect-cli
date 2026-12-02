@@ -133,9 +133,10 @@ pub enum SourceMatcher {
     /// Files with exactly one of these base names.
     #[display("orion.match.files(...)")]
     Files(Vec<String>),
-    /// Files whose path relative to the directory matches one of these globs.
+    /// Files whose path relative to the directory matches one of `patterns`
+    /// and none of `exclude`.
     #[display("orion.match.globs(...)")]
-    Globs(Vec<String>),
+    Globs { patterns: Vec<String>, exclude: Vec<String> },
 }
 
 starlark_simple_value!(SourceMatcher);

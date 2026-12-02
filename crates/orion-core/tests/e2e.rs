@@ -248,6 +248,36 @@ lang = orion.language(
     }
 }
 
+#[test]
+fn source_groups_skip_build_files_and_glob_excludes() {
+    let (_dir, specs) = inline_language(
+        r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    all = [s.path for s in ctx.sources.all]
+    if all:
+        ctx.targets.add("filegroup", "all", attrs = {"srcs": all})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    sources = {"all": orion.match.globs("**/*", exclude = ["**/*.gen"])},
+    generate = _generate,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("myrepo");
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("BUILD.bazel", ""), ("a.txt", ""), ("b.gen", "")],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let build = std::fs::read_to_string(root.join("BUILD.bazel")).unwrap();
+    assert!(build.contains("srcs = [\n        \"WORKSPACE\",\n        \"a.txt\",\n    ]"), "{build}");
+}
+
 fn filegroup() -> Vec<LanguageSpec> {
     repo_languages(&[("parity/languages", "test_filegroup.axl", "test_filegroup")])
 }

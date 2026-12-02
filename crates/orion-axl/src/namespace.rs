@@ -209,6 +209,9 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     }
 
     /// A placeholder for the labels that provide `imp` in language `lang`.
+    /// `multiple` takes every rule that provides it; `ancestor` the nearest of
+    /// `imp` below the rule's package and each of its ancestors, then `imp`
+    /// alone, so the two exclude each other.
     #[allow(non_snake_case)]
     #[starlark(as_type = Import)]
     fn Import(
@@ -219,6 +222,9 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] ancestor: bool,
         #[starlark(require = named, default = NoneOr::None)] src: NoneOr<String>,
     ) -> anyhow::Result<Import> {
+        if multiple && ancestor {
+            anyhow::bail!("orion.Import({lang:?}, {imp:?}): multiple and ancestor exclude each other");
+        }
         Ok(Import {
             lang,
             imp,
@@ -424,14 +430,22 @@ fn match_members(builder: &mut GlobalsBuilder) {
         Ok(SourceMatcher::Files(names))
     }
 
-    /// Files whose path relative to the directory matches one of `patterns`.
+    /// Files whose path relative to the directory matches one of `patterns`
+    /// and none of `exclude`, doublestar globs as `orion.glob` matches them.
+    /// A malformed pattern fails where the extension declares it.
     fn globs(
         #[starlark(args)] patterns: UnpackListOrTuple<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
     ) -> anyhow::Result<SourceMatcher> {
-        Ok(SourceMatcher::Globs(non_empty_args(
-            "orion.match.globs",
+        let patterns = non_empty_args("orion.match.globs", patterns)?;
+        for p in patterns.iter().chain(&exclude.items) {
+            orion_extract::glob::validate(p)
+                .map_err(|e| anyhow::anyhow!("orion.match.globs: {p:?} is not a valid glob: {e}"))?;
+        }
+        Ok(SourceMatcher::Globs {
             patterns,
-        )?))
+            exclude: exclude.items,
+        })
     }
 }
 
