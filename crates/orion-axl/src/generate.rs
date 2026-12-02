@@ -14,7 +14,7 @@
 //! - A worker's heap keeps everything its calls allocated until the worker
 //!   ends, since Starlark collects garbage only between module-level
 //!   statements, never during a function call. Give a worker a bounded batch
-//!   of calls (a few hundred directories), not a whole run.
+//!   of calls (a few directories), not a whole run.
 //! - `print()` and `ctx.report` are captured per call, in order, and returned
 //!   with the result (see [`crate::report`]), so output never interleaves
 //!   between threads and the core can order it.

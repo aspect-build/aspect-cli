@@ -12,8 +12,11 @@ use std::sync::{Condvar, Mutex, OnceLock};
 
 use orion_axl::{Worker, with_worker};
 
-/// Jobs one worker serves before it is replaced.
-pub const BATCH: usize = 128;
+/// Jobs one worker serves before it is replaced. A job is a directory, whose
+/// callbacks can allocate megabytes that only the worker's end frees, so a
+/// small batch bounds the run's peak memory; creating a worker costs
+/// microseconds.
+pub const BATCH: usize = 4;
 
 struct State {
     ready: Vec<usize>,
