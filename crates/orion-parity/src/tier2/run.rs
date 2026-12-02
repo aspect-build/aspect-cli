@@ -5,15 +5,22 @@
 //! BUILD file in the tree equals the expected one byte for byte: the checked-in
 //! file, or the baseline patch's. Results use the tier-1 result format
 //! ([`crate::runner::Results`]), with the repository id as the suite, so the
-//! top-level `groups` reads them. A held-out repository's cases report only
-//! pass or fail: no mismatches and no directives.
+//! top-level `groups` reads them. A held-out repository's cases are judged like
+//! every other; as in tier 1, the agent loop counts them in a brief and names
+//! none of them.
+//!
+//! With a keep directory, every case that ran also leaves its output under
+//! `<keep>/<case id>/`, in the tier-1 layout ([`crate::runner`]): `expected/` and
+//! `actual/` hold the BUILD files a mismatch names, and `stdout.txt`,
+//! `stderr.txt` and `exit_code.txt` what the engine reported.
 //!
 //! The scoreboard is `tier2/scoreboard.json`, held by the same ratchet as tier 1.
 //! A case that cannot run (an unsettled case, a stale recipe, a missing
 //! checkout) is an `error` result.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -29,16 +36,25 @@ use crate::repos::Repos;
 use crate::runner::{CaseResult, Results, Status};
 use crate::scoreboard::{self, Scoreboard};
 
-#[allow(clippy::too_many_arguments)]
+/// What `tier2 run` does besides scoring the selection.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub engine: String,
+    /// Record the results in `tier2/scoreboard.json`.
+    pub update_scoreboard: bool,
+    /// Where to keep each case's output.
+    pub keep_output: Option<PathBuf>,
+}
+
 pub fn command(
     parity_dir: &Path,
     results_path: &Path,
     repos: &Repos,
     sel: &Selection,
     jobs: usize,
-    engine_name: &str,
-    update_scoreboard: bool,
+    opts: &Options,
 ) -> Result<ExitCode> {
+    let (engine_name, update_scoreboard) = (opts.engine.as_str(), opts.update_scoreboard);
     let start = Instant::now();
     let dir = tier2_dir(parity_dir);
     let manifest = Manifest::load(&dir.join("cases.json"))?;
@@ -49,7 +65,6 @@ pub fn command(
 
     struct Repo<'a> {
         rc: &'a RepoCases,
-        holdout: bool,
         tree: Result<RepoTree>,
     }
     let mut loaded = Vec::new();
@@ -75,11 +90,7 @@ pub fn command(
                 rc.repo_config,
             )
         })();
-        loaded.push(Repo {
-            rc,
-            holdout: repo.holdout,
-            tree,
-        });
+        loaded.push(Repo { rc, tree });
     }
     let work: Vec<(usize, usize)> = loaded
         .iter()
@@ -88,18 +99,14 @@ pub fn command(
         .collect();
     let mut cases = super::parallel(&work, jobs, |&(r, c)| {
         let repo = &loaded[r];
-        let mut res = run_case(
+        run_case(
             engine.as_ref(),
             parity_dir,
             repo.rc,
             repo.tree.as_ref(),
             &repo.rc.cases[c],
-        );
-        if repo.holdout {
-            res.mismatches.clear();
-            res.directives.clear();
-        }
-        res
+            opts.keep_output.as_deref(),
+        )
     });
     cases.sort_by(|a, b| a.id.cmp(&b.id));
     let results = Results {
@@ -180,6 +187,7 @@ fn run_case(
     rc: &RepoCases,
     tree: Result<&RepoTree, &anyhow::Error>,
     cr: &CaseRecipe,
+    keep: Option<&Path>,
 ) -> CaseResult {
     let start = Instant::now();
     let mut result = CaseResult {
@@ -233,6 +241,10 @@ fn run_case(
         };
         let got = super::tree::build_files(&m.root)?;
         result.mismatches = case::compare(&want, &got, cr.exit_code, out.exit_code);
+        if let Some(keep) = keep {
+            keep_output(&keep.join(&cr.id), &result.mismatches, &want, &got, &out)
+                .with_context(|| format!("keeping the output under {}", keep.display()))?;
+        }
         result.status = if result.mismatches.is_empty() {
             Status::Pass
         } else {
@@ -246,6 +258,41 @@ fn run_case(
     }
     result.millis = start.elapsed().as_millis() as u64;
     result
+}
+
+/// Writes one case's output under `dest`, replacing what was there: the
+/// expected and actual versions of every BUILD file a mismatch names, and what
+/// the engine reported.
+fn keep_output(
+    dest: &Path,
+    mismatches: &[crate::compare::Mismatch],
+    want: &super::patch::Files,
+    got: &super::patch::Files,
+    out: &crate::engine::EngineOutput,
+) -> Result<()> {
+    if dest.exists() {
+        fs::remove_dir_all(dest)?;
+    }
+    let write = |rel: &str, content: &[u8]| -> Result<()> {
+        let path = dest.join(rel);
+        fs::create_dir_all(path.parent().expect("below dest"))?;
+        fs::write(&path, content).with_context(|| format!("writing {}", path.display()))
+    };
+    let paths: BTreeSet<&str> = mismatches
+        .iter()
+        .filter_map(|m| m.path.as_deref())
+        .collect();
+    for path in paths {
+        if let Some(c) = want.get(path) {
+            write(&format!("expected/{path}"), c)?;
+        }
+        if let Some(c) = got.get(path) {
+            write(&format!("actual/{path}"), c)?;
+        }
+    }
+    write("stdout.txt", out.stdout.as_bytes())?;
+    write("stderr.txt", out.stderr.as_bytes())?;
+    write("exit_code.txt", format!("{}\n", out.exit_code).as_bytes())
 }
 
 pub fn ratchet(parity_dir: &Path, results_path: &Path) -> Result<ExitCode> {

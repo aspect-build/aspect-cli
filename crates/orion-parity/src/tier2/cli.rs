@@ -4,7 +4,7 @@
 //! orion-parity tier2 fetch  [SELECTION]
 //! orion-parity tier2 cases  [SELECTION] [--full]
 //! orion-parity tier2 settle [SELECTION] [--resettle] [--dry-run] [--no-inputs] [--report FILE]
-//! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard]
+//! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard] [--keep-output DIR]
 //! orion-parity tier2 ratchet
 //! ```
 //!
@@ -103,6 +103,9 @@ pub enum Command {
         /// fails.
         #[arg(long)]
         update_scoreboard: bool,
+        /// Write each case's expected and actual BUILD files under this directory.
+        #[arg(long)]
+        keep_output: Option<PathBuf>,
     },
     /// Fail if a case tier2/scoreboard.json records as passing did not pass in the
     /// last run, or if an unfiltered run and the scoreboard disagree on the cases.
@@ -144,14 +147,18 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
             sel,
             engine,
             update_scoreboard,
+            keep_output,
         } => super::run::command(
             parity_dir,
             results,
             &repos,
             &sel.selection(),
             sel.jobs(),
-            &engine,
-            update_scoreboard,
+            &super::run::Options {
+                engine,
+                update_scoreboard,
+                keep_output,
+            },
         ),
         Command::Ratchet => super::run::ratchet(parity_dir, results),
     }

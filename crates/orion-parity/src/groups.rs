@@ -122,16 +122,22 @@ pub fn group_id(dims: &[Dim], signature: &[String]) -> String {
 /// Fills each group's `tiers` and `holdout` from `corpus`. Members the corpus
 /// does not list are left out of both.
 pub fn annotate(groups: &mut [Group], corpus: &Corpus) {
-    let cases: BTreeMap<&str, (u8, bool)> = corpus
+    let cases: BTreeMap<String, (u8, bool)> = corpus
         .cases
         .iter()
-        .map(|c| (c.id.as_str(), (c.tier, c.holdout)))
+        .map(|c| (c.id.clone(), (c.tier, c.holdout)))
         .collect();
+    annotate_with(groups, &cases);
+}
+
+/// Fills each group's `tiers` and `holdout` from `cases`, case id to tier and
+/// whether it is held out. Members `cases` does not list are left out of both.
+pub fn annotate_with(groups: &mut [Group], cases: &BTreeMap<String, (u8, bool)>) {
     for g in groups {
         let mut tiers = BTreeSet::new();
         g.holdout.clear();
         for m in &g.members {
-            if let Some(&(tier, holdout)) = cases.get(m.as_str()) {
+            if let Some(&(tier, holdout)) = cases.get(m) {
                 tiers.insert(tier);
                 if holdout {
                     g.holdout.push(m.clone());

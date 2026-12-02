@@ -154,7 +154,15 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let results = Results::load(&results_path)?;
             let mut ranked = groups::group(&results.cases, &dims);
             let corpus = Corpus::load(&cli.parity_dir.join("corpus.json"))?;
-            groups::annotate(&mut ranked, &corpus);
+            let mut meta: BTreeMap<String, (u8, bool)> = corpus
+                .cases
+                .iter()
+                .map(|c| (c.id.clone(), (c.tier, c.holdout)))
+                .collect();
+            if let Some(repos) = Repos::load_if_present(&cli.parity_dir.join("repos.json"))? {
+                meta.extend(tier2::case_meta(&cli.parity_dir, &repos)?);
+            }
+            groups::annotate_with(&mut ranked, &meta);
             if limit > 0 {
                 ranked.truncate(limit);
             }

@@ -57,6 +57,27 @@ use anyhow::{Result, bail};
 
 use crate::repos::Repo;
 
+/// Every tier-2 case in `tier2/cases.json`, by id: its tier (2) and whether its
+/// repository is held out in `repos`. Empty when there is no manifest.
+pub fn case_meta(
+    parity_dir: &Path,
+    repos: &crate::repos::Repos,
+) -> Result<std::collections::BTreeMap<String, (u8, bool)>> {
+    let path = tier2_dir(parity_dir).join("cases.json");
+    if !path.exists() {
+        return Ok(Default::default());
+    }
+    let manifest = manifest::Manifest::load(&path)?;
+    let mut out = std::collections::BTreeMap::new();
+    for rc in &manifest.repos {
+        let holdout = repos.repos.iter().any(|r| r.id == rc.id && r.holdout);
+        for c in &rc.cases {
+            out.insert(c.id.clone(), (2, holdout));
+        }
+    }
+    Ok(out)
+}
+
 /// `orion/parity/tier2`.
 pub fn tier2_dir(parity_dir: &Path) -> PathBuf {
     parity_dir.join("tier2")
