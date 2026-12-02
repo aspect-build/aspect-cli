@@ -10,12 +10,13 @@ git-root-relative.
 `oid` names the file's content as `git add` would store it. For a tracked file
 git's stat check finds unchanged it comes straight from the index, so listing
 a large repository reads no file content. Every other file is hashed with
-`git hash-object`: modified, conflicted and untracked files, and skip-worktree
-or assume-unchanged entries, which git never checks against the work tree. A
-file that is gone by the time it is hashed is left out. Equal content always
-gives an equal `oid`, whether the file is committed, staged, modified or
-untracked, which makes it a content key a cache can share across all of those
-states.
+`git hash-object`: modified, conflicted and untracked files, skip-worktree
+or assume-unchanged entries, which git never checks against the work tree,
+and a path the index holds as a symlink or submodule that is now a regular
+file. A file that is gone by the time it is hashed is left out. Equal content
+always gives an equal `oid`, whether the file is committed, staged, modified
+or untracked, which makes it a content key a cache can share across all of
+those states.
 
 Both sources give the oid of git's normalized content, after the clean filters
 and end-of-line conversion `.gitattributes` selects, not of the bytes on disk:
@@ -43,8 +44,10 @@ GENERATED_ATTRIBUTES = [
     "gitlab-generated",
 ]
 
-# Index modes that are not regular files: a gitlink (submodule) and a symlink.
-_SKIPPED_MODES = ["160000", "120000"]
+# Index modes of a regular file. A symlink (`120000`) or gitlink (`160000`)
+# entry's oid is never a file's content, even once the path on disk has
+# become a regular file.
+_REGULAR_MODES = ["100644", "100755"]
 
 File = record(
     # Git-root-relative path.
@@ -59,9 +62,10 @@ StageEntry = record(
     # True when the path has unmerged stages, so its index oid is not the
     # content on disk.
     conflicted = bool,
-    # True for a skip-worktree or assume-unchanged entry: git never compares
-    # it with the work tree, so `--modified` never lists it even when the
-    # file changed or is gone.
+    # True when the index oid can't stand for the file on disk: a
+    # skip-worktree or assume-unchanged entry, which git never compares with
+    # the work tree, so `--modified` never lists it even when the file
+    # changed or is gone; or a symlink or submodule entry.
     unchecked = bool,
 )
 
@@ -79,9 +83,9 @@ def parse_listing(out: str | None) -> tuple:
     lowercased when the entry is assume-unchanged. An untracked path is
     tagged `?` and has no stage fields.
 
-    `staged` holds the index entries in order, without submodules and
-    symlinks, a conflicted path's several stages collapsed to one entry
-    marked `conflicted`. `untracked` and `modified` are paths.
+    `staged` holds the index entries in order, a conflicted path's several
+    stages collapsed to one entry marked `conflicted`. `untracked` and
+    `modified` are paths.
     """
     entries = {}
     order = []
@@ -97,16 +101,16 @@ def parse_listing(out: str | None) -> tuple:
             modified.append(path)
             continue
         parts = meta.split(" ")
-        if not path or len(parts) != 4 or parts[1] in _SKIPPED_MODES:
+        if not path or len(parts) != 4:
             continue
-        _, _, oid, stage = parts
+        _, mode, oid, stage = parts
         if path in entries:
             entries[path]["conflicted"] = True
             continue
         entries[path] = {
             "oid": oid,
             "conflicted": stage != "0",
-            "unchecked": tag == "S" or tag.islower(),
+            "unchecked": tag == "S" or tag.islower() or mode not in _REGULAR_MODES,
         }
         order.append(path)
     staged = [

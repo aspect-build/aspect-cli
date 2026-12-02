@@ -69,7 +69,9 @@ def _test_parse_listing(_ctx):
     got = [(e.path, e.oid[:1], e.conflicted, e.unchecked) for e in staged]
     _eq("staged", got, [
         ("a.bzl", "1", False, False),
+        ("third_party/sub", "2", False, True),
         ("conflict.bzl", "3", True, False),
+        ("link", "5", False, True),
         ("with space.sh", "6", False, False),
         ("skip.bzl", "7", False, True),
         ("assumed.bzl", "8", False, True),
@@ -222,6 +224,13 @@ def _test_index(ctx):
     _sh(ctx, root, ["ln", "-s", "pkg", "dir_link"])
     _sh(ctx, root, ["mkfifo", "fifo"])
 
+    # Tracked symlinks: one still a link, one now a regular file.
+    _sh(ctx, root, ["ln", "-s", "tracked.bzl", "tracked_link"])
+    _sh(ctx, root, ["ln", "-s", "tracked.bzl", "link_now_file.bzl"])
+    _git(ctx, root, ["add", "--", "tracked_link", "link_now_file.bzl"])
+    ctx.std.fs.remove_file(root + "/link_now_file.bzl")
+    ctx.std.fs.write(root + "/link_now_file.bzl", "a file\n")
+
     got = git_files.index(ctx, root, root)
     if got == None:
         fail("git_files.index returned None")
@@ -237,6 +246,7 @@ def _test_index(ctx):
             "edited.bzl",
             "intent.bzl",
             "kept_gen.bzl",
+            "link_now_file.bzl",
             "new\nline.bzl",
             "pkg/inner.bzl",
             "replaced",
