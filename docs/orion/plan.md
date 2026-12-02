@@ -972,6 +972,31 @@ The loop's first long run:
 
 **Exit:** 100% of those suites pass, or are parked with an analysis.
 
+## A first-class `aspect buildifier` task
+
+Today `aspect buildifier` in this repo is a `format.alias` in `.aspect/config.axl` that
+builds and runs upstream buildifier (`@buildifier_prebuilt//buildifier`) through the
+format task. It becomes a builtin task that formats in-process with `bazel-starlark`:
+
+- **No Bazel build and no Go binary.** It needs no `formatter_target` and starts in
+  milliseconds; it walks the tree itself, so `--scope=all` covers every Starlark file
+  type, including `*.axl`, `*.MODULE.bazel`, `BUCK` and `Tiltfile`.
+- **Profiles.** By default it formats with the latest synced buildifier release's
+  profile, `.axl` files with the AXL profile, and a repo can pin or override a profile
+  in its config.
+- **The format task's surface.** `--scope=changed` by default and `--scope=all`,
+  check and fix modes, diffs and patches, CI status surfaces and repro/fix commands,
+  through the reporting the format task already has (shared as a lib, not copied).
+- **Lint is a separate step.** Buildifier's lint warnings and `--lint=fix` live in
+  buildtools' `warn` package, which the formatter port leaves out. Porting it, with
+  its warning categories as AXL policy like the formatting tables, follows the
+  formatting-only task; until then the task says lint is not available rather than
+  silently skipping it.
+- **Parity check.** The task's output on this repo and on the formatter corpus must
+  equal upstream buildifier at the release its default profile tracks.
+
+This depends on the formatter profiles work and is independent of Orion's languages.
+
 ## Risks
 
 - **Buildifier parity breadth.** The rewrite pass has many special cases. The oracle
