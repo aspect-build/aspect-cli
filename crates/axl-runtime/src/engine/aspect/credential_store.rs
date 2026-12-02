@@ -32,6 +32,16 @@
 //! stored value that *is* readable but unparseable (a legacy/corrupt layout) also
 //! reads as "no credentials" (see [`parse_stored_map`]), so it means "re-run
 //! login" rather than a hard error blocking every command.
+//!
+//! Keychain dialogs (macOS): a Keychain access may need the user to answer a
+//! dialog first (access for a binary macOS has not approved, which a
+//! development build is after every rebuild, or a locked keychain). Where no
+//! one can answer one, on CI, over SSH or under a coding agent
+//! ([`unattended_from`]), every access runs with dialogs off and one that
+//! needed a dialog fails with [`NeedsApproval`], which a read for a task's
+//! endpoints takes as "logged out" (`auth::load_credential`). Elsewhere the
+//! dialog shows, and an access still waiting on it after a moment says so
+//! ([`keychain_access`]).
 
 use std::collections::HashMap;
 use std::fs;
