@@ -402,12 +402,7 @@ impl Arg {
             }
             Self::Custom { typ, default, .. } => {
                 if !typ.matches(value) {
-                    return Err(anyhow::anyhow!(
-                        "arg {:?}: value `{}` does not match arg type `{}`",
-                        arg_name,
-                        value,
-                        typ,
-                    ));
+                    return Err(custom_type_error(arg_name, value, typ));
                 }
                 *default = value.unpack_frozen();
             }
@@ -496,17 +491,35 @@ impl Arg {
             Self::IntList { .. } | Self::UIntList { .. } => list_of("int")?,
             Self::Custom { typ, .. } => {
                 if !typ.matches(value) {
-                    return Err(anyhow::anyhow!(
-                        "arg {:?}: value `{}` does not match arg type `{}`",
-                        arg_name,
-                        value,
-                        typ,
-                    ));
+                    return Err(custom_type_error(arg_name, value, typ));
                 }
             }
         }
         Ok(value)
     }
+}
+
+/// Longest rendering of a value an arg type error quotes: a whole
+/// `list[Linter]` of records would otherwise fill the terminal.
+const MAX_QUOTED_VALUE_CHARS: usize = 200;
+
+/// The error for a value that `args.custom`'s type `typ` rejects.
+fn custom_type_error(
+    arg_name: &str,
+    value: Value<'_>,
+    typ: impl std::fmt::Display,
+) -> anyhow::Error {
+    let shown = value.to_string();
+    let shown = match shown.char_indices().nth(MAX_QUOTED_VALUE_CHARS) {
+        Some((end, _)) => format!("{}...", &shown[..end]),
+        None => shown,
+    };
+    anyhow::anyhow!(
+        "arg {:?}: value `{}` does not match arg type `{}`",
+        arg_name,
+        shown,
+        typ,
+    )
 }
 
 fn type_error(arg_name: &str, expected: &str, got: Value<'_>) -> anyhow::Error {

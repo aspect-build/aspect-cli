@@ -128,6 +128,18 @@ fn a_wrong_element_in_a_record_list_is_rejected() {
 }
 
 #[test]
+fn a_long_rejected_value_is_cut_short() {
+    let output = run(r#"ctx.tasks["check"].args.items = [shared] * 50 + ["not-an-item"]"#);
+    assert_fails_with(&output, "...` does not match arg type `list[Item]`");
+    let err = String::from_utf8_lossy(&output.stderr);
+    let line = err
+        .lines()
+        .find(|l| l.contains("does not match"))
+        .expect("the mismatch line");
+    assert!(line.chars().count() < 400, "{line}");
+}
+
+#[test]
 fn a_plain_custom_type_is_enforced() {
     assert_fails_with(
         &run(r#"ctx.tasks["check"].args.loose = {"x": 1}"#),

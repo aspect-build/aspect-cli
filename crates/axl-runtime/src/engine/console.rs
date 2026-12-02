@@ -178,7 +178,8 @@ fn file_hyperlink_format(
 }
 
 /// The `verbose` arg: `None` for `auto` or unset, so the preset decides.
-/// The CLI gives a string; a `config.axl` may assign a bool too.
+/// The CLI and `config.axl` give a string; a bool is accepted for callers
+/// that insert into `Arguments` directly.
 fn verbose(args: &Arguments<'_>) -> Result<Option<Verbose>, String> {
     let Some(value) = args.get("verbose").filter(|v| !v.is_none()) else {
         return Ok(None);
