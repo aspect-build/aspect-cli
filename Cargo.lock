@@ -364,6 +364,7 @@ dependencies = [
  "axl-types",
  "base64 0.22.1",
  "bazel",
+ "bazel-starlark-profile",
  "blake2",
  "chrono",
  "clap",

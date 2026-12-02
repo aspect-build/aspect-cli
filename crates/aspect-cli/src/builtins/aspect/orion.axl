@@ -1,5 +1,7 @@
 """`aspect orion`: generate and update BUILD files with Orion's language extensions."""
 
+load("@aspect//starlark_format/profiles.axl", "profiles")
+
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.watch:
         return TaskConclusion(exit_code = 1, message = "aspect orion --watch is not implemented yet.")
@@ -12,6 +14,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         strict = ctx.args.strict,
         fix = ctx.args.fix,
         dirs = ctx.args.dirs,
+        format_profile = profiles.DEFAULT,
     )
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)

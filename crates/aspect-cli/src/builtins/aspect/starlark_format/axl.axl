@@ -1,7 +1,7 @@
 """The formatting profile of `.axl` files: the default profile's generic Starlark formatting, without file types or BUILD-file rewrites."""
 
-load("./default.axl", "DEFAULT")
-load("./profile.axl", "derive")
+load("@aspect//starlark_format/default.axl", "DEFAULT")
+load("@aspect//starlark_format/profile.axl", "derive")
 
 PROFILE = derive(
     DEFAULT,

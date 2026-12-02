@@ -4,8 +4,9 @@
 //! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`])
 //! and runs orion-core's pipeline with them over the repository, from the
 //! process's working directory: the AXL driver `fix_update` of
-//! `@orion//driver.axl`, or a driver of the repository's own. The run's
-//! output comes back to the task, which prints it.
+//! `@orion//driver.axl`, or a driver of the repository's own. BUILD files
+//! format with the AXL formatting profile the task passes, converted once
+//! before the run. The run's output comes back to the task, which prints it.
 //!
 //! Extraction results are cached per checkout (see [`extract_cache`]): in
 //! memory for every run in the process, and on disk across processes.
@@ -120,9 +121,13 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// `driver`, `"<file>.axl:<function>"` with the file relative to the
     /// repository root, names an AXL driver that composes the run's stages
     /// (an `orion.Run`) in place of `fix_update` of `@orion//driver.axl`.
+    /// `format_profile` is the `Profile` (from
+    /// `@aspect//starlark_format/profile.axl`) BUILD files format with;
+    /// without it, buildtools 2eb4fccefb52's, the Gazelle v2 reference's.
     /// Returns a struct with the run's `exit_code`, `stdout` (files printed,
     /// diffs) and `stderr` (messages). Fails when an extension does not load,
-    /// `lang` names a language none declares, or `driver` names no function.
+    /// `lang` names a language none declares, `driver` names no function or
+    /// the profile does not check.
     fn run<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] mode: &str,
@@ -133,8 +138,12 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] fix: bool,
         #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
         #[starlark(require = named, default = "")] driver: &str,
+        #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
+        let profile = format_profile
+            .map(|p| bazel_starlark_profile::profile_from_value(p, eval.heap()))
+            .transpose()?;
         let env = Env::from_eval(eval)?;
         let extensions = orion_axl::load(&env.orion_extensions)?;
         let specs = select(extensions.languages, &lang.items)?;
@@ -151,6 +160,10 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             extract_cache: Some(extract_cache(&env.bazel_root_dir)),
             driver: self::driver(&env.bazel_root_dir, driver)?,
             ..Options::default()
+        };
+        let options = match profile {
+            Some(profile) => Options { profile, ..options },
+            None => options,
         };
         let out = orion_core::run(&specs, &options);
         let heap = eval.heap();

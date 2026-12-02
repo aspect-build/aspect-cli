@@ -11,14 +11,16 @@
 //!   evaluated, such as the profile an `aspect` task passes to a Rust builtin.
 //! - [`builtin`] evaluates one of the builtin profile files embedded from
 //!   `crates/aspect-cli/src/builtins/aspect/starlark_format/`, and [`load`] a
-//!   profile file on disk, whose loads resolve against its own directory.
+//!   profile file on disk.
 //! - [`render`] prints the builtin profiles as `bazel-starlark`'s generated
 //!   `src/profiles_generated.rs`, so code without an AXL evaluator gets the same
 //!   profiles; this crate's tests check that it is up to date.
 //!
 //! Profile files are evaluated with the Starlark standard library and AXL's
 //! value types (`record`, `field`, `namespace`, typing), and nothing else: they
-//! are data, and may load only files of their own directory.
+//! are data, and may load only the builtin profile files, by their
+//! `@aspect//starlark_format/` paths as the CLI loads them, and files next to
+//! them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -79,56 +81,86 @@ fn globals() -> Globals {
     .build()
 }
 
-/// Where profile files come from: the embedded builtin directory, or a
-/// directory on disk.
-enum Files {
-    Builtin,
+/// The load path prefix of the builtin profile files.
+pub const BUILTIN_PREFIX: &str = "@aspect//starlark_format/";
+
+/// A profile file: one of the embedded builtin files, or a file on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    Builtin(String),
     Disk(PathBuf),
 }
 
-impl Files {
-    fn read(&self, name: &str) -> anyhow::Result<String> {
+impl Source {
+    fn read(&self) -> anyhow::Result<String> {
         match self {
-            Files::Builtin => BUILTIN
+            Source::Builtin(name) => BUILTIN
                 .get_file(name)
                 .and_then(|f| f.contents_utf8())
                 .map(str::to_owned)
                 .ok_or_else(|| anyhow!("no builtin profile file {name}")),
-            Files::Disk(dir) => std::fs::read_to_string(dir.join(name))
-                .with_context(|| format!("{}", dir.join(name).display())),
+            Source::Disk(path) => {
+                std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))
+            }
         }
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Source::Builtin(name) => format!("{BUILTIN_PREFIX}{name}"),
+            Source::Disk(path) => path.display().to_string(),
+        }
+    }
+
+    /// The file `load` names from this file: a builtin file by its
+    /// `@aspect//starlark_format/` path, or a file next to this one as
+    /// `./<name>.axl`.
+    fn resolve(&self, load: &str) -> anyhow::Result<Source> {
+        let file_name = |n: &str| n.ends_with(".axl") && !n.contains('/');
+        if let Some(name) = load.strip_prefix(BUILTIN_PREFIX).filter(|n| file_name(n)) {
+            return Ok(Source::Builtin(name.to_owned()));
+        }
+        if let Some(name) = load.strip_prefix("./").filter(|n| file_name(n)) {
+            return Ok(match self {
+                Source::Builtin(_) => Source::Builtin(name.to_owned()),
+                Source::Disk(path) => Source::Disk(path.with_file_name(name)),
+            });
+        }
+        bail!(
+            "a profile file may load only `{BUILTIN_PREFIX}<name>.axl` and `./<name>.axl`, \
+             not {load:?}"
+        )
     }
 }
 
-/// Evaluates profile files, each once, resolving `./<name>.axl` loads among
-/// them.
+/// Evaluates profile files, each once, resolving their loads (see
+/// [`Source::resolve`]).
 struct Loader {
-    files: Files,
     globals: Globals,
-    modules: RefCell<HashMap<String, FrozenModule>>,
-    stack: RefCell<Vec<String>>,
+    modules: RefCell<HashMap<Source, FrozenModule>>,
+    stack: RefCell<Vec<Source>>,
 }
 
 impl Loader {
-    fn new(files: Files) -> Loader {
+    fn new() -> Loader {
         Loader {
-            files,
             globals: globals(),
             modules: RefCell::new(HashMap::new()),
             stack: RefCell::new(Vec::new()),
         }
     }
 
-    fn eval(&self, name: &str) -> anyhow::Result<FrozenModule> {
-        if let Some(m) = self.modules.borrow().get(name) {
+    fn eval(&self, source: &Source) -> anyhow::Result<FrozenModule> {
+        if let Some(m) = self.modules.borrow().get(source) {
             return Ok(m.clone());
         }
-        if self.stack.borrow().iter().any(|n| n == name) {
-            bail!("load cycle through {name}");
+        if self.stack.borrow().contains(source) {
+            bail!("load cycle through {}", source.display());
         }
-        let source = self.files.read(name)?;
-        let ast = AstModule::parse(name, source, &dialect()).map_err(|e| anyhow!("{e}"))?;
-        self.stack.borrow_mut().push(name.to_owned());
+        let text = source.read()?;
+        let ast =
+            AstModule::parse(&source.display(), text, &dialect()).map_err(|e| anyhow!("{e}"))?;
+        self.stack.borrow_mut().push(source.clone());
         let result = Module::with_temp_heap(|module| {
             let mut eval = Evaluator::new(&module);
             eval.set_loader(self);
@@ -141,54 +173,48 @@ impl Loader {
         let module = result?;
         self.modules
             .borrow_mut()
-            .insert(name.to_owned(), module.clone());
+            .insert(source.clone(), module.clone());
         Ok(module)
     }
 
-    /// The value `symbol` of file `name`, converted with `f`.
+    /// The value `symbol` of `source`, converted with `f`.
     fn get<T>(
         &self,
-        name: &str,
+        source: &Source,
         symbol: &str,
         f: impl for<'v> FnOnce(Value<'v>, Heap<'v>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        let module = self.eval(name)?;
+        let module = self.eval(source)?;
         let value = module
             .get(symbol)
-            .map_err(|_| anyhow!("{name}: no public `{symbol}`"))?;
+            .map_err(|_| anyhow!("{}: no public `{symbol}`", source.display()))?;
         Module::with_temp_heap(|scratch| {
             let heap = scratch.heap();
             f(heap.access_owned_frozen_value(&value), heap)
         })
-        .with_context(|| format!("{name}: `{symbol}`"))
+        .with_context(|| format!("{}: `{symbol}`", source.display()))
     }
 }
 
 impl FileLoader for Loader {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
-        let name = path
-            .strip_prefix("./")
-            .filter(|n| n.ends_with(".axl") && !n.contains('/'))
-            .ok_or_else(|| {
-                starlark::Error::new_other(anyhow!(
-                    "a profile file may load only `./<name>.axl`, not {path:?}"
-                ))
-            })?;
-        self.eval(name).map_err(starlark::Error::new_other)
+        let from = self.stack.borrow().last().cloned().expect("a file is loading");
+        let source = from.resolve(path).map_err(starlark::Error::new_other)?;
+        self.eval(&source).map_err(starlark::Error::new_other)
     }
 }
 
 /// The names of the builtin profile files that export a `PROFILE`, without
 /// `.axl`, sorted.
 pub fn builtin_names() -> anyhow::Result<Vec<String>> {
-    let loader = Loader::new(Files::Builtin);
+    let loader = Loader::new();
     let mut names = Vec::new();
     for f in BUILTIN.files() {
         let Some(name) = f.path().to_str().and_then(|n| n.strip_suffix(".axl")) else {
             continue;
         };
         if loader
-            .eval(&format!("{name}.axl"))?
+            .eval(&Source::Builtin(format!("{name}.axl")))?
             .get(PROFILE_SYMBOL)
             .is_ok()
         {
@@ -201,25 +227,25 @@ pub fn builtin_names() -> anyhow::Result<Vec<String>> {
 
 /// The builtin profile `name`, the `PROFILE` of `<name>.axl`.
 pub fn builtin(name: &str) -> anyhow::Result<ProfileSpec> {
-    Loader::new(Files::Builtin).get(&format!("{name}.axl"), PROFILE_SYMBOL, spec_from_value)
+    Loader::new().get(
+        &Source::Builtin(format!("{name}.axl")),
+        PROFILE_SYMBOL,
+        spec_from_value,
+    )
 }
 
 /// The name of the default builtin profile, `DEFAULT` of `default.axl`.
 pub fn builtin_default() -> anyhow::Result<String> {
-    Loader::new(Files::Builtin).get(DEFAULT_FILE, DEFAULT_SYMBOL, |v, heap| {
+    Loader::new().get(&Source::Builtin(DEFAULT_FILE.to_owned()), DEFAULT_SYMBOL, |v, heap| {
         string(attr(v, "name", heap)?)
     })
 }
 
-/// The profile `symbol` of the profile file at `path`, whose loads resolve
-/// against its directory.
+/// The profile `symbol` of the profile file at `path`, which may load the
+/// builtin profile files by their `@aspect//starlark_format/` paths and files
+/// next to it as `./<name>.axl`.
 pub fn load(path: &Path, symbol: &str) -> anyhow::Result<ProfileSpec> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow!("{}: not a file name", path.display()))?;
-    Loader::new(Files::Disk(dir.to_path_buf())).get(name, symbol, spec_from_value)
+    Loader::new().get(&Source::Disk(path.to_path_buf()), symbol, spec_from_value)
 }
 
 fn attr<'v>(v: Value<'v>, name: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {

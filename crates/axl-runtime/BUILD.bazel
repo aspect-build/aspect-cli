@@ -23,6 +23,7 @@ rust_library(
         "//crates/axl-types",
         "//crates/bazel",
         "//crates/fswatch",
+        "//crates/bazel-starlark-profile",
         "//crates/orion-axl",
         "//crates/orion-core",
         "//crates/orion-extract",

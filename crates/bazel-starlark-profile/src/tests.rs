@@ -54,18 +54,11 @@ fn write(dir: &Path, name: &str, text: &str) {
 #[test]
 fn derive_adds_tables_and_replaces_fields() {
     let dir = tempfile::tempdir().unwrap();
-    for f in ["profile.axl", "buildtools_eaa4d125b423.axl"] {
-        write(
-            dir.path(),
-            f,
-            BUILTIN.get_file(f).unwrap().contents_utf8().unwrap(),
-        );
-    }
     write(
         dir.path(),
         "mine.axl",
-        r#"load("./buildtools_eaa4d125b423.axl", "PROFILE")
-load("./profile.axl", "derive")
+        r#"load("@aspect//starlark_format/buildtools_eaa4d125b423.axl", "PROFILE")
+load("@aspect//starlark_format/profile.axl", "derive")
 
 MINE = derive(
     PROFILE,
@@ -147,4 +140,19 @@ fn profiles_with_unknown_names_are_refused() {
             .unwrap_err()
             .contains("unknown file name match")
     );
+}
+
+/// The builtin profile files are formatted as the `axl` profile formats them.
+#[test]
+fn builtin_files_are_formatted() {
+    let axl = Profile::from_spec(&builtin("axl").unwrap()).unwrap();
+    for f in BUILTIN.files() {
+        let name = f.path().display().to_string();
+        let out = bazel_starlark::format_with(&name, f.contents(), &axl).unwrap();
+        assert!(
+            out == f.contents(),
+            "{name} is not formatted:\n{}",
+            String::from_utf8_lossy(&out)
+        );
+    }
 }

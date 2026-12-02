@@ -4,12 +4,12 @@
 `profiles.derive` (see profile.axl).
 """
 
-load("./default.axl", _DEFAULT = "DEFAULT")
-load("./profile.axl", _Profile = "Profile", _Tables = "Tables", _derive = "derive")
-load("./buildtools_2eb4fccefb52.axl", _buildtools_2eb4fccefb52 = "PROFILE")
-load("./buildtools_eaa4d125b423.axl", _buildtools_eaa4d125b423 = "PROFILE")
-load("./buildifier_v10_2_0.axl", _buildifier_v10_2_0 = "PROFILE")
-load("./axl.axl", _axl = "PROFILE")
+load("@aspect//starlark_format/axl.axl", _axl = "PROFILE")
+load("@aspect//starlark_format/buildifier_v10_2_0.axl", _buildifier_v10_2_0 = "PROFILE")
+load("@aspect//starlark_format/buildtools_2eb4fccefb52.axl", _buildtools_2eb4fccefb52 = "PROFILE")
+load("@aspect//starlark_format/buildtools_eaa4d125b423.axl", _buildtools_eaa4d125b423 = "PROFILE")
+load("@aspect//starlark_format/default.axl", _DEFAULT = "DEFAULT")
+load("@aspect//starlark_format/profile.axl", _Profile = "Profile", _Tables = "Tables", _derive = "derive")
 
 profiles = namespace(
     buildtools_2eb4fccefb52 = _buildtools_2eb4fccefb52,
