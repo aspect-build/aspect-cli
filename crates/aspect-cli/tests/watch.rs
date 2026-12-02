@@ -2,7 +2,8 @@
 //! settled batch of workspace changes, each run concluded from its own
 //! results, until Ctrl-C ends the session with the last run's result. An
 //! edit to an rc file the session read warns that it takes a restart, and
-//! CI refuses a session.
+//! CI refuses a session. `gazelle --watch` and `run --watch` share the
+//! Ctrl-C endings and the CI refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A
@@ -60,6 +61,8 @@ impl Session {
 def _concluded(ctx, update):
     if update.kind == "bazel_results" and update.status in ("passed", "warning", "failed"):
         print("%s repro_commands=%d" % ("closed" if update.final else "concluded", len(update.data["repro_commands"])))
+    if update.kind == "gazelle_results":
+        print("%s start_time_ms=%d" % ("closed" if update.final else "gazelle", update.data.get("start_time_ms", 0)))
 
 def config(ctx: ConfigContext):
     ctx.traits[Phases].task_update.append(_concluded)
@@ -366,17 +369,33 @@ fn a_rerun_stopped_as_it_starts_bazel_closes_on_the_run_before() {
     assert_ne!(closed, "closed repro_commands=0", "{stderr}");
 }
 
-/// gazelle too: Ctrl-C while a rerun starts Bazel ends the session quietly,
-/// with no traceback.
+/// gazelle and run too: Ctrl-C while a rerun starts Bazel ends the session
+/// quietly, as one between reruns; gazelle's surfaces close on the run
+/// before's results.
 #[test]
-fn gazelle_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
-    let mut session = Session::start("gazelle", "success");
-    session.wait_for_bazel(1);
-    session.hold_bazel_start();
-    session.edit("1");
-    session.wait_until_held();
-    let (_status, stderr, _runs) = session.interrupt();
-    assert!(!stderr.contains("Traceback"), "{stderr}");
+fn gazelle_and_run_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
+    for (verb, code) in [("gazelle", 1), ("run", 0)] {
+        let mut session = Session::start(verb, "success");
+        session.wait_for_bazel(1);
+        session.hold_bazel_start();
+        session.edit("1");
+        session.wait_until_held();
+        let (status, stderr, _runs) = session.interrupt();
+        assert_eq!(status.code(), Some(code), "{verb}: {stderr}");
+        assert!(!stderr.contains("Traceback"), "{verb}: {stderr}");
+        assert!(!stderr.contains("did not start"), "{verb}: {stderr}");
+        if verb == "gazelle" {
+            let first = stderr
+                .lines()
+                .find_map(|l| l.strip_prefix("gazelle start_time_ms="))
+                .unwrap_or_else(|| panic!("no update of the first run:\n{stderr}"));
+            let closed = stderr
+                .lines()
+                .find_map(|l| l.strip_prefix("closed start_time_ms="))
+                .unwrap_or_else(|| panic!("no closing update:\n{stderr}"));
+            assert_eq!(closed, first, "the run before's results:\n{stderr}");
+        }
+    }
 }
 
 /// Ctrl-C while the first run is still starting Bazel ends the task as it

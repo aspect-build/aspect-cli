@@ -49,7 +49,6 @@ never copied into a Starlark value here. When no snippet is rendered, the
 surface still shows the failing label + action mnemonics + the CI link.
 """
 
-load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("@aspect//bazel/trait.axl", "exit_code_of", "exit_codes")
 load("@std//time.axl", "time")
 load("./ci.axl", "detect_ci_host", "resolve_build_url")
@@ -77,6 +76,7 @@ load(
 load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
 load("./tips.axl", "decorate_tip")
+load("./watch.axl", "watch")
 
 # Max unique failed-target labels to keep detail for (entries are small).
 MAX_FAILED_ACTIONS = 25
@@ -5318,18 +5318,10 @@ def _results_new(ctx, command, report_uploader = None):
         """Run the next `--watch` run, `run()`, from fresh `data`, and return
         what it returns. Its attempts open phases of their own, `rebuild_<n>`
         or `retest_<n>` (as `run --watch` names its rebuilds), so a hook can
-        tell the runs apart. When Ctrl-C stops it as it starts Bazel
-        (`BazelSpawnCancelled`), the last run's `data` is put back before the
-        error is raised on, so the session's surfaces close on what that run
-        found rather than on a run that never started."""
-        prior = dict(data)
+        tell the runs apart. A rerun Ctrl-C stops as it starts Bazel closes on
+        the run before's `data` (`watch.rerun`)."""
         m["rerun"] += 1
-        _fresh_data()
-        err, got = catch(run, types = [BazelSpawnCancelled])
-        if err:
-            ph.reset(prior)
-            fail(err)
-        return got
+        return watch.rerun(ph, _fresh_data, run)
 
     def attempt(index, prior = None):
         m["attempts"] = index + 1

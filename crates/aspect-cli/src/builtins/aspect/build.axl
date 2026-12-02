@@ -68,7 +68,7 @@ build = task(
     args = {
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C; the task ends with the last build's result. Restart it after editing a .bazelrc.",
+            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C; the task ends with the last build's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
     category = "build",

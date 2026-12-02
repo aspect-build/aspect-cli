@@ -191,6 +191,16 @@ fn run_info(args: &[String]) {
                 let _ = fs::write(format!("{base}/server/server.pid.txt"), pid.to_string());
                 println!("{base}");
             }
+            // Outside the workspace, as Bazel's is: a task that materializes
+            // files under it (`run`, `gazelle`) must not touch the workspace
+            // a `--watch` session watches.
+            "install_base" => {
+                let base =
+                    env::var("BASIL_OUTPUT_BASE").unwrap_or_else(|_| format!("/tmp/basil-{pid}"));
+                let install = format!("{base}/install");
+                let _ = fs::create_dir_all(&install);
+                println!("{install}");
+            }
             _ => {}
         }
     }

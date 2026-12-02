@@ -133,6 +133,23 @@ def _run(run_cycle):
     _err, result = catch(run_cycle, types = [BazelSpawnCancelled])
     return result
 
+def _rerun(ph, fresh, run):
+    """Run one rerun of a session whose results live in `ph.data` (a
+    `phases.new` handle): `fresh()` swaps in fresh data, then `run()` runs,
+    and what it returns is returned. When Ctrl-C stops it as it starts Bazel
+    (`BazelSpawnCancelled`), the last run's data is put back before the
+    error is raised on (and `_run` drops it), so the session's surfaces close
+    on what that run found rather than on a run that never started. A rerun
+    whose first attempt ran and whose retry Ctrl-C stopped so also closes on
+    the run before's data and result."""
+    prior = dict(ph.data)
+    fresh()
+    err, got = catch(run, types = [BazelSpawnCancelled])
+    if err:
+        ph.reset(prior)
+        fail(err)
+    return got
+
 def _run_pending(ws: struct, run_cycle) -> bool:
     """Run one cycle (see `_run`) when a settled batch is ready, coalescing
     batches that were already queued before the cycle starts. Returns whether
@@ -176,5 +193,6 @@ watch = namespace(
     new = _new,
     loop = _loop,
     refuse_in_ci = _refuse_in_ci,
+    rerun = _rerun,
     run_pending = _run_pending,
 )
