@@ -3,14 +3,14 @@
 //! results, until Ctrl-C ends the session with the last run's result. An
 //! edit to an rc file the session read warns that it takes a restart, and
 //! CI refuses a session. `gazelle --watch` and `run --watch` share the
-//! Ctrl-C endings and the CI refusal.
+//! Ctrl-C-as-Bazel-starts endings and the CI refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A
 //! `build_end` hook prints each run's exit code and phase, and a
 //! `task_update` hook marks each run's conclusion (`concluded`) and the
-//! session's closing update (`closed`) with their repro commands, and each
-//! gazelle update with its run's start time.
+//! session's closing update (`closed`) with their repro commands, and the
+//! closing update of a gazelle or run session with its Bazel stream's state.
 //! The fake's state and the CLI's own files live beside the workspace, not in
 //! it, so the only change the session sees is the one the test makes.
 
@@ -39,8 +39,7 @@ struct Session {
 
 impl Session {
     /// Start `aspect <verb> //... --watch` (`gazelle --watch`, `run //:t
-    /// --watch`) in a fresh workspace whose builds
-    /// run basil's `scenario`.
+    /// --watch`) in a fresh workspace whose builds run basil's `scenario`.
     fn start(verb: &str, scenario: &str) -> Self {
         Self::start_with(verb, scenario, &[], false, true)
     }
@@ -70,8 +69,8 @@ impl Session {
 def _concluded(ctx, update):
     if update.kind == "bazel_results" and update.status in ("passed", "warning", "failed"):
         print("%s repro_commands=%d" % ("closed" if update.final else "concluded", len(update.data["repro_commands"])))
-    if update.kind == "gazelle_results":
-        print("%s start_time_ms=%d" % ("closed" if update.final else "gazelle", update.data.get("start_time_ms", 0)))
+    if update.kind in ("gazelle_results", "bazel_results") and update.final:
+        print("closed stream=%s" % update.data.get("bazel", {{}}).get("stream", ""))
 
 def config(ctx: ConfigContext):
     ctx.traits[Phases].task_update.append(_concluded)
@@ -383,8 +382,8 @@ fn a_rerun_stopped_as_it_starts_bazel_closes_on_the_run_before() {
 }
 
 /// gazelle and run too: Ctrl-C while a rerun starts Bazel ends the session
-/// quietly, as one between reruns; gazelle's surfaces close on the run
-/// before's results.
+/// quietly, as one between reruns, the surfaces closing on the run before's
+/// results (a finished Bazel stream, not the held rerun's unstarted one).
 #[test]
 fn gazelle_and_run_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
     for (verb, code) in [("gazelle", 1), ("run", 0)] {
@@ -397,17 +396,10 @@ fn gazelle_and_run_ctrl_c_while_a_rerun_starts_bazel_ends_the_session() {
         assert_eq!(status.code(), Some(code), "{verb}: {stderr}");
         assert!(!stderr.contains("Traceback"), "{verb}: {stderr}");
         assert!(!stderr.contains("did not start"), "{verb}: {stderr}");
-        if verb == "gazelle" {
-            let first = stderr
-                .lines()
-                .find_map(|l| l.strip_prefix("gazelle start_time_ms="))
-                .unwrap_or_else(|| panic!("no update of the first run:\n{stderr}"));
-            let closed = stderr
-                .lines()
-                .find_map(|l| l.strip_prefix("closed start_time_ms="))
-                .unwrap_or_else(|| panic!("no closing update:\n{stderr}"));
-            assert_eq!(closed, first, "the run before's results:\n{stderr}");
-        }
+        assert!(
+            stderr.lines().any(|l| l == "closed stream=finished"),
+            "{verb}: closes on the run before's results:\n{stderr}"
+        );
     }
 }
 
@@ -431,6 +423,10 @@ fn ctrl_c_while_the_first_run_starts_bazel_cancels_the_task() {
             assert!(
                 !stderr.contains("Traceback"),
                 "{verb} watch={watch}: {stderr}"
+            );
+            assert!(
+                stderr.contains("did not start: the task was cancelled"),
+                "{verb} watch={watch}: held as Bazel starts:\n{stderr}"
             );
             assert!(
                 runs.is_empty(),

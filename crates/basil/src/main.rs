@@ -194,7 +194,7 @@ fn run_info(args: &[String]) {
             // Outside the workspace, as Bazel's is: a task that materializes
             // files under it (`run`, `gazelle`) must not touch the workspace
             // a `--watch` session watches. `BASIL_INSTALL_BASE` names a test's
-            // own; else one in the temp dir (a test's `TMPDIR`).
+            // own (`base_env` sets it); else one in the temp dir.
             "install_base" => {
                 let install = env::var_os("BASIL_INSTALL_BASE")
                     .map(PathBuf::from)

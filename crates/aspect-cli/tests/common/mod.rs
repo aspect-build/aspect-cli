@@ -193,6 +193,7 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     const DROP_NAMES: &[&str] = &[
         "BUILDKITE",
         "CI",
+        "CI_JOB_TOKEN",
         "CLICOLOR_FORCE",
         "COLORFGBG",
         "COLORTERM",
@@ -233,6 +234,16 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     env.insert(
         "ASPECT_HISTORY_DIR".into(),
         test_history_dir().to_string_lossy().into_owned(),
+    );
+    // basil's `info install_base`, which a task that materializes aspects
+    // writes under (`run`, `gazelle`, delivery): the test run's own, shared,
+    // since those files are content-hashed and written atomically.
+    env.insert(
+        "BASIL_INSTALL_BASE".into(),
+        run_dir()
+            .join("basil-install")
+            .to_string_lossy()
+            .into_owned(),
     );
     if let Some(cache) = std::env::var_os("ASPECT_CLI_CACHE") {
         env.insert(

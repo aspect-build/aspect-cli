@@ -60,7 +60,7 @@ BazelSpawnCancelled = error.type(traceback = False)
 
 def start_bazel(ctx, what: str, start):
     """Call `start()`, which starts Bazel, and return its result. Ctrl-C
-    while Bazel starts fails that call (its server-info query is
+    while Bazel starts fails that call (a `bazel info` query it makes is
     interrupted) rather than returning a cancelled build; that failure is
     raised as `BazelSpawnCancelled` naming `what`, which a `--watch` rerun
     drops and which otherwise ends the task cancelled. Any other failure
