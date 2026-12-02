@@ -1,8 +1,9 @@
 """Define the 'format' task
 
 Builds a formatter target and runs it against changed files, every file git
-knows about, or the formatter's own walk of the workspace. Supports bazel binary targets such as format_multirun targets from
-rules_lint as well as any standalone runnable formatter binary targets such as
+knows about, or the formatter's own walk of the workspace. Supports bazel
+binary targets such as format_multirun targets from rules_lint as well as any
+standalone runnable formatter binary targets such as
 @buildifier_prebuilt//buildifier.
 
 Usage:
@@ -15,9 +16,9 @@ Usage:
     # Specify the formatter target
     aspect format --formatter-target=//path/to:formatter_bin
 
-A file list (positional files, `--scope=changed` or `--scope=git`) is passed to the formatter
-in batches that stay under the OS argument-length limit, one invocation per
-batch.
+A file list (positional files, `--scope=changed` or `--scope=git`) is passed
+to the formatter in batches that stay under the OS argument-length limit, one
+invocation per batch.
 """
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
