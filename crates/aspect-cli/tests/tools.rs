@@ -265,26 +265,33 @@ fn a_wrong_sha256_fails_and_caches_nothing() {
 }
 
 /// An archive served under a name with no extension unpacks by the lockfile's
-/// `type`.
+/// `type`, whatever that name is, even one the staging folder uses itself.
 #[test]
 fn an_archive_type_stands_in_for_the_url_extension() {
     let archive = archive();
     let (archive_sha, plain_sha) = (sha256(&archive), sha256(PLAIN));
-    let (base, _seen) = serve(vec![("/download", archive), ("/plain", PLAIN.to_vec())]);
-    let mut lock: serde_json::Value =
-        serde_json::from_str(&lockfile(&base, &archive_sha, &plain_sha)).unwrap();
-    let binary = &mut lock["mytool"]["binaries"][0];
-    binary["url"] = format!("{base}/download").into();
-    binary["type"] = "tar.gz".into();
-    let ws = Workspace::new(&lock.to_string());
+    let (base, _seen) = serve(vec![
+        ("/download", archive.clone()),
+        ("/entry", archive),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    for name in ["download", "entry"] {
+        let mut lock: serde_json::Value =
+            serde_json::from_str(&lockfile(&base, &archive_sha, &plain_sha)).unwrap();
+        let binary = &mut lock["mytool"]["binaries"][0];
+        binary["url"] = format!("{base}/{name}").into();
+        binary["type"] = "tar.gz".into();
+        let ws = Workspace::new(&lock.to_string());
 
-    let out = ws.run();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "archived ok hi\nplain ok hi\n"
-    );
+        let out = ws.run();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "archived ok hi\nplain ok hi\n",
+            "{name}"
+        );
+    }
 }
 
 /// An archive's entry that lost its executable (a removal cut short) is

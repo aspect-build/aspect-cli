@@ -152,14 +152,17 @@ def _download_name(url: str) -> str:
 
 def _fill(ctx: TaskContext, staging: str, name: str, binary: _Binary) -> str:
     """Download `binary` into `staging`, checking its sha256, and lay out its
-    cache entry at `staging/entry`; the executable's path relative to it."""
+    cache entry at `staging/entry`; the executable's path relative to it.
+
+    An archive is saved in `staging` as `download-` and its URL's name, so
+    that no URL clashes with `entry` or `damaged`, the names `_place` uses."""
     entry = staging + "/entry"
     exe = _executable(entry, name, binary)
     if binary.kind == _BinaryKind("file"):
         ctx.std.fs.create_dir_all(entry)
         download = exe
     else:
-        download = staging + "/" + _download_name(binary.url)
+        download = staging + "/download-" + _download_name(binary.url)
     err, _ = ctx.http().download(
         url = binary.url,
         output = download,
