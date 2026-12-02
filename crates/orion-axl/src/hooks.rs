@@ -15,10 +15,12 @@
 //!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate`
 //!   gave it, `orion.Import` placeholders included, and its private data.
 //!
-//! The `imports` and `resolve` ctx has `ctx.rel`, `ctx.config`, `ctx.data`
-//! and `ctx.label` (the rule's label), and the methods `ctx.override`,
+//! The `imports` and `resolve` ctx has `ctx.rel`, `ctx.config`, `ctx.data`,
+//! `ctx.label` (the rule's label) and `ctx.files` (the regular files of its
+//! package), and the methods `ctx.override`,
 //! `ctx.relative` and, in `resolve`, `ctx.find`; every ctx has
-//! `ctx.apparent_name`. The methods ask the core (see [`crate::host`]).
+//! `ctx.apparent_name`, `ctx.extract` and `ctx.has_file`. The methods ask
+//! the core (see [`crate::host`]).
 
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +75,9 @@ pub struct RuleRequest {
     pub rule: Arc<RuleView>,
     /// The rule's label, absolute, `ctx.label`.
     pub label: String,
+    /// The regular files of the rule's package, `ctx.files`, each relative
+    /// to it, those of subdirectories in the package included.
+    pub files: Arc<Vec<String>>,
     pub host: HostRef,
 }
 
@@ -142,6 +147,29 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
             .expect("orion.ConfigureContext methods are called on one");
         Ok(this.host.0.apparent_name(module))
     }
+
+    /// The result of the language's extraction `key` on the file `path`,
+    /// relative to the repository root, or None when it does not exist.
+    fn extract<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] path: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let this = this
+            .downcast_ref::<ConfigureContext>()
+            .expect("orion.ConfigureContext methods are called on one");
+        crate::host::ctx_extract(&this.host, key, path, heap)
+    }
+
+    /// Whether the walk found the regular file `path`, relative to the
+    /// repository root.
+    fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
+        let this = this
+            .downcast_ref::<ConfigureContext>()
+            .expect("orion.ConfigureContext methods are called on one");
+        this.host.0.has_file(path).map_err(anyhow::Error::msg)
+    }
 }
 
 /// The `ctx` of an `imports` or `resolve` call.
@@ -152,6 +180,7 @@ pub struct RuleContext<'v> {
     config: Value<'v>,
     data: Value<'v>,
     label: Value<'v>,
+    files: Value<'v>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
@@ -165,12 +194,13 @@ impl<'v> StarlarkValue<'v> for RuleContext<'v> {
             "config" => Some(self.config),
             "data" => Some(self.data),
             "label" => Some(self.label),
+            "files" => Some(self.files),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["rel", "config", "data", "label"].map(str::to_owned).to_vec()
+        ["rel", "config", "data", "label", "files"].map(str::to_owned).to_vec()
     }
 
     fn get_methods() -> Option<&'static Methods> {
@@ -231,6 +261,23 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// and, within the package, just `:name`.
     fn relative<'v>(this: Value<'v>, #[starlark(require = pos)] label: &str) -> anyhow::Result<String> {
         RuleContext::of(this).host.0.relative(label).map_err(anyhow::Error::msg)
+    }
+
+    /// The result of the language's extraction `key` on the file `path`,
+    /// relative to the repository root, or None when it does not exist.
+    fn extract<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] path: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        crate::host::ctx_extract(&RuleContext::of(this).host, key, path, heap)
+    }
+
+    /// Whether the walk found the regular file `path`, relative to the
+    /// repository root.
+    fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
+        RuleContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
     }
 }
 
@@ -389,6 +436,7 @@ fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest) -> Value<'v> {
         config: alloc_struct(heap, &request.config),
         data: alloc_dict(heap, &request.data),
         label: heap.alloc(request.label.as_str()),
+        files: heap.alloc(request.files.iter().map(String::as_str).collect::<Vec<_>>()),
         host: request.host.clone(),
     })
 }

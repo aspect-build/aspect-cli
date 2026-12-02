@@ -314,6 +314,8 @@ struct Visited {
     aliased: BTreeMap<String, String>,
     /// Every replacement in effect here, for indexing and resolution.
     state_mapped: Vec<MappedKind>,
+    /// The package's regular files, `ctx.files` of `resolve`.
+    files: Arc<Vec<String>>,
 }
 
 /// What generating one directory produced.
@@ -325,9 +327,58 @@ struct DirOutput {
     records: Vec<Record>,
 }
 
+/// What callbacks may read of the repository's files: the walk's listing
+/// and each language's extractions, run through the extraction cache.
+struct RepoFiles {
+    root: PathBuf,
+    cache: Arc<Cache>,
+    /// Every regular file the walk listed, relative to the root.
+    walked: BTreeSet<String>,
+    /// Each language's extractions by key, in run order.
+    extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
+}
+
+impl RepoFiles {
+    /// `ctx.extract(key, path)` for language `li`.
+    fn extract(&self, li: usize, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        let Some((_, compiled)) = self.extract[li].iter().find(|(k, _)| k == key) else {
+            let keys: Vec<&str> = self.extract[li].iter().map(|(k, _)| k.as_str()).collect();
+            return Err(format!("ctx.extract: no extraction {key:?} is declared (declared: {})", keys.join(", ")));
+        };
+        let clean = walk::clean(path);
+        if clean == ".." || clean.starts_with("../") || clean.starts_with('/') {
+            return Ok(None);
+        }
+        let abs = self.root.join(&clean);
+        if !abs.is_file() {
+            return Ok(None);
+        }
+        let job = FileJob {
+            path: abs,
+            rel: clean,
+            extractions: vec![compiled.clone()],
+        };
+        match orion_extract::extract(&self.cache, std::slice::from_ref(&job), 1)
+            .pop()
+            .and_then(|mut r| r.pop())
+            .flatten()
+        {
+            Some(Outcome::Value(v)) => Ok(Some(v)),
+            Some(Outcome::Error(e)) => Err(format!("extract {key:?} of {path}: {e}")),
+            Some(Outcome::Skipped) | None => Ok(None),
+        }
+    }
+
+    /// `ctx.has_file(path)`.
+    fn has_file(&self, path: &str) -> bool {
+        self.walked.contains(&walk::clean(path))
+    }
+}
+
 /// The run's shared, read-only state.
 struct Run<'a> {
     langs: &'a Languages,
+    files: Arc<RepoFiles>,
     buildtools: starlark_cst::Buildtools,
     root: PathBuf,
     merge: MergeOptions,
@@ -336,12 +387,24 @@ struct Run<'a> {
     apparent: Arc<BTreeMap<String, String>>,
 }
 
-/// A host answering `ctx.apparent_name` only.
-struct NamesHost(Arc<BTreeMap<String, String>>);
+/// The host of a `configure` call of language `lang`.
+struct ConfigureHost {
+    names: Arc<BTreeMap<String, String>>,
+    files: Arc<RepoFiles>,
+    lang: usize,
+}
 
-impl Host for NamesHost {
+impl Host for ConfigureHost {
     fn apparent_name(&self, module: &str) -> String {
-        self.0.get(module).cloned().unwrap_or_default()
+        self.names.get(module).cloned().unwrap_or_default()
+    }
+
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        self.files.extract(self.lang, key, path)
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.files.has_file(path))
     }
 }
 
@@ -349,6 +412,8 @@ impl Host for NamesHost {
 /// directory's BUILD file as the merge will.
 struct GenerateHost {
     names: Arc<BTreeMap<String, String>>,
+    files: Arc<RepoFiles>,
+    lang: usize,
     rules: Arc<Vec<Rule>>,
     kinds: Vec<Arc<KindInfo>>,
     alias_map: BTreeMap<String, String>,
@@ -375,12 +440,22 @@ impl Host for GenerateHost {
         }
         Ok(find_match(&self.rules, &r, &info, true, &self.alias_map).unwrap_or(None))
     }
+
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        self.files.extract(self.lang, key, path)
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.files.has_file(path))
+    }
 }
 
 /// The host of an `imports` or `resolve` call for the rule `from` of
 /// language `lang`; `ctx.find` needs the finished index.
 struct RuleHost {
     names: Arc<BTreeMap<String, String>>,
+    files: Arc<RepoFiles>,
+    lang_index: usize,
     resolve: Arc<ResolveConfig>,
     index: Option<Arc<RuleIndex>>,
     from: Label,
@@ -418,6 +493,14 @@ impl Host for RuleHost {
     fn relative(&self, label: &str) -> Result<String, String> {
         let l = Label::parse(label).map_err(|e| format!("ctx.relative({label:?}): {e}"))?;
         Ok(l.rel(&self.from.repo, &self.from.pkg).to_string())
+    }
+
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        self.files.extract(self.lang_index, key, path)
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.files.has_file(path))
     }
 }
 
@@ -628,16 +711,6 @@ fn run_inner(
     } else {
         options.jobs
     };
-    let run = Run {
-        langs: &langs,
-        buildtools: options.buildtools,
-        root: root.clone(),
-        merge: MergeOptions {
-            remove_noop_keep_comments: options.remove_noop_keep_comments || options.fix,
-        },
-        should_fix: options.fix,
-        apparent,
-    };
 
     // Walk, configuring with the core's directives.
     let known = langs.known_directives();
@@ -654,6 +727,28 @@ fn run_inner(
         Ok::<_, String>((c, errs))
     };
     let walked = walk::walk(&mut cache, &root_config, &rels, mode, &mut configure)?;
+
+    let extract_cache: Arc<Cache> = match &options.extract_cache {
+        Some(c) => c.clone(),
+        None => Arc::new(Cache::in_memory()),
+    };
+    let files = Arc::new(RepoFiles {
+        root: root.clone(),
+        cache: extract_cache.clone(),
+        walked: cache.walked_files(),
+        extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
+    });
+    let run = Run {
+        langs: &langs,
+        files: files.clone(),
+        buildtools: options.buildtools,
+        root: root.clone(),
+        merge: MergeOptions {
+            remove_noop_keep_comments: options.remove_noop_keep_comments || options.fix,
+        },
+        should_fix: options.fix,
+        apparent,
+    };
 
     // Configure languages top-down.
     let configured = &walked.configured;
@@ -698,14 +793,7 @@ fn run_inner(
         .collect();
 
     // Extract, in parallel over every claimed file.
-    let fresh;
-    let cache: &Cache = match &options.extract_cache {
-        Some(c) => c,
-        None => {
-            fresh = Cache::in_memory();
-            &fresh
-        }
-    };
+    let cache: &Cache = &extract_cache;
     let (srcs, extract_events) = extract_sources(&run, &visits, threads, cache);
     if let Err(e) = cache.save() {
         rep.report(Event::Log(format!("saving the extraction cache: {e}")));
@@ -837,7 +925,7 @@ fn render_generated(
     let outs: Vec<(Vec<Event>, Vec<u8>)> = pool::run(wanted.len(), &no_deps, threads, &|k, _: &[OnceLock<(Vec<Event>, Vec<u8>)>], worker: &mut Worker| {
         let v = &visits[wanted[k]];
         let mut events = Vec::new();
-        let (generated, _) = generate_langs(run, v, &srcs[wanted[k]], worker, &mut events);
+        let (generated, _, _) = generate_langs(run, v, &srcs[wanted[k]], worker, &mut events);
         let mut f = File::empty(run.root.join(&v.rel).join("BUILD.want"), "");
         f.buildtools = run.buildtools;
         for mut r in generated {
@@ -890,7 +978,11 @@ fn configure_languages(
             data: parent[li].data.clone(),
             build_file: view.clone(),
             should_fix: run.should_fix,
-            host: HostRef::new(NamesHost(run.apparent.clone())),
+            host: HostRef::new(ConfigureHost {
+                names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang: li,
+            }),
         };
         let data = match worker.configure(&lang.spec, &request) {
             Ok(o) => {
@@ -919,7 +1011,7 @@ fn generate_langs(
     srcs: &[LangSources],
     worker: &mut Worker,
     events: &mut Vec<Event>,
-) -> (Vec<Rule>, Vec<Rule>) {
+) -> (Vec<Rule>, Vec<Rule>, Vec<(usize, String, Vec<orion_axl::values::Symbol>)>) {
     let c = &v.config;
     let langs = run.langs;
     let view = v.file.as_ref().map(|f| build_file_view(f, &run.root));
@@ -931,6 +1023,7 @@ fn generate_langs(
     };
     let mut rules_gen: Vec<Rule> = Vec::new();
     let mut empty: Vec<Rule> = Vec::new();
+    let mut provided = Vec::new();
     for (li, lang) in langs.langs.iter().enumerate() {
         if !c.lang_enabled(&lang.spec.name) {
             continue;
@@ -938,6 +1031,7 @@ fn generate_langs(
         let LangSources { groups, extracted } = srcs[li].clone();
         let request = GenerateRequest {
             rel: v.rel.clone(),
+            repo_name: c.repo_name.clone(),
             config: c.lang[li].values.clone(),
             data: c.lang[li].data.clone(),
             files: files.clone(),
@@ -948,6 +1042,8 @@ fn generate_langs(
             other_empty: empty.iter().map(|r| rule_view(r, r.kind())).collect(),
             host: HostRef::new(GenerateHost {
                 names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang: li,
                 rules: existing.clone(),
                 kinds: lang.kinds.clone(),
                 alias_map: c.alias_map.clone(),
@@ -982,10 +1078,11 @@ fn generate_langs(
                     r.private.kind = langs.kind_of(li, &kind);
                     empty.push(r);
                 }
+                provided.extend(o.files.into_iter().map(|(name, symbols)| (li, name, symbols)));
             }
         }
     }
-    (rules_gen, empty)
+    (rules_gen, empty, provided)
 }
 
 /// Generates directory `v`, or only indexes it when it is not updated.
@@ -993,6 +1090,7 @@ fn generate_langs(
 fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], events: Vec<Event>, worker: &mut Worker) -> DirOutput {
     let c = &v.config;
     let langs = run.langs;
+    let files = Arc::new(v.regular_files.clone());
     let mut out = DirOutput {
         events,
         walk_errors: Vec::new(),
@@ -1008,13 +1106,30 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], events: Vec<
             && let Some(f) = &v.file
         {
             for r in &f.rules {
-                index_rule(run, c, &v.rel, r, &state, worker, &mut out);
+                index_rule(run, c, &v.rel, &files, r, &state, worker, &mut out);
             }
         }
         return out;
     }
 
-    let (mut rules_gen, mut empty) = generate_langs(run, v, srcs, worker, &mut out.events);
+    let (mut rules_gen, mut empty, provided) = generate_langs(run, v, srcs, worker, &mut out.events);
+    if c.index_libraries {
+        for (li, name, symbols) in provided {
+            out.records.push(Record {
+                label: Label::new(&c.repo_name, &v.rel, &name),
+                kind: String::new(),
+                imported_as: symbols
+                    .into_iter()
+                    .map(|s| ImportSpec {
+                        lang: s.lang,
+                        imp: s.imp,
+                    })
+                    .collect(),
+                embeds: Vec::new(),
+                lang: langs.langs[li].spec.name.clone(),
+            });
+        }
+    }
     if v.file.is_none() && rules_gen.is_empty() {
         return out;
     }
@@ -1100,7 +1215,7 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], events: Vec<
     };
     if c.index_libraries {
         for r in &file.rules {
-            index_rule(run, c, &v.rel, r, &state, worker, &mut out);
+            index_rule(run, c, &v.rel, &files, r, &state, worker, &mut out);
         }
     }
     out.visited = Some(Visited {
@@ -1113,6 +1228,7 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], events: Vec<
         mapped_kind_info,
         aliased,
         state_mapped: state.mapped,
+        files,
     });
     out
 }
@@ -1137,10 +1253,12 @@ fn kind_info_fn<'a>(
 
 /// Adds `r`, a rule of directory `rel`, to the index when its language says
 /// how it is imported.
+#[allow(clippy::too_many_arguments)]
 fn index_rule(
     run: &Run,
     c: &Config,
     rel: &str,
+    files: &Arc<Vec<String>>,
     r: &Rule,
     state: &KindState,
     worker: &mut Worker,
@@ -1170,8 +1288,11 @@ fn index_rule(
             data: c.lang[li].data.clone(),
             rule: rule_view(r, inverse.as_deref().unwrap_or(r.kind())),
             label: label.to_string(),
+            files: files.clone(),
             host: HostRef::new(RuleHost {
                 names: run.apparent.clone(),
+                files: run.files.clone(),
+                lang_index: li,
                 resolve: c.resolve.clone(),
                 index: None,
                 from: label.clone(),
@@ -1235,8 +1356,11 @@ fn resolve_dir(run: &Run, index: &Arc<RuleIndex>, mut v: Visited, worker: &mut W
                 data: c.lang[li].data.clone(),
                 rule: rule_view(target, inverse.as_deref().unwrap_or(target.kind())),
                 label: from.to_string(),
+                files: v.files.clone(),
                 host: HostRef::new(RuleHost {
                     names: run.apparent.clone(),
+                    files: run.files.clone(),
+                    lang_index: li,
                     resolve: c.resolve.clone(),
                     index: Some(index.clone()),
                     from: from.clone(),

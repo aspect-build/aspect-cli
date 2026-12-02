@@ -319,6 +319,15 @@ impl DirCache {
         }
     }
 
+    /// Every regular file of the directories listed so far, relative to the
+    /// repository root.
+    pub fn walked_files(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .flat_map(|(rel, (info, _))| info.regular_files.iter().map(move |f| join(rel, f)))
+            .collect()
+    }
+
     /// The directory `rel` and the errors listing it hit; its parent must have
     /// been listed. `log` gets messages; an unknown generation mode is fatal.
     pub fn get(&mut self, rel: &str, log: &mut Vec<String>) -> Result<(Arc<DirInfo>, Vec<String>), String> {

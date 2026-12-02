@@ -25,7 +25,8 @@
 //! evaluator per call sixteen threads run a trivial callback no faster than
 //! one. See `docs/orion/spikes/parallel-axl.md`.
 //!
-//! The `generate` ctx carries `ctx.rel`, `ctx.config` (the language's typed
+//! The `generate` ctx carries `ctx.rel`, `ctx.repo_name` (the repository's
+//! name, or `""`), `ctx.config` (the language's typed
 //! directive values), `ctx.data` (what its `configure` callbacks derived, a
 //! copy whose changes are dropped), `ctx.files` (`regular`, `subdirs` and
 //! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
@@ -34,8 +35,9 @@
 //! extraction results by key, each None where the extraction did not run),
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `orion.Rule`s with
-//! their private data), `ctx.targets` (`add` and `empty`), and the
-//! `ctx.apparent_name` and `ctx.match` methods (see [`crate::host`]). The
+//! their private data), `ctx.targets` (`add`, `empty` and `provide`), and
+//! the `ctx.apparent_name`, `ctx.match`, `ctx.extract` and `ctx.has_file`
+//! methods (see [`crate::host`]). The
 //! other callbacks are in [`crate::hooks`].
 
 use std::collections::BTreeMap;
@@ -73,6 +75,9 @@ pub type Extracted = Vec<(String, Option<Arc<orion_extract::Value>>)>;
 pub struct GenerateRequest {
     /// The directory, relative to the repository root; empty for the root.
     pub rel: String,
+    /// The repository's name, `ctx.repo_name`: the `module` name of
+    /// `MODULE.bazel` or the `workspace` name of `WORKSPACE`, or empty.
+    pub repo_name: String,
     /// The language's typed directive values, `ctx.config`.
     pub config: Vec<(String, AttrValue)>,
     /// What the language's `configure` callbacks derived, `ctx.data`.
@@ -155,6 +160,9 @@ pub struct Target {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateOutput {
     pub targets: Vec<Target>,
+    /// Files of the directory indexed by `ctx.targets.provide`: each file's
+    /// name and what it provides, in call order.
+    pub files: Vec<(String, Vec<Symbol>)>,
     /// `(kind, name)` of each rule `ctx.targets.empty` marked for deletion.
     pub empty: Vec<(String, String)>,
     /// What the callback printed, in order.
@@ -253,6 +261,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         };
         let ctx = heap.alloc_complex_no_freeze(GenerateContext {
             rel: heap.alloc(request.rel.as_str()),
+            repo_name: heap.alloc(request.repo_name.as_str()),
             config: alloc_struct(heap, &request.config),
             data: alloc_dict(heap, &request.data),
             files: alloc_files(heap, &request.files),
@@ -279,9 +288,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             }
             Ok(_) => {}
         }
-        let Emitted { targets, empty } = std::mem::take(&mut *emitted.lock().unwrap());
+        let Emitted { targets, empty, files } = std::mem::take(&mut *emitted.lock().unwrap());
         Ok(GenerateOutput {
             targets,
+            files,
             empty,
             prints,
         })
@@ -374,6 +384,7 @@ fn alloc_sources<'v>(
 #[display("orion.GenerateContext")]
 pub struct GenerateContext<'v> {
     rel: Value<'v>,
+    repo_name: Value<'v>,
     config: Value<'v>,
     data: Value<'v>,
     files: Value<'v>,
@@ -396,6 +407,7 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "rel" => Some(self.rel),
+            "repo_name" => Some(self.repo_name),
             "config" => Some(self.config),
             "data" => Some(self.data),
             "files" => Some(self.files),
@@ -411,6 +423,7 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
     fn dir_attr(&self) -> Vec<String> {
         [
             "rel",
+            "repo_name",
             "config",
             "data",
             "files",
@@ -436,6 +449,23 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// it does not depend on it.
     fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
         Ok(GenerateContext::of(this).host.0.apparent_name(module))
+    }
+
+    /// The result of the language's extraction `key` on the file `path`,
+    /// relative to the repository root, or None when it does not exist.
+    fn extract<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] path: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        crate::host::ctx_extract(&GenerateContext::of(this).host, key, path, heap)
+    }
+
+    /// Whether the walk found the regular file `path`, relative to the
+    /// repository root.
+    fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
+        GenerateContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
     }
 
     /// The rule of `ctx.build_file` that a generated rule of `kind` named
@@ -526,6 +556,7 @@ pub struct Targets {
 struct Emitted {
     targets: Vec<Target>,
     empty: Vec<(String, String)>,
+    files: Vec<(String, Vec<Symbol>)>,
 }
 
 #[starlark_value(type = "orion.Targets")]
@@ -608,6 +639,27 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             },
             private,
         });
+        Ok(starlark::values::none::NoneType)
+    }
+
+    /// Index file `name` of the directory, by its label, as providing
+    /// `provides`, the way a generated rule's `provides` are indexed. Nothing
+    /// reaches the BUILD file; `ctx.find` returns the file's label. A file
+    /// provided twice is indexed with both lists.
+    fn provide<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] name: &str,
+        #[starlark(require = pos)] provides: UnpackList<&'v Symbol>,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        if name.is_empty() {
+            anyhow::bail!("ctx.targets.provide: the file name is empty");
+        }
+        let this = Targets::of(this);
+        this.emitted
+            .lock()
+            .unwrap()
+            .files
+            .push((name.to_owned(), provides.items.into_iter().cloned().collect()));
         Ok(starlark::values::none::NoneType)
     }
 

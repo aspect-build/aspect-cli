@@ -11,6 +11,8 @@
 //! | `ctx.override(lang, imp)` | `imports`, `resolve` | the label a `resolve` or `resolve_regexp` directive gives an import |
 //! | `ctx.find(lang, imp)` | `resolve` | the indexed rules of the calling language that provide an import |
 //! | `ctx.relative(label)` | `imports`, `resolve` | a label as written in the rule's package |
+//! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
+//! | `ctx.has_file(path)` | all | whether the walk found a regular file |
 //!
 //! A method a host does not answer fails the callback with a message naming
 //! the callbacks that may call it.
@@ -55,6 +57,35 @@ pub trait Host: Send + Sync {
     fn relative(&self, _label: &str) -> Result<String, String> {
         Err("ctx.relative is available only in imports and resolve".to_owned())
     }
+
+    /// The result of the calling language's extraction `key` on the file
+    /// `path`, relative to the repository root, through the extraction
+    /// cache, whatever its filter: `None` when the file does not exist or
+    /// the prefilter leaves it out.
+    fn extract(&self, _key: &str, _path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        Err("ctx.extract is not available in this run".to_owned())
+    }
+
+    /// Whether the walk found the regular file `path`, relative to the
+    /// repository root: a file the walk lists, not one it leaves out.
+    fn has_file(&self, _path: &str) -> Result<bool, String> {
+        Err("ctx.has_file is not available in this run".to_owned())
+    }
+}
+
+/// `ctx.extract(key, path)` on any ctx: the result as a Starlark value, or
+/// None.
+pub(crate) fn ctx_extract<'v>(
+    host: &HostRef,
+    key: &str,
+    path: &str,
+    heap: starlark::values::Heap<'v>,
+) -> anyhow::Result<starlark::values::Value<'v>> {
+    let found = host.0.extract(key, path).map_err(anyhow::Error::msg)?;
+    Ok(match found {
+        Some(v) => crate::view::alloc_extracted(heap, &v),
+        None => starlark::values::Value::new_none(),
+    })
 }
 
 /// A host that answers nothing but `apparent_name`, with `""`.

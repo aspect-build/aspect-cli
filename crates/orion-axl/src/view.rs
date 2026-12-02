@@ -70,17 +70,67 @@ impl Eq for ExprValue {}
 
 starlark_simple_value!(ExprValue);
 
+/// The strings of a list expression; other elements are skipped.
+fn list_strings(e: &Expr) -> Vec<String> {
+    match e {
+        Expr::List(l) => l.list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl ExprValue {
+    /// The patterns and excludes of a `glob(...)` call, as Gazelle's
+    /// `rule.ParseGlobExpr` reads them, or `None` for any other expression.
+    pub fn glob(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let Expr::Call(call) = &*self.0 else { return None };
+        if call.x.as_ident() != Some("glob") {
+            return None;
+        }
+        let (mut patterns, mut excludes) = (Vec::new(), Vec::new());
+        for arg in &call.list {
+            match arg {
+                Expr::Assign(kw) => match kw.lhs.as_ident() {
+                    Some("include") => patterns = list_strings(&kw.rhs),
+                    Some("exclude") => excludes = list_strings(&kw.rhs),
+                    _ => {}
+                },
+                other => patterns = list_strings(other),
+            }
+        }
+        Some((patterns, excludes))
+    }
+}
+
 #[starlark_value(type = "orion.Expr")]
 impl<'v> StarlarkValue<'v> for ExprValue {
+    /// `source` is the expression as written; `literal` its plain value when
+    /// it is a literal, else None; `glob` a struct of `patterns` and
+    /// `excludes` when it is a `glob(...)` call, else None; `concat` the two
+    /// operands of a `+`, as `orion.Expr`s, else None.
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "source" => Some(heap.alloc(self.source())),
+            "literal" => Some(literal(&self.0).map_or(Value::new_none(), |v| alloc_value(heap, &v))),
+            "glob" => Some(match self.glob() {
+                None => Value::new_none(),
+                Some((patterns, excludes)) => heap.alloc(AllocStruct([
+                    ("patterns", heap.alloc(patterns)),
+                    ("excludes", heap.alloc(excludes)),
+                ])),
+            }),
+            "concat" => Some(match &*self.0 {
+                Expr::Binary(b) if b.op == "+" => heap.alloc(vec![
+                    heap.alloc(ExprValue::new(b.x.clone())),
+                    heap.alloc(ExprValue::new(b.y.clone())),
+                ]),
+                _ => Value::new_none(),
+            }),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["source".to_owned()]
+        ["source", "literal", "glob", "concat"].map(str::to_owned).to_vec()
     }
 }
 

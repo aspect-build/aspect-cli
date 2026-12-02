@@ -1,6 +1,6 @@
 //! The `orion` namespace an extension loads with
 //! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
-//! directive schemas, source matchers, extractor records, the placeholder and
+//! directive schemas, source matchers, extractor records, `orion.glob`, the placeholder and
 //! index record types, `orion.has`, and the callback ctx and view types for
 //! annotations (`orion.ConfigureContext`, `orion.GenerateContext`,
 //! `orion.RuleContext`, `orion.Source`, `orion.Targets`, `orion.BuildFile`,
@@ -34,6 +34,7 @@ pub fn register(globals: &mut GlobalsBuilder) {
         g.namespace("directive", directive_members);
         g.namespace("match", match_members);
         g.namespace("extract", extract_members);
+        g.namespace("glob", glob_members);
     });
 }
 
@@ -238,6 +239,24 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     }
 }
 
+/// Path globs with doublestar semantics (bmatcuk/doublestar v4): `*`, `?`,
+/// `**` as a whole segment, classes, `{a,b}` alternatives and `\` escapes.
+#[starlark_module]
+fn glob_members(builder: &mut GlobalsBuilder) {
+    /// Whether `path` matches `pattern`; a malformed pattern matches nothing.
+    fn matches(
+        #[starlark(require = pos)] pattern: &str,
+        #[starlark(require = pos)] path: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(orion_extract::glob::validate(pattern).is_ok() && orion_extract::glob::matches(pattern, path))
+    }
+
+    /// Whether `pattern` is well formed.
+    fn valid(#[starlark(require = pos)] pattern: &str) -> anyhow::Result<bool> {
+        Ok(orion_extract::glob::validate(pattern).is_ok())
+    }
+}
+
 fn spec(ty: DirectiveType, gazelle_prefix: bool) -> DirectiveSpec {
     DirectiveSpec { ty, gazelle_prefix }
 }
@@ -385,11 +404,32 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("c_preprocess", Vec::new(), filter, NoneOr::None)
     }
 
-    /// A JavaScript or TypeScript module's imports and exports.
+    /// A JavaScript or TypeScript module's imports, as aspect-gazelle's oxc
+    /// extractor reads them, parsed as the type its path names: a struct
+    /// with `imports`, `jsx_imports`, `url_imports`, `modules` (`declare
+    /// module` names) and `errors` (syntax errors).
     fn js_module(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
         extraction("js_module", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A JSON document that may hold comments and trailing commas, as
+    /// aspect-gazelle reads `tsconfig.json`: a struct with `value` (the
+    /// document, or None) and `error` (why it does not parse, or `""`).
+    fn jsonc(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("jsonc", Vec::new(), filter, NoneOr::None)
+    }
+
+    /// A pnpm lockfile's projects: a struct with `projects` (a dict of
+    /// project directory to a dict of package name to version) and `error`
+    /// (why the lockfile cannot be read, or `""`).
+    fn pnpm_lock(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("pnpm_lock", Vec::new(), filter, NoneOr::None)
     }
 
     /// A proto file's package, imports, string options, and the services,
