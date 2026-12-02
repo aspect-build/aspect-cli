@@ -99,7 +99,7 @@ load("@aspect//private/lib/watch_supervisor_test.axl", "watch_supervisor_tests")
 load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
 load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
-load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_TEMPLATE_RAW", "add_tip")
+load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_END", "TIP_TEMPLATE_RAW", "add_tip")
 load("@aspect//traits.axl", "BazelTrait", "DeliveryTrait", "Phases", "REPRO_FIX_ACCEPT", "ReproFixInfo", "ReproFixSuggestion", "TaskUpdate", "repro_fix_replace")
 load("@aspect//workspace_data_test.axl", "workspace_data_tests")
 load("@std//time.axl", "time")
@@ -174,11 +174,13 @@ def _shorten_delivery_local_preview(ctx: TaskContext, info: ReproFixInfo) -> Rep
 def _customize_message(s: str, a: str) -> str:
     return s + a
 
-# Example custom `suggestion` tip: CI build page + (for Bazel-on-Workflows
-# tasks) Web UI invocation + BES results, one link per line. Registered below
-# via lifecycle.task_update.append. Each emit rebuilds the body and re-adds the
-# tip under the same id (last-emit-wins, grows as links resolve); no tip when
-# none known. surfaces=TASK_SCREENS keeps it off the cross-task PR summary.
+# Example custom tip: the Aspect Web UI invocation, the BES results viewer
+# when it is a different page, and the CI job, one link per line. Registered
+# below via lifecycle.task_update.append. Each update rebuilds the body and
+# re-adds the tip under the same id, so it grows as links resolve; no tip when
+# none is known. show=TIP_SHOW_END prints it once, in its final state, as the
+# task ends, rather than again each time a link joins. surfaces=TASK_SCREENS
+# keeps it off the cross-task PR summary.
 def _links_task_update(ctx: TaskContext, update: TaskUpdate) -> None:
     lines = []
     aspect_url = aspect_web_ui_url(ctx.std.env, update.data)
@@ -186,7 +188,7 @@ def _links_task_update(ctx: TaskContext, update: TaskUpdate) -> None:
         lines.append("✨ [Aspect Web UI](%s) — invocation details, test logs, build logs, and timing" % aspect_url)
     if update.data.get("bazel"):  # render_bes_url reads data["bazel"]; only Bazel tasks have it
         bes_url = render_bes_url(update.data)
-        if bes_url:
+        if bes_url and bes_url != aspect_url:
             lines.append("🔗 [BES results](%s)" % bes_url)
     host = detect_ci_host(ctx.std.env)
     ci_url = detect_build_url(ctx.std.env)
@@ -200,6 +202,7 @@ def _links_task_update(ctx: TaskContext, update: TaskUpdate) -> None:
         severity = TIP_NOTE,
         type = TIP_TEMPLATE_RAW,
         surfaces = TASK_SCREENS,
+        show = TIP_SHOW_END,
         title = "Click through for invocation details and logs",
         body = "\n".join(lines),
     )
