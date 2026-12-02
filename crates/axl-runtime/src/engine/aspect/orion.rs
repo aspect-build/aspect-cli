@@ -297,7 +297,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         drop(loading);
         let specs = select(extensions.languages, &lang.items)?;
         let options = options(
-            &env,
+            env,
             Flags {
                 mode,
                 index,
@@ -354,7 +354,7 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         let prints = Arc::new(Mutex::new(Vec::new()));
         let mut first = Some(load_languages(&refs, &lang.items, &prints)?);
         let options = options(
-            &env,
+            env,
             Flags {
                 mode,
                 index,
