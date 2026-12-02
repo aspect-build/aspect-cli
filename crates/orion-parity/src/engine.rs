@@ -81,6 +81,7 @@ impl Engine for StubEngine {
 pub fn by_name(name: &str, parity_dir: &Path) -> Result<Box<dyn Engine>> {
     match name {
         "orion" => Ok(Box::new(crate::orion::OrionEngine::new(parity_dir))),
+        "orion-parallel" => Ok(Box::new(crate::orion::OrionEngine::parallel(parity_dir))),
         "stub" => Ok(Box::new(StubEngine)),
         "reference" => Ok(Box::new(crate::reference::ReferenceEngine::locate(
             parity_dir,
@@ -90,7 +91,7 @@ pub fn by_name(name: &str, parity_dir: &Path) -> Result<Box<dyn Engine>> {
 }
 
 /// Names accepted by [`by_name`].
-pub const NAMES: &[&str] = &["orion", "stub", "reference"];
+pub const NAMES: &[&str] = &["orion", "orion-parallel", "stub", "reference"];
 
 /// The engine the branch scores: what `run` uses without `--engine`, and so what
 /// `orion/ci.sh` and the agent loop score with. Switching the branch to another

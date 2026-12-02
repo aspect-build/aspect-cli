@@ -36,7 +36,8 @@
 //!
 //! The harness runs each case on one worker thread with a fresh in-memory
 //! extraction cache, as it runs many cases at once;
-//! [`OrionEngine::standalone`] runs them as `aspect configure` runs a
+//! [`OrionEngine::parallel`] (the `orion-parallel` engine) runs each on
+//! every core, and [`OrionEngine::standalone`] runs them as `aspect configure` runs a
 //! repository, on every core through a persistent cache, for the
 //! performance comparison (`tier2 bench`).
 
@@ -190,6 +191,7 @@ pub struct OrionEngine {
     loaded: Mutex<BTreeMap<Vec<String>, Arc<Vec<LanguageSpec>>>>,
     jobs: usize,
     extract_cache: Option<Arc<orion_extract::Cache>>,
+    name: &'static str,
 }
 
 impl OrionEngine {
@@ -202,6 +204,18 @@ impl OrionEngine {
             loaded: Mutex::new(BTreeMap::new()),
             jobs: 1,
             extract_cache: None,
+            name: "orion",
+        }
+    }
+
+    /// The `orion-parallel` engine: each case on every core, with a fresh
+    /// in-memory extraction cache, to check that a parallel run writes what
+    /// a serial one does.
+    pub fn parallel(parity_dir: &Path) -> OrionEngine {
+        OrionEngine {
+            jobs: 0,
+            name: "orion-parallel",
+            ..OrionEngine::new(parity_dir)
         }
     }
 
@@ -458,7 +472,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
 
 impl Engine for OrionEngine {
     fn name(&self) -> &str {
-        "orion"
+        self.name
     }
 
     fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
