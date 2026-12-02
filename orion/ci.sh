@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Runs every Orion test suite that CI gates the orion branch on: the tests of the
-# agent loop's tooling in orion/parity/loop, the tests of each workspace crate
-# named orion-* or marked `[package.metadata.orion] ci = true` in its Cargo.toml
-# (the Starlark crates starlark-cst and bazel-starlark, whose tests include the
-# formatter parity corpus), then every tier-1 parity case and the ratchet against
-# orion/parity/scoreboard.json, and the importer's tests. Each suite is
-# time-bounded by the calling CI job.
+# Runs every Orion test suite that CI gates the orion branch on, after checking
+# that every file the harness reads is in git (orion/check-tracked.sh): the
+# tests of the agent loop's tooling in orion/parity/loop, the tests of each
+# workspace crate named orion-* or marked `[package.metadata.orion] ci = true`
+# in its Cargo.toml (the Starlark crates starlark-cst and bazel-starlark, whose
+# tests include the formatter parity corpus), then every tier-1 parity case and
+# the ratchet against orion/parity/scoreboard.json, and the importer's tests.
+# Each suite is time-bounded by the calling CI job.
 #
 # The engine that scores is the branch's single setting, `engine::DEFAULT` in
 # crates/orion-parity, which ORION_PARITY_ENGINE overrides; the agent loop scores
@@ -13,6 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+orion/check-tracked.sh
 python3 -I orion/parity/loop/test_loop.py
 python3 -I orion/parity/import/test_import.py
 
