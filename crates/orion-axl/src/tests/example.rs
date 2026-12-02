@@ -64,6 +64,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                 "ex".into(),
                 vec!["b.ex".into(), "a.ex".into(), "a_test.ex".into()],
             )],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -81,6 +82,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                     lang: "example".into(),
                     imp: "lib/strings".into()
                 }],
+                insert_at: None,
             },
             Target {
                 kind: "example_test".into(),
@@ -100,6 +102,7 @@ fn the_example_extension_generates_from_a_fake_ctx() {
                     ),
                 ],
                 provides: vec![],
+                insert_at: None,
             },
         ]
     );
@@ -114,6 +117,7 @@ fn a_directory_without_sources_generates_nothing() {
         &GenerateRequest {
             rel: String::new(),
             sources: vec![],
+            ..Default::default()
         },
     )
     .unwrap();

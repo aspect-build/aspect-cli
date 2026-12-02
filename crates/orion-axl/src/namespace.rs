@@ -1,8 +1,10 @@
 //! The `orion` namespace an extension loads with
 //! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
 //! directive schemas, source matchers, extractor records, the placeholder and
-//! index record types, `orion.has`, and the callback ctx types for
-//! annotations (`orion.GenerateContext`, `orion.Source`, `orion.Targets`).
+//! index record types, `orion.has`, and the callback ctx and view types for
+//! annotations (`orion.ConfigureContext`, `orion.GenerateContext`,
+//! `orion.RuleContext`, `orion.Source`, `orion.Targets`, `orion.BuildFile`,
+//! `orion.Rule`, `orion.Expr`).
 //!
 //! Every constructor validates its arguments, so a mistake fails at the
 //! extension's own line when its module loads rather than later in a run.
@@ -17,6 +19,8 @@ use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::typing::StarlarkCallable;
 
 use crate::generate::{GenerateContext, Source, Targets};
+use crate::hooks::{ConfigureContext, RuleContext};
+use crate::view::{BuildFile, ExprValue, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::values::{
     DirectiveSpec, ExtractSpec, Extractor, FindResult, Import, ImportSpec, Indexed, KindSpec,
@@ -52,6 +56,11 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     const GenerateContext: StarlarkValueAsType<GenerateContext> = StarlarkValueAsType::new();
     const Source: StarlarkValueAsType<Source> = StarlarkValueAsType::new();
     const Targets: StarlarkValueAsType<Targets> = StarlarkValueAsType::new();
+    const ConfigureContext: StarlarkValueAsType<ConfigureContext> = StarlarkValueAsType::new();
+    const RuleContext: StarlarkValueAsType<RuleContext> = StarlarkValueAsType::new();
+    const BuildFile: StarlarkValueAsType<BuildFile> = StarlarkValueAsType::new();
+    const Rule: StarlarkValueAsType<Rule> = StarlarkValueAsType::new();
+    const Expr: StarlarkValueAsType<ExprValue> = StarlarkValueAsType::new();
 
     /// Declare a language extension. `api` is the extension API version the
     /// extension is written against; every callback is optional.

@@ -25,8 +25,13 @@
 //! evaluator per call sixteen threads run a trivial callback no faster than
 //! one. See `docs/orion/spikes/parallel-axl.md`.
 //!
-//! The `generate` ctx carries `ctx.rel`, `ctx.sources.<group>` (a list of
-//! sources, each with `.path`) and `ctx.targets` (`add` and `empty`).
+//! The `generate` ctx carries `ctx.rel`, `ctx.config` (the language's typed
+//! directive values), `ctx.data` (what its `configure` callbacks derived, a
+//! copy whose changes are dropped), `ctx.files` (`regular`, `subdirs` and
+//! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
+//! when the directory has no BUILD file), `ctx.sources.<group>` (a list of
+//! sources, each with `.path`) and `ctx.targets` (`add` and `empty`). The
+//! other callbacks are in [`crate::hooks`].
 
 use std::sync::{Arc, Mutex};
 
@@ -36,8 +41,9 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic, Module};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
-use starlark::values::dict::{DictRef, UnpackDictEntries};
+use starlark::values::dict::{AllocDict, DictRef, UnpackDictEntries};
 use starlark::values::list::{ListRef, UnpackList};
+use starlark::values::none::NoneOr;
 use starlark::values::structs::AllocStruct;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{
@@ -48,15 +54,36 @@ use starlark::values::{
 use crate::language::{Hook, LanguageSpec};
 use crate::loader::Prints;
 use crate::values::{Import, Symbol};
+use crate::view::{BuildFile, BuildFileView, ExprValue, alloc_value};
 
 /// The input of one `generate` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateRequest {
     /// The directory, relative to the repository root; empty for the root.
     pub rel: String,
+    /// The language's typed directive values, `ctx.config`.
+    pub config: Vec<(String, AttrValue)>,
+    /// What the language's `configure` callbacks derived, `ctx.data`.
+    pub data: Vec<(String, AttrValue)>,
+    /// The directory's files, `ctx.files`.
+    pub files: Files,
+    /// The directory's BUILD file, `ctx.build_file`.
+    pub build_file: Option<Arc<BuildFileView>>,
     /// Source paths by group, for groups the language declares. A declared
     /// group missing here is an empty list in `ctx.sources`.
     pub sources: Vec<(String, Vec<String>)>,
+}
+
+/// The file names of a directory, `ctx.files`, each relative to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Files {
+    /// Regular files, including those of subdirectories that belong to the
+    /// directory's package.
+    pub regular: Vec<String>,
+    /// Subdirectories.
+    pub subdirs: Vec<String>,
+    /// Files rules of the existing BUILD file generate (`out`, `outs`).
+    pub generated: Vec<String>,
 }
 
 /// A value of a generated rule's attribute.
@@ -69,16 +96,34 @@ pub enum AttrValue {
     List(Vec<AttrValue>),
     Dict(Vec<(String, AttrValue)>),
     Import(Import),
+    /// An expression read from a BUILD file, kept verbatim.
+    Expr(ExprValue),
+}
+
+impl AttrValue {
+    /// Whether the value holds an `orion.Import` placeholder.
+    pub fn has_import(&self) -> bool {
+        match self {
+            AttrValue::Import(_) => true,
+            AttrValue::List(items) => items.iter().any(AttrValue::has_import),
+            AttrValue::Dict(entries) => entries.iter().any(|(_, v)| v.has_import()),
+            _ => false,
+        }
+    }
 }
 
 /// A rule a `generate` call emitted with `ctx.targets.add`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub kind: String,
+    /// The rule's name; empty for a rule without one, such as `package`.
     pub name: String,
     /// Attributes in the order the callback wrote them.
     pub attrs: Vec<(String, AttrValue)>,
     pub provides: Vec<Symbol>,
+    /// The statement index to insert the rule at when it matches no existing
+    /// rule, instead of the end of the file.
+    pub insert_at: Option<usize>,
 }
 
 /// What one `generate` call emitted.
@@ -106,8 +151,8 @@ pub struct CallbackError {
 /// Runs callbacks on the current thread; see the module docs for the calling
 /// convention. Made by [`with_worker`].
 pub struct Worker<'v, 'a, 'e> {
-    eval: Evaluator<'v, 'a, 'e>,
-    prints: &'a Prints,
+    pub(crate) eval: Evaluator<'v, 'a, 'e>,
+    pub(crate) prints: &'a Prints,
 }
 
 /// Run `f` with a worker on the current thread. Everything its calls
@@ -172,6 +217,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         });
         let ctx = heap.alloc_complex_no_freeze(GenerateContext {
             rel: heap.alloc(request.rel.as_str()),
+            config: alloc_struct(heap, &request.config),
+            data: alloc_dict(heap, &request.data),
+            files: alloc_files(heap, &request.files),
+            build_file: alloc_build_file(heap, &request.build_file),
             sources: alloc_sources(heap, language, request),
             targets,
         });
@@ -197,6 +246,60 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             prints,
         })
     }
+}
+
+/// `entries` as a struct, for `ctx.config`.
+pub(crate) fn alloc_struct<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) -> Value<'v> {
+    heap.alloc(AllocStruct(
+        entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), alloc_value(heap, v))),
+    ))
+}
+
+/// `entries` as a dict, for `ctx.data`.
+pub(crate) fn alloc_dict<'v>(heap: Heap<'v>, entries: &[(String, AttrValue)]) -> Value<'v> {
+    heap.alloc(AllocDict(
+        entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), alloc_value(heap, v)))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// `build_file` as `ctx.build_file`: an `orion.BuildFile`, or None.
+pub(crate) fn alloc_build_file<'v>(
+    heap: Heap<'v>,
+    build_file: &Option<Arc<BuildFileView>>,
+) -> Value<'v> {
+    match build_file {
+        Some(view) => heap.alloc(BuildFile(view.clone())),
+        None => Value::new_none(),
+    }
+}
+
+fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
+    let list = |names: &[String]| heap.alloc(names.iter().map(String::as_str).collect::<Vec<_>>());
+    heap.alloc(AllocStruct([
+        ("regular", list(&files.regular)),
+        ("subdirs", list(&files.subdirs)),
+        ("generated", list(&files.generated)),
+    ]))
+}
+
+/// The entries of `ctx.data` after a call, converted to plain values.
+pub(crate) fn dict_entries(value: Value) -> anyhow::Result<Vec<(String, AttrValue)>> {
+    let dict = DictRef::from_value(value)
+        .ok_or_else(|| anyhow::anyhow!("ctx.data must stay a dict"))?;
+    dict.iter()
+        .map(|(k, v)| {
+            let key = k
+                .unpack_str()
+                .ok_or_else(|| anyhow::anyhow!("ctx.data keys must be strings, got `{}`", k.get_type()))?;
+            let value = attr_value(v).map_err(|e| anyhow::anyhow!("ctx.data[{key:?}]: {e}"))?;
+            Ok((key.to_owned(), value))
+        })
+        .collect()
 }
 
 fn alloc_sources<'v>(
@@ -227,6 +330,10 @@ fn alloc_sources<'v>(
 #[display("orion.GenerateContext")]
 pub struct GenerateContext<'v> {
     rel: Value<'v>,
+    config: Value<'v>,
+    data: Value<'v>,
+    files: Value<'v>,
+    build_file: Value<'v>,
     sources: Value<'v>,
     targets: Value<'v>,
 }
@@ -236,6 +343,10 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
     fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "rel" => Some(self.rel),
+            "config" => Some(self.config),
+            "data" => Some(self.data),
+            "files" => Some(self.files),
+            "build_file" => Some(self.build_file),
             "sources" => Some(self.sources),
             "targets" => Some(self.targets),
             _ => None,
@@ -243,7 +354,17 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["rel", "sources", "targets"].map(str::to_owned).to_vec()
+        [
+            "rel",
+            "config",
+            "data",
+            "files",
+            "build_file",
+            "sources",
+            "targets",
+        ]
+        .map(str::to_owned)
+        .to_vec()
     }
 }
 
@@ -314,12 +435,10 @@ impl Targets {
                 self.kinds.join(", ")
             );
         }
-        if name.is_empty() {
-            anyhow::bail!("a `{kind}` rule needs a name");
-        }
         let emitted = self.emitted.lock().unwrap();
-        if emitted.targets.iter().any(|t| t.name == name)
-            || emitted.empty.iter().any(|(_, n)| n == name)
+        if !name.is_empty()
+            && (emitted.targets.iter().any(|t| t.name == name)
+                || emitted.empty.iter().any(|(_, n)| n == name))
         {
             anyhow::bail!("rule `{name}` is emitted twice");
         }
@@ -329,8 +448,12 @@ impl Targets {
 
 #[starlark_module]
 fn targets_methods(registry: &mut MethodsBuilder) {
-    /// Emit a rule. Attribute values are None, bools, ints, strings, lists,
-    /// string-keyed dicts and `orion.Import` placeholders.
+    /// Emit a rule. `name` may be empty for a rule without one, such as
+    /// `package`. Attribute values are bools, ints, strings, lists,
+    /// string-keyed dicts, `orion.Import` placeholders and `orion.Expr`
+    /// expressions; an attribute set to None is left out. `insert_at` places
+    /// a rule that matches no existing rule before that statement of the
+    /// BUILD file rather than at its end.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -340,6 +463,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] provides: UnpackList<
             &'v Symbol,
         >,
+        #[starlark(require = named, default = NoneOr::None)] insert_at: NoneOr<i32>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check(kind, name)?;
@@ -357,6 +481,11 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             name: name.to_owned(),
             attrs,
             provides: provides.items.into_iter().cloned().collect(),
+            insert_at: match insert_at.into_option() {
+                None => None,
+                Some(i) if i >= 0 => Some(i as usize),
+                Some(i) => anyhow::bail!("rule `{name}`: insert_at must not be negative, got {i}"),
+            },
         });
         Ok(starlark::values::none::NoneType)
     }
@@ -380,7 +509,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
 }
 
 /// `value` as an attribute value, or why it cannot be one.
-fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
+pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
     if value.is_none() {
         return Ok(AttrValue::None);
     }
@@ -395,6 +524,9 @@ fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
     }
     if let Some(import) = value.downcast_ref::<Import>() {
         return Ok(AttrValue::Import(import.clone()));
+    }
+    if let Some(expr) = value.downcast_ref::<ExprValue>() {
+        return Ok(AttrValue::Expr(expr.clone()));
     }
     let items = ListRef::from_value(value)
         .map(|l| l.content())

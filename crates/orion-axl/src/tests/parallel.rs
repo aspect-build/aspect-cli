@@ -113,6 +113,7 @@ fn requests(n: usize) -> Vec<GenerateRequest> {
             GenerateRequest {
                 rel,
                 sources: vec![("src".into(), files)],
+                ..Default::default()
             }
         })
         .collect()
@@ -255,6 +256,7 @@ fn callbacks_use_axl_value_types_and_the_standard_library() {
                     "lex_test.src".into(),
                 ],
             )],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -310,6 +312,7 @@ fn fail_becomes_a_callback_error_with_a_traceback() {
         &GenerateRequest {
             rel: "boom".into(),
             sources: vec![],
+            ..Default::default()
         },
     )
     .unwrap_err();
@@ -368,6 +371,7 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
             &GenerateRequest {
                 rel: rel.into(),
                 sources: vec![],
+                ..Default::default()
             },
         )
         .unwrap_err();

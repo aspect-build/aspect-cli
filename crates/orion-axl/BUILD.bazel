@@ -5,8 +5,10 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     visibility = [
         "//crates/axl-runtime:__pkg__",
+        "//crates/orion-core:__pkg__",
     ],
     deps = [
+        "//crates/starlark-cst",
         "@crates//:allocative",
         "@crates//:anyhow",
         "@crates//:derive_more",

@@ -10,26 +10,33 @@
 //!   `load("@orion//orion.axl", "orion")`, and turns their exported languages
 //!   into [`LanguageSpec`]s.
 //! - [`generate`] calls a `generate` callback on a per-thread [`Worker`], with
-//!   a ctx built from Rust input, and returns what it emitted as Rust values.
+//!   a ctx built from Rust input, and returns what it emitted as Rust values;
+//!   [`hooks`] does the same for `configure`, `imports` and `resolve`.
+//! - [`view`] holds the read-only views of BUILD files and rules callbacks
+//!   get, and the conversion between plain values and Starlark values.
 //! - [`api`] holds the extension API version and the `api` check.
 //! - [`plan`] reports what an `aspect orion` run would do, for the task's
 //!   skeleton.
 //!
-//! This crate depends on starlark-rust only, so it builds and tests without
-//! the task runtime.
+//! This crate depends on starlark-rust and starlark-cst only, so it builds and
+//! tests without the task runtime.
 
 pub mod api;
 pub mod generate;
+pub mod hooks;
 pub mod language;
 pub mod loader;
 pub mod namespace;
 pub mod plan;
 pub mod values;
+pub mod view;
 
 pub use generate::{
-    AttrValue, CallbackError, GenerateOutput, GenerateRequest, Target, Worker, generate,
+    AttrValue, CallbackError, Files, GenerateOutput, GenerateRequest, Target, Worker, generate,
     with_worker,
 };
+pub use hooks::{ConfigureOutput, ConfigureRequest, ImportsOutput, ResolveOutput, RuleRequest};
+pub use view::{BuildFileView, ExprValue, RuleView};
 pub use language::{Callback, Hook, LanguageSpec};
 pub use loader::{ExtensionRef, Extensions, LoadedLanguage, load};
 

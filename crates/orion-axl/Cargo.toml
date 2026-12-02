@@ -17,6 +17,7 @@ allocative = "0.3.4"
 anyhow = "1.0.98"
 derive_more = { version = "2.0.1", features = ["display"] }
 starlark = "0.14.2"
+starlark-cst = { path = "../starlark-cst" }
 thiserror = "2.0.12"
 
 [dev-dependencies]
