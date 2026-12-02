@@ -1398,7 +1398,7 @@ impl Base {
                 return Err((rep, e));
             }
             root_lang.push(Arc::new(LangConfig {
-                values,
+                values: Arc::new(values),
                 data: orion_axl::Data::default(),
             }));
         }
@@ -1587,7 +1587,7 @@ impl Session {
                     continue;
                 }
                 let request = LifecycleRequest {
-                    config: self.root_lang[li].values.clone(),
+                    config: self.root_lang[li].values.to_vec(),
                     host: HostRef::new(NamesHost(self.run.apparent.clone())),
                 };
                 match worker.lifecycle(&lang.spec, hook, &request) {
@@ -2437,11 +2437,16 @@ fn configure_languages(
             .filter(|d| run.langs.reads(li, d))
             .cloned()
             .collect();
-        let (values, e) = typed_values(&lang.spec.directives, &parent[li].values, &own);
-        errs.extend(e);
+        let values = if own.is_empty() {
+            parent[li].values.clone()
+        } else {
+            let (values, e) = typed_values(&lang.spec.directives, &parent[li].values, &own);
+            errs.extend(e);
+            Arc::new(values)
+        };
         let request = ConfigureRequest {
             rel: rel.to_owned(),
-            config: values.clone(),
+            config: values.to_vec(),
             directives: own.into_iter().map(|d| (d.key, d.value)).collect(),
             data: parent[li].data.clone(),
             build_file: view.clone(),
@@ -2494,7 +2499,7 @@ fn fix_langs(
         }
         let request = FixRequest {
             rel: v.rel.clone(),
-            config: c.lang[li].values.clone(),
+            config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
             build_file: build_file_view(file, &run.root),
             should_fix: run.should_fix,
@@ -2598,7 +2603,7 @@ fn generate_langs(
             rel: v.rel.clone(),
             repo_name: c.repo_name.clone(),
             dir_name: dir_name(&run.root, &v.rel),
-            config: c.lang[li].values.clone(),
+            config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
             files: files.clone(),
             build_file: view.clone(),
@@ -3010,7 +3015,7 @@ fn index_rule(
     } else {
         let request = RuleRequest {
             rel: rel.to_owned(),
-            config: c.lang[li].values.clone(),
+            config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
             rule: rule_view(r, inverse.as_deref().unwrap_or(r.kind())),
             label: label.to_string(),
@@ -3070,7 +3075,7 @@ fn finders(langs: &Languages, c: &Config) -> Arc<Vec<Finder>> {
             .filter(|(_, l)| c.lang_enabled(&l.spec.name) && l.spec.callback(Hook::Find).is_some())
             .map(|(li, l)| Finder {
                 language: l.spec.clone(),
-                config: c.lang[li].values.clone(),
+                config: c.lang[li].values.to_vec(),
                 data: c.lang[li].data.clone(),
             })
             .collect(),
@@ -3114,7 +3119,7 @@ fn resolve_dir(
         let from = Label::new(&c.repo_name, &v.rel, &target.name());
         let request = RuleRequest {
             rel: v.rel.clone(),
-            config: c.lang[li].values.clone(),
+            config: c.lang[li].values.to_vec(),
             data: c.lang[li].data.clone(),
             rule: rule_view(target, inverse.as_deref().unwrap_or(target.kind())),
             label: from.to_string(),

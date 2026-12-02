@@ -193,7 +193,10 @@ pub struct MappedKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LangConfig {
     /// Typed values of the directives the language declares, `ctx.config`.
-    pub values: Vec<(String, AttrValue)>,
+    ///
+    /// Shared with the parent's while the directory sets none of the
+    /// language's directives, as most directories do.
+    pub values: Arc<Vec<(String, AttrValue)>>,
     /// What its `configure` callbacks derived, `ctx.data`: a frozen layer
     /// over the parent directory's, shared by every callback.
     pub data: orion_axl::Data,
