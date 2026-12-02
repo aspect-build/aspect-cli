@@ -628,7 +628,9 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// one in a git repository, `repo` (its common
     /// git directory, the same for a clone and its worktrees; None while git
     /// could not tell, with `checked`, when it was asked) and `origin` (its
-    /// `remote.origin.url` without credentials, when it has one); with
+    /// `remote.origin.url` without credentials, when it has one), beside
+    /// `git_link`, the history's own note of where the checkout's `.git`
+    /// leads, for telling when to ask git again; with
     /// `workspace` (False for a directory outside any workspace),
     /// `dir` (its folder), `newest` (its newest run's entry folder, a
     /// record's `dir`) and `newest_started` (when that started, UTC), both
