@@ -3533,6 +3533,7 @@ mod tests {
     use axl_runtime::engine::arg::Arg;
     use starlark::collections::SmallMap;
     use starlark::values::FrozenValue;
+    use starlark::values::typing::TypeCompiled;
     use std::path::PathBuf;
     use std::sync::OnceLock;
 
@@ -4880,7 +4881,7 @@ mod tests {
 
     fn arg_custom(description: Option<&str>) -> Arg {
         Arg::Custom {
-            typ_value: None,
+            typ: TypeCompiled::any(),
             default: None,
             description: description.map(str::to_owned),
         }

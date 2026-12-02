@@ -164,7 +164,7 @@ impl<'v> Feature<'v> {
         let frozen = frozen_value
             .downcast_ref::<FrozenFeature>()
             .expect("from_frozen called with non-FrozenFeature value");
-        let overrides = heap.alloc(Arguments::with_schema(frozen.args.keys().cloned()));
+        let overrides = heap.alloc(Arguments::with_schema(&frozen.args));
         Feature {
             r#impl: frozen.r#impl.to_value(),
             args: frozen.args.clone(),
@@ -551,9 +551,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             args_.insert(arg_name, cli_arg.clone());
         }
 
-        let overrides = eval
-            .heap()
-            .alloc(Arguments::with_schema(args_.keys().cloned()));
+        let overrides = eval.heap().alloc(Arguments::with_schema(&args_));
         Ok(Feature {
             r#impl: implementation.0,
             args: args_,

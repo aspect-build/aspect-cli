@@ -20,6 +20,8 @@ use starlark::values::ValueLike;
 use starlark::values::list::AllocList;
 use starlark::values::starlark_value;
 
+use super::arg::Arg;
+
 /// A typed bag of `name -> Value` pairs, exposed to Starlark with attribute access.
 ///
 /// Used in two roles:
@@ -52,13 +54,15 @@ use starlark::values::starlark_value;
 /// invocation that collected flags into an `args.passthrough()` bucket nobody
 /// acted on; it is per-invocation and so is not carried across a freeze.
 ///
-/// `valid_keys` constrains which attribute names `set_attr` will accept:
+/// `schema` constrains what `set_attr` will accept:
 ///
-/// - `Some(set)` — config-time override store. Assigning `.args.<name> = ...`
+/// - `Some(args)` — config-time override store. Assigning `.args.<name> = ...`
 ///   in config.axl is rejected unless `<name>` is one of the task's / feature's
-///   declared args. This turns a typo (`warm_not_runnable` for
-///   `warn_not_runnable`) into a script error instead of a silent no-op that
-///   writes a junk key the runtime never reads.
+///   declared args and the value passes that arg's [`Arg::check_value`]. This
+///   turns a typo (`warm_not_runnable` for `warn_not_runnable`) or a wrong
+///   value (a dict for an `args.custom(list)`) into a script error at the
+///   assignment, instead of a junk key the runtime never reads or a value the
+///   task trips over later.
 /// - `None` — runtime-args store (`ctx.args`), built by merging CLI + config +
 ///   defaults. Stays permissive: callers insert resolved values directly and
 ///   the key set is already known-good, so there's nothing to validate against.
@@ -74,7 +78,7 @@ pub struct Arguments<'v> {
     #[allocative(skip)]
     claimed_keys: RefCell<SmallMap<String, ()>>,
     #[allocative(skip)]
-    valid_keys: Option<SmallMap<String, ()>>,
+    schema: Option<SmallMap<String, Arg>>,
 }
 
 impl<'v> Arguments<'v> {
@@ -85,20 +89,20 @@ impl<'v> Arguments<'v> {
             explicit_cli_keys: RefCell::new(SmallMap::new()),
             configured_keys: RefCell::new(SmallMap::new()),
             claimed_keys: RefCell::new(SmallMap::new()),
-            valid_keys: None,
+            schema: None,
         }
     }
 
     /// Schema-checked override store (config-time role). `set_attr` rejects
-    /// any attribute name not in `valid_keys`. Pass the task's / feature's
-    /// declared arg names (e.g. `task.args().keys()`).
-    pub fn with_schema(valid_keys: impl IntoIterator<Item = String>) -> Self {
+    /// any attribute name not in `schema`, and any value its arg rejects. Pass
+    /// the task's / feature's declared args.
+    pub fn with_schema(schema: &SmallMap<String, Arg>) -> Self {
         Self {
             args: RefCell::new(SmallMap::new()),
             explicit_cli_keys: RefCell::new(SmallMap::new()),
             configured_keys: RefCell::new(SmallMap::new()),
             claimed_keys: RefCell::new(SmallMap::new()),
-            valid_keys: Some(valid_keys.into_iter().map(|k| (k, ())).collect()),
+            schema: Some(schema.clone()),
         }
     }
 
@@ -202,7 +206,7 @@ impl<'v> StarlarkValue<'v> for Arguments<'v> {
     /// args set here and, on the config-time store, every declared one.
     fn dir_attr(&self) -> Vec<String> {
         let mut names: Vec<String> = self.args.borrow().keys().cloned().collect();
-        if let Some(valid) = &self.valid_keys {
+        if let Some(valid) = &self.schema {
             names.extend(
                 valid
                     .keys()
@@ -214,8 +218,8 @@ impl<'v> StarlarkValue<'v> for Arguments<'v> {
     }
 
     fn set_attr(&self, attribute: &str, value: Value<'v>) -> starlark::Result<()> {
-        if let Some(valid) = &self.valid_keys {
-            if !valid.contains_key(attribute) {
+        if let Some(valid) = &self.schema {
+            let Some(arg) = valid.get(attribute) else {
                 let mut names: Vec<&str> = valid.keys().map(String::as_str).collect();
                 names.sort_unstable();
                 let known = if names.is_empty() {
@@ -232,7 +236,9 @@ impl<'v> StarlarkValue<'v> for Arguments<'v> {
                         &format!("valid args are: {known}")
                     )
                 )));
-            }
+            };
+            arg.check_value(attribute, value)
+                .map_err(starlark::Error::new_other)?;
         }
         self.args.borrow_mut().insert(attribute.to_owned(), value);
         Ok(())
@@ -471,12 +477,31 @@ mod tests {
         });
     }
 
+    fn bool_schema(names: &[&str]) -> SmallMap<String, Arg> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    (*n).to_owned(),
+                    Arg::Boolean {
+                        required: false,
+                        default: false,
+                        short: None,
+                        long: None,
+                        description: None,
+                        config_only: false,
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// A schema-checked (config-time override) store accepts a declared arg…
     #[test]
     fn set_attr_schema_accepts_known() {
         Module::with_temp_heap(|module| {
             let v = module.heap().alloc(true);
-            let args = Arguments::with_schema(["warn_not_runnable".to_owned(), "query".to_owned()]);
+            let args = Arguments::with_schema(&bool_schema(&["warn_not_runnable", "query"]));
             args.set_attr("warn_not_runnable", v)
                 .expect("declared arg should be accepted");
             assert!(args.contains_key("warn_not_runnable"));
@@ -490,7 +515,7 @@ mod tests {
     fn set_attr_schema_rejects_unknown() {
         Module::with_temp_heap(|module| {
             let v = module.heap().alloc(true);
-            let args = Arguments::with_schema(["warn_not_runnable".to_owned(), "query".to_owned()]);
+            let args = Arguments::with_schema(&bool_schema(&["warn_not_runnable", "query"]));
             let err = args
                 .set_attr("warm_not_runnable", v)
                 .expect_err("typo'd arg name must be rejected");
@@ -510,6 +535,24 @@ mod tests {
                 !args.contains_key("warm_not_runnable"),
                 "junk key not written"
             );
+        });
+    }
+
+    /// …and rejects a value of the wrong type, leaving nothing written.
+    #[test]
+    fn set_attr_schema_rejects_wrong_type() {
+        Module::with_temp_heap(|module| {
+            let v = module.heap().alloc("yes");
+            let args = Arguments::with_schema(&bool_schema(&["warn_not_runnable"]));
+            let msg = args
+                .set_attr("warn_not_runnable", v)
+                .expect_err("a string for a boolean arg must be rejected")
+                .to_string();
+            assert!(
+                msg.contains(r#"arg "warn_not_runnable": expected boolean, got 'string'"#),
+                "{msg}"
+            );
+            assert!(!args.contains_key("warn_not_runnable"));
         });
     }
 }
