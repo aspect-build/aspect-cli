@@ -24,7 +24,12 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn axl_files_round_trip() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    // Read when the test runs: cargo sets `CARGO_MANIFEST_DIR`, and a Bazel-run
+    // test starts at the root of its runfiles. `env!` would embed the build path.
+    let crates = match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => Path::new(&dir).join(".."),
+        None => std::env::current_dir().unwrap().join("crates"),
+    };
     let mut files = Vec::new();
     collect(&crates, &mut files);
     files.sort();

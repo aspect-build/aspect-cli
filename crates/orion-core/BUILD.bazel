@@ -5,6 +5,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     visibility = [
         "//crates/axl-runtime:__pkg__",
+        "//crates/orion-parity:__pkg__",
     ],
     deps = [
         "//crates/bazel-starlark",
@@ -19,8 +20,16 @@ rust_library(
 rust_test(
     name = "orion-core_test",
     size = "small",
-    # The end-to-end tests load the extensions they run.
-    compile_data = [
+    crate = ":orion-core",
+    deps = ["@crates//:tempfile"],
+)
+
+rust_test(
+    name = "e2e_test",
+    size = "small",
+    srcs = ["tests/e2e.rs"],
+    # The extensions and testdata the end-to-end tests run.
+    data = [
         "//orion/extensions/bzl:files",
         "//orion/extensions/cc:files",
         "//orion/extensions/go:files",
@@ -30,6 +39,10 @@ rust_test(
         "//orion/extensions/visibility:files",
         "//orion/parity/languages:files",
     ],
-    crate = ":orion-core",
-    deps = ["@crates//:tempfile"],
+    deps = [
+        ":orion-core",
+        "//crates/orion-axl",
+        "//crates/orion-extract",
+        "@crates//:tempfile",
+    ],
 )

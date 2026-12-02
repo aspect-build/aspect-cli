@@ -4,8 +4,16 @@ use bazel_starlark::{FileType, Profile, profiles};
 
 use super::*;
 
+/// The checked-in generated profiles, compiled in: `env!` paths would embed the
+/// build path in the binary.
+const GENERATED: &str = include_str!("../../bazel-starlark/src/profiles_generated.rs");
+
+/// Where `ORION_UPDATE_PROFILES=1` writes them, from the `CARGO_MANIFEST_DIR`
+/// cargo sets when the test runs.
 fn generated_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../bazel-starlark/src/profiles_generated.rs")
+    let dir =
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("ORION_UPDATE_PROFILES runs under cargo");
+    Path::new(&dir).join("../bazel-starlark/src/profiles_generated.rs")
 }
 
 /// bazel-starlark's compiled-in profiles are generated from the AXL files;
@@ -13,16 +21,13 @@ fn generated_path() -> std::path::PathBuf {
 #[test]
 fn generated_profiles_are_up_to_date() {
     let want = render().unwrap();
-    let path = generated_path();
     if std::env::var_os("ORION_UPDATE_PROFILES").is_some() {
-        std::fs::write(&path, &want).unwrap();
+        std::fs::write(generated_path(), &want).unwrap();
         return;
     }
-    let got = std::fs::read_to_string(&path).unwrap();
     assert!(
-        got == want,
-        "{} is out of date; run ORION_UPDATE_PROFILES=1 cargo test -p bazel-starlark-profile",
-        path.display()
+        GENERATED == want,
+        "crates/bazel-starlark/src/profiles_generated.rs is out of date; run ORION_UPDATE_PROFILES=1 cargo test -p bazel-starlark-profile"
     );
 }
 

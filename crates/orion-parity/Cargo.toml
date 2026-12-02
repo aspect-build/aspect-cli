@@ -11,6 +11,11 @@ readme.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Set by every Bazel-built target (bazel/rust/defs.bzl): the binary finds the
+# repository through `bazel run` rather than its build path.
+bazel = []
+
 [dependencies]
 anyhow = "1"
 bazel-starlark = { path = "../bazel-starlark" }

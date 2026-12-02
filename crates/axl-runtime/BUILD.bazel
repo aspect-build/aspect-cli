@@ -114,3 +114,10 @@ rust_test(
         "@crates//:tempfile",
     ],
 )
+
+# Every .axl file of the crate, which starlark-cst's round-trip test parses.
+filegroup(
+    name = "axl_files",
+    srcs = glob(["**/*.axl"]),
+    visibility = ["//crates/starlark-cst:__pkg__"],
+)

@@ -16,8 +16,14 @@ use std::path::{Path, PathBuf};
 use orion_axl::{Driver, ExtensionRef, LanguageSpec};
 use orion_core::{Index, Mode, Options, Output, Recursive, run};
 
+/// `orion/`, read when the test runs: cargo sets `CARGO_MANIFEST_DIR` for test
+/// binaries, and a Bazel-run test starts at the root of its runfiles. Never
+/// `env!`, which would embed the build path in the binary.
 fn orion_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../orion")
+    match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => Path::new(&dir).join("../../orion"),
+        None => std::env::current_dir().unwrap().join("orion"),
+    }
 }
 
 /// The languages `refs` name: (module directory under `orion/`, file,

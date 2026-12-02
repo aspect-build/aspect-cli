@@ -14,3 +14,16 @@ rust_test(
     name = "bazel-starlark_test",
     crate = ":bazel-starlark",
 )
+
+rust_test(
+    name = "corpus_test",
+    srcs = ["tests/corpus.rs"],
+    data = [
+        "//crates/starlark-cst:tools/buildtools.json",
+        "//orion/parity/buildfile:corpus",
+    ],
+    deps = [
+        ":bazel-starlark",
+        "@crates//:serde_json",
+    ],
+)

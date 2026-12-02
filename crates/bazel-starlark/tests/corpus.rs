@@ -58,8 +58,14 @@ use std::sync::Arc;
 
 use bazel_starlark::{FileType, Profile, parse_as_with, print, profiles, rewrite};
 
+/// The repository root, read when the test runs: cargo sets `CARGO_MANIFEST_DIR`
+/// for test binaries, and a Bazel-run test starts at the root of its runfiles.
+/// Never `env!`, which would embed the build path in the binary.
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => Path::new(&dir).join("../.."),
+        None => std::env::current_dir().unwrap(),
+    }
 }
 
 fn root() -> PathBuf {
