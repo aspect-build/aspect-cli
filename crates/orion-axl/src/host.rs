@@ -9,7 +9,8 @@
 //! | `ctx.apparent_name(module)` | all | the apparent name `MODULE.bazel` gives a module, or `""` |
 //! | `ctx.match(kind, name, attrs)` | `generate` | the rule of `ctx.build_file` a generated rule would merge into |
 //! | `ctx.override(lang, imp)` | `imports`, `resolve` | the label a `resolve` or `resolve_regexp` directive gives an import |
-//! | `ctx.find(lang, imp)` | `resolve` | the indexed rules of the calling language that provide an import |
+//! | `ctx.find(lang, imp, provider = None)` | `resolve` | the indexed rules of the calling language, or of `provider`, that provide an import |
+//! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to |
 //! | `ctx.relative(label)` | `imports`, `resolve` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |
@@ -52,6 +53,17 @@ pub trait Host: Send + Sync {
 
     fn find(&self, _lang: &str, _imp: &str) -> Result<Vec<Found>, String> {
         Err("ctx.find is available only in resolve".to_owned())
+    }
+
+    /// The indexed rules language `provider` indexed that provide `imp` of
+    /// `lang`, as [`Host::find`] answers for the calling language.
+    fn find_provided(&self, _lang: &str, _imp: &str, _provider: &str) -> Result<Vec<Found>, String> {
+        Err("ctx.find is available only in resolve".to_owned())
+    }
+
+    /// The kind a `map_kind` directive in effect maps `kind` to, or `kind`.
+    fn map_kind(&self, _kind: &str) -> Result<String, String> {
+        Err("ctx.map_kind is available only in generate".to_owned())
     }
 
     fn relative(&self, _label: &str) -> Result<String, String> {

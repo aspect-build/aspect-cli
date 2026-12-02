@@ -254,6 +254,11 @@ fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
         index: r.index(),
         attrs,
         private: r.private.data.clone(),
+        kept: r
+            .attr_keys()
+            .into_iter()
+            .filter(|k| r.attr_assign(k).is_some_and(|a| crate::rule::should_keep(&a.comments)))
+            .collect(),
     })
 }
 
@@ -417,6 +422,7 @@ struct GenerateHost {
     rules: Arc<Vec<Rule>>,
     kinds: Vec<Arc<KindInfo>>,
     alias_map: BTreeMap<String, String>,
+    kind_map: BTreeMap<String, MappedKind>,
 }
 
 impl Host for GenerateHost {
@@ -448,6 +454,10 @@ impl Host for GenerateHost {
     fn has_file(&self, path: &str) -> Result<bool, String> {
         Ok(self.files.has_file(path))
     }
+
+    fn map_kind(&self, kind: &str) -> Result<String, String> {
+        Ok(self.kind_map.get(kind).map_or_else(|| kind.to_owned(), |m| m.kind_name.clone()))
+    }
 }
 
 /// The host of an `imports` or `resolve` call for the rule `from` of
@@ -472,6 +482,10 @@ impl Host for RuleHost {
     }
 
     fn find(&self, lang: &str, imp: &str) -> Result<Vec<Found>, String> {
+        self.find_provided(lang, imp, &self.lang)
+    }
+
+    fn find_provided(&self, lang: &str, imp: &str, provider: &str) -> Result<Vec<Found>, String> {
         let Some(index) = &self.index else {
             return Err("ctx.find is available only in resolve".to_owned());
         };
@@ -480,7 +494,7 @@ impl Host for RuleHost {
             imp: imp.to_owned(),
         };
         Ok(index
-            .find(&spec, &self.lang)
+            .find(&spec, provider)
             .into_iter()
             .map(|r| Found {
                 self_import: r.is_self_import(&self.from),
@@ -925,7 +939,7 @@ fn render_generated(
     let outs: Vec<(Vec<Event>, Vec<u8>)> = pool::run(wanted.len(), &no_deps, threads, &|k, _: &[OnceLock<(Vec<Event>, Vec<u8>)>], worker: &mut Worker| {
         let v = &visits[wanted[k]];
         let mut events = Vec::new();
-        let (generated, _, _) = generate_langs(run, v, &srcs[wanted[k]], worker, &mut events);
+        let (generated, _, _, _) = generate_langs(run, v, &srcs[wanted[k]], worker, &mut events);
         let mut f = File::empty(run.root.join(&v.rel).join("BUILD.want"), "");
         f.buildtools = run.buildtools;
         for mut r in generated {
@@ -1011,7 +1025,7 @@ fn generate_langs(
     srcs: &[LangSources],
     worker: &mut Worker,
     events: &mut Vec<Event>,
-) -> (Vec<Rule>, Vec<Rule>, Vec<(usize, String, Vec<orion_axl::values::Symbol>)>) {
+) -> (Vec<Rule>, Vec<Rule>, Vec<(usize, String, Vec<orion_axl::values::Symbol>)>, Vec<orion_axl::ExistingEdit>) {
     let c = &v.config;
     let langs = run.langs;
     let view = v.file.as_ref().map(|f| build_file_view(f, &run.root));
@@ -1024,6 +1038,7 @@ fn generate_langs(
     let mut rules_gen: Vec<Rule> = Vec::new();
     let mut empty: Vec<Rule> = Vec::new();
     let mut provided = Vec::new();
+    let mut edits = Vec::new();
     for (li, lang) in langs.langs.iter().enumerate() {
         if !c.lang_enabled(&lang.spec.name) {
             continue;
@@ -1047,6 +1062,7 @@ fn generate_langs(
                 rules: existing.clone(),
                 kinds: lang.kinds.clone(),
                 alias_map: c.alias_map.clone(),
+                kind_map: c.kind_map.clone(),
             }),
         };
         match worker.generate(&lang.spec, &request) {
@@ -1079,10 +1095,11 @@ fn generate_langs(
                     empty.push(r);
                 }
                 provided.extend(o.files.into_iter().map(|(name, symbols)| (li, name, symbols)));
+                edits.extend(o.edits);
             }
         }
     }
-    (rules_gen, empty, provided)
+    (rules_gen, empty, provided, edits)
 }
 
 /// Generates directory `v`, or only indexes it when it is not updated.
@@ -1112,7 +1129,7 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], events: Vec<
         return out;
     }
 
-    let (mut rules_gen, mut empty, provided) = generate_langs(run, v, srcs, worker, &mut out.events);
+    let (mut rules_gen, mut empty, provided, edits) = generate_langs(run, v, srcs, worker, &mut out.events);
     if c.index_libraries {
         for (li, name, symbols) in provided {
             out.records.push(Record {
@@ -1136,6 +1153,18 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], events: Vec<
 
     // map_kind applies to generated and existing rules alike.
     let mut file = v.file.clone();
+    if let Some(f) = &mut file {
+        for e in &edits {
+            for r in f.rules.iter_mut().filter(|r| r.name() == e.name) {
+                if let Some(k) = &e.kind {
+                    r.set_kind(k);
+                }
+                for a in &e.remove {
+                    r.del_attr(a);
+                }
+            }
+        }
+    }
     let mut mapped_kinds = Vec::new();
     let mut mapped_kind_info: BTreeMap<String, Arc<KindInfo>> = BTreeMap::new();
     {

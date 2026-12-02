@@ -31,7 +31,7 @@ pub mod values;
 pub mod view;
 
 pub use generate::{
-    AttrValue, CallbackError, Extracted, Files, GenerateOutput, GenerateRequest, Target, Worker,
+    AttrValue, CallbackError, ExistingEdit, Extracted, Files, GenerateOutput, GenerateRequest, Target, Worker,
     generate, with_worker,
 };
 pub use hooks::{ConfigureOutput, ConfigureRequest, ImportsOutput, ResolveOutput, RuleRequest};

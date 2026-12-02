@@ -237,16 +237,22 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(found))
     }
 
-    /// The indexed rules of this language that provide import `imp` of
-    /// language `lang`, as `orion.FindResult`s with absolute labels, in index
-    /// order. A result whose `self_import` is True is the rule being
+    /// The indexed rules of this language, or of language `provider`, that
+    /// provide import `imp` of language `lang`, as `orion.FindResult`s with
+    /// absolute labels, in index order. A result whose `self_import` is True is the rule being
     /// resolved, or one embedding it.
     fn find<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: &str,
+        #[starlark(require = named, default = NoneOr::None)] provider: NoneOr<String>,
     ) -> anyhow::Result<Vec<FindResult>> {
-        let found = RuleContext::of(this).host.0.find(lang, imp).map_err(anyhow::Error::msg)?;
+        let host = &RuleContext::of(this).host.0;
+        let found = match provider.into_option() {
+            None => host.find(lang, imp),
+            Some(p) => host.find_provided(lang, imp, &p),
+        }
+        .map_err(anyhow::Error::msg)?;
         Ok(found
             .into_iter()
             .map(|f| FindResult {

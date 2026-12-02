@@ -35,9 +35,10 @@
 //! extraction results by key, each None where the extraction did not run),
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `orion.Rule`s with
-//! their private data), `ctx.targets` (`add`, `empty` and `provide`), and
-//! the `ctx.apparent_name`, `ctx.match`, `ctx.extract` and `ctx.has_file`
-//! methods (see [`crate::host`]). The
+//! their private data), `ctx.targets` (`add`, `empty`, `provide` and
+//! `edit_existing`), and
+//! the `ctx.apparent_name`, `ctx.match`, `ctx.map_kind`, `ctx.extract` and
+//! `ctx.has_file` methods (see [`crate::host`]). The
 //! other callbacks are in [`crate::hooks`].
 
 use std::collections::BTreeMap;
@@ -156,6 +157,18 @@ pub struct Target {
     pub private: Vec<(String, AttrValue)>,
 }
 
+/// An edit of a rule of the directory's BUILD file, made before generated
+/// rules merge into it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExistingEdit {
+    /// The rule's name.
+    pub name: String,
+    /// Its new kind, if it changes.
+    pub kind: Option<String>,
+    /// Attributes to remove, `# keep` notwithstanding.
+    pub remove: Vec<String>,
+}
+
 /// What one `generate` call emitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenerateOutput {
@@ -163,6 +176,8 @@ pub struct GenerateOutput {
     /// Files of the directory indexed by `ctx.targets.provide`: each file's
     /// name and what it provides, in call order.
     pub files: Vec<(String, Vec<Symbol>)>,
+    /// Edits of existing rules by `ctx.targets.edit_existing`, in call order.
+    pub edits: Vec<ExistingEdit>,
     /// `(kind, name)` of each rule `ctx.targets.empty` marked for deletion.
     pub empty: Vec<(String, String)>,
     /// What the callback printed, in order.
@@ -288,10 +303,11 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             }
             Ok(_) => {}
         }
-        let Emitted { targets, empty, files } = std::mem::take(&mut *emitted.lock().unwrap());
+        let Emitted { targets, empty, files, edits } = std::mem::take(&mut *emitted.lock().unwrap());
         Ok(GenerateOutput {
             targets,
             files,
+            edits,
             empty,
             prints,
         })
@@ -468,6 +484,12 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         GenerateContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
     }
 
+    /// The kind a `map_kind` directive in effect in the directory maps
+    /// `kind` to, or `kind` itself.
+    fn map_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<String> {
+        GenerateContext::of(this).host.0.map_kind(kind).map_err(anyhow::Error::msg)
+    }
+
     /// The rule of `ctx.build_file` that a generated rule of `kind` named
     /// `name` with `attrs` would merge into, as the merge matches rules: by
     /// name and kind, then by the kind's `match_attrs`, then, for a
@@ -557,6 +579,7 @@ struct Emitted {
     targets: Vec<Target>,
     empty: Vec<(String, String)>,
     files: Vec<(String, Vec<Symbol>)>,
+    edits: Vec<ExistingEdit>,
 }
 
 #[starlark_value(type = "orion.Targets")]
@@ -660,6 +683,27 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             .unwrap()
             .files
             .push((name.to_owned(), provides.items.into_iter().cloned().collect()));
+        Ok(starlark::values::none::NoneType)
+    }
+
+    /// Edit the rule of the directory's BUILD file named `name` before
+    /// generated rules merge into it: change its kind to `kind`, keeping its
+    /// attributes and comments, and remove the attributes `remove`, `# keep`
+    /// notwithstanding. A generated rule then merges into it as into any rule
+    /// of its kind; aspect-gazelle's JS language turns a `ts_project` into a
+    /// `js_library` this way. Without such a rule it does nothing.
+    fn edit_existing<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] name: &str,
+        #[starlark(require = named, default = NoneOr::None)] kind: NoneOr<String>,
+        #[starlark(require = named, default = UnpackList::default())] remove: UnpackList<String>,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        let this = Targets::of(this);
+        this.emitted.lock().unwrap().edits.push(ExistingEdit {
+            name: name.to_owned(),
+            kind: kind.into_option(),
+            remove: remove.items,
+        });
         Ok(starlark::values::none::NoneType)
     }
 

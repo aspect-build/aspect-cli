@@ -146,6 +146,8 @@ pub struct RuleView {
     pub attrs: Vec<(String, AttrValue)>,
     /// The private data the rule was generated with.
     pub private: Vec<(String, AttrValue)>,
+    /// The attributes whose assignment is marked `# keep`.
+    pub kept: Vec<String>,
 }
 
 impl RuleView {
@@ -309,6 +311,32 @@ fn rule_methods(registry: &mut MethodsBuilder) {
             Some(v) => alloc_value(heap, v),
             None => Value::new_none(),
         })
+    }
+
+    /// Whether the assignment of attribute `key` is marked `# keep`, before
+    /// it or at the end of its line.
+    fn attr_keep<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str) -> anyhow::Result<bool> {
+        Ok(Rule::of(this).view.kept.iter().any(|k| k == key))
+    }
+
+    /// The strings of attribute `key`'s list that are marked `# keep`, in
+    /// order; empty when the attribute is not a list expression.
+    fn kept_items<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str) -> anyhow::Result<Vec<String>> {
+        let Some(AttrValue::Expr(e)) = Rule::of(this).view.get(key) else {
+            return Ok(Vec::new());
+        };
+        let Expr::List(l) = e.expr() else { return Ok(Vec::new()) };
+        Ok(l.list
+            .iter()
+            .filter(|x| {
+                let c = x.comments();
+                c.before.iter().chain(&c.suffix).any(|c| {
+                    let text = c.token.strip_prefix('#').unwrap_or(&c.token).trim();
+                    text == "keep" || text.starts_with("keep: ")
+                })
+            })
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect())
     }
 
     /// The private data `key` the rule was generated with, or `default`.
