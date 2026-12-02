@@ -1,6 +1,6 @@
 """Unit tests for lib/path_utils.axl."""
 
-load("./path_utils.axl", "normalize_files_for_cwd", "normpath", "path_utils")
+load("./path_utils.axl", "files_for_spawn", "normalize_files_for_cwd", "normpath", "path_utils")
 
 def _eq(label, got, want):
     if got != want:
@@ -143,8 +143,19 @@ def _test_git_root_under_cwd_empty_files(_ctx):
         [],
     )
 
+def _test_files_for_spawn(_ctx):
+    files = ["lint/BUILD", "../docs/x.bzl", "/abs/y.bzl"]
+    _eq("spawn in the cwd → unchanged", files_for_spawn(files, "/repo/tools", "/repo/tools"), files)
+    want = ["/repo/tools/lint/BUILD", "/repo/tools/../docs/x.bzl", "/abs/y.bzl"]
+    _eq("spawn at an ancestor (git-root, bazel-root)", files_for_spawn(files, "/repo/tools", "/repo"), want)
+    _eq("spawn in a sibling (./rel, ../rel)", files_for_spawn(files, "/repo/tools", "/repo/tools/../docs"), want)
+    _eq("spawn in the runfiles tree", files_for_spawn(files, "/repo/tools", None), want)
+    _eq("Windows absolute passes through", files_for_spawn(["C:/a/b.bzl"], "/repo", "/x"), ["C:/a/b.bzl"])
+    _eq("empty", files_for_spawn([], "/repo/tools", "/repo"), [])
+
 _UNIT_TESTS = [
     _test_normpath,
+    _test_files_for_spawn,
     _test_path_utilities,
     _test_glob_matches,
     _test_at_git_root,

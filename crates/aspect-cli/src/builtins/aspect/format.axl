@@ -18,7 +18,9 @@ Usage:
 
 A file list (positional files, `--scope=changed` or `--scope=git`) is passed
 to the formatter in batches that stay under the OS argument-length limit, one
-invocation per batch.
+invocation per batch. The paths are relative to the CWD when `--run-in` starts
+the formatter there, else absolute (see `files_for_spawn` in
+`private/lib/path_utils.axl`).
 
 The verdict diffs the work tree against a pre-format snapshot of the tracked
 files. Under `--scope=git` a rewritten untracked file counts too, found by
@@ -39,7 +41,7 @@ load("./private/lib/git_files.axl", "git_files")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases", "pick_task_status", "resolve_severity")
 load("./private/lib/path_glob.axl", "match_any")
-load("./private/lib/path_utils.axl", "normalize_files_for_cwd")
+load("./private/lib/path_utils.axl", "files_for_spawn", "normalize_files_for_cwd")
 load("./private/lib/repro_commands.axl", "build_aspect_command", "build_bazel_command", "explicit_flags", "filter_by_flavor", "has_tools_bazel_wrapper", "print_repro_and_fix", "repro_flavor_args", "repro_prefix", "task_cli_path")
 load("./private/lib/runnable.axl", "RUN_IN_DESCRIPTION", "resolve_run_in")
 load("./private/lib/text.axl", "pluralize")
@@ -100,10 +102,10 @@ def _diff_against(ctx, base):
     return out
 
 def _normalize_files_for_formatter(ctx, files):
-    """Rebase git-root-relative `files` to CWD-relative (ctx-reading wrapper
-    around normalize_files_for_cwd). CWD-relative works because bare binaries
-    spawn in CWD and sh_binary wrappers cd to BUILD_WORKING_DIRECTORY (= CWD).
-    """
+    """Rebase git-root-relative `files` to CWD-relative, dropping those outside
+    the CWD (ctx-reading wrapper around normalize_files_for_cwd). This is the
+    form shown to the user and put in fix commands; `files_for_spawn` turns it
+    into what the formatter is handed."""
     return normalize_files_for_cwd(
         ctx.std.env.current_dir(),
         ctx.std.env.git_root_dir(),
@@ -565,7 +567,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     exit = run_batches(
         ctx.args.formatter_args,
-        format_args,
+        files_for_spawn(format_args, ctx.std.env.current_dir(), spawn_cwd),
         ctx.args.formatter_args_for_tree_walk,
         lambda argv: ep.command(args = argv, cwd = spawn_cwd).spawn().wait(),
     )
@@ -721,14 +723,15 @@ format = task(
         "run_in": args.string(
             default = "",
             description = RUN_IN_DESCRIPTION + (
-                " Set this for formatter targets that resolve workspace-" +
-                "relative file arguments against the process cwd rather " +
-                "than reading `$BUILD_WORKSPACE_DIRECTORY` — e.g. " +
+                " The formatter gets its file list relative to the " +
+                "user's cwd when it runs there, else as absolute paths, so " +
+                "this matters most when it walks the tree itself: set " +
+                "`cwd` for a bare binary such as " +
                 "`@buildifier_prebuilt//buildifier`, a symlink to the raw " +
-                "Go binary with no shell wrapper. Wrapper-based formatters " +
-                "such as `format_multirun` from rules_lint already " +
-                "`cd $BUILD_WORKSPACE_DIRECTORY` on entry and see this as " +
-                "a no-op."
+                "Go binary with no shell wrapper, to walk from where the " +
+                "task was run. Wrapper-based formatters such as " +
+                "`format_multirun` from rules_lint `cd` on entry and need " +
+                "no setting."
             ),
         ),
         "formatter_args": args.string_list(
