@@ -15,8 +15,6 @@
 //! - [`view`] holds the read-only views of BUILD files and rules callbacks
 //!   get, and the conversion between plain values and Starlark values.
 //! - [`api`] holds the extension API version and the `api` check.
-//! - [`plan`] reports what an `aspect orion` run would do, for the task's
-//!   skeleton.
 //!
 //! This crate depends on starlark-rust and starlark-cst only, so it builds and
 //! tests without the task runtime.
@@ -27,7 +25,6 @@ pub mod hooks;
 pub mod language;
 pub mod loader;
 pub mod namespace;
-pub mod plan;
 pub mod values;
 pub mod view;
 

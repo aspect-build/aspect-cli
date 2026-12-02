@@ -1,7 +1,8 @@
 //! `aspect orion` loads the Orion languages its modules declare with
-//! `use_orion_language`, reports what it would run, and exits 1 because
-//! generation is not implemented yet. A broken extension, an API version the
-//! CLI cannot run, and an unknown `--lang` fail with a message instead.
+//! `use_orion_language` and generates BUILD files with them: it writes them,
+//! prints a diff and exits 1 when one would change, or prints them. An API
+//! version the CLI cannot run, an unknown `--lang` and `--watch` fail with a
+//! message instead.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`.
@@ -32,6 +33,16 @@ const USE_EXAMPLE: &str =
 /// Run `aspect <args>` in a scratch workspace holding `files`, under an empty
 /// `$HOME` so no user-level configuration applies.
 fn run(files: &[(&str, &str)], args: &[&str]) -> Output {
+    run_reading(files, args, &[]).0
+}
+
+/// [`run`], returning too the content of each of `read` after the run, or
+/// `None` for a file that does not exist.
+fn run_reading(
+    files: &[(&str, &str)],
+    args: &[&str],
+    read: &[&str],
+) -> (Output, Vec<Option<String>>) {
     let dir = tempfile::tempdir().expect("temp dir");
     for (path, content) in files {
         let path = dir.path().join(path);
@@ -47,8 +58,12 @@ fn run(files: &[(&str, &str)], args: &[&str]) -> Output {
         .env("HOME", dir.path().join("home"))
         .output()
         .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
+    let contents = read
+        .iter()
+        .map(|p| std::fs::read_to_string(dir.path().join(p)).ok())
+        .collect();
     dir.close().expect("removing temp dir");
-    output
+    (output, contents)
 }
 
 fn with_example(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
@@ -67,52 +82,110 @@ fn assert_exit_1_with(output: &Output, want: &[&str]) {
     }
 }
 
+const LIBRARY_BUILD: &str = "load(\"@example_rules//:defs.bzl\", \"example_library\", \"example_test\")
+
+example_library(
+    name = \"strings\",
+    srcs = [
+        \"a.ex\",
+        \"b.ex\",
+    ],
+    visibility = [\"//visibility:public\"],
+)
+
+example_test(
+    name = \"strings_test\",
+    srcs = [\"a_test.ex\"],
+    deps = [\":strings\"],
+)
+";
+
+const SOURCES: &[(&str, &str)] = &[
+    ("MODULE.bazel", ""),
+    ("lib/strings/a.ex", ""),
+    ("lib/strings/b.ex", ""),
+    ("lib/strings/a_test.ex", ""),
+];
+
 #[test]
-fn reports_what_it_would_run_and_exits_not_implemented() {
+fn generates_build_files_with_the_configured_languages() {
+    let (output, files) = run_reading(
+        &with_example(SOURCES),
+        &["orion"],
+        &["lib/strings/BUILD.bazel", "lib/BUILD.bazel"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert_eq!(files[0].as_deref(), Some(LIBRARY_BUILD));
+    assert_eq!(files[1], None, "a directory with no sources gets no BUILD file");
+}
+
+#[test]
+fn diff_mode_prints_the_change_and_exits_1() {
+    let (output, files) = run_reading(
+        &with_example(SOURCES),
+        &["orion", "--mode=diff", "lib/strings"],
+        &["lib/strings/BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(out.contains("--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ lib/strings/BUILD.bazel"), "{out}");
+    assert!(out.contains("+    name = \"strings_test\","), "{out}");
+    assert_eq!(files[0], None, "diff mode writes nothing");
+}
+
+#[test]
+fn a_tree_already_generated_has_no_diff() {
+    let mut files = with_example(SOURCES);
+    files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
+    let output = run(&files, &["orion", "--mode=diff"]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn watch_is_refused_as_not_implemented() {
     assert_exit_1_with(
-        &run(
-            &with_example(&[]),
-            &["orion", "--mode=diff", "--lang=example", "a/b"],
-        ),
-        &[
-            "mode: diff",
-            "index: all",
-            "recursive: false (auto)",
-            "directories: a/b",
-            "Languages (1 configured, 1 selected):",
-            "example (api 0) from example.axl in module `orion_example`",
-            "kinds: example_library, example_test",
-            "callbacks: generate",
-            "aspect orion does not generate BUILD files yet",
-        ],
+        &run(&with_example(SOURCES), &["orion", "--watch"]),
+        &["aspect orion --watch is not implemented yet"],
     );
 }
 
 #[test]
 fn the_root_module_declares_languages_too() {
-    let lang = "load(\"@orion//orion.axl\", \"orion\")\nlocal = orion.language(name = \"local\", api = 0)\n";
+    let lang = "load(\"@orion//orion.axl\", \"orion\")\ndef _generate(ctx):\n    if ctx.rel == \"pkg\":\n        ctx.targets.add(\"filegroup\", \"all\", attrs = {\"srcs\": ctx.files.regular})\nlocal = orion.language(name = \"local\", api = 0, kinds = [orion.kind(name = \"filegroup\", mergeable = [\"srcs\"])], generate = _generate)\n";
     let files = [
         (
             "MODULE.aspect",
             "use_orion_language(\"tools/local.axl\", \"local\")\n",
         ),
+        ("MODULE.bazel", ""),
         ("tools/local.axl", lang),
+        ("pkg/x.txt", ""),
     ];
-    assert_exit_1_with(
-        &run(&files, &["orion"]),
-        &[
-            "recursive: true (auto)",
-            "directories: the whole repository",
-            "local (api 0) from tools/local.axl in module `root`",
-        ],
+    let (output, files) = run_reading(&files, &["orion"], &["pkg/BUILD.bazel"]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        files[0].as_deref(),
+        Some("filegroup(\n    name = \"all\",\n    srcs = [\"x.txt\"],\n)\n")
     );
 }
 
 #[test]
-fn with_no_languages_it_says_how_to_declare_one() {
-    assert_exit_1_with(
-        &run(&[("MODULE.aspect", "")], &["orion"]),
-        &["No Orion languages are configured", "use_orion_language"],
+fn with_no_languages_it_only_formats_build_files() {
+    let (output, files) = run_reading(
+        &[
+            ("MODULE.aspect", ""),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", "filegroup(name='x',srcs=['b','a'])"),
+        ],
+        &["orion"],
+        &["BUILD.bazel"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        files[0].as_deref(),
+        Some("filegroup(\n    name = \"x\",\n    srcs = [\n        \"a\",\n        \"b\",\n    ],\n)\n")
     );
 }
 

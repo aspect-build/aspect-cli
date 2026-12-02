@@ -24,6 +24,7 @@ rust_library(
         "//crates/bazel",
         "//crates/fswatch",
         "//crates/orion-axl",
+        "//crates/orion-core",
         "@crates//:allocative",
         "@crates//:anyhow",
         "@crates//:arc-slice",

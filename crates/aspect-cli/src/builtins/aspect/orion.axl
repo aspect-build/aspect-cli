@@ -1,29 +1,31 @@
-"""`aspect orion`: generate and update BUILD files with Orion's language extensions. Reports what it would run; generation is not implemented yet."""
+"""`aspect orion`: generate and update BUILD files with Orion's language extensions."""
 
-_NOT_IMPLEMENTED = "aspect orion does not generate BUILD files yet: it loads the configured Orion extensions and reports what it would run."
-
-def _impl(ctx: TaskContext) -> TaskConclusion:
-    err, report = catch(
-        ctx.aspect.orion.plan,
+def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        return TaskConclusion(exit_code = 1, message = "aspect orion --watch is not implemented yet.")
+    err, result = catch(
+        ctx.aspect.orion.run,
         mode = ctx.args.mode,
         index = ctx.args.index,
         recursive = ctx.args.recursive,
         lang = ctx.args.lang,
         strict = ctx.args.strict,
         fix = ctx.args.fix,
-        watch = ctx.args.watch,
         dirs = ctx.args.dirs,
     )
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
-    print(report.rstrip("\n"))
-    return TaskConclusion(exit_code = 1, message = _NOT_IMPLEMENTED)
+    if result.stderr:
+        ctx.std.io.stderr.write(result.stderr)
+    if result.stdout:
+        ctx.std.io.stdout.write(result.stdout)
+    return result.exit_code
 
 orion = task(
-    summary = "Generate and update BUILD files with Orion (not implemented yet)",
+    summary = "Generate and update BUILD files with Orion",
     description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files.
 
-Not implemented yet: the task loads the configured extensions, prints what a run with these options would do, and exits 1.""",
+With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.""",
     implementation = _impl,
     args = {
         "mode": args.string(
@@ -32,7 +34,7 @@ Not implemented yet: the task loads the configured extensions, prints what a run
             description = "What to do with the generated BUILD files: 'fix' writes them, 'diff' prints a diff against the files on disk, 'print' prints them.",
         ),
         "index": args.string(
-            default = "all",
+            default = "lazy",
             values = ["all", "lazy", "none"],
             description = "Which directories' rules are indexed to resolve imports: 'all' indexes every directory in the repository, 'lazy' only the directories updated and those that language directives ask for, 'none' none, so imports resolve only through overrides and finders.",
         ),
@@ -55,7 +57,7 @@ Not implemented yet: the task loads the configured extensions, prints what a run
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running and regenerate after each settled batch of file changes. Stop with Ctrl-C.",
+            description = "Stay running and regenerate after each settled batch of file changes. Stop with Ctrl-C. Not implemented yet.",
         ),
         "dirs": args.positional(
             minimum = 0,
