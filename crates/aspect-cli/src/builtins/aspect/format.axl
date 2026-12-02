@@ -13,11 +13,15 @@ Usage:
     # Specify the formatter target
     aspect format --formatter-target=//path/to:formatter_bin
 
+A file list (positional files or `--scope=changed`) is passed to the formatter
+in batches that stay under the OS argument-length limit, one invocation per
+batch.
 """
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
+load("./private/lib/argv.axl", "chunk_args")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
@@ -101,6 +105,22 @@ def _normalize_files_for_formatter(ctx, files):
 
 def _pick_status(data, had_failure, terminal):
     return pick_task_status(data, "format", had_failure, terminal)
+
+def _run_formatter(ctx, ep, format_args, spawn_cwd):
+    """Run the formatter over `format_args`, one invocation per
+    `chunk_args` batch, stopping at the first failure; with no files, one
+    invocation with the tree-walk args. Returns the last exit status."""
+    exit = None
+    for batch in chunk_args(format_args) or [[]]:
+        spawn_args = compute_spawn_args(
+            ctx.args.formatter_args,
+            batch,
+            ctx.args.formatter_args_for_tree_walk,
+        )
+        exit = ep.command(args = spawn_args, cwd = spawn_cwd).spawn().wait()
+        if not exit.success:
+            break
+    return exit
 
 def _compact_text(status, data):
     """Compact Result-cell text for the PR-comment surface."""
@@ -521,12 +541,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             phase = phases.Phase(name = "format", description = "Format files", emoji = "✨"),
         )
 
-    spawn_args = compute_spawn_args(
-        ctx.args.formatter_args,
-        format_args,
-        ctx.args.formatter_args_for_tree_walk,
-    )
-    exit = ep.command(args = spawn_args, cwd = spawn_cwd).spawn().wait()
+    exit = _run_formatter(ctx, ep, format_args, spawn_cwd)
 
     if not exit.success:
         # Formatter itself errored — skip the formatting-required check;
