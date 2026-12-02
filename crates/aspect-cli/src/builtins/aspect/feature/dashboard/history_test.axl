@@ -771,6 +771,10 @@ def _test_files(ctx):
     long_run = past_run(files, _record("ffff0000", "failed", dir = tmp))
     _eq("older lines left out, said first", long_run["log"][0], "2,006 older lines: aspect history show ffff0000")
 
+    # Back to a short console: every run read back below replays it, and
+    # replaying the long one would be most of what each costs.
+    ctx.std.fs.write(tmp + "/output.ansi", "▸ Build\n")
+
     # An event stream cut short says so, its failures the record's summary
     # of them; a mistyped actions.json is passed over, not fatal.
     ctx.std.fs.create_dir_all(tmp + "/bazel/1")
