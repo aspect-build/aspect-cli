@@ -349,3 +349,85 @@ pub(super) fn resolve<'m>(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module::Mod;
+
+    /// Frozen modules drop the compiled body of every `def` and `lambda`
+    /// declared at module scope (see the starlark patch), so each kind of
+    /// function a module can declare must still run from another module once
+    /// its own is frozen: one at module scope, a lambda, defs made in a
+    /// top-level loop, and a nested def made after the freeze, whose body is
+    /// kept, in the module that declares it and frozen into one that loads it.
+    #[test]
+    fn functions_run_after_their_module_is_frozen() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("lib.axl"),
+            r#"
+def add_one(x):
+    return x + 1
+
+def answer():
+    return add_one(41)
+
+twice = lambda: answer() * 2
+
+_made = []
+for n in [1, 2]:
+    def _k(n = n):
+        return n
+    _made.append(_k)
+
+def loop_defs():
+    return [f() for f in _made]
+
+def make(n):
+    def inner():
+        return add_one(n)
+    return inner
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("user.axl"),
+            r#"
+load("./lib.axl", "make")
+
+made = make(9)
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("check.axl"),
+            r#"
+load("./lib.axl", "answer", "loop_defs", "make", "twice")
+load("./user.axl", "made")
+
+results = [answer(), twice(), loop_defs(), make(6)(), made()]
+"#,
+        )
+        .unwrap();
+        let root = dir.path().to_path_buf();
+        let modules = [Mod::new(root.clone(), "test".to_string(), root.clone())];
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let loader = AxlLoader::new(
+            "test".to_string(),
+            root.clone(),
+            root.clone(),
+            None,
+            &modules,
+        );
+        let check = loader
+            .eval_module(&modules[0], &root.join("check.axl"))
+            .unwrap();
+        assert_eq!(
+            check.get("results").unwrap().value().to_repr(),
+            "[42, 84, [1, 2], 7, 10]"
+        );
+    }
+}
