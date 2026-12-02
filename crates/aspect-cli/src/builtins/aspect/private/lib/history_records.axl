@@ -168,16 +168,32 @@ def builds_kept_text(builds_kept: int | None) -> str:
     return "a task keeps its newest %d builds" % builds_kept
 
 def dropped_text(dropped: dict, builds_kept: int | None = None) -> str:
-    """What a run's dropped builds (its record's `dropped`) were, after
-    their numbers: `dropped (14 builds, 3 failed): a task keeps its newest
-    10 builds` (`builds_kept_text`)."""
+    """What a run's dropped builds (its record's `dropped`) were: after
+    their numbers (`dropped_span`), `dropped (14 builds, 3 failed): a task
+    keeps its newest 10 builds` (`builds_kept_text`); where they are no
+    run of numbers (one kept among them, its upload not yet proved over),
+    on its own, `12 builds dropped, up to Bazel 13 (3 failed): ...`."""
     builds, failed = dropped.get("builds") or 0, dropped.get("failed") or 0
-    return "dropped (%d build%s%s): %s" % (builds, "" if builds == 1 else "s", ", %d failed" % failed if failed else "", builds_kept_text(builds_kept))
+    plural = "" if builds == 1 else "s"
+    why = builds_kept_text(builds_kept)
+    if dropped_span(dropped):
+        return "dropped (%d build%s%s): %s" % (builds, plural, ", %d failed" % failed if failed else "", why)
+    return "%d build%s dropped, up to Bazel %d%s: %s" % (builds, plural, dropped.get("last") or 0, " (%d failed)" % failed if failed else "", why)
 
 def dropped_span(dropped: dict) -> str:
-    """The numbers of a run's dropped builds: `1-14`, or `3` for one."""
+    """The numbers of a run's dropped builds where they run on with none
+    kept among them: `1-14`, or `3` for one; else ""."""
     first, last = dropped.get("first") or 0, dropped.get("last") or 0
+    if last - first + 1 != (dropped.get("builds") or 0):
+        return ""
     return str(first) if first == last else "%d-%d" % (first, last)
+
+def dropped_line(dropped: dict, builds_kept: int | None = None, width: int = 0) -> str:
+    """The line standing for a run's dropped builds: `Bazel <span>`, padded
+    to `width`, then `dropped_text`, or that text alone where they are no
+    run of numbers."""
+    span = dropped_span(dropped)
+    return (_label("Bazel " + span, width) if span else "") + dropped_text(dropped, builds_kept)
 
 def build_number(build: dict, n: int) -> int:
     """The number of `build`, the `n`th (from 0) its record lists: its own
@@ -202,7 +218,7 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     remote cache's), or a copy that failed; else only that it was not
     kept. Each build is shown by its number (`build_number`), the builds
     the task dropped, keeping only its newest `builds_kept` (its record's
-    `dropped`), as one line before them (`dropped_text`); the builds' text
+    `dropped`), as one line before them (`dropped_line`); the builds' text
     lines up after the widest number."""
     r = history_query.row(record, 0)
     lines = [
@@ -230,11 +246,11 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     dir = r["dir"]
     builds = record.get("bazel", []) or []
     dropped = r["dropped"]
-    labels = ["Bazel %d" % build_number(b, n) for n, b in enumerate(builds)] + (["Bazel " + dropped_span(dropped)] if dropped else [])
+    labels = ["Bazel %d" % build_number(b, n) for n, b in enumerate(builds)] + (["Bazel " + dropped_span(dropped)] if dropped and dropped_span(dropped) else [])
     width = max([10] + [len(label) + 1 for label in labels])
     indent = " " * width
     if dropped:
-        lines.append(_label("Bazel " + dropped_span(dropped), width) + dropped_text(dropped, builds_kept))
+        lines.append(dropped_line(dropped, builds_kept, width))
     for n, build in enumerate(builds):
         head = " ".join([build.get("command", "")] + build.get("patterns", []))
         code = build.get("exit_code")

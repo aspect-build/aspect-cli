@@ -659,7 +659,8 @@ pub struct History {
     /// has written it.
     task_record: Mutex<Option<Arc<RecordFile>>>,
     /// Its Bazel invocations' places in the record, those not yet
-    /// summarized ([`BazelSlot::is_summarized`]), for the task's end.
+    /// summarized ([`BazelSlot::is_summarized`]), for the task's end: the
+    /// rest are let go as each build starts.
     slots: Mutex<Vec<Arc<BazelSlot>>>,
     /// Each folder's entries' records, read once by [`scan`](Self::scan) and
     /// kept for it and [`records`](Self::records), each checked again as it
@@ -1442,7 +1443,7 @@ impl History {
         error: String,
         cancelled: bool,
     ) {
-        self.wait_for_trim_note();
+        self.wait_for_trim_drop();
         for slot in self.slots.lock().unwrap().drain(..) {
             slot.summarize(true);
         }
@@ -1583,14 +1584,14 @@ impl History {
                 if let Some(last) = trimming.take() {
                     let _ = last.handle.join();
                 }
-                let (noted, is_noted) = std::sync::mpsc::channel::<()>();
+                let (dropped, is_dropped) = std::sync::mpsc::channel::<()>();
                 *trimming = std::thread::Builder::new()
                     .name("history-trim".into())
-                    .spawn(move || trim_builds(&file, newest, builds, move || drop(noted)))
+                    .spawn(move || trim_builds(&file, newest, builds, move || drop(dropped)))
                     .ok()
                     .map(|handle| Trim {
                         handle,
-                        noted: is_noted,
+                        dropped: is_dropped,
                     });
             }
         }
@@ -1604,11 +1605,11 @@ impl History {
     /// end (a Ctrl-C among them) never waits on a deletion. One the process
     /// exits in the middle of leaves part of a folder, among those being
     /// removed, which the entry's prune ([`evict`]) removes with the rest.
-    fn wait_for_trim_note(&self) {
+    fn wait_for_trim_drop(&self) {
         let trim = self.trimming.lock().unwrap().take();
         if let Some(trim) = trim {
-            // Its sender dropped: noted, or the thread gone.
-            let _ = trim.noted.recv();
+            // Its sender gone: dropped, or the thread gone.
+            let _ = trim.dropped.recv();
         }
     }
 
@@ -1966,7 +1967,7 @@ struct Trim {
     handle: JoinHandle<()>,
     /// Disconnected once the removal has dropped from the record the builds
     /// whose folders it removes.
-    noted: std::sync::mpsc::Receiver<()>,
+    dropped: std::sync::mpsc::Receiver<()>,
 }
 
 /// The number of the Bazel invocation whose folder in its entry is `folder`,
@@ -1990,10 +1991,10 @@ fn build_number(folder: &str) -> Option<u32> {
 /// same server proved it over ([`reached_bazel`]: one after it in the
 /// record, started after it had ended, reached Bazel's command start). The
 /// record drops it first ([`TaskRecord::drop_build`]), its folder among
-/// those being removed ([`task_record::DroppedBuilds::removing`]), then `noted` is
-/// called, so a reader never takes a folder going for one kept; a record
-/// that cannot be written (a full disk) is put back and nothing is removed
-/// this time. One not yet due (a client still going, no proof yet) is
+/// those being removed ([`task_record::DroppedBuilds::removing`]), then
+/// `dropped` is called, so a reader never takes a folder going for one
+/// kept; a record that cannot be written (a full disk) is put back and
+/// nothing is removed this time. One not yet due (a client still going, no proof yet) is
 /// caught up with by a later invocation, as is one whose drop could not be
 /// written and a folder an error left behind, which stays among those being
 /// removed until a later invocation sees it gone; that costs one stat each
@@ -2030,7 +2031,7 @@ fn build_number(folder: &str) -> Option<u32> {
 /// ([`task_record::still_running`]) and can have its whole entry evicted:
 /// a removal here then finds nothing (`NotFound` is no error), and the
 /// record's next write keeps the eviction ([`RecordFile::update`]).
-fn trim_builds(file: &RecordFile, newest: u32, builds: usize, noted: impl FnOnce()) {
+fn trim_builds(file: &RecordFile, newest: u32, builds: usize, dropped: impl FnOnce()) {
     let Some(entry) = file.path().parent() else {
         return;
     };
@@ -2094,7 +2095,7 @@ fn trim_builds(file: &RecordFile, newest: u32, builds: usize, noted: impl FnOnce
             Err(e) => tracing::debug!("not removing builds' folders, not dropped: {e}"),
         }
     }
-    noted();
+    dropped();
     for n in remove {
         let dir = bazel_dir(entry, n);
         if let Err(e) = fs::remove_dir_all(&dir)
@@ -2809,6 +2810,20 @@ mod tests {
         assert_eq!(listed_and_on_disk(&h).0.first(), Some(&1));
     }
 
+    /// A build that failed to get going (no summary will come) lets its
+    /// slot go as the next build starts.
+    #[test]
+    fn a_failed_builds_slot_goes() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.begin_task(&id(1), TaskStart::default());
+        failed_build(&h);
+        failed_build(&h);
+        let (_, running) = build(&h);
+        assert_eq!(h.slots.lock().unwrap().len(), 1, "only the running one");
+        exit(&running, 0);
+    }
+
     /// The task keeps the slots of its builds only until they are
     /// summarized, so a long session holds no more of them.
     #[test]
@@ -3070,13 +3085,13 @@ mod tests {
         // A removal held until released, or for 10 seconds at most, so a
         // rebuild that waits for it fails below rather than hangs.
         let (release, held) = std::sync::mpsc::channel::<()>();
-        let (noted, is_noted) = std::sync::mpsc::channel::<()>();
+        let (dropped, is_dropped) = std::sync::mpsc::channel::<()>();
         *h.trimming.lock().unwrap() = Some(Trim {
             handle: std::thread::spawn(move || {
                 let _ = held.recv_timeout(Duration::from_secs(10));
-                drop(noted);
+                drop(dropped);
             }),
-            noted: is_noted,
+            dropped: is_dropped,
         });
         let start = Instant::now();
         let made = h.next_bazel_dir().unwrap();
@@ -3112,17 +3127,17 @@ mod tests {
         // than hangs.
         let file = h.task_record.lock().unwrap().clone().unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
-        let (noted, is_noted) = std::sync::mpsc::channel::<()>();
+        let (dropped, is_dropped) = std::sync::mpsc::channel::<()>();
         *h.trimming.lock().unwrap() = Some(Trim {
             handle: std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
                 file.update(|r| {
                     r.drop_build(1, Some(1));
                 });
-                drop(noted);
+                drop(dropped);
                 let _ = held.recv_timeout(Duration::from_secs(10));
             }),
-            noted: is_noted,
+            dropped: is_dropped,
         });
         let start = Instant::now();
         h.end_task(Duration::ZERO, Some(0), String::new(), String::new(), false);

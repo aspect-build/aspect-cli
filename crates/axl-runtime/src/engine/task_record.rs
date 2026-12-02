@@ -895,8 +895,8 @@ pub struct BazelSlot {
     /// The sink keeping its logs, whose indexes the summary's failures are
     /// matched with: joined first.
     keep: Mutex<Option<JoinHandle<bazel::fanout::SinkOutcome>>>,
-    /// Whether [`summarize`](Self::summarize) has taken its summary (or
-    /// found it had none), leaving the slot nothing more to write.
+    /// Whether [`summarize`](Self::summarize) has begun, or the build
+    /// [`failed`](Self::failed) to get going: no other call writes anything.
     summarized: AtomicBool,
 }
 
@@ -918,8 +918,9 @@ impl BazelSlot {
         })
     }
 
-    /// Whether [`summarize`](Self::summarize) has run to its end: the slot
-    /// writes nothing more.
+    /// Whether [`summarize`](Self::summarize) has begun, or the build
+    /// [`failed`](Self::failed) to get going: no later call to either
+    /// writes anything, so the task need not hold the slot for its end.
     pub fn is_summarized(&self) -> bool {
         self.summarized.load(Ordering::SeqCst)
     }
@@ -948,8 +949,10 @@ impl BazelSlot {
         });
     }
 
-    /// It failed to get going, for `reason`, and its client was stopped.
+    /// It failed to get going, for `reason`, and its client was stopped: no
+    /// summary will come.
     pub fn failed(&self, reason: &str) {
+        self.summarized.store(true, Ordering::SeqCst);
         let now = timestamp(SystemTime::now());
         self.file.update(|r| {
             if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {

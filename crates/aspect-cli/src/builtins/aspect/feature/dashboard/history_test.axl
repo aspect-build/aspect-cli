@@ -873,11 +873,17 @@ def _test_files(ctx):
 
     now = {"bazel": builds[:1], "dropped": dict(listed, builds = 2, last = 3)}
     trimmed = past_run(dict(files, builds_kept = 10, read = reading(now)), _record("tttt0001", dir = tmp, bazel = builds, dropped = listed))
-    _eq("a build the task dropped is counted, the rest replayed", (
-        [l for l in trimmed["log"] if l.startswith("Bazel ") or l.startswith("build events of ")],
+    _eq("a build the task dropped is counted, the rest replayed; no run of numbers, no range", (
+        [l for l in trimmed["log"] if l.startswith("Bazel ") or l.startswith("build events of ") or " dropped, up to " in l],
         [b["command"] for b in trimmed["builds"]],
         trimmed["builds_dropped"],
-    ), (["Bazel 1-3 dropped (2 builds, 1 failed): a task keeps its newest 10 builds · aspect history show tttt0001"], ["test"], 2))
+    ), (["2 builds dropped, up to Bazel 3 (1 failed): a task keeps its newest 10 builds · aspect history show tttt0001"], ["test"], 2))
+    gone_too = {"bazel": [], "dropped": dict(listed, builds = 3, last = 3)}
+    again = past_run(dict(files, builds_kept = 10, read = reading(gone_too)), _record("tttt0004", dir = tmp, bazel = builds, dropped = listed))
+    _eq("one replayed, then dropped, counted once", (
+        [l for l in again["log"] if l.startswith("Bazel ")],
+        len(again["builds"]) + again["builds_dropped"],
+    ), (["Bazel 1-3 dropped (3 builds, 1 failed): a task keeps its newest 10 builds · aspect history show tttt0004"], 3))
     unread = past_run(dict(files, builds_kept = 10, read = reading({"bazel": builds, "dropped": listed})), _record("tttt0002", dir = tmp, bazel = builds, dropped = listed))
     said = [l for l in unread["log"] if l.startswith("Bazel ") or l.startswith("build events of ")]
     _eq("one that did not open for another reason says why, not dropped", (

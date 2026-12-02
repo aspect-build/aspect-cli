@@ -20,7 +20,7 @@ load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@std//time.axl", "monotonic", "now_ms")
 load("../../private/lib/failure_records.axl", "failure_records")
 load("../../private/lib/history_query.axl", "history_query")
-load("../../private/lib/history_records.axl", "build_number", "civil", "command_parts", "dropped_span", "dropped_text", "local_parts", "show_lines", "unlinked_under")
+load("../../private/lib/history_records.axl", "build_number", "civil", "command_parts", "dropped_line", "local_parts", "show_lines", "unlinked_under")
 load("../../private/lib/results_pages.axl", "results_pages")
 load("../../private/lib/term_text.axl", "term_text")
 load("../../private/lib/text.axl", "printable")
@@ -1070,9 +1070,9 @@ _REPLAY_LINES = _MAX_LOG - _MAX_LOG // 10 - 1
 
 def _dropped_line(dropped: dict, show: str, builds_kept: int | None) -> str:
     """The line standing for a run's dropped builds (its record's
-    `dropped`), as `aspect history show` words it (`dropped_text`), for
+    `dropped`), as `aspect history show` words it (`dropped_line`), for
     `show` to list them."""
-    return "Bazel %s %s · %s" % (dropped_span(dropped), dropped_text(dropped, builds_kept), show)
+    return "%s · %s" % (dropped_line(dropped, builds_kept), show)
 
 # The most of a `task.json` read back (`_removed_since`): a long `--watch`
 # run's record keeps its newest builds, each a few KiB at most.
@@ -1081,9 +1081,9 @@ _MAX_RECORD_BYTES = 8 << 20
 def _removed_since(state: dict, record: dict, number: int) -> tuple:
     """How `record`'s build numbered `number` has gone since `record` was
     read, as its `task.json` says now, and with what: ("pruned", its
-    `evicted`) where a prune took the whole entry's files, ("dropped", its
-    `dropped`) where the task dropped it, keeping only its newest builds,
-    or ("", None) for neither."""
+    `evicted`) where a prune took the whole entry's files, ("dropped", the
+    record as it is now) where the task dropped it, keeping only its newest
+    builds, or ("", None) for neither."""
     got = state["read"](record.get("dir", "") + "/task.json", _MAX_RECORD_BYTES) if record.get("dir") else None
     now = json.try_decode(got[0], None) if got != None and got[1] == 0 else None
     if type(now) != "dict":
@@ -1095,7 +1095,7 @@ def _removed_since(state: dict, record: dict, number: int) -> tuple:
     if type(builds) != "list" or type(dropped) != "dict":
         return ("", None)
     listed = [build_number(b, n) for n, b in enumerate(builds) if type(b) == "dict"]
-    return ("dropped", dropped) if number not in listed and number <= (dropped.get("last") or 0) else ("", None)
+    return ("dropped", now) if number not in listed and number <= (dropped.get("last") or 0) else ("", None)
 
 def past_run(state: dict, record: dict) -> dict:
     """The run of a history `record` (`ctx.std.history`), read back as the
@@ -1115,7 +1115,7 @@ def past_run(state: dict, record: dict) -> dict:
     its record now says the task dropped it (it is still running), a line
     saying so if it now says a prune took the run's files, and saying why
     for any other that did not open; its folded builds count the dropped
-    ones as earlier (`builds_dropped`). One whose files a prune removed, or
+    ones as earlier (`builds_dropped`), one replayed and then dropped once. One whose files a prune removed, or
     that went since the list was read, shows its record in words
     (`show_lines`, as `aspect history show` does). Ended, its time
     from its start to its last build's end (else its duration), its results
@@ -1149,22 +1149,27 @@ def past_run(state: dict, record: dict) -> dict:
             _add_lines(s, [" · ".join([p for p in [command_parts(r)[0], r["outcome_text"], r["took"], show] if p])], cli = True)
 
         # Each stream opened only as it is replayed: one file open at a time.
-        dropped, unopened, pruned = r["dropped"], [], None
+        dropped, unopened, pruned, replayed, now = r["dropped"], [], None, [], None
         for n, build, events in builds:
             err, stream = catch(lambda: bazel.build_events.read(events))
             if not err:
                 _replay_build(s, record, build, events, stream)
+                replayed.append(n)
                 continue
             how, what = ("pruned", pruned) if pruned else _removed_since(state, record, n)
             if how == "dropped":
-                dropped = what
+                now = what
+                dropped = now["dropped"]
             elif how == "pruned":
                 pruned = what
             else:
                 why = _read_error(err.message, record.get("dir", "")).removeprefix("the build events at ")
                 unopened.append("build events of Bazel %d could not be read: %s · %s" % (n, why, show))
         if dropped:
-            s["builds_dropped"] = s.get("builds_dropped", 0) + (dropped.get("builds") or 0)
+            # A build replayed and then dropped is a row already.
+            listed = [build_number(b, i) for i, b in enumerate(now["bazel"]) if type(b) == "dict"] if now else []
+            again = [n for n in replayed if now and n not in listed and n <= (dropped.get("last") or 0)]
+            s["builds_dropped"] = s.get("builds_dropped", 0) + (dropped.get("builds") or 0) - len(again)
             _add_lines(s, [_dropped_line(dropped, show, state.get("builds_kept"))], cli = True)
         if pruned:
             _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(_stamp_ms(pruned), now_ms()), show)], cli = True)

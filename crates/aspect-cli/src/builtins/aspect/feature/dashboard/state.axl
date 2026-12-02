@@ -382,9 +382,8 @@ def use_context(state: dict, ctx) -> None:
     compiled; `read`, `std.fs.try_read_tail` refusing a history file reached
     through a symbolic link (`kept_reader`), the history's folder,
     `history_root`, where a link's file is in it, `history_within`, and how
-    many of a task's newest builds keep their files, `builds_kept`;
-    `env`, `process`, `io`, `fs`,
-    `syntax`), the runner's bb_clientd mount (`bb_root`), the CLI's version
+    many of a task's newest builds it keeps, their records and folders,
+    `builds_kept`; `env`, `process`, `io`, `fs`, `syntax`), the runner's bb_clientd mount (`bb_root`), the CLI's version
     and the task's `cancellation`."""
     std = ctx.std
     state.update(

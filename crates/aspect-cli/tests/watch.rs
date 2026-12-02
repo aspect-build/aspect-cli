@@ -326,7 +326,8 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
 /// summed up as dropped, and their folders go, however many runs it makes.
 #[test]
 fn a_long_sessions_record_keeps_its_newest_builds() {
-    // The first build is dropped as the 12th starts, the newest 10 kept.
+    // The first build is dropped as the 11th starts, the 2nd having
+    // proved its upload over.
     const RUNS: usize = 14;
     let mut session = Session::start("build", "success");
     session.wait_for_runs(1);
