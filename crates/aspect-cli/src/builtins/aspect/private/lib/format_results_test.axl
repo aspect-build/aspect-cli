@@ -21,6 +21,8 @@ Scenarios:
  15. aborted             — bazel aborted mid-build, no recorded affected files
  16. failing-with-drift  — status=failing (mid-stream --severity=fail): drift
                            detected, body must show files list (not placeholder)
+ 17. scope-git-clean     — scope=git, 308 files listed, all formatted
+ 18. no-files-to-format scope=git — scope=git, no file in scope
 
 Body-content invariant (asserted in the loop): `progress_phrase`
 placeholder renders IFF status == "running". A regression where `warning` or
@@ -161,6 +163,17 @@ def _make_no_files_to_format():
     r["format"]["no_files_to_format"] = True
     return r
 
+def _make_scope_git_clean():
+    r = _make_base()
+    r["format"]["scope"] = "git"
+    r["changed_files_count"] = 308
+    return r
+
+def _make_no_files_to_format_git():
+    r = _make_no_files_to_format()
+    r["format"]["scope"] = "git"
+    return r
+
 def _make_with_patch_url():
     r = _make_base()
     r["format"]["affected_files"] = [
@@ -259,6 +272,8 @@ def _render_all(ctx, templates = None, progress_phrase = "Format task in progres
         # placeholder.
         ("15. aborted · GH", _make_aborted(), "aborted", "github", None),
         ("16. failing-with-drift · GH", _make_failing_with_drift(), "failing", "github", None),
+        ("17. scope-git-clean · GH", _make_scope_git_clean(), "passed", "github", None),
+        ("18. no-files-to-format scope=git · GH", _make_no_files_to_format_git(), "passed", "github", None),
     ]
 
     sep = "=" * 70
@@ -319,7 +334,25 @@ def _check_failed_actions_invoke_snippet_macro(ctx):
     if "//pkg:target" not in out["text"]:
         fail("failed action label missing — Bazel-targets block did not render: %r" % out["text"][:600])
 
+def _check_git_scope(ctx):
+    """`--scope=git` names its scope and file count in the Configuration row
+    and its own no-files notice; `--scope=changed` keeps its notice."""
+
+    def rendered(data):
+        out = render_check_output(ctx, data, "passed", _render_ctx(), _links())
+        return out["summary"] + "\n" + out["text"]
+
+    for (data, want) in [
+        (_make_scope_git_clean(), "git — 308 files"),
+        (_make_no_files_to_format_git(), "No files git knows about are in scope for `--scope=git`"),
+        (_make_no_files_to_format(), "No changed files found for `--scope=changed`"),
+    ]:
+        got = rendered(data)
+        if want not in got:
+            fail("want %r in the rendered check: %r" % (want, got[:1500]))
+
 def _test_impl(ctx):
+    _check_git_scope(ctx)
     return _render_all(ctx)
 
 def _default_preset_impl(ctx):

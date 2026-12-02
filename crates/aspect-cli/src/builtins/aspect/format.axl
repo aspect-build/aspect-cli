@@ -1,19 +1,21 @@
 """Define the 'format' task
 
-Builds a formatter target and runs it against changed (or all) files in the
-workspace. Supports bazel binary targets such as format_multirun targets from
+Builds a formatter target and runs it against changed files, every file git
+knows about, or the formatter's own walk of the workspace. Supports bazel binary targets such as format_multirun targets from
 rules_lint as well as any standalone runnable formatter binary targets such as
 @buildifier_prebuilt//buildifier.
 
 Usage:
     # Format changed files (default)
     aspect format
-    # Format every file the formatter knows how to handle
+    # Format every file git tracks or doesn't ignore
+    aspect format --scope=git
+    # Let the formatter walk the tree itself
     aspect format --scope=all
     # Specify the formatter target
     aspect format --formatter-target=//path/to:formatter_bin
 
-A file list (positional files or `--scope=changed`) is passed to the formatter
+A file list (positional files, `--scope=changed` or `--scope=git`) is passed to the formatter
 in batches that stay under the OS argument-length limit, one invocation per
 batch.
 """
@@ -28,6 +30,7 @@ load("./private/lib/environment.axl", "detail", "error", "info", "warn")
 load("./private/lib/format_results.axl", fmt_init_data = "init_data", format_conclusion = "conclusion")
 load("./private/lib/format_spawn.axl", "run_batches")
 load("./private/lib/git_diff.axl", "git_diff_args")
+load("./private/lib/git_files.axl", "git_files")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases", "pick_task_status", "resolve_severity")
 load("./private/lib/path_glob.axl", "match_any")
@@ -101,6 +104,21 @@ def _normalize_files_for_formatter(ctx, files):
         ctx.std.env.git_root_dir(),
         files,
     )
+
+def _filter_by_patterns(ctx, files, include_patterns, exclude_patterns):
+    """`files` kept by `--include-pattern` (any match), then dropped by
+    `--exclude-pattern`, with a detail line for each that removed some."""
+    if include_patterns:
+        kept = [f for f in files if match_any(include_patterns, f)]
+        if len(files) > len(kept):
+            detail(ctx.std, "Skipped %d file(s) not matching --include-pattern." % (len(files) - len(kept)))
+        files = kept
+    if exclude_patterns:
+        kept = [f for f in files if not match_any(exclude_patterns, f)]
+        if len(files) > len(kept):
+            detail(ctx.std, "Filtered %d file(s) via --exclude-pattern." % (len(files) - len(kept)))
+        files = kept
+    return files
 
 def _pick_status(data, had_failure, terminal):
     return pick_task_status(data, "format", had_failure, terminal)
@@ -470,19 +488,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             warn(ctx.std, "Could not determine the changed-file set (%s). Formatting all files in scope (equivalent to --scope=all). Override with --merge-base=<sha> or set --base-ref to a ref available locally." % detect_result["source"])
             format_args = []
         else:
-            changed_files = detect_result["files"]
-            if include_patterns:
-                kept = [f for f in changed_files if match_any(include_patterns, f)]
-                skipped_count = len(changed_files) - len(kept)
-                if skipped_count > 0:
-                    detail(ctx.std, "Skipped %d file(s) not matching --include-pattern." % skipped_count)
-                changed_files = kept
-            if exclude_patterns:
-                kept = [f for f in changed_files if not match_any(exclude_patterns, f)]
-                n_excluded = len(changed_files) - len(kept)
-                if n_excluded > 0:
-                    detail(ctx.std, "Filtered %d file(s) via --exclude-pattern." % n_excluded)
-                changed_files = kept
+            changed_files = _filter_by_patterns(ctx, detect_result["files"], include_patterns, exclude_patterns)
             changed_files = _normalize_files_for_formatter(ctx, changed_files)
             if not changed_files:
                 info(ctx.std, "No files to format")
@@ -492,12 +498,27 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             # Post-filter count for the Configuration row's `Scope: changed — N file(s)`.
             data["changed_files_count"] = len(changed_files)
             format_args = changed_files
+    elif ctx.args.scope == "git":
+        listed = git_files.index(ctx, ctx.std.env.git_root_dir(), ctx.std.env.current_dir())
+        if listed == None:
+            # Not a git work tree, or git failed: the formatter walks the tree.
+            warn(ctx.std, "Could not list the files git knows about. Formatting all files in scope (equivalent to --scope=all).")
+            format_args = []
+        else:
+            known = _filter_by_patterns(ctx, [f.path for f in listed], include_patterns, exclude_patterns)
+            known = _normalize_files_for_formatter(ctx, known)
+            if not known:
+                info(ctx.std, "No files to format")
+                data["format"]["no_files_to_format"] = True
+                return _emit_final(ph, 0)
+            data["changed_files_count"] = len(known)
+            format_args = known
 
     # Snapshot pre-format tracked state to detect formatter changes
     # independently of pre-existing dirty files. Non-destructive; "" = clean.
     pre_snap = _snapshot_tracked_state(ctx)
 
-    if explicit_files or ctx.args.scope == "changed":
+    if explicit_files or format_args:
         files_label = pluralize(len(format_args), "file")
         scope_label = "" if explicit_files else " in scope"
         status = _pick_status(data, had_failure = False, terminal = False)
@@ -567,12 +588,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not formatter_diff:
         # CLI verdict is descriptive past-tense ("N files were modified"),
         # distinct from the prescriptive CI status pane phrasing.
-        if explicit_files:
-            scope_text = ""
-        elif ctx.args.scope == "changed":
-            scope_text = " in scope"
-        else:
-            scope_text = ""
+        scope_text = " in scope" if format_args and not explicit_files else ""
         print("No files%s were modified." % scope_text)
         return _emit_final(ph, 0)
 
@@ -594,12 +610,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         return _emit_final(ph, 0)
 
     n = len(affected)
-    if explicit_files:
-        scope_qual = ""
-    elif ctx.args.scope == "changed":
-        scope_qual = " in scope"
-    else:
-        scope_qual = ""
+    scope_qual = " in scope" if format_args and not explicit_files else ""
     if n == 1:
         print("1 file%s was modified:" % scope_qual)
     else:
@@ -648,13 +659,13 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
 format = task(
     show_task_options = True,
-    summary = "Format source files with the configured formatter target. Formats changed files by default; `--scope=all` for the whole tree.",
+    summary = "Format source files with the configured formatter target. Formats changed files by default; `--scope=git` for every file git knows about, `--scope=all` for the formatter's own walk of the tree.",
     category = "code",
     args = {
         "scope": args.string(
             default = "changed",
-            values = ["changed", "all"],
-            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base — the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). Useful as a nightly-job mode and when introducing a new formatter to a repo for the first time.",
+            values = ["changed", "git", "all"],
+            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base - the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`. 'git' formats every file under the current directory that git tracks and is on disk, or that is untracked and not ignored, skipping submodules, symlinks and files marked generated in `.gitattributes` (`aspect-format-ignored`, `rules-lint-ignored`, `linguist-generated`, `gitlab-generated`); outside a git work tree it falls back to 'all'. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). 'git' and 'all' suit a nightly job and introducing a new formatter to a repo.",
         ),
         "severity": args.string(
             default = "auto",
@@ -663,11 +674,11 @@ format = task(
         ),
         "include_patterns": args.string_list(
             long = "include-pattern",
-            description = "Glob pattern(s) of paths to include in formatting. When set, only files matching at least one pattern are passed to the formatter; all others are silently skipped. Repeat the flag to pass multiple — e.g. `--include-pattern='**/*.bzl' --include-pattern='**/BUILD'`. Patterns match against repo-relative file paths (note: `*` matches within one directory level, so use `**/*.bzl` not `*.bzl` to match files at any depth). Useful when the formatter_target is a raw binary that handles only a single file type. In `--scope=changed` (default), non-matching files are dropped from the file list before invoking the formatter. Applied before --exclude-pattern. Pattern syntax: `*` (one segment), `**` (zero or more segments), `?` (one char); case-sensitive.",
+            description = "Glob pattern(s) of paths to include in formatting. When set, only files matching at least one pattern are passed to the formatter; all others are silently skipped. Repeat the flag to pass multiple — e.g. `--include-pattern='**/*.bzl' --include-pattern='**/BUILD'`. Patterns match against repo-relative file paths (note: `*` matches within one directory level, so use `**/*.bzl` not `*.bzl` to match files at any depth). Useful when the formatter_target is a raw binary that handles only a single file type. In `--scope=changed` (default) and `--scope=git`, non-matching files are dropped from the file list before invoking the formatter. Applied before --exclude-pattern. Pattern syntax: `*` (one segment), `**` (zero or more segments), `?` (one char); case-sensitive.",
         ),
         "exclude_patterns": args.string_list(
             long = "exclude-pattern",
-            description = "Glob pattern(s) of paths to exclude from formatting. Repeat the flag to pass multiple — e.g. `--exclude-pattern='vendor/**' --exclude-pattern='**/*.generated.go'`. Patterns match against repo-relative file paths. In `--scope=changed` (default), filtered files are dropped from the file list passed to the formatter. In `--scope=all`, the formatter discovers files itself, so excluded files may still be rewritten on disk; in either scope, excluded files are omitted from the post-format diff used to decide whether the task fails. Useful for nested Bazel workspaces (where running the parent's formatter would stomp the child's files) and for vendored / generated directories. Pattern syntax: `*` (one segment), `**` (zero or more segments), `?` (one char); case-sensitive.",
+            description = "Glob pattern(s) of paths to exclude from formatting. Repeat the flag to pass multiple — e.g. `--exclude-pattern='vendor/**' --exclude-pattern='**/*.generated.go'`. Patterns match against repo-relative file paths. In `--scope=changed` (default) and `--scope=git`, filtered files are dropped from the file list passed to the formatter. In `--scope=all`, the formatter discovers files itself, so excluded files may still be rewritten on disk; in either scope, excluded files are omitted from the post-format diff used to decide whether the task fails. Useful for nested Bazel workspaces (where running the parent's formatter would stomp the child's files) and for vendored / generated directories. Pattern syntax: `*` (one segment), `**` (zero or more segments), `?` (one char); case-sensitive.",
         ),
         "upload_format_diff": args.boolean(
             default = True,
@@ -703,7 +714,7 @@ format = task(
         ),
         "formatter_args_for_tree_walk": args.string_list(
             long = "formatter-arg-for-tree-walk",
-            description = "Extra positional arguments appended to the formatter binary's argv only when no positional files would otherwise reach it — i.e. when `aspect format` is invoked without explicit file args AND change-detection produced no file list (typically `--scope=all`, but also `--scope=changed` runs where the change-detection source returned no matches or degraded to scope-all). Appended after the (empty) file list and after `formatter_args`. Designed for bare formatter binaries that need an explicit tree-walk flag to do anything useful when the task delegates discovery to them. Example: `formatter_args_for_tree_walk = [\"-r\", \".\"]` for `@buildifier_prebuilt//buildifier`. Has no effect when the formatter receives at least one file (positionally or via `--scope=changed`), so it cannot accidentally turn a per-file invocation into a whole-tree rewrite. Wrapper targets like `format_multirun` from rules_lint walk on their own and don't need this.",
+            description = "Extra positional arguments appended to the formatter binary's argv only when no positional files would otherwise reach it — i.e. when `aspect format` is invoked without explicit file args AND the scope produced no file list (typically `--scope=all`, but also `--scope=changed` or `--scope=git` runs that degraded to scope-all). Appended after the (empty) file list and after `formatter_args`. Designed for bare formatter binaries that need an explicit tree-walk flag to do anything useful when the task delegates discovery to them. Example: `formatter_args_for_tree_walk = [\"-r\", \".\"]` for `@buildifier_prebuilt//buildifier`. Has no effect when the formatter receives at least one file (positionally or via `--scope=changed` / `--scope=git`), so it cannot accidentally turn a per-file invocation into a whole-tree rewrite. Wrapper targets like `format_multirun` from rules_lint walk on their own and don't need this.",
         ),
         # Positional file list: when non-empty the formatter gets these directly
         # (change-detection + --scope/--base-ref/--merge-base/--include-/
