@@ -222,6 +222,9 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
                         .map_err(at)?;
                 } else {
                     hard_link_target_inside(root, &target).map_err(at)?;
+                    let dest = root.join(enclosed(&name).map_err(at)?);
+                    make_parent(root, &dest).map_err(at)?;
+                    remove_existing(&dest).map_err(at)?;
                 }
             }
             other => {
@@ -280,9 +283,9 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Remove the file or link at `dest`, if any, so that an entry replaces it,
-/// as tar does: a read-only file is not opened for writing, nor a link
-/// written through.
+/// Remove the file or link at `dest`, if any, so that an entry replaces it:
+/// a read-only file is not opened for writing, a link is not written
+/// through, and a hard link does not fail on a name already taken.
 fn remove_existing(dest: &Path) -> io::Result<()> {
     match fs::remove_file(dest) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
@@ -825,8 +828,9 @@ mod tests {
     }
 
     /// Unpacking again over the same folder replaces what is there, in
-    /// every format: a read-only file, and a link where the archive now has
-    /// a file, which is replaced rather than written through.
+    /// every format: a read-only file, a link where the archive now has a
+    /// file, which is replaced rather than written through, and a file where
+    /// a tar has a hard link.
     #[cfg(unix)]
     #[test]
     fn unpacking_again_replaces_read_only_files_and_links() {
@@ -846,6 +850,10 @@ mod tests {
             header.set_mode(if name == "ro" { 0o444 } else { 0o644 });
             tar.append_data(&mut header, name, body).unwrap();
         }
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Link);
+        header.set_size(0);
+        tar.append_link(&mut header, "hard", "link").unwrap();
         for (file_name, bytes) in [("t.zip", zip), ("t.tar", tar.into_inner().unwrap())] {
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("out");
@@ -854,6 +862,7 @@ mod tests {
             fs::set_permissions(out.join("ro"), fs::Permissions::from_mode(0o444)).unwrap();
             fs::write(out.join("target"), "kept").unwrap();
             std::os::unix::fs::symlink("target", out.join("link")).unwrap();
+            fs::write(out.join("hard"), "old").unwrap();
             let archive = dir.path().join(file_name);
             fs::write(&archive, bytes).unwrap();
             let format = Format::from_file_name(file_name).unwrap();
@@ -869,6 +878,9 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(out.join("link")).unwrap(), "file");
             assert_eq!(fs::read_to_string(out.join("target")).unwrap(), "kept");
+            if file_name == "t.tar" {
+                assert_eq!(fs::read_to_string(out.join("hard")).unwrap(), "file");
+            }
         }
     }
 
