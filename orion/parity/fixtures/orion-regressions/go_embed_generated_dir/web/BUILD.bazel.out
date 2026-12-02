@@ -1,0 +1,15 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+genrule(
+    name = "build_dist",
+    outs = ["dist"],
+    cmd = "mkdir $@",
+)
+
+go_library(
+    name = "web",
+    srcs = ["web.go"],
+    embedsrcs = ["dist/index.html"],
+    importpath = "example.com/m/web",
+    visibility = ["//visibility:public"],
+)
