@@ -374,16 +374,23 @@ def _expand_srcs(files: list[str], value: typing.Any) -> tuple:
     return out, ""
 
 def _srcs_pinned(r: orion.Rule) -> bool:
+    """`srcsArePinned`: `srcs` is not a list, or its assignment is marked `# keep`."""
     srcs = r.attr("srcs")
     if srcs == None:
         return False
-    return type(srcs) != "list"
+    if type(srcs) != "list":
+        return True
+    return r.attr_keep("srcs")
 
 def _remove_rule(ctx: orion.GenerateContext, name: str) -> None:
-    """`RemoveRule`: mark an existing rule of a source kind named `name` empty."""
+    """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind, or one a `map_kind` maps a source kind to."""
     r = _existing(ctx, name)
-    if r != None and r.kind in SOURCE_KINDS:
-        ctx.targets.empty(r.kind, name)
+    if r == None:
+        return
+    for kind in sorted(SOURCE_KINDS):
+        if ctx.map_kind(kind) == r.kind:
+            ctx.targets.empty(kind, name)
+            return
 
 def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
     group_configs = {}
@@ -435,8 +442,14 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
                 print("Failed to expand custom srcs %s:%s - %s" % (ctx.rel, existing.name, err))
             srcs = [s for s in custom or [] if s in walkable]
         else:
-            srcs = sorted(source_groups.get(g["name"], {}).keys())
-            gen_srcs = sorted(generated_groups.get(g["name"], {}).keys())
+            src_set = dict(source_groups.get(g["name"], {}))
+            gen_set = generated_groups.get(g["name"], {})
+            if managed:
+                for kept in existing.kept_items("srcs"):
+                    if kept not in src_set and kept not in gen_set and kept in walkable:
+                        src_set[kept] = True
+            srcs = sorted(src_set.keys())
+            gen_srcs = sorted(gen_set.keys())
         if not srcs:
             if not pinned:
                 _remove_rule(ctx, name)
@@ -452,13 +465,13 @@ def _add_source_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], st
 
 def _check_collision(ctx: orion.GenerateContext, name: str) -> None:
     existing = _existing(ctx, name)
-    if existing == None or existing.kind == "ts_project" or existing.kind in SOURCE_KINDS:
+    if existing == None or existing.kind in [ctx.map_kind(k) for k in ["ts_project"] + SOURCE_KINDS]:
         return
     fail(("failed to generate target %r of kind %r: a target of kind %r with the same name already exists. " +
           "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +
           "For example:\n\t# aspect:js_project_naming_convention {dirname}_js\n\t# aspect:js_tests_naming_convention {dirname}_js_tests") % (
         "//%s:%s" % (ctx.rel, name),
-        "ts_project",
+        ctx.map_kind("ts_project"),
         existing.kind,
     ))
 
@@ -547,6 +560,11 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         attrs["isolated_typecheck"] = tsc["isolated_declarations"]
     gname = group["name"]
     existing = _existing(ctx, name)
+    if existing != None:
+        retype = kind if existing.kind != kind else None
+        remove = REFLECTED_ATTRS if kind != "ts_project" else []
+        if retype != None or remove:
+            ctx.targets.edit_existing(name, kind = retype, remove = remove)
     if kind == "ts_project" and tsconfig_enabled(cfg, gname):
         _reflect_tsconfig(ctx, cfg, gname, tsconfig_rel, tsc, attrs)
     elif kind == "ts_project" and existing != None:
@@ -796,18 +814,26 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
             "package": False,
             "source": None,
         }
-        ctx.targets.add("ts_proto_library", name, attrs = attrs, provides = _proto_provides(ctx.rel, srcs, False), private = {INFO_KEY: info})
+        ctx.targets.add("ts_proto_library", name, attrs = attrs, provides = _proto_provides(ctx.rel, srcs, _existing(ctx, name)), private = {INFO_KEY: info})
     for r in ctx.other_empty:
         if r.kind == "proto_library":
             _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
 
-def _proto_provides(rel: str, proto_srcs: list[str], connect: bool) -> list[typing.Any]:
+def _proto_provides(rel: str, proto_srcs: list[str], r: orion.Rule | None) -> list[typing.Any]:
+    """`protoLibraryImports`: the modules a `ts_proto_library` generates, by its `gen_connect_es` and `gen_connect_query` attributes."""
     out = []
+    connect = r != None and r.attr("gen_connect_es") == True
+    query = {}
+    if r != None and r.attr("gen_connect_query") == True and type(r.attr("gen_connect_query_service_mapping")) == "dict":
+        query = r.attr("gen_connect_query_service_mapping")
     for src in proto_srcs:
         base = paths.join(rel, src).removesuffix(".proto")
         outputs = [base + "_pb"]
         if connect:
             outputs.append(base + "_connect")
+        for proto, services in query.items():
+            if type(services) == "list":
+                outputs.extend([paths.join(rel, "%s-%s_connectquery" % (proto.removesuffix(".proto"), s)) for s in services if type(s) == "string"])
         for o in outputs:
             out.extend([orion.Symbol(LANG, o), orion.Symbol(LANG, o + ".js"), orion.Symbol(LANG, o + ".d.ts")])
     return out
@@ -819,7 +845,7 @@ def _imports(ctx: orion.RuleContext, rule: orion.Rule):
         srcs = rule.attr("proto_srcs")
         if type(srcs) != "list":
             return None
-        return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in _proto_provides(ctx.rel, srcs, rule.attr("gen_connect_es") == True)])
+        return orion.Indexed(imports = [orion.ImportSpec(s.lang, s.imp) for s in _proto_provides(ctx.rel, srcs, rule)])
     if rule.kind == "ts_config":
         src = rule.attr("src")
         return orion.Indexed(imports = [orion.ImportSpec(LANG, paths.join(ctx.rel, src if type(src) == "string" else ""))])
@@ -862,7 +888,7 @@ def _cross_resolve(ctx: orion.RuleContext, imp: str) -> list[str]:
     if cfg["enabled"] and cfg["proto_mode"] == "aspect":
         base = imp.removesuffix(".d.ts") if imp.endswith(".d.ts") else imp.removesuffix(".js")
         if base.endswith("_pb"):
-            results.extend([f.label for f in ctx.find("proto", base.removesuffix("_pb") + ".proto")])
+            results.extend([f.label for f in ctx.find("proto", base.removesuffix("_pb") + ".proto", provider = "proto")])
     return results
 
 def _package_scope(ctx: orion.RuleContext) -> typing.Any:
@@ -990,7 +1016,7 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
         for t in types:
             add(deps, t)
         if not i["types_only"] or not types:
-            target = file_deps if kind == "file" and info["package"] else deps
+            target = file_deps if kind == "file" and info["package"] and rule.kind != "npm_package" else deps
             for l in labels:
                 add(target, l)
         if kind == "not_found" and not types:
