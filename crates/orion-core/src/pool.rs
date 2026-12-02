@@ -4,19 +4,19 @@
 //! A job runs once every job it depends on has finished; jobs with no
 //! ordering between them run concurrently. Results come back in job order,
 //! whatever order the jobs ran in, so a run's output does not depend on
-//! scheduling. A thread serves a bounded batch of jobs on one worker and
-//! then starts a new one, since a worker's heap keeps everything its calls
-//! allocated until it ends (see `docs/orion/spikes/parallel-axl.md`).
+//! scheduling. A thread serves each job on a worker of its own, since a
+//! worker's heap keeps everything its calls allocated until it ends (see
+//! `docs/orion/spikes/parallel-axl.md`).
 
 use std::sync::{Condvar, Mutex, OnceLock};
 
 use orion_axl::{Worker, with_worker};
 
 /// Jobs one worker serves before it is replaced. A job is a directory, whose
-/// callbacks can allocate megabytes that only the worker's end frees, so a
-/// small batch bounds the run's peak memory; creating a worker costs
+/// callbacks can allocate megabytes that only the worker's end frees, so one
+/// job per worker bounds the run's peak memory; creating a worker costs
 /// microseconds.
-pub const BATCH: usize = 4;
+pub const BATCH: usize = 1;
 
 /// Jobs a thread is started for: a stage of `n` jobs runs on at most
 /// `n / JOBS_PER_THREAD` threads, rounded up. Every thread a stage starts
