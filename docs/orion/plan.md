@@ -98,7 +98,7 @@ Flags:
 | Flag | Values / meaning |
 | --- | --- |
 | `--mode` | `fix`, `diff` or `print` |
-| `--index` | `all`, `lazy` or `none` |
+| `--index` | `all`, `lazy` (the default, as in v2) or `none` |
 | `--recursive` | `auto`, `true` or `false`. `auto` means recursive only when no directories are given, as in v2. |
 | `--lang` | restrict to these languages |
 | `--strict` | treat errors as failures |
@@ -372,19 +372,37 @@ go = orion.language(
 
 **General rules:**
 
-- Every callback takes a single `ctx` and is pure with respect to module state, which is
-  frozen.
+- Every callback is pure with respect to module state, which is frozen.
 - State flows only through:
   - `ctx.data`, inherited top-down and writable only in `configure`;
   - generated rules and `provides` declarations, to the index;
   - ancestor contributions, read by ancestors.
 
+- Every callback takes a single `ctx`, and `imports` and `resolve` the rule too.
+- A callback that fails is a critical error: the run fails and writes nothing.
+
 **`configure(ctx)`**
 
+- Runs in every configured directory, a directory after its parent.
 - Reads: `ctx.rel`, `ctx.config` (typed directive values, inherited),
-  `ctx.directives` (this directory's raw directives for this language),
-  `ctx.build_file` (read-only).
-- Writes: `ctx.data[...]`.
+  `ctx.directives` (this directory's directives the language declares, each with
+  `.key` and `.value`, in file order), `ctx.build_file` (read-only, or `None`).
+- Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
+  the callback returns is what the directory's other callbacks and its subdirectories
+  see.
+
+**Views of BUILD files**
+
+- `ctx.build_file` is an `orion.BuildFile`: `.path`, `.rules` (in file order) and
+  `.stmt_count`.
+- An `orion.Rule` has `.kind`, `.name` (empty for a rule without one), `.index` (its
+  statement index) and `.attrs` (attribute names).
+  - `rule.attr(key, default = None)` is the plain value of a literal attribute (a
+    string, int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
+    literals), and an `orion.Expr` otherwise.
+  - `rule.expr(key)` is the attribute's expression verbatim, an `orion.Expr`. Used as an
+    attribute value of a generated rule, an `orion.Expr` is copied into the BUILD file
+    unchanged, comments included.
 
 **`generate(ctx)`**
 
@@ -397,8 +415,13 @@ go = orion.language(
     extraction results;
   - `ctx.contributions(key)`.
 - Emits:
-  - `ctx.targets.add(kind, name, attrs, provides = [...])`. Attribute values may contain
-    `orion.Import(...)` placeholders.
+  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None)`.
+    - `name` may be empty, for a rule without one, such as `package`.
+    - Attribute values are bools, ints, strings, lists, string-keyed dicts,
+      `orion.Expr` values and `orion.Import(...)` placeholders. `None` leaves the
+      attribute out.
+    - `insert_at` places a rule that matches no existing rule before that statement of
+      the BUILD file instead of at its end.
   - `ctx.targets.empty(kind, name)`.
   - `ctx.index_dirs(rels)`.
   - `ctx.contribute(ancestor_rel, key, value)`.
@@ -411,12 +434,28 @@ go = orion.language(
 **`imports(ctx, rule)`**
 
 - Returns `orion.Indexed(imports = [orion.ImportSpec(lang, imp)], embeds = [...],
-  importable = ...)` for a rule of one of the language's kinds.
+  importable = ...)` for a rule of one of the language's kinds, or `None` when the rule
+  cannot be imported.
+- `ctx` has `.rel`, `.config` and `.data`. A generated rule that declares `provides`
+  is indexed by them, without a call.
 
 **`resolve(ctx, rule)`**
 
-- Sets resolve attributes on a merged generated rule.
+- Sets resolve attributes on a generated rule with `rule.set_attr(key, value)`; `rule`
+  holds the attributes `generate` gave it, placeholders included. Without the callback,
+  the default chain replaces the rule's placeholders.
+- `ctx` has `.rel`, `.config` and `.data`.
 - `ctx.find(lang, imp)` runs the chain without the language's own fallback.
+
+**Loads.** A kind with `loaded_from` is loaded from that file, the module name mapped to
+its apparent name in `MODULE.bazel`. The symbol loaded is the kind's name up to its first
+`.`, so `selects.config_setting_group` loads `selects`.
+
+**Not implemented yet** in API version 0: `ctx.sources.<group>[i].extracted`,
+`ctx.other_gen`, `ctx.other_empty`, `ctx.dir`, `ctx.contributions`, `ctx.index_dirs`,
+`ctx.contribute`, `ctx.report`, `ctx.find`, and the `fix`, `skip`, `find`, `fallback`,
+`on_start`, `on_resolve` and `on_finish` callbacks. Extensions have no command-line
+flags of their own.
 
 **`find(ctx, lang, imp)`**
 
@@ -441,7 +480,7 @@ Severity follows v2:
 | --- | --- | --- |
 | warning | `ctx.report` | the run continues, even under `--strict` |
 | error | `ctx.report` | best-effort output; non-zero exit under `--strict` |
-| critical | `fail()` | the run stops |
+| critical | `fail()` | the run fails, writes nothing and exits non-zero |
 
 ### Orion compatibility
 
@@ -461,7 +500,12 @@ Gazelle's `gazelle_generation_test` layout:
 
 How the runner works:
 
-- It translates Gazelle-style arguments into `aspect orion` options.
+- It translates Gazelle-style arguments into `aspect orion` options. Flags of reference
+  languages Orion has no extension for yet are dropped.
+- It runs each case with the Orion languages the case names that exist, plus
+  `visibility` for Gazelle v2 cases, as v2's `gazelle_binary` always includes it.
+  Gazelle's own test languages (`internal/language/`) are ported to AXL in
+  `orion/parity/languages/`.
 - It runs the engine in-process, with no subprocess and no Bazel, so tier-1 cases take
   milliseconds each.
 - It writes one structured result per case.
