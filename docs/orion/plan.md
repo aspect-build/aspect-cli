@@ -573,6 +573,33 @@ API version 0 is unstable and may change in any commit on the branch. Version 1 
 frozen by Greg before extensions move to their rulesets; that is the one human
 checkpoint in the plan.
 
+### Before freezing version 1
+
+Porting the aspect-gazelle orion fixtures surfaced friction in version 0 that should be
+fixed before the freeze, since version 1 is add-only:
+
+1. Language names must be identifiers, and `resolve` override directives match the
+   language name, so ids and providers containing `-` cannot carry over.
+2. Every extension repeats the same strict resolution policy (`resolve_rule` with
+   `unresolved`, `ambiguous` and `main_repo`); a language-level policy should replace it.
+3. Critical failures print a traceback through library internals, and the prefix runs
+   the language name into the message.
+4. Indexing existing rules in packages the run does not update needs a hand-written
+   `imports` hook; it should have a default.
+5. `ctx.directives` exists only in `configure`, so "set in this directory" needs a
+   `ctx.data` handoff.
+6. `ctx.has_file` takes a repository-relative path while `ctx.files` is
+   directory-relative.
+7. There is no number directive; `orion.directive.bool` is strict and
+   `orion.directive.list` splits on whitespace.
+8. Reading extraction results is awkward: a filtered-out extraction is `None`, AST
+   captures need `[0].text`, and `yaml_document` returns scalars as strings.
+9. `ctx.targets.add` takes the kind first, unlike the old API; easy to get wrong.
+10. `ctx.targets.provide` is documented for files but works for any name.
+11. `orion.extract.json`, `yaml` and `toml` constructors exist without registered kinds.
+12. Symbols with a concrete label in another package, and deferred symbols resolved in
+    the declaring directory's scope, have no equivalent yet.
+
 ### Stability rules from version 1
 
 - Add-only within a major API version:
