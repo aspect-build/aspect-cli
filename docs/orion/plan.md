@@ -71,7 +71,9 @@ crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/
 crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
                           map_kind/alias_kind, load fixing, modes (fix/print/diff)
 crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callback
-                          invocation on worker threads
+                          invocation on worker threads, drivers; axl/ holds the
+                          @orion// library (paths, labels, naming, resolve,
+                          driver)
 orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
 orion/parity/             harness, corpus manifest, imported fixtures, baselines,
                           reference toolchain, loop driver and agent briefs
@@ -134,16 +136,43 @@ lookup, merge, `# keep`, `map_kind`, load fixing, and parsing, formatting and ed
 AXL holds policy:
 
 - **Languages**, as extensions.
-- **The pipeline driver.** Rust exposes each stage below as a primitive (walk,
-  configure, extract, generate, merge, index, resolve, emit), each parallel inside.
-  The `aspect orion` task composes them in AXL, so the whole flow reads in one file
-  and users can add stages, such as post-processing or custom reports, without Rust.
-- **The default resolution chain**, as an AXL library under `@orion//`. Languages call
-  it and override any step.
+- **The pipeline driver.** Rust exposes each stage below as a primitive of an
+  `orion.Run` (walk, configure, extract, generate, merge, index, lazy visits,
+  resolve, emit, and the lifecycle callbacks), each parallel inside. One AXL
+  function composes them: `fix_update` of `@orion//driver.axl`, so the whole flow
+  reads in one file. `orion_core::run` evaluates it with orion-axl's own evaluator,
+  so the parity harness and `aspect orion` run the same driver. A driver of one's
+  own (`ctx.aspect.orion.run(driver = "<file>.axl:<function>")`) can add stages,
+  such as post-processing or custom reports, without Rust.
+- **The default resolution chain**, as an AXL library, `@orion//resolve.axl`.
+  Languages call it and replace any step.
 - **Shared language helpers** (label construction, import-path mapping, naming
-  conventions), as an AXL standard library under `@orion//`, not Rust builtins.
+  conventions), as an AXL standard library under `@orion//`, not Rust builtins:
+  `@orion//paths.axl`, `@orion//labels.axl` and `@orion//naming.axl`.
 
 ### Pipeline
+
+Each step is a stage of `orion.Run`, the run the driver gets; the default driver
+calls them in this order.
+
+| Stage | Steps |
+| --- | --- |
+| `run.on_start()` | every language's `on_start` |
+| `run.walk()` | 1 to 4, the core's directives; returns the directories visited, in post-order, as `orion.Dir`s (`.rel`, `.update`) |
+| `run.configure(dirs)` | 4, the languages' directives and `configure` |
+| `run.extract(dirs)` | 5 |
+| `run.generate(dirs)` | 6 and `map_kind`; returns the directories languages asked to index |
+| `run.merge(dirs)` | the pre-resolve merge |
+| `run.index(dirs)` | indexing |
+| `run.visit(rels)` | the lazy visits of step 7; the driver configures and indexes them |
+| `run.on_resolve()` | every language's `on_resolve` |
+| `run.resolve(dirs)` | 8; the first call finishes the index |
+| `run.emit(dirs)` | 9; nothing once the run has failed |
+| `run.on_finish()` | every language's `on_finish` |
+
+`run.failed`, `run.report(...)` and `run.build_file(dir)` (the directory's file as
+the run has it now) serve stages of a driver's own. A stage that cannot go on, such
+as a walk that meets an unknown generation mode, fails the driver and the run.
 
 1. **Discover.**
    - Repo root, `MODULE.bazel` (module name, `bazel_dep` apparent names), `REPO.bazel`
@@ -160,7 +189,9 @@ AXL holds policy:
    directives, interpreted by each language's directive schema and optional
    `configure` hook. A config is immutable once built.
 5. **Extract,** in parallel over every file any language claims, through the cache.
-6. **Fix, then generate**, run by a dependency scheduler:
+6. **Fix, then generate**, run by a dependency scheduler. Each language's `fix`
+   runs on the directory's BUILD file first, in run order, and generation sees the
+   fixed file.
    - A directory runs once all of its descendants have run, the same post-order
      contract Gazelle has, but directories with no ordering constraint between them run
      concurrently.
@@ -170,7 +201,11 @@ AXL holds policy:
    - Apply `map_kind` and `alias_kind`.
    - Run the pre-resolve merge into the existing file.
    - Index every rule in updated and indexed directories.
-   - Visit the directories requested by lazy indexing, which can chain, and index them.
+   - Visit the directories languages asked for with `ctx.index_dirs`, as v2 visits
+     `RelsToIndex`: each with its unvisited parents, configured from its parent and
+     only indexed; a directory its parent's walk excludes, or that does not exist,
+     ends its chain. The default driver visits once, since an indexed-only
+     directory generates nothing and so asks for nothing; a driver may loop.
 8. **Resolve,** in parallel, since the index is read-only by now. Then run the
    post-resolve merge.
 9. **Emit.** Fix loads, format, and write, print or diff.
@@ -215,19 +250,31 @@ Gazelle's `KindInfo` semantics, reimplemented:
 2. offline index files, in an Orion format of our own;
 3. `find` hooks.
 
-**Default resolution chain** for an import placeholder, implemented in AXL in
-`@orion//` over Rust's index lookup; each step is a function a language may replace:
+**Default resolution chain** for an import placeholder: `resolution` of
+`@orion//resolve.axl`, AXL over Rust's index lookup. Each step is a function a
+language may call or replace; a step returns absolute labels, `[]` when the rule
+itself provides the import, or None when it does not know the import and the chain
+goes on:
 
-1. the language's `skip` predicate (e.g. Go's standard library);
-2. `resolve` and `resolve_regexp` overrides;
-3. the index;
-4. offline indexes;
-5. finders;
-6. the language's `fallback`;
-7. unresolved: an error, warning or nothing, per the language's validation setting.
+1. `resolution.skip`: the language's `skip` callback (e.g. Go's standard library);
+2. `resolution.override`: `resolve` and `resolve_regexp` overrides (`ctx.override`);
+3. `resolution.index`: the index (`ctx.find`), less self-imports;
+4. `resolution.offline`: offline indexes; none are read yet, so it knows nothing;
+5. `resolution.finders`: the `find` callbacks of the languages enabled in the
+   directory (`ctx.finders`), less self-imports;
+6. `resolution.fallback`: the language's `fallback` callback;
+7. `resolution.unresolved(ctx, imp, severity)`: reports what nothing resolved as
+   `"ignore"` (the default chain's choice), `"info"`, `"warning"` or `"error"`;
+   an optional import is never reported.
 
-A language that needs full control supplies `resolve`, and can still call the library's
-steps it wants to keep.
+`resolution.resolve_import(ctx, imp, unresolved = "ignore")` runs the chain for one
+placeholder and writes the labels as in the rule's package; `resolve_value` replaces
+the placeholders of an attribute value (inside a list by every label, elsewhere by
+the first); `resolve_rule(ctx, rule, unresolved = "ignore")` is the `resolve` of a
+language without one, and the core calls it only for rules holding placeholders.
+A language that needs full control supplies `resolve`, and can still call the
+library's steps it wants to keep; placeholders left in what its `resolve` sets are
+replaced by `resolve_value`.
 
 ### `starlark-cst` and `bazel-starlark`
 
@@ -413,8 +460,8 @@ use_orion_language("orion/go.axl", "go", "proto")
 
 Extension files are evaluated by Orion, not the task runtime: they get the
 Starlark standard library and AXL's value types, but no `ctx.std`, tasks,
-traits or features, and their loads reach only `@orion//orion.axl` and files of
-their own module.
+traits or features, and their loads reach only `@orion//orion.axl`, the rest of
+the `@orion//` library and files of their own module.
 
 ```python
 load("@orion//orion.axl", "orion")
@@ -447,7 +494,7 @@ go = orion.language(
     fix = _fix,                 # optional
     generate = _generate,       # optional
     imports = _imports,         # optional: index existing (hand-written) rules
-    resolve = _resolve,         # optional: replaces the default resolution chain
+    resolve = _resolve,         # optional: replaces resolution.resolve_rule
     skip = _is_std,             # optional: imports that need no label
     find = _find,               # optional: cross-language or out-of-index lookup
     fallback = _fallback,       # optional: last resort before "unresolved"
@@ -465,7 +512,9 @@ go = orion.language(
   - generated rules and `provides` declarations, to the index;
   - ancestor contributions, read by ancestors.
 
-- Every callback takes a single `ctx`, and `imports` and `resolve` the rule too.
+- Every callback takes a `ctx`; `imports` and `resolve` take the rule too, `skip`
+  and `fallback` the `orion.Import`, and `find` the language asking and an
+  `orion.ImportSpec`.
 - A callback that fails is a critical error: the run fails and writes nothing.
 
 **`configure(ctx)`**
@@ -497,12 +546,17 @@ go = orion.language(
 
 - `ctx.apparent_name(module)` is the apparent name `MODULE.bazel` gives a module, or
   `""` when it has no `bazel_dep` on it.
-- `ctx.extract(key, path)` runs the language's extraction `key` on any repository file
+- `ctx.extract(key, path)` (in `configure`, `generate` and the callbacks of a rule)
+  runs the language's extraction `key` on any repository file
   through the extraction cache, whatever its filter: the result, or `None` when the
   file does not exist. It is how a language reads files outside its source groups,
   such as JS's `tsconfig.json` chain, `package.json` files and pnpm lockfile.
-- `ctx.has_file(path)` is whether the walk listed the regular file `path`, so a file
+- `ctx.has_file(path)` (in the same callbacks) is whether the walk listed the regular file `path`, so a file
   the walk leaves out does not count.
+- `ctx.report(severity, message, path = None)` reports a message (see Errors).
+  `path`, relative to the repository root (`""` for the root), names the file or
+  directory it is about; the message is printed after that path made absolute, as
+  Gazelle prints a file's path. What a callback prints and reports keeps its order.
 
 **Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
 doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
@@ -550,13 +604,28 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     the BUILD file's rule `name` and removes attributes (`# keep` notwithstanding)
     before generated rules merge into it, as aspect-gazelle's JS language turns a
     `ts_project` into a `js_library`.
-  - `ctx.index_dirs(rels)`.
+  - `ctx.index_dirs(rels)`: directories, relative to the repository root, whose
+    rules resolution needs indexed, as Gazelle's `RelsToIndex`. When the run indexes
+    (`--index=lazy` or `all`), each one not visited is visited with its parents and
+    indexed; its subdirectories are not. Proto's `proto_search` asks this way.
   - `ctx.contribute(ancestor_rel, key, value)`.
-  - `ctx.report(severity, message, path = None)`.
 
 **`fix(ctx)`**
 
-- Gets an editable `ctx.build_file` and `ctx.should_fix`.
+- Runs in each updated directory with a BUILD file, every language in run order,
+  before any language generates there; generation sees the fixed file. Only
+  destructive fixes need `ctx.should_fix`.
+- Reads `ctx.rel`, `ctx.config`, `ctx.data` and `ctx.should_fix`; `ctx.build_file`
+  is editable:
+  - its rules: `rule.delete()`, `rule.set_kind(kind)`, `rule.set_attr(key, value)`
+    and `rule.del_attr(key)`;
+  - its loads, each an `orion.Load` (`.name`, `.symbols`, `.index`):
+    `load.delete()`, `load.add(symbol)` and `load.remove(symbol)`;
+  - `ctx.build_file.add_load(name, symbols, index = ...)` inserts a load before
+    statement `index`.
+- Edits apply as Gazelle's `rule.File` applies them: a deleted statement goes and
+  an inserted one goes before the statement at its index. Outside `fix`, a BUILD
+  file and its rules and loads are read-only.
 
 **`imports(ctx, rule)`**
 
@@ -573,21 +642,38 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
   holds the attributes `generate` gave it, placeholders included, and its private
   data. Without the callback, the default chain replaces the rule's placeholders.
   Setting an attribute to `None` or `[]` removes it.
-- `ctx` has `.rel`, `.config`, `.data`, `.label` and `.files`, and the steps of the chain as
-  methods, so a language can put its own steps between them (Gazelle's proto checks
-  its known imports after the overrides and before the index):
+- `ctx` is an `orion.RuleContext`: `.rel`, `.config`, `.data`, `.label`, `.files`,
+  and `.language` (the language's `.name` and its `.skip` and `.fallback` callbacks,
+  or None), with the primitives the chain's steps are built on as methods, so a
+  language can put its own steps between them (Gazelle's proto checks its known
+  imports after the overrides and before the index):
   - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
     effect gives the import, or `None`;
   - `ctx.find(lang, imp, provider = None)`: the indexed rules of this language, or of
     language `provider`, that provide it, as `orion.FindResult`s with `.label`,
-    `.embeds` and `.self_import` (the rule being resolved, or one embedding it);
-    offline indexes and finders join it when they land. JS finds `proto_library`
-    rules with `provider = "proto"`;
+    `.embeds` and `.self_import` (the rule being resolved, or one embedding it). JS
+    finds `proto_library` rules with `provider = "proto"`;
+  - `ctx.finders(lang, imp)`: what the `find` callbacks of the languages enabled in
+    the directory report, in run order, with `.self_import` set the same way;
+  - `ctx.is_self(label)`: whether a label names the rule being resolved;
   - `ctx.relative(label)`: the label as written in the rule's package.
 
   These are primitives (an override lookup, an index lookup, label arithmetic); the
-  policy that orders them, such as proto's known imports and its conventional label,
-  stays in the language's AXL.
+  policy that orders them, the default chain and proto's known imports and
+  conventional label alike, is AXL.
+
+**`skip(ctx, imp)`** and **`fallback(ctx, imp)`**
+
+- Steps 1 and 6 of the default chain, called by `resolution.skip` and
+  `resolution.fallback` with the `resolve` ctx and the `orion.Import`. `skip`
+  returns whether the import needs no label; `fallback` returns a label, a list of
+  labels, or None.
+
+**`on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)`**
+
+- Run once per run, every language's in run order: before the walk, before
+  resolution, and after the files are emitted (not when the run failed). `ctx` is an
+  `orion.LifecycleContext` with `.config`, the language's root directive values.
 
 **Private rule data.** Gazelle's languages hand each other data on generated rules as
 private attributes: proto puts its `Package` on each `proto_library`, and Go,
@@ -618,11 +704,8 @@ generator's name and meaning: the directive is then read under `# gazelle:` as w
 error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
 **Not implemented yet** in API version 0: `ctx.dir`, `ctx.contributions`,
-`ctx.index_dirs` (so proto's `proto_search` is read but drives no lazy indexing, and
-JS's lazily indexed pnpm workspaces and `package.json` targets are not reached),
-`ctx.contribute`, `ctx.report`, and the `fix`, `skip`, `find`, `fallback`,
-`on_start`, `on_resolve` and `on_finish` callbacks (so proto's `Fix` of deprecated
-`rules_proto` loads and its `Find` for Go are not ported yet). Nor does a `resolve`
+`ctx.contribute`, offline index files (`resolution.offline` knows nothing yet), and
+the `ancestor` flag of `orion.Import`, which no step reads. Nor does a `resolve`
 ctx say whether indexing is on, so the bzl extension cannot take skylib's
 `-index=false` path, which guesses each loaded file's label instead of finding it in
 the index. Extensions have no
@@ -633,13 +716,38 @@ not.
 
 **`find(ctx, lang, imp)`**
 
-- Returns `orion.FindResult(label, embeds)` values.
+- Gazelle's `Finder`: `lang` is the language resolving, `imp` an `orion.ImportSpec`.
+  Returns a list of `orion.FindResult(label, embeds = [...])`, labels absolute.
+- `ctx` is an `orion.RuleContext` of the rule being resolved, with the finding
+  language's own `.config` and `.data` in its directory.
+- Called through `ctx.finders`, never by the core directly. Proto's finds the Go
+  packages of the well-known protos for Go.
+
+### The `@orion//` library
+
+AXL, compiled into the CLI, and loaded by extensions and drivers alike:
+
+| File | Exports |
+| --- | --- |
+| `@orion//paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`), `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
+| `@orion//labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
+| `@orion//naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
+| `@orion//resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
+| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect orion` runs |
+
+### Drivers
+
+A driver is an AXL function of an `orion.Run`, evaluated with the globals and load
+rules of extension files. `fix_update` of `@orion//driver.axl` is the default; a task
+runs another with `ctx.aspect.orion.run(..., driver = "<file>.axl:<function>")`, the
+file relative to the repository root. The stages are in Pipeline.
 
 ### Placeholders
 
 `orion.Import(lang, imp, optional = False, multiple = False, ancestor = False, src = None)`
 
-- Used in attribute values. The default resolver replaces it with relative labels.
+- Used in attribute values. The default chain replaces it with labels as written in
+  the rule's package.
 - Self-imports are dropped.
 
 `orion.Symbol(lang, imp)`
@@ -650,11 +758,15 @@ not.
 
 Severity follows v2:
 
-| Severity | How it's raised | Effect |
-| --- | --- | --- |
-| warning | `ctx.report` | the run continues, even under `--strict` |
-| error | `ctx.report` | best-effort output; non-zero exit under `--strict` |
-| critical | `fail()` | the run fails, writes nothing and exits non-zero |
+| Severity | How it's raised | Gazelle's counterpart | Effect |
+| --- | --- | --- | --- |
+| info | `ctx.report` | a line `log.Print` writes: `gazelle: <message>` | none |
+| warning | `ctx.report` | severity Warning: `gazelle: : warning: <lang><message>` | the run continues, even under `--strict` |
+| error | `ctx.report` | severity Error: `gazelle: : <lang><message>` | best-effort output; non-zero exit under `--strict` |
+| critical | `fail()` | severity Critical | the run fails, writes nothing and exits non-zero |
+
+The prefixes are the Gazelle error handler's, byte for byte; the log prefix is the
+run's (`gazelle: ` in the parity harness).
 
 ### Relationship to aspect-gazelle's orion
 
