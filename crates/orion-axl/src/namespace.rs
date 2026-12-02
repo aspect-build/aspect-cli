@@ -81,6 +81,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// `resolve(ctx, rule)`, `skip(ctx, imp)`, `find(ctx, lang, imp)`,
     /// `fallback(ctx, imp)`, `on_start(ctx)`, `on_resolve(ctx)` and
     /// `on_finish(ctx)`.
+    #[allow(clippy::too_many_arguments)]
     fn language<'v>(
         #[starlark(require = named)] name: String,
         #[starlark(require = named)] api: i32,
@@ -151,6 +152,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// merges platform strings, selects keyed by OS and architecture;
     /// `"any"` as gazelle_cc merges a list plus one select with keys of any
     /// kind.
+    #[allow(clippy::too_many_arguments)]
     fn kind(
         #[starlark(require = named)] name: String,
         #[starlark(require = named, default = NoneOr::None)] loaded_from: NoneOr<String>,
@@ -171,13 +173,13 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             anyhow::bail!("orion.kind: name is empty");
         }
         let loaded_from = loaded_from.into_option();
-        if let Some(label) = &loaded_from {
-            if !(label.starts_with('@') || label.starts_with("//")) || !label.ends_with(".bzl") {
-                anyhow::bail!(
-                    "orion.kind `{name}`: loaded_from {label:?} must be a label of a .bzl file, \
-                     such as \"@rules_go//go:def.bzl\""
-                );
-            }
+        if let Some(label) = &loaded_from
+            && (!(label.starts_with('@') || label.starts_with("//")) || !label.ends_with(".bzl"))
+        {
+            anyhow::bail!(
+                "orion.kind `{name}`: loaded_from {label:?} must be a label of a .bzl file, \
+                 such as \"@rules_go//go:def.bzl\""
+            );
         }
         let workspace_repo = workspace_repo.into_option();
         if let Some(repo) = &workspace_repo {
@@ -398,10 +400,10 @@ fn directive_members(builder: &mut GlobalsBuilder) {
             anyhow::bail!("orion.directive.enum: values is empty");
         }
         let default = default.into_option();
-        if let Some(d) = &default {
-            if !values.contains(d) {
-                anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
-            }
+        if let Some(d) = &default
+            && !values.contains(d)
+        {
+            anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
         }
         Ok(spec(
             DirectiveType::Enum { values, default },

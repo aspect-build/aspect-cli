@@ -311,6 +311,10 @@ pub struct DirInfo {
     pub walk: Arc<WalkConfig>,
 }
 
+/// Each listed directory's information and the errors listing it gave, by
+/// repository-relative path.
+type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<String>)>;
+
 /// Each directory's [`DirInfo`], listed once. Clones share their listings,
 /// so callbacks on worker threads can list directories the walk has not
 /// ([`DirCache::has_file`]).
@@ -319,7 +323,7 @@ pub struct DirCache {
     root: PathBuf,
     profile: Arc<bazel_starlark::Profile>,
     root_walk: Arc<WalkConfig>,
-    entries: Arc<Mutex<BTreeMap<String, (Arc<DirInfo>, Vec<String>)>>>,
+    entries: Arc<Mutex<Entries>>,
 }
 
 impl DirCache {

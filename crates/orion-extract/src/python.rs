@@ -95,11 +95,7 @@ struct Parser<'a> {
 
 /// The plugin's `cleanImportString`: `s` without backslashes and whitespace.
 fn clean(s: &str) -> String {
-    s.replace("\r\n", "")
-        .replace('\\', "")
-        .replace(' ', "")
-        .replace('\n', "")
-        .replace('\t', "")
+    s.replace("\r\n", "").replace(['\\', ' ', '\n', '\t'], "")
 }
 
 impl Parser<'_> {
