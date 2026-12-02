@@ -83,7 +83,8 @@ fn assert_exit_1_with(output: &Output, want: &[&str]) {
     }
 }
 
-const LIBRARY_BUILD: &str = "load(\"@example_rules//:defs.bzl\", \"example_library\", \"example_test\")
+const LIBRARY_BUILD: &str =
+    "load(\"@example_rules//:defs.bzl\", \"example_library\", \"example_test\")
 
 example_library(
     name = \"strings\",
@@ -118,7 +119,10 @@ fn generates_build_files_with_the_configured_languages() {
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert_eq!(files[0].as_deref(), Some(LIBRARY_BUILD));
-    assert_eq!(files[1], None, "a directory with no sources gets no BUILD file");
+    assert_eq!(
+        files[1], None,
+        "a directory with no sources gets no BUILD file"
+    );
 }
 
 #[test]
@@ -129,8 +133,18 @@ fn diff_mode_prints_the_change_and_exits_1() {
         &["lib/strings/BUILD.bazel"],
     );
     let out = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(out.contains("--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ lib/strings/BUILD.bazel"), "{out}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        out.contains(
+            "--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ lib/strings/BUILD.bazel"
+        ),
+        "{out}"
+    );
     assert!(out.contains("+    name = \"strings_test\","), "{out}");
     assert_eq!(files[0], None, "diff mode writes nothing");
 }
@@ -140,7 +154,12 @@ fn a_tree_already_generated_has_no_diff() {
     let mut files = with_example(SOURCES);
     files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
     let output = run(&files, &["orion", "--mode=diff"]);
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(output.stdout.is_empty());
 }
 
@@ -165,7 +184,12 @@ fn the_root_module_declares_languages_too() {
         ("pkg/x.txt", ""),
     ];
     let (output, files) = run_reading(&files, &["orion"], &["pkg/BUILD.bazel"]);
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         files[0].as_deref(),
         Some("filegroup(\n    name = \"all\",\n    srcs = [\"x.txt\"],\n)\n")
@@ -183,10 +207,17 @@ fn with_no_languages_it_only_formats_build_files() {
         &["orion"],
         &["BUILD.bazel"],
     );
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         files[0].as_deref(),
-        Some("filegroup(\n    name = \"x\",\n    srcs = [\n        \"a\",\n        \"b\",\n    ],\n)\n")
+        Some(
+            "filegroup(\n    name = \"x\",\n    srcs = [\n        \"a\",\n        \"b\",\n    ],\n)\n"
+        )
     );
 }
 

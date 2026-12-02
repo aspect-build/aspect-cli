@@ -77,11 +77,13 @@ fn driver(root: &Path, driver: &str) -> anyhow::Result<orion_axl::Driver> {
         return Ok(orion_axl::Driver::Default);
     }
     match driver.rsplit_once(':') {
-        Some((file, symbol)) if file.ends_with(".axl") && !symbol.is_empty() => Ok(orion_axl::Driver::File {
-            root: root.to_path_buf(),
-            file: PathBuf::from(file),
-            symbol: symbol.to_owned(),
-        }),
+        Some((file, symbol)) if file.ends_with(".axl") && !symbol.is_empty() => {
+            Ok(orion_axl::Driver::File {
+                root: root.to_path_buf(),
+                file: PathBuf::from(file),
+                symbol: symbol.to_owned(),
+            })
+        }
         _ => anyhow::bail!(
             "driver {driver:?}: name a function of a .axl file in the repository, as \"tools/orion.axl:run\""
         ),
@@ -175,7 +177,10 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         stderr.push_str(&out.stderr);
         Ok(heap.alloc(AllocStruct([
             ("exit_code", heap.alloc(out.exit_code)),
-            ("stdout", heap.alloc(String::from_utf8_lossy(&out.stdout).into_owned())),
+            (
+                "stdout",
+                heap.alloc(String::from_utf8_lossy(&out.stdout).into_owned()),
+            ),
             ("stderr", heap.alloc(stderr)),
         ])))
     }
