@@ -44,10 +44,12 @@ use super::load::{Target, resolve};
 use super::load_path::LoadPath;
 use crate::module::Mod;
 
-/// Upper bound on worker threads. Parsing a phase's files is a few tens of
-/// milliseconds of work, and the load graph's depth, not the core count,
-/// limits how far ahead workers can get.
-const MAX_WORKERS: usize = 8;
+/// Upper bound on worker threads. Parsing is about a third of the work of
+/// evaluating a file, so two workers stay ahead of the evaluating thread, and
+/// more do not start up any faster. Each one costs memory: the allocator
+/// keeps a set of partly used pages per thread, which the parts of the ASTs
+/// that outlive evaluation (each file's source text) keep alive.
+const MAX_WORKERS: usize = 2;
 
 /// Prefetch state shared between the workers and the evaluating thread.
 pub(crate) struct Prefetch<'m> {
@@ -167,6 +169,16 @@ impl<'m> Prefetch<'m> {
         self.wake.notify_all();
     }
 
+    /// Parse queued files until the walk is over: evaluation is done, or
+    /// nothing is queued and no other worker is parsing a file whose loads
+    /// could queue more.
+    ///
+    /// A worker leaves as soon as the walk is over rather than idling until
+    /// evaluation ends, because the ASTs it built are freed on the evaluating
+    /// thread. The allocator only returns memory freed from another thread to
+    /// the system once the owning thread allocates again or exits, so an idle
+    /// worker would hold every AST it parsed until the end of the phase.
+    /// Files `take` queues after the workers have left are parsed by `take`.
     fn work(&self) {
         loop {
             let (scope, path) = {
@@ -178,6 +190,9 @@ impl<'m> Prefetch<'m> {
                     if let Some(job) = state.pending.pop() {
                         state.in_flight.insert(job.1.clone());
                         break job;
+                    }
+                    if state.in_flight.is_empty() {
+                        return;
                     }
                     state = self.wait(state);
                 }
@@ -213,7 +228,8 @@ impl Drop for Finish<'_, '_> {
 /// Run `body` while workers prefetch every file reachable from `roots`;
 /// `body` reaches the results through the [`Prefetch`] it is given, or gets
 /// `None` when there is nothing to run ahead on (no roots, or a single core).
-/// The workers stop when `body` returns.
+/// Each worker stops once the walk is over (see `Prefetch::work`), and
+/// every worker stops when `body` returns.
 pub(crate) fn with_prefetch<'m, T>(
     modules: &'m [Mod],
     dialect: &Dialect,
@@ -388,6 +404,58 @@ mod tests {
             prefetch.wake.notify_all();
             assert!(taken.recv().unwrap());
         });
+    }
+
+    /// A worker returns as soon as nothing is queued or in flight, without
+    /// waiting for evaluation to end, and what it parsed stays for `take`. A
+    /// file queued after it left is parsed by `take`, and so are its loads.
+    #[test]
+    fn a_worker_leaves_once_the_walk_is_over() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (dir, r#mod) = module(&[
+            ("a.axl", "load(\"./b.axl\", \"b\")\n"),
+            ("b.axl", "b = 1\n"),
+            ("c.axl", "load(\"./d.axl\", \"d\")\n"),
+            ("d.axl", "d = 1\n"),
+        ]);
+        let path = |name: &str| dir.path().join(name);
+        let prefetch = Prefetch {
+            modules: &[],
+            dialect: api::dialect(),
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+        };
+        prefetch.queue(vec![(&r#mod, path("a.axl"))]);
+        std::thread::scope(|scope| {
+            let (done, left) = mpsc::channel();
+            let prefetch = &prefetch;
+            scope.spawn(move || {
+                prefetch.work();
+                done.send(()).unwrap();
+            });
+            left.recv_timeout(Duration::from_secs(30))
+                .expect("the worker waited after the walk was over");
+        });
+        assert!(!prefetch.lock().done);
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("a.axl")),
+            Taken::Parsed(_)
+        ));
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("b.axl")),
+            Taken::Parsed(_)
+        ));
+
+        prefetch.queue(vec![(&r#mod, path("c.axl"))]);
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("c.axl")),
+            Taken::Parsed(_)
+        ));
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("d.axl")),
+            Taken::Parsed(_)
+        ));
     }
 
     /// A `@dep//` load is resolved against the dep module and walked in its
