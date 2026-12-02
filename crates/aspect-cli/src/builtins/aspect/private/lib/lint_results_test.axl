@@ -14,6 +14,7 @@ Scenarios:
   5. build-failed    — underlying Bazel build crashed before all linters ran
   6. large           — 200+ findings (exercises the trim cascade)
   7. hold-the-line   — hold-the-line strategy, changed_files present
+  10. no-change-set  - stopped before the build: the changed files were unknown
 
 Annotation scenarios:
   A. annotations-mixed   — non-fix findings → annotations, fix-bearing skipped
@@ -236,6 +237,17 @@ def _make_results_file_level():
         {"tool": "buf", "file": "", "line": 0, "end_line": 0, "rule_id": "config", "severity": "info", "message": "no lint config found", "has_fix": False, "related_files": []},
         {"tool": "eslint", "file": "apps/web/src/auth/login.ts", "line": 42, "end_line": 42, "rule_id": "no-unused-vars", "severity": "error", "message": "'foo' is defined but never used", "has_fix": False, "related_files": []},
     ])
+    return r
+
+def _make_results_no_change_set():
+    """A hold-the-line run that stopped before the build because the changed
+    files couldn't be determined: only the fields lint sets before that point."""
+    r = init_data()
+    r["start_time_ms"] = 1744630000000
+    r["finish_time_ms"] = 1744630001000
+    r["target_pattern"] = "//..."
+    r["lint"]["strategy"] = "hold-the-line"
+    r["lint"]["strategies"] = {"ruff": "hard"}
     return r
 
 # ─── Annotation scenarios ────────────────────────────────────────────────────
@@ -722,6 +734,7 @@ def _render_all(ctx, templates = None):
         # Exercise GitHubStatusChecksTrait.metadata_keys through the shared summary renderer.
         ("8. mixed · meta=*", _make_results_mixed(), "failed", "//...", True, "github", ["*"]),
         ("9. file-level + location-less · per-linter strategy · GitHub", _make_results_file_level(), "failed", "//...", True, "github", None),
+        ("10. no change set · Buildkite", _make_results_no_change_set(), "failed", "//...", False, "buildkite", None),
     ]
 
     sep = "=" * 70
@@ -755,6 +768,8 @@ def _render_all(ctx, templates = None):
 
     _check_failed_actions_invoke_snippet_macro(ctx)
 
+    _check_failed_without_findings_title(ctx)
+
     _check_broken_template_degrades_gracefully(ctx)
 
     _check_trim_induced_render_error_degrades_gracefully(ctx)
@@ -762,6 +777,12 @@ def _render_all(ctx, templates = None):
     print(sep)
     print("All " + str(len(scenarios)) + " lint scenarios + annotation pipeline rendered without error.")
     return 0
+
+def _check_failed_without_findings_title(ctx):
+    """A run that failed before it linted anything must not read "Passed"."""
+    out = render_check_output(ctx, _make_results_no_change_set(), "failed", _render_ctx(), _links())
+    if not out["title"].endswith("lint //... · Failed"):
+        fail("failed run without findings: title %r" % out["title"])
 
 def _check_broken_template_degrades_gracefully(ctx):
     """End-to-end: a broken details template routed through render_check_output

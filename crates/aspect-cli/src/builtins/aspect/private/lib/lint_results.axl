@@ -171,7 +171,10 @@ def _recount(data):
 def lint_summary_title_state(data, status):
     """The verdict clause after `·` — "Passed", "Build failed",
     "3 errors, 8 warnings", "Running...". Exposed as the `state` variable for a
-    `title` template override."""
+    `title` template override.
+
+    A `failed` run with no findings reads "Failed": the task stopped before it
+    linted anything, or failed for a reason other than a finding."""
     if data["lint"].get("build_failed"):
         return "Build failed"
 
@@ -188,7 +191,7 @@ def lint_summary_title_state(data, status):
     if status == "failing":
         return "Failing..."
     if total == 0:
-        return "Passed"
+        return "Failed" if status == "failed" else "Passed"
     return _findings_phrase(errs, warns, infos)
 
 def lint_summary_title(data, status, target_pattern = "", task_kind = ""):
