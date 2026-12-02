@@ -13,6 +13,12 @@
 //!
 //! With `ORION_TIMINGS` set, the run's stderr ends with how long loading the
 //! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
+//!
+//! `ctx.aspect.orion.watch` sets up a watch session ([`OrionWatch`], an
+//! [`orion_core::Watch`]) instead: the task calls its `cycle` after each
+//! settled batch of file changes, and each cycle redoes only what the
+//! changes reach, keeping the languages, the caches and the previous
+//! results warm between cycles.
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -25,12 +31,16 @@ use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::structs::AllocStruct;
 use starlark::values::{self, NoSerialize, ProvidesStaticType, starlark_value};
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use orion_core::{Index, Mode, Options, Recursive};
+use starlark::StarlarkResultExt;
+use starlark::values::{Heap, Trace, ValueLike};
+
+use orion_core::{Index, Loaded, Mode, Options, Recursive};
 use orion_extract::Cache;
 
 use crate::engine::store::Env;
@@ -120,6 +130,141 @@ fn extract_cache(root: &Path) -> Arc<Cache> {
         .clone()
 }
 
+/// The task's flags a run takes.
+struct Flags<'a> {
+    mode: &'a str,
+    index: &'a str,
+    recursive: &'a str,
+    lang: Vec<String>,
+    strict: bool,
+    fix: bool,
+    dirs: Vec<String>,
+    driver: &'a str,
+}
+
+/// The options of a run over the repository of `env`, from the process's
+/// working directory, with the checkout's extraction cache, formatting with
+/// `format_profile` when given.
+fn options<'v>(
+    env: &Env,
+    flags: Flags<'_>,
+    format_profile: Option<values::Value<'v>>,
+    heap: Heap<'v>,
+) -> anyhow::Result<Options> {
+    let profile = format_profile
+        .map(|p| bazel_starlark_profile::profile_from_value(p, heap))
+        .transpose()?;
+    let options = Options {
+        mode: Mode::parse(flags.mode)?,
+        index: Index::parse(flags.index)?,
+        recursive: Recursive::parse(flags.recursive)?,
+        langs: flags.lang,
+        strict: flags.strict,
+        fix: flags.fix,
+        dirs: flags.dirs,
+        work_dir: std::env::current_dir()?,
+        repo_root: Some(env.bazel_root_dir.clone()),
+        extract_cache: Some(extract_cache(&env.bazel_root_dir)),
+        driver: self::driver(&env.bazel_root_dir, flags.driver)?,
+        ..Options::default()
+    };
+    Ok(match profile {
+        Some(profile) => Options { profile, ..options },
+        None => options,
+    })
+}
+
+/// A watch session: `aspect.OrionWatch`, from `ctx.aspect.orion.watch`.
+#[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("<aspect.OrionWatch>")]
+pub struct OrionWatch {
+    #[allocative(skip)]
+    inner: RefCell<orion_core::Watch>,
+    /// What extension files printed while loading, until a cycle reports it.
+    #[allocative(skip)]
+    prints: Arc<Mutex<Vec<String>>>,
+}
+
+impl std::fmt::Debug for OrionWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<aspect.OrionWatch>")
+    }
+}
+
+impl<'v> values::AllocValue<'v> for OrionWatch {
+    fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
+        heap.alloc_complex_no_freeze(self)
+    }
+}
+
+#[starlark_value(type = "aspect.OrionWatch")]
+impl<'v> values::StarlarkValue<'v> for OrionWatch {
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_watch_methods", orion_watch_methods);
+        Some(RES.methods())
+    }
+}
+
+/// Loads the languages of `refs`, every one or those `lang` names, adding
+/// what the files printed to `prints`.
+fn load_languages(
+    refs: &[orion_axl::ExtensionRef],
+    lang: &[String],
+    prints: &Mutex<Vec<String>>,
+) -> anyhow::Result<Loaded> {
+    let extensions = orion_axl::load(refs)?;
+    prints.lock().unwrap().extend(extensions.prints);
+    let files = extensions.files;
+    Ok(Loaded {
+        specs: select(extensions.languages, lang)?,
+        files,
+    })
+}
+
+#[starlark_module]
+fn orion_watch_methods(registry: &mut MethodsBuilder) {
+    /// Run a cycle after the paths in `changed` changed, relative to the
+    /// repository root or absolute; `rescan` says the watcher lost track of
+    /// what changed. The first cycle is a full run. Returns a struct with
+    /// the run's `exit_code`, `stdout` and `stderr`, as a fresh run on the
+    /// same tree gives them; `ran` (False when every change was a file the
+    /// session wrote, read back already); `own` (whether every change was a
+    /// file the session wrote); `updated`, how many directories the run
+    /// updates; `regenerated` and `written`, the directories generated again
+    /// and the files written, relative to the root; and `millis`.
+    fn cycle<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = named, default = UnpackList::default())] changed: UnpackList<String>,
+        #[starlark(require = named, default = false)] rescan: bool,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let w = this.downcast_ref_err::<OrionWatch>().into_anyhow_result()?;
+        let paths: Vec<PathBuf> = changed.items.iter().map(PathBuf::from).collect();
+        let c = w.inner.borrow_mut().cycle(&paths, rescan);
+        let mut stderr = String::new();
+        for line in std::mem::take(&mut *w.prints.lock().unwrap()) {
+            stderr.push_str(&line);
+            stderr.push('\n');
+        }
+        stderr.push_str(&c.output.stderr);
+        let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
+        Ok(heap.alloc(AllocStruct([
+            ("ran", heap.alloc(c.ran)),
+            ("own", heap.alloc(c.own)),
+            ("exit_code", heap.alloc(c.output.exit_code)),
+            (
+                "stdout",
+                heap.alloc(String::from_utf8_lossy(&c.output.stdout).into_owned()),
+            ),
+            ("stderr", heap.alloc(stderr)),
+            ("updated", heap.alloc(c.updated as i32)),
+            ("regenerated", strings(c.regenerated)),
+            ("written", strings(c.written)),
+            ("millis", heap.alloc(c.elapsed.as_millis() as i32)),
+        ])))
+    }
+}
+
 #[starlark_module]
 fn orion_methods(registry: &mut MethodsBuilder) {
     /// Generate and update BUILD files with the configured Orion languages.
@@ -146,32 +291,26 @@ fn orion_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let profile = format_profile
-            .map(|p| bazel_starlark_profile::profile_from_value(p, eval.heap()))
-            .transpose()?;
         let env = Env::from_eval(eval)?;
         let loading = orion_axl::timing::stage("load");
         let extensions = orion_axl::load(&env.orion_extensions)?;
         drop(loading);
         let specs = select(extensions.languages, &lang.items)?;
-        let options = Options {
-            mode: Mode::parse(mode)?,
-            index: Index::parse(index)?,
-            recursive: Recursive::parse(recursive)?,
-            langs: lang.items,
-            strict,
-            fix,
-            dirs: dirs.items,
-            work_dir: std::env::current_dir()?,
-            repo_root: Some(env.bazel_root_dir.clone()),
-            extract_cache: Some(extract_cache(&env.bazel_root_dir)),
-            driver: self::driver(&env.bazel_root_dir, driver)?,
-            ..Options::default()
-        };
-        let options = match profile {
-            Some(profile) => Options { profile, ..options },
-            None => options,
-        };
+        let options = options(
+            &env,
+            Flags {
+                mode,
+                index,
+                recursive,
+                lang: lang.items,
+                strict,
+                fix,
+                dirs: dirs.items,
+                driver,
+            },
+            format_profile,
+            eval.heap(),
+        )?;
         let out = orion_core::run(&specs, &options);
         let heap = eval.heap();
         let mut stderr = String::new();
@@ -192,11 +331,66 @@ fn orion_methods(registry: &mut MethodsBuilder) {
             ("stderr", heap.alloc(stderr)),
         ])))
     }
+
+    /// Set up a watch session that runs as `run` does, with the same
+    /// arguments, once per `cycle` (see `aspect.OrionWatch`). The languages
+    /// load now, and again when a cycle changes a `MODULE.aspect` or a file
+    /// they were loaded from. Fails as `run` fails before it runs.
+    fn watch<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named)] mode: &str,
+        #[starlark(require = named)] index: &str,
+        #[starlark(require = named)] recursive: &str,
+        #[starlark(require = named, default = UnpackList::default())] lang: UnpackList<String>,
+        #[starlark(require = named, default = false)] strict: bool,
+        #[starlark(require = named, default = false)] fix: bool,
+        #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
+        #[starlark(require = named, default = "")] driver: &str,
+        #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<OrionWatch> {
+        let env = Env::from_eval(eval)?;
+        let refs: Vec<orion_axl::ExtensionRef> = env.orion_extensions.to_vec();
+        let prints = Arc::new(Mutex::new(Vec::new()));
+        let mut first = Some(load_languages(&refs, &lang.items, &prints)?);
+        let options = options(
+            &env,
+            Flags {
+                mode,
+                index,
+                recursive,
+                lang: lang.items.clone(),
+                strict,
+                fix,
+                dirs: dirs.items,
+                driver,
+            },
+            format_profile,
+            eval.heap(),
+        )?;
+        let langs = lang.items;
+        let loading = prints.clone();
+        let load: orion_core::Load = Box::new(move || {
+            if let Some(loaded) = first.take() {
+                return Ok(loaded);
+            }
+            load_languages(&refs, &langs, &loading).map_err(|e| orion_core::Output {
+                exit_code: 1,
+                stdout: Vec::new(),
+                stderr: format!("{e:#}\n"),
+            })
+        });
+        Ok(OrionWatch {
+            inner: RefCell::new(orion_core::Watch::new(load, options)),
+            prints,
+        })
+    }
 }
 
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
     const Orion: StarlarkValueAsType<Orion> = StarlarkValueAsType::new();
+    const OrionWatch: StarlarkValueAsType<OrionWatch> = StarlarkValueAsType::new();
 }
 
 pub fn register_globals(globals: &mut GlobalsBuilder) {

@@ -1,12 +1,19 @@
-"""`aspect configure`: generate and update BUILD files with Orion's language extensions."""
+"""`aspect configure`: generate and update BUILD files with Orion's language extensions.
 
+With `--watch` the task keeps an Orion watch session (`ctx.aspect.orion.watch`)
+and runs a cycle per settled batch of file changes from the workspace watcher
+(`private/lib/watch.axl`); each cycle redoes only what the changes reach and
+leaves the tree as a one-shot run would. Ctrl-C ends the session.
+"""
+
+load("@std//time.axl", "sleep_iter")
 load("@aspect//starlark_format/profiles.axl", "profiles")
+load("./private/lib/watch.axl", "watch")
 
-def _impl(ctx: TaskContext) -> int | TaskConclusion:
-    if ctx.args.watch:
-        return TaskConclusion(exit_code = 1, message = "aspect configure --watch is not implemented yet.")
-    err, result = catch(
-        ctx.aspect.orion.run,
+_TICK_MS = 100
+
+def _flags(ctx: TaskContext) -> dict:
+    return dict(
         mode = ctx.args.mode,
         index = ctx.args.index,
         recursive = ctx.args.recursive,
@@ -16,6 +23,11 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         dirs = ctx.args.dirs,
         format_profile = profiles.DEFAULT,
     )
+
+def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        return _watch(ctx)
+    err, result = catch(ctx.aspect.orion.run, **_flags(ctx))
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
     if result.stderr:
@@ -24,11 +36,65 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         ctx.std.io.stdout.write(result.stdout)
     return result.exit_code
 
+def _files(paths: list[str]) -> str:
+    if len(paths) == 1:
+        return paths[0]
+    if len(paths) <= 3:
+        return ", ".join(paths)
+    return "%s and %d more files" % (", ".join(paths[:2]), len(paths) - 2)
+
+def _summary(c) -> str:
+    """One line for cycle `c`: the directories generated again out of those
+    the run updates, the files written, and how long it took."""
+    text = "Regenerated %d of %d directories" % (len(c.regenerated), c.updated)
+    if c.written:
+        text += ", wrote " + _files(c.written)
+    elif c.exit_code == 0:
+        text += ", no changes"
+    if c.exit_code != 0:
+        text += ", failed (exit %d)" % c.exit_code
+    return text + " in %d ms" % c.millis
+
+def _report(ctx: TaskContext, c, last) -> None:
+    """Prints what cycle `c` printed that the cycle before, `last`, did not,
+    then its summary; a cycle that only read back the session's own writes
+    and changed nothing prints nothing more."""
+    if c.stderr and (last == None or c.stderr != last.stderr):
+        ctx.std.io.stderr.write(c.stderr)
+    if c.stdout and (last == None or c.stdout != last.stdout):
+        ctx.std.io.stdout.write(c.stdout)
+    if c.own and not c.written and c.exit_code == 0:
+        return
+    print(_summary(c))
+
+def _watch(ctx: TaskContext) -> int | TaskConclusion:
+    # Watch before the first cycle so edits made during it aren't missed.
+    ws = watch.new(ctx)
+    err, session = catch(ctx.aspect.orion.watch, **_flags(ctx))
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    last = session.cycle()
+    _report(ctx, last, None)
+    print("Watching for changes; stop with Ctrl-C.")
+    for _tick in sleep_iter(_TICK_MS):
+        if ws.cancellation.cancelled:
+            return 0
+        batch = watch.take_pending(ws)
+        if batch == None:
+            continue
+        c = session.cycle(changed = [e.path for e in batch.events], rescan = batch.rescan)
+        if c.ran:
+            _report(ctx, c, last)
+            last = c
+    return 0
+
 configure = task(
     summary = "Generate and update BUILD files with Orion",
     description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files.
 
-With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.""",
+With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.
+
+With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before. Every `--mode` works with `--watch`.""",
     implementation = _impl,
     args = {
         "mode": args.string(
@@ -60,7 +126,7 @@ With `--mode=diff` the task prints a unified diff and exits 1 when a file would 
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running and regenerate after each settled batch of file changes. Stop with Ctrl-C. Not implemented yet.",
+            description = "Stay running and update after each settled batch of file changes, redoing only what the changes reach. Stop with Ctrl-C.",
         ),
         "dirs": args.positional(
             minimum = 0,

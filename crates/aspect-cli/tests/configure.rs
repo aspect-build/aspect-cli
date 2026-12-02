@@ -1,9 +1,11 @@
 //! `aspect configure` loads the Orion languages its modules declare with
 //! `use_orion_language` and generates BUILD files with them: it writes them,
-//! prints a diff and exits 1 when one would change, or prints them. An API
-//! version the CLI cannot run, an unknown `--lang` and `--watch` fail with a
-//! message instead. A task of the repository's own can run the pipeline with
-//! a driver of its own through `ctx.aspect.orion.run(driver = ...)`.
+//! prints a diff and exits 1 when one would change, or prints them. With
+//! `--watch` it stays running and updates them after each change until
+//! Ctrl-C. An API version the CLI cannot run and an unknown `--lang` fail
+//! with a message instead. A task of the repository's own can run the
+//! pipeline with a driver of its own through
+//! `ctx.aspect.orion.run(driver = ...)`.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`.
@@ -11,7 +13,8 @@
 mod common;
 
 use common::{aspect_cli, base_env};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const EXAMPLE: &[(&str, &str)] = &[
     (
@@ -163,12 +166,80 @@ fn a_tree_already_generated_has_no_diff() {
     assert!(output.stdout.is_empty());
 }
 
+/// Polls `done` until it holds, failing with `what` and the session's
+/// stderr after a minute.
+fn wait_for(what: &str, stderr: &std::path::Path, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        if Instant::now() > deadline {
+            panic!(
+                "timed out waiting for {what}; stderr:\n{}",
+                std::fs::read_to_string(stderr).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
-fn watch_is_refused_as_not_implemented() {
-    assert_exit_1_with(
-        &run(&with_example(SOURCES), &["configure", "--watch"]),
-        &["aspect configure --watch is not implemented yet"],
+fn watch_updates_build_files_after_each_change_until_ctrl_c() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    for (path, content) in with_example(SOURCES) {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("parent dir");
+        std::fs::write(path, content).expect("write file");
+    }
+    let stderr_path = root.join("stderr.txt");
+    let mut child = Command::new(aspect_cli())
+        .args(["configure", "--watch"])
+        .current_dir(&root)
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", root.join("cache"))
+        .env("HOME", root.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path).expect("stderr file"))
+        .spawn()
+        .expect("spawning `aspect configure --watch`");
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    let build = root.join("lib/strings/BUILD.bazel");
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert_eq!(
+        std::fs::read_to_string(&build).ok().as_deref(),
+        Some(LIBRARY_BUILD)
     );
+    assert!(
+        stderr().contains("wrote lib/strings/BUILD.bazel"),
+        "{}",
+        stderr()
+    );
+
+    std::fs::write(root.join("lib/strings/c.ex"), "").expect("add a source");
+    wait_for("a cycle after adding a source", &stderr_path, || {
+        std::fs::read_to_string(&build).is_ok_and(|b| b.contains("\"c.ex\""))
+    });
+    wait_for("its summary", &stderr_path, || {
+        stderr().matches("wrote lib/strings/BUILD.bazel").count() == 2
+    });
+
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Ctrl-C did not end the session; stderr:\n{}", stderr());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0), "{}", stderr());
 }
 
 #[test]

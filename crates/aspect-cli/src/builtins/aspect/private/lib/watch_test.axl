@@ -19,6 +19,9 @@ def _session(values):
 
     return struct(try_pop = try_pop)
 
+def _batch():
+    return struct(events = [], rescan = False)
+
 def _test_no_batch_does_not_run(_ctx):
     runs = []
     _eq("no batch result", watch.run_pending(_session([None]), lambda: runs.append(True)), False)
@@ -26,15 +29,31 @@ def _test_no_batch_does_not_run(_ctx):
 
 def _test_batch_runs_once(_ctx):
     runs = []
-    _eq("batch result", watch.run_pending(_session([struct(), None]), lambda: runs.append(True)), True)
+    _eq("batch result", watch.run_pending(_session([_batch(), None]), lambda: runs.append(True)), True)
     _eq("batch callback", runs, [True])
 
 def _test_queued_batches_are_coalesced(_ctx):
     runs = []
-    ws = _session([struct(), struct(), struct(), None])
+    ws = _session([_batch(), _batch(), _batch(), None])
     _eq("coalesced result", watch.run_pending(ws, lambda: runs.append(True)), True)
     _eq("coalesced callback", runs, [True])
     _eq("queue drained", watch.run_pending(ws, lambda: runs.append(True)), False)
+
+def _test_take_pending_merges_queued_batches(_ctx):
+    a = struct(path = "a")
+    b = struct(path = "b")
+    ws = _session([
+        struct(events = [a], rescan = False),
+        struct(events = [b], rescan = True),
+        None,
+        struct(events = [a], rescan = False),
+        None,
+    ])
+    merged = watch.take_pending(ws)
+    _eq("merged events", [e.path for e in merged.events], ["a", "b"])
+    _eq("merged rescan", merged.rescan, True)
+    _eq("next batch", [e.path for e in watch.take_pending(ws).events], ["a"])
+    _eq("none ready", watch.take_pending(ws), None)
 
 def _test_bazel_symlink_ignores_follow_resolved_prefix(_ctx):
     ignores = watch.ignores("/repo/my-workspace", "links/%workspace%-")
@@ -90,6 +109,7 @@ _UNIT_TESTS = [
     _test_no_batch_does_not_run,
     _test_batch_runs_once,
     _test_queued_batches_are_coalesced,
+    _test_take_pending_merges_queued_batches,
     _test_bazel_symlink_ignores_follow_resolved_prefix,
     _test_disabled_or_absolute_symlink_prefix,
     _test_workspace_ignore_files_filter_events,
