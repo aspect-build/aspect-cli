@@ -70,6 +70,7 @@ def config(ctx: ConfigContext):
             .env("BAZEL_REAL", basil_bin())
             .env("BASIL_ARGV_LOG", state.join("argv.log"))
             .env("BASIL_FAILED_ONCE", state.join("failed"))
+            .env("BASIL_HOLD_INFO", state.join("hold"))
             .env("ASPECT_HISTORY_DIR", state.join("history"))
             .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
             .env("HOME", state.join("home"))
@@ -96,6 +97,10 @@ def config(ctx: ConfigContext):
             lines,
             stderr: String::new(),
         }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.path().join("state")
     }
 
     fn workspace(&self) -> PathBuf {
@@ -129,6 +134,27 @@ def config(ctx: ConfigContext):
         std::fs::write(self.workspace().join("src.txt"), content).expect("editing src.txt");
     }
 
+    /// Make every later `bazel info` hang until Ctrl-C, as one waiting on a
+    /// server lock does.
+    fn hold_bazel_start(&self) {
+        std::fs::write(self.state().join("hold"), "").expect("hold");
+    }
+
+    /// Wait until a run is held in `bazel info` (see `hold_bazel_start`).
+    fn wait_until_held(&mut self) {
+        let held = self.state().join("hold.held");
+        let started = Instant::now();
+        while !held.exists() {
+            if started.elapsed() > WITHIN {
+                self.give_up(&format!("no run reached `bazel info` within {WITHIN:?}"));
+            }
+            while let Ok(line) = self.lines.try_recv() {
+                self.stderr.push_str(&line);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Ctrl-C, then the rest of stderr and the exit status.
     fn interrupt(mut self) -> (ExitStatus, String, Vec<String>) {
         let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) };
@@ -147,7 +173,7 @@ def config(ctx: ConfigContext):
             }
         }
         let status = self.child.wait().expect("reaping aspect-cli");
-        let runs = invocations(&self.dir.path().join("state"));
+        let runs = invocations(&self.state());
         (status, std::mem::take(&mut self.stderr), runs)
     }
 
@@ -245,4 +271,20 @@ fn a_run_after_a_failure_concludes_from_its_own_results() {
     let (status, stderr, runs) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(runs.len(), 2, "{runs:#?}\n{stderr}");
+}
+
+/// Ctrl-C while a run is still starting Bazel ends the session like Ctrl-C
+/// between runs, with exit 0 and no traceback, for both tasks.
+#[test]
+fn ctrl_c_while_a_run_starts_bazel_ends_the_session() {
+    for verb in ["build", "test"] {
+        let mut session = Session::start(verb, "success");
+        session.wait_for_runs(1);
+        session.hold_bazel_start();
+        session.edit("1");
+        session.wait_until_held();
+        let (status, stderr, _runs) = session.interrupt();
+        assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
+        assert!(!stderr.contains("Traceback"), "{verb}: {stderr}");
+    }
 }

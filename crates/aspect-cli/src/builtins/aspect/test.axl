@@ -137,7 +137,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return run(final = True)
 
-    run(final = False)
+    watch.run(lambda: run(final = False))
 
     def rerun():
         rs.reset()

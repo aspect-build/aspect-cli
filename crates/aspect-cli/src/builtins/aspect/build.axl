@@ -52,7 +52,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return rs.conclude(_run_build(bz, rs), bz.targets)
 
-    rs.conclude(_run_build(bz, rs), bz.targets, final = False)
+    watch.run(lambda: rs.conclude(_run_build(bz, rs), bz.targets, final = False))
 
     def rerun():
         rs.reset()

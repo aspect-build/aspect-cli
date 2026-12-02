@@ -1,5 +1,6 @@
 """Unit tests for workspace watch batch dispatch."""
 
+load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("./watch.axl", "watch")
 
 def _eq(label, got, want):
@@ -35,6 +36,22 @@ def _test_queued_batches_are_coalesced(_ctx):
     _eq("coalesced result", watch.run_pending(ws, lambda: runs.append(True)), True)
     _eq("coalesced callback", runs, [True])
     _eq("queue drained", watch.run_pending(ws, lambda: runs.append(True)), False)
+
+def _cancelled_spawn():
+    fail(BazelSpawnCancelled("bazel build did not start: the task was cancelled"))
+
+def _failing_cycle():
+    fail("not a cancel")
+
+def _test_a_cycle_whose_spawn_was_cancelled_ends_quietly(_ctx):
+    ws = struct(try_pop = _session([struct(), None]).try_pop)
+    _eq("cancelled cycle result", watch.run_pending(ws, _cancelled_spawn), True)
+    _eq("cancelled first run", watch.run(_cancelled_spawn), None)
+
+def _test_any_other_cycle_failure_raises(_ctx):
+    ws = struct(try_pop = _session([struct(), None]).try_pop)
+    err, _ = catch(watch.run_pending, ws, _failing_cycle)
+    _eq("error raised", str(err), "not a cancel")
 
 def _test_bazel_symlink_ignores_follow_resolved_prefix(_ctx):
     ignores = watch.ignores("/repo/my-workspace", "links/%workspace%-")
@@ -90,6 +107,8 @@ _UNIT_TESTS = [
     _test_no_batch_does_not_run,
     _test_batch_runs_once,
     _test_queued_batches_are_coalesced,
+    _test_a_cycle_whose_spawn_was_cancelled_ends_quietly,
+    _test_any_other_cycle_failure_raises,
     _test_bazel_symlink_ignores_follow_resolved_prefix,
     _test_disabled_or_absolute_symlink_prefix,
     _test_workspace_ignore_files_filter_events,

@@ -155,6 +155,20 @@ fn record_argv(args: &[String]) {
 }
 
 fn run_info(args: &[String]) {
+    // `BASIL_HOLD_INFO` names a file that, once a test creates it, makes info
+    // hang as a Bazel client waiting on a server lock does: it creates
+    // `<file>.held`, waits for a SIGINT and fails, as an interrupted client
+    // does.
+    if let Some(hold) = env::var_os("BASIL_HOLD_INFO")
+        && Path::new(&hold).exists()
+    {
+        let mut held = hold.clone();
+        held.push(".held");
+        fs::write(&held, b"").unwrap_or_else(|e| panic!("basil: writing {held:?}: {e}"));
+        wait_for_interrupt(false);
+        eprintln!("Bazel caught interrupt signal; cancelling pending invocation.");
+        process::exit(1);
+    }
     // Honors BASIL_SERVER_PID so tests can pin the reported pid to a holder
     // process (e.g. `sleep 60`) that outlives basil's own short-lived info
     // invocation. Required for the `bazel` crate's streams, which ask the
