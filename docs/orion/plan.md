@@ -293,28 +293,56 @@ Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
 
 ### `orion-extract`
 
+**Registry.** Every kind of extraction has an id and a result schema version, and
+`orion.extract.*` names it. A native extractor takes no arguments; a query kind takes
+its query. Adding one is a `Kind` implementation and a line in `Registry::builtin`; the
+engine, the cache and the AXL bindings need no change. An extension that declares a
+kind this CLI lacks fails to load, naming the kinds it has.
+
 **Query kinds:**
 
-- tree-sitter AST, regex, JSON (jq), YAML and TOML (yq), raw content;
-- each with a path filter and a cheap content pre-filter, as in orion.
+- implemented: `regex` (every match, each with `text`, `groups` and `named`; `^` and
+  `$` match at line boundaries) and `raw` (the content as a string);
+- planned behind the same interface: tree-sitter AST, JSON (jq), YAML and TOML (yq);
+- each extraction takes a `filter` glob (matching the base name, or with a `/` the
+  path relative to the package) and a query kind also a `prefilter`, text the content
+  must contain, checked first because it is cheap, as in orion.
 
 **Native extractors**, with schemas versioned as part of the API:
 
-| Extractor | Parses |
-| --- | --- |
-| `go_file` | package clause, imports, build constraints, cgo directives, `go:embed` |
-| `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer |
-| `js_module` | the oxc visitor lifted from aspect-gazelle |
-| `proto_file` | package, imports, options, services |
-| `python_module` | imports, `if __name__` main detection, comment annotations |
-| `starlark_loads` | load statements, via `starlark-cst` |
+| Extractor | Parses | Status |
+| --- | --- | --- |
+| `go_file` | package clause, imports, build constraints, cgo directives, `go:embed` | planned |
+| `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer | planned |
+| `js_module` | the oxc visitor lifted from aspect-gazelle | planned |
+| `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
+| `python_module` | imports, `if __name__` main detection, comment annotations | planned |
+| `starlark_loads` | load statements, via `starlark-cst` | planned |
+
+**Pipeline.** After configuration, the core runs each language's extractions over the
+files its source groups claim in the directories it updates, in parallel; a file is
+read at most once whichever languages claim it. `ctx.sources.<group>[i].extracted` is
+a struct of the language's results by extract key, each `None` where the filter or
+prefilter left the file out or the extraction failed. A failure is an error reported
+with its directory.
 
 **Cache.**
 
-- Keyed by blake3(content), extractor id and version, and query hash.
-- Stored with bincode in the CLI cache dir, scoped per checkout.
-- Kept in memory across watch cycles.
-- Invalidated by file-watch events when available, by content hash otherwise.
+- A result is keyed by blake3 of the file's content (blake3) and the extraction's
+  key, which covers the kind's id and version, its arguments and its prefilter. Errors
+  and prefilter misses are cached too. A result never goes stale.
+- A stat table maps each path to its content hash with its size, modification time
+  and inode, so a warm run reads no file whose stat is unchanged. A file modified
+  less than two seconds before it was read gets no stat entry (git's "racily clean"
+  rule).
+- In memory, the tables are split over 64 locks; a cache can serve any number of
+  runs, as a watch session does. The CLI keeps one per checkout per process.
+- On disk it is one bincode file per checkout:
+  `${ASPECT_CLI_CACHE}/orion/extract/<sha256 of the root>/extract.bin`, else under
+  `<cache dir>/aspect/orion/extract`, written atomically when a run changed it.
+  Saving drops results unused for 30 days and stat entries of deleted files.
+- File-watch invalidation arrives with watch mode; until then the stat table and the
+  content hash decide.
 
 **Grammars.**
 
@@ -410,15 +438,16 @@ go = orion.language(
 - Runs in every configured directory, a directory after its parent.
 - Reads: `ctx.rel`, `ctx.config` (typed directive values, inherited),
   `ctx.directives` (this directory's directives the language declares, each with
-  `.key` and `.value`, in file order), `ctx.build_file` (read-only, or `None`).
+  `.key` and `.value`, in file order), `ctx.build_file` (read-only, or `None`),
+  `ctx.should_fix` (whether destructive fixes are allowed).
 - Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
   the callback returns is what the directory's other callbacks and its subdirectories
   see.
 
 **Views of BUILD files**
 
-- `ctx.build_file` is an `orion.BuildFile`: `.path`, `.rules` (in file order) and
-  `.stmt_count`.
+- `ctx.build_file` is an `orion.BuildFile`: `.path`, `.rules` (in file order),
+  `.stmt_count` and `.loads` (each `load` with `.name` and `.symbols`).
 - An `orion.Rule` has `.kind`, `.name` (empty for a rule without one), `.index` (its
   statement index) and `.attrs` (attribute names).
   - `rule.attr(key, default = None)` is the plain value of a literal attribute (a
@@ -427,26 +456,40 @@ go = orion.language(
   - `rule.expr(key)` is the attribute's expression verbatim, an `orion.Expr`. Used as an
     attribute value of a generated rule, an `orion.Expr` is copied into the BUILD file
     unchanged, comments included.
+  - `rule.private(key, default = None)` is the rule's private data (see below).
+
+**Methods every ctx has.** `ctx.apparent_name(module)` is the apparent name
+`MODULE.bazel` gives a module, or `""` when it has no `bazel_dep` on it.
 
 **`generate(ctx)`**
 
 - Reads:
   - `ctx.rel`, `ctx.config`, `ctx.data`;
   - `ctx.files` (`regular`, `subdirs`, `generated`);
-  - `ctx.sources.<group>`, each a source with `.path` and `.extracted`;
-  - `ctx.build_file` (read-only), `ctx.other_gen`, `ctx.other_empty`;
+  - `ctx.sources.<group>`, each a source with `.path` and `.extracted` (see
+    `orion-extract`);
+  - `ctx.build_file` (read-only);
+  - `ctx.other_gen` and `ctx.other_empty`: the rules languages earlier in the run
+    generated and marked empty in this directory, as `orion.Rule`s with their private
+    data;
+  - `ctx.match(kind, name, attrs = {})`: the rule of `ctx.build_file` a generated rule
+    would merge into, as the merge matches (name and kind, then `match_attrs`, then
+    `match_any`), or `None`. A language that names its rule after the existing one,
+    as Gazelle's proto does, makes the name other languages see the final one;
   - `ctx.dir(rel)`: a cached, exclusion-aware view of another directory's files and
     extraction results;
   - `ctx.contributions(key)`.
 - Emits:
-  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None)`.
+  - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {})`.
     - `name` may be empty, for a rule without one, such as `package`.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
       `orion.Expr` values and `orion.Import(...)` placeholders. `None` leaves the
       attribute out.
     - `insert_at` places a rule that matches no existing rule before that statement of
       the BUILD file instead of at its end.
-  - `ctx.targets.empty(kind, name)`.
+    - `private` is the rule's private data.
+  - `ctx.targets.empty(kind, name)`. A rule may be both emitted and marked empty: the
+    existing rule is emptied first, then the emitted one merges, as in Gazelle.
   - `ctx.index_dirs(rels)`.
   - `ctx.contribute(ancestor_rel, key, value)`.
   - `ctx.report(severity, message, path = None)`.
@@ -460,16 +503,46 @@ go = orion.language(
 - Returns `orion.Indexed(imports = [orion.ImportSpec(lang, imp)], embeds = [...],
   importable = ...)` for a rule of one of the language's kinds, or `None` when the rule
   cannot be imported.
-- `ctx` has `.rel`, `.config` and `.data`. A generated rule that declares `provides`
-  is indexed by them, without a call.
+- `ctx` has `.rel`, `.config`, `.data` and `.label` (the rule's label). A generated
+  rule that declares `provides` is indexed by them, without a call.
 
 **`resolve(ctx, rule)`**
 
 - Sets resolve attributes on a generated rule with `rule.set_attr(key, value)`; `rule`
-  holds the attributes `generate` gave it, placeholders included. Without the callback,
-  the default chain replaces the rule's placeholders.
-- `ctx` has `.rel`, `.config` and `.data`.
-- `ctx.find(lang, imp)` runs the chain without the language's own fallback.
+  holds the attributes `generate` gave it, placeholders included, and its private
+  data. Without the callback, the default chain replaces the rule's placeholders.
+  Setting an attribute to `None` or `[]` removes it.
+- `ctx` has `.rel`, `.config`, `.data` and `.label`, and the steps of the chain as
+  methods, so a language can put its own steps between them (Gazelle's proto checks
+  its known imports after the overrides and before the index):
+  - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
+    effect gives the import, or `None`;
+  - `ctx.find(lang, imp)`: the indexed rules of this language that provide it, as
+    `orion.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
+    resolved, or one embedding it); offline indexes and finders join it when they land;
+  - `ctx.relative(label)`: the label as written in the rule's package.
+
+  These are primitives (an override lookup, an index lookup, label arithmetic); the
+  policy that orders them, such as proto's known imports and its conventional label,
+  stays in the language's AXL.
+
+**Private rule data.** Gazelle's languages hand each other data on generated rules as
+private attributes: proto puts its `Package` on each `proto_library`, and Go,
+Python and C++ read it to generate their `*_proto_library` rules. In Orion:
+
+- `ctx.targets.add(..., private = {...})` attaches data with the value types of
+  attributes. It never reaches the BUILD file and is not indexed.
+- Within a directory, languages run in run order, and each later language sees the
+  rules (with their private data) as `ctx.other_gen` and `ctx.other_empty`. Run order
+  is the extension order, so proto is listed before the languages that read it.
+- The generating language's own `resolve` reads it from `rule.private(key)`; that is
+  where Gazelle's `GenerateResult.Imports` goes, under `_gazelle_imports`.
+- The proto extension publishes `_package` (the package: `name`, `rule_name`,
+  `files` by name each with its `proto_file` fields, `imports` as a dict,
+  `options`, `has_services`), `_gazelle_imports` (the sorted imports to resolve),
+  and each file option under its own name, as Gazelle does.
+- Private data lives for one run and one directory; a language that needs another
+  directory's data reads that directory through the index or, later, `ctx.dir`.
 
 **Loads.** A kind with `loaded_from` is loaded from that file, the module name mapped to
 its apparent name in `MODULE.bazel`. The symbol loaded is the kind's name up to its first
@@ -481,11 +554,15 @@ generator's name and meaning: the directive is then read under `# gazelle:` as w
 `# aspect:`. Without it the directive is Orion-only, and `# gazelle:` spelling it is an
 error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
-**Not implemented yet** in API version 0: `ctx.sources.<group>[i].extracted`,
-`ctx.other_gen`, `ctx.other_empty`, `ctx.dir`, `ctx.contributions`, `ctx.index_dirs`,
-`ctx.contribute`, `ctx.report`, `ctx.find`, and the `fix`, `skip`, `find`, `fallback`,
-`on_start`, `on_resolve` and `on_finish` callbacks. Extensions have no command-line
-flags of their own.
+**Not implemented yet** in API version 0: `ctx.dir`, `ctx.contributions`,
+`ctx.index_dirs` (so proto's `proto_search` is read but drives no lazy indexing),
+`ctx.contribute`, `ctx.report`, and the `fix`, `skip`, `find`, `fallback`,
+`on_start`, `on_resolve` and `on_finish` callbacks (so proto's `Fix` of deprecated
+`rules_proto` loads and its `Find` for Go are not ported yet). Extensions have no
+command-line flags of their own; the parity harness turns a reference language's
+flags that set a directive's root value, such as Gazelle's `-proto`, into that root
+value (`Options::flag_directives`), which `ctx.config` sees but `ctx.directives` does
+not.
 
 **`find(ctx, lang, imp)`**
 
@@ -548,6 +625,11 @@ How the runner works:
   `orion/parity/languages/`.
 - It runs the engine in-process, with no subprocess and no Bazel, so tier-1 cases take
   milliseconds each.
+- Gazelle's Go and proto testdata compare each directory's generated rules alone with
+  its `BUILD.want` (`TestGenerateRules`). Those `generated_rules` cases run
+  `orion_core::run::generate_rules`: the walk and configuration of a run, then each
+  language's `generate` alone in every directory holding a `BUILD.want`, rendered with
+  the `_gazelle_imports` private data as an attribute and loads fixed.
 - It writes one structured result per case.
 
 ### Gates
