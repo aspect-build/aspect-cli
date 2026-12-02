@@ -434,24 +434,39 @@ impl Arg {
     /// "false" also takes the matching bool, the boolean spelling a tri-state
     /// flag keeps, and stores it as that string: the task compares strings,
     /// as it gets them from the command line. Every other value is stored as
-    /// given. Integers are not range-checked: config may pass a value wider
-    /// than the CLI flag's 32 bits, and the task or feature that reads it owns
-    /// its bounds.
+    /// given. A uint must not be negative, but no int is held to the CLI
+    /// flag's 32 bits: config may pass a wider value, and the task or feature
+    /// that reads it owns its bounds. A list's error names the first item
+    /// that fails, by index.
     pub fn check_value<'v>(&self, arg_name: &str, value: Value<'v>) -> anyhow::Result<Value<'v>> {
-        let list_of = |item: &str| -> anyhow::Result<()> {
-            let ok =
-                ListRef::from_value(value).is_some_and(|l| l.iter().all(|v| v.get_type() == item));
-            if ok {
-                Ok(())
-            } else {
-                Err(type_error(arg_name, &format!("list of {item}"), value))
+        let list_of = |item: Scalar, expected: &str| -> anyhow::Result<()> {
+            let Some(list) = ListRef::from_value(value) else {
+                return Err(type_error(arg_name, &format!("list of {expected}"), value));
+            };
+            match list
+                .iter()
+                .enumerate()
+                .find_map(|(i, v)| item.rejects(v).map(|got| (i, got)))
+            {
+                None => Ok(()),
+                Some((i, got)) => Err(anyhow::anyhow!(
+                    "arg {:?}: expected list of {}, got {} at index {}",
+                    arg_name,
+                    expected,
+                    got,
+                    i,
+                )),
             }
         };
-        let scalar = |want: &str, expected: &str| -> anyhow::Result<()> {
-            if value.get_type() == want {
-                Ok(())
-            } else {
-                Err(type_error(arg_name, expected, value))
+        let scalar = |want: Scalar, expected: &str| -> anyhow::Result<()> {
+            match want.rejects(value) {
+                None => Ok(()),
+                Some(got) => Err(anyhow::anyhow!(
+                    "arg {:?}: expected {}, got {}",
+                    arg_name,
+                    expected,
+                    got,
+                )),
             }
         };
         match self {
@@ -468,7 +483,7 @@ impl Arg {
                     };
                     return Ok(spelling.to_frozen_value().to_value());
                 }
-                scalar("string", "string")?;
+                scalar(Scalar::Str, "string")?;
                 if let Some(allowed) = values {
                     let got = value.unpack_str().unwrap_or_default();
                     if !allowed.iter().any(|v| v == got) {
@@ -481,14 +496,16 @@ impl Arg {
                     }
                 }
             }
-            Self::Boolean { .. } => scalar("bool", "boolean")?,
-            Self::Int { .. } | Self::UInt { .. } => scalar("int", "int")?,
+            Self::Boolean { .. } => scalar(Scalar::Bool, "boolean")?,
+            Self::Int { .. } => scalar(Scalar::Int, "int")?,
+            Self::UInt { .. } => scalar(Scalar::UInt, "uint")?,
             Self::Positional { .. }
             | Self::TrailingVarArgs { .. }
             | Self::Passthrough { .. }
-            | Self::StringList { .. } => list_of("string")?,
-            Self::BooleanList { .. } => list_of("bool")?,
-            Self::IntList { .. } | Self::UIntList { .. } => list_of("int")?,
+            | Self::StringList { .. } => list_of(Scalar::Str, "string")?,
+            Self::BooleanList { .. } => list_of(Scalar::Bool, "bool")?,
+            Self::IntList { .. } => list_of(Scalar::Int, "int")?,
+            Self::UIntList { .. } => list_of(Scalar::UInt, "uint")?,
             Self::Custom { typ, .. } => {
                 if !typ.matches(value) {
                     return Err(custom_type_error(arg_name, value, typ));
@@ -496,6 +513,37 @@ impl Arg {
             }
         }
         Ok(value)
+    }
+}
+
+/// What a typed arg holds, or each item of a typed list arg: the unit
+/// [`Arg::check_value`] checks.
+#[derive(Clone, Copy)]
+enum Scalar {
+    Str,
+    Bool,
+    Int,
+    UInt,
+}
+
+impl Scalar {
+    /// What `value` is, for an error saying it is not one of these, or `None`
+    /// when it is one: its type, or the value itself for a negative uint.
+    fn rejects(self, value: Value<'_>) -> Option<String> {
+        let want = match self {
+            Self::Str => "string",
+            Self::Bool => "bool",
+            Self::Int | Self::UInt => "int",
+        };
+        if value.get_type() != want {
+            return Some(format!("'{}'", value.get_type()));
+        }
+        if !matches!(self, Self::UInt) {
+            return None;
+        }
+        // An int's repr is its decimal digits, sign first, at any width.
+        let repr = value.to_repr();
+        repr.starts_with('-').then_some(repr)
     }
 }
 

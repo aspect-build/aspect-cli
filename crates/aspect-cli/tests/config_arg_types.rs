@@ -52,6 +52,8 @@ check = task(
         "verbose": args.string(default = "auto", values = ["auto", "true", "false"], bare = "true"),
         "count": args.uint(default = 1),
         "wide": args.int(default = 1),
+        "tags": args.string_list(),
+        "counts": args.uint_list(),
     },
 )
 "#;
@@ -170,15 +172,44 @@ ctx.tasks["check"].args.items.append("not-an-item")"#);
     assert_fails_with(&output, r#"does not match arg type `list[Item]`"#);
 }
 
+#[test]
+fn a_wrong_list_item_is_named_by_index() {
+    assert_fails_with(
+        &run(r#"ctx.tasks["check"].args.tags = ["a", 3]"#),
+        r#"arg "tags": expected list of string, got 'int' at index 1"#,
+    );
+    let output = run(r#"ctx.tasks["check"].args.tags = ["a"]
+ctx.tasks["check"].args.tags.append(True)"#);
+    assert_fails_with(
+        &output,
+        r#"after running config files, task "check" arg "tags": expected list of string, got 'bool' at index 1"#,
+    );
+}
+
 /// Config may pass an int wider than the CLI flag's 32 bits; the task owns
 /// its bounds.
 #[test]
 fn a_wide_int_reaches_the_task() {
-    let output = run(r#"ctx.tasks["check"].args.count = -1
-ctx.tasks["check"].args.wide = 1099511627776"#);
+    let output = run(r#"ctx.tasks["check"].args.count = 4294967296
+ctx.tasks["check"].args.wide = -1099511627776"#);
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{err}");
-    assert!(err.contains("count -1 wide 1099511627776"), "{err}");
+    assert!(
+        err.contains("count 4294967296 wide -1099511627776"),
+        "{err}"
+    );
+}
+
+/// A uint has no 32-bit bound in config, but it has a sign.
+#[test]
+fn a_negative_uint_is_rejected() {
+    let output = run(r#"ctx.tasks["check"].args.count = -1"#);
+    assert_fails_with(&output, r#"arg "count": expected uint, got -1"#);
+    assert_fails_with(&output, r#"ctx.tasks["check"].args.count = -1"#);
+    assert_fails_with(
+        &run(r#"ctx.tasks["check"].args.counts = [1, -1099511627776]"#),
+        r#"arg "counts": expected list of uint, got -1099511627776 at index 1"#,
+    );
 }
 
 #[test]
