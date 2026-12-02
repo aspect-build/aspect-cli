@@ -1,7 +1,9 @@
 //! The ctx surfaces that come from the core: extraction results on sources,
-//! private data and `ctx.other_gen`, BUILD file loads, and the host-backed
-//! methods (`ctx.apparent_name`, `ctx.match`, `ctx.override`, `ctx.find`,
-//! `ctx.relative`).
+//! private data and `ctx.other_gen`, BUILD file loads, rule `# keep` markers
+//! and `orion.Expr` views, what `ctx.targets` collects besides rules, and the
+//! host-backed methods (`ctx.apparent_name`, `ctx.match`, `ctx.map_kind`,
+//! `ctx.override`, `ctx.find`, `ctx.relative`, `ctx.extract`,
+//! `ctx.has_file`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -212,4 +214,135 @@ fn host_methods_outside_their_callbacks_fail() {
         .unwrap_err()
     });
     assert!(err.message.contains("ctx.find is available only in resolve"), "{}", err.message);
+}
+
+/// A host for the file, kind-map and provider surfaces.
+struct FilesHost;
+
+impl Host for FilesHost {
+    fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+        Ok((path == "a/tsconfig.json").then(|| {
+            Arc::new(orion_extract::Value::record([("key", orion_extract::Value::String(key.into()))]))
+        }))
+    }
+
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(path == "a/package.json")
+    }
+
+    fn map_kind(&self, kind: &str) -> Result<String, String> {
+        Ok(if kind == "lib" { "my_lib".into() } else { kind.into() })
+    }
+
+    fn find_provided(&self, _lang: &str, imp: &str, provider: &str) -> Result<Vec<Found>, String> {
+        Ok(vec![Found {
+            label: format!("//{provider}:{imp}"),
+            embeds: vec![],
+            self_import: false,
+        }])
+    }
+}
+
+const FILES_LANG: &str = r#"
+def _generate(ctx):
+    r = ctx.build_file.rules[0]
+    srcs = r.attr("srcs")
+    g = srcs.concat[1].glob
+    ctx.targets.provide("a.x", [orion.Symbol("lang_files", "a")])
+    ctx.targets.edit_existing("old", kind = "lib", remove = ["tsconfig"])
+    ctx.targets.add("lib", "new", attrs = {
+        "found": str(ctx.extract("cfg", "a/tsconfig.json").key),
+        "missing": str(ctx.extract("cfg", "a/none.json")),
+        "has": [str(ctx.has_file("a/package.json")), str(ctx.has_file("a/x.json"))],
+        "kind": ctx.map_kind("lib"),
+        "repo": ctx.repo_name,
+        "list": srcs.concat[0].literal,
+        "glob": g.patterns + g.excludes,
+        "kept": r.kept_items("deps") + [str(r.attr_keep("deps")), str(r.attr_keep("srcs"))],
+        "match": [str(orion.glob.matches("**/*.{ts,tsx}", "a/b.tsx")), str(orion.glob.valid("["))],
+    })
+
+def _resolve(ctx, rule):
+    rule.set_attr("deps", [f.label for f in ctx.find("proto", "p.proto", provider = "proto")] + ctx.files)
+"#;
+
+#[test]
+fn files_kinds_and_rule_markers_reach_callbacks() {
+    let kwargs = r#"api = 0,
+    kinds = [orion.kind(name = "lib", resolve = ["deps"])],
+    extract = {"cfg": orion.extract.jsonc(filter = "*.json")},
+    generate = _generate, resolve = _resolve"#;
+    let fx = Fixture::new(&[("lang.axl", &language_file(FILES_LANG, kwargs))]);
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0].spec.clone();
+    let file = starlark_cst::parse(
+        "BUILD",
+        "lib(\n    name = \"old\",\n    srcs = [\"a.x\"] + glob([\"**/*.x\"], exclude = [\"b.x\"]),\n    # keep\n    deps = [\n        \"k\",  # keep\n        \"d\",\n    ],\n)\n",
+    )
+    .unwrap();
+    let starlark_cst::Expr::Call(call) = &file.stmts[0] else { panic!() };
+    let attr = |i: usize| {
+        let starlark_cst::Expr::Assign(a) = &call.list[i] else { panic!() };
+        AttrValue::Expr(crate::view::ExprValue::new(a.rhs.clone()))
+    };
+    let old = Arc::new(RuleView {
+        kind: "lib".into(),
+        name: "old".into(),
+        attrs: vec![("srcs".into(), attr(1)), ("deps".into(), attr(2))],
+        kept: vec!["deps".into()],
+        ..Default::default()
+    });
+    let out = generate(
+        &spec,
+        &GenerateRequest {
+            repo_name: "repo".into(),
+            build_file: Some(Arc::new(BuildFileView {
+                rules: vec![old],
+                ..Default::default()
+            })),
+            host: HostRef::new(FilesHost),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let l = |items: &[&str]| AttrValue::List(items.iter().map(|i| s(i)).collect());
+    assert_eq!(
+        out.targets[0].attrs,
+        vec![
+            ("found".into(), s("cfg")),
+            ("missing".into(), s("None")),
+            ("has".into(), l(&["True", "False"])),
+            ("kind".into(), s("my_lib")),
+            ("repo".into(), s("repo")),
+            ("list".into(), l(&["a.x"])),
+            ("glob".into(), l(&["**/*.x", "b.x"])),
+            ("kept".into(), l(&["k", "True", "False"])),
+            ("match".into(), l(&["True", "False"])),
+        ]
+    );
+    assert_eq!(out.files, vec![("a.x".to_owned(), vec![crate::values::Symbol { lang: "lang_files".into(), imp: "a".into() }])]);
+    assert_eq!(
+        out.edits,
+        vec![crate::ExistingEdit {
+            name: "old".into(),
+            kind: Some("lib".into()),
+            remove: vec!["tsconfig".into()],
+        }]
+    );
+    let out = with_worker(|w| {
+        w.resolve(
+            &spec,
+            &RuleRequest {
+                rule: Arc::new(RuleView {
+                    kind: "lib".into(),
+                    name: "new".into(),
+                    ..Default::default()
+                }),
+                files: Arc::new(vec!["a.x".into()]),
+                host: HostRef::new(FilesHost),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(out.attrs, vec![("deps".into(), l(&["//proto:p.proto", "a.x"]))]);
 }
