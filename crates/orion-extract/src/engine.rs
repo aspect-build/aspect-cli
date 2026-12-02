@@ -166,14 +166,19 @@ mod tests {
         )
     }
 
+    /// `n` jobs over files of five contents, each modified well before the
+    /// racily clean window, so a warm run identifies every one by its stat
+    /// however long the test takes.
     fn jobs(dir: &std::path::Path, n: usize) -> Vec<FileJob> {
         let proto = compiled("proto_file", &[], Some("*.proto"));
         let raw = compiled("raw", &[], None);
+        let settled = std::time::SystemTime::now() - 30 * crate::cache::RACY_WINDOW;
         (0..n)
             .map(|i| {
                 let name = if i % 2 == 0 { format!("f{i}.proto") } else { format!("f{i}.txt") };
                 let path = dir.join(&name);
                 std::fs::write(&path, format!("package p{};\n", i % 5)).unwrap();
+                std::fs::File::options().write(true).open(&path).unwrap().set_modified(settled).unwrap();
                 FileJob {
                     path,
                     rel: name,
@@ -198,7 +203,7 @@ mod tests {
             assert_eq!(cold.hits + cold.misses, 300);
             assert_eq!(cache.len(), 10, "five contents, raw, and proto on the .proto ones");
             assert_eq!(extract(&cache, &jobs, threads), serial);
-            assert_eq!(cache.take_counts(), Counts { hits: 300, misses: 0, stat_hits: 0 });
+            assert_eq!(cache.take_counts(), Counts { hits: 300, misses: 0, stat_hits: 200 });
         }
     }
 
