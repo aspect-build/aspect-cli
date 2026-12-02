@@ -48,13 +48,20 @@ impl Kind for YamlDocument {
 impl Run for YamlDocument {
     fn run(&self, source: &Source) -> Result<Value, String> {
         let text = String::from_utf8_lossy(source.content());
-        let mut b = Builder::default();
-        let (value, error) = match Parser::new(text.chars()).load(&mut b, false) {
-            Ok(()) => (b.root.unwrap_or(Value::None), String::new()),
-            Err(e) => (Value::None, e.to_string()),
+        let (value, error) = match documents(&text, false) {
+            Ok(docs) => (docs.into_iter().next().unwrap_or(Value::None), String::new()),
+            Err(e) => (Value::None, e),
         };
         Ok(Value::record([("value", value), ("error", Value::String(error))]))
     }
+}
+
+/// The documents of `text`, read as `yaml_document` reads one: every
+/// document when `all`, else the first. The YAML reading `pnpm_lock` shares.
+pub(crate) fn documents(text: &str, all: bool) -> Result<Vec<Value>, String> {
+    let mut b = Builder::default();
+    Parser::new(text.chars()).load(&mut b, all).map_err(|e| e.to_string())?;
+    Ok(b.docs)
 }
 
 /// A container being built: a sequence, or a mapping with the key whose value
@@ -69,6 +76,7 @@ struct Builder {
     stack: Vec<Open>,
     anchors: BTreeMap<usize, Value>,
     root: Option<Value>,
+    docs: Vec<Value>,
 }
 
 fn is_null(text: &str, style: TScalarStyle) -> bool {
@@ -113,6 +121,11 @@ impl EventReceiver for Builder {
                 let text = v.as_str().map(str::to_owned);
                 self.place(v, 0, text);
             }
+            Event::DocumentStart => {
+                self.root = None;
+                self.anchors.clear();
+            }
+            Event::DocumentEnd => self.docs.push(self.root.take().unwrap_or(Value::None)),
             Event::SequenceStart(anchor) => self.stack.push(Open::Seq(anchor, Vec::new())),
             Event::MappingStart(anchor) => self.stack.push(Open::Map(anchor, Vec::new(), None)),
             Event::SequenceEnd | Event::MappingEnd => match self.stack.pop() {

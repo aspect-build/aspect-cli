@@ -12,10 +12,10 @@
 //! A project's dependencies are its `dependencies`, `devDependencies`,
 //! `peerDependencies` and `optionalDependencies` merged in that order, later
 //! ones winning. Projects are the `importers`, or `.` alone for a lockfile
-//! without them. Scalars are read as their text, as YAML decodes them into Go
-//! strings.
+//! without them. The YAML is read as `yaml_document` reads it, scalars as
+//! their text as YAML decodes them into Go strings, a null as `""`.
 //!
-//! The result, schema version 1, is a record:
+//! The result, schema version 2, is a record:
 //!
 //! | field | value |
 //! | --- | --- |
@@ -26,7 +26,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use regex::Regex;
-use yaml_rust::{Yaml, YamlLoader};
 
 use crate::grammar::Source;
 use crate::registry::{Kind, Run};
@@ -41,7 +40,7 @@ impl Kind for PnpmLock {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn arity(&self) -> usize {
@@ -98,82 +97,68 @@ pub fn parse(content: &str) -> Result<Projects, String> {
         .next()
         .and_then(|m| m.parse().ok())
         .ok_or_else(|| format!("failed to parse semver {version:?}"))?;
-    let docs = YamlLoader::load_from_str(rest).map_err(|e| format!("parse error: {e}"))?;
+    let docs = crate::yaml::documents(rest, major == 9).map_err(|e| format!("parse error: {e}"))?;
+    if !matches!(major, 5 | 6 | 9) {
+        return Err(format!("unsupported version: {version}"));
+    }
     let mut out = Projects::new();
-    match major {
-        5 | 6 => {
-            if let Some(doc) = docs.first() {
-                add_document(&mut out, doc, major == 5)?;
-            }
-        }
-        9 => {
-            for doc in &docs {
-                add_document(&mut out, doc, false)?;
-            }
-        }
-        _ => return Err(format!("unsupported version: {version}")),
+    for doc in &docs {
+        add_document(&mut out, doc, major == 5)?;
     }
     Ok(out)
 }
 
-/// A scalar's text, as YAML decodes it into a Go string.
-fn scalar(y: &Yaml) -> Result<String, String> {
-    match y {
-        Yaml::String(s) | Yaml::Real(s) => Ok(s.clone()),
-        Yaml::Integer(i) => Ok(i.to_string()),
-        Yaml::Boolean(b) => Ok(b.to_string()),
-        Yaml::Null => Ok(String::new()),
-        other => Err(format!("parse error: cannot decode {other:?} into a string")),
+/// A scalar's text, as YAML decodes it into a Go string: `""` for a null.
+fn scalar(v: &Value) -> Result<String, String> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::None => Ok(String::new()),
+        _ => Err("parse error: cannot decode a collection into a string".to_owned()),
     }
 }
 
 /// The entries of a mapping, or none for null.
-fn entries(y: &Yaml) -> Result<Vec<(&Yaml, &Yaml)>, String> {
-    match y {
-        Yaml::Hash(h) => Ok(h.iter().collect()),
-        Yaml::Null | Yaml::BadValue => Ok(Vec::new()),
-        other => Err(format!("parse error: cannot decode {other:?} into a map")),
+fn entries(v: &Value) -> Result<&[(String, Value)], String> {
+    match v {
+        Value::Map(m) => Ok(m),
+        Value::None => Ok(&[]),
+        _ => Err("parse error: cannot decode a scalar or sequence into a map".to_owned()),
     }
 }
 
-fn field<'a>(y: &'a Yaml, key: &str) -> &'a Yaml {
-    &y[key]
+fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
+    v.get(key).unwrap_or(&Value::None)
 }
 
 /// A project's four dependency maps merged, later ones winning.
-fn dependencies(project: &Yaml, v5: bool) -> Result<BTreeMap<String, String>, String> {
+fn dependencies(project: &Value, v5: bool) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
         for (name, dep) in entries(field(project, key))? {
             let version = if v5 {
                 scalar(dep)?
             } else {
-                let mut version = String::new();
-                for (k, v) in entries(dep)? {
-                    if scalar(k)? == "version" {
-                        version = scalar(v)?;
-                    }
-                }
-                version
+                entries(dep)?;
+                scalar(field(dep, "version"))?
             };
-            out.insert(scalar(name)?, version);
+            out.insert(name.clone(), version);
         }
     }
     Ok(out)
 }
 
-fn add_document(out: &mut Projects, doc: &Yaml, v5: bool) -> Result<(), String> {
-    if matches!(doc, Yaml::Null) {
+fn add_document(out: &mut Projects, doc: &Value, v5: bool) -> Result<(), String> {
+    if matches!(doc, Value::None) {
         return Ok(());
     }
     entries(doc)?;
     let importers = field(doc, "importers");
-    if matches!(importers, Yaml::BadValue | Yaml::Null) {
+    if matches!(importers, Value::None) {
         out.entry(".".to_owned()).or_default().extend(dependencies(doc, v5)?);
         return Ok(());
     }
     for (project, deps) in entries(importers)? {
-        out.entry(scalar(project)?).or_default().extend(dependencies(deps, v5)?);
+        out.entry(project.clone()).or_default().extend(dependencies(deps, v5)?);
     }
     Ok(())
 }
