@@ -11,9 +11,11 @@ git-root-relative.
 git's stat check finds unchanged it comes straight from the index, so listing
 a large repository reads no file content. Every other file is hashed with
 `git hash-object`: modified, conflicted and untracked files, and skip-worktree
-or assume-unchanged entries, which git never checks against the work tree. Equal content always gives an equal `oid`, whether the
-file is committed, staged, modified or untracked, which makes it a content key
-a cache can share across all of those states.
+or assume-unchanged entries, which git never checks against the work tree. A
+file that is gone by the time it is hashed is left out. Equal content always
+gives an equal `oid`, whether the file is committed, staged, modified or
+untracked, which makes it a content key a cache can share across all of those
+states.
 
 Both sources give the oid of git's normalized content, after the clean filters
 and end-of-line conversion `.gitattributes` selects, not of the bytes on disk:
@@ -21,11 +23,13 @@ files that differ only in what those conversions undo share an oid. A clean
 entry keeps the oid it was added with until git sees its stat data change, so
 editing `.gitattributes` does not re-key files already in the index.
 
-Every git call reads `-z` output: NUL-separated and never C-quoted, so paths
-with spaces, quotes, newlines or non-ASCII characters come back verbatim.
-Generated files are left out by git itself, through `exclude` pathspecs with
-`attr:` magic, so their paths never reach Starlark. The parsers are pure so
-`git_files_test.axl` covers them without a repository.
+The listing is a single `git ls-files -z` run, so each index oid and the stat
+check that vouches for it come from one read of the index, even while another
+git command rewrites it. `-z` output is NUL-separated and never C-quoted, so
+paths with spaces, quotes, newlines or non-ASCII characters come back
+verbatim. Generated files are left out by git itself, through `exclude`
+pathspecs with `attr:` magic, so their paths never reach Starlark. The parsers
+are pure so `git_files_test.axl` covers them without a repository.
 """
 
 load("./argv.axl", "chunk_args")
@@ -64,23 +68,38 @@ StageEntry = record(
 def _fields(out: str | None) -> list[str]:
     return [f for f in (out or "").split("\x00") if f]
 
-def parse_ls_files_stage(out: str | None) -> list[StageEntry]:
-    """Entries from `git ls-files -z --stage -v`, in order, without
-    submodules and symlinks, a conflicted path's several stages collapsed to
-    one entry marked `conflicted`.
+def parse_listing(out: str | None) -> tuple:
+    """The entries of one `git ls-files -z --stage -v --modified --others`
+    run, as `(staged, untracked, modified)`.
 
-    `-v` prefixes each entry with a status tag: `H` for an ordinary entry,
-    `S` for skip-worktree, `M` for an unmerged stage, lowercased when the
-    entry is assume-unchanged.
+    `-v` prefixes each entry with a status tag. Every index entry comes once
+    with its stage fields, tagged `H` for an ordinary entry, `S` for
+    skip-worktree or `M` for an unmerged stage; an entry `--modified` lists
+    (changed, or gone from disk) comes again tagged `C`. All of these are
+    lowercased when the entry is assume-unchanged. An untracked path is
+    tagged `?` and has no stage fields.
+
+    `staged` holds the index entries in order, without submodules and
+    symlinks, a conflicted path's several stages collapsed to one entry
+    marked `conflicted`. `untracked` and `modified` are paths.
     """
     entries = {}
     order = []
+    untracked = []
+    modified = []
     for line in _fields(out):
+        tag, _, rest = line.partition(" ")
+        if tag == "?":
+            untracked.append(rest)
+            continue
         meta, _, path = line.partition("\t")
+        if tag.upper() == "C":
+            modified.append(path)
+            continue
         parts = meta.split(" ")
         if not path or len(parts) != 4 or parts[1] in _SKIPPED_MODES:
             continue
-        tag, _, oid, stage = parts
+        _, _, oid, stage = parts
         if path in entries:
             entries[path]["conflicted"] = True
             continue
@@ -90,14 +109,11 @@ def parse_ls_files_stage(out: str | None) -> list[StageEntry]:
             "unchecked": tag == "S" or tag.islower(),
         }
         order.append(path)
-    return [
+    staged = [
         StageEntry(path = p, oid = entries[p]["oid"], conflicted = entries[p]["conflicted"], unchecked = entries[p]["unchecked"])
         for p in order
     ]
-
-def parse_ls_files(out: str | None) -> list[str]:
-    """Paths from a plain `git ls-files -z` listing."""
-    return _fields(out)
+    return staged, untracked, modified
 
 def parse_hash_object(out: str | None) -> list[str]:
     """Object ids from `git hash-object`, one per line, in argument order."""
@@ -146,10 +162,22 @@ def _git_stdout(ctx: TaskContext, git_root: str, args: list[str]) -> str | None:
         .stdout("piped").stderr("piped").spawn().wait_with_output()
     return out.stdout if out.status.success else None
 
+def _is_regular_file(ctx: TaskContext, path: str) -> bool:
+    err, meta = catch(ctx.std.fs.try_metadata, path, types = [std.io.Error])
+    return err == None and meta != None and meta.is_file
+
 def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] | None:
+    """`git hash-object` over `paths`, in `chunk_args` batches.
+
+    One missing file fails a whole batch, so a batch that fails is retried
+    once with only the paths still regular files: a file deleted since the
+    caller's check is left out, not reported as a failed listing."""
     oids = {}
     for batch in chunk_args(paths):
         out = _git_stdout(ctx, git_root, ["hash-object", "--"] + batch)
+        if out == None:
+            batch = [p for p in batch if _is_regular_file(ctx, git_root + "/" + p)]
+            out = _git_stdout(ctx, git_root, ["hash-object", "--"] + batch) if batch else ""
         if out == None:
             return None
         hashed = parse_hash_object(out)
@@ -159,26 +187,19 @@ def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] |
             oids[path] = oid
     return oids
 
-def _is_regular_file(ctx: TaskContext, path: str) -> bool:
-    meta = ctx.std.fs.try_metadata(path)
-    return meta != None and meta.is_file
-
 def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | None:
     """The files under `cwd`, sorted by path (see the module docstring), or
     None when `git_root` is unset or a git command fails."""
     if not git_root:
         return None
-    specs = ["--"] + listing_pathspecs(git_root, cwd)
-    staged = _git_stdout(ctx, git_root, ["ls-files", "-z", "--stage", "-v"] + specs)
-    untracked = _git_stdout(ctx, git_root, ["ls-files", "-z", "--others", "--exclude-standard"] + specs)
-    modified = _git_stdout(ctx, git_root, ["ls-files", "-z", "--modified"] + specs)
-    if staged == None or untracked == None or modified == None:
-        return None
-    known, to_hash = plan_index(
-        parse_ls_files_stage(staged),
-        parse_ls_files(untracked),
-        parse_ls_files(modified),
+    out = _git_stdout(
+        ctx,
+        git_root,
+        ["ls-files", "-z", "--stage", "-v", "--modified", "--others", "--exclude-standard", "--"] + listing_pathspecs(git_root, cwd),
     )
+    if out == None:
+        return None
+    known, to_hash = plan_index(*parse_listing(out))
 
     # Hashing a symlink would read its target, a FIFO would block, and a
     # missing path, a directory or a nested repository would fail the batch.
