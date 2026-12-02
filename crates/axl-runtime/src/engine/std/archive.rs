@@ -9,9 +9,11 @@
 //! earlier entry made cannot be used to write outside it. A file's permission
 //! bits are kept, so an executable stays executable, except setuid and the
 //! like and write access for group and others ([`MODE_MASK`]), since what is
-//! unpacked may be run later without being checked again; a folder gets the
-//! default permissions, so a read-only one in the archive can still be
-//! filled, and later removed.
+//! unpacked may be run later without being checked again. A zip file entry
+//! with no mode gets [`FILE_MODE`], and every folder made, the output's
+//! included, gets [`DIR_MODE`], whatever the archive says, so a read-only
+//! one can still be filled, and later removed, and no other user can swap a
+//! file in it. Both are less the umask.
 //!
 //! Input a decoder or the tar reader rejects is `invalid_data`, whatever kind
 //! the library gave it (`invalid_input`, `unexpected_eof`, `other`), so
@@ -68,8 +70,9 @@ fn archive_methods(registry: &mut MethodsBuilder) {
     /// `"invalid_data"`, and the entries before it stay unpacked, so unpack
     /// into a fresh folder and drop it on failure.
     /// A file's permission bits are kept, so an executable stays executable,
-    /// except setuid, setgid, sticky and write access for group and others;
-    /// a folder gets the default permissions.
+    /// except setuid, setgid, sticky and write access for group and others.
+    /// A zip file entry with no mode gets `0o644`, and a folder `0o755`,
+    /// less the umask.
     ///
     /// Raises `std.io.Error`: `"invalid_input"` for a format it cannot tell
     /// or does not know, `"invalid_data"` for a corrupt or unsafe archive,
@@ -106,6 +109,12 @@ fn archive_methods(registry: &mut MethodsBuilder) {
 /// The permission bits a file entry's mode keeps: no setuid, setgid or
 /// sticky bit, and write access for its owner alone.
 const MODE_MASK: u32 = 0o755;
+
+/// The mode of a zip file entry that has none, before the umask.
+const FILE_MODE: u32 = 0o644;
+
+/// The mode of every folder `extract` makes, before the umask.
+const DIR_MODE: u32 = 0o755;
 
 const SUPPORTED: &str = "Supported: tar.gz (tgz), tar.xz (txz), tar.zst (tzst), tar, zip.";
 
@@ -157,7 +166,7 @@ impl Format {
 pub(crate) fn extract(archive: &Path, output: &Path, format: Format) -> io::Result<()> {
     let at = |err: io::Error| with_context(err, &archive.display());
     let file = fs::File::open(archive).map_err(at)?;
-    fs::create_dir_all(output).map_err(at)?;
+    create_dirs(output).map_err(at)?;
     let root = output.canonicalize().map_err(at)?;
     unpack(file, &root, format).map_err(at)
 }
@@ -223,7 +232,9 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
             continue;
         }
         match kind {
-            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {}
+            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {
+                make_parent(root, &root.join(&rel)).map_err(at)?;
+            }
             EntryType::Symlink | EntryType::Link => {
                 let target = entry
                     .link_name()
@@ -296,7 +307,11 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
             continue;
         }
         remove_existing(&dest).map_err(at)?;
-        let mut out = fs::File::create(&dest).map_err(at)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, FILE_MODE);
+        let mut out = options.open(&dest).map_err(at)?;
         io::copy(&mut entry, &mut out)
             .map_err(corrupt)
             .map_err(at)?;
@@ -398,16 +413,15 @@ fn hard_link_target_inside(root: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// Make the folder `rel` (relative to `root`; empty for `root` itself) with
-/// the default permissions, and refuse it when an earlier entry's link took
-/// it outside `root`.
+/// Make the folder `rel` (relative to `root`; empty for `root` itself), and
+/// refuse it when an earlier entry's link took it outside `root`.
 fn make_dir(root: &Path, rel: &Path) -> io::Result<()> {
     if rel.as_os_str().is_empty() {
         return Ok(());
     }
     let dest = root.join(rel);
     make_parent(root, &dest)?;
-    fs::create_dir_all(&dest)?;
+    create_dirs(&dest)?;
     inside(root, &dest)
 }
 
@@ -415,8 +429,18 @@ fn make_dir(root: &Path, rel: &Path) -> io::Result<()> {
 /// outside `root`.
 fn make_parent(root: &Path, dest: &Path) -> io::Result<()> {
     let parent = dest.parent().unwrap_or(root);
-    fs::create_dir_all(parent)?;
+    create_dirs(parent)?;
     inside(root, parent)
+}
+
+/// Make the folder `path` and those above it that are missing, each
+/// [`DIR_MODE`] less the umask.
+fn create_dirs(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIR_MODE);
+    builder.create(path)
 }
 
 /// An error unless `path`, resolved, is under `root` (itself resolved).
@@ -940,6 +964,78 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o755, "{file_name}: {mode:o}");
+        }
+    }
+
+    /// Under a umask of 0, every folder made, the output's included, and a
+    /// zip file entry with no mode unpack writable by their owner alone: a
+    /// group or other user who could write a folder could swap the file in
+    /// it. The umask is the process's, so the checks run in a copy of this
+    /// test binary that runs this test alone.
+    #[cfg(unix)]
+    #[test]
+    fn folders_and_modeless_files_are_not_writable_by_others() {
+        const CHILD: &str = "AXL_ARCHIVE_TEST_UMASK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::std::archive::tests::folders_and_modeless_files_are_not_writable_by_others",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{log}");
+            assert!(log.contains("1 passed"), "the child ran no test: {log}");
+            return;
+        }
+        nix::sys::stat::umask(nix::sys::stat::Mode::empty());
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        w.start_file(
+            "pkg/lib/data",
+            SimpleFileOptions::default().external_attributes(0),
+        )
+        .unwrap();
+        w.write_all(b"x").unwrap();
+        let zip = w.finish().unwrap().into_inner();
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_size(0);
+        header.set_mode(0o777);
+        tar.append_data(&mut header, "pkg/", io::empty()).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(1);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, "pkg/lib/tool", &b"x"[..])
+            .unwrap();
+        let tar = tar.into_inner().unwrap();
+        for (file_name, bytes, file) in [
+            ("t.zip", zip, "pkg/lib/data"),
+            ("t.tar", tar, "pkg/lib/tool"),
+        ] {
+            let (dir, result) = unpack(file_name, &bytes);
+            result.unwrap_or_else(|e| panic!("{file_name}: {e}"));
+            let out = dir.path().join("out");
+            for path in [
+                &out,
+                &out.join("pkg"),
+                &out.join("pkg/lib"),
+                &out.join(file),
+            ] {
+                let mode = fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(
+                    mode & 0o022,
+                    0,
+                    "{file_name}: {} is {mode:o}",
+                    path.display()
+                );
+            }
         }
     }
 

@@ -4,8 +4,9 @@
 //! request; a wrong sha256 fails, naming the tool, and leaves nothing cached;
 //! an archive's lockfile `type` stands in for a URL without an extension, and
 //! the error without one asks for it; a cache entry missing its executable is
-//! made again; and runs racing on an empty cache all succeed and leave one
-//! entry per tool.
+//! made again; runs racing on an empty cache all succeed and leave one
+//! entry per tool; and under a umask of 0, nothing in an entry is writable by
+//! another user.
 
 mod common;
 
@@ -149,8 +150,23 @@ impl Workspace {
     }
 
     fn run(&self) -> Output {
-        Command::new(aspect_cli())
-            .arg("tooltest")
+        self.command(Command::new(aspect_cli()).arg("tooltest"))
+    }
+
+    /// [`Workspace::run`] with the CLI's umask set to `umask`.
+    fn run_with_umask(&self, umask: &str) -> Output {
+        self.command(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("umask {umask} && exec \"$0\" tooltest"))
+                .arg(aspect_cli()),
+        )
+    }
+
+    /// `command`, which runs the task, in this workspace with its own cache,
+    /// home and no credentials.
+    fn command(&self, command: &mut Command) -> Output {
+        command
             .current_dir(self.dir.path().join("repo"))
             .env_clear()
             .envs(base_env())
@@ -350,6 +366,41 @@ fn a_damaged_cache_entry_is_made_again() {
         2,
         "no staging is left"
     );
+}
+
+/// Under a umask of 0, every folder and file of an entry, the entry's own
+/// folder included, is writable by its owner alone, for a plain file as for
+/// an archive: another user who could write a folder could swap the tool in
+/// it.
+#[cfg(unix)]
+#[test]
+fn an_entry_is_writable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let archive = archive();
+    let (archive_sha, plain_sha) = (sha256(&archive), sha256(PLAIN));
+    let (base, _seen) = serve(vec![
+        ("/mytool-1.0.tar.gz", archive),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    let ws = Workspace::new(&lockfile(&base, &archive_sha, &plain_sha));
+    let out = ws.run_with_umask("0");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let mut paths = vec![
+        ws.cache().join("tools").join(&archive_sha),
+        ws.cache().join("tools").join(&plain_sha),
+    ];
+    let mut checked = 0;
+    while let Some(path) = paths.pop() {
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let mode = meta.permissions().mode();
+        assert_eq!(mode & 0o022, 0, "{} is {mode:o}", path.display());
+        if meta.is_dir() {
+            paths.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 6, "two entries, two folders and two files");
 }
 
 /// Runs racing to fill an empty cache all succeed, and leave one entry per

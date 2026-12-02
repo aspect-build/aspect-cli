@@ -152,6 +152,9 @@ def _download_name(url: str) -> str:
 def _fill(ctx: TaskContext, staging: str, name: str, binary: _Binary) -> str:
     """Download `binary` into `staging`, checking its sha256, and lay out its
     cache entry at `staging/entry`; the executable's path relative to it.
+    Like `std.archive.extract`'s folders, a plain file's entry folder is
+    writable by this user alone, whatever the umask, so that no one else can
+    swap the file in it.
 
     An archive is saved in `staging` as `download-` and its URL's name, so
     that no URL clashes with `entry` or `damaged`, the names `_place` uses."""
@@ -159,6 +162,7 @@ def _fill(ctx: TaskContext, staging: str, name: str, binary: _Binary) -> str:
     exe = _executable(entry, name, binary)
     if binary.kind == _BinaryKind("file"):
         ctx.std.fs.create_dir_all(entry)
+        ctx.std.fs.set_permissions(entry, 0o755)
         download = exe
     else:
         download = staging + "/download-" + _download_name(binary.url)
