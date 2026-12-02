@@ -239,6 +239,16 @@ Gazelle's `KindInfo` semantics, reimplemented:
   `resolve` attributes (post-resolve); `non_empty` for deletion.
 - **`# keep`:** on rules, attributes and list entries.
 - **Edge cases:** `select()` and `list + select` values; empty-rule deletion; squashing.
+- **Selects of resolved values:** a kind's `select_merge` says how the value of a
+  `resolve` attribute merges into the existing one after resolution. `"platforms"`
+  (the default) is Gazelle's platform-string merge: a list plus selects keyed by OS,
+  by architecture and by OS and architecture, a key of no known platform failing
+  the merge with a logged "could not merge expression". `"any"` is gazelle_cc's
+  `ccPlatformStringsExprs` merge: a list plus one select with keys of any kind, each
+  merged with its counterpart; an existing value of another shape stays as it is,
+  unlogged. Before resolution, and for an attribute only the existing rule has,
+  values merge as platform strings whatever the kind says, as in Gazelle, where only
+  a value `Resolve` sets carries its own merge.
 - **Loads:** fixed from each kind's `loaded_from` plus `map_kind` loads, mapped to
   apparent repo names through `MODULE.bazel`.
 
@@ -829,6 +839,10 @@ Kotlin `ApparentLoads` falls back to `io_bazel_rules_kotlin`
 `protobuf` and `rules_go` apply, and any other module keeps its name. The symbol loaded
 is the kind's name up to its first `.`, so `selects.config_setting_group` loads
 `selects`.
+
+**Selects.** `orion.kind(..., select_merge = "any")` merges the kind's resolved
+`select()` values as gazelle_cc does, on any constraint labels; the default,
+`"platforms"`, merges them as Gazelle's platform strings (see Merge).
 
 **Directives.** Every `orion.directive.*` constructor takes `gazelle_prefix` (default
 `False`). Set it to `True` only for a directive a reference generator defines, with that

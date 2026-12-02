@@ -76,6 +76,7 @@ fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
         substitute: spec.substitute.clone(),
         mergeable: spec.mergeable.clone(),
         resolve: spec.resolve.clone(),
+        select_merge: spec.select_merge,
     })
 }
 

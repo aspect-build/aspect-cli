@@ -38,6 +38,36 @@ pub struct KindSpec {
     pub resolve: Vec<String>,
     /// Attributes whose values are substituted wholesale.
     pub substitute: Vec<String>,
+    /// How a resolved value with a `select()` merges into an existing one.
+    pub select_merge: SelectMerge,
+}
+
+/// How the resolved value of a kind's resolve attribute merges into the
+/// existing rule's: `orion.kind(select_merge = ...)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Display, Allocative)]
+pub enum SelectMerge {
+    /// Gazelle's platform strings: a list plus selects keyed by OS, by
+    /// architecture and by OS and architecture, each merged with its
+    /// counterpart; a key of no known platform cannot merge.
+    #[default]
+    #[display("platforms")]
+    Platforms,
+    /// gazelle_cc's: a list plus one select with keys of any kind, each
+    /// merged with its counterpart; an existing value of another shape stays
+    /// as it is.
+    #[display("any")]
+    Any,
+}
+
+impl SelectMerge {
+    /// The setting `orion.kind` names `name`.
+    pub fn parse(name: &str) -> Option<SelectMerge> {
+        match name {
+            "platforms" => Some(SelectMerge::Platforms),
+            "any" => Some(SelectMerge::Any),
+            _ => None,
+        }
+    }
 }
 
 starlark_simple_value!(KindSpec);

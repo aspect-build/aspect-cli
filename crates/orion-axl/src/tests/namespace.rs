@@ -3,7 +3,7 @@
 
 use super::{Fixture, language_file};
 use crate::language::Hook;
-use crate::values::{DirectiveSpec, DirectiveType, KindSpec, SourceMatcher};
+use crate::values::{DirectiveSpec, DirectiveType, KindSpec, SelectMerge, SourceMatcher};
 
 #[test]
 fn a_full_language_round_trips_into_its_spec() {
@@ -40,6 +40,7 @@ fn a_full_language_round_trips_into_its_spec() {
             mergeable: vec!["srcs".into()],
             resolve: vec!["deps".into()],
             substitute: vec!["embed".into()],
+            select_merge: SelectMerge::Platforms,
         }]
     );
     assert_eq!(
@@ -134,6 +135,11 @@ fn constructors_refuse_invalid_arguments() {
             "",
             r#"api = 0, kinds = [orion.kind(name = "a", loaded_from = "@m//:d.bzl", workspace_repo = "@x")]"#,
             "is not a repository name",
+        ),
+        (
+            "",
+            r#"api = 0, kinds = [orion.kind(name = "a", select_merge = "some")]"#,
+            "select_merge \"some\" is neither \"platforms\" nor \"any\"",
         ),
         (
             "",

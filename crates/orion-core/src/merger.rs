@@ -14,6 +14,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use orion_axl::values::SelectMerge;
+
 use crate::merge::{MergeOptions, map_expr_strings, merge_rules};
 use crate::rule::{File, KindInfo, Load, Rule};
 use starlark_cst::Expr;
@@ -64,7 +66,7 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
             if file.rules[i].should_keep() {
                 continue;
             }
-            merge_rules(empty, &mut file.rules[i], &merge_attrs(&info), &filename, args.opts, log);
+            merge_rules(empty, &mut file.rules[i], &merge_attrs(&info), SelectMerge::Platforms, &filename, args.opts, log);
             if file.rules[i].is_empty(&info) {
                 file.rules[i].delete();
             }
@@ -107,12 +109,16 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
             Ok(Some(id)) => {
                 let info = (args.kind_info)(&g.rule);
                 let attrs = merge_attrs(&info);
+                let selects = match args.phase {
+                    Phase::PreResolve => SelectMerge::Platforms,
+                    Phase::PostResolve => info.select_merge,
+                };
                 let dst = file.rule_mut(id).expect("a matched rule is in the file");
                 if dst.id() == g.inserted.unwrap_or(0) {
                     let src = dst.clone();
-                    merge_rules(&src, dst, &attrs, &filename, args.opts, log);
+                    merge_rules(&src, dst, &attrs, selects, &filename, args.opts, log);
                 } else {
-                    merge_rules(&g.rule, dst, &attrs, &filename, args.opts, log);
+                    merge_rules(&g.rule, dst, &attrs, selects, &filename, args.opts, log);
                 }
             }
         }

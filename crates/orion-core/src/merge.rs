@@ -8,9 +8,14 @@
 //! Values merge when they have the shape Gazelle generates: a scalar, a list
 //! of strings, `select()`s keyed by platform, or a list plus such selects.
 //! Anything else cannot be merged: the existing value stays, and the run logs
-//! the position.
+//! the position. A kind whose resolved values merge as gazelle_cc's do
+//! ([`SelectMerge::Any`]) merges a generated list plus one `select()` with
+//! keys of any kind; an existing value of another shape then stays as it is,
+//! and nothing is logged.
 
 use starlark_cst::{BinaryExpr, CallExpr, Comments, DictExpr, Expr, KeyValueExpr, ListExpr};
+
+use orion_axl::values::SelectMerge;
 
 use crate::label::Label;
 use crate::rule::{Rule, remove_keep, should_keep, string_value};
@@ -24,12 +29,13 @@ pub struct MergeOptions {
 }
 
 /// Merges `src` into `dst` for the attributes in `mergeable`, as Gazelle's
-/// `MergeRules`. Messages about values that could not be merged go to `log`,
-/// prefixed with `filename`.
+/// `MergeRules`. A value `src` has merges as `selects` says. Messages about
+/// values that could not be merged go to `log`, prefixed with `filename`.
 pub fn merge_rules(
     src: &Rule,
     dst: &mut Rule,
     mergeable: &[String],
+    selects: SelectMerge,
     filename: &str,
     opts: MergeOptions,
     log: &mut Vec<String>,
@@ -47,7 +53,7 @@ pub fn merge_rules(
         if should_keep(&assign.comments) {
             continue;
         }
-        match merge_attr_values(None, assign, opts) {
+        match merge_attr_values(None, assign, SelectMerge::Platforms, opts) {
             Err(()) => log.push(could_not_merge(filename, &assign.rhs)),
             Ok(None) => dst.del_attr(&key),
             Ok(Some(v)) => dst.set_attr(&key, v),
@@ -59,7 +65,7 @@ pub fn merge_rules(
         match dst.attr_assign_mut(&key) {
             None => dst.set_attr(&key, src_assign.rhs.clone()),
             Some(dst_assign) if is_mergeable(&key) => {
-                match merge_attr_values(Some(&src_assign.clone()), dst_assign, opts) {
+                match merge_attr_values(Some(&src_assign.clone()), dst_assign, selects, opts) {
                     Err(()) => log.push(could_not_merge(filename, &dst_assign.rhs)),
                     Ok(None) => dst.del_attr(&key),
                     Ok(Some(v)) => dst.set_attr(&key, v),
@@ -94,9 +100,12 @@ fn are_scalars_and_equal(x: &Expr, y: &Expr) -> bool {
 
 /// The merged value of an attribute: `Ok(None)` to delete it, `Err(())` when
 /// the values cannot be merged. May drop no-op `# keep` comments from `dst`.
+/// A generated value merges as `selects` says, as Gazelle hands it to a
+/// `Merger` value.
 fn merge_attr_values(
     src: Option<&starlark_cst::AssignExpr>,
     dst: &mut starlark_cst::AssignExpr,
+    selects: SelectMerge,
     opts: MergeOptions,
 ) -> Result<Option<Expr>, ()> {
     let merged_scalar_dst = should_keep(&dst.comments).then(|| dst.rhs.clone());
@@ -118,6 +127,9 @@ fn merge_attr_values(
     }
     if should_keep(&dst.comments) {
         return Ok(merged_scalar_dst);
+    }
+    if let (Some(src), SelectMerge::Any) = (src, selects) {
+        return Ok(merge_any_select(&src.rhs, &dst.rhs, opts));
     }
     let src_exprs = match src {
         Some(s) => extract_platform_strings(&s.rhs)?,
@@ -292,6 +304,55 @@ fn merge_platform_strings(
         os: merge_dict(src.os.as_ref(), dst.os.as_ref(), opts)?,
         arch: merge_dict(src.arch.as_ref(), dst.arch.as_ref(), opts)?,
         platform: merge_dict(src.platform.as_ref(), dst.platform.as_ref(), opts)?,
+    })
+}
+
+/// A list and one `select()` with keys of any kind, gazelle_cc's
+/// `ccPlatformStringsExprs`.
+#[derive(Debug, Clone, Default)]
+struct AnySelect {
+    generic: Option<ListExpr>,
+    select: Option<DictExpr>,
+}
+
+/// `e` as a list plus one `select()`, combined with `+` in any order, each
+/// optional: gazelle_cc's `parseCcPlatformStringsExprs`. `None` for any
+/// other shape.
+fn any_select(e: &Expr) -> Option<AnySelect> {
+    fn add(e: &Expr, out: &mut AnySelect) -> Option<()> {
+        match e {
+            Expr::List(l) if out.generic.is_none() => out.generic = Some((**l).clone()),
+            Expr::Call(c) if out.select.is_none() && c.x.as_ident() == Some("select") && c.list.len() == 1 => {
+                let Expr::Dict(d) = &c.list[0] else { return None };
+                out.select = Some((**d).clone());
+            }
+            Expr::Binary(b) if b.op == "+" => {
+                add(&b.x, out)?;
+                add(&b.y, out)?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut out = AnySelect::default();
+    add(e, &mut out)?;
+    Some(out)
+}
+
+/// gazelle_cc's `ccPlatformStringsExprs.Merge`: the generated list and
+/// select merged with the existing ones by [`merge_list`] and [`merge_dict`];
+/// the existing value as it is when it has another shape or its select
+/// cannot merge, and `None` when nothing is left.
+fn merge_any_select(src: &Expr, dst: &Expr, opts: MergeOptions) -> Option<Expr> {
+    let Some(s) = any_select(src) else { return Some(dst.clone()) };
+    let Some(d) = any_select(dst) else { return Some(dst.clone()) };
+    let Ok(select) = merge_dict(s.select.as_ref(), d.select.as_ref(), opts) else {
+        return Some(dst.clone());
+    };
+    make_platform_strings_expr(PlatformStrings {
+        generic: merge_list(s.generic.as_ref(), d.generic.as_ref(), opts),
+        platform: select,
+        ..PlatformStrings::default()
     })
 }
 
@@ -586,12 +647,39 @@ mod tests {
     }
 
     fn merged(gen_src: &str, old_src: &str, mergeable: &[&str], opts: MergeOptions) -> String {
+        merged_with(gen_src, old_src, mergeable, SelectMerge::Platforms, opts).0
+    }
+
+    /// The merged file and what the merge logged.
+    fn merged_with(
+        gen_src: &str,
+        old_src: &str,
+        mergeable: &[&str],
+        selects: SelectMerge,
+        opts: MergeOptions,
+    ) -> (String, Vec<String>) {
         let src = rules(gen_src).remove(0);
         let mut f = File::from_data(Path::new("BUILD"), "", old_src.as_bytes().to_vec()).unwrap();
         let mergeable: Vec<String> = mergeable.iter().map(|s| s.to_string()).collect();
         let mut log = Vec::new();
-        merge_rules(&src, &mut f.rules[0], &mergeable, "BUILD", opts, &mut log);
-        String::from_utf8(f.format()).unwrap()
+        merge_rules(&src, &mut f.rules[0], &mergeable, selects, "BUILD", opts, &mut log);
+        (String::from_utf8(f.format()).unwrap(), log)
+    }
+
+    #[test]
+    fn any_selects_merge_on_constraints_of_every_kind() {
+        let old = "x(\n    name = \"n\",\n    deps = [\"//:old\"] + select({\n        \"//p:linux_x86\": [\n            \"//:l\",\n            \"//:k\",  # keep\n        ],\n        \"//conditions:default\": [],\n    }),\n)\n";
+        let generated = "x(name = \"n\", deps = [\"//:new\"] + select({\"//p:linux_x86\": [\"//:l2\"], \"@platforms//os:windows\": [\"//:w\"], \"//conditions:default\": []}))";
+        let (got, log) = merged_with(generated, old, &["deps"], SelectMerge::Any, MergeOptions::default());
+        assert!(log.is_empty(), "{log:?}");
+        assert_eq!(
+            got,
+            "x(\n    name = \"n\",\n    deps = [\n        \"//:new\",\n    ] + select({\n        \"//p:linux_x86\": [\n            \"//:k\",  # keep\n            \"//:l2\",\n        ],\n        \"@platforms//os:windows\": [\"//:w\"],\n        \"//conditions:default\": [],\n    }),\n)\n"
+        );
+        let (_, log) = merged_with(generated, old, &["deps"], SelectMerge::Platforms, MergeOptions::default());
+        assert_eq!(log.len(), 1, "{log:?}");
+        let (got, log) = merged_with(generated, "x(name = \"n\", deps = DEPS)\n", &["deps"], SelectMerge::Any, MergeOptions::default());
+        assert!(log.is_empty() && got.contains("deps = DEPS"), "{got}");
     }
 
     #[test]

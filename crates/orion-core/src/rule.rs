@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use bazel_starlark::{BazelFile, FileType, IntoProfile, Profile};
 use orion_axl::AttrValue;
-use orion_axl::values::Symbol;
+use orion_axl::values::{SelectMerge, Symbol};
 use starlark_cst::{
     AssignExpr, BinaryExpr, CallExpr, Comment, Comments, DictExpr, DotExpr, Expr, KeyValueExpr,
     ListExpr, LiteralExpr, LoadStmt, LoadSymbol, StringExpr,
@@ -53,6 +53,9 @@ pub struct KindInfo {
     pub mergeable: Vec<String>,
     /// Attributes merged after resolution.
     pub resolve: Vec<String>,
+    /// How the resolved value of a resolve attribute with a `select()`
+    /// merges into the existing one.
+    pub select_merge: SelectMerge,
 }
 
 /// The kinds of native rules no language owns, as Gazelle's `GenericKinds`.

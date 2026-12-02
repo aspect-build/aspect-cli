@@ -6,7 +6,7 @@ load("./generate.axl", "generation")
 load("./resolve.axl", "BUILD_FILE_QUERY", _imports = "imports", _resolve = "resolve")
 
 def _rule_kind(name: str) -> typing.Any:
-    """A rule of `ccRuleDefs`: its sources and deps merge, and a library's headers, prefixes and implementation deps too."""
+    """A rule of `ccRuleDefs`: its sources and deps merge, and a library's headers, prefixes and implementation deps too; resolved deps merge as gazelle_cc's `ccPlatformStringsExprs` does, a list plus a `select()` on any constraints."""
     if name == "cc_library":
         return orion.kind(
             name = name,
@@ -14,6 +14,7 @@ def _rule_kind(name: str) -> typing.Any:
             non_empty = ["srcs", "deps", "hdrs", "implementation_deps"],
             mergeable = ["srcs", "deps", "hdrs", "implementation_deps", "include_prefix", "strip_include_prefix"],
             resolve = ["deps", "implementation_deps"],
+            select_merge = "any",
         )
     return orion.kind(
         name = name,
@@ -21,6 +22,7 @@ def _rule_kind(name: str) -> typing.Any:
         non_empty = ["srcs", "deps"],
         mergeable = ["srcs", "deps"],
         resolve = ["deps"],
+        select_merge = "any",
     )
 
 cc = orion.language(

@@ -31,7 +31,7 @@ use crate::view::{BuildFile, ExprValue, Load, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::values::{
     DirectiveSpec, DirectiveType, ExtractSpec, FindResult, Import, ImportSpec, Indexed, KindSpec,
-    SourceMatcher, Symbol,
+    SelectMerge, SourceMatcher, Symbol,
 };
 
 /// Add the `orion` namespace to `globals`.
@@ -146,6 +146,11 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// `KindInfo` does. `workspace_repo` names the repository the module of
     /// `loaded_from` is loaded from when `MODULE.bazel` gives it no apparent
     /// name, as a language's `ApparentLoads` falls back to a WORKSPACE name.
+    /// `select_merge` says how the resolved value of a `resolve` attribute
+    /// merges into the existing one: `"platforms"` (the default) as Gazelle
+    /// merges platform strings, selects keyed by OS and architecture;
+    /// `"any"` as gazelle_cc merges a list plus one select with keys of any
+    /// kind.
     fn kind(
         #[starlark(require = named)] name: String,
         #[starlark(require = named, default = NoneOr::None)] loaded_from: NoneOr<String>,
@@ -160,6 +165,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = UnpackList::default())] substitute: UnpackList<
             String,
         >,
+        #[starlark(require = named, default = "platforms")] select_merge: &str,
     ) -> anyhow::Result<KindSpec> {
         if name.is_empty() {
             anyhow::bail!("orion.kind: name is empty");
@@ -185,6 +191,9 @@ fn orion_members(builder: &mut GlobalsBuilder) {
                 );
             }
         }
+        let select_merge = SelectMerge::parse(select_merge).ok_or_else(|| {
+            anyhow::anyhow!("orion.kind `{name}`: select_merge {select_merge:?} is neither \"platforms\" nor \"any\"")
+        })?;
         Ok(KindSpec {
             name,
             loaded_from,
@@ -195,6 +204,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             mergeable: strings(mergeable),
             resolve: strings(resolve),
             substitute: strings(substitute),
+            select_merge,
         })
     }
 
