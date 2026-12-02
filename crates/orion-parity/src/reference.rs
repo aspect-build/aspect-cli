@@ -258,7 +258,7 @@ fn map_languages(
 }
 
 /// The `gazelle` binary's name for an Orion language.
-fn gazelle_language(lang: &str) -> Option<&'static str> {
+pub(crate) fn gazelle_language(lang: &str) -> Option<&'static str> {
     Some(match lang {
         "go" => "go",
         "proto" => "proto",

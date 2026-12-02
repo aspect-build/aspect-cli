@@ -6,7 +6,12 @@
 //! languages, `orion/parity/languages/`. A case language with no extension
 //! yet is left out, so the case runs with the languages that exist and its
 //! core behaviour still shows. Cases settled by Gazelle v2 also run with
-//! `visibility`, which v2's `gazelle_binary` always includes, first.
+//! `visibility`, which v2's `gazelle_binary` always includes, first, and
+//! load every other language of the reference `gazelle` binary Orion has,
+//! disabled as the reference's `-lang` disables it: Gazelle's load fixer and
+//! kind table cover every language a binary has, whichever `-lang` enables.
+//! A case with a recorded reference skew keeps to its own languages, as the
+//! test binary that wrote its expected output had no others.
 //!
 //! Arguments are read as Gazelle's flag parser reads them: an optional
 //! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,
@@ -320,6 +325,7 @@ impl Engine for OrionEngine {
             Ok(o) => o,
             Err(ArgError(e)) => return failure(format!("{e}\nTry -help for more information.")),
         };
+        let mut options = options;
         let mut names: Vec<String> = Vec::new();
         if input.reference == "gazelle-v2" {
             names.push("visibility".to_owned());
@@ -329,10 +335,44 @@ impl Engine for OrionEngine {
                 names.push(l.clone());
             }
         }
+        let enabled = names.clone();
+        if input.reference == "gazelle-v2" && input.reference_skew.is_none() {
+            for (name, ..) in LANGUAGES {
+                if crate::reference::gazelle_language(name).is_some() && !names.iter().any(|n| n == name) {
+                    names.push((*name).to_owned());
+                }
+            }
+        }
         let specs = match self.languages(&names) {
             Ok(s) => s,
             Err(e) => return failure(format!("{e:#}")),
         };
+        if input.reference == "gazelle-v2" {
+            let loaded: Vec<(&str, &str)> = names
+                .iter()
+                .filter(|n| LANGUAGES.iter().any(|(l, ..)| l == n))
+                .zip(specs.iter())
+                .map(|(n, spec)| (n.as_str(), spec.name.as_str()))
+                .collect();
+            options.langs = if options.langs.is_empty() {
+                loaded
+                    .iter()
+                    .filter(|(n, _)| enabled.iter().any(|e| e == n))
+                    .map(|(_, spec)| (*spec).to_owned())
+                    .collect()
+            } else {
+                options
+                    .langs
+                    .iter()
+                    .map(|l| {
+                        loaded
+                            .iter()
+                            .find(|(n, _)| crate::reference::gazelle_language(n) == Some(l.as_str()))
+                            .map_or_else(|| l.clone(), |(_, spec)| (*spec).to_owned())
+                    })
+                    .collect()
+            };
+        }
         let (generated, out) = match input.oracle {
             Oracle::Tree => (BTreeMap::new(), orion_core::run(&specs, &options)),
             Oracle::GeneratedRules => {
