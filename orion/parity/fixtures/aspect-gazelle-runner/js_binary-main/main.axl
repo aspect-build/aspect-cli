@@ -1,55 +1,50 @@
-def declare_main_js(ctx):
-    if len(ctx.sources) == 0:
-        ctx.targets.remove("main")
-        return
+"""A `js_binary` named `lib` per directory with a `main.js`, and a `js_run_binary` named `bin` per directory with `input*.txt` files, running the tool their name numbers; both kinds the js language declares."""
 
+load("@orion//orion.axl", "orion")
+
+def _empty_existing(ctx: orion.GenerateContext, name: str) -> None:
+    """Marks the BUILD file's rule `name` empty, whatever its kind."""
+    if ctx.build_file == None:
+        return
+    for rule in ctx.build_file.rules:
+        if rule.name == name:
+            ctx.targets.empty(rule.kind, name)
+
+def _declare_main_js(ctx: orion.GenerateContext) -> None:
+    if not ctx.sources.main:
+        _empty_existing(ctx, "main")
+        return
     ctx.targets.add(
-        name = "lib",
-        kind = "js_binary",
-        attrs = {
-            "entry_point": ctx.sources[0],
-        },
-        symbols = [aspect.Symbol(
-            id = ctx.rel,
-            provider = "tool",
-        )],
+        "js_binary",
+        "lib",
+        attrs = {"entry_point": ctx.sources.main[0].path},
+        provides = [orion.Symbol("tool", ctx.rel)],
     )
 
-aspect.orion_extension(
-    id = "main_bin",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceGlobs("main.js"),
-    ),
-    declare = declare_main_js,
+def _run_main_js(ctx: orion.GenerateContext) -> None:
+    inputs = ctx.sources.inputs
+    if not inputs:
+        _empty_existing(ctx, "bin")
+        return
+    ctx.targets.add(
+        "js_run_binary",
+        "bin",
+        attrs = {
+            "srcs": [s.path for s in inputs],
+            "tool": "//tool%s:bin" % inputs[0].path.removesuffix(".txt").removeprefix("input"),
+        },
+    )
+
+main_bin = orion.language(
+    name = "main_bin",
+    api = 0,
+    sources = {"main": orion.match.globs("main.js")},
+    generate = _declare_main_js,
 )
 
-def run_main_js(ctx):
-    if len(ctx.sources) == 0:
-        ctx.targets.remove("bin")
-        return
-
-    ctx.targets.add(
-        name = "bin",
-        kind = "js_run_binary",
-        attrs = {
-            "srcs": ctx.sources,
-            # The entry point file + data
-            # TODO: this should be an Import that gets resolved!!!
-            # "tool": aspect.Import(
-            #     id = "tool" + ctx.sources[0].path.removesuffix(".txt").removeprefix("input"),
-            #     provider = "tool",
-            # ),
-            "tool": aspect.Label(
-                pkg = "tool" + ctx.sources[0].path.removesuffix(".txt").removeprefix("input"),
-                name = "bin",
-            ),
-        },
-    )
-
-aspect.orion_extension(
-    id = "main_js",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceGlobs("input*.txt"),
-    ),
-    declare = run_main_js,
+main_js = orion.language(
+    name = "main_js",
+    api = 0,
+    sources = {"inputs": orion.match.globs("input*.txt")},
+    generate = _run_main_js,
 )

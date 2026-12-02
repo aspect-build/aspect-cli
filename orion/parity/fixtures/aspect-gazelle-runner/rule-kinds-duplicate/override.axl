@@ -1,7 +1,17 @@
-# Re-registers `ts_project` already owned by the js language
-aspect.gazelle_rule_kind("ts_project", {
-    "From": "@i_replaced_aspect_rules_ts//:defs.bzl",
-    "NonEmptyAttrs": ["srcs"],
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""Declares `ts_project`, a kind the js language already declares, and generates nothing."""
+
+load("@orion//orion.axl", "orion")
+
+override = orion.language(
+    name = "override",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "ts_project",
+            loaded_from = "@i_replaced_aspect_rules_ts//:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+)

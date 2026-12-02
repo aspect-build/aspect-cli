@@ -1,6 +1,9 @@
-aspect.orion_extension(
-    id = "bad-sourceglob-kwarg-test",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceGlobs("**/*.js", foobar = ["**/*.spec.js"]),
-    ),
+"""Claims sources with an argument `orion.match.globs` does not take, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_sourceglob_kwarg_test = orion.language(
+    name = "bad_sourceglob_kwarg_test",
+    api = 0,
+    sources = {"srcs": orion.match.globs("**/*.js", foobar = ["**/*.spec.js"])},
 )

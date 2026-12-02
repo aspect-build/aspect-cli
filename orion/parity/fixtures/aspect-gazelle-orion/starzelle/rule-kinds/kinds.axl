@@ -1,34 +1,17 @@
-aspect.gazelle_rule_kind("my_build", {
-    "From": "@builder//:a.bzl",
-    "NonEmptyAttrs": ["x"],
-})
+"""A `my_build` and a `my_test` rule per directory, loaded from modules `MODULE.bazel` names."""
 
-aspect.gazelle_rule_kind("my_test", {
-    "From": "@tester//:b.bzl",
-    "NonEmptyAttrs": ["y"],
-})
+load("@orion//orion.axl", "orion")
 
-aspect.gazelle_rule_kind("should never be used", {
-    "From": "@--invalid --label",
-})
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("my_build", "b", attrs = {"x": False})
+    ctx.targets.add("my_test", "t", attrs = {"y": True})
 
-def declare(ctx):
-    ctx.targets.add(
-        name = "b",
-        kind = "my_build",
-        attrs = {
-            "x": False,
-        },
-    )
-    ctx.targets.add(
-        name = "t",
-        kind = "my_test",
-        attrs = {
-            "y": True,
-        },
-    )
-
-aspect.orion_extension(
-    id = "gen",
-    declare = declare,
+gen = orion.language(
+    name = "gen",
+    api = 0,
+    kinds = [
+        orion.kind(name = "my_build", loaded_from = "@builder//:a.bzl", non_empty = ["x"]),
+        orion.kind(name = "my_test", loaded_from = "@tester//:b.bzl", non_empty = ["y"]),
+    ],
+    generate = _generate,
 )

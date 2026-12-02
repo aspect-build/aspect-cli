@@ -1,49 +1,48 @@
-aspect.gazelle_rule_kind("js_library", {
-    "From": "@aspect_rules_js//js:defs.bzl",
-    "NonEmptyAttrs": ["srcs"],
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""A `js_library` per `.js` file, with `deps` from its `import '...'` lines, providing the file's path from the repository root."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        # All source files to be processed
-        sources = [
-            aspect.SourceExtensions(".js"),
-        ],
-        queries = {
-            # A query treated as an array of results
-            "imports": aspect.RegexQuery(
-                filter = "*.js",
-                expression = """import\\s+'(?P<import>[^']+)'""",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for file in ctx.sources:
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.js:
+        imports = [m.named["import"] for m in src.extracted.imports]
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "js_library",
+            "js_library",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "deps": [
-                    aspect.Import(
-                        id = i.captures["import"],
-                        provider = "js",
-                        src = file.path,
-                    )
-                    for i in file.query_results["imports"]
-                ],
+                "srcs": [src.path],
+                "deps": [orion.Import("js", i, src = src.path) for i in imports],
             },
-            symbols = [aspect.Symbol(
-                id = "/".join([ctx.rel, file.path]) if ctx.rel else file.path,
-                provider = "js",
-            )],
+            provides = [orion.Symbol("js", paths.join(ctx.rel, src.path))],
         )
+        ctx.index_dirs([i.strip("/") for i in imports])
 
-aspect.orion_extension(
-    id = "dummy-js",
-    prepare = prepare,
-    declare = declare,
+def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> orion.Indexed | None:
+    """Indexes an existing `js_library` by the files it provides, as generating it would."""
+    srcs = rule.attr("srcs", [])
+    if type(srcs) != "list":
+        return None
+    return orion.Indexed(imports = [orion.ImportSpec("js", paths.join(ctx.rel, s)) for s in srcs if s in ctx.files])
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+dummy_js = orion.language(
+    name = "dummy_js",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "js_library",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"js": orion.match.extensions(".js")},
+    extract = {"imports": orion.extract.regex("import\\s+'(?P<import>[^']+)'", filter = "*.js")},
+    generate = _generate,
+    imports = _imports,
+    resolve = _resolve,
 )

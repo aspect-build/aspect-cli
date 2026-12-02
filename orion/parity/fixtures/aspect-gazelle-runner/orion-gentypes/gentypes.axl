@@ -1,69 +1,54 @@
-aspect.gazelle_rule_kind("css_module_types", {
-    "From": "//tools:css.bzl",
-})
+"""A `css_module_types` per directory with CSS modules below a `tsconfig.json` root, and at each root a `write_source_files` of every one below it."""
 
-aspect.gazelle_rule_kind("write_source_files", {
-    "From": "@bazel_lib//lib:write_source_files.bzl",
-    "ResolveAttrs": ["srcs"],
-})
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
 PROVIDER = "gentypes"
-
-# A directory owning a `tsconfig.json` is a gentypes root. It records itself in
-# ctx.data during prepare; descendants inherit it so each CSS-module package
-# scopes its generated-types Symbol to the nearest such root.
 ANCHOR = "ts_gentypes_root"
 
-def prepare(ctx):
-    if ctx.has_file("tsconfig.json"):
+def _configure(ctx: orion.ConfigureContext) -> None:
+    """A directory owning a `tsconfig.json` is a gentypes root, which its subdirectories inherit."""
+    if ctx.has_file(paths.join(ctx.rel, "tsconfig.json")):
         ctx.data[ANCHOR] = ctx.rel
 
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".module.css")],
-    )
-
-def declare(ctx):
+def _generate(ctx: orion.GenerateContext) -> None:
     rootdir = ctx.data.get(ANCHOR)
     if rootdir == None:
         return
-
-    # Each package with CSS modules generates a rule producing their .d.ts and
-    # provides a "css-modules" Symbol scoped to the nearest gentypes root, so it
-    # is collected by exactly that root's write_source_files.
-    if ctx.sources:
+    if ctx.sources.css:
         ctx.targets.add(
-            name = "css-modules",
-            kind = "css_module_types",
-            attrs = {
-                "srcs": [s.path for s in ctx.sources],
-            },
-            symbols = [aspect.Symbol(
-                id = path.join(rootdir, "css-modules"),
-                provider = PROVIDER,
-            )],
+            "css_module_types",
+            "css-modules",
+            attrs = {"srcs": [s.path for s in ctx.sources.css]},
+            provides = [orion.Symbol(PROVIDER, paths.join(rootdir, "css-modules"))],
         )
-
-    # At the gentypes root, collect every css-modules target in the subtree into
-    # a single write_source_files that writes the generated .d.ts into `gentypes`
-    # - the directory the sibling tsconfig.json references via rootDirs.
     if rootdir == ctx.rel:
         ctx.targets.add(
-            name = "gentypes",
-            kind = "write_source_files",
+            "write_source_files",
+            "gentypes",
             attrs = {
-                "srcs": [
-                    aspect.Import(
-                        id = path.join(ctx.rel, "css-modules"),
-                        provider = PROVIDER,
-                        multiple = True,
-                    ),
-                ],
+                "srcs": [orion.Import(PROVIDER, paths.join(ctx.rel, "css-modules"), multiple = True)],
                 "out": "gentypes",
             },
         )
 
-aspect.orion_extension(
-    id = "gentypes",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+gentypes = orion.language(
+    name = "gentypes",
+    api = 0,
+    kinds = [
+        orion.kind(name = "css_module_types", loaded_from = "//tools:css.bzl"),
+        orion.kind(
+            name = "write_source_files",
+            loaded_from = "@bazel_lib//lib:write_source_files.bzl",
+            resolve = ["srcs"],
+        ),
+    ],
+    sources = {"css": orion.match.extensions(".module.css")},
+    configure = _configure,
+    generate = _generate,
+    resolve = _resolve,
 )

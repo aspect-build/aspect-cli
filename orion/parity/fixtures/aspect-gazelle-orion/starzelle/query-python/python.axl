@@ -1,34 +1,39 @@
-aspect.gazelle_rule_kind("py_library", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""A `py_library` per `.py` file, with a `@pypi` dependency for each module it imports."""
 
-def declare(ctx):
-    for file in ctx.sources:
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.py:
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "py_library",
+            "py_library",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "deps": ["@pypi//:{}".format(i.captures["module"]) for i in file.query_results["imports"]],
+                "srcs": [src.path],
+                "deps": ["@pypi//:{}".format(m.captures["module"][0].text) for m in src.extracted.imports],
             },
         )
 
-aspect.orion_extension(
-    id = "python-test",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceExtensions(".py"),
-        queries = {
-            "imports": aspect.AstQuery(
-                grammar = "python",
-                filter = "*.py",
-                query = """
-                    (import_statement
-                        name: (dotted_name (identifier) @module))
-                """,
-            ),
-        },
-    ),
-    declare = declare,
+python_test = orion.language(
+    name = "python_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "py_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"py": orion.match.extensions(".py")},
+    extract = {
+        "imports": orion.extract.ast(
+            "python",
+            """
+                (import_statement
+                    name: (dotted_name (identifier) @module))
+            """,
+            filter = "*.py",
+        ),
+    },
+    generate = _generate,
 )

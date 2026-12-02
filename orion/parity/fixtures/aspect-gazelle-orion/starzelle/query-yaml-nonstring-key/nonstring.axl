@@ -1,37 +1,30 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-})
+"""An `x_lib` per `.yaml` file, with `config_keys` listing the keys of its `config` mapping, which need not be strings."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = aspect.SourceExtensions(".yaml"),
-        queries = {
-            # Returns the nested mapping, which has a non-string (integer) key.
-            # Converting it must not crash the gazelle run.
-            "cfg": aspect.YamlQuery(
-                filter = "*.yaml",
-                query = ".config",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
 
-def declare(ctx):
-    for file in ctx.sources:
-        # The query result is a list with the matched mapping. Its keys are the
-        # (originally non-string) YAML keys, stringified by the conversion.
-        config = file.query_results["cfg"][0]
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.yaml:
+        doc = src.extracted.doc.value
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "x_lib",
+            "x_lib",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "config_keys": sorted(config.keys()),
+                "srcs": [src.path],
+                "config_keys": sorted(doc["config"].keys()),
             },
         )
 
-aspect.orion_extension(
-    id = "yaml-nonstring-key-test",
-    prepare = prepare,
-    declare = declare,
+yaml_nonstring_key_test = orion.language(
+    name = "yaml_nonstring_key_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"yaml": orion.match.extensions(".yaml")},
+    extract = {"doc": orion.extract.yaml_document(filter = "*.yaml")},
+    generate = _generate,
 )

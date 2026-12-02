@@ -1,50 +1,41 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` named `a` whose `deps` mix fixed labels with imports nothing provides, and an `x_lib` named `b`."""
 
-def declare(ctx):
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    src = "%s:x_lib" % ctx.rel
     ctx.targets.add(
-        name = "a",
-        kind = "x_lib",
+        "x_lib",
+        "a",
         attrs = {
             "deps": [
                 "@predefined//:value1",
-                aspect.Import(
-                    id = "b",
-                    provider = "x",
-                    src = "%s:x_lib" % ctx.rel,
-                ),
+                orion.Import("x", "b", src = src),
                 "@predefined//:value2",
-                aspect.Import(
-                    id = "o",
-                    provider = "x",
-                    optional = True,
-                ),
+                orion.Import("x", "o", optional = True),
                 "@predefined//:value3",
-                aspect.Import(
-                    id = ".c",
-                    provider = "x",
-                    src = "%s:x_lib" % ctx.rel,
-                ),
+                orion.Import("x", ".c", src = src),
                 "@predefined//:value4",
-                aspect.Import(
-                    id = "d",
-                    provider = "x",
-                ),
+                orion.Import("x", "d"),
             ],
         },
     )
-    ctx.targets.add(
-        name = "b",
-        kind = "x_lib",
-        symbols = [aspect.Symbol(
-            id = ctx.rel + ".c",
-            provider = "x",
-        )],
-    )
+    ctx.targets.add("x_lib", "b", provides = [orion.Symbol("x", ctx.rel + ".c")])
 
-aspect.orion_extension(
-    id = "imports-missing",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+imports_missing = orion.language(
+    name = "imports_missing",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            resolve = ["deps"],
+        ),
+    ],
+    generate = _generate,
+    resolve = _resolve,
 )

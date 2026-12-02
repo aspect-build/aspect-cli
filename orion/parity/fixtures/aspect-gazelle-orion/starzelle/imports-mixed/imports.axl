@@ -1,36 +1,26 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` named `a` depending on a fixed label and on the `x_lib` named `b`, which provides `b`."""
 
-def declare(ctx):
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+def _generate(ctx: orion.GenerateContext) -> None:
     ctx.targets.add(
-        name = "a",
-        kind = "x_lib",
+        "x_lib",
+        "a",
         attrs = {
             "foo": "bar",
-            "deps": [
-                aspect.Import(
-                    id = "b",
-                    provider = "x",
-                ),
-                "@predefined//:value",
-            ],
+            "deps": [orion.Import("x", "b"), "@predefined//:value"],
         },
     )
-    ctx.targets.add(
-        name = "b",
-        kind = "x_lib",
-        attrs = {
-            "foo": "baz",
-        },
-        symbols = [aspect.Symbol(
-            id = "b",
-            provider = "x",
-        )],
-    )
+    ctx.targets.add("x_lib", "b", attrs = {"foo": "baz"}, provides = [orion.Symbol("x", "b")])
 
-aspect.orion_extension(
-    id = "mixed-import-and-values-test",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+mixed_import_and_values_test = orion.language(
+    name = "mixed_import_and_values_test",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    generate = _generate,
+    resolve = _resolve,
 )

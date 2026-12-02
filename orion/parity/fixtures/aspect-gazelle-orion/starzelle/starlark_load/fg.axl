@@ -1,10 +1,12 @@
-# TODO: tests should be relative to the test WORKSPACE, currently they are relative to the real WORKSPACE
+"""An `all-files` filegroup of each directory's files with an extension, from callbacks of files it loads."""
 
-load("//tests/starzelle/starlark_load/utils:declare.axl", "declare_targets")
-load("//tests/starzelle/starlark_load/utils:prepare.axl", "prepare")
+load("@orion//orion.axl", "orion")
+load("utils/declare.axl", "generate")
+load("utils/prepare.axl", "sources")
 
-aspect.orion_extension(
-    id = "fgs",
-    prepare = prepare,
-    declare = declare_targets,
+fgs = orion.language(
+    name = "fgs",
+    api = 0,
+    sources = sources,
+    generate = generate,
 )

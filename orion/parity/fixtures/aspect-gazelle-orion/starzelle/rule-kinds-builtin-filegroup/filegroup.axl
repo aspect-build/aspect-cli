@@ -1,27 +1,15 @@
-# Generates a `filegroup` rule without registering "filegroup" via
-# aspect.gazelle_rule_kind(). `filegroup` is a generic bazel kind known
-# to gazelle (rule.GenericKinds) so the extension is allowed to emit it
-# directly.
+"""An `all-files` filegroup of each directory's `.txt` files, using the core's generic `filegroup` kind."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".txt")],
-    )
+load("@orion//orion.axl", "orion")
 
-def declare(ctx):
-    if not ctx.sources:
-        return
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = [s.path for s in ctx.sources.txt]
+    if srcs:
+        ctx.targets.add("filegroup", "all-files", attrs = {"srcs": srcs})
 
-    ctx.targets.add(
-        name = "all-files",
-        kind = "filegroup",
-        attrs = {
-            "srcs": [s.path for s in ctx.sources],
-        },
-    )
-
-aspect.orion_extension(
-    id = "fg-builtin",
-    prepare = prepare,
-    declare = declare,
+fg_builtin = orion.language(
+    name = "fg_builtin",
+    api = 0,
+    sources = {"txt": orion.match.extensions(".txt")},
+    generate = _generate,
 )

@@ -1,25 +1,26 @@
-aspect.gazelle_rule_kind("mark_target", {
-    "From": "@is-local-test//:rules.bzl",
-})
+"""A `mark_target` where the `mark` directive is true: `local-mark` where the directory's own BUILD file sets it, `inherited-mark` below."""
 
-MARK = "mark"
+load("@orion//orion.axl", "orion")
 
-# is_local distinguishes a directive set in THIS directory's BUILD file from the
-# same directive inherited from an ancestor. The property VALUE is identical in
-# both (inheritance), so only is_local can tell them apart.
-def declare(ctx):
-    if not ctx.properties[MARK]:
+_MARK = "mark"
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    """Records whether this directory's own BUILD file sets the directive."""
+    ctx.data["mark_is_local"] = bool([d for d in ctx.directives if d.key == _MARK])
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if not getattr(ctx.config, _MARK):
         return
-
-    if ctx.properties.is_local(MARK):
-        ctx.targets.add(name = "local-mark", kind = "mark_target")
+    if ctx.data["mark_is_local"]:
+        ctx.targets.add("mark_target", "local-mark", attrs = {})
     else:
-        ctx.targets.add(name = "inherited-mark", kind = "mark_target")
+        ctx.targets.add("mark_target", "inherited-mark", attrs = {})
 
-aspect.orion_extension(
-    id = "is-local",
-    properties = {
-        MARK: aspect.Property(type = "bool", default = False),
-    },
-    declare = declare,
+is_local = orion.language(
+    name = "is_local",
+    api = 0,
+    kinds = [orion.kind(name = "mark_target", loaded_from = "@is-local-test//:rules.bzl")],
+    directives = {_MARK: orion.directive.bool(gazelle_prefix = True)},
+    configure = _configure,
+    generate = _generate,
 )

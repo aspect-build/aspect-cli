@@ -1,36 +1,40 @@
-aspect.gazelle_rule_kind("rust_library", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""A `rust_library` per `.rs` file, tagged with each function that returns `!`."""
 
-def declare(ctx):
-    for file in ctx.sources:
-        never_fns = [r.captures["name"] for r in file.query_results["never_fns"]]
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.rs:
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "rust_library",
+            "rust_library",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "tags": ["diverges-{}".format(fn) for fn in never_fns],
+                "srcs": [src.path],
+                "tags": ["diverges-{}".format(m.captures["name"][0].text) for m in src.extracted.never_fns],
             },
         )
 
-aspect.orion_extension(
-    id = "rust-never-test",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceExtensions(".rs"),
-        queries = {
-            "never_fns": aspect.AstQuery(
-                grammar = "rust",
-                filter = "*.rs",
-                query = """
-                    (function_item
-                        name: (identifier) @name
-                        return_type: (never_type))
-                """,
-            ),
-        },
-    ),
-    declare = declare,
+rust_never_test = orion.language(
+    name = "rust_never_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "rust_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"rs": orion.match.extensions(".rs")},
+    extract = {
+        "never_fns": orion.extract.ast(
+            "rust",
+            """
+                (function_item
+                    name: (identifier) @name
+                    return_type: (never_type))
+            """,
+            filter = "*.rs",
+        ),
+    },
+    generate = _generate,
 )

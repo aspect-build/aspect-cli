@@ -1,6 +1,9 @@
-aspect.orion_extension(
-    id = "bad-sourceglob-no-include-test",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceGlobs(exclude = ["**/*.spec.js"]),
-    ),
+"""Claims sources with exclude globs and no include glob, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_sourceglob_no_include_test = orion.language(
+    name = "bad_sourceglob_no_include_test",
+    api = 0,
+    sources = {"srcs": orion.match.globs(exclude = ["**/*.spec.js"])},
 )

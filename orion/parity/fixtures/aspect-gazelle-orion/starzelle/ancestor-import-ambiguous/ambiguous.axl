@@ -1,44 +1,26 @@
-aspect.gazelle_rule_kind("provider_a", {
-    "From": "@ambiguous-test//:rules.bzl",
-})
+"""Two rules providing `config` and a `amb_consumer` importing the nearest `config` up the tree."""
 
-aspect.gazelle_rule_kind("provider_b", {
-    "From": "@ambiguous-test//:rules.bzl",
-})
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-aspect.gazelle_rule_kind("amb_consumer", {
-    "From": "@ambiguous-test//:rules.bzl",
-    "ResolveAttrs": ["cfg"],
-})
+_PROVIDER = "amb-test"
 
-PROVIDER = "amb-test"
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("provider_a", "provider_a", attrs = {}, provides = [orion.Symbol(_PROVIDER, "config")])
+    ctx.targets.add("provider_b", "provider_b", attrs = {}, provides = [orion.Symbol(_PROVIDER, "config")])
+    ctx.targets.add("amb_consumer", "consumer", attrs = {"cfg": orion.Import(_PROVIDER, "config", ancestor = True)})
 
-def declare(ctx):
-    # Two rules in the same package both register the same Symbol id; the
-    # ancestor lookup at this level should detect ambiguity and error.
-    ctx.targets.add(
-        name = "provider_a",
-        kind = "provider_a",
-        symbols = [aspect.Symbol(id = "config", provider = PROVIDER)],
-    )
-    ctx.targets.add(
-        name = "provider_b",
-        kind = "provider_b",
-        symbols = [aspect.Symbol(id = "config", provider = PROVIDER)],
-    )
-    ctx.targets.add(
-        name = "consumer",
-        kind = "amb_consumer",
-        attrs = {
-            "cfg": aspect.Import(
-                id = "config",
-                provider = PROVIDER,
-                ancestor = True,
-            ),
-        },
-    )
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
 
-aspect.orion_extension(
-    id = "ambiguous",
-    declare = declare,
+ambiguous = orion.language(
+    name = "ambiguous",
+    api = 0,
+    kinds = [
+        orion.kind(name = "provider_a", loaded_from = "@ambiguous-test//:rules.bzl"),
+        orion.kind(name = "provider_b", loaded_from = "@ambiguous-test//:rules.bzl"),
+        orion.kind(name = "amb_consumer", loaded_from = "@ambiguous-test//:rules.bzl", resolve = ["cfg"]),
+    ],
+    generate = _generate,
+    resolve = _resolve,
 )

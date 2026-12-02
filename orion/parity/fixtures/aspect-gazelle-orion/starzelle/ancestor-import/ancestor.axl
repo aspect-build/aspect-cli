@@ -1,78 +1,50 @@
-aspect.gazelle_rule_kind("cfg_provider", {
-    "From": "@ancestor-test//:rules.bzl",
-})
+"""A `cfg_provider` where `.cfg` files are, a `self_rule` where `.self` files are, and a `cfg_consumer` in every directory, each importing the nearest `config` up the tree."""
 
-aspect.gazelle_rule_kind("cfg_consumer", {
-    "From": "@ancestor-test//:rules.bzl",
-    "ResolveAttrs": ["cfg", "missing"],
-})
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-# A rule that provides AND imports the same Symbol id; exercises self-import
-# filtering during ancestor walk.
-aspect.gazelle_rule_kind("self_rule", {
-    "From": "@ancestor-test//:rules.bzl",
-    "ResolveAttrs": ["self_cfg"],
-})
+_PROVIDER = "cfg-test"
 
-PROVIDER = "cfg-test"
-
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = {
-            "default": [aspect.SourceExtensions(".cfg")],
-            "self": [aspect.SourceExtensions(".self")],
-        },
-    )
-
-def declare(ctx):
-    if len(ctx.sources.default) > 0:
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.sources.default:
         ctx.targets.add(
-            name = "config",
-            kind = "cfg_provider",
-            symbols = [aspect.Symbol(
-                id = path.join(ctx.rel, "config"),
-                provider = PROVIDER,
-            )],
+            "cfg_provider",
+            "config",
+            attrs = {},
+            provides = [orion.Symbol(_PROVIDER, paths.join(ctx.rel, "config"))],
         )
-
-    if len(ctx.sources.self) > 0:
+    if ctx.sources.self:
         ctx.targets.add(
-            name = "self_rule",
-            kind = "self_rule",
-            symbols = [aspect.Symbol(
-                id = path.join(ctx.rel, "self_id"),
-                provider = PROVIDER,
-            )],
-            attrs = {
-                "self_cfg": aspect.Import(
-                    id = "self_id",
-                    provider = PROVIDER,
-                    ancestor = True,
-                    optional = True,
-                ),
-            },
+            "self_rule",
+            "self_rule",
+            attrs = {"self_cfg": orion.Import(_PROVIDER, "self_id", ancestor = True, optional = True)},
+            provides = [orion.Symbol(_PROVIDER, paths.join(ctx.rel, "self_id"))],
         )
-
     ctx.targets.add(
-        name = "consumer",
-        kind = "cfg_consumer",
+        "cfg_consumer",
+        "consumer",
         attrs = {
-            "cfg": aspect.Import(
-                id = "config",
-                provider = PROVIDER,
-                ancestor = True,
-            ),
-            "missing": aspect.Import(
-                id = "no-such-symbol",
-                provider = PROVIDER,
-                ancestor = True,
-                optional = True,
-            ),
+            "cfg": orion.Import(_PROVIDER, "config", ancestor = True),
+            "missing": orion.Import(_PROVIDER, "no-such-symbol", ancestor = True, optional = True),
         },
     )
 
-aspect.orion_extension(
-    id = "ancestor-import",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+orion_language = orion.language(
+    name = "orion",
+    api = 0,
+    kinds = [
+        orion.kind(name = "cfg_provider", loaded_from = "@ancestor-test//:rules.bzl"),
+        orion.kind(name = "cfg_consumer", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["cfg", "missing"]),
+        orion.kind(name = "self_rule", loaded_from = "@ancestor-test//:rules.bzl", resolve = ["self_cfg"]),
+    ],
+    sources = {
+        "default": orion.match.extensions(".cfg"),
+        "self": orion.match.extensions(".self"),
+    },
+    generate = _generate,
+    resolve = _resolve,
 )

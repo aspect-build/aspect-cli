@@ -1,6 +1,9 @@
-aspect.orion_extension(
-    id = "bad_prepareresult-bool",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceGlobs(True, 3, [4]),
-    ),
+"""A language whose source matcher takes values that are not glob strings, which fails when the extension loads."""
+
+load("@orion//orion.axl", "orion")
+
+bad_prepareresult_bool = orion.language(
+    name = "bad_prepareresult_bool",
+    api = 0,
+    sources = {"default": orion.match.globs(True, 3, [4])},
 )

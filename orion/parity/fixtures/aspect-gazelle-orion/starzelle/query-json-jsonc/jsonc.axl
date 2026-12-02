@@ -1,29 +1,22 @@
-# Demonstrates JSONC tolerance of the JSON query engine: line/block comments and
-# trailing commas are accepted (config.json), and empty/unparseable files are
-# skipped gracefully instead of aborting the whole run (empty.json, broken.json).
-aspect.gazelle_rule_kind("cfg", {
-    "From": "@jsonc-test//:rules.bzl",
-})
+"""A `cfg` per `.json` file, tagged with its `name` field; the files may hold comments and trailing commas, and one that is empty or does not parse gets no tags."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = aspect.SourceExtensions(".json"),
-        queries = {
-            "name": aspect.JsonQuery(filter = "*.json", query = ".name?"),
-        },
-    )
+load("@orion//orion.axl", "orion")
 
-def declare(ctx):
-    for f in ctx.sources:
-        names = f.query_results["name"]
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.json:
+        doc = src.extracted.doc.value
+        name = doc.get("name") if type(doc) == "dict" else None
         ctx.targets.add(
-            name = f.path[:f.path.rindex(".")],
-            kind = "cfg",
-            attrs = {"tags": names if len(names) > 0 else None},
+            "cfg",
+            src.path[:src.path.rindex(".")],
+            attrs = {"tags": [name] if name != None else None},
         )
 
-aspect.orion_extension(
-    id = "jsonc",
-    prepare = prepare,
-    declare = declare,
+jsonc = orion.language(
+    name = "jsonc",
+    api = 0,
+    kinds = [orion.kind(name = "cfg", loaded_from = "@jsonc-test//:rules.bzl")],
+    sources = {"json": orion.match.extensions(".json")},
+    extract = {"doc": orion.extract.jsonc(filter = "*.json")},
+    generate = _generate,
 )

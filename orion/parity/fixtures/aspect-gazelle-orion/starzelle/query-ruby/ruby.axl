@@ -1,39 +1,42 @@
-aspect.gazelle_rule_kind("rb_library", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""An `rb_library` per `.rb` file, with a `@bundle` dependency for each gem it requires."""
 
-def declare(ctx):
-    for file in ctx.sources:
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.rb:
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "rb_library",
+            "rb_library",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "deps": ["@bundle//:{}".format(i.captures["module"].strip("'")) for i in file.query_results["imports"]],
+                "srcs": [src.path],
+                "deps": ["@bundle//:{}".format(m.captures["module"][0].text.strip("'")) for m in src.extracted.imports],
             },
         )
 
-aspect.orion_extension(
-    id = "ruby-test",
-    prepare = lambda _: aspect.PrepareResult(
-        # All source files to be processed
-        sources = aspect.SourceExtensions(".rb"),
-        queries = {
-            # A query treated as an array of results
-            "imports": aspect.AstQuery(
-                grammar = "ruby",
-                filter = "*.rb",
-                query = """
-                    (call
-                        method: (identifier) @method
-                        arguments: (argument_list (string) @module)
-                        (#eq? @method "require")
-                    )
-                """,
-            ),
-        },
-    ),
-    declare = declare,
+ruby_test = orion.language(
+    name = "ruby_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "rb_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"rb": orion.match.extensions(".rb")},
+    extract = {
+        "imports": orion.extract.ast(
+            "ruby",
+            """
+                (call
+                    method: (identifier) @method
+                    arguments: (argument_list (string) @module)
+                    (#eq? @method "require")
+                )
+            """,
+            filter = "*.rb",
+        ),
+    },
+    generate = _generate,
 )

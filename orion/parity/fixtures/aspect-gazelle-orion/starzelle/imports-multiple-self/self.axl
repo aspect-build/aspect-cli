@@ -1,42 +1,27 @@
-aspect.gazelle_rule_kind("widget_library", {
-    "From": "@multiple-self-test//:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""A `widget_library` where `.widget` files are, providing `widget` and depending on every provider of it."""
 
-PROVIDER = "demo"
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".widget")],
-    )
+_PROVIDER = "demo"
 
-# The only target providing the "widget" Symbol is the same target that imports
-# it. A multiple=True import whose matches are all self-imports resolves to
-# nothing - the self-reference is dropped and no error is raised, mirroring a
-# non-multiple import that only matches self (rather than erroring as an
-# unknown dependency).
-def declare(ctx):
-    if ctx.sources:
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.sources.widget:
         ctx.targets.add(
-            name = "widget",
-            kind = "widget_library",
-            symbols = [aspect.Symbol(
-                id = "widget",
-                provider = PROVIDER,
-            )],
-            attrs = {
-                "deps": [
-                    aspect.Import(
-                        id = "widget",
-                        provider = PROVIDER,
-                        multiple = True,
-                    ),
-                ],
-            },
+            "widget_library",
+            "widget",
+            attrs = {"deps": [orion.Import(_PROVIDER, "widget", multiple = True)]},
+            provides = [orion.Symbol(_PROVIDER, "widget")],
         )
 
-aspect.orion_extension(
-    id = "multiple-self",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_self = orion.language(
+    name = "multiple_self",
+    api = 0,
+    kinds = [orion.kind(name = "widget_library", loaded_from = "@multiple-self-test//:rules.bzl", resolve = ["deps"])],
+    sources = {"widget": orion.match.extensions(".widget")},
+    generate = _generate,
+    resolve = _resolve,
 )

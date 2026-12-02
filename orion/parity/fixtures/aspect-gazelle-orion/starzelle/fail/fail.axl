@@ -1,6 +1,13 @@
-aspect.orion_extension(
-    id = "errors",
-    prepare = lambda _: fail("no prepare for you!"),
-    analyze = lambda _: None,
-    declare = lambda _: None,
+"""A language whose `configure` fails the run."""
+
+load("@orion//orion.axl", "orion")
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    fail("no prepare for you!")
+
+errors = orion.language(
+    name = "errors",
+    api = 0,
+    configure = _configure,
+    generate = lambda ctx: None,
 )

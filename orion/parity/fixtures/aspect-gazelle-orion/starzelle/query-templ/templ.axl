@@ -1,35 +1,32 @@
-aspect.gazelle_rule_kind("templ_library", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""A `templ_library` per `.templ` file, tagged with each Go package it imports, read with the `go` grammar."""
 
-def declare(ctx):
-    for file in ctx.sources:
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.templ:
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "templ_library",
+            "templ_library",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                # This ought to be aspect.Import's appearing in a deps attribute, but we haven't wired up the go language here
-                # As a first step, just prove that we parsed the import statement properly and tree-sitter is working.
-                "tags": ["imports-{}".format(i.captures["import_path"].strip("\"")) for i in file.query_results["imports"]],
+                "srcs": [src.path],
+                "tags": ["imports-{}".format(m.captures["import_path"][0].text.strip("\"")) for m in src.extracted.imports],
             },
         )
 
-aspect.orion_extension(
-    id = "templ-test",
-    prepare = lambda _: aspect.PrepareResult(
-        # All source files to be processed
-        sources = aspect.SourceExtensions(".templ"),
-        queries = {
-            # A query treated as an array of results
-            "imports": aspect.AstQuery(
-                grammar = "go",
-                filter = "*.templ",
-                query = "(import_spec path: (interpreted_string_literal) @import_path)",
-            ),
-        },
-    ),
-    declare = declare,
+templ_test = orion.language(
+    name = "templ_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "templ_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"templ": orion.match.extensions(".templ")},
+    extract = {
+        "imports": orion.extract.ast("go", "(import_spec path: (interpreted_string_literal) @import_path)", filter = "*.templ"),
+    },
+    generate = _generate,
 )

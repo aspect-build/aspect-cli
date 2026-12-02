@@ -1,35 +1,30 @@
-# orion -> js cross-resolution.
-#
-# An orion plugin generates an esbuild bundle for each `*.app` marker. The bundle
-# depends on a TypeScript entrypoint library that is owned by the NATIVE js
-# gazelle extension (a rules_ts ts_project). The dependency is expressed as a
-# "js"-provider Import, which the js extension resolves to its ts_project target
-# in the sibling `src` package.
-aspect.gazelle_rule_kind("esbuild_bundle", {
-    "From": "@aspect_rules_esbuild//esbuild:defs.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""An `esbuild_bundle` per `*.app` marker, depending on the `src` entrypoint that the js language owns."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".app")],
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for f in ctx.sources:
-        if f.path.endswith(".app"):
-            name = f.path[:-len(".app")]
-            ctx.targets.add(
-                name = name,
-                kind = "esbuild_bundle",
-                attrs = {
-                    # Bundle the app entrypoint from the js-managed `src` library.
-                    "deps": [aspect.Import(id = "src/index", provider = "js")],
-                },
-            )
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.app:
+        ctx.targets.add(
+            "esbuild_bundle",
+            src.path.removesuffix(".app"),
+            attrs = {"deps": [orion.Import("js", "src/index")]},
+        )
 
-aspect.orion_extension(
-    id = "esbuild-bundle",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+esbuild_bundle = orion.language(
+    name = "esbuild_bundle",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "esbuild_bundle",
+            loaded_from = "@aspect_rules_esbuild//esbuild:defs.bzl",
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"app": orion.match.extensions(".app")},
+    generate = _generate,
+    resolve = _resolve,
 )

@@ -1,27 +1,17 @@
-aspect.gazelle_rule_kind("widget_library", {
-    "From": "@ancestor-multiple-test//:rules.bzl",
-    "ResolveAttrs": ["srcs"],
-})
+"""A `widget_library` whose import asks for both the nearest provider and every provider, which `orion.Import` refuses."""
 
-# ancestor (nearest single provider) and multiple (collect every provider) are
-# contradictory; constructing such an import is a hard error.
-def declare(ctx):
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
     ctx.targets.add(
-        name = "widget",
-        kind = "widget_library",
-        attrs = {
-            "srcs": [
-                aspect.Import(
-                    id = "widget",
-                    provider = "demo",
-                    ancestor = True,
-                    multiple = True,
-                ),
-            ],
-        },
+        "widget_library",
+        "widget",
+        attrs = {"srcs": [orion.Import("demo", "widget", ancestor = True, multiple = True)]},
     )
 
-aspect.orion_extension(
-    id = "ancestor-multiple",
-    declare = declare,
+ancestor_multiple = orion.language(
+    name = "ancestor_multiple",
+    api = 0,
+    kinds = [orion.kind(name = "widget_library", loaded_from = "@ancestor-multiple-test//:rules.bzl", resolve = ["srcs"])],
+    generate = _generate,
 )

@@ -1,15 +1,14 @@
-aspect.gazelle_rule_kind("noop", {
-    "From": "@data-readonly-test//:rules.bzl",
-})
+"""A `noop` rule per directory, from a `generate` that also writes `ctx.data`, which only `configure` may write, so the run fails."""
 
-# ctx.data may only be written during prepare (the one top-down stage). Writing
-# it from declare is a hard error because generation is bottom-up and the write
-# would never reach descendants.
-def declare(ctx):
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
     ctx.data["late"] = ctx.rel
-    ctx.targets.add(name = "noop", kind = "noop")
+    ctx.targets.add("noop", "noop")
 
-aspect.orion_extension(
-    id = "data-readonly",
-    declare = declare,
+data_readonly = orion.language(
+    name = "data_readonly",
+    api = 0,
+    kinds = [orion.kind(name = "noop", loaded_from = "@data-readonly-test//:rules.bzl")],
+    generate = _generate,
 )

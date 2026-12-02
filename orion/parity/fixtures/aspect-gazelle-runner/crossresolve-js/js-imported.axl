@@ -1,34 +1,22 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-})
+"""An `x_lib` providing the directory's `generated` module to js imports, and a `js_library` of a file the js language should index."""
 
-def declare(ctx):
-    # A rule of a custom kind that generates js provider symbols
-    ctx.targets.add(
-        name = "a",
-        kind = "x_lib",
-        symbols = [
-            aspect.Symbol(
-                id = path.join(ctx.rel, "generated"),
-                provider = "js",
-            ),
-        ],
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
 
-    # A rule type known by the js gazelle plugin which may find the js provider symbols.
-    # The file may not exist on disk, maybe its generated elsewhere, but the js gazelle plugin
-    # should understand that it is a js_library target with files that can be imported.
-    ctx.targets.add(
-        name = "b",
-        kind = "js_library",
-        attrs = {
-            "srcs": [
-                "file-served-by-js_library.js",
-            ],
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("x_lib", "a", provides = [orion.Symbol("js", paths.join(ctx.rel, "generated"))])
+    ctx.targets.add("js_library", "b", attrs = {"srcs": ["file-served-by-js_library.js"]})
 
-aspect.orion_extension(
-    id = "js-imports-test",
-    declare = declare,
+def _find(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
+    """The `x_lib` rules providing a `js` import, for languages that resolve through other languages' finders."""
+    if imp.lang != "js":
+        return []
+    return [orion.FindResult(f.label) for f in ctx.find("js", imp.imp, provider = "js_imports_test")]
+
+js_imports_test = orion.language(
+    name = "js_imports_test",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
+    generate = _generate,
+    find = _find,
 )

@@ -1,66 +1,52 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` per `.js` file, with `deps` from its `import` statements and, for a file that mentions `console` or `require`, `tags` naming its identifiers."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [
-            aspect.SourceExtensions(".js"),
-        ],
-        queries = {
-            # Substring gate: only a.js contains "import".
-            "imports": aspect.AstQuery(
-                query = "(import_statement (string (string_fragment) @imp))",
-                content_filter = "import",
-                grammar = "typescript",
-                filter = "**/*.js",
-            ),
-            # Regex gate: the `|` metacharacter forces the regex branch of the
-            # content matcher (vs the plain substring fast path). Gates a.js out
-            # and b.js in - the b.js matches surface as a `tags` attr below.
-            "idents": aspect.AstQuery(
-                query = "(identifier) @id",
-                content_filter = "console|require",
-                grammar = "typescript",
-                filter = "**/*.js",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for file in ctx.sources:
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.js:
+        stem = src.path[:src.path.rindex(".")]
         attrs = {
-            "srcs": [file.path],
-            "deps": [
-                aspect.Import(
-                    id = i.captures["imp"],
-                    provider = "x",
-                    src = file.path,
-                )
-                for i in file.query_results["imports"]
-            ],
+            "srcs": [src.path],
+            "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports or []],
         }
-
-        # Identifiers from the regex-gated query; only present for files whose
-        # content matched the `console|require` pattern (b.js).
-        idents = [m.captures["id"] for m in file.query_results["idents"]]
-        if idents:
-            attrs["tags"] = idents
-
+        if src.extracted.idents_gate:
+            idents = [m.captures["id"][0].text for m in src.extracted.idents or []]
+            if idents:
+                attrs["tags"] = idents
         ctx.targets.add(
-            name = path.base(file.path[:file.path.rindex(".")]) + "_lib",
-            kind = "x_lib",
+            "x_lib",
+            paths.base(stem) + "_lib",
             attrs = attrs,
-            symbols = [aspect.Symbol(
-                id = file.path[:file.path.rindex(".")],
-                provider = "x",
-            )],
+            provides = [orion.Symbol("x", stem)],
         )
 
-aspect.orion_extension(
-    id = "content-filter-test",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+content_filter_test = orion.language(
+    name = "content_filter_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"js": orion.match.extensions(".js")},
+    extract = {
+        "imports": orion.extract.ast(
+            "typescript",
+            "(import_statement (string (string_fragment) @imp))",
+            filter = "**/*.js",
+            prefilter = "import",
+        ),
+        "idents_gate": orion.extract.regex("console|require", filter = "**/*.js"),
+        "idents": orion.extract.ast("typescript", "(identifier) @id", filter = "**/*.js"),
+    },
+    generate = _generate,
+    resolve = _resolve,
 )

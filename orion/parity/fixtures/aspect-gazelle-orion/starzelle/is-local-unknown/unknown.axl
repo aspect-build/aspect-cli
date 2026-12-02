@@ -1,11 +1,12 @@
-# ctx.properties.is_local() queries whether a property was set by a directive in
-# this directory's own BUILD file. Asking about a property the plugin never
-# declared is a hard error rather than silently returning False.
-def prepare(ctx):
-    ctx.properties.is_local("no-such-property")
-    return aspect.PrepareResult(sources = [])
+"""Nothing: reading the value of a directive the language does not declare fails the run."""
 
-aspect.orion_extension(
-    id = "is-local-unknown",
-    prepare = prepare,
+load("@orion//orion.axl", "orion")
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    getattr(ctx.config, "no-such-property")
+
+is_local_unknown = orion.language(
+    name = "is_local_unknown",
+    api = 0,
+    configure = _configure,
 )

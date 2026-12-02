@@ -1,27 +1,18 @@
-aspect.gazelle_rule_kind("collect_all", {
-    "From": "@multiple-missing-test//:rules.bzl",
-    "ResolveAttrs": ["srcs"],
-})
+"""A `collect_all` of every provider of `no-such-symbol`, which nothing provides."""
 
-PROVIDER = "demo"
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    # A non-optional multiple import that resolves to zero targets is still an error.
-    ctx.targets.add(
-        name = "all-widgets",
-        kind = "collect_all",
-        attrs = {
-            "srcs": [
-                aspect.Import(
-                    id = "no-such-symbol",
-                    provider = PROVIDER,
-                    multiple = True,
-                ),
-            ],
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("collect_all", "all-widgets", attrs = {"srcs": [orion.Import("demo", "no-such-symbol", multiple = True)]})
 
-aspect.orion_extension(
-    id = "multiple-missing",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_missing = orion.language(
+    name = "multiple_missing",
+    api = 0,
+    kinds = [orion.kind(name = "collect_all", loaded_from = "@multiple-missing-test//:rules.bzl", resolve = ["srcs"])],
+    generate = _generate,
+    resolve = _resolve,
 )

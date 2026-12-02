@@ -1,49 +1,27 @@
-aspect.gazelle_rule_kind("widget_library", {
-    "From": "@multiple-resolve-test//:rules.bzl",
-})
+"""A `widget_library` providing `widget` where `.widget` files are, and at the root a `collect_all` of every widget."""
 
-aspect.gazelle_rule_kind("collect_all", {
-    "From": "@multiple-resolve-test//:rules.bzl",
-    "ResolveAttrs": ["srcs"],
-})
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-PROVIDER = "demo"
+_PROVIDER = "demo"
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".widget")],
-    )
-
-# A gazelle "resolve" override applies before collection: it replaces the
-# entire multiple=True collection with the single overridden label.
-def declare(ctx):
-    if ctx.sources:
-        ctx.targets.add(
-            name = "widget",
-            kind = "widget_library",
-            symbols = [aspect.Symbol(
-                id = "widget",
-                provider = PROVIDER,
-            )],
-        )
-
+def _generate(ctx: orion.GenerateContext) -> None:
+    if ctx.sources.widget:
+        ctx.targets.add("widget_library", "widget", attrs = {}, provides = [orion.Symbol(_PROVIDER, "widget")])
     if ctx.rel == "":
-        ctx.targets.add(
-            name = "all-widgets",
-            kind = "collect_all",
-            attrs = {
-                "srcs": [
-                    aspect.Import(
-                        id = "widget",
-                        provider = PROVIDER,
-                        multiple = True,
-                    ),
-                ],
-            },
-        )
+        ctx.targets.add("collect_all", "all-widgets", attrs = {"srcs": [orion.Import(_PROVIDER, "widget", multiple = True)]})
 
-aspect.orion_extension(
-    id = "multiple-resolve",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+orion_language = orion.language(
+    name = "orion",
+    api = 0,
+    kinds = [
+        orion.kind(name = "widget_library", loaded_from = "@multiple-resolve-test//:rules.bzl"),
+        orion.kind(name = "collect_all", loaded_from = "@multiple-resolve-test//:rules.bzl", resolve = ["srcs"]),
+    ],
+    sources = {"widget": orion.match.extensions(".widget")},
+    generate = _generate,
+    resolve = _resolve,
 )

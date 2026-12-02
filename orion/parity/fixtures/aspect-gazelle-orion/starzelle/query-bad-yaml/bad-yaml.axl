@@ -1,13 +1,10 @@
-aspect.orion_extension(
-    id = "bad-yaml-test",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = [
-            aspect.SourceExtensions(".yaml"),
-        ],
-        queries = {
-            "x": aspect.YamlQuery(
-                query = "(.a",
-            ),
-        },
-    ),
+"""Queries each `.yaml` file with a malformed yq query, so the extension fails to load."""
+
+load("@orion//orion.axl", "orion")
+
+bad_yaml_test = orion.language(
+    name = "bad_yaml_test",
+    api = 0,
+    sources = {"yaml": orion.match.extensions(".yaml")},
+    extract = {"x": orion.extract.yaml("(.a")},
 )

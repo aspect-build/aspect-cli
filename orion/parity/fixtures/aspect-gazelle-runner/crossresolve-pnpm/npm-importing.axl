@@ -1,24 +1,18 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` named `a` depending on the `jquery` npm package."""
 
-def declare(ctx):
-    # A rule of a custom kind that generates js provider symbols
-    ctx.targets.add(
-        name = "a",
-        kind = "x_lib",
-        attrs = {
-            "deps": [
-                aspect.Import(
-                    id = "jquery",
-                    provider = "js",
-                ),
-            ],
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-aspect.orion_extension(
-    id = "npm-imports-test",
-    declare = declare,
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("x_lib", "a", attrs = {"deps": [orion.Import("js", "jquery")]})
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+npm_imports_test = orion.language(
+    name = "npm_imports_test",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    generate = _generate,
+    resolve = _resolve,
 )

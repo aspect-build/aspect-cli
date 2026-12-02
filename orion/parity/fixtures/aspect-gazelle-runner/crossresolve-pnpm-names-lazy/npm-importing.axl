@@ -1,66 +1,45 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` per `package.json`, importable by the package's name, depending on its `workspace:*` dependencies by name and on the `typescript` npm package."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [
-            aspect.SourceFiles("package.json"),
-        ],
-        queries = {
-            "package_name": aspect.JsonQuery(
-                filter = "package.json",
-                query = """.name""",
-            ),
-            "dependencies": aspect.JsonQuery(
-                filter = "package.json",
-                query = """.dependencies""",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-def declare_targets(ctx):
-    if not ctx.sources:
+LANG = "pkg-aligning-deps"
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    if not ctx.sources.package_json:
         return
-
-    package_name = ctx.sources[0].query_results["package_name"]
-    dependencies = ctx.sources[0].query_results["dependencies"]
-
-    # A rule of a custom kind that generates js provider symbols
+    doc = ctx.sources.package_json[0].extracted.package_json.value or {}
+    name = doc.get("name")
+    dependencies = doc.get("dependencies") or {}
+    workspace = [dep for dep, version in dependencies.items() if version.startswith("workspace:*")]
     ctx.targets.add(
-        name = "i",
-        kind = "x_lib",
+        "x_lib",
+        "i",
         attrs = {
-            "deps": [
-                # Imports identified by name, not standard paths.
-                # These names align with pnpm workspace:* specifiers
-                # which allows them to be resolved even in lazy mode.
-                aspect.Import(
-                    id = dep,
-                    provider = "pkg-aligning-deps",
-                    src = "%s:a" % ctx.rel,
-                )
-                for dep, version in dependencies[0].items()
-                if version.startswith("workspace:*")
-            ] + [
-                # A dependency on an npm package (provider=js)
-                aspect.Import(
-                    id = "typescript",
-                    provider = "js",
-                ),
-            ],
+            "deps": [orion.Import(LANG, dep, src = "%s:a" % ctx.rel) for dep in workspace] + [orion.Import("js", "typescript")],
         },
-
-        # The target can be imported by package name
-        symbols = [aspect.Symbol(
-            id = package_name[0],
-            provider = "pkg-aligning-deps",
-        )] if package_name else [],
+        provides = [orion.Symbol(LANG, name)] if name != None else [],
     )
 
-aspect.orion_extension(
-    id = "pkg-aligning-deps",
-    prepare = prepare,
-    declare = declare_targets,
+def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> orion.Indexed | None:
+    """An existing `x_lib` of a directory that is only indexed, importable by its `package.json` name."""
+    if rule.kind != "x_lib":
+        return None
+    result = ctx.extract("package_json", paths.join(ctx.rel, "package.json"))
+    name = (result.value or {}).get("name") if result != None else None
+    return orion.Indexed(imports = [orion.ImportSpec(LANG, name)] if name != None else [])
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+pkg_aligning_deps = orion.language(
+    name = "pkg_aligning_deps",
+    api = 0,
+    kinds = [orion.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl", resolve = ["deps"])],
+    sources = {"package_json": orion.match.files("package.json")},
+    extract = {"package_json": orion.extract.jsonc(filter = "package.json")},
+    generate = _generate,
+    imports = _imports,
+    resolve = _resolve,
 )

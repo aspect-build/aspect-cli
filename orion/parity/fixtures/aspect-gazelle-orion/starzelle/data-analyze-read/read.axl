@@ -1,50 +1,38 @@
-aspect.gazelle_rule_kind("probe_lib", {
-    "From": "@data-analyze-read-test//:rules.bzl",
-})
+"""A `probe_lib` that provides the symbol id `configure` stores in `ctx.data`, and a `probe_consumer` that imports it, at the root."""
 
-aspect.gazelle_rule_kind("probe_consumer", {
-    "From": "@data-analyze-read-test//:rules.bzl",
-    "ResolveAttrs": ["dep"],
-})
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-PROVIDER = "probe"
+_PROVIDER = "probe"
 
-# ctx.data is readable (not just writable) in the analyze stage. prepare writes a
-# value top-down; analyze reads it back and uses it to scope a Symbol id.
-def prepare(ctx):
+def _configure(ctx: orion.ConfigureContext) -> None:
     if ctx.rel == "":
         ctx.data["symbol_id"] = "analyzed-symbol"
 
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".probe")],
-    )
-
-def analyze(ctx):
-    # Read ctx.data during analyze and register a symbol under the inherited id.
-    ctx.add_symbol(
-        id = ctx.data["symbol_id"],
-        provider_type = PROVIDER,
-        label = aspect.Label(name = "lib"),
-    )
-
-def declare(ctx):
+def _generate(ctx: orion.GenerateContext) -> None:
+    for _ in ctx.sources.probe:
+        ctx.targets.provide("lib", [orion.Symbol(_PROVIDER, ctx.data["symbol_id"])])
     if ctx.rel != "":
         return
-
-    ctx.targets.add(name = "lib", kind = "probe_lib")
-
-    # Resolves only if analyze read the right id from ctx.data.
+    ctx.targets.add("probe_lib", "lib")
     ctx.targets.add(
-        name = "consumer",
-        kind = "probe_consumer",
-        attrs = {
-            "dep": aspect.Import(id = "analyzed-symbol", provider = PROVIDER),
-        },
+        "probe_consumer",
+        "consumer",
+        attrs = {"dep": orion.Import(_PROVIDER, "analyzed-symbol")},
     )
 
-aspect.orion_extension(
-    id = "data-analyze-read",
-    prepare = prepare,
-    analyze = analyze,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+data_analyze_read = orion.language(
+    name = "data_analyze_read",
+    api = 0,
+    kinds = [
+        orion.kind(name = "probe_lib", loaded_from = "@data-analyze-read-test//:rules.bzl"),
+        orion.kind(name = "probe_consumer", loaded_from = "@data-analyze-read-test//:rules.bzl", resolve = ["dep"]),
+    ],
+    sources = {"probe": orion.match.extensions(".probe")},
+    configure = _configure,
+    generate = _generate,
+    resolve = _resolve,
 )

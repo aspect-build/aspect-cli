@@ -1,10 +1,6 @@
-load("//tests/starzelle/starlark_load/utils:identity.axl", "identity")
+"""The source groups: every file with an extension."""
 
-def _prepare(_):
-    return aspect.PrepareResult(
-        sources = identity([
-            aspect.SourceGlobs("**/*.*"),
-        ]),
-    )
+load("@orion//orion.axl", "orion")
+load("./identity.axl", "identity")
 
-prepare = _prepare
+sources = identity({"files": orion.match.globs("**/*.*")})

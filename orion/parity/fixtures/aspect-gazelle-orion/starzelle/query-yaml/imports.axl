@@ -1,53 +1,43 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` per `.yaml` file, with `deps` from its `imports` list and `testonly` from its `testonly` field."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        # All source files to be processed
-        sources = aspect.SourceExtensions(".yaml"),
-        queries = {
-            # A query treated as an array of results
-            "imports": aspect.YamlQuery(
-                filter = "*.yaml",
-                query = ".imports[]?",
-            ),
-            # A query treated as a singleton which may have 0 results
-            "is_test": aspect.YamlQuery(
-                filter = "*.yaml",
-                query = """.testonly?""",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for file in ctx.sources:
+_BOOLS = {"true": True, "false": False}
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.yaml:
+        doc = src.extracted.doc.value
+        doc = doc if type(doc) == "dict" else {}
+        imports = doc.get("imports")
+        stem = src.path.removesuffix(".yaml")
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "x_lib",
+            "x_lib",
+            stem + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "testonly": file.query_results["is_test"][0] if len(file.query_results["is_test"]) else None,
-                "deps": [
-                    aspect.Import(
-                        id = i,
-                        provider = "x",
-                        src = file.path,
-                    )
-                    for i in file.query_results["imports"]
-                    if i
-                ],
+                "srcs": [src.path],
+                "testonly": _BOOLS.get(doc.get("testonly")),
+                "deps": [orion.Import("x", i, src = src.path) for i in (imports if type(imports) == "list" else []) if i],
             },
-            symbols = [aspect.Symbol(
-                id = "/".join([ctx.rel, file.path.removesuffix(".yaml")]) if ctx.rel else file.path.removesuffix(".yaml"),
-                provider = "x",
-            )],
+            provides = [orion.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
         )
 
-aspect.orion_extension(
-    id = "yamlq-test",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+yamlq_test = orion.language(
+    name = "yamlq_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"yaml": orion.match.extensions(".yaml")},
+    extract = {"doc": orion.extract.yaml_document(filter = "*.yaml")},
+    generate = _generate,
+    resolve = _resolve,
 )

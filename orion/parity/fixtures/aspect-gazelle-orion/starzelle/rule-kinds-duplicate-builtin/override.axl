@@ -1,32 +1,23 @@
-# `copy_to_bin` is a built-in rule kind (see builtin.go: registered with
-# From="@bazel_lib//lib:copy_to_bin.bzl"). This extension re-registers
-# "copy_to_bin" as loaded from a custom .bzl. Current behavior: the builtin
-# is silently overwritten and generated BUILD files now emit a load() from
-# the overriding .bzl.
-aspect.gazelle_rule_kind("copy_to_bin", {
-    "From": "@my_rules//:defs.bzl",
-    "NonEmptyAttrs": ["srcs"],
-    "MergeableAttrs": ["srcs"],
-})
+"""An `all-files` `copy_to_bin` of each directory's `.axl` files, loaded from `@my_rules//:defs.bzl`."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [aspect.SourceGlobs("**/*.axl")],
-    )
+load("@orion//orion.axl", "orion")
 
-def declare(ctx):
-    if not ctx.sources:
-        return
-    ctx.targets.add(
-        name = "all-files",
-        kind = "copy_to_bin",
-        attrs = {
-            "srcs": [s.path for s in ctx.sources],
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = [s.path for s in ctx.sources.axl]
+    if srcs:
+        ctx.targets.add("copy_to_bin", "all-files", attrs = {"srcs": srcs})
 
-aspect.orion_extension(
-    id = "ctb-override",
-    prepare = prepare,
-    declare = declare,
+ctb_override = orion.language(
+    name = "ctb_override",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "copy_to_bin",
+            loaded_from = "@my_rules//:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"axl": orion.match.globs("**/*.axl")},
+    generate = _generate,
 )

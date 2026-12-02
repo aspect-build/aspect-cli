@@ -1,41 +1,23 @@
-def prepare_list(_):
-    return aspect.PrepareResult(
-        sources = {
-            "js": [aspect.SourceGlobs("**/*.js")],
-            "txt": [aspect.SourceGlobs("**/*.txt")],
-        },
-    )
+"""A `filegroup` each of a package's `.js` files, its `.txt` files, and both."""
 
-def declare_list(ctx):
-    if ctx.sources.js:
-        ctx.targets.add(
-            name = "the-dict-js",
-            kind = "filegroup",
-            attrs = {
-                "srcs": ctx.sources.js,
-            },
-        )
+load("@orion//orion.axl", "orion")
 
-    if ctx.sources.txt:
-        ctx.targets.add(
-            name = "the-dict-txt",
-            kind = "filegroup",
-            attrs = {
-                "srcs": ctx.sources.txt,
-            },
-        )
+def _generate(ctx: orion.GenerateContext) -> None:
+    js = [s.path for s in ctx.sources.js]
+    txt = [s.path for s in ctx.sources.txt]
+    if js:
+        ctx.targets.add("filegroup", "the-dict-js", attrs = {"srcs": js})
+    if txt:
+        ctx.targets.add("filegroup", "the-dict-txt", attrs = {"srcs": txt})
+    if js or txt:
+        ctx.targets.add("filegroup", "the-dict-all", attrs = {"srcs": sorted(js + txt)})
 
-    if ctx.sources:
-        ctx.targets.add(
-            name = "the-dict-all",
-            kind = "filegroup",
-            attrs = {
-                "srcs": [s.path for s in ctx.sources],
-            },
-        )
-
-aspect.orion_extension(
-    id = "fg-groups",
-    prepare = prepare_list,
-    declare = declare_list,
+fg_groups = orion.language(
+    name = "fg_groups",
+    api = 0,
+    sources = {
+        "js": orion.match.globs("**/*.js"),
+        "txt": orion.match.globs("**/*.txt"),
+    },
+    generate = _generate,
 )

@@ -1,47 +1,37 @@
-aspect.gazelle_rule_kind("r_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""An `r_lib` per `.r` file, with `deps` from the lines of its content."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        # All source files to be processed
-        sources = [
-            aspect.SourceExtensions(".r"),
-        ],
-        queries = {
-            "imports": aspect.RawQuery(
-                filter = "*.r",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for file in ctx.sources:
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.r:
+        stem = src.path.removesuffix(".r")
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "r_lib",
+            "r_lib",
+            stem + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "deps": [
-                    aspect.Import(
-                        id = i,
-                        provider = "r",
-                        src = file.path,
-                    )
-                    for i in file.query_results["imports"].split("\n")
-                    if i != ""
-                ],
+                "srcs": [src.path],
+                "deps": [orion.Import("r", line, src = src.path) for line in src.extracted.imports.split("\n") if line != ""],
             },
-            symbols = [aspect.Symbol(
-                id = "/".join([ctx.rel, file.path.removesuffix(".r")]) if ctx.rel else file.path.removesuffix(".r"),
-                provider = "r",
-            )],
+            provides = [orion.Symbol("r", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
         )
 
-aspect.orion_extension(
-    id = "raw-test",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+raw_test = orion.language(
+    name = "raw_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "r_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"r": orion.match.extensions(".r")},
+    extract = {"imports": orion.extract.raw(filter = "*.r")},
+    generate = _generate,
+    resolve = _resolve,
 )

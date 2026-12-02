@@ -1,26 +1,18 @@
-aspect.gazelle_rule_kind("req_consumer", {
-    "From": "@required-test//:rules.bzl",
-    "ResolveAttrs": ["cfg"],
-})
+"""A `req_consumer` importing the nearest `no-provider` up the tree, which nothing provides."""
 
-PROVIDER = "req-test"
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    # Non-optional ancestor import; nothing in the workspace provides this
-    # symbol, so resolution must error.
-    ctx.targets.add(
-        name = "consumer",
-        kind = "req_consumer",
-        attrs = {
-            "cfg": aspect.Import(
-                id = "no-provider",
-                provider = PROVIDER,
-                ancestor = True,
-            ),
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    ctx.targets.add("req_consumer", "consumer", attrs = {"cfg": orion.Import("req-test", "no-provider", ancestor = True)})
 
-aspect.orion_extension(
-    id = "required",
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+required = orion.language(
+    name = "required",
+    api = 0,
+    kinds = [orion.kind(name = "req_consumer", loaded_from = "@required-test//:rules.bzl", resolve = ["cfg"])],
+    generate = _generate,
+    resolve = _resolve,
 )

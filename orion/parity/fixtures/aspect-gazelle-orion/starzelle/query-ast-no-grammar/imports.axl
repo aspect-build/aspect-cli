@@ -1,47 +1,40 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` per `.ts` file, with `deps` from its `import` statements read with the `typescript` grammar."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [
-            aspect.SourceExtensions(".ts"),
-        ],
-        queries = {
-            # No grammar: the language is resolved from the .ts file extension at
-            # execution time, so validation of this query is deferred until then.
-            "imports": aspect.AstQuery(
-                query = "(import_statement (string (string_fragment) @imp))",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for file in ctx.sources:
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.ts:
+        stem = src.path[:src.path.rindex(".")]
         ctx.targets.add(
-            name = path.base(file.path[:file.path.rindex(".")]) + "_lib",
-            kind = "x_lib",
+            "x_lib",
+            paths.base(stem) + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "deps": [
-                    aspect.Import(
-                        id = i.captures["imp"],
-                        provider = "x",
-                        src = file.path,
-                    )
-                    for i in file.query_results["imports"]
-                ],
+                "srcs": [src.path],
+                "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
             },
-            symbols = [aspect.Symbol(
-                id = file.path[:file.path.rindex(".")],
-                provider = "x",
-            )],
+            provides = [orion.Symbol("x", stem)],
         )
 
-aspect.orion_extension(
-    id = "ast-no-grammar-test",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+ast_no_grammar_test = orion.language(
+    name = "ast_no_grammar_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"ts": orion.match.extensions(".ts")},
+    extract = {
+        "imports": orion.extract.ast("typescript", "(import_statement (string (string_fragment) @imp))", filter = "*.ts"),
+    },
+    generate = _generate,
+    resolve = _resolve,
 )

@@ -1,60 +1,49 @@
-# https://aspect-build.slack.com/archives/C0549H229MH/p1738340956408799?thread_ts=1738192716.619419&cid=C0549H229MH
+"""A `vitest_test` per directory with test files, its `data` the js rules of those tests and its `config` the directory's `vitest.config.mjs`."""
 
-"""
-Aspect CLI plugin for generating `vitest_test()` targets.
-
-See: https://docs.aspect.build/cli/starlark
-"""
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
 VITEST_CONFIG_FILE = "vitest.config.mjs"
 
-aspect.gazelle_rule_kind("vitest_test", {
-    "From": "//bazel:defs.bzl",
-    "NonEmptyAttrs": ["config"],
-    "ResolveAttrs": ["config", "data"],
-})
+_TEST_EXTENSIONS = [
+    "%s.%s" % (kind, ext)
+    for kind in [".test", ".spec"]
+    for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+]
 
-def prepare(_ctx):
-    return aspect.PrepareResult(
-        sources = [
-            # It would be cleaner to use a glob to match the corresponding `gazelle:js_test_files` directive,
-            # but according to the Aspect CLI plugin docs globs are significantly slower
-            aspect.SourceExtensions(".test.ts", ".test.tsx", ".test.mts", ".test.cts", ".test.js", ".test.jsx", ".test.mjs", ".test.cjs"),
-            aspect.SourceExtensions(".spec.ts", ".spec.tsx", ".spec.mts", ".spec.cts", ".spec.js", ".spec.jsx", ".spec.mjs", ".spec.cjs"),
-        ],
-    )
-
-def declare(ctx):
-    test_srcs = []
-    for src in ctx.sources:
-        test_srcs.append(src)
-
-    if len(test_srcs) == 0:
-        ctx.targets.remove("vitest")
+def _generate(ctx: orion.GenerateContext) -> None:
+    tests = ctx.sources.tests
+    if not tests:
+        existing = [r for r in ctx.build_file.rules if r.name == "vitest"] if ctx.build_file else []
+        for r in existing:
+            ctx.targets.empty(r.kind, r.name)
         return
-
-    package_name = path.base(ctx.rel)
+    package_name = paths.base(ctx.rel)
     ctx.targets.add(
-        name = "vitest",
-        kind = "vitest_test",
+        "vitest_test",
+        "vitest",
         attrs = {
-            "config": aspect.Import(
-                id = path.join(package_name, VITEST_CONFIG_FILE),
-                provider = "js",
-                optional = True,
-            ),
-            "data": [
-                aspect.Import(
-                    id = path.join(package_name, src.path.replace(".ts", "")),
-                    provider = "js",
-                )
-                for src in test_srcs
-            ],
+            "config": orion.Import("js", paths.join(package_name, VITEST_CONFIG_FILE), optional = True),
+            "data": [orion.Import("js", paths.join(package_name, src.path.replace(".ts", ""))) for src in tests],
         },
     )
 
-aspect.orion_extension(
-    id = "vitest_test",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+vitest_test = orion.language(
+    name = "vitest_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "vitest_test",
+            loaded_from = "//bazel:defs.bzl",
+            non_empty = ["config"],
+            resolve = ["config", "data"],
+        ),
+    ],
+    sources = {"tests": orion.match.extensions(*_TEST_EXTENSIONS)},
+    generate = _generate,
+    resolve = _resolve,
 )

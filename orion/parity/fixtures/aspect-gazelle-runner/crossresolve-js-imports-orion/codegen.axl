@@ -1,36 +1,35 @@
-# js -> orion cross-resolution.
-#
-# An orion plugin runs TypeScript codegen for each `*.graphql` schema, producing
-# a generated module (queries.graphql -> the importable `./queries.generated`
-# module). It registers a "js"-provider Symbol for that module so that native
-# TypeScript imports of `./queries.generated` (handled by the js gazelle
-# extension) resolve to this codegen target.
-aspect.gazelle_rule_kind("graphql_ts_codegen", {
-    "From": "@aspect_rules_graphql//graphql:defs.bzl",
-    "NonEmptyAttrs": ["srcs"],
-})
+"""A `graphql_ts_codegen` per `*.graphql` schema, providing the generated `<name>.generated` module to js imports."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".graphql")],
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
 
-def declare(ctx):
-    for f in ctx.sources:
-        if f.path.endswith(".graphql"):
-            base = f.path[:-len(".graphql")]
-            ctx.targets.add(
-                name = base + "_graphql",
-                kind = "graphql_ts_codegen",
-                attrs = {"srcs": [f.path]},
-                symbols = [aspect.Symbol(
-                    id = path.join(ctx.rel, base + ".generated"),
-                    provider = "js",
-                )],
-            )
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.graphql:
+        base = src.path.removesuffix(".graphql")
+        ctx.targets.add(
+            "graphql_ts_codegen",
+            base + "_graphql",
+            attrs = {"srcs": [src.path]},
+            provides = [orion.Symbol("js", paths.join(ctx.rel, base + ".generated"))],
+        )
 
-aspect.orion_extension(
-    id = "graphql-ts-codegen",
-    prepare = prepare,
-    declare = declare,
+def _find(ctx: orion.RuleContext, lang: str, imp: orion.ImportSpec) -> list[orion.FindResult]:
+    """The codegen rules providing a `js` import, for languages that resolve through other languages' finders."""
+    if imp.lang != "js":
+        return []
+    return [orion.FindResult(f.label) for f in ctx.find("js", imp.imp, provider = "graphql_ts_codegen")]
+
+graphql_ts_codegen = orion.language(
+    name = "graphql_ts_codegen",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "graphql_ts_codegen",
+            loaded_from = "@aspect_rules_graphql//graphql:defs.bzl",
+            non_empty = ["srcs"],
+        ),
+    ],
+    sources = {"graphql": orion.match.extensions(".graphql")},
+    generate = _generate,
+    find = _find,
 )

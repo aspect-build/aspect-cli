@@ -1,64 +1,58 @@
-aspect.gazelle_rule_kind("db_lib", {
-    "From": "@symbol-db-test//:rules.bzl",
-})
+"""Three `db_lib` rules at the root that provide `shared` under the import languages `one` and `two`, and a `db_consumer` that imports it under each.
 
-aspect.gazelle_rule_kind("db_consumer", {
-    "From": "@symbol-db-test//:rules.bzl",
-    "ResolveAttrs": ["one_deps", "two_dep", "fallback_dep", "three_deps"],
-})
+A single import of an import language nothing provides it under falls back to the first rule that provides it under another, in the order of `_PROVIDERS`; an import of several rules does not fall back."""
 
-# Symbols registered via ctx.add_symbol() share an id across different provider
-# types. A single import prefers symbols of its own provider type, falling back
-# to any provider type when none match (cross-plugin imports). A multiple import
-# collects only same-provider symbols and does NOT fall back across providers.
-def declare(ctx):
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
+
+_PROVIDERS = ["one", "two"]
+
+def _generate(ctx: orion.GenerateContext) -> None:
     if ctx.rel != "":
         return
-
     for n in ["a", "b", "c"]:
-        ctx.targets.add(name = n, kind = "db_lib")
-
-    ctx.add_symbol(id = "shared", provider_type = "one", label = aspect.Label(name = "a"))
-    ctx.add_symbol(id = "shared", provider_type = "one", label = aspect.Label(name = "b"))
-    ctx.add_symbol(id = "shared", provider_type = "two", label = aspect.Label(name = "c"))
-
+        ctx.targets.add("db_lib", n)
+    ctx.targets.provide("a", [orion.Symbol("one", "shared")])
+    ctx.targets.provide("b", [orion.Symbol("one", "shared")])
+    ctx.targets.provide("c", [orion.Symbol("two", "shared")])
     ctx.targets.add(
-        name = "consumer",
-        kind = "db_consumer",
+        "db_consumer",
+        "consumer",
         attrs = {
-            # Collects every provider of "shared" with type "one" - not "two".
-            "one_deps": [
-                aspect.Import(
-                    id = "shared",
-                    provider = "one",
-                    multiple = True,
-                ),
-            ],
-            # A single import of type "two" skips the type "one" symbols.
-            "two_dep": aspect.Import(
-                id = "shared",
-                provider = "two",
-            ),
-            # No "three" symbols exist: a single import falls back to the first
-            # symbol of any type.
-            "fallback_dep": aspect.Import(
-                id = "shared",
-                provider = "three",
-            ),
-            # A multiple import of "three" does NOT fall back across providers: it
-            # collects nothing and (being optional) the attribute is dropped.
-            "three_deps": [
-                aspect.Import(
-                    id = "shared",
-                    provider = "three",
-                    multiple = True,
-                    optional = True,
-                ),
-            ],
+            "one_deps": [orion.Import("one", "shared", multiple = True)],
+            "two_dep": orion.Import("two", "shared"),
+            "fallback_dep": orion.Import("three", "shared"),
+            "three_deps": [orion.Import("three", "shared", multiple = True, optional = True)],
         },
     )
 
-aspect.orion_extension(
-    id = "symbol-db",
-    declare = declare,
+def _fallback(ctx: orion.RuleContext, imp: orion.Import) -> str | None:
+    """The first rule that provides a single import under another of `_PROVIDERS`."""
+    if imp.multiple:
+        return None
+    for lang in _PROVIDERS:
+        if lang == imp.lang:
+            continue
+        found = [f.label for f in ctx.find(lang, imp.imp) if not f.self_import]
+        if found:
+            return found[0]
+    return None
+
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+symbol_db = orion.language(
+    name = "symbol_db",
+    api = 0,
+    kinds = [
+        orion.kind(name = "db_lib", loaded_from = "@symbol-db-test//:rules.bzl"),
+        orion.kind(
+            name = "db_consumer",
+            loaded_from = "@symbol-db-test//:rules.bzl",
+            resolve = ["one_deps", "two_dep", "fallback_dep", "three_deps"],
+        ),
+    ],
+    generate = _generate,
+    resolve = _resolve,
+    fallback = _fallback,
 )

@@ -1,35 +1,39 @@
-aspect.gazelle_rule_kind("hcl_library", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-})
+"""An `hcl_library` per `.tf` file, with `blocks` listing the type of each of its blocks."""
 
-def declare(ctx):
-    for file in ctx.sources:
-        blocks = [m.captures["block_type"] for m in file.query_results["blocks"]]
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.tf:
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "hcl_library",
+            "hcl_library",
+            src.path[:src.path.rindex(".")] + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "blocks": blocks,
+                "srcs": [src.path],
+                "blocks": [m.captures["block_type"][0].text for m in src.extracted.blocks],
             },
         )
 
-aspect.orion_extension(
-    id = "hcl-test",
-    prepare = lambda _: aspect.PrepareResult(
-        sources = aspect.SourceExtensions(".tf"),
-        queries = {
-            "blocks": aspect.AstQuery(
-                grammar = "hcl",
-                filter = "*.tf",
-                query = """
-                    (block
-                        (identifier) @block_type
-                    )
-                """,
-            ),
-        },
-    ),
-    declare = declare,
+hcl_test = orion.language(
+    name = "hcl_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "hcl_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"tf": orion.match.extensions(".tf")},
+    extract = {
+        "blocks": orion.extract.ast(
+            "hcl",
+            """
+                (block
+                    (identifier) @block_type
+                )
+            """,
+            filter = "*.tf",
+        ),
+    },
+    generate = _generate,
 )

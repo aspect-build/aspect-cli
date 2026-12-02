@@ -1,24 +1,15 @@
-def prepare_list(_):
-    return aspect.PrepareResult(
-        sources = [
-            aspect.SourceGlobs("**/*.*"),
-        ],
-    )
+"""A `filegroup` of every file of a package whose name has an extension."""
 
-def declare_list(ctx):
-    if not ctx.sources:
-        return
+load("@orion//orion.axl", "orion")
 
-    ctx.targets.add(
-        name = "the-list",
-        kind = "filegroup",
-        attrs = {
-            "srcs": ctx.sources,
-        },
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = [s.path for s in ctx.sources.all]
+    if srcs:
+        ctx.targets.add("filegroup", "the-list", attrs = {"srcs": srcs})
 
-aspect.orion_extension(
-    id = "fg-list",
-    prepare = prepare_list,
-    declare = declare_list,
+fg_list = orion.language(
+    name = "fg_list",
+    api = 0,
+    sources = {"all": orion.match.globs("**/*.*")},
+    generate = _generate,
 )

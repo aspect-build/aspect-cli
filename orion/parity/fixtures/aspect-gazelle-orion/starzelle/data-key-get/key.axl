@@ -1,9 +1,8 @@
-# ctx.data keys must be strings. A non-string key on read is a hard error.
-def prepare(ctx):
-    _ = ctx.data[1]
-    return aspect.PrepareResult(sources = [])
+"""A language whose `configure` reads `ctx.data` with a key that is not a string, which fails the run."""
 
-aspect.orion_extension(
-    id = "data-key-get",
-    prepare = prepare,
-)
+load("@orion//orion.axl", "orion")
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    _ = ctx.data[1]
+
+data_key_get = orion.language(name = "data_key_get", api = 0, configure = _configure)

@@ -1,47 +1,40 @@
-aspect.gazelle_rule_kind("x_lib", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""An `x_lib` per `.js` file, with `deps` from a malformed tree-sitter query, so the extension fails to load and the BUILD file stays as it is."""
 
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [
-            aspect.SourceExtensions(".js"),
-        ],
-        queries = {
-            "imports": aspect.AstQuery(
-                grammar = "typescript",
-                filter = "**/*.js",
-                query = "(import_ statement ( @foo",
-            ),
-        },
-    )
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-def declare(ctx):
-    for file in ctx.sources:
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.js:
+        stem = src.path[:src.path.rindex(".")]
         ctx.targets.add(
-            name = path.base(file.path[:file.path.rindex(".")]) + "_lib",
-            kind = "x_lib",
+            "x_lib",
+            paths.base(stem) + "_lib",
             attrs = {
-                "srcs": [file.path],
-                "deps": [
-                    aspect.Import(
-                        id = i.captures["imp"],
-                        provider = "x",
-                        src = file.path,
-                    )
-                    for i in file.query_results["imports"]
-                ],
+                "srcs": [src.path],
+                "deps": [orion.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
             },
-            symbols = [aspect.Symbol(
-                id = "/".join([ctx.rel, file.path[:file.path.rindex(".")]]) if ctx.rel else file.path[:file.path.rindex(".")],
-                provider = "x",
-            )],
+            provides = [orion.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
         )
 
-aspect.orion_extension(
-    id = "jsq-test",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+jsq_test = orion.language(
+    name = "jsq_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"js": orion.match.extensions(".js")},
+    extract = {
+        "imports": orion.extract.ast("typescript", "(import_ statement ( @foo", filter = "**/*.js"),
+    },
+    generate = _generate,
+    resolve = _resolve,
 )

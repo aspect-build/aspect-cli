@@ -1,38 +1,39 @@
-aspect.gazelle_rule_kind("rust_library", {
-    "From": "@deps-test//my:rules.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
+"""A `rust_library` per `.rs` file, whose `use` declarations parse with the `rust` grammar."""
 
-def declare(ctx):
-    for file in ctx.sources:
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    for src in ctx.sources.rs:
         ctx.targets.add(
-            name = file.path[:file.path.rindex(".")] + "_lib",
-            kind = "rust_library",
-            attrs = {
-                "srcs": [file.path],
-            },
+            "rust_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {"srcs": [src.path]},
         )
 
-aspect.orion_extension(
-    id = "rust-test",
-    prepare = lambda _: aspect.PrepareResult(
-        # All source files to be processed
-        sources = aspect.SourceExtensions(".rs"),
-        queries = {
-            # A query treated as an array of results
-            "imports": aspect.AstQuery(
-                grammar = "rust",
-                filter = "*.rs",
-                query = """
-                    (use_declaration
-                        (scoped_identifier
-                        (identifier) @root_crate
-                        (identifier) @module)
-                    )
-                """,
-            ),
-        },
-    ),
-    declare = declare,
+rust_test = orion.language(
+    name = "rust_test",
+    api = 0,
+    kinds = [
+        orion.kind(
+            name = "rust_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"rs": orion.match.extensions(".rs")},
+    extract = {
+        "imports": orion.extract.ast(
+            "rust",
+            """
+                (use_declaration
+                    (scoped_identifier
+                    (identifier) @root_crate
+                    (identifier) @module)
+                )
+            """,
+            filter = "*.rs",
+        ),
+    },
+    generate = _generate,
 )

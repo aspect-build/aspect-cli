@@ -1,53 +1,44 @@
-# Collect every ts_project() "below" a tsconfig.json without knowing the names the
-# js language gives them: each package re-exports its sources through
-# ctx.add_symbol() with an aspect.Import() label, which resolves to whichever
-# ts_project owns each file.
+"""A `ts_tree` at each `tsconfig.json` root depending on the js rules of every `.ts` file below it, whatever the js language names them."""
 
-aspect.gazelle_rule_kind("ts_tree", {
-    "From": "//bazel:defs.bzl",
-    "ResolveAttrs": ["deps"],
-})
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+load("@orion//resolve.axl", "resolution")
 
-def prepare(ctx):
-    if ctx.has_file("tsconfig.json"):
-        ctx.data["ts_root"] = ctx.rel
+ROOT = "ts_root"
 
-    return aspect.PrepareResult(
-        sources = aspect.SourceExtensions(".ts"),
-    )
+def _configure(ctx: orion.ConfigureContext) -> None:
+    """A directory owning a `tsconfig.json` is a root, which its subdirectories inherit."""
+    if ctx.has_file(paths.join(ctx.rel, "tsconfig.json")):
+        ctx.data[ROOT] = ctx.rel
 
-def declare(ctx):
-    root = ctx.data.get("ts_root")
+def _generate(ctx: orion.GenerateContext) -> None:
+    """Each directory below a root hands the root the js import paths of its `.ts` files; the root imports them all."""
+    root = ctx.data.get(ROOT)
     if root == None:
         return
+    own = [paths.join(ctx.rel, src.path.removesuffix(".ts")) for src in ctx.sources.ts]
+    if ctx.rel != root:
+        for imp in own:
+            ctx.contribute(root, "ts", imp)
+        return
+    below = [c.value for c in ctx.contributions("ts")]
+    ctx.targets.add(
+        "ts_tree",
+        "ts_tree",
+        attrs = {"deps": [orion.Import("js", imp) for imp in own + below]},
+    )
 
-    for src in ctx.sources:
-        ctx.add_symbol(
-            id = path.join(root, "ts_tree"),
-            provider_type = "ts_tree",
-            label = aspect.Import(
-                id = path.join(ctx.rel, src.path.removesuffix(".ts")),
-                provider = "js",
-            ),
-        )
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    """Resolves `deps`, each rule once however many of its files are imported."""
+    deps = resolution.resolve_value(ctx, rule.attr("deps"), unresolved = "critical", ambiguous = "critical", main_repo = True)
+    rule.set_attr("deps", {d: True for d in deps}.keys())
 
-    if ctx.rel == root:
-        ctx.targets.add(
-            name = "ts_tree",
-            kind = "ts_tree",
-            attrs = {
-                "deps": [
-                    aspect.Import(
-                        id = path.join(ctx.rel, "ts_tree"),
-                        provider = "ts_tree",
-                        multiple = True,
-                    ),
-                ],
-            },
-        )
-
-aspect.orion_extension(
-    id = "ts_tree",
-    prepare = prepare,
-    declare = declare,
+ts_tree = orion.language(
+    name = "ts_tree",
+    api = 0,
+    kinds = [orion.kind(name = "ts_tree", loaded_from = "//bazel:defs.bzl", resolve = ["deps"])],
+    sources = {"ts": orion.match.extensions(".ts")},
+    configure = _configure,
+    generate = _generate,
+    resolve = _resolve,
 )

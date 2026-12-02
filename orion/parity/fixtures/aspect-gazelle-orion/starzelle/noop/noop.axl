@@ -1,11 +1,19 @@
-# A plugin implementing nothing
-aspect.orion_extension(id = "nothing")
+"""Two languages that generate nothing: one with no callbacks, one whose callbacks return None."""
 
-# A plugin with noop callbacks, ensuring return values are optional
-aspect.orion_extension(
-    id = "empties",
-    properties = {},
-    prepare = lambda _: None,
-    analyze = lambda _: None,
-    declare = lambda _: None,
+load("@orion//orion.axl", "orion")
+
+def _configure(ctx: orion.ConfigureContext) -> None:
+    return None
+
+def _generate(ctx: orion.GenerateContext) -> None:
+    return None
+
+nothing = orion.language(name = "nothing", api = 0)
+
+empties = orion.language(
+    name = "empties",
+    api = 0,
+    directives = {},
+    configure = _configure,
+    generate = _generate,
 )

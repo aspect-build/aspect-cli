@@ -1,89 +1,46 @@
-"""A minimal rules_cc-style Gazelle extension driven entirely by regex queries.
+"""`cc_library` and `cc_binary` rules from C++ sources: one per `.cc` file, a binary when it defines `main()`, with its sibling header and `deps` from its local `#include "..."` lines."""
 
-It scans C++ sources to:
-  * resolve dependencies from local `#include "..."` statements, and
-  * pick `cc_binary` vs `cc_library` based on the presence of a `main()`.
+load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", "resolution")
 
-This mirrors what a real language extension does, but stays intentionally small
-so it can double as documentation.
-"""
-
-aspect.gazelle_rule_kind("cc_library", {
-    "From": "@rules_cc//cc:defs.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
-
-aspect.gazelle_rule_kind("cc_binary", {
-    "From": "@rules_cc//cc:defs.bzl",
-    "MergeableAttrs": ["srcs"],
-    "ResolveAttrs": ["deps"],
-})
-
-def prepare(_):
-    return aspect.PrepareResult(
-        sources = [
-            aspect.SourceExtensions(".cc", ".h"),
-        ],
-        queries = {
-            # Local includes such as `#include "foo/bar.h"`. Angle-bracket
-            # system includes (`#include <vector>`) are ignored on purpose.
-            "includes": aspect.RegexQuery(
-                filter = "*.cc",
-                expression = """#include\\s+"(?P<include>[^"]+)\\.h\"""",
-            ),
-            # A translation unit defining `main()` becomes a cc_binary.
-            "main": aspect.RegexQuery(
-                filter = "*.cc",
-                expression = """\\bint\\s+main\\s*\\(""",
-            ),
-        },
-    )
-
-def declare(ctx):
-    for file in ctx.sources:
-        if not file.path.endswith(".cc"):
+def _generate(ctx: orion.GenerateContext) -> None:
+    headers = [s.path for s in ctx.sources.cc if s.path.endswith(".h")]
+    for src in ctx.sources.cc:
+        if not src.path.endswith(".cc"):
             continue
-
-        basename = file.path.removesuffix(".cc")
-        is_binary = len(file.query_results["main"]) > 0
-
-        deps = []
-        for inc in file.query_results["includes"]:
-            id = inc.captures["include"]
-
-            # `foo.cc` and its own `foo.h` compile into the same target.
-            if id == basename:
-                continue
-            deps.append(aspect.Import(
-                id = id,
-                provider = "cc",
-                src = file.path,
-            ))
-
-        # A sibling `foo.h` header is compiled together with `foo.cc`.
-        hdrs = [
-            h.path
-            for h in ctx.sources
-            if h.path == basename + ".h"
+        basename = src.path.removesuffix(".cc")
+        deps = [
+            orion.Import("cc", inc.named["include"], src = src.path)
+            for inc in src.extracted.includes
+            if inc.named["include"] != basename
         ]
-
+        hdrs = [h for h in headers if h == basename + ".h"]
         ctx.targets.add(
-            name = basename,
-            kind = "cc_binary" if is_binary else "cc_library",
+            "cc_binary" if src.extracted.main else "cc_library",
+            basename,
             attrs = {
-                "srcs": [file.path],
-                "hdrs": hdrs,
+                "srcs": [src.path],
+                "hdrs": hdrs or None,
                 "deps": deps,
             },
-            symbols = [aspect.Symbol(
-                id = "/".join([ctx.rel, basename]) if ctx.rel else basename,
-                provider = "cc",
-            )],
+            provides = [orion.Symbol("cc", "/".join([ctx.rel, basename]) if ctx.rel else basename)],
         )
 
-aspect.orion_extension(
-    id = "rules_cc",
-    prepare = prepare,
-    declare = declare,
+def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+rules_cc = orion.language(
+    name = "rules_cc",
+    api = 0,
+    kinds = [
+        orion.kind(name = "cc_library", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
+        orion.kind(name = "cc_binary", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
+    ],
+    sources = {"cc": orion.match.extensions(".cc", ".h")},
+    extract = {
+        "includes": orion.extract.regex("#include\\s+\"(?P<include>[^\"]+)\\.h\"", filter = "*.cc"),
+        "main": orion.extract.regex("\\bint\\s+main\\s*\\(", filter = "*.cc"),
+    },
+    generate = _generate,
+    resolve = _resolve,
 )

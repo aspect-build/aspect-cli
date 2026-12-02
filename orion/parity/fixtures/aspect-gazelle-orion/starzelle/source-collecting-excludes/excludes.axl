@@ -1,35 +1,15 @@
-def prepare_excludes(_):
-    f = aspect.SourceGlobs(["**/*.js"], exclude = ["**/*.spec.js", "**/*.min.js"])
+"""A `filegroup` of a package's `.js` files, less specs and minified files."""
 
-    # The filter exposes its patterns as attributes.
-    if f.globs != ["**/*.js"]:
-        fail("unexpected globs: %s" % f.globs)
-    if f.exclude != ["**/*.spec.js", "**/*.min.js"]:
-        fail("unexpected exclude: %s" % f.exclude)
+load("@orion//orion.axl", "orion")
 
-    # Patterns may also be passed variadically.
-    f2 = aspect.SourceGlobs("**/*.js", exclude = ["**/*.spec.js", "**/*.min.js"])
-    if f2.globs != f.globs or f2.exclude != f.exclude:
-        fail("list and varargs forms differ: %s vs %s" % (f2, f))
+def _generate(ctx: orion.GenerateContext) -> None:
+    srcs = [s.path for s in ctx.sources.js]
+    if srcs:
+        ctx.targets.add("filegroup", "the-list", attrs = {"srcs": srcs})
 
-    return aspect.PrepareResult(
-        sources = [f],
-    )
-
-def declare_excludes(ctx):
-    if not ctx.sources:
-        return
-
-    ctx.targets.add(
-        name = "the-list",
-        kind = "filegroup",
-        attrs = {
-            "srcs": [s.path for s in ctx.sources],
-        },
-    )
-
-aspect.orion_extension(
-    id = "fg-excludes",
-    prepare = prepare_excludes,
-    declare = declare_excludes,
+fg_excludes = orion.language(
+    name = "fg_excludes",
+    api = 0,
+    sources = {"js": orion.match.globs("**/*.js", exclude = ["**/*.spec.js", "**/*.min.js"])},
+    generate = _generate,
 )

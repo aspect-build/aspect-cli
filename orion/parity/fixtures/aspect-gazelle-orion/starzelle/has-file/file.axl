@@ -1,30 +1,19 @@
-aspect.gazelle_rule_kind("collected", {
-    "From": "@has-file-test//:rules.bzl",
-})
+"""A `collected` filegroup of the `.widget` files of each directory that holds an `anchor.marker` file."""
 
-# Only directories that contain `anchor.marker` collect their `.widget` sources.
-# ctx.has_file is queried during the prepare stage; the file list comes from the
-# gazelle walk cache (a cache hit, not an extra directory read).
-def prepare(ctx):
-    if not ctx.has_file("anchor.marker"):
-        return aspect.PrepareResult(sources = [])
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
 
-    return aspect.PrepareResult(
-        sources = [aspect.SourceExtensions(".widget")],
-    )
+def _generate(ctx: orion.GenerateContext) -> None:
+    if not ctx.has_file(paths.join(ctx.rel, "anchor.marker")):
+        return
+    srcs = [s.path for s in ctx.sources.widget]
+    if srcs:
+        ctx.targets.add("collected", "collected", attrs = {"srcs": srcs})
 
-def declare(ctx):
-    if ctx.sources:
-        ctx.targets.add(
-            name = "collected",
-            kind = "collected",
-            attrs = {
-                "srcs": [s.path for s in ctx.sources],
-            },
-        )
-
-aspect.orion_extension(
-    id = "has-file",
-    prepare = prepare,
-    declare = declare,
+has_file = orion.language(
+    name = "has_file",
+    api = 0,
+    kinds = [orion.kind(name = "collected", loaded_from = "@has-file-test//:rules.bzl")],
+    sources = {"widget": orion.match.extensions(".widget")},
+    generate = _generate,
 )
