@@ -9,12 +9,19 @@ Porcelain `git diff` honors config that rewrites its output:
   - `diff.relative` limits the diff to the cwd and makes paths relative to it.
   - `core.quotePath`, on by default, writes each non-ASCII byte of a path as
     an octal escape.
+  - `diff.renames` changes which lines a new path's hunks add. `copies`
+    diffs a new file that copies a changed one against that source, so a
+    partial copy adds only the lines that differ and a whole copy has no
+    `---` / `+++` headers or hunks. `false` diffs a renamed file as a delete
+    and an add, so every line of it is added.
 
 Any of these breaks a caller that parses the output or treats its paths as
 git-root-relative, so every `git diff` whose output is read goes through
 here. `diff.relative` is overridden with `-c` because `--no-relative` needs
 git 2.28, and `core.quotePath` because no flag sets it; the other flags are
-much older.
+much older. `diff.renames` is pinned to `true`, git's default, which
+matches the GitHub PR Files API: a renamed file's hunks are against its old
+content, and a copy is a new file with every line added.
 
 With `core.quotePath` off, a non-ASCII byte of a path comes through as
 itself and decodes with the rest of the output, as the names from `-z` do,
@@ -25,7 +32,7 @@ reading paths from a patch passes each `---` / `+++` header through
 `patch_header_path`.
 """
 
-_CONFIG_OVERRIDES = ["-c", "diff.relative=false", "-c", "core.quotePath=false"]
+_CONFIG_OVERRIDES = ["-c", "diff.relative=false", "-c", "core.quotePath=false", "-c", "diff.renames=true"]
 
 _DIFF_FLAGS = [
     "--no-ext-diff",

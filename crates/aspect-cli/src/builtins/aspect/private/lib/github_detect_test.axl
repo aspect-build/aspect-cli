@@ -29,8 +29,8 @@ with `git` subprocesses to exercise diff-base resolution end to end —
 under-scoping case and the stale-`origin/<base>` over-detection case on
 reused persistent-runner clones), the synthesized-merge-by-SHA path
 (`synthesized_merge_diff_for_test`), and the working-tree diff
-(`local_git_diff_for_test`) under git config that rewrites porcelain output
-and for names git C-quotes.
+(`local_git_diff_for_test`) under git config that rewrites porcelain output,
+for names git C-quotes, and under the user's `diff.renames`.
 
 Run with:
   aspect dev test-github-detect
@@ -1727,6 +1727,36 @@ def _test_resolve_merge_base_integration(ctx):
         sorted([(n, [1, 2]) for n in names]),
     )
     ctx.std.fs.remove_dir_all(repo)
+
+    # (10) The user's `diff.renames`, `copies` or `false`, doesn't change the
+    # added lines: a new file that copies an edited one, whole or in part,
+    # has every line added, and a renamed and edited file only its edits,
+    # as the GitHub PR Files API counts them.
+    for renames in ["copies", "false"]:
+        label = "diff.renames=%s" % renames
+        repo, _ = _init_repo(ctx)
+        _commit_file(ctx, repo, "old.bzl", "r1\nr2\nr3\nr4\n", "old")
+        base = _commit_file(ctx, repo, "src.bzl", "a1\na2\na3\na4\n", "src")
+        _git_ok(ctx, repo, ["config", "diff.renames", renames])
+        ctx.std.fs.write(repo + "/src.bzl", "a1\nedit\na3\na4\n")
+        ctx.std.fs.write(repo + "/whole.bzl", "a1\na2\na3\na4\n")
+        ctx.std.fs.write(repo + "/part.bzl", "a1\na2\na3\na4\nextra\n")
+        _git_ok(ctx, repo, ["mv", "old.bzl", "new.bzl"])
+        ctx.std.fs.write(repo + "/new.bzl", "r1\nr2\nr3\nr4\nr5\n")
+        _git_ok(ctx, repo, ["add", "-A"])
+        line_result = local_git_diff_for_test(ctx, True, base, repo)
+        if line_result == None:
+            fail("%s (line-level) - local diff returned None" % label)
+        _eq(
+            "%s (line-level) - copies added whole, renames by their edits" % label,
+            sorted([(e["file"], e["lines"]) for e in line_result["files"]]),
+            [("new.bzl", [4]), ("part.bzl", [0, 1, 2, 3, 4]), ("src.bzl", [1]), ("whole.bzl", [0, 1, 2, 3])],
+        )
+        name_result = local_git_diff_for_test(ctx, False, base, repo)
+        if name_result == None:
+            fail("%s (filename) - local diff returned None" % label)
+        _eq("%s (filename) - every new name" % label, sorted(name_result["files"]), ["new.bzl", "part.bzl", "src.bzl", "whole.bzl"])
+        ctx.std.fs.remove_dir_all(repo)
 
 github_detect_tests = task(
     summary = "Run the github detect AXL unit tests.",
