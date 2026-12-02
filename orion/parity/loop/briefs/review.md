@@ -31,7 +31,7 @@ and leave no background processes.
    fixture path or a tier-2 repository. Judge each hit: a test naming its own
    regression fixture is fine; product code that branches on a corpus name is
    not.
-3. A public API change (the AXL extension API, the `orion` task's flags, crate
+3. A public API change (the AXL extension API, the `configure` task's flags, crate
    APIs other crates use) must be needed by the fix and documented.
 4. Docstrings, module docstrings and docs that describe the changed code are in
    sync with it.

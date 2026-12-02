@@ -187,7 +187,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         Ok(values::none::NoneType)
     }
 
-    /// Declares Orion languages for `aspect orion`: `label` is a `.axl` file
+    /// Declares Orion languages for `aspect configure`: `label` is a `.axl` file
     /// of this module, relative to its root, and each symbol names an
     /// `orion.language(...)` value it exports.
     ///

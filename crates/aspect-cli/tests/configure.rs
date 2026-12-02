@@ -1,4 +1,4 @@
-//! `aspect orion` loads the Orion languages its modules declare with
+//! `aspect configure` loads the Orion languages its modules declare with
 //! `use_orion_language` and generates BUILD files with them: it writes them,
 //! prints a diff and exits 1 when one would change, or prints them. An API
 //! version the CLI cannot run, an unknown `--lang` and `--watch` fail with a
@@ -113,7 +113,7 @@ const SOURCES: &[(&str, &str)] = &[
 fn generates_build_files_with_the_configured_languages() {
     let (output, files) = run_reading(
         &with_example(SOURCES),
-        &["orion"],
+        &["configure"],
         &["lib/strings/BUILD.bazel", "lib/BUILD.bazel"],
     );
     let err = String::from_utf8_lossy(&output.stderr);
@@ -129,7 +129,7 @@ fn generates_build_files_with_the_configured_languages() {
 fn diff_mode_prints_the_change_and_exits_1() {
     let (output, files) = run_reading(
         &with_example(SOURCES),
-        &["orion", "--mode=diff", "lib/strings"],
+        &["configure", "--mode=diff", "lib/strings"],
         &["lib/strings/BUILD.bazel"],
     );
     let out = String::from_utf8_lossy(&output.stdout);
@@ -153,7 +153,7 @@ fn diff_mode_prints_the_change_and_exits_1() {
 fn a_tree_already_generated_has_no_diff() {
     let mut files = with_example(SOURCES);
     files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
-    let output = run(&files, &["orion", "--mode=diff"]);
+    let output = run(&files, &["configure", "--mode=diff"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -166,8 +166,8 @@ fn a_tree_already_generated_has_no_diff() {
 #[test]
 fn watch_is_refused_as_not_implemented() {
     assert_exit_1_with(
-        &run(&with_example(SOURCES), &["orion", "--watch"]),
-        &["aspect orion --watch is not implemented yet"],
+        &run(&with_example(SOURCES), &["configure", "--watch"]),
+        &["aspect configure --watch is not implemented yet"],
     );
 }
 
@@ -183,7 +183,7 @@ fn the_root_module_declares_languages_too() {
         ("tools/local.axl", lang),
         ("pkg/x.txt", ""),
     ];
-    let (output, files) = run_reading(&files, &["orion"], &["pkg/BUILD.bazel"]);
+    let (output, files) = run_reading(&files, &["configure"], &["pkg/BUILD.bazel"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -204,7 +204,7 @@ fn with_no_languages_it_only_formats_build_files() {
             ("MODULE.bazel", ""),
             ("BUILD.bazel", "filegroup(name='x',srcs=['b','a'])"),
         ],
-        &["orion"],
+        &["configure"],
         &["BUILD.bazel"],
     );
     assert_eq!(
@@ -224,7 +224,7 @@ fn with_no_languages_it_only_formats_build_files() {
 #[test]
 fn an_unknown_lang_is_refused_naming_the_configured_ones() {
     assert_exit_1_with(
-        &run(&with_example(&[]), &["orion", "--lang=go"]),
+        &run(&with_example(&[]), &["configure", "--lang=go"]),
         &["no configured Orion language is named `go` (configured: example)"],
     );
 }
@@ -241,14 +241,14 @@ fn a_newer_extension_api_is_refused() {
         ("next.axl", lang),
     ];
     assert_exit_1_with(
-        &run(&files, &["orion"]),
+        &run(&files, &["configure"]),
         &["needs Orion extension API 1", "Upgrade the Aspect CLI"],
     );
 }
 
 #[test]
 fn a_mode_outside_its_values_is_a_usage_error() {
-    let output = run(&with_example(&[]), &["orion", "--mode=update"]);
+    let output = run(&with_example(&[]), &["configure", "--mode=update"]);
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{err}");
     assert!(err.contains("update"), "{err}");

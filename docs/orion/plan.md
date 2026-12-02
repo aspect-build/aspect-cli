@@ -3,7 +3,7 @@
 Status: design draft for Phase 0 and Phase 1. Owner: Greg.
 
 Orion generates and updates Bazel BUILD files from source code. It is built into the
-Aspect CLI as `aspect orion`:
+Aspect CLI as `aspect configure`:
 
 - A Rust core does the language-agnostic work: walk, configuration, extraction, cache,
   index, resolve, merge, format.
@@ -79,7 +79,7 @@ crates/orion-axl/         AXL bindings: the `orion` namespace, ctx types, callba
 orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, testdata/
 orion/parity/             harness, corpus manifest, imported fixtures, baselines,
                           reference toolchain, loop driver and agent briefs
-crates/aspect-cli/src/builtins/aspect/orion.axl   the `aspect orion` task
+crates/aspect-cli/src/builtins/aspect/configure.axl   the `aspect configure` task
 crates/aspect-cli/src/builtins/aspect/starlark_format/   the formatting profiles
 ```
 
@@ -91,7 +91,7 @@ Why separate crates:
   in isolation. `bazel-starlark-profile` is the one formatter crate that evaluates
   AXL.
 
-## The `aspect orion` task
+## The `aspect configure` task
 
 It mirrors `aspect gazelle`:
 
@@ -145,7 +145,7 @@ AXL holds policy:
   resolve, emit, and the lifecycle callbacks), each parallel inside. One AXL
   function composes them: `fix_update` of `@orion//driver.axl`, so the whole flow
   reads in one file. `orion_core::run` evaluates it with orion-axl's own evaluator,
-  so the parity harness and `aspect orion` run the same driver. A driver of one's
+  so the parity harness and `aspect configure` run the same driver. A driver of one's
   own (`ctx.aspect.orion.run(driver = "<file>.axl:<function>")`) can add stages,
   such as post-processing or custom reports, without Rust.
 - **The default resolution chain**, as an AXL library, `@orion//resolve.axl`.
@@ -155,7 +155,7 @@ AXL holds policy:
   `@orion//paths.axl`, `@orion//labels.axl` and `@orion//naming.axl`.
 - **Formatting policy**, as AXL formatting profiles (see
   [`starlark-cst` and `bazel-starlark`](#starlark-cst-and-bazel-starlark)): Rust keeps
-  the formatter's mechanism, and the `aspect orion` task passes the profile it formats
+  the formatter's mechanism, and the `aspect configure` task passes the profile it formats
   with.
 
 ### Pipeline
@@ -386,7 +386,7 @@ with buildifier should mostly mean generating a new profile.
 
 | User | Profile |
 | --- | --- |
-| `aspect orion` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
+| `aspect configure` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
 | Orion parity cases | the reference's pinned commit: `buildtools_2eb4fccefb52` for Gazelle v2, `buildtools_eaa4d125b423` for aspect-gazelle |
 | The native AXL formatter | `axl`: `DEFAULT`'s generic Starlark formatting, every file the `default` type, no BUILD-file rewrites |
 | Rust callers that name no profile | `buildtools_2eb4fccefb52`, the functions without `_with` |
@@ -613,7 +613,7 @@ fixed before the freeze, since version 1 is add-only:
 
 ### Registration
 
-A module declares its languages in its `MODULE.aspect`, and `aspect orion` runs
+A module declares its languages in its `MODULE.aspect`, and `aspect configure` runs
 those of the root module and of every module the CLI loads:
 
 ```python
@@ -950,7 +950,7 @@ AXL, compiled into the CLI, and loaded by extensions and drivers alike:
 | `@orion//labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
 | `@orion//naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
 | `@orion//resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
-| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect orion` runs |
+| `@orion//driver.axl` | `fix_update(run)`: the pipeline `aspect configure` runs |
 
 ### Drivers
 
@@ -1030,7 +1030,7 @@ Gazelle's `gazelle_generation_test` layout:
 
 How the runner works:
 
-- It translates Gazelle-style arguments into `aspect orion` options. Flags of reference
+- It translates Gazelle-style arguments into `aspect configure` options. Flags of reference
   languages Orion has no extension for yet are dropped.
 - It runs each case with the Orion languages the case names that exist, plus
   `visibility` for Gazelle v2 cases, as v2's `gazelle_binary` always includes it.
@@ -1308,7 +1308,7 @@ Done by hand, not by the loop.
 5. `starlark-cst` and `bazel-starlark` skeletons and the `build.Format` oracle, so the loop can start there.
 6. Spike: calling frozen AXL functions from worker threads, each with its own `Module`
    and `Evaluator`. Done: it works, and the results are in `spikes/parallel-axl.md`.
-7. API version 0 bindings skeleton and the `aspect orion` task skeleton.
+7. API version 0 bindings skeleton and the `aspect configure` task skeleton.
 8. Tier-2 selection: an initial set of about 50 repos across languages and sizes, each
    pinned at a commit where its generator check passed.
 

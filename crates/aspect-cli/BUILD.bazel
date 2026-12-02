@@ -133,11 +133,11 @@ rust_test(
 )
 
 rust_test(
-    name = "orion_test",
-    srcs = ["tests/orion.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    name = "configure_test",
+    srcs = ["tests/configure.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     # The test embeds the example extension.
     compile_data = ["//orion/extensions/example:files"],
-    crate_root = "tests/orion.rs",
+    crate_root = "tests/configure.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",

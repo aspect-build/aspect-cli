@@ -16,7 +16,7 @@
 //! A case that enables `orion`, aspect-gazelle's host for extensions loaded
 //! from `ORION_EXTENSIONS_DIR`, runs after its other languages the ones its
 //! `MODULE.aspect` declares with `use_orion_language`, files relative to that
-//! directory, as a repository's root module declares them for `aspect orion`.
+//! directory, as a repository's root module declares them for `aspect configure`.
 //!
 //! Arguments are read as Gazelle's flag parser reads them: an optional
 //! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,

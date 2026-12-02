@@ -1,10 +1,10 @@
-"""`aspect orion`: generate and update BUILD files with Orion's language extensions."""
+"""`aspect configure`: generate and update BUILD files with Orion's language extensions."""
 
 load("@aspect//starlark_format/profiles.axl", "profiles")
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.watch:
-        return TaskConclusion(exit_code = 1, message = "aspect orion --watch is not implemented yet.")
+        return TaskConclusion(exit_code = 1, message = "aspect configure --watch is not implemented yet.")
     err, result = catch(
         ctx.aspect.orion.run,
         mode = ctx.args.mode,
@@ -24,7 +24,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         ctx.std.io.stdout.write(result.stdout)
     return result.exit_code
 
-orion = task(
+configure = task(
     summary = "Generate and update BUILD files with Orion",
     description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files.
 

@@ -8,7 +8,7 @@
 //! | `@orion//labels.axl` | `labels`: Gazelle's label parsing and printing |
 //! | `@orion//naming.axl` | `naming`: identifiers and Gazelle's rule names |
 //! | `@orion//resolve.axl` | `resolution`: the default resolution chain, step by step |
-//! | `@orion//driver.axl` | `fix_update`: the pipeline `aspect orion` runs |
+//! | `@orion//driver.axl` | `fix_update`: the pipeline `aspect configure` runs |
 //!
 //! Each file is evaluated once per process, with the globals of extension
 //! files, and frozen; its loads reach only `@orion//`. Policy lives here

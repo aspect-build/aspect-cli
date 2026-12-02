@@ -1,4 +1,4 @@
-//! `ctx.aspect.orion`: the Rust entry point of the `aspect orion` task.
+//! `ctx.aspect.orion`: the Rust entry point of the `aspect configure` task.
 //!
 //! It loads the Orion extensions the run's modules declare with
 //! `use_orion_language` (see [`crate::engine::store::Env::orion_extensions`])
