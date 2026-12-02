@@ -1,0 +1,44 @@
+"""shellcheck (https://www.shellcheck.net) as an `aspect lint` linter.
+
+shellcheck runs with `--format=json1` and without `-x`, so it never follows
+`source` into other files and each file's findings depend on that file
+alone. It reads `.shellcheckrc` files, so they are inputs.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+_SEVERITY = {
+    "error": "error",
+    "warning": "warning",
+    "info": "info",
+    "style": "info",
+}
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from shellcheck's `json1` output."""
+    doc = json.try_decode(stdout or "{}", {})
+    out = []
+    for c in doc.get("comments") or []:
+        out.append({
+            "tool": "shellcheck",
+            "file": c.get("file", ""),
+            "line": c.get("line", 0),
+            "end_line": c.get("endLine", 0),
+            "rule_id": "SC%d" % c.get("code", 0),
+            "severity": _SEVERITY.get(c.get("level", ""), "warning"),
+            "message": c.get("message", ""),
+            "has_fix": c.get("fix") != None,
+            "related_files": [],
+        })
+    return out
+
+shellcheck = namespace(
+    linter = engine.linter(
+        name = "shellcheck",
+        tool = engine.binary("shellcheck"),
+        srcs = ["**/*.sh", "**/*.bash", "**/*.ksh"],
+        inputs = ["**/.shellcheckrc", "**/shellcheckrc"],
+        check = lambda files: ["--format=json1", "--"] + files,
+        parse = parse,
+    ),
+)

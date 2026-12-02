@@ -1,0 +1,231 @@
+//! `aspect lint` with linters from `config.axl` (`engine.linter`): the tool
+//! is pinned in the repository's `.aspect/tools.lock.json` and served by a
+//! local HTTP server, lints the changed files (every file under a strategy
+//! that keeps every finding), and a file whose content and inputs it already
+//! linted reports its recorded findings without running. An exit code the
+//! module doesn't declare fails the run under any strategy.
+//!
+//! Spawns the real CLI in a scratch git repository.
+
+mod common;
+
+use common::{aspect_cli, base_env, multitool_host, serve};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
+/// it is given and exits 1 when it printed any. Appends its arguments to
+/// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead.
+const FAKELINT: &[u8] = br#"#!/bin/sh
+if [ -n "$FAKELINT_FAIL" ]; then echo "boom" >&2; exit 3; fi
+echo "$*" >> "$FAKELINT_LOG"
+grep -Hn TODO "$@" && exit 1
+exit 0
+"#;
+
+const MODULE: &str = r#"
+load("@aspect//engine.axl", "engine")
+
+def _parse(stdout, _stderr):
+    out = []
+    for line in stdout.splitlines():
+        file, n, text = line.split(":", 2)
+        out.append({
+            "tool": "fakelint",
+            "file": file,
+            "line": int(n),
+            "end_line": int(n),
+            "rule_id": "todo",
+            "severity": "error",
+            "message": text.strip(),
+            "has_fix": False,
+            "related_files": [],
+        })
+    return out
+
+fakelint = engine.linter(
+    name = "fakelint",
+    tool = engine.binary("fakelint"),
+    srcs = ["**/*.txt"],
+    inputs = ["fakelint.cfg"],
+    check = lambda files: files,
+    parse = _parse,
+)
+"#;
+
+fn git(root: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+        .args(args)
+        .current_dir(root)
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
+
+struct Repo {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    cache: PathBuf,
+    log: PathBuf,
+}
+
+/// A git repository with `fakelint` pinned and selected in config.axl:
+/// `main` holds `old.txt` (one TODO) and `clean.txt`; the checked-out
+/// branch `feature` adds `new.txt` (one TODO).
+fn repo() -> Repo {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("repo");
+    let aspect = root.join(".aspect");
+    std::fs::create_dir_all(&aspect).unwrap();
+    std::fs::write(root.join("MODULE.bazel"), "").unwrap();
+    std::fs::write(aspect.join("fakelint.axl"), MODULE).unwrap();
+    std::fs::write(
+        aspect.join("config.axl"),
+        "load(\"./fakelint.axl\", \"fakelint\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n",
+    )
+    .unwrap();
+    let (os, cpu) = multitool_host();
+    let sha256: String = Sha256::digest(FAKELINT)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let lock = serde_json::json!({
+        "fakelint": {"binaries": [{
+            "kind": "file",
+            "url": format!("{}/fakelint", serve(vec![("/fakelint", FAKELINT.to_vec())]).0),
+            "sha256": sha256,
+            "os": os,
+            "cpu": cpu,
+        }]},
+    });
+    std::fs::write(aspect.join("tools.lock.json"), lock.to_string()).unwrap();
+    std::fs::write(root.join("fakelint.cfg"), "v1\n").unwrap();
+    std::fs::write(root.join("old.txt"), "x\nTODO old\n").unwrap();
+    std::fs::write(root.join("clean.txt"), "fine\n").unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "init"]);
+    git(&root, &["checkout", "-qb", "feature"]);
+    std::fs::write(root.join("new.txt"), "TODO new\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "feature"]);
+    Repo {
+        cache: dir.path().join("cache"),
+        log: dir.path().join("calls.log"),
+        root,
+        _dir: dir,
+    }
+}
+
+impl Repo {
+    /// `aspect lint --base-ref=main <args>`, clearing the call log first.
+    fn lint(&self, args: &[&str], fail: bool) -> Output {
+        let _ = std::fs::remove_file(&self.log);
+        let mut cmd = Command::new(aspect_cli());
+        cmd.arg("lint")
+            .arg("--base-ref=main")
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_CLI_CACHE", &self.cache)
+            .env("HOME", self.root.parent().unwrap().join("home"))
+            .env("FAKELINT_LOG", &self.log);
+        if fail {
+            cmd.env("FAKELINT_FAIL", "1");
+        }
+        cmd.output().expect("spawn aspect-cli")
+    }
+
+    /// The file lists fakelint was run with since the last `lint`.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn assert_exit(output: &Output, code: i32) {
+    assert_eq!(output.status.code(), Some(code), "{}", text(output));
+}
+
+#[test]
+fn findings_on_changed_files_are_reported_and_reused() {
+    let repo = repo();
+    let first = repo.lint(&[], false);
+    assert_exit(&first, 1);
+    assert_eq!(repo.calls(), ["new.txt"]);
+    assert!(
+        text(&first).contains("new.txt:1 · fakelint · todo — TODO new"),
+        "{}",
+        text(&first)
+    );
+    assert!(!text(&first).contains("old.txt"), "{}", text(&first));
+
+    let second = repo.lint(&[], false);
+    assert_exit(&second, 1);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+    assert!(
+        text(&second).contains("new.txt:1 · fakelint · todo — TODO new"),
+        "{}",
+        text(&second)
+    );
+}
+
+#[test]
+fn a_strategy_that_keeps_every_finding_lints_every_file() {
+    let repo = repo();
+    let output = repo.lint(&["--strategy=soft"], false);
+    assert_exit(&output, 0);
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+    assert!(
+        text(&output).contains("old.txt:2 · fakelint · todo — TODO old"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn a_changed_input_invalidates_recorded_findings() {
+    let repo = repo();
+    assert_exit(&repo.lint(&[], false), 1);
+    std::fs::write(repo.root.join("fakelint.cfg"), "v2\n").unwrap();
+    assert_exit(&repo.lint(&[], false), 1);
+    assert_eq!(repo.calls(), ["new.txt"]);
+}
+
+#[test]
+fn result_cache_off_lints_again() {
+    let repo = repo();
+    assert_exit(&repo.lint(&[], false), 1);
+    assert_exit(&repo.lint(&["--result-cache=off"], false), 1);
+    assert_eq!(repo.calls(), ["new.txt"]);
+}
+
+#[test]
+fn an_undeclared_exit_code_fails_under_any_strategy() {
+    let repo = repo();
+    let output = repo.lint(&["--strategy=soft"], true);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains("fakelint exited with code 3 on 3 files"),
+        "{}",
+        text(&output)
+    );
+
+    // Nothing was recorded: the next run lints again.
+    assert_exit(&repo.lint(&["--strategy=soft"], false), 0);
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+}

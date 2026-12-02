@@ -1,12 +1,13 @@
 # Native lint and format engine
 
-`aspect format` can run formatters directly, as standalone binaries, instead
-of through rules_lint's `format_multirun` targets. Results are cached per
-file, so an unchanged file is never formatted twice. The engine defines
-linters the same way, for `aspect lint`.
+`aspect lint` and `aspect format` can run linters and formatters directly, as
+standalone binaries, instead of through rules_lint's Bazel aspects and
+`format_multirun` targets. Results are cached per file, so an unchanged file
+is never linted or formatted twice.
 
-The Bazel path stays: `aspect format --formatter-target=...` keeps working,
-alone or next to native formatters in the same run.
+The Bazel paths stay: `aspect lint --aspect=...` and
+`aspect format --formatter-target=...` keep working, alone or next to native
+tools in the same run.
 
 ## Configuration
 
@@ -18,11 +19,38 @@ which ones run:
 ```python
 load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/ruff.axl", "ruff")
+load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine/shfmt.axl", "shfmt")
 
 def config(ctx):
+    ctx.tasks["lint"].args.linters = [ruff.linter, shellcheck.linter, buildifier.linter]
     ctx.tasks["format"].args.formatters = [ruff.formatter, shfmt.formatter, buildifier.formatter]
 ```
+
+## Which files run, and when Bazel runs
+
+`aspect format` hands each formatter the files its `srcs` match among the
+files in scope: the positional files as given; else the changed files
+(`--scope=changed`, the default) or every file under the current directory
+(`--scope=all`), filtered by `--include-pattern` and `--exclude-pattern`. The files are the ones git lists (tracked, or untracked
+and not ignored), less generated files (`.gitattributes` `rules-lint-ignored`,
+`linguist-generated` and the like), symlinks and submodules.
+
+`aspect lint` hands each linter the changed files when its strategy filters
+by the change set (`hold-the-line`, `hold-the-file`), since findings
+elsewhere would be dropped anyway; under a strategy that keeps every finding
+(`soft`, `hard`), or when the change set can't be computed, it gets every
+file under the current directory. With per-file caching, the whole-tree runs
+cost only the files that changed since the last run.
+
+With native modules configured, the Bazel paths run too only when asked for:
+`aspect format` builds `--formatter-target` only when it is set on the
+command line, in config.axl or by a task alias, and `aspect lint` runs aspects
+only when `aspects` names some.
+
+A linter that exits with a code its module doesn't declare could not lint,
+and the run fails under every strategy, unlike a rules_lint aspect's exit
+code, which `--strategy` decides about.
 
 ## Writing a module
 

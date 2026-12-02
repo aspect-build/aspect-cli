@@ -5,9 +5,11 @@
 Run with: aspect dev test-engine
 """
 
+load("@aspect//engine/buildifier.axl", "buildifier")
+load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
-load("./runner.axl", "batches", "inputs_digest", "select", "testonly_run_pool")
+load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_run_pool")
 
 def _eq(label, got, want):
     if got != want:
@@ -81,6 +83,53 @@ def _test_constructors_validate(_ctx):
     l = engine.linter(name = "l", tool = engine.binary("t"), srcs = ["**/*.x"], check = lambda files: files)
     _eq("linter defaults", (l.parse, l.exit_codes), (engine.SARIF, {0: "clean", 1: "findings"}))
 
+def _test_relative_path(_ctx):
+    _eq("file uri", relative_path("file:///r/a/b.py", "/r"), "a/b.py")
+    _eq("absolute", relative_path("/r/a.py", "/r"), "a.py")
+    _eq("dot slash", relative_path("./a.py", "/r"), "a.py")
+    _eq("relative kept", relative_path("a.py", "/r"), "a.py")
+    _eq("outside kept", relative_path("/other/a.py", "/r"), "/other/a.py")
+    _eq("prefix is not a parent", relative_path("/rr/a.py", "/r"), "/rr/a.py")
+
+_SARIF = json.encode({"runs": [{
+    "tool": {"driver": {"name": "ruff"}},
+    "results": [{
+        "ruleId": "F401",
+        "level": "error",
+        "message": {"text": "unused"},
+        "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///r/pkg/a.py"}, "region": {"startLine": 3}}}],
+    }],
+}]})
+
+def _test_parse_findings_sarif(_ctx):
+    l = engine.linter(name = "ruff", tool = engine.binary("ruff"), srcs = ["**/*.py"], check = lambda files: files)
+    found = parse_findings(l, _SARIF, "", "/r")
+    _eq("one finding", len(found), 1)
+    _eq("relative file", found[0]["file"], "pkg/a.py")
+    _eq("fields", (found[0]["line"], found[0]["rule_id"], found[0]["severity"]), (3, "F401", "error"))
+    _eq("empty output", parse_findings(l, "", "", "/r"), [])
+
+def _test_parse_findings_custom(_ctx):
+    out = json.encode({"comments": [
+        {"file": "s/a.sh", "line": 2, "endLine": 2, "code": 2086, "level": "info", "message": "quote"},
+        {"file": "/r/s/b.sh", "line": 1, "endLine": 1, "code": 1000, "level": "style", "message": "x", "fix": {}},
+    ]})
+    found = parse_findings(shellcheck.linter, out, "", "/r")
+    _eq("files", [d["file"] for d in found], ["s/a.sh", "s/b.sh"])
+    _eq("rule ids", [d["rule_id"] for d in found], ["SC2086", "SC1000"])
+    _eq("severities", [d["severity"] for d in found], ["info", "info"])
+    _eq("fix", [d["has_fix"] for d in found], [False, True])
+
+def _test_buildifier_parse(_ctx):
+    out = json.encode({"success": False, "files": [
+        {"filename": "BUILD", "formatted": True, "valid": True, "warnings": [
+            {"start": {"line": 4, "column": 1}, "end": {"line": 4, "column": 9}, "category": "load", "actionable": True, "message": "Loaded symbol unused"},
+        ]},
+        {"filename": "x.bzl", "formatted": False, "valid": True, "warnings": []},
+    ]})
+    found = buildifier.linter.parse(out, "")
+    _eq("one warning", [(d["file"], d["line"], d["rule_id"]) for d in found], [("BUILD", 4, "load")])
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -91,6 +140,10 @@ _UNIT_TESTS = [
     _test_result_cache_compacts,
     _test_run_pool,
     _test_constructors_validate,
+    _test_relative_path,
+    _test_parse_findings_sarif,
+    _test_parse_findings_custom,
+    _test_buildifier_parse,
 ]
 
 def _test_impl(ctx):

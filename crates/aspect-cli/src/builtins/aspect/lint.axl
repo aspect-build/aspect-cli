@@ -27,13 +27,16 @@ Usage:
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "resolve_targets")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
+load("@aspect//engine.axl", "engine")
 load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "bb_clientd_root", "bes_get", "local_output_path", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
-load("./private/lib/environment.axl", "detect_ci", "error", "warn")
+load("./private/lib/engine/runner.axl", "runner")
+load("./private/lib/environment.axl", "detail", "detect_ci", "error", "warn")
 load("./private/lib/fix_patch.axl", "apply_fix_patch", "fix_step_ready")
+load("./private/lib/git_files.axl", "git_files")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/lint_results.axl", "detect_lint_tool", lint_accumulate = "accumulate", lint_conclusion = "conclusion", lint_init_data = "init_data", lint_strategy_label = "strategy_label")
@@ -787,6 +790,62 @@ def _drain_pending_files(ctx, bb_root, pending, pending_meta, data, strategy_for
 
 _DEFAULT_RULES_LINT_FIX_FLAG = "@aspect_rules_lint//lint:fix"
 
+def _native_linters(ctx):
+    """`linters` from config.axl, each checked to be an `engine.linter(...)`."""
+    native = list(ctx.args.linters or [])
+    for l in native:
+        if not isinstance(l, engine.Linter):
+            fail("lint: every entry of `linters` must be an engine.linter(...), got %r" % (l,))
+    return native
+
+def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, lint_tools_run, failed_linters):
+    """Run the `engine.linter` modules and accumulate their findings, each
+    kept by its linter's strategy. A linter whose strategy filters by the
+    change set lints the changed files; one that keeps every finding (or any,
+    when the change set is unknown) lints every file under the current
+    directory. Returns whether any linter failed to run."""
+    data = ph.data
+    git_root = ctx.std.env.git_root_dir()
+    files = git_files.index(ctx, git_root, git_root) if git_root else None
+    if files == None:
+        error(ctx.std, "The linters from config.axl run on the files git lists, and `git ls-files` failed here. Run `aspect lint` inside a git repository.")
+        for l in native:
+            failed_linters[l.name] = True
+        return True
+    cwd = ctx.std.env.current_dir()
+    prefix = "" if cwd == git_root else cwd[len(git_root) + 1:] + "/"
+    everything = [f.path for f in files if f.path.startswith(prefix)]
+    changed = [cf["file"] for cf in changed_files]
+
+    status = _pick_status(data, had_failure = False, terminal = False)
+    names = ", ".join([l.name for l in native])
+    ph.update(
+        status,
+        phases.ProgressStyles(
+            body = "Running %s..." % names,
+            stream = "Running " + names,
+        ),
+        kind = "lint_results",
+        data = data,
+        phase = phases.Phase(name = "lint", description = "Run linters", emoji = "🔬", expanded = True),
+    )
+    run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
+    failed = False
+    for linter in native:
+        strategy = strategy_for(linter.name)
+        whole_tree = unscoped or strategy.filter == filter_all
+        result = run.lint(linter, everything if whole_tree else changed)
+        lint_tools_run[linter.name] = True
+        if result.matched:
+            detail(ctx.std, "%s: %s, %d from the result cache" % (linter.name, pluralize(result.matched, "file"), result.cached))
+        found = [d | {"linter": linter.name} for d in result.diagnostics]
+        lint_accumulate(data, strategy.filter(found, changed_files))
+        for f in result.failures:
+            error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
+            failed_linters[linter.name] = True
+            failed = True
+    return failed
+
 def _rules_lint_fix_flag_error(fix_flag):
     """Explains a fix build that failed because Bazel rejected the `rules_lint_fix_flag` label."""
     suggested = "@rules_lint//lint:fix" if fix_flag == _DEFAULT_RULES_LINT_FIX_FLAG else "<rules_lint's fix flag label>"
@@ -805,6 +864,11 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     # Validate up front so a typo doesn't fail after the build has run.
     strategy_overrides = parse_linter_strategies(ctx.args.linter_strategies)
+    native = _native_linters(ctx)
+
+    # With linters from config.axl, the rules_lint aspects run too only when
+    # `aspects` names some.
+    use_bazel = not native or bool(ctx.args.aspects)
 
     data = lint_init_data()
     ph = phases.new(ctx, data)
@@ -841,12 +905,19 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     # Pre-task setup phase (status surface, rc parse, health checks); returns
     # the rc (a failed health check fails the task inside phases.setup).
-    rc = ph.setup(data["target_pattern"], "lint_results", "build", base_flags = base_flags)
-    announce_version, announce_command = bazel_announce.resolve(ctx)
-    endpoint_auth_flags = bazel_rc.hook_flags(ctx, rc, "build")
-    targets, pattern_flags = resolve_targets(ctx, rc, "build")
-    endpoint_auth_flags.extend(pattern_flags)
-    data["target_pattern"] = " ".join(targets)
+    # Native linters alone need no Bazel, so only the status surface is set up.
+    if use_bazel:
+        rc = ph.setup(data["target_pattern"], "lint_results", "build", base_flags = base_flags)
+        announce_version, announce_command = bazel_announce.resolve(ctx)
+        endpoint_auth_flags = bazel_rc.hook_flags(ctx, rc, "build")
+        targets, pattern_flags = resolve_targets(ctx, rc, "build")
+        endpoint_auth_flags.extend(pattern_flags)
+        data["target_pattern"] = " ".join(targets)
+    else:
+        rc = None
+        targets = []
+        data["target_pattern"] = ""
+        ph.setup_surface(", ".join([l.name for l in native]), "lint_results")
 
     # Detect changed files BEFORE lint_start hooks, which receive them. Prefers
     # the GitHub PR Files API, falls back to local `git diff <base> --unified=0`.
@@ -889,176 +960,107 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     for hook in lint_trait.lint_start:
         hook(ctx, start_info)
 
-    bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
-    data.update(bes_link_data(bazel_trait, rc, bes_sinks))
-    events = bazel.build_events.iterator()
-    build_events = [events] + bes_sinks
-
-    for hook in bazel_trait.build_start:
-        hook(ctx)
-
-    status = _pick_status(data, had_failure = False, terminal = False)
-    ph.update(
-        status,
-        phases.ProgressStyles(
-            body = "Running lint aspects...",
-            stream = "Running lint aspects",
-        ),
-        kind = "lint_results",
-        data = data,
-        phase = phases.Phase(name = "lint", description = "Run lint aspects", emoji = "🔬", expanded = True),
-    )
-
-    # After the phase line, so the streams are announced under the spawn they
-    # belong to.
-    announce_bes_sinks(ctx, bes_sinks)
-
-    # 6. Build + stream events
-    xl = bazel_exec_log.open(bazel_trait)
-
-    # TODO: re-introduce --quiet once we can capture (not only inherit-or-not)
-    # Bazel's stdout/stderr. Today suppressing both hides build failures.
-    build = ctx.bazel.build(
-        build_events = build_events,
-        execution_log = xl.sinks or False,
-        announce_version = announce_version,
-        announce_command = announce_command,
-        flags = endpoint_auth_flags,
-        *targets
-    )
-
-    # sink_invocation_id is minted in Build::spawn before it returns, so set it
-    # here (before build.wait()) — an early task_update lets the BK annotation /
-    # status check surface the Aspect Workflows link as soon as the build spawns.
-    data["sink_invocation_id"] = build.sink_invocation_id
-
-    # Re-emit now that sink_invocation_id is known (Web UI link); status surfaces
-    # only — empty `stream` suppresses the duplicate CLI line.
-    status = _pick_status(data, had_failure = False, terminal = False)
-    ph.update(
-        status,
-        phases.ProgressStyles(
-            body = "Running lint aspects...",
-        ),
-        kind = "lint_results",
-        data = data,
-    )
-
     linter_exit_code = 0
 
-    # Tool names whose `.exit_code` was non-zero; reported in the
-    # fail_on_linter_error path so the failure names the offending linter.
+    # Tool names that exited with an undeclared or non-zero code; reported in
+    # the fail_on_linter_error path so the failure names the offending linter.
     failed_linters = {}
     patches = []
-    github_output = ctx.std.env.var("GITHUB_OUTPUT")
 
-    # Files whose download hadn't completed when their named_set_of_files BES
-    # event arrived; retried each tick. `pending_meta` tracks per-path age so
-    # a stuck read warns while the task runs (see _drain_pending_files).
-    pending_files = []
-    pending_meta = {}
-
-    # rules_lint tool names observed in BES file-name markers.
+    # Names of the linters that ran: rules_lint tools observed in BES
+    # file-name markers, and the native linters that matched files.
     lint_tools_run = {}
-
-    # Set when Bazel rejects the `rules_lint_fix_flag` label. Bazel reports each cause
-    # (repo, package or target missing, or not a flag) as `ERROR: <label> :: <reason>`.
-    fix_flag_load_error = "%s :: " % ctx.args.rules_lint_fix_flag
     fix_flag_rejected = False
 
-    # bytestream:// URIs resolve through bb_clientd only when this runner has
-    # a usable mount (declared by env and actually mounted); bb_root None
-    # routes them to the output-tree fallback instead (see local_output_path).
-    bb_root = usable_bb_clientd_root(ctx.std)
-    skipped_remote_files = 0
-
-    # Emit on each interesting tick, and at least every MIN_HEARTBEAT_INTERVAL_MS
-    # to keep the elapsed timer live.
-    last_emit_ms = now_ms(ctx)
-    for _tick in sleep_iter(BES_DRAIN_TICK_MS):
-        interesting = False
-        bazel_exec_log.pump(ctx, xl)  # exec_log_event hooks
-        pass_deadline_ms = now_ms(ctx) + _PASS_READ_BUDGET_MS
-
-        pending_files, pending_interesting, pending_exit_nonzero = _drain_pending_files(
-            ctx,
-            bb_root,
-            pending_files,
-            pending_meta,
-            data,
-            strategy_for,
-            changed_files,
-            lint_trait,
-            github_output,
-            patches,
-            failed_linters,
-            pass_deadline_ms,
-        )
-        if pending_interesting:
-            interesting = True
-        if pending_exit_nonzero:
+    native_failed = False
+    if native:
+        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, detect_result.get("unscoped"), lint_tools_run, failed_linters)
+        if native_failed:
             linter_exit_code = 1
 
-        for _ in range(10000):
-            event = events.try_pop()
-            if event == None:
-                break
-            for handler in bazel_trait.build_event:
-                handler(ctx, event)
-            if process_event(data, event, bb_root, std = ctx.std):
-                interesting = True
-            if fix_produce and not fix_flag_rejected and event.kind == "progress":
-                fix_flag_rejected = fix_flag_load_error in bes_get(event.payload, "stderr", "")
-            if event.kind == "named_set_of_files":
-                for file in event.payload.files:
-                    filepath = local_output_path(file, bb_root)
-                    tool = detect_lint_tool(file.name)
-                    if tool:
-                        lint_tools_run[tool] = True
-                    if file.name.endswith(".patch") or file.name.endswith(".out") or file.name.endswith(".report") or file.name.endswith(".exit_code"):
-                        if not filepath:
-                            skipped_remote_files += 1
-                            continue
-                        result = _try_process_lint_file(ctx, file, filepath, data, strategy_for, changed_files, lint_trait, github_output, patches, _probe_timeout_ms(ctx, pass_deadline_ms))
-                        if result == None:
-                            pending_files.append(file)
-                        else:
-                            file_interesting, file_exit_nonzero = _record_lint_result(result, failed_linters)
-                            interesting = interesting or file_interesting
-                            if file_exit_nonzero:
-                                linter_exit_code = 1
-        if interesting or now_ms(ctx) - last_emit_ms >= MIN_HEARTBEAT_INTERVAL_MS:
-            # Flip to "failing" on mid-build action failure so the breakdown tags Lint.
-            had_action_failure = data["bazel"].get("failed_actions_total", 0) > 0
-            heartbeat_status = _pick_status(data, had_failure = had_action_failure, terminal = False)
-            ph.dispatch(phases.Update(
-                kind = "lint_results",
-                status = heartbeat_status,
-                data = data,
-                progress = phases.ProgressStyles(),
-            ))
-            last_emit_ms = now_ms(ctx)
-        if events.done:
-            break
+    if use_bazel:
+        bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
+        data.update(bes_link_data(bazel_trait, rc, bes_sinks))
+        events = bazel.build_events.iterator()
+        build_events = [events] + bes_sinks
 
-    # 7. Wait for build
-    bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
-    build_status = build.wait()
-    for sink in bes_sinks:
-        sink.wait()
-    summarize_bes_upload(ctx, bes_sinks)
+        for hook in bazel_trait.build_start:
+            hook(ctx)
 
-    dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(build_status))
+        status = _pick_status(data, had_failure = False, terminal = False)
+        ph.update(
+            status,
+            phases.ProgressStyles(
+                body = "Running lint aspects...",
+                stream = "Running lint aspects",
+            ),
+            kind = "lint_results",
+            data = data,
+            phase = phases.Phase(name = "lint", description = "Run lint aspects", emoji = "🔬", expanded = True),
+        )
 
-    # Final drain: poll until pending downloads land or timeout. --remote_download_regex
-    # transfers are async, so files can still be in flight after build.wait().
-    if pending_files:
-        _POST_BUILD_SLOW_WARN_MS = 3000
-        post_build_start_ms = now_ms(ctx)
-        post_build_deadline_ms = post_build_start_ms + _POST_BUILD_DOWNLOAD_TIMEOUT_MS
-        slow_warned = False
-        for _i in range(_POST_BUILD_DOWNLOAD_TIMEOUT_MS // BES_DRAIN_TICK_MS + 1):
-            pending_files, _, pending_exit_nonzero = _drain_pending_files(
+        # After the phase line, so the streams are announced under the spawn they
+        # belong to.
+        announce_bes_sinks(ctx, bes_sinks)
+
+        # 6. Build + stream events
+        xl = bazel_exec_log.open(bazel_trait)
+
+        # TODO: re-introduce --quiet once we can capture (not only inherit-or-not)
+        # Bazel's stdout/stderr. Today suppressing both hides build failures.
+        build = ctx.bazel.build(
+            build_events = build_events,
+            execution_log = xl.sinks or False,
+            announce_version = announce_version,
+            announce_command = announce_command,
+            flags = endpoint_auth_flags,
+            *targets
+        )
+
+        # sink_invocation_id is minted in Build::spawn before it returns, so set it
+        # here (before build.wait()) — an early task_update lets the BK annotation /
+        # status check surface the Aspect Workflows link as soon as the build spawns.
+        data["sink_invocation_id"] = build.sink_invocation_id
+
+        # Re-emit now that sink_invocation_id is known (Web UI link); status surfaces
+        # only — empty `stream` suppresses the duplicate CLI line.
+        status = _pick_status(data, had_failure = False, terminal = False)
+        ph.update(
+            status,
+            phases.ProgressStyles(
+                body = "Running lint aspects...",
+            ),
+            kind = "lint_results",
+            data = data,
+        )
+
+        github_output = ctx.std.env.var("GITHUB_OUTPUT")
+
+        # Files whose download hadn't completed when their named_set_of_files BES
+        # event arrived; retried each tick. `pending_meta` tracks per-path age so
+        # a stuck read warns while the task runs (see _drain_pending_files).
+        pending_files = []
+        pending_meta = {}
+
+        # Set when Bazel rejects the `rules_lint_fix_flag` label. Bazel reports each cause
+        # (repo, package or target missing, or not a flag) as `ERROR: <label> :: <reason>`.
+        fix_flag_load_error = "%s :: " % ctx.args.rules_lint_fix_flag
+
+        # bytestream:// URIs resolve through bb_clientd only when this runner has
+        # a usable mount (declared by env and actually mounted); bb_root None
+        # routes them to the output-tree fallback instead (see local_output_path).
+        bb_root = usable_bb_clientd_root(ctx.std)
+        skipped_remote_files = 0
+
+        # Emit on each interesting tick, and at least every MIN_HEARTBEAT_INTERVAL_MS
+        # to keep the elapsed timer live.
+        last_emit_ms = now_ms(ctx)
+        for _tick in sleep_iter(BES_DRAIN_TICK_MS):
+            interesting = False
+            bazel_exec_log.pump(ctx, xl)  # exec_log_event hooks
+            pass_deadline_ms = now_ms(ctx) + _PASS_READ_BUDGET_MS
+
+            pending_files, pending_interesting, pending_exit_nonzero = _drain_pending_files(
                 ctx,
                 bb_root,
                 pending_files,
@@ -1070,27 +1072,105 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 github_output,
                 patches,
                 failed_linters,
-                now_ms(ctx) + _PASS_READ_BUDGET_MS,
+                pass_deadline_ms,
             )
+            if pending_interesting:
+                interesting = True
             if pending_exit_nonzero:
                 linter_exit_code = 1
-            if not pending_files:
-                break
-            elapsed_ms = now_ms(ctx) - post_build_start_ms
-            if not slow_warned and elapsed_ms >= _POST_BUILD_SLOW_WARN_MS:
-                print("Waiting for lint reports to finish downloading from the remote cache...")
-                slow_warned = True
-            if now_ms(ctx) >= post_build_deadline_ms:
-                for pfile in pending_files:
-                    pfilepath = local_output_path(pfile, bb_root)
-                    warn(ctx.std, "Lint file not readable %ds after build completed (skipping): %s" % (_POST_BUILD_DOWNLOAD_TIMEOUT_MS // 1000, pfilepath))
-                break
-            sleep(BES_DRAIN_TICK_MS)
 
-    if skipped_remote_files:
-        warn(ctx.std, "Skipped %s: no local path can serve them (no bb_clientd mount and no output-tree path)" % pluralize(skipped_remote_files, "lint output file"))
+            for _ in range(10000):
+                event = events.try_pop()
+                if event == None:
+                    break
+                for handler in bazel_trait.build_event:
+                    handler(ctx, event)
+                if process_event(data, event, bb_root, std = ctx.std):
+                    interesting = True
+                if fix_produce and not fix_flag_rejected and event.kind == "progress":
+                    fix_flag_rejected = fix_flag_load_error in bes_get(event.payload, "stderr", "")
+                if event.kind == "named_set_of_files":
+                    for file in event.payload.files:
+                        filepath = local_output_path(file, bb_root)
+                        tool = detect_lint_tool(file.name)
+                        if tool:
+                            lint_tools_run[tool] = True
+                        if file.name.endswith(".patch") or file.name.endswith(".out") or file.name.endswith(".report") or file.name.endswith(".exit_code"):
+                            if not filepath:
+                                skipped_remote_files += 1
+                                continue
+                            result = _try_process_lint_file(ctx, file, filepath, data, strategy_for, changed_files, lint_trait, github_output, patches, _probe_timeout_ms(ctx, pass_deadline_ms))
+                            if result == None:
+                                pending_files.append(file)
+                            else:
+                                file_interesting, file_exit_nonzero = _record_lint_result(result, failed_linters)
+                                interesting = interesting or file_interesting
+                                if file_exit_nonzero:
+                                    linter_exit_code = 1
+            if interesting or now_ms(ctx) - last_emit_ms >= MIN_HEARTBEAT_INTERVAL_MS:
+                # Flip to "failing" on mid-build action failure so the breakdown tags Lint.
+                had_action_failure = data["bazel"].get("failed_actions_total", 0) > 0
+                heartbeat_status = _pick_status(data, had_failure = had_action_failure, terminal = False)
+                ph.dispatch(phases.Update(
+                    kind = "lint_results",
+                    status = heartbeat_status,
+                    data = data,
+                    progress = phases.ProgressStyles(),
+                ))
+                last_emit_ms = now_ms(ctx)
+            if events.done:
+                break
 
-    build_failed = not build_status.success
+        # 7. Wait for build
+        bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
+        build_status = build.wait()
+        for sink in bes_sinks:
+            sink.wait()
+        summarize_bes_upload(ctx, bes_sinks)
+
+        dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(build_status))
+
+        # Final drain: poll until pending downloads land or timeout. --remote_download_regex
+        # transfers are async, so files can still be in flight after build.wait().
+        if pending_files:
+            _POST_BUILD_SLOW_WARN_MS = 3000
+            post_build_start_ms = now_ms(ctx)
+            post_build_deadline_ms = post_build_start_ms + _POST_BUILD_DOWNLOAD_TIMEOUT_MS
+            slow_warned = False
+            for _i in range(_POST_BUILD_DOWNLOAD_TIMEOUT_MS // BES_DRAIN_TICK_MS + 1):
+                pending_files, _, pending_exit_nonzero = _drain_pending_files(
+                    ctx,
+                    bb_root,
+                    pending_files,
+                    pending_meta,
+                    data,
+                    strategy_for,
+                    changed_files,
+                    lint_trait,
+                    github_output,
+                    patches,
+                    failed_linters,
+                    now_ms(ctx) + _PASS_READ_BUDGET_MS,
+                )
+                if pending_exit_nonzero:
+                    linter_exit_code = 1
+                if not pending_files:
+                    break
+                elapsed_ms = now_ms(ctx) - post_build_start_ms
+                if not slow_warned and elapsed_ms >= _POST_BUILD_SLOW_WARN_MS:
+                    print("Waiting for lint reports to finish downloading from the remote cache...")
+                    slow_warned = True
+                if now_ms(ctx) >= post_build_deadline_ms:
+                    for pfile in pending_files:
+                        pfilepath = local_output_path(pfile, bb_root)
+                        warn(ctx.std, "Lint file not readable %ds after build completed (skipping): %s" % (_POST_BUILD_DOWNLOAD_TIMEOUT_MS // 1000, pfilepath))
+                    break
+                sleep(BES_DRAIN_TICK_MS)
+
+        if skipped_remote_files:
+            warn(ctx.std, "Skipped %s: no local path can serve them (no bb_clientd mount and no output-tree path)" % pluralize(skipped_remote_files, "lint output file"))
+
+    build_failed = use_bazel and not build_status.success
     if build_failed and fix_flag_rejected:
         error(ctx.std, _rules_lint_fix_flag_error(ctx.args.rules_lint_fix_flag))
     data["lint"]["build_failed"] = build_failed
@@ -1101,7 +1181,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         data["bazel"]["wall_time_ms"] = data["finish_time_ms"] - data["start_time_ms"]
 
     # 8. BazelTrait.build_end hooks
-    dispatch_bazel_build_end(ctx, bazel_trait, exit_code_of(build_status))
+    if use_bazel:
+        dispatch_bazel_build_end(ctx, bazel_trait, exit_code_of(build_status))
 
     # Scope patches to their linter's strategy so we neither rewrite out-of-scope
     # files locally nor publish an artifact of unrelated fixes. soft/hard keep all.
@@ -1179,11 +1260,12 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     data["lint"]["comment_urls"] = end_result.comment_urls
 
     # 12. Exit code. `not lint_tools_run` guards the silent zero-aspect case —
-    # a green `aspect lint` in CI must mean "passed", not "never ran".
+    # a green `aspect lint` in CI must mean "passed", not "never ran". Native
+    # linters that matched no file in scope ran and found nothing.
     gating_errors = gating_linter_errors(failed_linters, strategy_for)
     if build_failed:
         exit_code = 1
-    elif not lint_tools_run:
+    elif not lint_tools_run and not native:
         if rc.flag_values("--aspects", command = "build"):
             error(ctx.std, (
                 "Lint aspect(s) configured but produced no rules_lint output. " +
@@ -1196,6 +1278,11 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 "(e.g. --aspect=//tools/lint:linters.bzl%shellcheck) or add " +
                 "--aspects=… via a bazelrc --config."
             ))
+        exit_code = 1
+    elif native_failed:
+        # A native linter that exits with a code its module doesn't declare
+        # could not lint; the error is already printed, and no strategy
+        # passes a run that wasn't linted.
         exit_code = 1
     elif any([fails_on_severity(d, strategy_for) for d in relevant]):
         exit_code = 1
@@ -1274,6 +1361,16 @@ lint = task(
     summary = "Lint targets using rules_lint aspects and report findings on the terminal or as code-review comments.",
     category = "code",
     args = {
+        "linters": args.custom(
+            list[engine.Linter],
+            default = [],
+            description = "Linters to run directly, as `engine.linter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"lint\"].args.linters = [ruff.linter, shellcheck.linter]`. Each runs as a pinned standalone binary, with no Bazel build, on the changed files (or, under a strategy that keeps every finding, every file under the current directory), and a file whose content and inputs it already linted reports its recorded findings without running. With linters set, the rules_lint aspects run too only when `aspects` names some. See docs/lint-format-engine.md.",
+        ),
+        "result_cache": args.string(
+            default = "on",
+            values = ["on", "off"],
+            description = "Whether the linters from `linters` reuse recorded findings. 'on' (default) records each file's findings per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing.",
+        ),
         "aspects": args.string_list(
             long = "aspect",
             description = "Bazel aspect label(s) to apply for linting (e.g. //tools/lint:linters.bzl%eslint). Repeat the flag to run multiple aspects in a single invocation. Aspects may also be supplied via `--aspects=…` (Bazel's own flag, forwarded) or a bazelrc `--config`; at least one rules_lint aspect must reach Bazel one way or another.",
