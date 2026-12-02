@@ -491,10 +491,20 @@ Severity follows v2:
 | error | `ctx.report` | best-effort output; non-zero exit under `--strict` |
 | critical | `fail()` | the run fails, writes nothing and exits non-zero |
 
-### Orion compatibility
+### Relationship to aspect-gazelle's orion
 
-`aspect.orion_extension` and `aspect.gazelle_rule_kind`, the existing orion API, are
-provided by a shim over version 0. All orion fixtures run through it.
+aspect-gazelle's Starlark orion API (`aspect.orion_extension`,
+`aspect.gazelle_rule_kind`, its query and placeholder types) is inspiration, not a
+contract. It has very few users, so the AXL API breaks from it wherever a better
+design exists, and there is no compatibility shim.
+
+The orion and runner fixtures (`aspect-gazelle-orion`, `aspect-gazelle-runner`) stay as
+behaviour tests: their extension `.axl` files are rewritten to the AXL API, and their
+expected BUILD output still comes from the reference. A case whose expected output
+depends only on a detail of the old API that the new design drops is retired with a
+recorded reason, rather than bending the API to match it. Byte parity still holds for
+every Go-implemented reference language (Gazelle's, rules_python's, skylib's,
+gazelle_cc's, and aspect-gazelle's JS and Kotlin).
 
 ## Parity harness
 
