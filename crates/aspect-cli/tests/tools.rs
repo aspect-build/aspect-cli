@@ -2,9 +2,10 @@
 //! pinned in the repository's `.aspect/tools.lock.json` is downloaded,
 //! checked, unpacked and run; a second run is served from the cache without a
 //! request; a wrong sha256 fails, naming the tool, and leaves nothing cached;
-//! an archive's lockfile `type` stands in for a URL without an extension; a
-//! cache entry missing its executable is made again; and runs racing on an
-//! empty cache all succeed and leave one entry per tool.
+//! an archive's lockfile `type` stands in for a URL without an extension, and
+//! the error without one asks for it; a cache entry missing its executable is
+//! made again; and runs racing on an empty cache all succeed and leave one
+//! entry per tool.
 
 mod common;
 
@@ -265,7 +266,8 @@ fn a_wrong_sha256_fails_and_caches_nothing() {
 }
 
 /// An archive served under a name with no extension unpacks by the lockfile's
-/// `type`, whatever that name is, even one the staging folder uses itself.
+/// `type`, whatever that name is, even one the staging folder uses itself;
+/// without one, the error asks for a `type`.
 #[test]
 fn an_archive_type_stands_in_for_the_url_extension() {
     let archive = archive();
@@ -275,6 +277,17 @@ fn an_archive_type_stands_in_for_the_url_extension() {
         ("/entry", archive),
         ("/plain", PLAIN.to_vec()),
     ]);
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&lockfile(&base, &archive_sha, &plain_sha)).unwrap();
+    lock["mytool"]["binaries"][0]["url"] = format!("{base}/download").into();
+    let out = Workspace::new(&lock.to_string()).run();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains(&format!("could not unpack mytool from {base}/download"))
+            && stderr.contains("give the binary a `type`"),
+        "{stderr}"
+    );
     for name in ["download", "entry"] {
         let mut lock: serde_json::Value =
             serde_json::from_str(&lockfile(&base, &archive_sha, &plain_sha)).unwrap();

@@ -4,9 +4,8 @@ Pins are rules_multitool lockfile entries: per tool, a `binaries` list with one
 entry per platform, `{"kind": "file" | "archive", "url", "sha256", "os", "cpu"}`
 plus, for an archive, `"file"`, the executable's path inside it, and optionally
 `"type"`, its format (`"tar.gz"`, `"zip"`, ...) when the URL's name does not
-end in one. The CLI ships
-pins (`private/lib/tools_lock.axl`); a repository's `.aspect/tools.lock.json`,
-in the same format, replaces them tool by tool.
+end in one. The CLI ships pins (`private/lib/tools_lock.axl`); a repository's
+`.aspect/tools.lock.json`, in the same format, replaces them tool by tool.
 
 ```python
 load("@aspect//tools.axl", "tools")
@@ -174,7 +173,10 @@ def _fill(ctx: TaskContext, staging: str, name: str, binary: _Binary) -> str:
     if binary.kind == _BinaryKind("archive"):
         err, _ = catch(ctx.std.archive.extract, archive = download, output = entry, format = binary.format, types = [std.io.Error])
         if err:
-            fail(ToolError("could not unpack %s from %s: %s" % (name, binary.url, err.message), cause = err))
+            why = err.message
+            if err.kind == "invalid_input" and binary.format == None:
+                why = "its URL does not name an archive format; give the binary a `type`"
+            fail(ToolError("could not unpack %s from %s: %s" % (name, binary.url, why), cause = err))
         err, meta = catch(ctx.std.fs.metadata, exe, types = [std.io.Error])
         if err or not meta.is_file:
             fail(ToolError("%s from %s has no %s" % (name, binary.url, binary.file)))
