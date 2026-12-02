@@ -1,0 +1,512 @@
+"""The deterministic parts of Orion's agent loop: group documents, loop state,
+picking, progress, regressions and parked-group write-ups.
+
+Nothing here runs git or cargo; `checks.py` runs the parity suites and
+`land.py` the git side. Every function takes its inputs as values, so the
+tests drive it without a repository.
+
+The groups document (`score` writes it, `pick`, `brief` and `land` read it):
+
+    {"version": 1, "commit": <sha scored>, "engine": <engine>,
+     "groups": [<group>...],          # in pick order
+     "cases": {<case id>: <case>...}} # every case that ran
+
+    group: {"id", "source": "parity" | "buildfile", "dims", "signature",
+            "size", "members", "suites", "languages", "tiers", "holdout",
+            "gating", "area", "rank"}
+    case:  {"source", "status": "pass" | "fail" | "error" | "skip",
+            "holdout", plus, when not passing, the source's details:
+            parity "fixture", "mismatches", "error";
+            buildfile "input", "golden", "category", "detail", "kinds"}
+
+Formatter cases come from the bazel-starlark corpus test and are namespaced as
+`buildfile/<id>` so they cannot collide with parity case ids. Formatter groups
+use the dimensions `set,category,buildtools`, and their ids are computed with
+the same FNV-1a scheme as `orion-parity groups` (`group_id`).
+
+The loop state (`orion/parity/loop/state.json`, committed):
+
+    {"version": 1, "groups": {<id>: {
+        "dims", "signature",
+        "attempts": <all attempts>,
+        "no_progress": <consecutive attempts that fixed no member>,
+        "last_outcome", "last_branch", "last_commit",
+        "size", "members_digest",
+        "parked": bool, "parked_digest", "analysis"}}}
+
+A group with `PARK_AFTER` consecutive attempts without progress is due to be
+parked; a parked group becomes eligible again only when its member set differs
+from the one it was parked with (`parked_digest`).
+"""
+
+import json
+import os
+import re
+
+VERSION = 1
+PARK_AFTER = 3
+BUILDFILE_PREFIX = "buildfile/"
+BUILDFILE_DIMS = ["set", "category", "buildtools"]
+PARITY_DIMS = ["suite", "shape", "kind", "attr"]
+DEFAULT_BUILDTOOLS = "2eb4fccefb52"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Spelled by code point: loop files carry no em dash, not even the one they look for.
+EM_DASH = chr(0x2014)
+
+# Paths the lander owns: regenerated on every land, so a fix branch's edits to
+# them are dropped and their rebase conflicts resolve to the target's version.
+SCOREBOARD = "orion/parity/scoreboard.json"
+PASSING = "orion/parity/buildfile/passing.txt"
+STATE = "orion/parity/loop/state.json"
+BOOKKEEPING = (SCOREBOARD, PASSING, STATE)
+PARKED_DIR = "orion/parity/parked"
+
+
+class LoopError(Exception):
+    """A refusal or bad input, reported to the supervisor without a traceback."""
+
+
+def fnv1a64(text):
+    """The 64-bit FNV-1a hash of `text`'s UTF-8 bytes, as 16 lowercase hex digits."""
+    h = 0xCBF29CE484222325
+    for b in text.encode():
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+
+def group_id(dims, signature):
+    """The id `orion-parity groups` gives the group with `signature` under `dims`."""
+    return fnv1a64(",".join(dims) + "\n" + "\n".join(signature))
+
+
+def members_digest(members):
+    """A digest of a member set, independent of order."""
+    return fnv1a64("\n".join(sorted(members)))
+
+
+def load_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def dump_json(value):
+    """Stable JSON text: sorted keys, two-space indent, trailing newline."""
+    return json.dumps(value, indent=2, sort_keys=True) + "\n"
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(dump_json(value))
+
+
+# Areas and ordering.
+
+
+def load_order(path=None):
+    """The language order, `order.json`: a list of areas, each with match rules."""
+    return load_json(path or os.path.join(HERE, "order.json"))["areas"]
+
+
+def _rule_matches(rule, case):
+    if "source" in rule and rule["source"] != case["source"]:
+        return False
+    if "suite" in rule and rule["suite"] != case["suite"]:
+        return False
+    langs = set(case["languages"])
+    if "languages_any" in rule and not langs & set(rule["languages_any"]):
+        return False
+    if "languages_none" in rule and langs & set(rule["languages_none"]):
+        return False
+    return True
+
+
+def area_of(areas, case):
+    """The (rank, name) of the first area with a rule matching `case`, which has
+    `source`, `suite` and `languages`. Ranks start at 1; an unmatched case ranks
+    after every area as `unordered`."""
+    for i, area in enumerate(areas):
+        if any(_rule_matches(r, case) for r in area["match"]):
+            return i + 1, area["name"]
+    return len(areas) + 1, "unordered"
+
+
+def sort_key(group):
+    """Pick order: language area, then tier, then held-out last, then
+    non-gating last, then larger groups first, then id."""
+    all_holdout = bool(group["members"]) and len(group["holdout"]) == len(group["members"])
+    return (
+        group["rank"],
+        min(group["tiers"] or [1]),
+        all_holdout,
+        not group["gating"],
+        -group["size"],
+        group["id"],
+    )
+
+
+# Building the groups document.
+
+
+def parity_cases(results, corpus):
+    """Case entries for an `orion-parity run` results document."""
+    by_id = {c["id"]: c for c in corpus.get("cases", [])}
+    cases = {}
+    for r in results["cases"]:
+        meta = by_id.get(r["id"], {})
+        entry = {
+            "source": "parity",
+            "status": r["status"],
+            "suite": r["suite"],
+            "languages": r["languages"],
+            "tier": meta.get("tier", 1),
+            "holdout": bool(meta.get("holdout", False)),
+        }
+        if r["status"] != "pass":
+            entry["fixture"] = meta.get("source", {}).get("fixture", "")
+            entry["mismatches"] = r.get("mismatches", [])
+            if r.get("error"):
+                entry["error"] = r["error"]
+        cases[r["id"]] = entry
+    return cases
+
+
+def parity_groups(groups, dims, areas):
+    """Group entries for `orion-parity groups --json --limit 0` output."""
+    out = []
+    for g in groups:
+        rank, area = min(
+            area_of(areas, {"source": "parity", "suite": s, "languages": langs.split("+")})
+            for s in g["suites"]
+            for langs in g["languages"]
+        )
+        out.append(
+            {
+                "id": g["id"],
+                "source": "parity",
+                "dims": list(dims),
+                "signature": g["signature"],
+                "size": g["cases"],
+                "members": g["members"],
+                "suites": g["suites"],
+                "languages": g["languages"],
+                "tiers": g["tiers"],
+                "holdout": g["holdout"],
+                "gating": True,
+                "area": area,
+                "rank": rank,
+            }
+        )
+    return out
+
+
+def _buildtools_of(case_id):
+    """The buildtools commit a formatter case is settled by: the `@<commit>`
+    suffix of a set case of another commit, else the default commit. Buildtools
+    testdata ids end in `@<file type>`, which is not a commit."""
+    tail = case_id.rsplit("@", 1)
+    if len(tail) == 2 and re.fullmatch(r"[0-9a-f]{12}", tail[1]):
+        return tail[1]
+    return DEFAULT_BUILDTOOLS
+
+
+def buildfile_cases_and_groups(results, areas):
+    """Case and group entries for the formatter corpus test's results file."""
+    cases = {}
+    by_sig = {}
+    for r in results["cases"]:
+        cid = BUILDFILE_PREFIX + r["id"]
+        entry = {
+            "source": "buildfile",
+            "status": r["status"],
+            "suite": "buildfile",
+            "languages": ["starlark"],
+            "tier": 1,
+            "holdout": False,
+            "gating": r["gating"],
+        }
+        if r["status"] != "pass":
+            for k in ("input", "golden", "category", "detail", "kinds"):
+                entry[k] = r[k]
+            sig = (r["id"].split("/", 1)[0], r["category"], _buildtools_of(r["id"]))
+            by_sig.setdefault(sig, []).append(cid)
+        cases[cid] = entry
+    rank, area = area_of(areas, {"source": "buildfile", "suite": "buildfile", "languages": ["starlark"]})
+    groups = []
+    for sig, members in sorted(by_sig.items()):
+        members = sorted(members)
+        groups.append(
+            {
+                "id": group_id(BUILDFILE_DIMS, list(sig)),
+                "source": "buildfile",
+                "dims": list(BUILDFILE_DIMS),
+                "signature": list(sig),
+                "size": len(members),
+                "members": members,
+                "suites": ["buildfile"],
+                "languages": ["starlark"],
+                "tiers": [1],
+                "holdout": [],
+                "gating": sig[2] == DEFAULT_BUILDTOOLS,
+                "area": area,
+                "rank": rank,
+            }
+        )
+    return cases, groups
+
+
+def groups_document(commit, engine, parity_results, parity_groups_json, corpus, buildfile_results, areas):
+    """The groups document for one scored commit; see the module docstring."""
+    cases = parity_cases(parity_results, corpus)
+    groups = parity_groups(parity_groups_json, PARITY_DIMS, areas)
+    if buildfile_results is not None:
+        bcases, bgroups = buildfile_cases_and_groups(buildfile_results, areas)
+        cases.update(bcases)
+        groups.extend(bgroups)
+    groups.sort(key=sort_key)
+    return {"version": VERSION, "commit": commit, "engine": engine, "groups": groups, "cases": cases}
+
+
+def find_group(doc, gid):
+    for g in doc["groups"]:
+        if g["id"] == gid:
+            return g
+    raise LoopError("group %s is not in the groups document of %s" % (gid, doc.get("commit", "?")))
+
+
+# State.
+
+
+def empty_state():
+    return {"version": VERSION, "groups": {}}
+
+
+def load_state(path):
+    if not os.path.exists(path):
+        return empty_state()
+    state = load_json(path)
+    if state.get("version") != VERSION:
+        raise LoopError("%s: unsupported state version %r" % (path, state.get("version")))
+    return state
+
+
+def entry_for(state, group):
+    """The state entry of `group`, created empty if missing."""
+    e = state["groups"].setdefault(
+        group["id"],
+        {
+            "attempts": 0,
+            "no_progress": 0,
+            "last_outcome": "",
+            "last_branch": "",
+            "last_commit": "",
+            "parked": False,
+            "parked_digest": "",
+            "analysis": "",
+        },
+    )
+    e["dims"] = group["dims"]
+    e["signature"] = group["signature"]
+    return e
+
+
+def is_reopened(entry, group):
+    """Whether a parked group's member set has changed since it was parked."""
+    return entry["parked"] and entry["parked_digest"] != members_digest(group["members"])
+
+
+def record_attempt(state, group, outcome, progress, branch="", commit="", members=None):
+    """Records one finished attempt on `group` in `state` (in place) and returns
+    the group's entry. `members` is the group's member list after the attempt
+    (default: the group's own). An attempt on a parked group unparks it: picking
+    it again is only allowed once its members changed."""
+    e = entry_for(state, group)
+    members = group["members"] if members is None else members
+    e["attempts"] += 1
+    e["no_progress"] = 0 if progress else e["no_progress"] + 1
+    e["last_outcome"] = outcome
+    e["last_branch"] = branch
+    e["last_commit"] = commit
+    e["size"] = len(members)
+    e["members_digest"] = members_digest(members)
+    if e["parked"]:
+        e["parked"] = False
+        e["parked_digest"] = ""
+    return e
+
+
+def mark_parked(state, group, analysis_path):
+    e = entry_for(state, group)
+    e["parked"] = True
+    e["parked_digest"] = members_digest(group["members"])
+    e["size"] = len(group["members"])
+    e["members_digest"] = e["parked_digest"]
+    e["analysis"] = analysis_path
+    return e
+
+
+# Picking.
+
+
+def pick(doc, state, n, window=1, exclude=()):
+    """The next `n` groups to attempt, as the `pick` command prints them.
+
+    Groups are taken in document order (`sort_key`), skipping:
+
+    - parked groups whose member set has not changed (counted in `parked`);
+    - groups due to be parked (listed in `to_park`);
+    - groups in `exclude` (in flight) and groups sharing a member with one;
+    - groups sharing a member with an already picked group,
+
+    so parallel agents never work on the same case. Only the first `window`
+    language areas that still have an eligible group are picked from, so the
+    loop follows the plan's language order; 0 lifts the limit.
+    """
+    by_id = {g["id"]: g for g in doc["groups"]}
+    busy = set()
+    for gid in exclude:
+        if gid in by_id:
+            busy.update(by_id[gid]["members"])
+    eligible, to_park, parked = [], [], 0
+    for g in doc["groups"]:
+        e = state["groups"].get(g["id"])
+        reopened = False
+        if e:
+            if e["parked"]:
+                if not is_reopened(e, g):
+                    parked += 1
+                    continue
+                reopened = True
+            elif e["no_progress"] >= PARK_AFTER:
+                to_park.append(
+                    {"id": g["id"], "signature": g["signature"], "attempts": e["attempts"], "no_progress": e["no_progress"]}
+                )
+                continue
+        if g["id"] in exclude or busy & set(g["members"]):
+            continue
+        eligible.append((g, reopened, e))
+    ranks = sorted({g["rank"] for g, _, _ in eligible})
+    allowed = set(ranks if window == 0 else ranks[:window])
+    picked = []
+    for g, reopened, e in eligible:
+        if len(picked) >= n:
+            break
+        if g["rank"] not in allowed or busy & set(g["members"]):
+            continue
+        busy.update(g["members"])
+        picked.append(
+            {
+                "id": g["id"],
+                "source": g["source"],
+                "area": g["area"],
+                "rank": g["rank"],
+                "dims": g["dims"],
+                "signature": g["signature"],
+                "size": g["size"],
+                "suites": g["suites"],
+                "languages": g["languages"],
+                "tiers": g["tiers"],
+                "gating": g["gating"],
+                "attempt": (e["attempts"] if e else 0) + 1,
+                "reopened": reopened,
+            }
+        )
+    areas = sorted({(g["rank"], g["area"]) for g, _, _ in eligible if g["rank"] in allowed})
+    return {
+        "commit": doc.get("commit", ""),
+        "window": [a for _, a in areas],
+        "picked": picked,
+        "to_park": to_park,
+        "parked": parked,
+        "excluded": sorted(set(exclude)),
+    }
+
+
+# Ratchet and progress, from structured results.
+
+
+def base_passing(scoreboard, passing_txt):
+    """Case ids the target branch records as passing: scoreboard passes and the
+    formatter's `passing.txt` (namespaced)."""
+    ids = {cid for cid, s in scoreboard.get("cases", {}).items() if s == "pass"}
+    for line in passing_txt.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            ids.add(BUILDFILE_PREFIX + line)
+    return ids
+
+
+def regressions(passing, doc):
+    """Recorded passes that did not pass in `doc`, as `{"id", "status"}`, where a
+    case that did not run at all has status `missing`."""
+    out = []
+    for cid in sorted(passing):
+        status = doc["cases"].get(cid, {}).get("status", "missing")
+        if status != "pass":
+            out.append({"id": cid, "status": status})
+    return out
+
+
+def improvements(before_doc, after_doc):
+    """Cases that did not pass in `before_doc` and pass in `after_doc`."""
+    return sorted(
+        cid
+        for cid, c in after_doc["cases"].items()
+        if c["status"] == "pass" and before_doc["cases"].get(cid, {}).get("status", "pass") != "pass"
+    )
+
+
+def progress(group, after_doc):
+    """How an attempt changed `group`: the members that pass in `after_doc`, the
+    sizes before and after, and the group's members afterwards."""
+    fixed = [m for m in group["members"] if after_doc["cases"].get(m, {}).get("status") == "pass"]
+    after = next((g for g in after_doc["groups"] if g["id"] == group["id"]), None)
+    members = after["members"] if after else []
+    return {"fixed": fixed, "before": group["size"], "after": len(members), "members": members}
+
+
+# Parked write-ups.
+
+_ISSUE_REF = re.compile(r"(github\.com/[^\s/]+/[^\s/]+/(issues|pull)/\d+)|((^|[\s(])#\d+\b)")
+
+
+def issue_references(text):
+    """Upstream issue or PR references in `text`, which loop files and commits
+    must not carry."""
+    return [m.group(0).strip() for m in _ISSUE_REF.finditer(text)]
+
+
+def check_text(what, text):
+    """Refuses text for a loop file that carries an em dash or an upstream issue
+    reference."""
+    if EM_DASH in text:
+        raise LoopError("the %s contains an em dash; use a plain '-'" % what)
+    refs = issue_references(text)
+    if refs:
+        raise LoopError("the %s references upstream issues: %s" % (what, ", ".join(refs)))
+
+
+def parked_markdown(group, entry, analysis):
+    """The `orion/parity/parked/<id>.md` write-up of a parked group."""
+    check_text("analysis", analysis)
+    sig = ", ".join("%s=%s" % (d, v) for d, v in zip(group["dims"], group["signature"]))
+    lines = [
+        "# Parked failure group %s" % group["id"],
+        "",
+        "- Signature: %s" % sig,
+        "- Area: %s (rank %d), tiers %s" % (group["area"], group["rank"], ", ".join(map(str, group["tiers"])) or "-"),
+        "- Members: %d" % group["size"],
+        "- Attempts: %d, the last %d without progress; last outcome: %s"
+        % (entry["attempts"], entry["no_progress"], entry["last_outcome"] or "-"),
+        "",
+        "The loop retries this group when its member set changes.",
+        "",
+        "## Members",
+        "",
+    ]
+    lines += ["- `%s`" % m for m in group["members"]]
+    lines += ["", "## Analysis", "", analysis.strip(), ""]
+    return "\n".join(lines)
