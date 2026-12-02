@@ -258,16 +258,14 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
                 .map_err(corrupt)
                 .map_err(at)?;
             symlink_target_inside(root, &rel, Path::new(&target)).map_err(at)?;
-            match fs::remove_file(&dest) {
-                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(at(err)),
-                _ => {}
-            }
+            remove_existing(&dest).map_err(at)?;
             #[cfg(unix)]
             std::os::unix::fs::symlink(&target, &dest).map_err(at)?;
             #[cfg(not(unix))]
             return Err(at(unsafe_entry("symbolic links need a Unix host")));
             continue;
         }
+        remove_existing(&dest).map_err(at)?;
         let mut out = fs::File::create(&dest).map_err(at)?;
         io::copy(&mut entry, &mut out)
             .map_err(corrupt)
@@ -280,6 +278,16 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Remove the file or link at `dest`, if any, so that an entry replaces it,
+/// as tar does: a read-only file is not opened for writing, nor a link
+/// written through.
+fn remove_existing(dest: &Path) -> io::Result<()> {
+    match fs::remove_file(dest) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// `name`, an entry's name, as a path relative to the output folder; an error
@@ -813,6 +821,54 @@ mod tests {
             let (_dir, result) = unpack(name, &bytes);
             let err = result.expect_err(label);
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{label}: {err}");
+        }
+    }
+
+    /// Unpacking again over the same folder replaces what is there, in
+    /// every format: a read-only file, and a link where the archive now has
+    /// a file, which is replaced rather than written through.
+    #[cfg(unix)]
+    #[test]
+    fn unpacking_again_replaces_read_only_files_and_links() {
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        w.start_file("ro", opts.unix_permissions(0o444)).unwrap();
+        w.write_all(b"new").unwrap();
+        w.start_file("link", opts).unwrap();
+        w.write_all(b"file").unwrap();
+        let zip = w.finish().unwrap().into_inner();
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, body) in [("ro", &b"new"[..]), ("link", &b"file"[..])] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(body.len() as u64);
+            header.set_mode(if name == "ro" { 0o444 } else { 0o644 });
+            tar.append_data(&mut header, name, body).unwrap();
+        }
+        for (file_name, bytes) in [("t.zip", zip), ("t.tar", tar.into_inner().unwrap())] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            fs::create_dir(&out).unwrap();
+            fs::write(out.join("ro"), "old").unwrap();
+            fs::set_permissions(out.join("ro"), fs::Permissions::from_mode(0o444)).unwrap();
+            fs::write(out.join("target"), "kept").unwrap();
+            std::os::unix::fs::symlink("target", out.join("link")).unwrap();
+            let archive = dir.path().join(file_name);
+            fs::write(&archive, bytes).unwrap();
+            let format = Format::from_file_name(file_name).unwrap();
+            extract(&archive, &out, format).unwrap_or_else(|e| panic!("{file_name}: {e}"));
+            assert_eq!(
+                fs::read_to_string(out.join("ro")).unwrap(),
+                "new",
+                "{file_name}"
+            );
+            assert!(
+                !fs::symlink_metadata(out.join("link")).unwrap().is_symlink(),
+                "{file_name}: the link was written through"
+            );
+            assert_eq!(fs::read_to_string(out.join("link")).unwrap(), "file");
+            assert_eq!(fs::read_to_string(out.join("target")).unwrap(), "kept");
         }
     }
 
