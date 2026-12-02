@@ -83,17 +83,19 @@ def _test_header_paths_match_names(ctx):
     """Each `+++` header of a patch, through `patch_header_path`, gives the
     name `git_diff_names` lists, under the default `core.quotePath`. Names
     that aren't UTF-8 can't be spelled in AXL, so a patch `git apply --cached`
-    reads adds them, one ending in a cut-short sequence and one lone byte."""
+    reads adds them, one ending in a cut-short sequence and one lone byte.
+    The added files share no content with the edited ones, so a host's
+    `diff.renames=copies` finds no copy, whose diff would have no headers."""
     repo = _scratch_repo(ctx)
     git_run(ctx, repo, ["config", "core.quotePath", "true"])
-    names = ["sub/caf\u00e9.txt", "sub/q\"uote.txt", "sub/back\\slash.txt", "sub/tab\there.txt", "sub/sp ace.txt", "sub/\U0001f600.txt"]
+    names = ["sub/caf\u00e9.txt", "sub/q\"uote.txt", "sub/back\\slash.txt", "sub/tab\there.txt", "sub/sp ace.txt", "sub/\U0001f600.txt", "sub/ctl" + chr(1) + chr(127) + ".txt"]
     for name in names:
-        ctx.std.fs.write(repo + "/" + name, "a\n")
+        ctx.std.fs.write(repo + "/" + name, "new\n")
     git_run(ctx, repo, ["add", "."])
     patch = ""
     for quoted in [r'"sub/cut\342\202.txt"', r'"sub/lone\351.txt"']:
         a, b = '"a/' + quoted[1:], '"b/' + quoted[1:]
-        patch += "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1 @@\n+a\n" % (a, b, b)
+        patch += "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1 @@\n+new\n" % (a, b, b)
     ctx.std.fs.write(repo + "/new.patch", patch)
     git_run(ctx, repo, ["apply", "--cached", "new.patch"])
     ctx.std.fs.remove_file(repo + "/new.patch")
