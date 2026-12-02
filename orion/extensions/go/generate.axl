@@ -697,6 +697,14 @@ def _proto_mode(gc: dict[str, typing.Any]) -> str:
         return "disable"
     return gc["proto_mode"]
 
+def _add_rels_to_index(gc: dict[str, typing.Any], imports: dict[str, typing.Any], rels: dict[str, bool]) -> None:
+    """Gazelle's `addRelsToIndex`: for each import under a `go_search` prefix, the directory below its search root that would hold it, for lazy indexing."""
+    for imp in platforms.flat(imports):
+        for search_rel, prefix in gc["search"]:
+            trimmed = paths.trim_prefix(imp, prefix)
+            if prefix == "" or trimmed != imp:
+                rels[paths.join(search_rel, trimmed)] = True
+
 def _contribute_package(ctx: orion.GenerateContext) -> None:
     """Records that this directory is a Go package for every directory above it."""
     rel = ctx.rel
@@ -918,11 +926,14 @@ def generate(ctx: orion.GenerateContext) -> None:
         rules.extend(_generate_tests(g, pkg, lib_name))
 
     gen_count = 0
+    index_rels = {}
     for r in rules:
         if _is_empty(r):
             empty.append(r)
             continue
         gen_count += 1
+        if r.imports != None and gc["index"] != "none" and gc["search"]:
+            _add_rels_to_index(gc, r.imports, index_rels)
         private = {}
         if r.imports != None:
             private[IMPORTS_KEY] = platforms.to_attr(r.imports)
@@ -930,6 +941,8 @@ def generate(ctx: orion.GenerateContext) -> None:
         ctx.targets.add(r.kind, r.name, attrs = r.attrs, private = private)
     for r in empty:
         ctx.targets.empty(r.kind, r.name)
+    if index_rels:
+        ctx.index_dirs(sorted(index_rels.keys()))
     if ctx.build_file != None or gen_count > 0:
         _contribute_package(ctx)
 
@@ -947,6 +960,7 @@ def _empty_package(ctx: orion.GenerateContext, gc: dict[str, typing.Any]) -> dic
 generate_lib = namespace(
     generate = generate,
     lib_name_by_convention = lib_name_by_convention,
+    test_name_by_convention = _test_name_by_convention,
     IMPORTS_KEY = IMPORTS_KEY,
     GO_IMPORTS_KEY = GO_IMPORTS_KEY,
     GO_PROTO_SUFFIX = GO_PROTO_SUFFIX,

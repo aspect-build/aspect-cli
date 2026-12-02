@@ -1,12 +1,13 @@
 """Generates go_library, go_binary, go_test and go_proto_library rules and resolves Go imports: a port of Gazelle v2's Go language (Apache 2.0).
 
-`config.axl` holds the configuration, `generate.axl` rule generation, `resolve.axl` indexing and resolution, `fileinfo.axl` and `platforms.axl` what files and platforms decide, and `std_packages.axl` the standard library.
+`config.axl` holds the configuration, `fix.axl` the fixes of existing files, `generate.axl` rule generation, `resolve.axl` indexing and resolution, `fileinfo.axl` and `platforms.axl` what files and platforms decide, and `std_packages.axl` the standard library.
 
 Gazelle's Go flags are directives here: `-build_tags`, `-go_naming_convention`, `-go_naming_convention_external` and `-go_proto_compiler`/`-go_grpc_compiler` (as `go_proto_compilers`/`go_grpc_compilers`) set the root value of the Gazelle directive of that name; `-go_prefix`, `-external`, `-go_repository_mode`, `-go_repository_module_mode` and `-bzlmod`, which no Gazelle directive matches, are Orion directives of their own name, read at the repository root.
 """
 
 load("@orion//orion.axl", "orion")
 load("./config.axl", "config")
+load("./fix.axl", "fix_lib")
 load("./generate.axl", "generate_lib")
 load("./resolve.axl", "resolve_lib")
 
@@ -104,6 +105,7 @@ go = orion.language(
         "go_mod": orion.extract.raw(filter = "go.mod"),
     },
     configure = config.configure,
+    fix = fix_lib.fix,
     generate = generate_lib.generate,
     imports = resolve_lib.imports,
     resolve = resolve_lib.resolve,
