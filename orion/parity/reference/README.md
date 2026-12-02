@@ -65,5 +65,7 @@ deliberate step, never a drive-by upgrade.
 5. If either binary's buildtools commit moved, sync the formatter to it with
    `crates/starlark-cst/tools/sync.py`, which pins the `build.Format` oracle in
    `buildfmt/` to it and generates its formatting profile.
-6. Re-settle the expected output of every tier-2 and tier-3 case against the new
+6. If Gazelle or its Go SDK moved, run `./go_std_packages.sh` to rewrite the Go
+   extension's standard library list from the one the new build generates.
+7. Re-settle the expected output of every tier-2 and tier-3 case against the new
    binaries, and review the resulting baseline changes.
