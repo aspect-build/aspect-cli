@@ -37,13 +37,15 @@
 //! dialog first (access for a binary macOS has not approved, which a
 //! development build is after every rebuild, or a locked keychain). Where no
 //! one can answer one, on CI, over SSH or under a coding agent
-//! ([`unattended_from`]), every access runs with dialogs off and one that
-//! needed a dialog fails with [`NeedsApproval`], which a read for a task's
-//! endpoints takes as "logged out" (`auth::load_credential`). Elsewhere the
-//! dialog shows, and an access still waiting on it after a moment says so
+//! ([`unattended_from`]), the process's accesses run with dialogs off
+//! ([`dialogs_off`]) and one that needed a dialog fails with
+//! [`NeedsApproval`], which a task's best-effort endpoint auth takes as
+//! "logged out" (`credentials(required = False)`). Elsewhere the dialog
+//! shows, and an access still waiting on it after a moment says so
 //! ([`keychain_access`]).
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -247,29 +249,24 @@ fn keyring_save_all<T: Serialize>(map: &HashMap<String, T>) -> anyhow::Result<()
 /// a CI job, an SSH session (the dialog opens on the Mac's own screen, not the
 /// remote user's), or a coding agent running the CLI. `var` reads one
 /// environment variable.
-fn unattended_from(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+fn unattended_from(var: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
     if crate::ci::is_ci_from(|name| var(name).is_some()) {
         Some("a CI job")
-    } else if super::auth::ssh_session(&var) {
+    } else if super::auth::ssh_session(|name| var(name).map(|v| v.to_string_lossy().into_owned())) {
         Some("an SSH session")
-    } else if crate::agent::detected(|name| var(name).map(Into::into)) {
+    } else if crate::agent::detected(&var) {
         Some("a coding agent")
     } else {
         None
     }
 }
 
-/// [`unattended_from`] over the process environment.
-fn unattended() -> Option<&'static str> {
-    unattended_from(|name| std::env::var(name).ok())
-}
-
 /// A Keychain access that needed a dialog answered (access for this binary,
 /// which macOS asks for again after every rebuild of a development build, or
-/// the keychain unlocked) where no one can answer one ([`unattended`]).
+/// the keychain unlocked) where no one can answer one ([`unattended_from`]).
 #[derive(Debug)]
 pub(crate) struct NeedsApproval {
-    /// What runs the CLI, from [`unattended`].
+    /// What runs the CLI, from [`unattended_from`].
     why: &'static str,
 }
 
@@ -277,7 +274,7 @@ impl std::fmt::Display for NeedsApproval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the macOS Keychain asks before handing Aspect's credentials to this binary, \
+            "the macOS Keychain asks before letting this binary use Aspect's credentials, \
              and no one can answer its dialog in {}: run an aspect command once in a \
              terminal on this Mac and choose Always Allow, or set {CREDENTIALS_FILE_ENV} \
              to keep credentials in a file",
@@ -288,61 +285,83 @@ impl std::fmt::Display for NeedsApproval {
 
 impl std::error::Error for NeedsApproval {}
 
-/// A failed keyring access as an error: [`NeedsApproval`] where macOS would
-/// have needed a dialog no one can answer, else `what` and the access's own.
+/// A failed keyring access as an error: [`NeedsApproval`] where the access ran
+/// with dialogs off ([`dialogs_off`]) and macOS refused it for want of one,
+/// else `what` and the access's own error.
 fn access_error(what: &str, e: keyring::Error) -> anyhow::Error {
-    match unattended().filter(|_| interaction_refused(&e)) {
+    match dialogs_off().filter(|_| interaction_refused(&e)) {
         Some(why) => NeedsApproval { why }.into(),
         None => anyhow::anyhow!("{what}: {e}"),
     }
 }
 
-/// How long a Keychain access waits on a dialog before the CLI says so.
+/// Why this process's Keychain accesses run with dialogs off, or `None` when
+/// they may show one. Decided on the first access: where no one can answer a
+/// dialog ([`unattended_from`]), macOS is told to show none, for the rest of
+/// the process. Never turned back on, so accesses on several threads (an MCP
+/// server's tool calls) cannot turn dialogs on under one another, as a
+/// per-access guard, which turns them on as it drops, would. `None` too should
+/// turning them off fail; the accesses then run as they always have.
 #[cfg(target_os = "macos")]
-const DIALOG_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Run one Keychain access. Where no one can answer a dialog ([`unattended`]),
-/// macOS is told to show none, so an access one would gate fails at once
-/// ([`interaction_refused`]) instead of waiting on a window nobody sees.
-/// Elsewhere the dialog shows as before, and an access still waiting after
-/// [`DIALOG_NOTICE_AFTER`] says what it waits on.
-#[cfg(target_os = "macos")]
-fn keychain_access<T>(access: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
+fn dialogs_off() -> Option<&'static str> {
     use security_framework::os::macos::keychain::SecKeychain;
-    if unattended().is_some() {
-        // Restores interaction as it drops. Should turning it off fail, the
-        // access runs as it always has.
-        let _no_dialog = SecKeychain::disable_user_interaction().ok();
-        return access();
-    }
-    let (done, waiting) = std::sync::mpsc::channel::<()>();
-    let notice = std::thread::spawn(move || {
-        if waiting.recv_timeout(DIALOG_NOTICE_AFTER)
-            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        {
-            crate::diag::info(&format!(
-                "waiting for the macOS Keychain to let this binary read Aspect's credentials: \
-                 answer its dialog, or set {CREDENTIALS_FILE_ENV} to keep credentials in a file"
-            ));
-        }
-    });
-    let result = access();
-    drop(done);
-    let _ = notice.join();
-    result
+    static OFF: OnceLock<Option<&'static str>> = OnceLock::new();
+    *OFF.get_or_init(|| {
+        let why = unattended_from(|name| std::env::var_os(name))?;
+        let guard = SecKeychain::disable_user_interaction().ok()?;
+        std::mem::forget(guard);
+        Some(why)
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
+fn dialogs_off() -> Option<&'static str> {
+    None
+}
+
+/// How long a Keychain access waits on a dialog before the CLI says so.
+const DIALOG_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Run one Keychain access. With dialogs off ([`dialogs_off`]) one that needs
+/// a dialog fails at once ([`interaction_refused`]). Otherwise the dialog shows
+/// as before, and an access still waiting after [`DIALOG_NOTICE_AFTER`] says
+/// what it waits on.
 fn keychain_access<T>(access: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
-    access()
+    if !cfg!(target_os = "macos") || dialogs_off().is_some() {
+        return access();
+    }
+    with_notice(DIALOG_NOTICE_AFTER, access, || {
+        crate::diag::info(&format!(
+            "waiting for the macOS Keychain to let this binary use Aspect's credentials: \
+             answer its dialog, or set {CREDENTIALS_FILE_ENV} to keep credentials in a file"
+        ))
+    })
+}
+
+/// Run `work`, calling `notice` once should it still be running after `after`,
+/// never once it has returned.
+fn with_notice<T>(
+    after: std::time::Duration,
+    work: impl FnOnce() -> T,
+    notice: impl FnOnce() + Send + 'static,
+) -> T {
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    let timer = std::thread::spawn(move || {
+        if waiting.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            notice();
+        }
+    });
+    let result = work();
+    drop(done);
+    let _ = timer.join();
+    result
 }
 
 /// Whether `e` is how macOS refuses an access that needed a dialog while
-/// [`keychain_access`] had turned dialogs off: `errSecInteractionNotAllowed`
-/// for a locked keychain, `errSecAuthFailed` for an item whose access list
-/// does not name this binary (seen on macOS 26). Only asked where the CLI
-/// turned dialogs off ([`access_error`]), so an authentication failure
-/// elsewhere reports as before.
+/// dialogs are off: `errSecInteractionNotAllowed` for a locked keychain,
+/// `errSecAuthFailed` for an item whose access list does not name this binary
+/// (seen on macOS 26). Asked only where dialogs are off ([`access_error`]), so
+/// an authentication failure elsewhere reports as before.
 #[cfg(target_os = "macos")]
 fn interaction_refused(e: &keyring::Error) -> bool {
     const ERR_SEC_AUTH_FAILED: i32 = -25293;
@@ -524,11 +543,11 @@ mod tests {
     }
 
     /// The environment `vars` describes, for [`unattended_from`].
-    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |name| {
             vars.iter()
                 .find(|(k, _)| *k == name)
-                .map(|(_, v)| v.to_string())
+                .map(|(_, v)| OsString::from(v))
         }
     }
 
@@ -562,6 +581,38 @@ mod tests {
             unattended_from(env(&[("CI", "true"), ("CLAUDECODE", "1")])),
             Some("a CI job")
         );
+    }
+
+    #[test]
+    fn needs_approval_is_found_under_added_context() {
+        use anyhow::Context;
+        let e: anyhow::Result<()> = Err(NeedsApproval { why: "a CI job" }.into());
+        let e = e.context("resolving the Aspect access token").unwrap_err();
+        assert!(e.downcast_ref::<NeedsApproval>().is_some());
+    }
+
+    #[test]
+    fn a_notice_comes_only_while_the_work_still_runs() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let run = |work_for: Duration| {
+            let noticed = Arc::new(AtomicBool::new(false));
+            let flag = noticed.clone();
+            let out = with_notice(
+                Duration::from_millis(50),
+                || {
+                    std::thread::sleep(work_for);
+                    7
+                },
+                move || flag.store(true, Ordering::SeqCst),
+            );
+            assert_eq!(out, 7);
+            // `with_notice` joins its timer, so whatever it did is done.
+            noticed.load(Ordering::SeqCst)
+        };
+        assert!(run(Duration::from_millis(400)));
+        assert!(!run(Duration::ZERO));
     }
 
     #[test]

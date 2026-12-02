@@ -1899,23 +1899,19 @@ fn load_profile_credentials(profile: &str) -> anyhow::Result<ProfileCredentials>
     Ok(load_all_credentials()?.remove(profile).unwrap_or_default())
 }
 
-/// Read one deployment's credential from `profile`. A Keychain that needs a
-/// dialog no one can answer ([`NeedsApproval`]) reads as none, with a warning
-/// once per process: a read for a task's endpoints or Bazel's credential helper
-/// goes on logged out rather than failing the task. Writes still fail on it.
+/// Read one deployment's credential from `profile`.
 fn load_credential(profile: &str, deployment: &str) -> anyhow::Result<Option<CredentialsEntry>> {
-    let all = match load_all_credentials() {
-        Ok(all) => all,
-        Err(e) if e.downcast_ref::<NeedsApproval>().is_some() => {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"))
-            });
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
-    };
-    Ok(all.get(profile).and_then(|p| p.get(deployment)).cloned())
+    Ok(load_all_credentials()?
+        .get(profile)
+        .and_then(|p| p.get(deployment))
+        .cloned())
+}
+
+/// Warn, once per process, that a run goes on logged out because the
+/// Keychain needs a dialog no one can answer (`e`, a [`NeedsApproval`]).
+fn warn_logged_out(e: &anyhow::Error) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| crate::diag::warn(&format!("logged out of Aspect for this run: {e}")));
 }
 
 /// Put `entry` at `(profile, deployment)`, leaving every other profile and every
@@ -4788,6 +4784,9 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// `profile`'s credential for `deployment`, or `None` when it holds none.
+    /// A `required = False` caller also gets `None`, with a warning, where the
+    /// macOS Keychain needs a dialog no one can answer ([`NeedsApproval`]);
+    /// a `required` one gets that error, which says how to approve access.
     ///
     /// `deployment` is taken as given rather than normalized: callers pass a name
     /// `deployment_for_host` resolved, which is already canonical. An expired
@@ -4811,8 +4810,14 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         if let Some(entry) = credentials_from_api_token_env(&deployment)? {
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
-        let Some(entry) = load_credential(&profile, &deployment)? else {
-            return Ok(values::Value::new_none());
+        let entry = match load_credential(&profile, &deployment) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Ok(values::Value::new_none()),
+            Err(e) if !required && e.downcast_ref::<NeedsApproval>().is_some() => {
+                warn_logged_out(&e);
+                return Ok(values::Value::new_none());
+            }
+            Err(e) => return Err(e),
         };
         // Never hand back a known-expired token (an endpoint would 401 on it).
         // Mirror `resolve_access_token`: refresh when possible, else fail —
