@@ -169,7 +169,17 @@ pub fn materialize(
     changes: &BTreeMap<String, Option<String>>,
 ) -> Result<Materialized> {
     let tmp = tempfile::Builder::new().prefix("orion-tier2-").tempdir()?;
-    let base = tmp.path().canonicalize()?;
+    let root = materialize_in(repo, changes, &tmp.path().canonicalize()?)?;
+    Ok(Materialized { _tmp: tmp, root })
+}
+
+/// [`materialize`] into `base`, an existing empty directory the caller
+/// owns; returns the case root, `<base>/<root_name>`.
+pub fn materialize_in(
+    repo: &RepoTree,
+    changes: &BTreeMap<String, Option<String>>,
+    base: &Path,
+) -> Result<PathBuf> {
     let root = base.join(&repo.root_name);
     fetch::working_copy(&repo.pristine, &root)?;
     for (path, content) in changes {
@@ -185,7 +195,7 @@ pub fn materialize(
         fs::create_dir_all(p.parent().expect("has a parent"))?;
         fs::write(&p, config)?;
     }
-    Ok(Materialized { _tmp: tmp, root })
+    Ok(root)
 }
 
 /// Runs `engine` on a materialized case.

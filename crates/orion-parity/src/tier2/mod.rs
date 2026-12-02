@@ -36,7 +36,13 @@
 //! build would hand it ([`inputs`]), and records either that it restores the
 //! checked-in files or a baseline patch. [`run`] then scores any engine against
 //! that expectation; [`case`] holds the steps they share.
+//!
+//! # Performance
+//!
+//! [`bench`] times Orion against the pinned reference on the regenerate-repo
+//! and no-op cases, on the runs where both write the expected files.
 
+pub mod bench;
 pub mod case;
 pub mod cases;
 pub mod cli;

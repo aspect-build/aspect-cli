@@ -33,6 +33,12 @@
 //! Gazelle's `TestGenerateRules` does; a `tree` case runs the pipeline. Cases settled by a Gazelle v1 core (`gazelle-v1`,
 //! `aspect-gazelle`) recurse and index everything by default, as v1 does,
 //! and aspect-gazelle's cases format as the buildtools commit it vendors.
+//!
+//! The harness runs each case on one worker thread with a fresh in-memory
+//! extraction cache, as it runs many cases at once;
+//! [`OrionEngine::standalone`] runs them as `aspect configure` runs a
+//! repository, on every core through a persistent cache, for the
+//! performance comparison (`tier2 bench`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -182,14 +188,35 @@ const CORE_FLAGS: &[(&str, Arity)] = &[
 pub struct OrionEngine {
     orion_dir: PathBuf,
     loaded: Mutex<BTreeMap<Vec<String>, Arc<Vec<LanguageSpec>>>>,
+    jobs: usize,
+    extract_cache: Option<Arc<orion_extract::Cache>>,
 }
 
 impl OrionEngine {
-    /// The engine for the `orion/parity` directory `parity_dir`.
+    /// The engine for the `orion/parity` directory `parity_dir`. Each run
+    /// uses one worker thread, as the harness runs many cases at once, and
+    /// a fresh in-memory extraction cache.
     pub fn new(parity_dir: &Path) -> OrionEngine {
         OrionEngine {
             orion_dir: parity_dir.join(".."),
             loaded: Mutex::new(BTreeMap::new()),
+            jobs: 1,
+            extract_cache: None,
+        }
+    }
+
+    /// The engine running each case as `aspect configure` runs a repository:
+    /// with `jobs` worker threads (0 for the available parallelism) and
+    /// the extraction cache `cache`.
+    pub fn standalone(
+        parity_dir: &Path,
+        jobs: usize,
+        cache: Arc<orion_extract::Cache>,
+    ) -> OrionEngine {
+        OrionEngine {
+            jobs,
+            extract_cache: Some(cache),
+            ..OrionEngine::new(parity_dir)
         }
     }
 
@@ -311,7 +338,6 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         work_dir: input.root.to_path_buf(),
         repo_root: Some(input.root.to_path_buf()),
         log_prefix: "gazelle: ".to_owned(),
-        jobs: 1,
         index: if v1 { Index::All } else { Index::Lazy },
         recursive: if v1 { Recursive::True } else { Recursive::Auto },
         profile: if input.reference == "aspect-gazelle" {
@@ -445,7 +471,11 @@ impl Engine for OrionEngine {
             Ok(o) => o,
             Err(ArgError(e)) => return failure(format!("{e}\nTry -help for more information.")),
         };
-        let mut options = options;
+        let mut options = Options {
+            jobs: self.jobs,
+            extract_cache: self.extract_cache.clone(),
+            ..options
+        };
         let mut names: Vec<String> = Vec::new();
         if input.reference == "gazelle-v2" {
             names.push("visibility".to_owned());
@@ -465,7 +495,10 @@ impl Engine for OrionEngine {
                 }
             }
         }
-        let specs = match case_module(input).and_then(|m| self.languages(&names, m.as_ref())) {
+        let loading = orion_axl::timing::stage("load");
+        let specs = case_module(input).and_then(|m| self.languages(&names, m.as_ref()));
+        drop(loading);
+        let specs = match specs {
             Ok(s) => s,
             Err(e) => return failure(format!("{e:#}")),
         };

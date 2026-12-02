@@ -86,7 +86,9 @@ pub fn matches_any<S: AsRef<str>>(patterns: &[S], path: &str) -> bool {
 
 /// Whether `pattern` has no metacharacter, so it matches only itself.
 fn is_literal(pattern: &str) -> bool {
-    !pattern.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'{' | b'\\'))
+    !pattern
+        .bytes()
+        .any(|b| matches!(b, b'*' | b'?' | b'[' | b'{' | b'\\'))
 }
 
 fn match_segments(pat: &[&str], names: &[&str]) -> bool {

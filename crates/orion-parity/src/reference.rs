@@ -141,6 +141,29 @@ impl ReferenceEngine {
     }
 }
 
+impl ReferenceEngine {
+    /// The command that runs the reference on a case, with `home` as its
+    /// `HOME`, or why the case is skipped. Its standard streams are left to
+    /// the caller.
+    pub fn command(
+        &self,
+        input: &EngineInput<'_>,
+        home: &Path,
+    ) -> std::result::Result<Command, String> {
+        let plan = self.plan(input)?;
+        let mut cmd = Command::new(&plan.binary);
+        cmd.args(with_flags(input.arguments, &plan.flags))
+            .current_dir(input.root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home)
+            .env("BUILD_WORKSPACE_DIRECTORY", input.root)
+            .stdin(Stdio::null());
+        cmd.envs(input.env.iter().chain(plan.env.iter()));
+        Ok(cmd)
+    }
+}
+
 #[derive(Debug)]
 struct Plan {
     binary: PathBuf,
@@ -158,10 +181,6 @@ impl Engine for ReferenceEngine {
     }
 
     fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
-        let plan = match self.plan(input) {
-            Ok(plan) => plan,
-            Err(reason) => return failure(format!("skipped case reached run: {reason}")),
-        };
         let home = match tempfile::Builder::new()
             .prefix("orion-parity-home-")
             .tempdir()
@@ -169,16 +188,10 @@ impl Engine for ReferenceEngine {
             Ok(home) => home,
             Err(e) => return failure(format!("creating HOME: {e}")),
         };
-        let mut cmd = Command::new(&plan.binary);
-        cmd.args(with_flags(input.arguments, &plan.flags))
-            .current_dir(input.root)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", home.path())
-            .env("BUILD_WORKSPACE_DIRECTORY", input.root)
-            .stdin(Stdio::null());
-        cmd.envs(input.env.iter().chain(plan.env.iter()));
-        run_bounded(cmd, TIMEOUT)
+        match self.command(input, home.path()) {
+            Ok(cmd) => run_bounded(cmd, TIMEOUT),
+            Err(reason) => failure(format!("skipped case reached run: {reason}")),
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 //! orion-parity tier2 settle [SELECTION] [--resettle] [--dry-run] [--no-inputs] [--report FILE]
 //! orion-parity tier2 run    [SELECTION] [--engine NAME] [--update-scoreboard] [--keep-output DIR]
 //! orion-parity tier2 ratchet
+//! orion-parity tier2 bench  --repo ID... [--runs N] [--scenario S]... [--tool T]... --out FILE [--work DIR] [--timings]
 //! ```
 //!
 //! SELECTION is `--repo ID` (repeatable), `--size tiny,small,...` and
@@ -110,6 +111,43 @@ pub enum Command {
     /// Fail if a case tier2/scoreboard.json records as passing did not pass in the
     /// last run, or if an unfiltered run and the scoreboard disagree on the cases.
     Ratchet,
+    /// Time Orion against the pinned reference on the regenerate-repo and no-op
+    /// cases, appending one JSON line per run to the output file. Exits 1 when a
+    /// run wrote other BUILD files than the expected ones.
+    Bench {
+        /// A repository to time. Repeatable.
+        #[arg(long = "repo", required = true)]
+        repos: Vec<String>,
+        /// Runs of each scenario.
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        /// Only these scenarios. Repeatable.
+        #[arg(long = "scenario", value_parser = clap::builder::PossibleValuesParser::new(super::bench::SCENARIOS))]
+        scenarios: Vec<String>,
+        /// Only these tools. Repeatable.
+        #[arg(long = "tool", value_parser = clap::builder::PossibleValuesParser::new(super::bench::TOOLS))]
+        tools: Vec<String>,
+        /// The JSON lines file to append to.
+        #[arg(long)]
+        out: PathBuf,
+        /// Where the tree copies and caches live; defaults to a directory under
+        /// the system's temporary directory.
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// Record Orion's stage and callback timings with each Orion run.
+        #[arg(long)]
+        timings: bool,
+    },
+    /// One timed Orion run of `tier2 bench`, on a case tree it prepared.
+    #[command(hide = true)]
+    BenchOrion {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        cache: PathBuf,
+    },
 }
 
 /// The default results file of `tier2 run`.
@@ -161,6 +199,39 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
             },
         ),
         Command::Ratchet => super::run::ratchet(parity_dir, results),
+        Command::Bench {
+            repos: ids,
+            runs,
+            scenarios,
+            tools,
+            out,
+            work,
+            timings,
+        } => {
+            let or_all = |v: Vec<String>, all: &[&str]| {
+                if v.is_empty() {
+                    all.iter().map(|s| (*s).to_owned()).collect()
+                } else {
+                    v
+                }
+            };
+            super::bench::command(
+                parity_dir,
+                &repos,
+                &super::bench::Options {
+                    repos: ids,
+                    runs,
+                    scenarios: or_all(scenarios, super::bench::SCENARIOS),
+                    tools: or_all(tools, super::bench::TOOLS),
+                    work: work.unwrap_or_else(|| std::env::temp_dir().join("orion-bench")),
+                    out,
+                    timings,
+                },
+            )
+        }
+        Command::BenchOrion { repo, root, cache } => {
+            super::bench::orion_child(parity_dir, &repo, &root, &cache)
+        }
     }
 }
 

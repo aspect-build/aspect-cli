@@ -1206,7 +1206,32 @@ tier-2 and tier-3 case.
 - Failures are grouped by signature (language, kind, attribute, directive, diff shape)
   so agents fix causes.
 - Wall time against the reference on the large tier-2 repos is recorded beside the
-  scoreboard.
+  scoreboard (see [Performance](#performance)).
+
+### Performance
+
+Goal 3 is measured by `orion-parity tier2 bench`, which `orion/parity/perf/bench.sh`
+runs over a fixed set of tier-2 repositories:
+
+- Per repository, the regenerate-repo case and the no-op case, each run on a fresh
+  copy by the pinned reference binary and by Orion, cold (empty extraction cache),
+  warm (a fresh copy with the cache filled) and, for the no-op case, rerun on the
+  same tree. Orion runs as `aspect configure` runs the pipeline: every core, a persistent
+  cache, the CLI's allocator, with the case's arguments translated as the harness
+  translates them.
+- Wall time, user and system time, peak RSS and the load average per run, and
+  whether the run wrote the expected BUILD files; only identical runs count.
+- `ORION_TIMINGS=1` makes a run report each stage's wall time, each language's
+  callback time per hook and its `ctx.data` conversion time, and the extraction
+  cache's counts (`tier2 bench --timings` records it per run).
+
+`orion/parity/perf/results.md` records the first measurement: Orion is slower than
+the references on all five repositories timed, from 0.18x the reference's speed on
+cockroach to 0.94x on a small Go repository, with 2.5 to 54 times its CPU time and,
+on cockroach, about 30 times its memory. Converting the Go language's `ctx.data` into
+and out of every callback is about half of Orion's CPU time on cockroach; fixing it
+means changing how `ctx.data` reaches callbacks (shared, frozen values, or a run-wide
+place for what the root derives), which comes before the goal can be met.
 
 ## The agent loop
 

@@ -113,6 +113,11 @@ struct RunArgs {
     keep_output: Option<PathBuf>,
 }
 
+/// The allocator `aspect configure` runs with, so the engine performs here as it
+/// does there.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The repository root: the cargo workspace's, or under `bazel run` the
 /// workspace it ran in, since a Bazel-built binary must not embed its build path.
 fn repo_root() -> PathBuf {

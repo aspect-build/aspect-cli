@@ -7,6 +7,7 @@ rust_library(
         "//crates/axl-runtime:__pkg__",
         "//crates/orion-axl:__pkg__",
         "//crates/orion-core:__pkg__",
+        "//crates/orion-parity:__pkg__",
     ],
     deps = [
         "//crates/starlark-cst",

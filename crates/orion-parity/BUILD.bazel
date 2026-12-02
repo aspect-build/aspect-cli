@@ -11,6 +11,7 @@ rust_library(
         "//crates/bazel-starlark",
         "//crates/orion-axl",
         "//crates/orion-core",
+        "//crates/orion-extract",
         "//crates/starlark-cst",
         "@crates//:anyhow",
         "@crates//:clap",
@@ -36,6 +37,7 @@ rust_binary(
         ":orion_parity",
         "@crates//:anyhow",
         "@crates//:clap",
+        "@crates//:mimalloc",
         "@crates//:serde_json",
     ],
 )
