@@ -45,15 +45,25 @@ def _test_chunk_args_oversized_arg_gets_own_batch(_ctx):
 
 def _test_parse_ls_files_stage(_ctx):
     out = _z(
-        "100644 1111111111111111111111111111111111111111 0\ta.bzl",
-        "160000 2222222222222222222222222222222222222222 0\tthird_party/sub",
-        "100644 3333333333333333333333333333333333333333 1\tconflict.bzl",
-        "100644 4444444444444444444444444444444444444444 2\tconflict.bzl",
-        "120000 5555555555555555555555555555555555555555 0\tlink",
-        "100755 6666666666666666666666666666666666666666 0\twith space.sh",
+        "H 100644 1111111111111111111111111111111111111111 0\ta.bzl",
+        "H 160000 2222222222222222222222222222222222222222 0\tthird_party/sub",
+        "M 100644 3333333333333333333333333333333333333333 1\tconflict.bzl",
+        "M 100644 4444444444444444444444444444444444444444 2\tconflict.bzl",
+        "H 120000 5555555555555555555555555555555555555555 0\tlink",
+        "H 100755 6666666666666666666666666666666666666666 0\twith space.sh",
+        "S 100644 7777777777777777777777777777777777777777 0\tskip.bzl",
+        "h 100644 8888888888888888888888888888888888888888 0\tassumed.bzl",
+        "s 100644 9999999999999999999999999999999999999999 0\tboth.bzl",
     )
-    got = [(e.path, e.oid[:1], e.conflicted) for e in parse_ls_files_stage(out)]
-    _eq("entries", got, [("a.bzl", "1", False), ("conflict.bzl", "3", True), ("with space.sh", "6", False)])
+    got = [(e.path, e.oid[:1], e.conflicted, e.unchecked) for e in parse_ls_files_stage(out)]
+    _eq("entries", got, [
+        ("a.bzl", "1", False, False),
+        ("conflict.bzl", "3", True, False),
+        ("with space.sh", "6", False, False),
+        ("skip.bzl", "7", False, True),
+        ("assumed.bzl", "8", False, True),
+        ("both.bzl", "9", False, True),
+    ])
 
 def _test_parse_ls_files_keeps_unusual_names(_ctx):
     _eq("verbatim", parse_ls_files(_z("plain", "with space", "new\nline", "ünïcode")), ["plain", "with space", "new\nline", "ünïcode"])
@@ -77,63 +87,125 @@ def _test_parse_hash_object(_ctx):
 
 def _test_plan_index(_ctx):
     staged = parse_ls_files_stage(_z(
-        "100644 aaaa 0\tclean",
-        "100644 bbbb 0\tedited",
-        "100644 cccc 0\tgone",
-        "100644 dddd 1\tmerge",
-        "100644 eeee 2\tmerge",
+        "H 100644 aaaa 0\tclean",
+        "H 100644 bbbb 0\tedited",
+        "H 100644 cccc 0\tgone",
+        "M 100644 dddd 1\tmerge",
+        "M 100644 eeee 2\tmerge",
+        "S 100644 ffff 0\tskipped",
+        "h 100644 0000 0\tassumed",
     ))
-    known, to_hash = plan_index(staged, ["new"], ["gone"], ["edited", "gone"])
+    known, to_hash = plan_index(staged, ["new"], ["edited", "gone"])
     _eq("index oids kept for current entries", known, {"clean": "aaaa"})
-    _eq("modified, conflicted, then untracked are hashed", to_hash, ["edited", "merge", "new"])
+    _eq(
+        "modified, conflicted, unchecked, then untracked are hashed",
+        to_hash,
+        ["edited", "gone", "merge", "skipped", "assumed", "new"],
+    )
 
 # ─── git_files.index against a scratch repository ────────────────────────────
 
-def _git(ctx, cwd, args):
-    out = ctx.std.process.command("git").args(["-C", cwd] + args) \
+def _run(ctx, cwd, program, args):
+    out = ctx.std.process.command(program).args(args).current_dir(cwd) \
         .stdout("piped").stderr("piped").spawn().wait_with_output()
     if not out.status.success:
-        fail("git %s: %s" % (" ".join(args), out.stderr))
+        fail("%s %s: %s" % (program, " ".join(args), out.stderr))
     return out.stdout
+
+def _git(ctx, cwd, args):
+    return _run(ctx, cwd, "git", args)
+
+def _sh(ctx, cwd, argv):
+    _run(ctx, cwd, argv[0], argv[1:])
 
 def _oid(ctx, root, path):
     return _git(ctx, root, ["hash-object", "--", path]).strip()
 
 def _test_index(ctx):
     # Keep the developer's git config out of `--exclude-standard`.
+    saved_env = {k: ctx.std.env.var(k) for k in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]}
     ctx.std.env.set_var("GIT_CONFIG_GLOBAL", "/dev/null")
     ctx.std.env.set_var("GIT_CONFIG_NOSYSTEM", "1")
-    root = ctx.std.fs.mkdtemp(prefix = "aspect-git-files")
-    _git(ctx, root, ["init", "-q"])
-    root = _git(ctx, root, ["rev-parse", "--show-toplevel"]).strip()
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-git-files")
+    _git(ctx, tmp, ["init", "-q"])
+    root = _git(ctx, tmp, ["rev-parse", "--show-toplevel"]).strip()
 
     ctx.std.fs.create_dir_all(root + "/pkg")
+    ctx.std.fs.create_dir_all(root + "/nested")
     files = {
         ".gitignore": "ignored.bzl\n",
-        ".gitattributes": "gen.bzl linguist-generated\nkept_gen.bzl linguist-generated=false\n",
+        ".gitattributes": "gen.bzl linguist-generated\nkept_gen.bzl linguist-generated=false\nuntracked_gen.bzl rules-lint-ignored\n",
         "tracked.bzl": "same\n",
         "edited.bzl": "before\n",
+        "staged_then_edited.bzl": "one\n",
         "with space.bzl": "",
+        "-dash.bzl": "dash\n",
+        "new\nline.bzl": "nl\n",
         "gen.bzl": "",
         "kept_gen.bzl": "",
         "deleted.bzl": "",
+        "skipped.bzl": "skip before\n",
+        "assumed.bzl": "assume before\n",
+        "sparse.bzl": "outside the cone\n",
+        "intent.bzl": "intent\n",
+        "conflict.bzl": "resolved\n",
         "untracked.bzl": "same\n",
+        "untracked_gen.bzl": "",
         "ignored.bzl": "",
         "pkg/inner.bzl": "inner\n",
+        "nested/f.bzl": "",
     }
     for name, content in files.items():
         ctx.std.fs.write(root + "/" + name, content)
-    _git(ctx, root, ["add", ".gitignore", ".gitattributes", "tracked.bzl", "edited.bzl", "with space.bzl", "gen.bzl", "kept_gen.bzl", "deleted.bzl", "pkg/inner.bzl"])
+    _git(ctx, root, ["add", "--", ".gitignore", ".gitattributes", "tracked.bzl", "edited.bzl", "staged_then_edited.bzl", "with space.bzl", "-dash.bzl", "new\nline.bzl", "gen.bzl", "kept_gen.bzl", "deleted.bzl", "skipped.bzl", "assumed.bzl", "sparse.bzl", "pkg/inner.bzl"])
+    _git(ctx, root, ["add", "-N", "intent.bzl"])
     _git(ctx, root, ["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,submodule"])
     _git(ctx, root, ["update-index", "--add", "--cacheinfo", "120000,2222222222222222222222222222222222222222,link"])
+    _git(ctx, root, ["update-index", "--skip-worktree", "skipped.bzl", "sparse.bzl"])
+    _git(ctx, root, ["update-index", "--assume-unchanged", "assumed.bzl"])
+    stages = "".join(["100644 %s %d\tconflict.bzl\n" % (c * 40, n) for c, n in [("3", 1), ("4", 2), ("5", 3)]])
+    ctx.std.fs.write(root + "/.git/stages", stages)
+    _sh(ctx, root, ["sh", "-c", "git update-index --index-info < \"$0\"", root + "/.git/stages"])
+    ctx.std.fs.write(root + "/staged_then_edited.bzl", "two\n")
+    _git(ctx, root, ["add", "--", "staged_then_edited.bzl"])
+    ctx.std.fs.write(root + "/staged_then_edited.bzl", "three\n")
     ctx.std.fs.remove_file(root + "/deleted.bzl")
+    ctx.std.fs.remove_file(root + "/sparse.bzl")
     ctx.std.fs.write(root + "/edited.bzl", "after\n")
+    ctx.std.fs.write(root + "/skipped.bzl", "skip after\n")
+    ctx.std.fs.write(root + "/assumed.bzl", "assume after\n")
+
+    # Untracked entries git lists that are not regular files: hashing any of
+    # them would follow a link, fail, or block.
+    _git(ctx, root + "/nested", ["init", "-q"])
+    _sh(ctx, root, ["ln", "-s", "nowhere", "dangling"])
+    _sh(ctx, root, ["ln", "-s", "tracked.bzl", "file_link"])
+    _sh(ctx, root, ["ln", "-s", "pkg", "dir_link"])
+    _sh(ctx, root, ["mkfifo", "fifo"])
 
     got = git_files.index(ctx, root, root)
+    if got == None:
+        fail("git_files.index returned None")
     _eq(
         "from the root",
         [f.path for f in got],
-        [".gitattributes", ".gitignore", "edited.bzl", "kept_gen.bzl", "pkg/inner.bzl", "tracked.bzl", "untracked.bzl", "with space.bzl"],
+        sorted([
+            ".gitattributes",
+            ".gitignore",
+            "-dash.bzl",
+            "assumed.bzl",
+            "conflict.bzl",
+            "edited.bzl",
+            "intent.bzl",
+            "kept_gen.bzl",
+            "new\nline.bzl",
+            "pkg/inner.bzl",
+            "skipped.bzl",
+            "staged_then_edited.bzl",
+            "tracked.bzl",
+            "untracked.bzl",
+            "with space.bzl",
+        ]),
     )
     by_path = {f.path: f.oid for f in got}
     for path in by_path:
@@ -141,6 +213,13 @@ def _test_index(ctx):
     _eq("equal content, equal oid", by_path["untracked.bzl"], by_path["tracked.bzl"])
     _eq("from a subdirectory", [f.path for f in git_files.index(ctx, root, root + "/pkg")], ["pkg/inner.bzl"])
     _eq("no git root", git_files.index(ctx, None, root), None)
+
+    ctx.std.fs.remove_dir_all(tmp)
+    for k, v in saved_env.items():
+        if v == None:
+            ctx.std.env.remove_var(k)
+        else:
+            ctx.std.env.set_var(k, v)
 
 _UNIT_TESTS = [
     _test_chunk_args_empty,
