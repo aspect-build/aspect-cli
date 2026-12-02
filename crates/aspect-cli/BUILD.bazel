@@ -393,13 +393,14 @@ rust_test(
     ],
 )
 
-# `aspect lint` without a change set, against basil: a scoped strategy fails
-# before the build and ends its Buildkite annotation; `hard` builds.
+# `aspect lint` and `aspect format` without a change set, against basil: a run
+# that needs one fails before the build and ends its Buildkite annotation with
+# the reason; `lint --strategy=hard` and `format --scope=all` build.
 rust_test(
-    name = "lint_change_set_test",
+    name = "no_change_set_test",
     size = "medium",
-    srcs = ["tests/lint_change_set.rs"] + INTEGRATION_TEST_COMMON_SRCS,
-    crate_root = "tests/lint_change_set.rs",
+    srcs = ["tests/no_change_set.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/no_change_set.rs",
     data = [
         ":aspect-cli",
         "//crates/basil",

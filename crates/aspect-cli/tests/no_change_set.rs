@@ -1,12 +1,17 @@
-//! `aspect lint` without a change set, driven end to end against basil.
+//! `aspect lint` and `aspect format` without a change set, driven end to end
+//! against basil.
 //!
-//! Each case runs the real CLI in a scratch git repository with
+//! Each case runs the real CLI in a scratch repository, most with
 //! `--merge-base` naming a commit that isn't there, so change detection has
-//! nothing to diff against. A strategy that scopes findings to the change set
-//! (`hold-the-line`, `hold-the-file`, as the run's strategy or one linter's
-//! override) must fail before the build, and the Buildkite annotation it
-//! opened must end on that failure. `hard` keeps every finding, so it goes on
-//! to build; basil's argv record shows whether a build was asked for.
+//! nothing to diff against. A run that needs the changed files must fail
+//! before the build, and the Buildkite annotation it opened must end on that
+//! failure and say why. For lint that is a strategy that scopes findings to
+//! the change set (`hold-the-line`, `hold-the-file`, as the run's strategy or
+//! one linter's override); for format it is `--scope=changed`, and
+//! `--scope=git` outside a git work tree. `lint --strategy=hard` keeps every
+//! finding and `format --scope=all` lists no files, so both go on to build; a
+//! format run with nothing to format ends before it. basil's argv record
+//! shows whether a build was asked for.
 //!
 //! The environment is the test's own: no ambient `GIT_*` variable, no system
 //! or global git config, its own `HOME`, and a fake `buildkite-agent` on `PATH`
@@ -28,6 +33,12 @@ const MISSING_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// The error a run that needs a change set ends on.
 const NO_CHANGE_SET: &str = "Could not determine the changed files";
+
+/// The part of that error that names an unreadable `--merge-base`.
+const MISSING_MERGE_BASE: &str = "could not read or fetch the --merge-base commit";
+
+/// The error `--scope=git` ends on outside a git work tree.
+const NO_GIT_LISTING: &str = "Could not list the files git knows about";
 
 /// Appends each `annotate` body to `$AGENT_LOG`, separated by a marker line.
 const FAKE_AGENT: &str = r#"#!/bin/sh
@@ -79,9 +90,10 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-/// Runs `aspect lint --merge-base=<MISSING_SHA> <extra>` under Buildkite in a
-/// fresh one-commit repository.
-fn lint(extra: &[&str]) -> Run {
+/// Runs `aspect <args>` under Buildkite in a fresh directory holding
+/// `MODULE.bazel` and `MODULE.aspect`, committed to a one-commit git
+/// repository when `git_repo`.
+fn aspect(args: &[&str], git_repo: bool) -> Run {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path();
     let repo = root.join("repo");
@@ -90,9 +102,11 @@ fn lint(extra: &[&str]) -> Run {
     }
     std::fs::write(repo.join("MODULE.bazel"), "").expect("MODULE.bazel");
     std::fs::write(repo.join("MODULE.aspect"), "").expect("MODULE.aspect");
-    git(root, &["init", "-q"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "init"]);
+    if git_repo {
+        git(root, &["init", "-q"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "init"]);
+    }
 
     let agent = root.join("bin/buildkite-agent");
     std::fs::write(&agent, FAKE_AGENT).expect("fake agent");
@@ -114,10 +128,7 @@ fn lint(extra: &[&str]) -> Run {
         env.get("PATH").cloned().unwrap_or_default()
     );
     let out = Command::new(aspect_cli())
-        .arg("lint")
-        .arg(format!("--merge-base={MISSING_SHA}"))
-        .args(extra)
-        .arg("//...")
+        .args(args)
         .current_dir(&repo)
         .env_clear()
         .envs(env.drain())
@@ -153,43 +164,86 @@ fn lint(extra: &[&str]) -> Run {
     }
 }
 
+/// `aspect lint --merge-base=<MISSING_SHA> <extra> //...` in a git repository.
+fn lint(extra: &[&str]) -> Run {
+    let merge_base = format!("--merge-base={MISSING_SHA}");
+    let mut args = vec!["lint", merge_base.as_str()];
+    args.extend_from_slice(extra);
+    args.push("//...");
+    aspect(&args, true)
+}
+
+/// `aspect format --formatter-target=//:fmt <extra>`.
+fn format(extra: &[&str], git_repo: bool) -> Run {
+    let mut args = vec!["format", "--formatter-target=//:fmt"];
+    args.extend_from_slice(extra);
+    aspect(&args, git_repo)
+}
+
 fn built(run: &Run) -> bool {
     run.argv
         .lines()
         .any(|line| line.split_whitespace().any(|word| word == "build"))
 }
 
-/// Fails before the build, and the last annotation reads as that failure.
-fn assert_fails_before_the_build(run: &Run) {
+/// Fails with `error` before the build, and the last annotation reads as a
+/// failure of `title` that gives `error` as the reason.
+fn assert_fails_before_the_build(run: &Run, title: &str, error: &str) {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert!(run.stderr.contains(NO_CHANGE_SET), "{}", run.stderr);
+    assert!(run.stderr.contains(error), "{}", run.stderr);
     assert!(!built(run), "built anyway:\n{}\n{}", run.argv, run.stderr);
     let last = run
         .annotations
         .last()
         .unwrap_or_else(|| panic!("no annotation was written:\n{}", run.stderr));
     assert!(
-        last.contains("lint //... · Failed"),
+        last.contains(&format!("{title} · Failed")),
         "last annotation:\n{last}"
     );
+    assert!(last.contains(error), "last annotation:\n{last}");
 }
 
 #[test]
 fn hold_the_line_fails_before_the_build() {
-    assert_fails_before_the_build(&lint(&[]));
+    assert_fails_before_the_build(&lint(&[]), "lint //...", MISSING_MERGE_BASE);
 }
 
 #[test]
 fn a_hold_the_file_override_fails_before_the_build() {
-    assert_fails_before_the_build(&lint(&[
-        "--strategy=soft",
-        "--linter-strategy=ruff=hold-the-file",
-    ]));
+    let run = lint(&["--strategy=soft", "--linter-strategy=ruff=hold-the-file"]);
+    assert_fails_before_the_build(&run, "lint //...", MISSING_MERGE_BASE);
 }
 
 #[test]
 fn hard_goes_on_to_build() {
     let run = lint(&["--strategy=hard"]);
     assert!(!run.stderr.contains(NO_CHANGE_SET), "{}", run.stderr);
+    assert!(built(&run), "never built:\n{}\n{}", run.argv, run.stderr);
+}
+
+#[test]
+fn format_changed_fails_before_the_build() {
+    let run = format(&[&format!("--merge-base={MISSING_SHA}")], true);
+    assert!(run.stderr.contains(NO_CHANGE_SET), "{}", run.stderr);
+    assert_fails_before_the_build(&run, "format //:fmt", MISSING_MERGE_BASE);
+}
+
+#[test]
+fn format_git_outside_a_work_tree_fails_before_the_build() {
+    let run = format(&["--scope=git"], false);
+    assert_fails_before_the_build(&run, "format //:fmt", NO_GIT_LISTING);
+}
+
+#[test]
+fn format_with_nothing_to_format_never_builds() {
+    let run = format(&["--merge-base=HEAD"], true);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("No files to format"), "{}", run.stderr);
+    assert!(!built(&run), "built anyway:\n{}\n{}", run.argv, run.stderr);
+}
+
+#[test]
+fn format_all_goes_on_to_build() {
+    let run = format(&["--scope=all"], true);
     assert!(built(&run), "never built:\n{}\n{}", run.argv, run.stderr);
 }

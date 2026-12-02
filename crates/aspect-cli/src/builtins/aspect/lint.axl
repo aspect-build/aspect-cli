@@ -31,7 +31,7 @@ load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "bb_clientd_root", "bes_get", "local_output_path", "now_ms", "process_event", "usable_bb_clientd_root")
-load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
+load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL", "no_change_set_message")
 load("./private/lib/environment.axl", "detect_ci", "error", "warn")
 load("./private/lib/fix_patch.axl", "apply_fix_patch", "fix_step_ready")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
@@ -876,7 +876,12 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     if unscoped and needs_change_set(strategy, strategy_overrides):
         # Reporting every finding would fail a change on code it never touched.
-        message = "Could not determine the changed files: %s. Pass --merge-base=<sha>, set --base-ref to a ref available locally, or choose --strategy=hard to report every finding." % detect_result["source"]
+        message = no_change_set_message(
+            detect_result["source"],
+            ctx.args.merge_base,
+            "choose --strategy=hard to report every finding",
+        )
+        data["lint"]["failure_message"] = message
         if not data.get("finish_time_ms"):
             data["finish_time_ms"] = now_ms(ctx)
         ph.dispatch(phases.Update(

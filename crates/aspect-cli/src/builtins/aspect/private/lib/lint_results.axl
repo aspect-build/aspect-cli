@@ -125,6 +125,7 @@ def init_data():
         "build_failed": False,
         "linter_exit_code": 0,  # non-zero → at least one linter errored
         "changed_files": [],  # [{"file", "lines", "hunk_lines"}] — hold-the-line/file only
+        "failure_message": "",  # why a run that stopped before linting failed
 
         # rules_lint tool names from BES markers (`*.AspectRulesLint<Tool>.*`),
         # incl. clean linters so the chart lists every linter that ran. Sorted on emit.
@@ -236,7 +237,10 @@ def _findings_phrase(errs, warns, infos):
         return "0 findings"
     return ", ".join(parts)
 
-DETAILS_TEMPLATE = """{% if lint_no_diagnostics_failure %}
+DETAILS_TEMPLATE = """{% if failure_message %}
+> ❌ {{ failure_message }}
+
+{% endif %}{% if lint_no_diagnostics_failure %}
 > ⚠️ Lint task was aborted: {{ lint_no_diagnostics_failure }}
 
 {% endif %}
@@ -577,8 +581,11 @@ def _config_items(data):
 def _build_details_data(data, render_ctx, status, links = None):
     total = _sum_values(data["lint"].get("counts_by_severity", {}))
     lint_aborted = ""
+    failure_message = ""
     if status == "failed" and total == 0 and not data["lint"].get("build_failed"):
-        lint_aborted = "task exited with failure but no diagnostics were recorded"
+        failure_message = html_escape(data["lint"].get("failure_message", "") or "")
+        if not failure_message:
+            lint_aborted = "task exited with failure but no diagnostics were recorded"
 
     # `lint_no_diagnostics_failure` is a distinct key from bazel's `aborted` so
     # the two warnings don't collide in the merged data dict.
@@ -620,6 +627,7 @@ def _build_details_data(data, render_ctx, status, links = None):
         "suggestions": _suggestions_for_template(raw_suggestions, data),
         "build_failed": bool(data["lint"].get("build_failed")),
         "lint_no_diagnostics_failure": lint_aborted,
+        "failure_message": failure_message,
     }
 
 def _suggestions_for_template(suggestions, data):
