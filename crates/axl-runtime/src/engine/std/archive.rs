@@ -219,6 +219,10 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
         let rel = enclosed(&name).map_err(at)?;
         let dest = root.join(&rel);
         if entry.is_dir() {
+            if rel.as_os_str().is_empty() {
+                // `./`, the output folder itself.
+                continue;
+            }
             make_parent(root, &dest).map_err(at)?;
             fs::create_dir_all(&dest).map_err(at)?;
             inside(root, &dest).map_err(at)?;
@@ -687,6 +691,21 @@ mod tests {
         assert_eq!(
             fs::read_link(dir.path().join("out/a/b/link")).unwrap(),
             Path::new("../c")
+        );
+    }
+
+    /// A `./` folder entry names the output folder itself, as a tar's
+    /// does, and unpacks.
+    #[test]
+    fn a_zip_folder_entry_for_the_output_itself_unpacks() {
+        let (dir, result) = unpack(
+            "t.zip",
+            &zip_entries(&[("./", None), ("./bin/", None), ("./bin/tool", None)]),
+        );
+        result.unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("out/bin/tool")).unwrap(),
+            "x"
         );
     }
 
