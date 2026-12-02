@@ -399,7 +399,8 @@ fn unlinked(dir: &std::path::Path, rel: &str) -> bool {
 /// and each build's kept stream (`build_events`) where its folder has one; a
 /// build folder that would leave the entry (`within_entry`), or a stream
 /// reached through a symbolic link (`unlinked`), is not looked in; a dropped
-/// build's folder, though still there, is named by no build.
+/// build's folder, though still there, is named by no build, nor by the
+/// dropped builds' own bookkeeping (`removing`), which is left out.
 fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_json::Value {
     let mut value = serde_json::to_value(record.redacted()).unwrap_or_default();
     value["dir"] = dir.to_string_lossy().into_owned().into();
@@ -407,6 +408,9 @@ fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_j
         value["status"] = "abandoned".into();
     }
     value["outcome"] = outcome_of(record, abandoned).into();
+    if let Some(dropped) = value.get_mut("dropped").and_then(|d| d.as_object_mut()) {
+        dropped.remove("removing");
+    }
     // Each build's stream, where its folder kept one, for
     // `bazel.build_events.read`.
     if let Some(builds) = value.get_mut("bazel").and_then(|b| b.as_array_mut()) {
@@ -1034,15 +1038,11 @@ mod tests {
         assert!(shown["bazel"][0].get("build_events").is_some(), "{shown}");
         let dropped = &shown["dropped"];
         assert_eq!(
-            (
-                &dropped["builds"],
-                &dropped["first"],
-                &dropped["failed"],
-                &dropped["removing"][0]
-            ),
-            (&1.into(), &1.into(), &1.into(), &1.into()),
+            (&dropped["builds"], &dropped["first"], &dropped["failed"]),
+            (&1.into(), &1.into(), &1.into()),
             "{shown}"
         );
+        assert!(dropped.get("removing").is_none(), "bookkeeping: {shown}");
     }
 
     /// A build folder, or its stream, that is a symbolic link inside the

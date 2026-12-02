@@ -709,6 +709,10 @@ def _test_notes(ctx):
         show_run(shown, run)
         on_key(shown, "2", 10)
         _eq("a past run's empty Failures: " + want, want in _visible(render(shown, 120, 20)), True)
+    shown = dict(state, search = new_search())
+    show_run(shown, past_run(state, _record("dddd0000", bazel = [], dropped = {"builds": 12, "first": 1, "last": 12})))
+    on_key(shown, "2", 10)
+    _eq("a run whose builds were all dropped started some", "This run started no build" in _visible(render(shown, 120, 20)), False)
 
 def _test_kept_logs(ctx):
     """A past run's failures read only the logs the history kept, each its

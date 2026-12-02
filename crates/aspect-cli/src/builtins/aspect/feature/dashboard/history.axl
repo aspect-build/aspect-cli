@@ -1223,7 +1223,7 @@ def past_note(state: dict) -> str:
         return "Files removed since the list was read"
     if _outcome(rec) == "running":
         return "Still running (as of %s); counts and failures appear when it ends" % local_parts(now)[1]
-    if not rec.get("bazel"):
+    if not rec.get("bazel") and not rec.get("dropped"):
         return "This run started no build"
     return ""
 

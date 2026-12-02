@@ -1,8 +1,8 @@
 """The Dashboard's state: a Bazel attempt's (`attempt_state`), a build's
 start and end in the task's screen (`new_build`, `end_build`), each ended
-build folded to a row (`fold_build`, the newest only), its build events (`take_event`, which
-starts a build's over when Bazel restarts it in place), and the whole
-state before the task starts (`new_state`).
+build folded to a row (`fold_build`, the newest `builds_kept` of them), its
+build events (`take_event`, which starts a build's over when Bazel restarts
+it in place), and the whole state before the task starts (`new_state`).
 
 The state is the UI's keys (`new_ui`, `_UI_KEYS`: what is open, the focus,
 the scroll, the search, the mouse, what the task's context gives,

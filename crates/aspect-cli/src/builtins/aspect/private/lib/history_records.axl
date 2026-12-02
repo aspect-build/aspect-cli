@@ -229,9 +229,10 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         ))
     dir = r["dir"]
     builds = record.get("bazel", []) or []
-    width = max([10] + [len("Bazel %d" % build_number(b, n)) + 1 for n, b in enumerate(builds)])
-    indent = " " * width
     dropped = r["dropped"]
+    labels = ["Bazel %d" % build_number(b, n) for n, b in enumerate(builds)] + (["Bazel " + dropped_span(dropped)] if dropped else [])
+    width = max([10] + [len(label) + 1 for label in labels])
+    indent = " " * width
     if dropped:
         lines.append(_label("Bazel " + dropped_span(dropped), width) + dropped_text(dropped, builds_kept))
     for n, build in enumerate(builds):

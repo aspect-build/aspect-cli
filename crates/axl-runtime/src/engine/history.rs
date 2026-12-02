@@ -658,7 +658,8 @@ pub struct History {
     /// The task invocation's `task.json`, once [`begin_task`](Self::begin_task)
     /// has written it.
     task_record: Mutex<Option<Arc<RecordFile>>>,
-    /// Its Bazel invocations' places in the record.
+    /// Its Bazel invocations' places in the record, those not yet
+    /// summarized ([`BazelSlot::is_summarized`]), for the task's end.
     slots: Mutex<Vec<Arc<BazelSlot>>>,
     /// Each folder's entries' records, read once by [`scan`](Self::scan) and
     /// kept for it and [`records`](Self::records), each checked again as it
@@ -1058,7 +1059,9 @@ impl History {
             ..Default::default()
         };
         let slot = BazelSlot::new(file, record, folder.map(Path::to_path_buf));
-        self.slots.lock().unwrap().push(slot.clone());
+        let mut slots = self.slots.lock().unwrap();
+        slots.retain(|s| !s.is_summarized());
+        slots.push(slot.clone());
         Some(slot)
     }
 
@@ -1532,10 +1535,11 @@ impl History {
     /// [`Retention::builds_kept`] starts dropping the task's older
     /// invocations and removing their folders ([`trim_builds`]), also in
     /// the background, unless the last one's is still going (the next one
-    /// catches up), so a rebuild never waits on either. A task with no record ([`begin_task`](Self::begin_task) never
-    /// made one) cannot tell which builds ended, and keeps every build's
-    /// folder. Without [`begin`](Self::begin) an invocation is begun under a
-    /// fresh id; after [`keep_none`](Self::keep_none), none, an error.
+    /// catches up), so a rebuild never waits on either. A task with no
+    /// record ([`begin_task`](Self::begin_task) never made one) cannot tell
+    /// which builds ended, and keeps every build's folder. Without
+    /// [`begin`](Self::begin) an invocation is begun under a fresh id; after
+    /// [`keep_none`](Self::keep_none), none, an error.
     pub fn next_bazel_dir(&self) -> io::Result<PathBuf> {
         if self.keeps_none() {
             return Err(io::Error::other("this task keeps no history"));
@@ -2058,8 +2062,9 @@ fn trim_builds(file: &RecordFile, newest: u32, builds: usize, noted: impl FnOnce
         .bazel
         .iter()
         .enumerate()
-        .filter(|&(i, b)| match folder_of(b) {
-            Some(n) => n as u64 + builds as u64 <= newest as u64 && upload_over(i, b),
+        .filter(|&(i, b)| match &b.folder {
+            Some(_) => folder_of(b)
+                .is_some_and(|n| n as u64 + builds as u64 <= newest as u64 && upload_over(i, b)),
             None => b.ended.is_some() && b.number as u64 + builds as u64 <= last as u64,
         })
         .map(|(_, b)| (b.number, folder_of(b)))
@@ -2744,6 +2749,81 @@ mod tests {
             (2, Some(0))
         );
         assert!(record.bazel[0].error.is_empty());
+    }
+
+    /// A build's summary that comes after the build was dropped (its stream
+    /// joined late, or only at the task's end) is added to the dropped
+    /// builds' counts, once; a build ended by a signal counts as failed.
+    #[test]
+    fn a_summary_after_its_build_was_dropped_is_counted_in() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.begin_task(&id(1), TaskStart::default());
+        let dir = next(&h);
+        let slot = h
+            .bazel_started("build", &[], &[], Some(&dir), Some(std::process::id()))
+            .unwrap();
+        slot.summarize_from(std::thread::spawn(|| bazel::bes::sink::summary::Summary {
+            targets_built: 5,
+            tests_failed: 2,
+            ..Default::default()
+        }));
+        let file = h.task_record.lock().unwrap().clone().unwrap();
+        file.update(|r| {
+            r.bazel[0].ended = Some(task_record::timestamp(SystemTime::now()));
+            r.drop_build(1, Some(1));
+        });
+        slot.summarize(false);
+        slot.summarize(false);
+        let d = dropped(&h);
+        assert_eq!((d.targets_built, d.tests_failed), (5, 2));
+        assert_eq!(d.failed, 1, "ended with no exit code: a signal");
+        assert!(own_record(&h).bazel.is_empty(), "nothing comes back");
+    }
+
+    /// A build whose folder is not one of the task's numbered ones is never
+    /// dropped without the proof a folder needs: it is no folderless build.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_with_an_unnumbered_folder_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut h = history(root.path(), 1 << 30, 10);
+        h.retention.builds_kept = 1;
+        h.begin_task(&id(1), TaskStart::default());
+        let dir = next(&h);
+        let odd = h
+            .bazel_started(
+                "build",
+                &[],
+                &[],
+                Some(&dir),
+                Some(std::os::unix::process::parent_id()),
+            )
+            .unwrap();
+        let file = h.task_record.lock().unwrap().clone().unwrap();
+        file.update(|r| r.bazel[0].folder = Some("elsewhere".into()));
+        exit(&odd, 0);
+        for _ in 0..3 {
+            ended_build(&h);
+        }
+        assert_eq!(listed_and_on_disk(&h).0.first(), Some(&1));
+    }
+
+    /// The task keeps the slots of its builds only until they are
+    /// summarized, so a long session holds no more of them.
+    #[test]
+    fn a_tasks_slots_go_once_summarized() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.begin_task(&id(1), TaskStart::default());
+        for _ in 0..5 {
+            let (_, slot) = build(&h);
+            exit(&slot, 0);
+            slot.summarize(false);
+        }
+        let (_, running) = build(&h);
+        assert_eq!(h.slots.lock().unwrap().len(), 1, "only the running one");
+        exit(&running, 0);
     }
 
     /// A build whose client is still going keeps its files while later

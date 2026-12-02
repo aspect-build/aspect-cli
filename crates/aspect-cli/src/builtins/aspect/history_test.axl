@@ -159,9 +159,9 @@ def _test_show_lines(_ctx):
     text = "\n".join(show_lines(long, 0, builds_kept = 10)) + "\n"
     for want in [
         "Builds    16 · targets 8 built, 1 failed · tests 0 passed, 2 failed\n",
-        "Bazel 1-14 dropped (14 builds, 3 failed): a task keeps its newest 10 builds\nBazel 15  build //... · exit 1\n          targets 3 built",
-        "          ✗ //a:b  Genrule\n              /h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr\n",
-        "Bazel 16  test · ended by a signal\n",
+        "Bazel 1-14 dropped (14 builds, 3 failed): a task keeps its newest 10 builds\nBazel 15   build //... · exit 1\n           targets 3 built",
+        "           ✗ //a:b  Genrule\n               /h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr\n",
+        "Bazel 16   test · ended by a signal\n",
     ]:
         if want not in text:
             fail("show_lines: a long task's builds, %r missing from:\n%s" % (want, text))

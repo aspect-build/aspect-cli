@@ -326,7 +326,8 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
 /// summed up as dropped, and their folders go, however many runs it makes.
 #[test]
 fn a_long_sessions_record_keeps_its_newest_builds() {
-    const RUNS: usize = 25;
+    // The first build is dropped as the 12th starts, the newest 10 kept.
+    const RUNS: usize = 14;
     let mut session = Session::start("build", "success");
     session.wait_for_runs(1);
     for n in 2..=RUNS {
@@ -351,6 +352,7 @@ fn a_long_sessions_record_keeps_its_newest_builds() {
     let kept = record["bazel"].as_array().expect("builds").len();
     let dropped = record["dropped"]["builds"].as_u64().unwrap_or(0) as usize;
     assert!(kept <= 11, "{kept} builds kept:\n{record:#}");
+    assert!(dropped > 0, "{record:#}");
     assert_eq!(kept + dropped, RUNS, "{record:#}");
     assert_eq!(record["bazel"][kept - 1]["number"], RUNS, "{record:#}");
     let folders = std::fs::read_dir(entries[0].join("bazel"))

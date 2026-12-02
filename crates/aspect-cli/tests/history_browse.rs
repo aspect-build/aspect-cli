@@ -566,7 +566,8 @@ fn show_takes_a_cut_index_as_saying_nothing() {
 }
 
 /// A long task's dropped builds are shown as one line before the rest,
-/// which go by their own numbers past 10, their text lined up after them;
+/// which go by their own numbers past 10, all their text lined up past the
+/// widest label;
 /// `--output=json` carries the dropped builds' summary and each build's
 /// number and server pid.
 #[test]
@@ -597,14 +598,14 @@ fn show_lists_a_long_tasks_dropped_builds_as_one() {
     assert!(
         stdout.contains(
             "\nBazel 1-13 dropped (13 builds, 2 failed): a task keeps its newest 10 builds\n\
-             Bazel 14  build //... · exit 1\n          \
-             targets 0 built, 1 failed, 0 skipped · tests 0 passed, 0 failed\n          \
-             ✗ //a:b  Genrule\n              /"
+             Bazel 14   build //... · exit 1\n           \
+             targets 0 built, 1 failed, 0 skipped · tests 0 passed, 0 failed\n           \
+             ✗ //a:b  Genrule\n               /"
         ),
         "{stdout}"
     );
     assert!(
-        stdout.contains("\nBazel 15  build //... · exit 0\n"),
+        stdout.contains("\nBazel 15   build //... · exit 0\n"),
         "{stdout}"
     );
     assert!(
