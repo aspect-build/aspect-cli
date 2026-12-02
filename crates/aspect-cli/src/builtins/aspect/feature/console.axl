@@ -241,7 +241,7 @@ load("../private/lib/failures.axl", "failures")
 load("../private/lib/task_template_args.axl", "TASK_PRESET_PRECEDENCE", "task_template_args")
 load("../private/lib/term_text.axl", "term_text")
 
-def history_pointer(task_ctx):
+def _history_pointer(task_ctx):
     """Print where the task's whole run is kept, `INFO: Full logs and
     results: aspect history show <id>`, for a task the history keeps an
     entry of (`failures.history_id`); nothing for one it keeps none of."""
@@ -342,7 +342,7 @@ def _console_impl(ctx: FeatureContext):
         if pointed[0]:
             return
         pointed[0] = True
-        task_ctx.defer(history_pointer, task_ctx)
+        task_ctx.defer(_history_pointer, task_ctx)
 
     trait.output_end.append(_point_at_history)
 
