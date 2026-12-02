@@ -440,13 +440,22 @@ fn load_average() -> String {
 
 /// `tier2 bench-orion`: one Orion run on the case tree `root` of repository
 /// `id`, as `tier2 bench` times it.
-pub fn orion_child(parity_dir: &Path, id: &str, root: &Path, cache: &Path) -> Result<ExitCode> {
+pub fn orion_child(
+    parity_dir: &Path,
+    id: &str,
+    root: &Path,
+    cache: &Path,
+    jobs: usize,
+) -> Result<ExitCode> {
     let manifest = Manifest::load(&tier2_dir(parity_dir).join("cases.json"))?;
     let rc = manifest
         .repo(id)
         .with_context(|| format!("{id} has no cases"))?;
-    let engine =
-        OrionEngine::standalone(parity_dir, 0, Arc::new(orion_extract::Cache::open(cache)));
+    let engine = OrionEngine::standalone(
+        parity_dir,
+        jobs,
+        Arc::new(orion_extract::Cache::open(cache)),
+    );
     let out = engine.run(&EngineInput {
         root,
         arguments: &rc.arguments,

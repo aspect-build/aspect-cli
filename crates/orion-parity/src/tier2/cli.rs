@@ -148,6 +148,9 @@ pub enum Command {
         root: PathBuf,
         #[arg(long)]
         cache: PathBuf,
+        /// Worker threads; 0 for the available parallelism.
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
     },
     /// Hold watch mode to fresh runs on each selected repository's checkout,
     /// over a script of edits; fail if a cycle differs.
@@ -239,9 +242,12 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
                 },
             )
         }
-        Command::BenchOrion { repo, root, cache } => {
-            super::bench::orion_child(parity_dir, &repo, &root, &cache)
-        }
+        Command::BenchOrion {
+            repo,
+            root,
+            cache,
+            jobs,
+        } => super::bench::orion_child(parity_dir, &repo, &root, &cache, jobs),
         Command::Watch { sel, bench } => {
             super::watch::command(parity_dir, &repos, &sel.selection(), sel.jobs(), bench)
         }
