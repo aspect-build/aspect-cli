@@ -4,10 +4,17 @@
 //! The format comes from the archive's file name, or from `format` when the
 //! name says nothing (a download saved under a name of its own). Every entry
 //! must land inside the output folder: an absolute name, a `..` in a name, a
-//! hard link to a name like that, or a symbolic link whose target leaves the
-//! folder fails the whole extraction, and a folder an earlier entry made
-//! cannot be used to write outside it. Permission bits are kept (setuid and
-//! the like dropped), so an executable stays executable.
+//! hard link to a name like that or to a symbolic link, or a symbolic link
+//! whose target leaves the folder fails the whole extraction, and a folder an
+//! earlier entry made cannot be used to write outside it. Permission bits are
+//! kept (setuid and the like dropped), so an executable stays executable.
+//!
+//! A symbolic link's target may climb (`..`) only before it descends, and no
+//! higher than the folder holding the link: `a/..` is refused, since `a` may
+//! be a link itself (made before or after) and resolve somewhere `..` from
+//! which is outside. With every link built that way, a target only ever
+//! climbs from a real folder inside the output and then descends through
+//! names that, links or not, resolve inside, so no chain of links leaves it.
 
 use std::fs;
 use std::io::{self, BufReader, Read};
@@ -47,8 +54,10 @@ fn archive_methods(registry: &mut MethodsBuilder) {
     /// not say. An `.xz` archive is decompressed in memory.
     ///
     /// Every entry must land inside `output`: an absolute name, a `..` in a
-    /// name, or a link (hard or symbolic) whose target leaves `output` fails
-    /// the extraction with `kind` `"invalid_data"`, and the entries before it
+    /// name, a link (hard or symbolic) whose target leaves `output`, a hard
+    /// link to a symbolic link, or a symbolic link whose target has a `..`
+    /// after a name (`a/..`) fails the extraction with `kind`
+    /// `"invalid_data"`, and the entries before it
     /// stay unpacked, so unpack into a fresh folder and drop it on failure.
     /// Permission bits are kept, setuid, setgid and sticky aside, so an
     /// executable stays executable.
@@ -184,7 +193,7 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
                     symlink_target_inside(root, &enclosed(&name).map_err(at)?, &target)
                         .map_err(at)?;
                 } else {
-                    enclosed(&target).map_err(at)?;
+                    hard_link_target_inside(root, &target).map_err(at)?;
                 }
             }
             other => {
@@ -210,6 +219,7 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
         let rel = enclosed(&name).map_err(at)?;
         let dest = root.join(&rel);
         if entry.is_dir() {
+            make_parent(root, &dest).map_err(at)?;
             fs::create_dir_all(&dest).map_err(at)?;
             inside(root, &dest).map_err(at)?;
             continue;
@@ -259,11 +269,10 @@ fn enclosed(name: &Path) -> io::Result<PathBuf> {
 }
 
 /// An error unless a symbolic link at `rel` (relative to `root`, the
-/// resolved output folder) pointing at `target` stays inside the folder.
-/// The link's folder is made and resolved first, so an earlier entry's link
-/// (`a -> .`, then `a/x -> ../out`) can't move where `..` starts from;
-/// `target` itself is then read without following other links, each of
-/// which was checked the same way when it was made.
+/// resolved output folder) pointing at `target` stays inside the folder,
+/// by the rule in the module docs. The link's folder is made and resolved
+/// first, so an earlier entry's link (`a -> .`, then `a/x -> ../out`) can't
+/// move where `..` starts from.
 fn symlink_target_inside(root: &Path, rel: &Path, target: &Path) -> io::Result<()> {
     let dest = root.join(rel);
     make_parent(root, &dest)?;
@@ -273,10 +282,20 @@ fn symlink_target_inside(root: &Path, rel: &Path, target: &Path) -> io::Result<(
         .map_err(|_| unsafe_entry("it would land outside the output folder"))?
         .components()
         .collect();
+    let mut descended = false;
     for part in target.components() {
         match part {
-            Component::Normal(_) => at.push(part),
+            Component::Normal(_) => {
+                at.push(part);
+                descended = true;
+            }
             Component::CurDir => {}
+            Component::ParentDir if descended => {
+                return Err(unsafe_entry(&format!(
+                    "its link to {} climbs after it descends",
+                    target.display()
+                )));
+            }
             Component::ParentDir => {
                 if at.pop().is_none() {
                     return Err(unsafe_entry(&format!(
@@ -294,6 +313,20 @@ fn symlink_target_inside(root: &Path, rel: &Path, target: &Path) -> io::Result<(
         }
     }
     Ok(())
+}
+
+/// An error unless a hard link to `target`, an entry's link name, names a
+/// path inside `root` that is not a symbolic link: a hard link to one is a
+/// second link with the same target in another folder, where it could reach
+/// further.
+fn hard_link_target_inside(root: &Path, target: &Path) -> io::Result<()> {
+    let rel = enclosed(target)?;
+    match fs::symlink_metadata(root.join(rel)) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(unsafe_entry("it is a hard link to a symbolic link"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Make `dest`'s folder, and refuse it when an earlier entry's link took it
@@ -533,6 +566,116 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}: {err}");
             assert!(err.to_string().contains("refused"), "{name}: {err}");
             assert!(!dir.path().join("evil").exists(), "{name} wrote outside");
+        }
+    }
+
+    /// A zip of `(name, symlink target or None)`, in order: None makes a
+    /// folder of a name ending in `/`, else a file holding "x".
+    fn zip_entries(entries: &[(&str, Option<&str>)]) -> Vec<u8> {
+        use zip::write::SimpleFileOptions;
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        for (name, symlink_to) in entries {
+            match symlink_to {
+                Some(target) => w.add_symlink(*name, *target, opts).unwrap(),
+                None if name.ends_with('/') => w.add_directory(*name, opts).unwrap(),
+                None => {
+                    w.start_file(*name, opts).unwrap();
+                    w.write_all(b"x").unwrap();
+                }
+            }
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// A link whose target climbs back up after going down through another
+    /// link (`a -> .`, then `b -> a/..`) resolves above the folder although
+    /// its target, read as text, does not; so does one whose climb comes
+    /// through a link made after it.
+    #[test]
+    fn a_link_that_climbs_through_another_link_is_refused() {
+        let cases: [(&str, Vec<u8>, &str); 4] = [
+            (
+                "zip, a folder made through it",
+                zip_entries(&[("a", Some(".")), ("c", Some("a/..")), ("c/evil/", None)]),
+                "t.zip",
+            ),
+            (
+                "tar, link first",
+                tar_links(&[("a", "."), ("b", "a/..")]),
+                "t.tar",
+            ),
+            (
+                "tar, nested",
+                tar_links(&[("d/a", ".."), ("d/c", "a/..")]),
+                "t.tar",
+            ),
+            (
+                "tar, link after",
+                tar_links(&[("b", "a/.."), ("a", ".")]),
+                "t.tar",
+            ),
+        ];
+        for (label, bytes, file_name) in cases {
+            let (dir, result) = unpack(file_name, &bytes);
+            let err = result.expect_err(label);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{label}: {err}");
+            assert!(!dir.path().join("evil").exists(), "{label} wrote outside");
+        }
+    }
+
+    /// A hard link to a symbolic link is a second link with the same target
+    /// in another folder, where a climbing target (`d/s -> ..`) reaches
+    /// further; it is refused.
+    #[test]
+    fn a_hard_link_to_a_symlink_is_refused() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        tar.append_link(&mut header, "d/s", "..").unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Link);
+        header.set_size(0);
+        tar.append_link(&mut header, "t", "d/s").unwrap();
+        let (dir, result) = unpack("t.tar", &tar.into_inner().unwrap());
+        let err = result.expect_err("a hard link to a symlink");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(fs::symlink_metadata(dir.path().join("out/t")).is_err());
+    }
+
+    /// Devices and FIFOs are refused; a backslash or a drive letter in a
+    /// name is, on Unix, part of a file name and stays inside.
+    #[cfg(unix)]
+    #[test]
+    fn special_entries_are_refused_and_odd_names_stay_inside() {
+        for kind in [
+            tar::EntryType::Fifo,
+            tar::EntryType::Char,
+            tar::EntryType::Block,
+        ] {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(0);
+            tar.append_data(&mut header, "dev", io::empty()).unwrap();
+            let (dir, result) = unpack("t.tar", &tar.into_inner().unwrap());
+            let err = result.expect_err("a special entry");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{kind:?}: {err}");
+            assert!(!dir.path().join("out/dev").exists(), "{kind:?}");
+        }
+        for (file_name, bytes) in [
+            ("t.zip", zip_with("..\\evil", None)),
+            ("t.tar", tar_named("C:\\evil")),
+        ] {
+            let (dir, result) = unpack(file_name, &bytes);
+            result.unwrap_or_else(|e| panic!("{file_name}: {e}"));
+            let names: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(names.len(), 2, "{file_name}: {names:?}");
+            assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 1);
         }
     }
 
