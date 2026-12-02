@@ -1,0 +1,75 @@
+"""Prettier (https://prettier.io) as an `aspect format` formatter, run from
+a Bazel target such as a rules_js `js_binary` or `prettier_bin.prettier_binary`.
+
+```python
+load("@aspect//engine/prettier.axl", "prettier")
+
+def config(ctx):
+    ctx.tasks["format"].args.formatters = [prettier.formatter("//tools/format:prettier")]
+```
+
+Prettier runs with `--write` on the files given. Its configuration files,
+`.editorconfig` and `package.json` (which can hold a `prettier` key) are
+inputs.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+SRCS = [
+    "**/*.js",
+    "**/*.cjs",
+    "**/*.mjs",
+    "**/*.jsx",
+    "**/*.ts",
+    "**/*.cts",
+    "**/*.mts",
+    "**/*.tsx",
+    "**/*.json",
+    "**/*.jsonc",
+    "**/*.css",
+    "**/*.scss",
+    "**/*.less",
+    "**/*.html",
+    "**/*.vue",
+    "**/*.md",
+    "**/*.mdx",
+    "**/*.yaml",
+    "**/*.yml",
+    "**/*.graphql",
+]
+
+INPUTS = [
+    "**/.prettierrc",
+    "**/.prettierrc.json",
+    "**/.prettierrc.json5",
+    "**/.prettierrc.yaml",
+    "**/.prettierrc.yml",
+    "**/.prettierrc.toml",
+    "**/.prettierrc.js",
+    "**/.prettierrc.cjs",
+    "**/.prettierrc.mjs",
+    "**/.prettierrc.ts",
+    "**/prettier.config.js",
+    "**/prettier.config.cjs",
+    "**/prettier.config.mjs",
+    "**/prettier.config.ts",
+    "**/.prettierignore",
+    "**/.editorconfig",
+    "**/package.json",
+]
+
+def _formatter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> engine.Formatter:
+    """Prettier from `target`, over `srcs`."""
+    return engine.formatter(
+        name = "prettier",
+        tool = engine.target(target),
+        srcs = srcs,
+        inputs = inputs,
+        format = lambda files: ["--write", "--log-level=warn", "--"] + files,
+    )
+
+prettier = namespace(
+    INPUTS = INPUTS,
+    SRCS = SRCS,
+    formatter = _formatter,
+)

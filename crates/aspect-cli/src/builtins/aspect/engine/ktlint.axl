@@ -1,0 +1,73 @@
+"""ktlint (https://pinterest.github.io/ktlint) as an `aspect lint` linter
+and `aspect format` formatter, run from a Bazel target such as the
+`ktlint` binary rules_lint's setup fetches (`@com_github_pinterest_ktlint//file`
+wrapped in a `native_binary` or `java_binary`).
+
+```python
+load("@aspect//engine/ktlint.axl", "ktlint")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [ktlint.linter("//tools/lint:ktlint")]
+    ctx.tasks["format"].args.formatters = [ktlint.formatter("//tools/lint:ktlint")]
+```
+
+ktlint runs with `--log-level=none` so stdout holds only the report, and
+`--reporter=json` for linting. A file that doesn't parse is a finding with an
+empty rule. `.editorconfig` files configure it, so they are inputs, and so is
+a `baseline.xml`.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+SRCS = ["**/*.kt", "**/*.kts"]
+
+INPUTS = ["**/.editorconfig", "**/baseline.xml"]
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from ktlint's `json` reporter."""
+    out = []
+    for f in json.try_decode(stdout or "[]", []) or []:
+        for e in f.get("errors") or []:
+            out.append({
+                "tool": "ktlint",
+                "file": f.get("file", ""),
+                "line": e.get("line") or 0,
+                "end_line": e.get("line") or 0,
+                "rule_id": e.get("rule") or "",
+                "severity": "error",
+                "message": e.get("message", ""),
+                "has_fix": False,
+                "related_files": [],
+            })
+    return out
+
+def _linter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> engine.Linter:
+    """ktlint from `target`, linting `srcs`."""
+    return engine.linter(
+        name = "ktlint",
+        tool = engine.target(target),
+        srcs = srcs,
+        inputs = inputs,
+        check = lambda files: ["--log-level=none", "--reporter=json", "--"] + files,
+        parse = parse,
+        exit_codes = {0: "clean", 1: "findings"},
+    )
+
+def _formatter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> engine.Formatter:
+    """ktlint from `target`, formatting `srcs`. Exit code 1 means some
+    error can't be fixed automatically, which the linter reports."""
+    return engine.formatter(
+        name = "ktlint",
+        tool = engine.target(target),
+        srcs = srcs,
+        inputs = inputs,
+        format = lambda files: ["--log-level=none", "--format", "--"] + files,
+        exit_codes = {0: "clean", 1: "findings"},
+    )
+
+ktlint = namespace(
+    INPUTS = INPUTS,
+    SRCS = SRCS,
+    formatter = _formatter,
+    linter = _linter,
+)

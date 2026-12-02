@@ -1,0 +1,72 @@
+"""PMD (https://pmd.github.io) as an `aspect lint` linter, run from a Bazel
+target such as the `java_binary` rules_lint's setup defines
+(`main_class = "net.sourceforge.pmd.cli.PmdCli"`).
+
+```python
+load("@aspect//engine/pmd.axl", "pmd")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [
+        pmd.linter("//tools/lint:pmd", rulesets = ["tools/lint/pmd.xml"]),
+    ]
+```
+
+PMD 7 runs `pmd check` with SARIF output and without its incremental-analysis
+cache. `rulesets` are paths from the repository root, or PMD's built-in
+`category/...` names; the files among them are inputs. A file PMD can't parse
+is reported as a `ProcessingError` finding on that file (PMD exits 5 then).
+Rules that resolve types across files need the auxiliary classpath, which
+breaks the per-file contract; leave them out.
+"""
+
+load("@aspect//engine.axl", "engine")
+load("../private/lib/sarif.axl", "sarif_diagnostics")
+
+SRCS = ["**/*.java"]
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from PMD's SARIF report, with each processing error (a file
+    that didn't parse) as an error on its file."""
+    doc = json.try_decode(stdout or "{}", {}) or {}
+    out = sarif_diagnostics(doc)
+    for run in doc.get("runs") or []:
+        for inv in run.get("invocations") or []:
+            for n in inv.get("toolExecutionNotifications") or []:
+                locs = n.get("locations") or [{}]
+                uri = locs[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+                out.append({
+                    "tool": "PMD",
+                    "file": uri,
+                    "line": 0,
+                    "end_line": 0,
+                    "rule_id": "ProcessingError",
+                    "severity": "error",
+                    "message": n.get("message", {}).get("text", "").split("\n")[0],
+                    "has_fix": False,
+                    "related_files": [],
+                })
+    return out
+
+def _linter(target: str, rulesets: list[str], srcs: list[str] = SRCS) -> engine.Linter:
+    """PMD from `target` with `rulesets`, over `srcs`."""
+    return engine.linter(
+        name = "pmd",
+        tool = engine.target(target),
+        srcs = srcs,
+        inputs = [r for r in rulesets if not r.startswith("category/") and not r.startswith("rulesets/")],
+        check = lambda files: [
+            "check",
+            "--no-progress",
+            "--no-cache",
+            "--format=sarif",
+            "--rulesets=" + ",".join(rulesets),
+            "--dir",
+        ] + files,
+        parse = parse,
+        exit_codes = {0: "clean", 4: "findings", 5: "findings"},
+    )
+
+pmd = namespace(
+    SRCS = SRCS,
+    linter = _linter,
+)

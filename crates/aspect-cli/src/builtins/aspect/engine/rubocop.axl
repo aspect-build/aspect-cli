@@ -1,0 +1,69 @@
+"""RuboCop (https://rubocop.org) as an `aspect lint` linter, run from a
+Bazel target such as a rules_ruby `rb_binary` over the `rubocop` gem.
+
+```python
+load("@aspect//engine/rubocop.axl", "rubocop")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [rubocop.linter("//tools/lint:rubocop")]
+```
+
+RuboCop runs with `--format=json`, `--force-exclusion` (so its own `Exclude`
+settings hold for files passed explicitly) and without its result cache.
+`.rubocop.yml` files, `.rubocop_todo.yml` and `Gemfile.lock` (which decides
+the plugin versions it loads) are inputs. A file that doesn't parse is a
+`Lint/Syntax` finding.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+SRCS = ["**/*.rb", "**/*.rake", "**/*.gemspec", "**/Gemfile", "**/Rakefile"]
+
+INPUTS = ["**/.rubocop.yml", "**/.rubocop_todo.yml", "**/Gemfile.lock"]
+
+_SEVERITY = {
+    "info": "info",
+    "refactor": "info",
+    "convention": "warning",
+    "warning": "warning",
+    "error": "error",
+    "fatal": "error",
+}
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from RuboCop's `json` formatter."""
+    doc = json.try_decode(stdout or "{}", {}) or {}
+    out = []
+    for f in doc.get("files") or []:
+        for o in f.get("offenses") or []:
+            loc = o.get("location") or {}
+            out.append({
+                "tool": "rubocop",
+                "file": f.get("path", ""),
+                "line": loc.get("start_line") or loc.get("line") or 0,
+                "end_line": loc.get("last_line") or loc.get("line") or 0,
+                "rule_id": o.get("cop_name", ""),
+                "severity": _SEVERITY.get(o.get("severity", ""), "warning"),
+                "message": o.get("message", ""),
+                "has_fix": bool(o.get("correctable")),
+                "related_files": [],
+            })
+    return out
+
+def _linter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> engine.Linter:
+    """RuboCop from `target`, over `srcs`."""
+    return engine.linter(
+        name = "rubocop",
+        tool = engine.target(target),
+        srcs = srcs,
+        inputs = inputs,
+        check = lambda files: ["--format=json", "--force-exclusion", "--cache=false", "--"] + files,
+        parse = parse,
+        exit_codes = {0: "clean", 1: "findings"},
+    )
+
+rubocop = namespace(
+    INPUTS = INPUTS,
+    SRCS = SRCS,
+    linter = _linter,
+)
