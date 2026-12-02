@@ -151,7 +151,7 @@ aspect format --upload-format-diff                                   # upload `f
 
 Verdict comes from a `git diff` between the pre-format and post-format working tree (after applying `--include-pattern` and `--exclude-pattern`). Under `--scope=git` an untracked file the formatter rewrote counts too, found by comparing git object ids; it has no hunks in `format.patch`. Non-empty diff + `--severity=fail` → exit 1; `--severity=warn` → exit 0 with status=warning; `--severity=info` → exit 0 with status=passed. The formatter binary's own non-zero exit fails the task regardless of `--severity`.
 
-`--scope=changed` fails when the changed files can't be determined, for example in a shallow clone without the base commit: pass `--merge-base=<sha>`, make `--base-ref` available locally, or choose `--scope=git` or `--scope=all`. `--scope=git` fails outside a git work tree.
+`--scope=changed` fails, before building the formatter, when the changed files can't be determined, for example in a shallow clone without the base commit: pass `--merge-base=<sha>` (or fetch the one you passed), make `--base-ref` available locally, or choose `--scope=git` or `--scope=all`. `--scope=git` fails outside a git work tree, also before the build, and a run with nothing to format never builds. The check run and annotation give the reason.
 
 Renderer: `format_results`. The check-run / annotation summary shows the formatter-target label in the title (e.g. `Format //tools/format · 3 files need formatting`); the body lists affected files with a `aspect format` repro command and (when `--upload-format-diff`) a download link to the captured patch.
 
