@@ -181,6 +181,7 @@ dependencies = [
  "aspect-telemetry",
  "aspect-theme",
  "async-trait",
+ "axl-proto",
  "axl-runtime",
  "backtrace",
  "chrono",

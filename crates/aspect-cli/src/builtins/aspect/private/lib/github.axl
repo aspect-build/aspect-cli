@@ -1412,13 +1412,13 @@ def _try_local_git_diff_from_base_sha(ctx, line_level, base_sha, head = "HEAD", 
         parsed = _parse_local_diff_output(result.stdout)
         for entry in parsed:
             entry["hunk_lines"] = _widen_lines(entry["lines"], _HUNK_CONTEXT_LINES)
-        return {"files": parsed, "skipped": [], "source": source, "unscoped": False}
+        return {"files": parsed, "skipped": [], "source": source, "unscoped": False, "base": base_sha}
 
     out = run_git_diff(ctx, cwd, "--diff-filter=d", "--name-only", base_sha, *head_args)
     if not out.status.success:
         return None
     names = [f for f in out.stdout.strip().split("\n") if f]
-    return {"files": names, "skipped": [], "source": source, "unscoped": False}
+    return {"files": names, "skipped": [], "source": source, "unscoped": False, "base": base_sha}
 
 def local_git_diff_for_test(ctx, line_level, base_sha, cwd):
     """Test seam for `_try_local_git_diff_from_base_sha` (working-tree HEAD)
@@ -1607,6 +1607,8 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                                   # on local-git paths.
         "source":   str,          # where the data came from.
         "unscoped": bool,         # True when no path produced a usable diff.
+        "base":     str,          # the commit diffed against; only on the
+                                  # local-git paths.
       }
 
     Args:

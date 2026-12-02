@@ -126,3 +126,42 @@ an append-only log per tool key under the CLI cache directory
 (`$ASPECT_CLI_CACHE`, else the platform cache directory); a run appends one
 line, and the log is compacted when it grows. `aspect gc` removes logs unused
 for its idle period.
+
+`--result-cache=off` runs every file and records nothing. `--result-cache=verify`
+runs every file, records the fresh results, and fails the run where a
+recorded result differs from the fresh one: a module whose result depends on
+something its `inputs` don't declare, or a wrong cache entry. Run it now and
+then in CI to keep the cache honest.
+
+### The remote tier
+
+With a Bazel remote cache (REAPI v2), results are shared between machines.
+By default (`--remote-result-cache=auto`) the endpoint is the bazelrc's
+`--remote_cache` (else `--remote_executor`), with its
+`--remote_instance_name` and `--remote_header` / `--remote_cache_header`
+metadata; a cache that needs `--credential_helper` is skipped, since only
+headers are sent. `--remote-result-cache=<uri>` names one directly and
+`--remote-result-cache=off` turns it off. Results are written unless the
+bazelrc says `--noremote_upload_local_results`, so read-only CI or developer
+machines just read.
+
+Results are stored as action-cache entries under synthetic digests no Bazel
+action can have, the result itself in the entry's stdout blob:
+
+- **Per file**: one entry per `(tool key, path, oid)`. A run uploads the
+  results it computed, up to 256 per module; past that it is a whole-tree
+  run, which the commit manifest covers.
+- **Per commit**: a manifest of every result under a tool key for a commit.
+  A run whose work tree is exactly HEAD's and that leaves every file a module
+  matches with a result uploads HEAD's manifest. REAPI has no batch lookup,
+  so a branch reads the manifest of the nearest of its first-parent commits
+  that has one (up to 8 back, then the merge-base its change set was taken
+  against) and gets every file it didn't change in one call.
+
+A file missing locally is looked up in the manifest, then on its own (up to
+256 files per module per run; past that, running the tool is cheaper than the
+round trips), then the tool runs. Remote hits are added to the local log.
+
+The remote cache never fails a run. The first error other than a miss turns it
+off for the rest of the run with one warning, and a blob whose content doesn't
+match its digest is a miss.

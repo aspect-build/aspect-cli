@@ -1,0 +1,282 @@
+"""The lint/format engine's results in a Bazel remote cache (REAPI v2).
+
+Results are stored as action-cache entries under synthetic action digests:
+no Bazel action has them, and Bazel never computes them. An entry's
+`ActionResult` carries the result in `stdout_digest`, a CAS blob of its
+JSON. Two kinds of entry exist:
+
+- **Per file:** the result for one `(path, oid)` under a tool key, keyed by
+  the digest of `"aspect-engine/file\\0<tool key>\\0<path>\\0<oid>"`.
+- **Per commit:** a manifest of every result under a tool key for one
+  commit's tree, keyed by the digest of
+  `"aspect-engine/manifest\\0<tool key>\\0<sha>"`.
+  REAPI has no batch `GetActionResult`, so one manifest lookup replaces a
+  lookup per file for everything a branch didn't change.
+
+The remote cache is an optimisation, never a dependency. The first error
+other than NOT_FOUND turns it off for the rest of the run, with one warning,
+and every lookup after that misses. A blob whose content doesn't match its
+digest is a miss, so a corrupt or tampered entry is never used.
+"""
+
+load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
+load("@bazel//proto/bytestream.axl", "bytestream")
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+load("@std//hash.axl", "sha256")
+load("../environment.axl", "debug", "warn")
+load("../random.axl", "random_hex")
+
+# Blobs at most this large go through BatchUpdateBlobs / BatchReadBlobs;
+# larger ones stream through ByteStream in chunks of this size. Well under
+# the usual 4 MiB gRPC message limit.
+_BATCH_LIMIT = 1024 * 1024
+
+_TIMEOUT_MS = 10000
+
+# How a NOT_FOUND status reads: AXL's gRPC clients raise an untyped error
+# carrying tonic's rendering of the status, whose code shows as this
+# description.
+_NOT_FOUND = "Some requested entity was not found"
+
+def _is_not_found(err) -> bool:
+    return _NOT_FOUND in str(getattr(err, "message", err))
+
+def _sha256(data) -> str:
+    h = sha256()
+    h.update(data)
+    return h.hexdigest()
+
+def digest_of(data: str):
+    """The REAPI digest of `data`'s UTF-8 bytes."""
+    return v2.Digest(hash = _sha256(data), size_bytes = len(bytes(data)))
+
+def file_key(tool_key: str, path: str, oid: str):
+    """The synthetic action digest of one file's result."""
+    return digest_of("aspect-engine/file\0%s\0%s\0%s" % (tool_key, path, oid))
+
+def manifest_key(tool_key: str, commit: str):
+    """The synthetic action digest of a commit's manifest."""
+    return digest_of("aspect-engine/manifest\0%s\0%s" % (tool_key, commit))
+
+def http_uri(uri: str) -> str:
+    """`uri` (Bazel's `--remote_cache` spelling) as the gRPC client takes
+    it: `grpc://` becomes `http://`, `grpcs://` and a bare host become TLS."""
+    if uri.startswith("grpc://"):
+        return "http://" + uri[len("grpc://"):]
+    if "://" not in uri:
+        return "grpcs://" + uri
+    return uri
+
+def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {}, upload: bool = True):
+    """A handle on the remote cache at `uri` (`grpc://`, `grpcs://`,
+    `http://`, `https://`).
+
+    `get(key)` returns the JSON-decoded result stored under the synthetic
+    action digest `key` (`file_key`, `manifest_key`), or None; `put(key, value)` stores one when `upload`.
+    `failed()` says whether the cache was turned off by an error."""
+    target = http_uri(uri)
+    # `written`: blobs this run already stored; most results are the same
+    # few blobs (`[]`, `1`).
+    state = {"broken": False, "clients": None, "written": {}}
+
+    def _break(what: str, err) -> None:
+        if not state["broken"]:
+            warn(ctx.std, "The remote result cache at %s failed (%s: %s); this run continues without it." % (uri, what, getattr(err, "message", err)))
+        state["broken"] = True
+
+    def _connect():
+        ac = v2.ActionCacheClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
+        cas = v2.ContentAddressableStorageClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
+        bs = bytestream.ByteStreamClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
+        ac.connect(None)
+        cas.connect(None)
+        bs.connect(None)
+        return struct(ac = ac, cas = cas, bs = bs)
+
+    def _clients():
+        """The connected clients, or None once the cache is off."""
+        if state["broken"]:
+            return None
+        if state["clients"] == None:
+            err, clients = catch(_connect)
+            if err:
+                _break("connect", err)
+                return None
+            state["clients"] = clients
+        return state["clients"]
+
+    def _resource(digest) -> str:
+        prefix = instance_name + "/" if instance_name else ""
+        return "%sblobs/%s/%d" % (prefix, digest.hash, digest.size_bytes)
+
+    def _read_blob(digest) -> str | None:
+        if digest.size_bytes == 0:
+            return ""
+        c = _clients()
+        if c == None:
+            return None
+        if digest.size_bytes <= _BATCH_LIMIT:
+            err, resp = catch(lambda: c.cas.BatchReadBlobs(v2.BatchReadBlobsRequest(instance_name = instance_name, digests = [digest])))
+            if err:
+                _break("BatchReadBlobs", err)
+                return None
+            got = [r for r in resp.responses if r.digest.hash == digest.hash]
+            if not got or (got[0].status and got[0].status.code != 0):
+                return None
+            data = str(got[0].data)
+        else:
+            err, stream = catch(lambda: c.bs.Read(bytestream.ReadRequest(resource_name = _resource(digest))))
+            if err:
+                _break("ByteStream.Read", err)
+                return None
+            chunks = []
+            err, _ = catch(lambda: [chunks.append(str(r.data)) for r in stream])
+            if err:
+                # A missing blob reads as NOT_FOUND; anything else is a fault.
+                if not _is_not_found(err):
+                    _break("ByteStream.Read", err)
+                return None
+            data = "".join(chunks)
+        if _sha256(data) != digest.hash:
+            return None
+        return data
+
+    def _write_blob(data: str):
+        digest = digest_of(data)
+        if digest.size_bytes == 0 or digest.hash in state["written"]:
+            return digest
+        c = _clients()
+        if c == None:
+            return None
+        if digest.size_bytes <= _BATCH_LIMIT:
+            err, resp = catch(lambda: c.cas.BatchUpdateBlobs(v2.BatchUpdateBlobsRequest(
+                instance_name = instance_name,
+                requests = [v2.batch_update_blobs_request.Request(digest = digest, data = bytes(data))],
+            )))
+            if err:
+                _break("BatchUpdateBlobs", err)
+                return None
+            if [r for r in resp.responses if r.status and r.status.code != 0]:
+                # Refused (quota, size): no entry may point at a blob that
+                # isn't there.
+                return None
+            state["written"][digest.hash] = True
+            return digest
+        raw = bytes(data)
+        name = "%suploads/%s/blobs/%s/%d" % (instance_name + "/" if instance_name else "", random_hex(ctx, 16), digest.hash, digest.size_bytes)
+        requests = []
+        for offset in range(0, len(raw), _BATCH_LIMIT):
+            chunk = raw[offset:offset + _BATCH_LIMIT]
+            requests.append(bytestream.WriteRequest(
+                resource_name = name if offset == 0 else "",
+                write_offset = offset,
+                finish_write = offset + len(chunk) >= len(raw),
+                data = chunk,
+            ))
+        err, _ = catch(lambda: c.bs.Write(requests))
+        if err:
+            _break("ByteStream.Write", err)
+            return None
+        state["written"][digest.hash] = True
+        return digest
+
+    def get(key):
+        c = _clients()
+        if c == None:
+            return None
+        err, result = catch(lambda: c.ac.GetActionResult(v2.GetActionResultRequest(
+            instance_name = instance_name,
+            action_digest = key,
+            inline_stdout = True,
+        )))
+        if err:
+            if not _is_not_found(err):
+                _break("GetActionResult", err)
+            return None
+        if result.stdout_raw and _sha256(result.stdout_raw) == result.stdout_digest.hash:
+            data = str(result.stdout_raw)
+        else:
+            data = _read_blob(result.stdout_digest)
+        if data == None:
+            return None
+        return json.try_decode(data, None)
+
+    def put(key, value) -> None:
+        if state["broken"] or not upload:
+            return
+        digest = _write_blob(json.encode(value))
+        if digest == None:
+            return
+        c = _clients()
+        if c == None:
+            return
+        err, _ = catch(lambda: c.ac.UpdateActionResult(v2.UpdateActionResultRequest(
+            instance_name = instance_name,
+            action_digest = key,
+            action_result = v2.ActionResult(exit_code = 0, stdout_digest = digest),
+        )))
+        if err:
+            _break("UpdateActionResult", err)
+
+    return struct(
+        get = get,
+        put = put,
+        failed = lambda: state["broken"],
+        upload = upload,
+        uri = uri,
+    )
+
+def _headers(values: list) -> dict:
+    """`--remote_header` / `--remote_cache_header` values (`name=value`) as
+    gRPC metadata."""
+    out = {}
+    for v in values:
+        name, eq, value = v.partition("=")
+        if eq:
+            out[name.lower()] = value
+    return out
+
+def _for_task(ctx: TaskContext):
+    """The remote cache an `aspect lint` / `aspect format` run uses, or None.
+
+    `--remote-result-cache=auto` (the default) takes the endpoint from the
+    workspace bazelrc's `--remote_cache` (else `--remote_executor`), with its
+    `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
+    metadata, and uploads unless `--noremote_upload_local_results`. A cache
+    that needs `--credential_helper` is skipped there, since only headers are
+    sent. Any other value is the endpoint itself; `off` turns it off. The
+    local result cache being off turns this off too."""
+    setting = ctx.args.remote_result_cache
+    if ctx.args.result_cache == "off" or setting == "off":
+        return None
+    err, parsed = catch(lambda: bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), []))
+    rc = None if err else parsed[0]
+    if err:
+        debug(ctx.std, "remote result cache: could not read the bazelrc: %s" % getattr(err, "message", err))
+    uri = setting if setting != "auto" else ""
+    headers = {}
+    instance_name = ""
+    upload = True
+    if rc:
+        if not uri:
+            uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
+            if uri and rc.flag_value("--credential_helper", command = "build"):
+                debug(ctx.std, "remote result cache: %s needs --credential_helper, which the result cache doesn't use; skipping it" % uri)
+                return None
+        headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
+        instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
+        upload = rc.bool_flag("--remote_upload_local_results", command = "build") != False
+    if not uri:
+        return None
+    return _open(ctx, uri, instance_name = instance_name, headers = headers, upload = upload)
+
+testonly_headers = _headers
+
+remote_cache = namespace(
+    digest_of = digest_of,
+    file_key = file_key,
+    for_task = _for_task,
+    http_uri = http_uri,
+    manifest_key = manifest_key,
+    open = _open,
+)

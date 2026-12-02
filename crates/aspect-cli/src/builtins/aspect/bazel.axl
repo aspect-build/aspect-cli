@@ -5,7 +5,7 @@
   passthrough buckets, flag resolution and `--config` expansion.
 - `bazel_announce`: the `announce_bazel_*` args and their resolution.
 - `bazel_rc`: the `Bazelrc` a task's Bazel calls run under — `setup`,
-  `sibling`, the post-rc `hook_flags`, and `with_flags`.
+  `parse`, `sibling`, the post-rc `hook_flags`, and `with_flags`.
 - `bazel_invocation`: the `build` / `test` invocation handles and the task arg
   bundles (`args`, `targets_arg`).
 - `bazel_exec_log`: the execution-log handle (`open` / `pump` / `close`) and

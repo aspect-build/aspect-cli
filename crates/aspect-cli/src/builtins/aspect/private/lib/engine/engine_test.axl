@@ -1,6 +1,7 @@
 """Unit tests for the lint/format engine: `engine.axl` constructors,
 `lib/engine/runner.axl` selection, batching and process pool, and
-`lib/engine/result_cache.axl`.
+`lib/engine/result_cache.axl` and the pure parts of
+`lib/engine/remote_cache.axl`.
 
 Run with: aspect dev test-engine
 """
@@ -8,8 +9,9 @@ Run with: aspect dev test-engine
 load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
+load("./remote_cache.axl", "remote_cache", "testonly_headers")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
-load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_run_pool")
+load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
 
 def _eq(label, got, want):
     if got != want:
@@ -130,6 +132,35 @@ def _test_buildifier_parse(_ctx):
     found = buildifier.linter.parse(out, "")
     _eq("one warning", [(d["file"], d["line"], d["rule_id"]) for d in found], [("BUILD", 4, "load")])
 
+def _test_remote_keys(_ctx):
+    d = remote_cache.digest_of("héllo")
+    _eq("size counts UTF-8 bytes", d.size_bytes, 6)
+    _eq("sha256 of the bytes", d.hash, "3c48591d8d098a4538f5e013dfcf406e948eac4d3277b10bf614e295d6068179")
+    keys = [
+        remote_cache.file_key("k", "a.py", "1").hash,
+        remote_cache.file_key("k", "a.py", "2").hash,
+        remote_cache.file_key("k", "b.py", "1").hash,
+        remote_cache.file_key("j", "a.py", "1").hash,
+        remote_cache.manifest_key("k", "1").hash,
+    ]
+    _eq("every key distinct", len({k: True for k in keys}), len(keys))
+    _eq("deterministic", remote_cache.file_key("k", "a.py", "1").hash, keys[0])
+
+def _test_remote_uri_and_headers(_ctx):
+    _eq("grpc is plaintext", remote_cache.http_uri("grpc://cache:9092"), "http://cache:9092")
+    _eq("grpcs kept", remote_cache.http_uri("grpcs://cache"), "grpcs://cache")
+    _eq("bare host is TLS", remote_cache.http_uri("cache.example.com"), "grpcs://cache.example.com")
+    _eq("headers", testonly_headers(["X-Key=a=b", "bad", "y=1"]), {"x-key": "a=b", "y": "1"})
+
+def _test_remote_result_shapes(_ctx):
+    _eq("no findings", testonly_findings([]), True)
+    _eq("a finding", testonly_findings([{"file": "a.py", "line": 1}]), True)
+    _eq("not a list", testonly_findings({"file": "a.py"}), False)
+    _eq("not a dict", testonly_findings(["a.py"]), False)
+    _eq("no file", testonly_findings([{"line": 1}]), False)
+    _eq("formatted", testonly_formatted(1), True)
+    _eq("not formatted", testonly_formatted([]), False)
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -144,6 +175,9 @@ _UNIT_TESTS = [
     _test_parse_findings_sarif,
     _test_parse_findings_custom,
     _test_buildifier_parse,
+    _test_remote_keys,
+    _test_remote_uri_and_headers,
+    _test_remote_result_shapes,
 ]
 
 def _test_impl(ctx):

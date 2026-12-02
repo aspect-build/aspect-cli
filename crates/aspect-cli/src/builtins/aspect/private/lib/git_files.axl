@@ -14,9 +14,11 @@ whether the file is committed, staged, modified or untracked, which makes it a
 content key a cache can share across all of those states.
 
 `git_files.hash(ctx, git_root, paths)` gives the same id for paths a caller
-has just changed, such as files a formatter rewrote.
+has just changed, such as files a formatter rewrote. `first_parents` lists
+HEAD's first-parent history and `is_clean` says whether the work tree is
+exactly HEAD's, for results keyed by commit.
 
-Every git call reads `-z` output: NUL-separated and never C-quoted, so paths
+Every call that lists paths reads `-z` output: NUL-separated and never C-quoted, so paths
 with spaces, quotes, newlines or non-ASCII characters come back verbatim.
 Generated files are left out by git itself, through `exclude` pathspecs with
 `attr:` magic, so their paths never reach Starlark. The parsers are pure so
@@ -169,9 +171,25 @@ def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | Non
     known.update(hashed)
     return [File(path = p, oid = known[p]) for p in sorted(known.keys())]
 
+def _first_parents(ctx: TaskContext, git_root: str, n: int) -> list[str] | None:
+    """HEAD and up to `n - 1` of its first-parent ancestors, newest first, or
+    None when git can't say (no commits)."""
+    out = _git_stdout(ctx, git_root, ["rev-list", "--first-parent", "--max-count=%d" % n, "HEAD"])
+    if out == None:
+        return None
+    return [l for l in out.split("\n") if l]
+
+def _is_clean(ctx: TaskContext, git_root: str) -> bool:
+    """Whether the work tree holds exactly HEAD's files: nothing modified,
+    staged, deleted or untracked (ignored files aside)."""
+    out = _git_stdout(ctx, git_root, ["status", "--porcelain", "--untracked-files=all"])
+    return out == ""
+
 git_files = namespace(
     File = File,
     GENERATED_ATTRIBUTES = GENERATED_ATTRIBUTES,
+    first_parents = _first_parents,
     hash = _hash,
     index = _index,
+    is_clean = _is_clean,
 )

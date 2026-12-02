@@ -33,6 +33,7 @@ load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "bb_clientd_root", "bes_get", "local_output_path", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
+load("./private/lib/engine/remote_cache.axl", "remote_cache")
 load("./private/lib/engine/runner.axl", "runner")
 load("./private/lib/environment.axl", "detail", "detect_ci", "error", "warn")
 load("./private/lib/fix_patch.axl", "apply_fix_patch", "fix_step_ready")
@@ -790,6 +791,8 @@ def _drain_pending_files(ctx, bb_root, pending, pending_meta, data, strategy_for
 
 _DEFAULT_RULES_LINT_FIX_FLAG = "@aspect_rules_lint//lint:fix"
 
+_MISMATCH_HELP = "A result cache mismatch means a recorded result differs from what the tool gives now for the same content, inputs and tool: the module breaks the per-file contract (its result depends on something it doesn't declare in `inputs`), or a cache entry is wrong."
+
 def _native_linters(ctx):
     """`linters` from config.axl, each checked to be an `engine.linter(...)`."""
     native = list(ctx.args.linters or [])
@@ -798,12 +801,14 @@ def _native_linters(ctx):
             fail("lint: every entry of `linters` must be an engine.linter(...), got %r" % (l,))
     return native
 
-def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, lint_tools_run, failed_linters):
+def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, diff_base, lint_tools_run, failed_linters):
     """Run the `engine.linter` modules and accumulate their findings, each
     kept by its linter's strategy. A linter whose strategy filters by the
     change set lints the changed files; one that keeps every finding (or any,
     when the change set is unknown) lints every file under the current
-    directory. Returns whether any linter failed to run."""
+    directory. `diff_base` is the commit the change set was taken against,
+    if known, whose results the remote cache may hold. Returns whether any
+    linter failed to run."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -829,8 +834,9 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
         data = data,
         phase = phases.Phase(name = "lint", description = "Run linters", emoji = "🔬", expanded = True),
     )
-    run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
+    run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [])
     failed = False
+    mismatches = []
     for linter in native:
         strategy = strategy_for(linter.name)
         whole_tree = unscoped or strategy.filter == filter_all
@@ -844,6 +850,10 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
             failed_linters[linter.name] = True
             failed = True
+        mismatches.extend(["%s: %s" % (linter.name, p) for p in result.mismatches])
+    if mismatches:
+        error(ctx.std, "--result-cache=verify: %s whose recorded findings differ from a fresh run:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
+        failed = True
     return failed
 
 def _rules_lint_fix_flag_error(fix_flag):
@@ -974,7 +984,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     native_failed = False
     if native:
-        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, detect_result.get("unscoped"), lint_tools_run, failed_linters)
+        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, detect_result.get("unscoped"), detect_result.get("base"), lint_tools_run, failed_linters)
         if native_failed:
             linter_exit_code = 1
 
@@ -1368,8 +1378,12 @@ lint = task(
         ),
         "result_cache": args.string(
             default = "on",
-            values = ["on", "off"],
-            description = "Whether the linters from `linters` reuse recorded findings. 'on' (default) records each file's findings per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing.",
+            values = ["on", "off", "verify"],
+            description = "Whether the linters from `linters` reuse recorded findings. 'on' (default) records each file's findings per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing; 'verify' lints every file in scope and fails the run where recorded findings differ from the fresh ones.",
+        ),
+        "remote_result_cache": args.string(
+            default = "auto",
+            description = "Where the linters from config.axl share results beyond this machine: a Bazel remote cache (REAPI) endpoint, 'auto' (default) for the bazelrc's `--remote_cache` with its `--remote_instance_name` and `--remote_header` metadata, or 'off'. Results are written unless the bazelrc says `--noremote_upload_local_results`. A cache error turns it off for the rest of the run, with a warning, and never fails the run.",
         ),
         "aspects": args.string_list(
             long = "aspect",

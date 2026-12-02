@@ -27,6 +27,8 @@ rust_library(
         "//crates/starbuf-derive",
     ],
     visibility = [
+        # tests/remote_result_cache.rs serves a fake remote cache.
+        "//crates/aspect-cli:__pkg__",
         "//crates/axl-runtime:__pkg__",
         "//crates/basil:__pkg__",
         "//crates/bazel:__pkg__",

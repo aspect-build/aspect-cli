@@ -2,7 +2,8 @@
 
 `bazel_rc.setup` resolves the task's startup and command flags (see
 `bazel/flags.axl`), parses the workspace `.bazelrc` with them, sets the result
-with `ctx.bazel.use_rc` and prints the parsed-rc disclosure. `sibling` builds
+with `ctx.bazel.use_rc` and prints the parsed-rc disclosure. `parse` gives the
+same rc without setting or printing anything, for reading flags. `sibling` builds
 the same rc around transformed startup flags, for a phase that needs its own
 Bazel server, and sets nothing. `hook_flags` fires the trait's post-rc
 `rc_flags` hooks against an rc, and `with_flags` layers per-invocation extras
@@ -91,6 +92,7 @@ def _with_flags(ctx, rc, flags: list[str]):
     return rc.merge(extras)
 
 bazel_rc = namespace(
+    parse = _parse,
     setup = _setup,
     sibling = _sibling,
     hook_flags = _hook_flags,
