@@ -499,6 +499,8 @@
     "gazelle_cc/subdirectory_with_build_file": "fail",
     "gazelle_cc/tests_directory": "fail",
     "gazelle_cc/virtual_include_paths": "fail",
+    "orion-regressions/proto_fix_rules_proto_loads": "pass",
+    "orion-regressions/proto_search_lazy": "pass",
     "rules_python/add_type_stub_packages": "fail",
     "rules_python/annotation_include_dep": "fail",
     "rules_python/annotation_include_pytest_conftest": "fail",
