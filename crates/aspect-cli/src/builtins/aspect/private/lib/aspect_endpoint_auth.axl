@@ -61,7 +61,7 @@ def can_authenticate(ctx, deployment) -> bool:
     default. A named endpoint is the caller's to insist on."""
     if deployment.api_token_env and ctx.std.env.var(deployment.api_token_env):
         return True
-    return any([row.logged_in for row in ctx.aspect.auth.list() if row.name == deployment.name])
+    return any([row.logged_in for row in ctx.aspect.auth.list(required = False) if row.name == deployment.name])
 
 def _split_endpoint(uri: str) -> tuple:
     """Split an endpoint URI into its `(scheme, host, port)`.
@@ -197,6 +197,9 @@ def resolve_aspect_bearer(ctx, what: str, uri: str = "") -> str:
 
     creds = ctx.aspect.auth.credentials(deployment = deployment, required = False)
     if creds == None or not creds.access_token:
-        warn(ctx.std, _NOT_AUTHENTICATED_MSG % (what, login_hint(deployment)))
+        # A Keychain no one can let the CLI into has had its own warning, and
+        # logging in would fail the same way.
+        if not ctx.aspect.auth.keychain_refused():
+            warn(ctx.std, _NOT_AUTHENTICATED_MSG % (what, login_hint(deployment)))
         return ""
     return "Bearer " + creds.access_token

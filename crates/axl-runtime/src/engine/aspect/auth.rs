@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
-use super::credential_store::{CredentialStore, NeedsApproval};
+use super::credential_store::{CredentialStore, KeychainNeedsDialog};
 use crate::eval::TaskExit;
 
 /// A deployment the CLI can authenticate against: the built-in Aspect
@@ -1907,11 +1907,29 @@ fn load_credential(profile: &str, deployment: &str) -> anyhow::Result<Option<Cre
         .cloned())
 }
 
-/// Warn, once per process, that a run goes on logged out because the
-/// Keychain needs a dialog no one can answer (`e`, a [`NeedsApproval`]).
-fn warn_logged_out(e: &anyhow::Error) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| crate::diag::warn(&format!("logged out of Aspect for this run: {e}")));
+/// Whether a best-effort read this process went on logged out because the
+/// macOS Keychain needs a dialog no one can answer ([`best_effort`]).
+static KEYCHAIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `read` for a caller that can go on without credentials (`required` false):
+/// a Keychain that needs a dialog no one can answer ([`KeychainNeedsDialog`])
+/// reads as `empty`, warned once per process, and noted for
+/// `keychain_refused()`. Any other error, or any error where `required`,
+/// stays an error.
+fn best_effort<T>(
+    read: anyhow::Result<T>,
+    required: bool,
+    empty: impl FnOnce() -> T,
+) -> anyhow::Result<T> {
+    match read {
+        Err(e) if !required && e.downcast_ref::<KeychainNeedsDialog>().is_some() => {
+            if !KEYCHAIN_REFUSED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"));
+            }
+            Ok(empty())
+        }
+        read => read,
+    }
 }
 
 /// Put `entry` at `(profile, deployment)`, leaving every other profile and every
@@ -2767,15 +2785,8 @@ fn build_authorize_url(
     url
 }
 
-/// Whether the CLI runs in an SSH session: one of SSH's variables is set to a
-/// non-empty value, where `get` reads one.
-pub(crate) fn ssh_session(get: impl Fn(&str) -> Option<String>) -> bool {
-    let set = |key: &str| get(key).is_some_and(|value| !value.is_empty());
-    set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY")
-}
-
 fn is_remote_session(get: impl Fn(&str) -> Option<String>) -> bool {
-    if !ssh_session(&get) {
+    if !crate::ssh::in_ssh_session(&get) {
         return false;
     }
     let forwarded_display = get("DISPLAY").is_some_and(|display| {
@@ -4328,15 +4339,22 @@ fn deployment_summary_methods(registry: &mut MethodsBuilder) {
 /// The credentials are the selected profile's alone — a login held by another
 /// identity is not one this shell can use, so reporting it as logged in would be a
 /// lie.
-fn summary_inputs() -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
+/// The deployments, the default profile's credentials and whether any
+/// deployment is a configured default. Where not `required`, a Keychain no one
+/// can let the CLI into reads as no credentials ([`best_effort`]).
+fn summary_inputs(required: bool) -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
     let deployments = load_deployments()?;
-    let creds = load_profile_credentials(&resolve_profile(None))?;
+    let creds = best_effort(
+        load_profile_credentials(&resolve_profile(None)),
+        required,
+        ProfileCredentials::default,
+    )?;
     let any_default = any_configured_default(&deployments);
     Ok((deployments, creds, any_default))
 }
 
-fn list_deployment_summaries() -> anyhow::Result<Vec<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs()?;
+fn list_deployment_summaries(required: bool) -> anyhow::Result<Vec<DeploymentSummary>> {
+    let (deployments, creds, any_default) = summary_inputs(required)?;
     // Reported here rather than at load: `auth status` is where a user is looking
     // at their deployments, so it is where a clash between two of them is
     // actionable.
@@ -4398,7 +4416,7 @@ fn summarize_deployment(
 /// such deployment is configured. Used by `configure` to render the recorded
 /// deployment with the same detail as `list`.
 fn one_deployment_summary(name: &str) -> anyhow::Result<Option<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs()?;
+    let (deployments, creds, any_default) = summary_inputs(true)?;
     Ok(deployments
         .iter()
         .find(|d| d.name == name)
@@ -4725,13 +4743,25 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// List every effective deployment (built-in seed + configured) as
-    /// [`DeploymentSummary`] rows for the `auth status` task.
+    /// [`DeploymentSummary`] rows for the `auth status` task. With
+    /// `required = False`, for a caller that only asks whether it could
+    /// authenticate, a macOS Keychain no one can let the CLI into reads as
+    /// logged out, with a warning ([`best_effort`]), rather than an error.
     fn list<'v>(
         #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = true)] required: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let summaries = list_deployment_summaries()?;
+        let summaries = list_deployment_summaries(required)?;
         Ok(heap.alloc(summaries))
+    }
+
+    /// Whether a best-effort read (`credentials(required = False)`,
+    /// `list(required = False)`) this run went on logged out because the macOS
+    /// Keychain needs a dialog no one can answer. Its warning has already said
+    /// how to let the CLI in, so a caller need not send the user to log in.
+    fn keychain_refused<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
+        Ok(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// The `config.json` deployments ignored for claiming a name reserved by the
@@ -4785,8 +4815,9 @@ fn auth_methods(registry: &mut MethodsBuilder) {
 
     /// `profile`'s credential for `deployment`, or `None` when it holds none.
     /// A `required = False` caller also gets `None`, with a warning, where the
-    /// macOS Keychain needs a dialog no one can answer ([`NeedsApproval`]);
-    /// a `required` one gets that error, which says how to approve access.
+    /// macOS Keychain needs a dialog no one can answer ([`best_effort`]); a
+    /// `required` one gets that error ([`KeychainNeedsDialog`]), which says how
+    /// to let the CLI in.
     ///
     /// `deployment` is taken as given rather than normalized: callers pass a name
     /// `deployment_for_host` resolved, which is already canonical. An expired
@@ -4810,14 +4841,9 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         if let Some(entry) = credentials_from_api_token_env(&deployment)? {
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
-        let entry = match load_credential(&profile, &deployment) {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return Ok(values::Value::new_none()),
-            Err(e) if !required && e.downcast_ref::<NeedsApproval>().is_some() => {
-                warn_logged_out(&e);
-                return Ok(values::Value::new_none());
-            }
-            Err(e) => return Err(e),
+        let Some(entry) = best_effort(load_credential(&profile, &deployment), required, || None)?
+        else {
+            return Ok(values::Value::new_none());
         };
         // Never hand back a known-expired token (an endpoint would 401 on it).
         // Mirror `resolve_access_token`: refresh when possible, else fail —
@@ -8990,6 +9016,20 @@ mod tests {
             refusal("").to_string(),
             "token exchange failed (HTTP 401 Unauthorized): "
         );
+    }
+
+    #[test]
+    fn a_best_effort_read_goes_on_logged_out_of_a_keychain_no_one_can_open() {
+        let refused = || -> anyhow::Result<Option<u8>> {
+            Err(KeychainNeedsDialog { why: "a CI job" }.into())
+        };
+        assert_eq!(best_effort(refused(), false, || None).unwrap(), None);
+        assert!(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
+        let required = best_effort(refused(), true, || None).unwrap_err();
+        assert!(required.downcast_ref::<KeychainNeedsDialog>().is_some());
+        let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), false, || None);
+        assert_eq!(other.unwrap_err().to_string(), "disk on fire");
+        assert_eq!(best_effort(Ok(Some(3u8)), false, || None).unwrap(), Some(3));
     }
 
     #[test]

@@ -26,7 +26,7 @@ def _auth_ctx(env = {}, rows = []):
     return struct(
         std = struct(env = struct(var = lambda name: env.get(name, ""))),
         aspect = struct(auth = struct(
-            list = lambda: [struct(name = n, logged_in = l) for (n, l) in rows],
+            list = lambda required = True: [struct(name = n, logged_in = l) for (n, l) in rows],
         )),
     )
 
