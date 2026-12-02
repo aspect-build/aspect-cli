@@ -10,8 +10,12 @@ fn quick_config(root: PathBuf) -> WatchConfig {
     config
 }
 
+/// How long a test waits for an event: long, because a busy fseventsd
+/// delivers seconds late, and a test that passes returns on the first batch.
+const DELIVERY: Duration = Duration::from_secs(60);
+
 fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DELIVERY;
     loop {
         if let Some(batch) = sub.try_recv().unwrap() {
             return batch;
@@ -21,11 +25,10 @@ fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
     }
 }
 
-// Watch backends need a moment after `watch()` returns before events flow, and
-// FSEvents replays just-past events (e.g. the tempdir's own creation); wait for
-// the stream to come up, then discard that noise.
+/// Discards what the subscription saw before the test's own changes, such as
+/// FSEvents replaying the creation of the just-made root. A drain returns
+/// once the backend has delivered every change made before it.
 fn settle(sub: &mut Box<dyn Subscription>) {
-    std::thread::sleep(Duration::from_millis(500));
     sub.drain();
 }
 
@@ -210,7 +213,7 @@ fn new_top_level_directory_gets_watched() {
     settle(&mut sub);
     fs::create_dir(root.join("newdir")).unwrap();
     // Drain until the creation lands and the recursive watch is registered.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DELIVERY;
     loop {
         if let Some(batch) = sub.try_recv().unwrap() {
             if batch.changes.iter().any(|c| c.path == root.join("newdir")) {
@@ -229,4 +232,60 @@ fn new_top_level_directory_gets_watched() {
             .any(|c| c.path == root.join("newdir/inner.txt")),
         "missing inner.txt in {batch:?}"
     );
+}
+
+/// Whether `sub` reports a change to `path`, or a rescan, within `within`.
+fn reports(sub: &mut Box<dyn Subscription>, path: &std::path::Path, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if let Some(batch) = sub.try_recv().unwrap()
+            && (batch.rescan || batch.changes.iter().any(|c| c.path == path))
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// A subscription is live when `watch` returns: a change made right after it
+/// returns is reported, in every one of 30 rounds. An FSEvents stream starts
+/// asynchronously, so on macOS this holds because subscribing waits for a
+/// probe's round trip.
+#[test]
+fn a_change_made_right_after_subscribing_is_reported() {
+    for round in 0..30 {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
+        fs::write(root.join("a/f.txt"), "x").unwrap();
+        assert!(
+            reports(&mut sub, &root.join("a/f.txt"), DELIVERY),
+            "round {round}: the change made right after subscribing was never reported"
+        );
+    }
+}
+
+/// A directory created under the root costs the watch no change elsewhere,
+/// in every one of 30 rounds. Adding a path to an FSEvents stream restarts
+/// it and loses what it had not delivered, so on macOS one stream watches
+/// the whole root.
+#[test]
+fn a_new_top_level_directory_loses_no_change_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
+    for round in 0..30 {
+        fs::create_dir(root.join(format!("new{round}"))).unwrap();
+        // Let the directory's creation reach the subscription before the change.
+        std::thread::sleep(Duration::from_millis(100));
+        let changed = root.join(format!("a/f{round}.txt"));
+        fs::write(&changed, "x").unwrap();
+        assert!(
+            reports(&mut sub, &changed, DELIVERY),
+            "round {round}: the change next to a new directory was never reported"
+        );
+    }
 }

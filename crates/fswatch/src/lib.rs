@@ -75,7 +75,8 @@ pub trait Subscription: Send {
     fn try_recv(&mut self) -> Result<Option<ChangeBatch>, WatchError>;
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
-    /// build).
+    /// build): every change made before the call, delivered or not, and
+    /// none made after it returns.
     fn drain(&mut self);
 }
 
@@ -94,7 +95,8 @@ pub enum Backend {
     Watchman,
 }
 
-/// Start watching. The returned [`Subscription`] owns the backend resources.
+/// Start watching. The returned [`Subscription`] owns the backend resources
+/// and reports every change made after this returns.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {
