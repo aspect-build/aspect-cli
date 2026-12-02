@@ -13,6 +13,7 @@ rust_library(
         "//crates/orion-extract",
         "//crates/starlark-cst",
         "@crates//:anyhow",
+        "@crates//:libc",
         "@crates//:regex",
     ],
 )

@@ -3311,6 +3311,7 @@ version = "0.0.0-dev"
 dependencies = [
  "anyhow",
  "bazel-starlark",
+ "libc",
  "orion-axl",
  "orion-extract",
  "regex",

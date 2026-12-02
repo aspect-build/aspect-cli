@@ -334,13 +334,43 @@ impl Prefetch {
     }
 }
 
-/// The worker threads `options` ask for.
+/// The worker threads `options` ask for: `jobs`, or with 0 the machine's
+/// performance cores ([`performance_cores`]).
 fn threads(options: &Options) -> usize {
     if options.jobs == 0 {
-        std::thread::available_parallelism().map_or(4, |n| n.get())
+        performance_cores()
     } else {
         options.jobs
     }
+}
+
+/// The cores a run's threads use by default: the available parallelism,
+/// less, on a Mac with efficiency cores, those cores. A thread on an
+/// efficiency core finishes its directories several times later than one on
+/// a performance core, which holds up the stage, and every thread costs
+/// memory; on an M3 Max (12 performance and 4 efficiency cores) cockroach
+/// ran as fast on 12 threads as on 16, with less peak memory.
+pub fn performance_cores() -> usize {
+    let available = std::thread::available_parallelism().map_or(4, |n| n.get());
+    #[cfg(target_os = "macos")]
+    {
+        let mut n: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        // SAFETY: the name is NUL-terminated and `n` is a c_int of `len` bytes.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"hw.perflevel0.logicalcpu".as_ptr(),
+                (&mut n as *mut libc::c_int).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && n > 0 {
+            return available.min(n as usize);
+        }
+    }
+    available
 }
 
 /// Gazelle's `TestGenerateRules` for `specs`: walks and configures every
