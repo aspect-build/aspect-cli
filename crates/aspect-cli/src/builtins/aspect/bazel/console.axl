@@ -35,10 +35,10 @@ stages run on those; Bazel's status line comes through every few seconds, or
 at the user's own `--show_progress_rate_limit` where that is rarer: the
 capture asks Bazel to redraw at its default rate for such a console, so a
 feature reading its progress has it fresh.
-The `agent` profile, for a coding agent reading the console, shows plain
+The `agent` view, for a coding agent reading the console, shows plain
 lines whatever the terminal, and no status line. A user's `--curses=yes`
 still shows curses, unless their `--noshow_progress` turned progress off:
-then plain lines, without the status line, whatever the profile.
+then plain lines, without the status line, whatever the view.
 
 ## Tips
 
@@ -68,7 +68,7 @@ load("../private/lib/tips.axl", "RULE_VARS", "all_tip_rules", "emit_rule_tips", 
 # The default stages, by the names `disable` takes.
 STAGE_NAMES = ["relativize_paths", "collapse_similar", "recap_errors", "collapse_repeats"]
 
-PROFILES = ["human", "agent"]
+VIEWS = ["human", "agent"]
 
 # What a tip rule's `aggregate` id starts with, to tell it from a caller's own.
 TIP_ID_PREFIX = "tip:"
@@ -131,15 +131,15 @@ def emit_tips(ctx, build, rules: list, batch: str) -> None:
 # `recap_errors`' `max` unless the caller sets one.
 RECAP_MAX = 10
 
-def default_stages(profile: str, disable: list[str] = [], collapse: list[str] = [], drop: list[str] = [], recap_max = RECAP_MAX, root = None, cwd = None, summary = False) -> struct:
-    """The default console stages for `profile` (`human` or `agent`).
+def default_stages(view: str, disable: list[str] = [], collapse: list[str] = [], drop: list[str] = [], recap_max = RECAP_MAX, root = None, cwd = None, summary = False) -> struct:
+    """The default console stages for `view` of Bazel's console (`human` or `agent`).
 
     Never fails on what a user configured, since the `Console` feature runs for
     every task: an unknown stage name or an invalid pattern is left out and
     reported in `problems` instead.
 
     Args:
-        profile:  `human`, or `agent` for a coding agent reading the console.
+        view:     `human`, or `agent` for a coding agent reading the console.
         disable:  names from `STAGE_NAMES` to leave out. Leaving out
                   `collapse_similar` leaves out its default, not the
                   caller's `collapse` patterns; `drop` has no default.
@@ -159,16 +159,16 @@ def default_stages(profile: str, disable: list[str] = [], collapse: list[str] = 
     Returns:
         `struct(stages, display, progress, problems)`: the `bazel.output`
         stages, the `BazelTrait.output_display` and `output_progress` the
-        profile asks for (`display` `auto` for no preference), and messages
+        view asks for (`display` `auto` for no preference), and messages
         about what was left out.
     """
     problems = []
     for n in disable:
         if n not in STAGE_NAMES:
             problems.append("unknown console stage %r is ignored%s" % (n, did_you_mean_then(n, STAGE_NAMES, "; ", "the stages are " + ", ".join(STAGE_NAMES))))
-    if profile not in PROFILES:
-        problems.append("unknown console profile %r%s" % (profile, did_you_mean_then(profile, PROFILES, "; ", "using human")))
-        profile = "human"
+    if view not in VIEWS:
+        problems.append("unknown Bazel view %r%s" % (view, did_you_mean_then(view, VIEWS, "; ", "using human")))
+        view = "human"
 
     def _valid(patterns):
         ok = []
@@ -180,7 +180,7 @@ def default_stages(profile: str, disable: list[str] = [], collapse: list[str] = 
                 ok.append(p)
         return ok
 
-    agent = profile == "agent"
+    agent = view == "agent"
     o = bazel.output
     stages = []
     if "relativize_paths" not in disable:

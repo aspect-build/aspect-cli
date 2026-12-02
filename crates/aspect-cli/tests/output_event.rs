@@ -395,7 +395,7 @@ fn the_users_own_curses_choice_decides_the_output() {
         "curses kept for an agent that asked:\n{stderr}"
     );
     let (_dir, stderr) = noisy_build(
-        &["--bazel-flag=--curses=no", "--console:profile=human"],
+        &["--bazel-flag=--curses=no", "--console:bazel-view=human"],
         &[],
     );
     assert!(!stderr.contains("\x1b[1A"), "{stderr}");
@@ -420,7 +420,10 @@ fn an_agent_gets_the_agent_profile() {
 /// the defaults still apply.
 #[test]
 fn a_bad_console_setting_warns_instead_of_failing() {
-    let (_dir, stderr) = noisy_build(&["--console:disable=bogus", "--console:drop=("], &[]);
+    let (_dir, stderr) = noisy_build(
+        &["--console:disable-stage=bogus", "--console:drop-matches=("],
+        &[],
+    );
     assert!(
         stderr.contains("unknown console stage \"bogus\" is ignored"),
         "{stderr}"
@@ -480,7 +483,7 @@ fn tips_and_drops_follow_their_settings() {
     let (_dir, stderr) = noisy_build(
         &[
             "--tips:silence=server-crash",
-            "--console:drop=indicated that a canonical",
+            "--console:drop-matches=indicated that a canonical",
         ],
         &[],
     );
