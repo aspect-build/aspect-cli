@@ -3360,6 +3360,7 @@ dependencies = [
  "anyhow",
  "bazel-starlark",
  "clap",
+ "libmimalloc-sys",
  "mimalloc",
  "orion-axl",
  "orion-core",

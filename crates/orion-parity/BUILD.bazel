@@ -37,6 +37,7 @@ rust_binary(
         ":orion_parity",
         "@crates//:anyhow",
         "@crates//:clap",
+        "@crates//:libmimalloc-sys",
         "@crates//:mimalloc",
         "@crates//:serde_json",
     ],
