@@ -355,6 +355,31 @@ mod tests {
     use super::*;
     use crate::module::Mod;
 
+    /// Write `files` (`(name, source)`) to a temp dir, evaluate `check.axl`
+    /// from it through the loader, and return the repr of its `results`.
+    fn results_of_check(files: &[(&str, &str)]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, source) in files {
+            fs::write(dir.path().join(name), source).unwrap();
+        }
+        let root = dir.path().to_path_buf();
+        let modules = [Mod::new(root.clone(), "test".to_string(), root.clone())];
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let loader = AxlLoader::new(
+            "test".to_string(),
+            root.clone(),
+            root.clone(),
+            None,
+            &modules,
+        );
+        let check = loader
+            .eval_module(&modules[0], &root.join("check.axl"))
+            .unwrap();
+        check.get("results").unwrap().value().to_repr()
+    }
+
     /// Frozen modules drop the compiled body of every `def` and `lambda`
     /// declared at module scope (see the starlark patch), so each kind of
     /// function a module can declare must still run from another module once
@@ -363,10 +388,10 @@ mod tests {
     /// kept, in the module that declares it and frozen into one that loads it.
     #[test]
     fn functions_run_after_their_module_is_frozen() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("lib.axl"),
-            r#"
+        let results = results_of_check(&[
+            (
+                "lib.axl",
+                r#"
 def add_one(x):
     return x + 1
 
@@ -389,45 +414,61 @@ def make(n):
         return add_one(n)
     return inner
 "#,
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("user.axl"),
-            r#"
+            ),
+            (
+                "user.axl",
+                r#"
 load("./lib.axl", "make")
 
 made = make(9)
 "#,
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("check.axl"),
-            r#"
+            ),
+            (
+                "check.axl",
+                r#"
 load("./lib.axl", "answer", "loop_defs", "make", "twice")
 load("./user.axl", "made")
 
 results = [answer(), twice(), loop_defs(), make(6)(), made()]
 "#,
-        )
-        .unwrap();
-        let root = dir.path().to_path_buf();
-        let modules = [Mod::new(root.clone(), "test".to_string(), root.clone())];
+            ),
+        ]);
+        assert_eq!(results, "[42, 84, [1, 2], 7, 10]");
+    }
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let loader = AxlLoader::new(
-            "test".to_string(),
-            root.clone(),
-            root.clone(),
-            None,
-            &modules,
-        );
-        let check = loader
-            .eval_module(&modules[0], &root.join("check.axl"))
-            .unwrap();
-        assert_eq!(
-            check.get("results").unwrap().value().to_repr(),
-            "[42, 84, [1, 2], 7, 10]"
-        );
+    /// A gRPC service constructor freezes its handlers into a module of their
+    /// own while the module declaring them still runs. A sibling made by the
+    /// same `def` statement or comprehension is frozen later, by its own
+    /// module's freeze, and must still run from a module that loads it.
+    #[test]
+    fn a_sibling_of_an_early_frozen_handler_runs_after_its_module_is_frozen() {
+        let results = results_of_check(&[
+            (
+                "lib.axl",
+                r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+defs = []
+for _ in range(2):
+    def _f(req = None, rpc = None):
+        x = 40
+        return x + 2
+    defs.append(_f)
+v2.CapabilitiesService(on_get_capabilities = defs[0])
+
+lambdas = [lambda req = None, rpc = None: 42 for _ in range(2)]
+v2.CapabilitiesService(on_get_capabilities = lambdas[0])
+"#,
+            ),
+            (
+                "check.axl",
+                r#"
+load("./lib.axl", "defs", "lambdas")
+
+results = [defs[1](), lambdas[1]()]
+"#,
+            ),
+        ]);
+        assert_eq!(results, "[42, 42]");
     }
 }
