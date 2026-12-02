@@ -444,7 +444,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | Extractor | Parses | Status |
 | --- | --- | --- |
 | `go_file` | package clause, imports, build constraints, cgo directives, `go:embed`, `main` | version 1, over the Go grammar, Gazelle's `goFileInfo` ported; checked against Gazelle's own code on 48,000 files |
-| `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer | planned |
+| `c_preprocess` | includes (quoted or `<...>`, with their lines), the `#include`/`#define`/`#undef`/`#if` tree with conditions as expression records, `main` detection and parse errors, as gazelle_cc's parser reads them; evaluating conditions for a platform's macros is the extension's | version 1, gazelle_cc's own lexer and parser ported byte for byte rather than the shared `cpp` grammar, because gazelle_cc's lexer has quirks a grammar does not reproduce (an unanchored integer pattern reads `#define X -128` as `-12`). Checked against gazelle_cc's own parser (`examples/dump.rs`) on 7,623 files (the gazelle_cc fixtures, the cc tier-2 repositories and the C/C++ files under 256 KB of Go modules): equal on every file, includes, `main`, the tree, macro bodies and error messages alike |
 | `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1, aspect-gazelle's oxc visitor, lifted (see Grammars) |
 | `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, `goexlib/jsonc`'s strip and a strict JSON parser (see Grammars) |
 | `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 2, reading YAML as `yaml_document` does (every document for version 9) |
@@ -495,7 +495,7 @@ with its directory.
   uses the parser that matches its reference: the shared tree where it does (`go_file`,
   `python_module`), else the reference's own parser or a port of it. `js_module` uses
   oxc, aspect-gazelle's parser; `proto_file` ports Gazelle's regex scanner, quirks
-  included; Starlark `load` extraction uses `starlark-cst`, the formatter's own
+  included; `c_preprocess` ports gazelle_cc's lexer and parser, quirks included; Starlark `load` extraction uses `starlark-cst`, the formatter's own
   lossless parser; `jsonc` keeps `goexlib/jsonc`'s strip in front of a strict JSON
   parser, because the JSON grammar rejects what aspect-gazelle accepts (trailing
   commas, common in `tsconfig.json`; whitespace inside a value that the strip deletes,
@@ -757,8 +757,10 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
   importable = ...)` for a rule of one of the language's kinds, or `None` when the rule
   cannot be imported.
 - `ctx` has `.rel`, `.config`, `.data`, `.label` (the rule's label) and `.files` (the
-  regular files of its package, so a `glob()` in `srcs` can be expanded). A generated
-  rule that declares `provides` is indexed by them, without a call.
+  regular files of its package, so a `glob()` in `srcs` can be expanded), and
+  `ctx.dir(rel)` as `generate` has it, which gazelle_cc's expansion of a `glob()` in
+  `hdrs` walks the package's subdirectories with. A generated rule that declares
+  `provides` is indexed by them, without a call.
 
 **`resolve(ctx, rule)`**
 
@@ -767,8 +769,9 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
   data. Without the callback, the default chain replaces the rule's placeholders.
   Setting an attribute to `None` or `[]` removes it.
 - `ctx` is an `orion.RuleContext`: `.rel`, `.config`, `.data`, `.label`, `.files`,
-  and `.language` (the language's `.name` and its `.skip` and `.fallback` callbacks,
-  or None), with the primitives the chain's steps are built on as methods, so a
+  `ctx.dir(rel)` and `.language` (the language's `.name` and its `.skip` and
+  `.fallback` callbacks, or None), with the primitives the chain's steps are built
+  on as methods, so a
   language can put its own steps between them (Gazelle's proto checks its known
   imports after the overrides and before the index):
   - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
