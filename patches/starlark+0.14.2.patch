@@ -11,22 +11,69 @@ index 0a5c49b..d6a0b52 100644
  pub use pagable::static_str;
  pub use pagable::static_value;
 diff --git a/src/environment/modules.rs b/src/environment/modules.rs
-index 121ea23..ace41ca 100644
+index 121ea23..5e55848 100644
 --- a/src/environment/modules.rs
 +++ b/src/environment/modules.rs
-@@ -566,6 +566,10 @@ impl<'v> Module<'v> {
+@@ -51,6 +51,7 @@ use crate::environment::slots::ModuleSlotId;
+ use crate::environment::slots::MutableSlots;
+ use crate::errors::did_you_mean::did_you_mean;
+ use crate::eval::ProfileData;
++use crate::eval::compiler::def::DefInfo;
+ use crate::eval::runtime::profile::heap::RetainedHeapProfileMode;
+ use crate::pagable::StarlarkDeserialize;
+ use crate::pagable::StarlarkDeserializerImpl;
+@@ -208,6 +209,10 @@ pub struct Module<'v> {
+     extra_value: Cell<Option<Value<'v>>>,
+     /// When `Some`, heap profile is collected on freeze.
+     heap_profile_on_freeze: Cell<Option<RetainedHeapProfileMode>>,
++    /// The `def`s and `lambda`s this module's own code declares outside every
++    /// function, whose bodies freezing it releases (see
++    /// [`DefInfo::release_body`]).
++    module_scope_defs: RefCell<Vec<FrozenAnyValue<DefInfo>>>,
+ }
+ 
+ impl FrozenModule {
+@@ -436,9 +441,16 @@ impl<'v> Module<'v> {
+             eval_duration: Cell::new(Duration::ZERO),
+             extra_value: Cell::new(None),
+             heap_profile_on_freeze: Cell::new(None),
++            module_scope_defs: RefCell::new(Vec::new()),
+         }
+     }
+ 
++    /// Record a `def` or `lambda` this module's code declares outside every
++    /// function, for freezing to release its body.
++    pub(crate) fn add_module_scope_def(&self, def: FrozenAnyValue<DefInfo>) {
++        self.module_scope_defs.borrow_mut().push(def);
++    }
++
+     pub(crate) fn enable_retained_heap_profile(&self, mode: RetainedHeapProfileMode) {
+         self.heap_profile_on_freeze.set(Some(mode));
+     }
+@@ -531,6 +543,7 @@ impl<'v> Module<'v> {
+             eval_duration,
+             extra_value,
+             heap_profile_on_freeze,
++            module_scope_defs,
+         } = self;
+         #[cfg(not(target_arch = "wasm32"))]
+         let start = Instant::now();
+@@ -566,6 +579,13 @@ impl<'v> Module<'v> {
          for frozen_def in freezer.frozen_defs.borrow().as_slice() {
              frozen_def.post_freeze(frozen_module_ref, heap, freezer.heap);
          }
-+        // SAFETY: every def frozen with this module has run `post_freeze`.
-+        for frozen_def in freezer.frozen_defs.borrow().as_slice() {
-+            unsafe { frozen_def.def_info.release_body() };
++        // SAFETY: this module's code has finished running, since freezing
++        // takes it by value, so each instance of its module-scope defs has
++        // been frozen and has run `post_freeze`, here or in an earlier freeze
++        // of another module, or is unreachable.
++        for def in module_scope_defs.into_inner() {
++            unsafe { def.release_body() };
 +        }
  
          Ok(FrozenModule {
              heap: frozen_heap.into_ref_impl(name, Some(heap.peak_allocated_bytes())),
 diff --git a/src/eval/compiler/def.rs b/src/eval/compiler/def.rs
-index 144d35c..3e01ff3 100644
+index 144d35c..53f831a 100644
 --- a/src/eval/compiler/def.rs
 +++ b/src/eval/compiler/def.rs
 @@ -151,6 +151,64 @@ impl StmtCompiledCell {
@@ -94,7 +141,7 @@ index 144d35c..3e01ff3 100644
  #[derive(Clone, Debug, VisitSpanMut, StarlarkPagable)]
  pub(crate) struct ParameterName {
      pub(crate) name: String,
-@@ -359,13 +417,16 @@ pub(crate) struct DefInfo {
+@@ -359,13 +417,13 @@ pub(crate) struct DefInfo {
      /// Slots to copy from the parent.
      /// Module-level identifiers are not copied over, to avoid excess copying.
      pub(crate) parent: FrozenAnyArray<CopySlotFromParent>,
@@ -111,38 +158,35 @@ index 144d35c..3e01ff3 100644
 +        deserialize_with = "deserialize_def_body"
 +    )]
 +    body: DefBodyCell,
-+    /// Whether the `def` or `lambda` is outside every other function, so that
-+    /// it is only instantiated while its module is evaluated.
-+    module_scope: bool,
      /// How to compile the statement on freeze.
      stmt_compile_context: StmtCompileContext,
      /// Function can be inlined.
-@@ -376,6 +437,24 @@ pub(crate) struct DefInfo {
+@@ -376,6 +434,24 @@ pub(crate) struct DefInfo {
  }
  
  impl DefInfo {
-+    /// Drop the body of a module-scope def, once its module is frozen.
++    /// Drop the body of a def declared outside every function, once the
++    /// module whose code declares it is frozen.
 +    ///
-+    /// A module-scope `def` statement only runs while its module is
-+    /// evaluated, so every instance of it is frozen with the module, and a
-+    /// frozen def runs the bytecode `post_freeze` made for it. Once each of
-+    /// those instances has run `post_freeze`, nothing reads the body again.
-+    /// A nested def is instantiated whenever its enclosing function runs,
-+    /// and such an instance can be frozen later in another module, so its
-+    /// body is kept.
++    /// Such a `def` statement only runs while its module is evaluated. By the
++    /// time that module is frozen, each instance it made has been frozen and
++    /// runs the bytecode `post_freeze` made for it, or is unreachable. An
++    /// instance can be frozen early, by a freeze of another module while this
++    /// one still runs (a value handed to native code that freezes it), so
++    /// only the declaring module's own freeze may release the body. A nested
++    /// def is instantiated whenever its enclosing function runs, possibly
++    /// after every module is frozen, so its body is never released.
 +    ///
-+    /// Unsafe: called only after `post_freeze` has run for every def frozen
-+    /// with the module that declares this one.
++    /// Unsafe: called only by the freeze of the module whose code declares
++    /// this def, once its `post_freeze` calls are done.
 +    pub(crate) unsafe fn release_body(&self) {
-+        if self.module_scope {
-+            unsafe { self.body.release() }
-+        }
++        unsafe { self.body.release() }
 +    }
 +
      pub(crate) fn for_module(
          codemap: FrozenAnyValue<CodeMap>,
          local_names: FrozenAnyArray<FrozenStringValue>,
-@@ -391,8 +470,11 @@ impl DefInfo {
+@@ -391,8 +467,10 @@ impl DefInfo {
              docstring: None,
              used: local_names,
              parent,
@@ -152,11 +196,10 @@ index 144d35c..3e01ff3 100644
 +                stmt_compiled: Bc::default(),
 +                body_stmts: StmtsCompiled::empty(),
 +            }),
-+            module_scope: true,
              stmt_compile_context: StmtCompileContext::default(),
              inline_def_body: None,
              globals,
-@@ -476,6 +558,8 @@ impl Compiler<'_, '_, '_, '_> {
+@@ -476,6 +554,8 @@ impl Compiler<'_, '_, '_, '_> {
              return_type.map_or(Ty::any(), |t| t.as_ty().clone()),
          );
  
@@ -165,7 +208,7 @@ index 144d35c..3e01ff3 100644
          self.enter_scope(scope_id);
  
          let docstring = DocString::extract_raw_starlark_docstring(suite);
-@@ -513,13 +597,16 @@ impl Compiler<'_, '_, '_, '_> {
+@@ -513,17 +593,22 @@ impl Compiler<'_, '_, '_, '_> {
                  .eval
                  .frozen_heap()
                  .alloc_any_array_value(&scope_names.parent),
@@ -185,11 +228,17 @@ index 144d35c..3e01ff3 100644
 +                ),
 +                body_stmts: body,
 +            }),
-+            module_scope,
              inline_def_body,
              stmt_compile_context: self.compile_context(return_type.is_some()),
              globals: self.globals,
-@@ -727,7 +814,7 @@ where
+         });
++        if module_scope {
++            self.eval.module_env.add_module_scope_def(info);
++        }
+ 
+         Ok(ExprCompiled::Def(DefCompiled {
+             function_name,
+@@ -727,7 +812,7 @@ where
          if Self::FROZEN {
              self.optimized_on_freeze_stmt.get()
          } else {
@@ -198,7 +247,7 @@ index 144d35c..3e01ff3 100644
          }
      }
  
-@@ -892,6 +979,8 @@ impl FrozenDef {
+@@ -892,6 +977,8 @@ impl FrozenDef {
          // all module variables are frozen, so we can inline more aggressively.
          let body_optimized = self
              .def_info

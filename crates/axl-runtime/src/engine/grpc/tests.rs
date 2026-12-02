@@ -655,3 +655,71 @@ s = grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing")
     .unwrap();
     assert_eq!(result, "[5, \"missing\"]");
 }
+
+// A service constructor freezes each handler into a module of its own while
+// the module that declares the handler is still running. Freezing a def must
+// leave its compiled body to the module whose code declares it (see the
+// starlark patch's `DefInfo::release_body`): these three handlers keep
+// running, or have siblings that run, after that early freeze.
+
+/// A def handed to a service constructor while it runs keeps running.
+#[test]
+fn grpc_handler_frozen_while_it_runs_keeps_running() {
+    let result = crate::axl_eval!(
+        r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+def selfref(mk, holder):
+    mk(on_get_capabilities = holder[0])
+    junk = [str(i) * 3 for i in range(2000)]
+    a = [1, 2, 3, len(junk)]
+    b = {"k": a, "j": junk[5]}
+    c = [x * 2 for x in b["k"]]
+    return c[0] + c[1] + c[2] + len(b["j"]) + 27 - 3
+
+holder = [selfref]
+selfref(v2.CapabilitiesService, holder)
+"#
+    )
+    .unwrap();
+    assert_eq!(result, "39");
+}
+
+/// One of two defs made by the same `def` statement is frozen as a handler;
+/// the other still runs its own body.
+#[test]
+fn grpc_handler_frozen_leaves_its_sibling_def_runnable() {
+    let result = crate::axl_eval!(
+        r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+fs = []
+for _ in range(2):
+    def _f(req = None, rpc = None):
+        x = 40
+        return x + 2
+    fs.append(_f)
+
+v2.CapabilitiesService(on_get_capabilities = fs[0])
+fs[1]()
+"#
+    )
+    .unwrap();
+    assert_eq!(result, "42");
+}
+
+/// The same for two lambdas made by one comprehension.
+#[test]
+fn grpc_handler_frozen_leaves_its_sibling_lambda_runnable() {
+    let result = crate::axl_eval!(
+        r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+fs = [lambda req = None, rpc = None: 42 for _ in range(2)]
+v2.CapabilitiesService(on_get_capabilities = fs[0])
+fs[1]()
+"#
+    )
+    .unwrap();
+    assert_eq!(result, "42");
+}
