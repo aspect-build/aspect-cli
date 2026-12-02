@@ -2,8 +2,9 @@
 //! a stable id and a schema version, and the compiled form of one extraction
 //! an extension asks for.
 //!
-//! A [`Kind`] is either a native extractor (`proto_file`, taking no
-//! arguments) or a query kind (`regex`, `raw`, taking the query text). Adding
+//! A [`Kind`] is either a native extractor (`proto_file`, `js_module`,
+//! `jsonc`, `pnpm_lock`, taking no arguments) or a query kind (`regex`,
+//! `raw`, taking the query text). Adding
 //! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
 //! engine, the cache and the AXL bindings need no change. Go, C preprocessor,
 //! JS, Python and `starlark_loads` extractors plug in that way, and so do the
@@ -12,7 +13,10 @@
 //!
 //! A kind's `version` is part of the extension API: it changes whenever what
 //! the kind returns for some content changes, which also invalidates every
-//! cached result of the old version.
+//! cached result of the old version. A result depends on the content alone,
+//! unless the kind's [`Run::path_key`] names what of the file's path it also
+//! depends on (`js_module` parses `.tsx` and `.ts` differently); that part
+//! then joins the cache key.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -24,6 +28,19 @@ use crate::value::Value;
 pub trait Run: Send + Sync {
     /// The result for `content`, or why there is none.
     fn run(&self, content: &[u8]) -> Result<Value, String>;
+
+    /// What of a file's path the result depends on, if anything; it joins
+    /// the cache key. `path` is relative to the file's package or to the
+    /// repository root.
+    fn path_key(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    /// The result for `content` of the file at `path`: [`Run::run`] unless
+    /// [`Run::path_key`] says the path matters.
+    fn run_at(&self, _path: &str, content: &[u8]) -> Result<Value, String> {
+        self.run(content)
+    }
 }
 
 /// One kind of extraction.
@@ -87,15 +104,35 @@ impl Compiled {
         &self.key
     }
 
+    /// What identifies the extraction of the file at `path` in the cache:
+    /// [`Compiled::key`], with the part of the path the kind depends on.
+    pub fn key_at(&self, path: &str) -> [u8; 32] {
+        match self.run.path_key(path) {
+            None => self.key,
+            Some(part) => {
+                let mut h = blake3::Hasher::new();
+                h.update(&self.key);
+                h.update(part.as_bytes());
+                *h.finalize().as_bytes()
+            }
+        }
+    }
+
     /// Runs the extraction on `content`: `Ok(None)` when the prefilter leaves
     /// the file out.
     pub fn run(&self, content: &[u8]) -> Result<Option<Value>, String> {
+        self.run_at("", content)
+    }
+
+    /// Runs the extraction on `content`, the content of the file at `path`:
+    /// `Ok(None)` when the prefilter leaves the file out.
+    pub fn run_at(&self, path: &str, content: &[u8]) -> Result<Option<Value>, String> {
         if let Some(p) = &self.spec.prefilter
             && !contains(content, p.as_bytes())
         {
             return Ok(None);
         }
-        self.run.run(content).map(Some)
+        self.run.run_at(path, content).map(Some)
     }
 }
 
@@ -109,8 +146,8 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The kinds this CLI ships: the `proto_file` native extractor and the
-    /// `regex` and `raw` query kinds.
+    /// The kinds this CLI ships: the `proto_file`, `js_module`, `jsonc` and
+    /// `pnpm_lock` native extractors and the `regex` and `raw` query kinds.
     pub fn builtin() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
@@ -118,6 +155,9 @@ impl Registry {
                 kinds: BTreeMap::new(),
             };
             r.register(Arc::new(crate::proto::ProtoFile));
+            r.register(Arc::new(crate::js::JsModule));
+            r.register(Arc::new(crate::json::Jsonc));
+            r.register(Arc::new(crate::pnpm::PnpmLock));
             r.register(Arc::new(crate::query::RegexKind));
             r.register(Arc::new(crate::query::RawKind));
             r
@@ -203,7 +243,7 @@ mod tests {
         let r = Registry::builtin();
         let err = r.compile(&spec("json", &[".a"])).unwrap_err();
         assert!(err.contains("orion.extract.json is not available"), "{err}");
-        assert!(err.contains("proto_file, raw, regex"), "{err}");
+        assert!(err.contains("js_module, jsonc, pnpm_lock, proto_file, raw, regex"), "{err}");
         assert!(r.compile(&spec("proto_file", &["x"])).is_err());
         assert!(r.compile(&spec("regex", &["("])).is_err());
         let mut bad_filter = spec("raw", &[]);

@@ -92,7 +92,7 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
                 Ok(h) => h,
                 Err(err) => return Some(Outcome::Error(err.clone())),
             };
-            let key = result_key(hash, e.key());
+            let key = result_key(hash, &e.key_at(&job.rel));
             if let Some(hit) = cache.get(&key) {
                 return Some(hit);
             }
@@ -100,7 +100,7 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
                 Ok(b) => b,
                 Err(err) => return Some(Outcome::Error(err)),
             };
-            let outcome = match e.run(bytes) {
+            let outcome = match e.run_at(&job.rel, bytes) {
                 Ok(Some(v)) => Outcome::Value(Arc::new(v)),
                 Ok(None) => Outcome::Skipped,
                 Err(err) => Outcome::Error(err),

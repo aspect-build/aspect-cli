@@ -5,8 +5,9 @@
 //!   versioned result schema, and compiles the extractions an extension
 //!   declares (`orion.extract.*`). Native extractors and query kinds plug in
 //!   there without touching the rest.
-//! - [`proto`] is the `proto_file` native extractor; [`query`] holds the
-//!   `regex` and `raw` query kinds.
+//! - [`proto`] is the `proto_file` native extractor, [`js`] `js_module`
+//!   (aspect-gazelle's oxc import extractor), [`json`] `jsonc` and [`pnpm`]
+//!   `pnpm_lock`; [`query`] holds the `regex` and `raw` query kinds.
 //! - [`engine`] runs extractions over many files in parallel.
 //! - [`cache`] keeps results by content hash and extraction, in memory
 //!   across runs and on disk with bincode.
@@ -21,6 +22,9 @@
 pub mod cache;
 pub mod engine;
 pub mod glob;
+pub mod js;
+pub mod json;
+pub mod pnpm;
 pub mod proto;
 pub mod query;
 pub mod registry;

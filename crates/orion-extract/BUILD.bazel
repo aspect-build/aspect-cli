@@ -11,8 +11,15 @@ rust_library(
     deps = [
         "@crates//:bincode",
         "@crates//:blake3",
+        "@crates//:oxc_allocator",
+        "@crates//:oxc_ast",
+        "@crates//:oxc_ast_visit",
+        "@crates//:oxc_parser",
+        "@crates//:oxc_span",
         "@crates//:regex",
         "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:yaml-rust",
     ],
 )
 
