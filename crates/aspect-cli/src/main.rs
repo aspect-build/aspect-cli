@@ -59,28 +59,30 @@ fn install_allocator_error_handler() {
     unsafe { libmimalloc_sys::mi_register_error(Some(on_error), std::ptr::null_mut()) };
 }
 
-/// mimalloc's `mi_option_purge_delay`: its position in v3's `mi_option_e`
-/// (`include/mimalloc.h`), the version libmimalloc-sys builds, whose own
-/// option constants follow v2's numbering and name no purge delay.
+/// mimalloc's `mi_option_purge_delay`, index 15 in `mi_option_e`
+/// (`include/mimalloc.h`), which libmimalloc-sys does not name.
 const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
 
 /// The milliseconds mimalloc waits before returning freed pages to the OS.
 const PURGE_DELAY_MS: std::ffi::c_long = 10;
 
 /// Return freed memory to the OS after [`PURGE_DELAY_MS`] rather than v3's
-/// default of a second, unless `MIMALLOC_PURGE_DELAY` sets it.
+/// default of a second, unless the environment sets mimalloc's purge delay.
 ///
-/// Work that runs on threads for a fraction of a second (`aspect configure`
-/// runs each stage of a run on threads of its own) frees most of what it
-/// allocates within the second, and holding all of it lifts the peak RSS:
-/// on cockroach the run peaks at 390 MB rather than 438 MB, in the same wall
-/// and system time. An immediate purge lowers it further but costs a madvise
-/// per freed page.
-fn set_purge_delay() {
-    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
-        // SAFETY: setting an option; it takes effect at the next purge.
-        unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, PURGE_DELAY_MS) };
-    }
+/// Work that runs on threads for a fraction of a second frees most of what it
+/// allocates within the second, and holding all of it lifts the peak: a
+/// `build` or `test` that streams its events peaks 5-9% lower at 10 ms, in
+/// the same wall and CPU time. An immediate purge lowers it further but costs
+/// a madvise per freed page, which shows in the wall time of short,
+/// allocation-heavy runs.
+///
+/// mimalloc keeps a value it read from the environment (under any spelling it
+/// accepts) and replaces only its built-in default, so a user's setting wins.
+/// Call it before any other thread starts: mimalloc writes the option without
+/// synchronisation.
+fn set_default_purge_delay() {
+    // SAFETY: `main` calls this before starting any other thread.
+    unsafe { libmimalloc_sys::mi_option_set_default(MI_OPTION_PURGE_DELAY, PURGE_DELAY_MS) };
 }
 
 use axl_runtime::{TaskExit, errln, outln};
@@ -745,7 +747,7 @@ fn main() -> ExitCode {
     // everything after it (see the `crash_handler` module docs).
     crash_handler::install();
     install_allocator_error_handler();
-    set_purge_delay();
+    set_default_purge_delay();
     crash_handler::trigger_test_crash();
 
     // Intercept the Bazel credential helper (`aspect get`) before the async
@@ -1204,15 +1206,36 @@ mod signal_origin_tests {
 #[cfg(test)]
 mod purge_delay_tests {
     use super::MI_OPTION_PURGE_DELAY;
+    use std::ffi::{CStr, c_char, c_void};
 
-    /// The option is the purge delay: the only option of mimalloc v3 whose
-    /// default is 1000. Checked only when the environment does not set it.
+    unsafe extern "C" {
+        /// Writes mimalloc's version, then one `option '<name>': ...` line per
+        /// option in `mi_option_e` order, to `out`.
+        fn mi_options_print_out(out: libmimalloc_sys::mi_output_fun, arg: *mut c_void);
+    }
+
+    unsafe extern "C" fn collect(msg: *const c_char, arg: *mut c_void) {
+        // SAFETY: `arg` is the `String` passed below, and mimalloc passes a
+        // NUL-terminated message.
+        let out = unsafe { &mut *(arg as *mut String) };
+        out.push_str(&unsafe { CStr::from_ptr(msg) }.to_string_lossy());
+    }
+
+    /// The constant names mimalloc's purge delay, read from mimalloc's own
+    /// option table, whatever the environment sets the option to.
     #[test]
-    fn the_purge_delay_option_is_mimallocs() {
-        if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
-            // SAFETY: reading an option.
-            let value = unsafe { libmimalloc_sys::mi_option_get(MI_OPTION_PURGE_DELAY) };
-            assert_eq!(value, 1000);
-        }
+    fn purge_delay_option_index_matches_mimalloc() {
+        let mut printed = String::new();
+        // SAFETY: `collect` only appends to `printed`, which outlives the call.
+        unsafe { mi_options_print_out(Some(collect), &mut printed as *mut String as *mut c_void) };
+        let names: Vec<&str> = printed
+            .lines()
+            .filter_map(|line| line.strip_prefix("option '")?.split('\'').next())
+            .collect();
+        assert_eq!(
+            names.get(MI_OPTION_PURGE_DELAY as usize),
+            Some(&"purge_delay"),
+            "{printed}"
+        );
     }
 }
