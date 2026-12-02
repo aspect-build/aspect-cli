@@ -236,6 +236,12 @@ def _embed_resolver(ctx: orion.GenerateContext, g: struct) -> dict[str, typing.A
     root = {"path": "", "entries": []}
     index = {"": root}
 
+    def append(parent, node):
+        """Adds `node` to `parent`'s entries; a file node that gains an entry becomes a directory, as appending to Gazelle's nil `entries` does."""
+        if parent["entries"] == None:
+            parent["entries"] = []
+        parent["entries"].append(node)
+
     def add(rel, is_dir):
         if rel in index:
             return index[rel]
@@ -248,12 +254,10 @@ def _embed_resolver(ctx: orion.GenerateContext, g: struct) -> dict[str, typing.A
             d = paths.dir(d)
         for p in reversed(dirs):
             node = {"path": p, "entries": []}
-            parent = index[paths.dir(p)] if paths.dir(p) != "." else root
-            parent["entries"].append(node)
+            append(index[paths.dir(p)] if paths.dir(p) != "." else root, node)
             index[p] = node
-        parent = index[paths.dir(rel)] if paths.dir(rel) != "." else root
         node = {"path": rel, "entries": [] if is_dir else None}
-        parent["entries"].append(node)
+        append(index[paths.dir(rel)] if paths.dir(rel) != "." else root, node)
         index[rel] = node
         return node
 
