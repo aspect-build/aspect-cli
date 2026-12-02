@@ -891,6 +891,37 @@ impl<C: Clone> Walker<C> {
         &mut self.cache
     }
 
+    /// Moves the BUILD file out of directory `rel`'s listing, `info`, which
+    /// the cache and the walker hold too, for a run that reads it no more
+    /// once it takes it: the listing stays, without its file. Returns `None`,
+    /// changing nothing, when the listing has no file or anything else holds
+    /// it.
+    pub fn take_file(&mut self, rel: &str, info: &mut Arc<DirInfo>) -> Option<File> {
+        info.file.as_ref()?;
+        let mut entries = self.cache.entries.lock().unwrap();
+        let (cached, errs) = entries.remove(rel)?;
+        let visit = self.visits.remove(rel);
+        let held = Arc::ptr_eq(&cached, info)
+            && visit.as_ref().is_none_or(|v| Arc::ptr_eq(&v.2, info))
+            && Arc::strong_count(info) == 2 + usize::from(visit.is_some());
+        if !held {
+            entries.insert(rel.to_owned(), (cached, errs));
+            if let Some(v) = visit {
+                self.visits.insert(rel.to_owned(), v);
+            }
+            return None;
+        }
+        drop(cached);
+        let visit = visit.map(|(config, contained, _)| (config, contained));
+        let file = Arc::get_mut(info).and_then(|i| i.file.take());
+        entries.insert(rel.to_owned(), (info.clone(), errs));
+        if let Some((config, contained)) = visit {
+            self.visits
+                .insert(rel.to_owned(), (config, contained, info.clone()));
+        }
+        file
+    }
+
     /// Walks the repository from its root in `mode`. Fails only on a fatal
     /// error.
     pub fn walk(
@@ -1342,6 +1373,52 @@ mod tests {
                 .unwrap()
                 .visits
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_listing_gives_up_its_file_only_when_nothing_else_holds_it() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("a/BUILD.bazel", "x(name = \"a\")\n"),
+            ("b/BUILD.bazel", "x(name = \"b\")\n"),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())),
+            bazel_starlark::Buildtools::default(),
+        );
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
+            Ok((rel.to_owned(), Vec::new()))
+        };
+        let mut w = Walker::new(cache, &[String::new()]);
+        let mut visits = w
+            .walk(&String::new(), WalkMode::UpdateSubdirs, &mut configure)
+            .unwrap()
+            .visits;
+        let mut info = |rel: &str| {
+            let i = visits.iter().position(|v| v.rel == rel).unwrap();
+            std::mem::take(&mut visits[i].infos)
+        };
+
+        let mut a = info("a");
+        let file = w.take_file("a", &mut a[0]).unwrap();
+        assert_eq!(file.rules.len(), 1);
+        assert!(a[0].file.is_none());
+        let (cached, _) = w.cache().get("a", &mut Vec::new()).unwrap();
+        assert!(Arc::ptr_eq(&cached, &a[0]), "the cache keeps the listing");
+        drop(cached);
+        assert!(w.take_file("a", &mut a[0]).is_none(), "nothing is left");
+
+        let mut b = info("b");
+        let other = b[0].clone();
+        assert!(w.take_file("b", &mut b[0]).is_none());
+        assert!(b[0].file.is_some() && Arc::ptr_eq(&b[0], &other));
+        let (cached, _) = w.cache().get("b", &mut Vec::new()).unwrap();
+        assert!(
+            Arc::ptr_eq(&cached, &b[0]),
+            "a refused take changes nothing"
         );
     }
 

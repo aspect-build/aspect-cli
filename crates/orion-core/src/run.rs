@@ -1864,6 +1864,21 @@ impl Pipeline for Session {
             .copied()
             .filter(|&i| st.dirs[i].visit.update)
             .collect();
+        // A one-shot run reads an updated directory's BUILD file only in
+        // the copy generation makes, so generation takes it rather than
+        // copying it; a watch session's listings outlive the cycle.
+        let taken: Vec<Mutex<Option<File>>> = ids
+            .iter()
+            .map(|&i| {
+                let st = &mut *st;
+                let d = &mut st.dirs[i];
+                let file = match (&self.memo, d.visit.infos.first_mut()) {
+                    (None, Some(info)) => st.walker.take_file(&d.visit.rel, info),
+                    _ => None,
+                };
+                Mutex::new(file)
+            })
+            .collect();
         let all = std::mem::take(&mut st.dirs);
         drop(st);
         let pos: BTreeMap<&str, usize> = ids
@@ -1901,8 +1916,9 @@ impl Pipeline for Session {
                 let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
                 let v = &d.visit;
                 let Some(memo) = &self.memo else {
+                    let file = taken[k].lock().unwrap().take();
                     let mut out =
-                        generate_dir(&self.run, v, &d.srcs, &contributions, worker, &None);
+                        generate_dir(&self.run, v, file, &d.srcs, &contributions, worker, &None);
                     out.pending.extend(up);
                     return (out, None, false);
                 };
@@ -1928,7 +1944,8 @@ impl Pipeline for Session {
                     }
                     None => {
                         let rec: Rec = Some(Arc::default());
-                        let out = generate_dir(&self.run, v, &d.srcs, &contributions, worker, &rec);
+                        let out =
+                            generate_dir(&self.run, v, None, &d.srcs, &contributions, worker, &rec);
                         let e = memo.generate_entry(
                             &v.infos,
                             &v.config,
@@ -2730,11 +2747,14 @@ struct GenOut {
 }
 
 /// Fixes and generates updated directory `v` and applies `map_kind`;
-/// `contributions` are each language's from directories below. What the
-/// callbacks read through their hosts goes to `rec`.
+/// `contributions` are each language's from directories below. `taken` is
+/// the directory's BUILD file when the run took it from the listing (see
+/// [`Walker::take_file`]); otherwise generation works on a copy of the
+/// listing's. What the callbacks read through their hosts goes to `rec`.
 fn generate_dir(
     run: &Run,
     v: &Visit<Config>,
+    taken: Option<File>,
     srcs: &[LangSources],
     contributions: &[Arc<Vec<Contribution>>],
     worker: &mut Worker,
@@ -2750,7 +2770,7 @@ fn generate_dir(
         provided: Vec::new(),
         pending: Vec::new(),
     };
-    let mut file = v.file().cloned();
+    let mut file = taken.or_else(|| v.file().cloned());
     if let Some(f) = &mut file {
         fix_langs(run, v, f, worker, &mut out.events);
     }
