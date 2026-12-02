@@ -551,8 +551,9 @@ go = orion.language(
   through the extraction cache, whatever its filter: the result, or `None` when the
   file does not exist. It is how a language reads files outside its source groups,
   such as JS's `tsconfig.json` chain, `package.json` files and pnpm lockfile.
-- `ctx.has_file(path)` (in the same callbacks) is whether the walk listed the regular file `path`, so a file
-  the walk leaves out does not count.
+- `ctx.has_file(path)` (in the same callbacks) is whether the walk lists the regular
+  file `path`, listing the directories on the way when the walk has not (as
+  aspect-gazelle's `WalkHasPath`), so a file the walk leaves out does not count.
 - `ctx.report(severity, message, path = None)` reports a message (see Errors).
   `path`, relative to the repository root (`""` for the root), names the file or
   directory it is about; the message is printed after that path made absolute, as
@@ -607,7 +608,8 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
   - `ctx.index_dirs(rels)`: directories, relative to the repository root, whose
     rules resolution needs indexed, as Gazelle's `RelsToIndex`. When the run indexes
     (`--index=lazy` or `all`), each one not visited is visited with its parents and
-    indexed; its subdirectories are not. Proto's `proto_search` asks this way.
+    indexed; its subdirectories are not. Proto's `proto_search` asks this way, and JS
+    for its imports, as aspect-gazelle's `RelsToIndex`.
   - `ctx.contribute(ancestor_rel, key, value)`.
 
 **`fix(ctx)`**
@@ -729,7 +731,7 @@ AXL, compiled into the CLI, and loaded by extensions and drivers alike:
 
 | File | Exports |
 | --- | --- |
-| `@orion//paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`), `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
+| `@orion//paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
 | `@orion//labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
 | `@orion//naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
 | `@orion//resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |

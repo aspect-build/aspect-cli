@@ -4,7 +4,7 @@
 //!
 //! | file | exports |
 //! | --- | --- |
-//! | `@orion//paths.axl` | `paths`: Go's `path` semantics and the import-path mapping |
+//! | `@orion//paths.axl` | `paths`: Go's `path` and `filepath.Rel` semantics and the import-path mapping |
 //! | `@orion//labels.axl` | `labels`: Gazelle's label parsing and printing |
 //! | `@orion//naming.axl` | `naming`: identifiers and Gazelle's rule names |
 //! | `@orion//resolve.axl` | `resolution`: the default resolution chain, step by step |

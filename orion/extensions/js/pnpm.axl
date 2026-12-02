@@ -1,6 +1,6 @@
 """pnpm workspaces as aspect-gazelle's JS language models them (`language/js/pnpm/workspace.go`, Apache 2.0): projects, their packages and local references."""
 
-load("./paths.axl", "paths")
+load("@orion//paths.axl", "paths")
 
 def _normalize(project: str) -> str:
     if project == ".":

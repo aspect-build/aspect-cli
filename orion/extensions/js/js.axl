@@ -11,9 +11,15 @@ State that aspect-gazelle keeps for the whole run lives here in three places:
   provides its own import paths (`js_files`), so a raw file reference
   resolves to the file's label.
 - Private rule data (`_js`): what `resolve` needs of a generated rule.
+
+Each rule asks for the directories its imports may live in with
+`ctx.index_dirs`, as aspect-gazelle's `RelsToIndex`, so lazy indexing reaches
+pnpm workspace references, `package.json` subpath and self-reference targets
+and tsconfig `paths`.
 """
 
 load("@orion//orion.axl", "orion")
+load("@orion//resolve.axl", _chain = "resolution")
 load(
     "./config.axl",
     "DIRECTIVES",
@@ -34,8 +40,8 @@ load(
     _apply_directives = "apply_directives",
     _root_config = "root",
 )
+load("@orion//paths.axl", "paths")
 load("./node.axl", "node")
-load("./paths.axl", "paths")
 load("./pnpm.axl", "pnpm")
 load("./tsconfig.axl", "tsconfig")
 
@@ -338,6 +344,7 @@ def _generate(ctx: orion.GenerateContext) -> None:
     state = ctx.data.get("pnpm", {})
     if pnpm.is_project(state, ctx.rel):
         ctx.targets.add("npm_link_all_packages", cfg["npm_link_all_name"])
+        _index_dirs(ctx, [cfg["lock_rel"]] + sorted(pnpm.local_references(state, ctx.rel).values()))
     _add_source_rules(ctx, cfg, state)
     _add_tsconfig_rules(ctx, cfg)
     if cfg["proto_mode"] == "enabled":
@@ -587,6 +594,7 @@ def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen
         "source": None,
     }
     ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+    _index_dirs(ctx, _rels_to_index(ctx, state, info))
     return name
 
 def _reflect_tsconfig(ctx, cfg, group: str, tsconfig_rel: str, tsc: typing.Any, attrs: dict[str, typing.Any]) -> None:
@@ -659,6 +667,7 @@ def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_la
     if kind == "js_library":
         provides = _source_provides(ctx.rel, info["sources"], ".", ".", ".")
     ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+    _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
 
 def _add_package_json_files(ctx, cfg, pkg_path, patterns, data_files, sources, imports) -> None:
     """`addPackageJsonFiles`: the files a `package.json` publishes."""
@@ -755,6 +764,7 @@ def _add_tsconfig_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any]) 
         }
         provides = [orion.Symbol(LANG, paths.join(ctx.rel, attrs["src"]))]
         ctx.targets.add("ts_config", name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+        _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
 
 def _tsconfig_imports(ctx, cfg, tsc) -> list[typing.Any]:
     """`collectTsConfigImports`: a tsconfig's `extends`, `types` and `references`."""
@@ -784,9 +794,23 @@ def _tsconfig_imports(ctx, cfg, tsc) -> list[typing.Any]:
         out.append(_new_import(imp, ref, source))
     return out
 
+# The proto modes in which the proto language generates no `proto_library` rules.
+_PROTO_NO_RULES_MODES = ["disable", "disable_global", "legacy"]
+
+def _proto_libraries(ctx: orion.GenerateContext) -> list[orion.Rule]:
+    """`GetProtoLibraries`: the `proto_library` rules the proto language generated, or, where its mode generates none, those of the BUILD file."""
+    mode = ctx.config.proto or "default"
+    if mode == "default" and paths.base(ctx.rel) == "vendor":
+        mode = "disable"
+    if mode in _PROTO_NO_RULES_MODES:
+        rules = ctx.build_file.rules if ctx.build_file != None else []
+    else:
+        rules = ctx.other_gen
+    return [r for r in rules if r.kind == "proto_library"]
+
 def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
     """`addTsProtoRules`: a `ts_proto_library` per `proto_library`, and empty ones for emptied protos."""
-    protos = [r for r in ctx.other_gen if r.kind == "proto_library"]
+    protos = _proto_libraries(ctx)
     proto_files = {s.path: s.extracted.proto for s in ctx.sources.proto}
     for p in protos:
         name = cfg["ts_proto_name"].replace(PROTO_VAR, p.name)
@@ -816,9 +840,37 @@ def _add_ts_proto_rules(ctx: orion.GenerateContext, cfg: dict[str, typing.Any], 
             "source": None,
         }
         ctx.targets.add("ts_proto_library", name, attrs = attrs, provides = _proto_provides(ctx.rel, srcs, _existing(ctx, name)), private = {INFO_KEY: info})
+        _index_dirs(ctx, [i["imp"] for i in info["imports"]])
     for r in ctx.other_empty:
         if r.kind == "proto_library":
             _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
+
+def _rels_to_index(ctx: orion.GenerateContext, state: dict[str, typing.Any], info: dict[str, typing.Any]) -> list[str]:
+    """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in: the workspace references of its pnpm project, each import as a path, its tsconfig `paths` expansions, and the targets of `package.json` subpath imports and self-references."""
+    rels = []
+    project = pnpm.project_of(state, ctx.data["cfg"]["rel"])
+    if project != None:
+        rels.extend(sorted(pnpm.local_references(state, project).values()))
+    pkg = ctx.data.get("pkg")
+    if pkg != None and (pkg["json"]["error"] or "entries" not in pkg["json"]):
+        pkg = None
+    for i in info["imports"]:
+        imp = i["imp"]
+        rels.append(imp)
+        rels.extend(_expand_paths(ctx.data, info["group"], imp))
+        if pkg == None:
+            continue
+        if node.is_subpath_import(imp):
+            rels.extend([paths.join(pkg["rel"], t) for t in node.resolve_import(pkg["json"], imp) if t.startswith("./")])
+        else:
+            name, sub = node.parse_import_path(imp)
+            if name != "" and name == pkg["json"]["name"]:
+                rels.extend([paths.join(pkg["rel"], t) for t in node.resolve_export(pkg["json"], sub)])
+    return rels
+
+def _index_dirs(ctx: orion.GenerateContext, rels: list[str]) -> None:
+    """Asks for `rels` to be indexed, less the paths that cannot name a directory of the repository."""
+    ctx.index_dirs([r for r in rels if r and not r.startswith("/") and not paths.clean(r).startswith("..")])
 
 def _proto_provides(rel: str, proto_srcs: list[str], r: orion.Rule | None) -> list[typing.Any]:
     """`protoLibraryImports`: the modules a `ts_proto_library` generates, by its `gen_connect_es` and `gen_connect_query` attributes."""
@@ -1004,9 +1056,10 @@ def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
             target[rel] = True
 
     for i in info["imports"]:
-        override = ctx.override(LANG, i["imp"])
+        override = _chain.override(ctx, orion.Import(LANG, i["imp"]))
         if override != None:
-            add(deps, override)
+            for l in override:
+                add(deps, l)
             continue
         res = resolution(cfg, i["imp"])
         if res != None:
@@ -1129,7 +1182,8 @@ js = orion.language(
             resolve = ["srcs"],
         ),
     ],
-    directives = {d: orion.directive.string(gazelle_prefix = True) for d in DIRECTIVES},
+    # `proto` is the proto language's mode, read to find the `proto_library` rules.
+    directives = {d: orion.directive.string(gazelle_prefix = True) for d in DIRECTIVES + ["proto"]},
     sources = {
         "js": orion.match.extensions(".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
         "proto": orion.match.extensions(".proto"),

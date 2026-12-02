@@ -1,6 +1,6 @@
 """tsconfig.json files as aspect-gazelle's JS language reads them (`language/js/typescript`, Apache 2.0): parsing with `extends`, merging and `paths` expansion."""
 
-load("./paths.axl", "paths")
+load("@orion//paths.axl", "paths")
 
 _BOOLS = {
     "allowJs": "allow_js",

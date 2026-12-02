@@ -1,6 +1,6 @@
 """Node module helpers of aspect-gazelle's JS language: import paths, builtins, `@types` packages and `package.json`."""
 
-load("./paths.axl", "paths")
+load("@orion//paths.axl", "paths")
 
 _BUILTINS = {m: True for m in """
 assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram

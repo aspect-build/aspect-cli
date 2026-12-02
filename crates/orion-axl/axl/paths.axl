@@ -1,4 +1,4 @@
-"""Slash-separated paths with the semantics of Go's `path` package and Gazelle's `pathtools`, and the prefix mapping that turns a source's path into the path other files import it by."""
+"""Slash-separated paths with the semantics of Go's `path` package, `filepath.Rel` and Gazelle's `pathtools`, and the prefix mapping that turns a source's path into the path other files import it by."""
 
 def _clean(p: str) -> str:
     """Go's `path.Clean`."""
@@ -42,6 +42,44 @@ def _base(p: str) -> str:
         return "/"
     return trimmed[trimmed.rfind("/") + 1:]
 
+def _ext(p: str) -> str:
+    """Go's `path.Ext`: the suffix from the last `.` of the last element, or `""`."""
+    for i in range(len(p) - 1, -1, -1):
+        c = p[i]
+        if c == "/":
+            return ""
+        if c == ".":
+            return p[i:]
+    return ""
+
+def _split_dir(p: str) -> str:
+    """The directory part of Go's `path.Split` without its trailing slash: `""` for a path without one."""
+    i = p.rfind("/")
+    if i < 0:
+        return ""
+    return p[:i].rstrip("/")
+
+def _parts(p: str) -> list[str]:
+    return [x for x in _clean(p).split("/") if x != "" and x != "."]
+
+def _rel(base: str, target: str) -> str:
+    """Go's `filepath.Rel` for two clean relative paths."""
+    b = _parts(base)
+    t = _parts(target)
+    i = 0
+    for _ in range(min(len(b), len(t))):
+        if b[i] != t[i]:
+            break
+        i += 1
+    out = [".."] * (len(b) - i) + t[i:]
+    return "/".join(out) if out else "."
+
+def _join_pkg(pkg: str, rel: str) -> str:
+    """`rel`, a path within package `pkg`, joined onto it without cleaning."""
+    if pkg == "":
+        return rel
+    return pkg + "/" + rel
+
 def _trim_trailing_slash(p: str) -> str:
     trimmed = p.rstrip("/")
     return trimmed if trimmed else p[:1]
@@ -80,6 +118,10 @@ paths = namespace(
     join = _join,
     dir = _dir,
     base = _base,
+    ext = _ext,
+    split_dir = _split_dir,
+    rel = _rel,
+    join_pkg = _join_pkg,
     has_prefix = _has_prefix,
     trim_prefix = _trim_prefix,
     import_path = _import_path,

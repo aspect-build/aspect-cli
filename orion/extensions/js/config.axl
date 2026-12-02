@@ -1,7 +1,7 @@
 """The JS language's per-directory configuration and directives, a port of aspect-gazelle's `language/js/config.go` and `configure.go` (Apache 2.0)."""
 
 load("@orion//orion.axl", "orion")
-load("./paths.axl", "paths")
+load("@orion//paths.axl", "paths")
 
 DIRNAME = "{dirname}"
 LIBRARY = DIRNAME
