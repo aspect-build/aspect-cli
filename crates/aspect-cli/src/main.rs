@@ -257,11 +257,15 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 .map_err(|err| unloadable.reporting(err.into()))?;
             // Finalize the surface (this is what injects `--help`) so routing
             // sees every flag Clap knows, then let the selected task collect the
-            // flags Clap would reject — see `Cmd::route_unrecognized_flags`.
+            // flags Clap would reject (see `Cmd::route_unrecognized_flags`).
             // Nothing to route means argv comes back verbatim, so a task that
-            // forwards nothing still gets Clap's parse error.
+            // forwards nothing still gets Clap's parse error. Building it in
+            // full here means the parse only recomputes names `build()`
+            // already set, so the help and error paths below render the same
+            // surface after it. That relies on `Cmd::build` giving the root
+            // `.bin_name("aspect")`: without one, the parse would take it from
+            // argv[0].
             root_cmd.build();
-            let mut cmd_for_help = root_cmd.clone();
             let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
             let typed: Vec<String> = argv
                 .iter()
@@ -285,8 +289,8 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         if err.kind()
                             == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
                             && let cmd::HelpFor::Show(help) = cmd::help_for(
-                                &cmd_for_help,
-                                &cmd::typed_command_path(&cmd_for_help, &typed),
+                                &root_cmd,
+                                &cmd::typed_command_path(&root_cmd, &typed),
                             )
                         {
                             help.print().ok();
@@ -302,7 +306,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     if let Some(err) = unloadable.into_error() {
                         return Err(err);
                     }
-                    let err = cmd::reword_unrecognized_command(err, &cmd_for_help);
+                    let err = cmd::reword_unrecognized_command(err, &root_cmd);
                     err.print().ok();
                     return Ok(ExitCode::from(err.exit_code() as u8));
                 }
@@ -330,10 +334,10 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         .map(|names| names.cloned().collect())
                         .unwrap_or_default();
                     if path.is_empty() {
-                        cmd_for_help.print_help()?;
+                        root_cmd.print_help()?;
                         return Ok(ExitCode::SUCCESS);
                     }
-                    match cmd::help_for(&cmd_for_help, &path) {
+                    match cmd::help_for(&root_cmd, &path) {
                         cmd::HelpFor::Show(err) => {
                             err.print().ok();
                             return Ok(ExitCode::from(err.exit_code() as u8));
@@ -343,7 +347,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                                 let name = feature.get_one::<String>("name").map(String::as_str);
                                 return Ok(cmd.print_feature_help(&cli_version, name));
                             }
-                            cmd_for_help.print_help()?;
+                            root_cmd.print_help()?;
                             return Ok(ExitCode::SUCCESS);
                         }
                     }
@@ -365,7 +369,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 _ => {}
             }
 
-            if let Err(err) = cmd.feature_flag_conflict(&mut cmd_for_help, &matches) {
+            if let Err(err) = cmd.feature_flag_conflict(&mut root_cmd, &matches) {
                 err.print().ok();
                 return Ok(ExitCode::from(err.exit_code() as u8));
             }

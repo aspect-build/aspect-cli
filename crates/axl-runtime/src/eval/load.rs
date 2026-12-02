@@ -349,3 +349,166 @@ pub(super) fn resolve<'m>(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module::Mod;
+
+    /// Write `files` (`(name, source)`) to a temp dir and evaluate `name`
+    /// from it through the loader.
+    fn eval_file(files: &[(&str, &str)], name: &str) -> FrozenModule {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, source) in files {
+            fs::write(dir.path().join(name), source).unwrap();
+        }
+        let root = dir.path().to_path_buf();
+        let modules = [Mod::new(root.clone(), "test".to_string(), root.clone())];
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let loader = AxlLoader::new(
+            "test".to_string(),
+            root.clone(),
+            root.clone(),
+            None,
+            &modules,
+        );
+        loader.eval_module(&modules[0], &root.join(name)).unwrap()
+    }
+
+    /// Evaluate `check.axl` among `files` (see [`eval_file`]) and return the
+    /// repr of its `results`.
+    fn results_of_check(files: &[(&str, &str)]) -> String {
+        eval_file(files, "check.axl")
+            .get("results")
+            .unwrap()
+            .value()
+            .to_repr()
+    }
+
+    /// Freezing a module releases the compiled body of each `def` and
+    /// `lambda` its code declares outside every function, and keeps the body
+    /// of a nested def, which its enclosing function can instantiate later.
+    #[test]
+    fn freezing_releases_module_scope_bodies_and_keeps_nested_ones() {
+        let files = [
+            (
+                "lib.axl",
+                r#"
+def add_one(x):
+    return x + 1
+
+twice = lambda: add_one(1) * 2
+
+def make(n):
+    def inner():
+        return add_one(n)
+    return inner
+"#,
+            ),
+            (
+                "user.axl",
+                "load(\"./lib.axl\", \"make\")\n\nmade = make(9)\n",
+            ),
+        ];
+        let lib = eval_file(&files, "lib.axl");
+        assert_eq!(lib.def_body_released("add_one"), Some(true));
+        assert_eq!(lib.def_body_released("twice"), Some(true));
+        assert_eq!(lib.def_body_released("make"), Some(true));
+        let user = eval_file(&files, "user.axl");
+        assert_eq!(user.def_body_released("made"), Some(false));
+    }
+
+    /// Frozen modules drop the compiled body of every `def` and `lambda`
+    /// declared at module scope (see the starlark patch), so each kind of
+    /// function a module can declare must still run from another module once
+    /// its own is frozen: one at module scope, a lambda, defs made in a
+    /// top-level loop, and a nested def made after the freeze, whose body is
+    /// kept, in the module that declares it and frozen into one that loads it.
+    #[test]
+    fn functions_run_after_their_module_is_frozen() {
+        let results = results_of_check(&[
+            (
+                "lib.axl",
+                r#"
+def add_one(x):
+    return x + 1
+
+def answer():
+    return add_one(41)
+
+twice = lambda: answer() * 2
+
+_made = []
+for n in [1, 2]:
+    def _k(n = n):
+        return n
+    _made.append(_k)
+
+def loop_defs():
+    return [f() for f in _made]
+
+def make(n):
+    def inner():
+        return add_one(n)
+    return inner
+"#,
+            ),
+            (
+                "user.axl",
+                r#"
+load("./lib.axl", "make")
+
+made = make(9)
+"#,
+            ),
+            (
+                "check.axl",
+                r#"
+load("./lib.axl", "answer", "loop_defs", "make", "twice")
+load("./user.axl", "made")
+
+results = [answer(), twice(), loop_defs(), make(6)(), made()]
+"#,
+            ),
+        ]);
+        assert_eq!(results, "[42, 84, [1, 2], 7, 10]");
+    }
+
+    /// A gRPC service constructor freezes its handlers into a module of their
+    /// own while the module declaring them still runs. A sibling made by the
+    /// same `def` statement or comprehension is frozen later, by its own
+    /// module's freeze, and must still run from a module that loads it.
+    #[test]
+    fn a_sibling_of_an_early_frozen_handler_runs_after_its_module_is_frozen() {
+        let results = results_of_check(&[
+            (
+                "lib.axl",
+                r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+defs = []
+for _ in range(2):
+    def _f(req = None, rpc = None):
+        x = 40
+        return x + 2
+    defs.append(_f)
+v2.CapabilitiesService(on_get_capabilities = defs[0])
+
+lambdas = [lambda req = None, rpc = None: 42 for _ in range(2)]
+v2.CapabilitiesService(on_get_capabilities = lambdas[0])
+"#,
+            ),
+            (
+                "check.axl",
+                r#"
+load("./lib.axl", "defs", "lambdas")
+
+results = [defs[1](), lambdas[1]()]
+"#,
+            ),
+        ]);
+        assert_eq!(results, "[42, 42]");
+    }
+}
