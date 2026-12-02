@@ -5269,11 +5269,13 @@ def _results_new(ctx, command, report_uploader = None):
     # first: next emit bypasses the surface throttle (priority).
     # last_monotonic: monotonic seconds at the last emit (0 → first tick emits).
     # attempts: count of spawned attempts (human-numbered). label: current
-    # spawn-phase body, reused by `invocation()`'s link re-emit.
+    # spawn-phase body, reused by `invocation()`'s link re-emit. rerun: count
+    # of `--watch` runs after the first.
     m = {
         "first": True,
         "last_monotonic": 0.0,
         "attempts": 0,
+        "rerun": 0,
         "label": "",
         "bazel_streams_bes": False,
         "results_url": "",
@@ -5303,10 +5305,28 @@ def _results_new(ctx, command, report_uploader = None):
         data["aspect_results_url"] = results_url
         ph.setup_surface(" ".join(targets), "bazel_results")
 
+    def _fresh_data():
+        """Swap in fresh `data`, keeping the surface open and the BES facts
+        `setup` resolved."""
+        ph.reset(init_data())
+        data["bes_streamed_by_bazel"] = m["bazel_streams_bes"]
+        data["aspect_results_url"] = m["results_url"]
+        m["first"] = True
+
+    def reset():
+        """Start the next `--watch` run from fresh `data`. Its attempts open
+        phases of their own, `rebuild_<n>` or `retest_<n>` (as `run --watch`
+        names its rebuilds), so a hook can tell the runs apart."""
+        m["rerun"] += 1
+        _fresh_data()
+
     def attempt(index, prior = None):
         m["attempts"] = index + 1
+        run_phase = command
+        if m["rerun"]:
+            run_phase = "%s_%d" % ("retest" if command == "test" else "rebuild", m["rerun"])
         if index == 0:
-            phase_id = command
+            phase_id = run_phase
             m["label"] = "Spawning bazel " + command + "..."
             phase_cli = "Spawning bazel " + command
             phase_desc = "Run bazel tests" if command == "test" else "Build bazel targets"
@@ -5316,12 +5336,9 @@ def _results_new(ctx, command, report_uploader = None):
             # ran human attempt `index`.
             prior_code = exit_code_of(prior) if prior != None else 1
             prior_attempts = archive_bazel_attempt(data, index, prior_code)
-            ph.reset(init_data())
+            _fresh_data()
             data["bazel_attempts"] = prior_attempts
-            data["bes_streamed_by_bazel"] = m["bazel_streams_bes"]
-            data["aspect_results_url"] = m["results_url"]
-            m["first"] = True
-            phase_id = command + "_retry_" + str(index + 1)
+            phase_id = run_phase + "_retry_" + str(index + 1)
             m["label"] = "Retrying bazel " + command + "... (attempt " + str(index + 1) + ")"
             phase_cli = "Retrying bazel " + command + " (attempt " + str(index + 1) + ")"
             phase_desc = "Retry attempt — " + ("Run bazel tests" if command == "test" else "Build bazel targets")
@@ -5362,17 +5379,11 @@ def _results_new(ctx, command, report_uploader = None):
         )
         _emit(_pick_status(command, data, had_failure = had_failure, terminal = False), priority = m["first"])
 
-    def reset():
-        """Clear one watch cycle's results while keeping its surface open."""
-        ph.reset(init_data())
-        data["bes_streamed_by_bazel"] = m["bazel_streams_bes"]
-        data["aspect_results_url"] = m["results_url"]
-        m["first"] = True
-        m["last_monotonic"] = 0.0
-        m["attempts"] = 0
-        m["label"] = ""
-
     def conclude(w, targets, final: bool = True):
+        """Render the verdict, repro commands and fix suggestions for `w`.
+        `final = False` concludes one `--watch` run: the surface stays open
+        for the next, and the post-task hook closes it."""
+
         # BuildStatus.code is None when a signal ended the client; key the
         # verdict off the reliable `success` bool and take the code a shell
         # would report.

@@ -9,7 +9,8 @@ load("./private/lib/repro_commands.axl", "repro_flavor_args")
 load("./private/lib/watch.axl", "watch")
 
 def _run_build(bz, rs):
-    """Run one complete Bazel build, including configured retry attempts."""
+    """Run one complete Bazel build, retries included. Returns the last
+    attempt's status."""
     w = None
     for i in bz.attempts:  # `i` is the single source of truth for the attempt index
         rs.attempt(i, prior = w)
@@ -43,21 +44,21 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # Surface init + health checks (rc already active); also seeds the resolved
     # BES facts the Aspect Web UI link is keyed on.
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
+
+    # Watch before the first build so edits made during it aren't missed.
     ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
     bz.start()  # --cancel
 
-    def run_cycle():
-        w = _run_build(bz, rs)
-        return rs.conclude(w, bz.targets, final = not ctx.args.watch)
-
-    conclusion = run_cycle()
     if not ctx.args.watch:
-        return conclusion
+        return rs.conclude(_run_build(bz, rs), bz.targets)
+
+    rs.conclude(_run_build(bz, rs), bz.targets, final = False)
 
     def rerun():
         rs.reset()
-        run_cycle()
+        rs.conclude(_run_build(bz, rs), bz.targets, final = False)
 
+    # Rebuilds per change until Ctrl-C, the session's normal ending.
     return watch.loop(ws, rerun)
 
 build = task(

@@ -867,6 +867,28 @@ fn scenario(name: &str) -> Scenario {
             ..Default::default()
         },
 
+        // A failed action on the first invocation only, for a caller that
+        // runs the same build again (`--watch`): every later one succeeds.
+        // `BASIL_FAILED_ONCE` names the file that marks the first one done,
+        // so the state outlives each process.
+        "failed_action_once" => {
+            let marker = env::var_os("BASIL_FAILED_ONCE")
+                .unwrap_or_else(|| panic!("basil: failed_action_once needs BASIL_FAILED_ONCE"));
+            if Path::new(&marker).exists() {
+                return Scenario::default();
+            }
+            fs::write(&marker, b"").unwrap_or_else(|e| panic!("basil: writing {marker:?}: {e}"));
+            Scenario {
+                attempts: vec![vec![
+                    build_started(),
+                    failed_action_with_command_line(1, 8),
+                    build_finished(1, true),
+                ]],
+                exit: ExitBehavior::Code(1),
+                ..Default::default()
+            }
+        }
+
         // Bazel rejecting the command line: it exits nonzero having never
         // created the BEP file, so no attempts at all. The read side waits for
         // a file that cannot come, and ends when the client does.
