@@ -2,14 +2,16 @@
 // Starlark files. It is the oracle for the bazel-starlark crate: the formatter
 // corpus goldens are settled with it (orion/parity/buildfile/sets.py).
 //
-// It builds against either buildtools commit a reference links: go.mod pins
-// 2eb4fccefb52 (the Gazelle v2 reference) and go.eaa4d125b423.mod pins
-// eaa4d125b423 (the aspect-gazelle reference). Select one with
-// `go build -modfile=FILE`.
+// It builds against each buildtools commit synced in
+// crates/starlark-cst/tools/buildtools.json: go.mod pins 2eb4fccefb52 (the
+// Gazelle v2 reference) and go.<commit>.mod each other commit. Select one with
+// `go build -modfile=FILE`. The sources import the buildtools module as
+// github.com/bazelbuild/buildtools; a commit whose module path differs builds
+// from a copy with the import path rewritten (orion/parity/buildfile/sets.py).
 //
 // The parser is chosen from the file name by build.Parse of the linked commit
-// (BUILD, WORKSPACE, MODULE.bazel, .bzl, otherwise default Starlark; the later
-// commit adds REPO.bazel, VENDOR.bazel and *.build.bazel).
+// (BUILD, WORKSPACE, MODULE.bazel, .bzl, otherwise default Starlark; later
+// commits add REPO.bazel, VENDOR.bazel and *.build.bazel).
 //
 // Usage:
 //
@@ -23,6 +25,14 @@
 //	    the formatted INPUT to OUTPUT for each, with NAME as above. A file
 //	    that does not parse gets no OUTPUT; its error goes to stderr and the
 //	    exit code is 1 once all lines are processed.
+//
+//	buildfmt -classify
+//	    Read file names from stdin, one per line, and print NAME<TAB>TYPE for
+//	    each, TYPE being the value of the build.FileType build.Parse picks.
+//
+//	buildfmt -facts DIR
+//	    Print the profile facts of the buildtools source in DIR, the linked
+//	    module's root, as JSON (see facts.go).
 package main
 
 import (
@@ -50,7 +60,26 @@ func format(name, input string) ([]byte, error) {
 func main() {
 	name := flag.String("name", "", "file name that selects the parser (defaults to FILE)")
 	batch := flag.Bool("batch", false, "read NAME<TAB>INPUT<TAB>OUTPUT lines from stdin")
+	classify := flag.Bool("classify", false, "print the file type of each name on stdin")
+	factsDir := flag.String("facts", "", "print the profile facts of the buildtools source in this directory")
 	flag.Parse()
+
+	if *factsDir != "" {
+		printFacts(*factsDir)
+		return
+	}
+	if *classify {
+		scanner := bufio.NewScanner(os.Stdin)
+		for scanner.Scan() {
+			f, err := build.Parse(scanner.Text(), nil)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "buildfmt: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("%s\t%d\n", scanner.Text(), int(f.Type))
+		}
+		return
+	}
 
 	if *batch {
 		failed := false
@@ -88,7 +117,7 @@ func main() {
 	}
 
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: buildfmt [-name NAME] FILE | buildfmt -batch")
+		fmt.Fprintln(os.Stderr, "usage: buildfmt [-name NAME] FILE | buildfmt -batch | buildfmt -classify | buildfmt -facts DIR")
 		os.Exit(2)
 	}
 	input := flag.Arg(0)

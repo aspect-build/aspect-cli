@@ -1,5 +1,8 @@
 load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
 
+# bazel-starlark-profile checks the generated profiles against their AXL sources.
+exports_files(["src/profiles_generated.rs"])
+
 rust_library(
     name = "bazel-starlark",
     srcs = glob(["src/**/*.rs"]),

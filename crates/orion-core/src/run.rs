@@ -480,7 +480,7 @@ struct Dir {
 struct Run {
     langs: Languages,
     files: Arc<RepoFiles>,
-    buildtools: starlark_cst::Buildtools,
+    profile: Arc<bazel_starlark::Profile>,
     root: PathBuf,
     merge: MergeOptions,
     should_fix: bool,
@@ -516,7 +516,7 @@ struct RepoFiles {
     /// Each language's extractions by key, in run order.
     extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
     /// How `ctx.read_build_file` parses.
-    buildtools: starlark_cst::Buildtools,
+    profile: Arc<bazel_starlark::Profile>,
 }
 
 impl RepoFiles {
@@ -606,7 +606,7 @@ impl RepoFiles {
             return Ok(None);
         }
         let pkg = walk::parent(rel);
-        Ok(File::load(&path, pkg, self.buildtools).ok().map(|f| build_file_view(&f, &self.root)))
+        Ok(File::load(&path, pkg, &self.profile).ok().map(|f| build_file_view(&f, &self.root)))
     }
 }
 
@@ -1029,25 +1029,25 @@ impl Session {
             options.jobs
         };
         let known = langs.known_directives();
-        let cache = DirCache::new(&root, root_walk, options.buildtools);
+        let cache = DirCache::new(&root, root_walk, &options.profile);
         let extract_cache = options.extract_cache.clone().unwrap_or_else(|| Arc::new(Cache::in_memory()));
         let files = Arc::new(RepoFiles {
             root: root.clone(),
             cache: extract_cache.clone(),
             dirs: cache.clone(),
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
-            buildtools: options.buildtools,
+            profile: options.profile.clone(),
         });
         let repo_config = match &options.repo_config {
             Some(p) => work_dir.join(p),
             None => config::workspace_file(&root),
         };
-        let repos = check!(crate::repos::load(&repo_config, options.buildtools));
+        let repos = check!(crate::repos::load(&repo_config, &options.profile));
         Ok(Session {
             run: Run {
                 langs,
                 files,
-                buildtools: options.buildtools,
+                profile: options.profile.clone(),
                 root: root.clone(),
                 merge: MergeOptions {
                     remove_noop_keep_comments: options.remove_noop_keep_comments || options.fix,
@@ -1570,7 +1570,7 @@ fn render_generated(
             return (events, None, up);
         }
         let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
-        f.buildtools = run.buildtools;
+        f.profile = run.profile.clone();
         for mut r in out.rules {
             let imports = r.private.data.iter().find(|(key, _)| key == GAZELLE_IMPORTS_KEY);
             if let Some(e) = imports.and_then(|(_, value)| expr_from_value(value)) {
@@ -1979,7 +1979,7 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
         None => {
             let path = run.root.join(&v.rel).join(c.default_build_file_name());
             let mut f = File::empty(path, &v.rel);
-            f.buildtools = run.buildtools;
+            f.profile = run.profile.clone();
             for r in &mut rules_gen {
                 r.inserted = Some(f.insert_rule(r.rule.clone()));
             }

@@ -2,30 +2,34 @@
 sources, building and running the buildtools oracle, and reading and writing set
 manifests.
 
+The buildtools commits are those synced in `crates/starlark-cst/tools/buildtools.json`
+(see `crates/starlark-cst/tools/sync.py`), named by their first 12 hex digits;
+the oldest is the default commit.
+
 A set is a directory of cases. Case `<name>` is the input `<name>.in`; the file
 name in `<name>` picks the parser, as `build.Parse` of each commit picks it. Its
-`manifest.tsv` has rows of the form
+`manifest.tsv` starts with a header naming the columns,
 
-    case  expect  buildtools  seed  kinds
+    # case  seed  kinds  <commit>...
 
-- `expect` is `golden` when `build.Format` changes the input, whose output is then
-  `<name>.golden` (default commit) or `<name>.<commit>.golden` (other commits,
-  12-digit commit), `unchanged` when it leaves the input as it is, in which case
-  no golden is stored, or `error` when the input does not parse.
-- `buildtools` is the module version of the buildtools commit that settled it.
-- `seed` and `kinds` are the mutator's per-case seed and its comma-separated
-  mutation kinds, or `-` for a case that is not a mutant.
+then has one row per case, with one cell per commit:
 
-Every case has a row for the default commit and is settled at both commits; it
-has a row for eaa4d125b423 only where that commit's result differs from the
-default commit's (see `outcomes`), so a case without one formats the same at
-both. At least one commit parses every case.
+- `unchanged` when `build.Format` leaves the input as it is;
+- `error` when the commit does not parse it;
+- `golden` when the output is `<name>.golden`, the default commit's output;
+- `golden:<commit>` when the output is `<name>.<commit>.golden`, which differs
+  from the default commit's.
+
+`seed` and `kinds` are the mutator's per-case seed and its comma-separated
+mutation kinds, or `-` for a case that is not a mutant. At least one commit
+parses every case. A commit without a column has not been settled on the set.
 
 Every script here runs under `python3 -I`, which keeps this directory off
 `sys.path`; they add it themselves to import this module. Only these scripts run
 Go: the cargo test in crates/bazel-starlark reads the committed files.
 """
 
+import json
 import os
 import re
 import shutil
@@ -36,54 +40,91 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 BUILDFMT_SRC = os.path.join(HERE, "..", "reference", "buildfmt")
 DEFAULT_WORK = os.path.join(REPO_ROOT, "target", "orion-parity", "buildfile")
+LEDGER = os.path.join(REPO_ROOT, "crates", "starlark-cst", "tools", "buildtools.json")
 
-DEFAULT_COMMIT = "2eb4fccefb52"
-EAA4_COMMIT = "eaa4d125b423"
-COMMITS = (DEFAULT_COMMIT, EAA4_COMMIT)
+# The module path the oracle's sources import buildtools by.
+SOURCE_MODULE = "github.com/bazelbuild/buildtools"
 
-MANIFEST_HEADER = (
-    "# case\texpect\tbuildtools\tseed\tkinds\n"
-    "# See orion/parity/buildfile/sets.py for the format.\n"
-)
+SYNCED = []
+COMMITS = ()
+DEFAULT_COMMIT = ""
+
+
+def reload_ledger_commits(ledger=None):
+    """Reads the synced commits from the ledger (or `ledger`, a loaded one)."""
+    global SYNCED, COMMITS, DEFAULT_COMMIT
+    if ledger is None:
+        with open(LEDGER) as f:
+            ledger = json.load(f)
+    SYNCED = ledger["synced"]
+    COMMITS = tuple(s["commit"][:12] for s in SYNCED)
+    DEFAULT_COMMIT = COMMITS[0]
+
+
+reload_ledger_commits()
+
+
+def synced(commit):
+    for s in SYNCED:
+        if s["commit"].startswith(commit):
+            return s
+    raise RuntimeError("buildtools %s is not synced" % commit)
 
 
 def modfile(commit):
     return "go.mod" if commit == DEFAULT_COMMIT else "go.%s.mod" % commit
 
 
-def buildtools_version(commit):
-    """The buildtools module version that `commit`'s module file requires."""
-    with open(os.path.join(BUILDFMT_SRC, modfile(commit))) as f:
-        for line in f:
-            parts = line.split()
-            if parts[:2] == ["require", "github.com/bazelbuild/buildtools"]:
-                return parts[2]
-    raise RuntimeError("no buildtools requirement in %s" % modfile(commit))
-
-
-def commit_of_version(version):
-    for c in COMMITS:
-        if version.endswith("-" + c):
-            return c
-    raise RuntimeError("unknown buildtools version %s" % version)
-
-
-def golden_path(set_dir, name, commit):
-    if commit == DEFAULT_COMMIT:
+def golden_path(set_dir, name, cell):
+    """The golden file of a `golden` or `golden:<commit>` cell."""
+    if cell == "golden":
         return os.path.join(set_dir, name + ".golden")
-    return os.path.join(set_dir, "%s.%s.golden" % (name, commit))
+    return os.path.join(set_dir, "%s.%s.golden" % (name, cell.split(":", 1)[1]))
+
+
+def copy_sources(dest, module):
+    """Copies the oracle's Go sources to `dest`, importing buildtools as
+    `module`."""
+    for n in os.listdir(BUILDFMT_SRC):
+        if n.endswith(".go"):
+            with open(os.path.join(BUILDFMT_SRC, n)) as f:
+                text = f.read()
+            with open(os.path.join(dest, n), "w") as f:
+                f.write(text.replace('"%s/' % SOURCE_MODULE, '"%s/' % module))
+
+
+def _build_dir(work, commit):
+    """The directory the oracle for `commit` builds in: its sources, and its
+    module file as go.mod."""
+    d = os.path.join(work, "buildfmt-src-" + commit)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    os.makedirs(d)
+    copy_sources(d, synced(commit)["module"])
+    base = modfile(commit)[: -len(".mod")]
+    shutil.copyfile(os.path.join(BUILDFMT_SRC, base + ".mod"), os.path.join(d, "go.mod"))
+    shutil.copyfile(os.path.join(BUILDFMT_SRC, base + ".sum"), os.path.join(d, "go.sum"))
+    return d
 
 
 def build_buildfmt(work, commit):
     """Builds the oracle for `commit` into `work`/bin and returns its path."""
     out = os.path.join(work, "bin", "buildfmt-" + commit)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    subprocess.run(
-        ["go", "build", "-modfile=" + modfile(commit), "-o", out, "."],
-        cwd=BUILDFMT_SRC,
-        check=True,
-    )
+    subprocess.run(["go", "build", "-o", out, "."], cwd=_build_dir(work, commit), check=True)
     return out
+
+
+def buildtools_dir(commit, work=DEFAULT_WORK):
+    """The module cache directory of the buildtools source the oracle for
+    `commit` links."""
+    d = os.path.join(work, "buildfmt-src-" + commit)
+    if not os.path.isdir(d):
+        d = _build_dir(work, commit)
+    return subprocess.run(
+        ["go", "list", "-m", "-f", "{{.Dir}}", synced(commit)["module"]],
+        cwd=d, check=True, capture_output=True, text=True,
+    ).stdout.strip()
 
 
 def settle(binary, cases):
@@ -112,66 +153,111 @@ def settle(binary, cases):
 
 
 def read_manifest(set_dir):
-    """Returns the rows of `set_dir`/manifest.tsv as dicts."""
-    rows = []
+    """Returns the commits of `set_dir`/manifest.tsv's columns and its rows, as
+    dicts with `case`, `seed`, `kinds` and `cells` (commit -> cell)."""
+    commits, rows = None, []
     with open(os.path.join(set_dir, "manifest.tsv")) as f:
         for line in f:
+            fields = line.rstrip("\n").split("\t")
+            if commits is None:
+                if fields[:3] != ["# case", "seed", "kinds"]:
+                    raise RuntimeError("%s: manifest.tsv has no column header" % set_dir)
+                commits = fields[3:]
+                continue
             if line.startswith("#") or not line.strip():
                 continue
-            case, expect, version, seed, kinds = line.rstrip("\n").split("\t")
-            rows.append(
-                {"case": case, "expect": expect, "buildtools": version, "seed": seed, "kinds": kinds}
-            )
-    return rows
+            rows.append({"case": fields[0], "seed": fields[1], "kinds": fields[2], "cells": dict(zip(commits, fields[3:]))})
+    return commits, rows
 
 
-def write_manifest(set_dir, rows, header=""):
-    rows = sorted(rows, key=lambda r: (r["case"], r["buildtools"]))
+def write_manifest(set_dir, commits, rows, header=""):
+    """Writes the manifest of `rows` (see `read_manifest`) with a column per
+    commit in `commits`; `header` holds extra comment lines."""
+    rows = sorted(rows, key=lambda r: r["case"])
     with open(os.path.join(set_dir, "manifest.tsv"), "w") as f:
-        f.write(MANIFEST_HEADER + header)
+        f.write("\t".join(["# case", "seed", "kinds"] + list(commits)) + "\n")
+        f.write("# See orion/parity/buildfile/sets.py for the format.\n" + header)
         for r in rows:
-            f.write("\t".join([r["case"], r["expect"], r["buildtools"], r["seed"], r["kinds"]]) + "\n")
+            f.write("\t".join([r["case"], r["seed"], r["kinds"]] + [r["cells"][c] for c in commits]) + "\n")
 
 
-def outcomes(results):
-    """The results of a case to store, given commit -> output bytes (None for a
-    syntax error) at every commit: the default commit's, and another commit's
-    where it differs. None if no commit parses the case."""
-    if all(results[c] is None for c in COMMITS):
-        return None
-    out = {DEFAULT_COMMIT: results[DEFAULT_COMMIT]}
-    for c in COMMITS:
-        if results[c] != results[DEFAULT_COMMIT]:
-            out[c] = results[c]
-    return out
+def header_comments(set_dir):
+    """The comment lines of a manifest after its column header and format note."""
+    with open(os.path.join(set_dir, "manifest.tsv")) as f:
+        lines = [l for l in f if l.startswith("#")][2:]
+    return "".join(lines)
 
 
-def store_case(set_dir, name, data, settled):
-    """Writes input `data` of case `name` and its goldens, given commit -> output
-    (None for a syntax error, see `outcomes`), and returns its manifest rows
-    (without seed and kinds)."""
+def store_cell(set_dir, name, data, commit, out, default_out):
+    """The cell at `commit` of output `out` (None for a syntax error) of the
+    input `data` of case `name`, writing its golden file; `default_out` is the
+    default commit's output."""
+    if out is None:
+        return "error"
+    if out == data:
+        return "unchanged"
+    cell = "golden" if out == default_out else "golden:" + commit
+    with open(golden_path(set_dir, name, cell), "wb") as f:
+        f.write(out)
+    return cell
+
+
+def store_case(set_dir, name, data, results):
+    """Writes input `data` of case `name` and its golden files, given commit ->
+    output (None for a syntax error) at every commit, and returns its manifest
+    row (without seed and kinds)."""
     path = os.path.join(set_dir, name + ".in")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(data)
-    rows = []
-    for commit, out in sorted(settled.items()):
-        if out is None:
-            expect = "error"
-        elif out == data:
-            expect = "unchanged"
-        else:
-            expect = "golden"
-            with open(golden_path(set_dir, name, commit), "wb") as f:
-                f.write(out)
-        rows.append({"case": name, "expect": expect, "buildtools": buildtools_version(commit)})
-    return rows
+    cells = {}
+    for commit in COMMITS:
+        cells[commit] = store_cell(set_dir, name, data, commit, results[commit], results[DEFAULT_COMMIT])
+    return {"case": name, "cells": cells}
+
+
+def parses_somewhere(results):
+    return any(results[c] is not None for c in results)
 
 
 def settle_all(work, cases):
     """Settles (name, input path) cases at every commit: commit -> name -> output
     bytes, or None for an input that does not parse."""
     return {c: settle(build_buildfmt(work, c), cases) for c in COMMITS}
+
+
+def default_output(set_dir, name, data, cell):
+    """The default commit's output from its cell."""
+    if cell == "error":
+        return None
+    if cell == "unchanged":
+        return data
+    with open(golden_path(set_dir, name, cell), "rb") as f:
+        return f.read()
+
+
+def settle_column(set_dir, commit, work=DEFAULT_WORK):
+    """Settles every case of `set_dir` at `commit` and writes its manifest
+    column (added after the others if new), with its golden files; returns the
+    number of cases. Other columns are kept, in ledger order."""
+    if commit == DEFAULT_COMMIT:
+        raise RuntimeError("settle_column settles a commit other than the default; use settle.py")
+    commits, rows = read_manifest(set_dir)
+    header = header_comments(set_dir)
+    names = [(r["case"], os.path.join(set_dir, r["case"] + ".in")) for r in rows]
+    out = settle(build_buildfmt(work, commit), names)
+    for r in rows:
+        name = r["case"]
+        old = r["cells"].get(commit, "")
+        if old.startswith("golden:"):
+            os.remove(golden_path(set_dir, name, old))
+        with open(os.path.join(set_dir, name + ".in"), "rb") as f:
+            data = f.read()
+        default = default_output(set_dir, name, data, r["cells"][DEFAULT_COMMIT])
+        r["cells"][commit] = store_cell(set_dir, name, data, commit, out[name], default)
+    order = [c for c in COMMITS if c in set(commits) | {commit}]
+    write_manifest(set_dir, order, rows, header)
+    return len(rows)
 
 
 def reset_dir(path):

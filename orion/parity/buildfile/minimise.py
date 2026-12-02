@@ -12,13 +12,13 @@ set, and writes it to `corpus/` and `mutants/` next to this script (unless
 
 A case's features come from `crates/bazel-starlark/examples/corpus_features.rs`,
 built with `-C instrument-coverage` (and branch coverage) in `<work>/cov`, which
-formats it at both buildtools commits: its file type, node kinds in context,
-comment slots, printer and rewrite decisions at each commit, and every coverage
-counter of starlark-cst and bazel-starlark that formatting it increments.
-Mutants add `kind <file name> <mutation kind>`, so every mutation kind stays
-represented for every file name it was applied to, and `eaa4 <file name>
-<mutation kind>` for cases whose eaa4d125b423 result differs from the default
-commit's. The cover is greedy: repeatedly the case adding the most uncovered features, ties
+formats it with every builtin buildtools profile: its file type, node kinds in
+context, comment slots, printer and rewrite decisions with each profile, and
+every coverage counter of starlark-cst and bazel-starlark that formatting it
+increments. Mutants add `kind <file name> <mutation kind>`, so every mutation
+kind stays represented for every file name it was applied to, and `<commit>
+<file name> <mutation kind>` for each other synced commit whose result for the
+case differs from the default commit's. The cover is greedy: repeatedly the case adding the most uncovered features, ties
 going to the smaller input. Every case whose features include one no other case
 has is kept.
 
@@ -91,15 +91,16 @@ def case_features(tool, full, names):
 
 
 def mutant_features(full, feats):
-    rows = sets.read_manifest(os.path.join(full, "mutants"))
+    _, rows = sets.read_manifest(os.path.join(full, "mutants"))
     for r in rows:
         cid = "mutants/" + r["case"]
         base = os.path.basename(r["case"])
+        default = r["cells"][sets.DEFAULT_COMMIT]
         for k in r["kinds"].split(","):
-            if sets.commit_of_version(r["buildtools"]) == sets.DEFAULT_COMMIT:
-                feats[cid].add("kind %s %s" % (base, k))
-            else:
-                feats[cid].add("eaa4 %s %s" % (base, k))
+            feats[cid].add("kind %s %s" % (base, k))
+            for c, cell in r["cells"].items():
+                if c != sets.DEFAULT_COMMIT and cell != default:
+                    feats[cid].add("%s %s %s" % (c, base, k))
 
 
 def greedy(cases, feats, size):
@@ -185,21 +186,21 @@ def tree_size(d):
 
 
 def write_set(full_dir, out_dir, keep):
-    rows = [r for r in sets.read_manifest(full_dir) if r["case"] in keep]
-    with open(os.path.join(full_dir, "manifest.tsv")) as f:
-        header = "".join(l for l in f if l.startswith("#"))[len(sets.MANIFEST_HEADER):]
+    commits, rows = sets.read_manifest(full_dir)
+    rows = [r for r in rows if r["case"] in keep]
+    header = sets.header_comments(full_dir).replace("# Selected by minimise.py from the full set; see sets.py.\n", "")
     sets.reset_dir(out_dir)
     for r in rows:
         files = [r["case"] + ".in"]
-        if r["expect"] == "golden":
-            files.append(os.path.relpath(
-                sets.golden_path(full_dir, r["case"], sets.commit_of_version(r["buildtools"])), full_dir))
+        for cell in sorted(set(r["cells"].values())):
+            if cell.startswith("golden"):
+                files.append(os.path.relpath(sets.golden_path(full_dir, r["case"], cell), full_dir))
         for rel in files:
             dst = os.path.join(out_dir, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(os.path.join(full_dir, rel), dst)
     header += "# Selected by minimise.py from the full set; see sets.py.\n"
-    sets.write_manifest(out_dir, rows, header)
+    sets.write_manifest(out_dir, commits, rows, header)
 
 
 def missing(cov_all, cov_kept):

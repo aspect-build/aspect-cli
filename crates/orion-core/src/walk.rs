@@ -310,18 +310,18 @@ pub struct DirInfo {
 #[derive(Clone)]
 pub struct DirCache {
     root: PathBuf,
-    buildtools: starlark_cst::Buildtools,
+    profile: Arc<bazel_starlark::Profile>,
     root_walk: Arc<WalkConfig>,
     entries: Arc<Mutex<BTreeMap<String, (Arc<DirInfo>, Vec<String>)>>>,
 }
 
 impl DirCache {
-    /// A cache for the repository at `root`, parsing BUILD files as
-    /// buildtools at `buildtools` does.
-    pub fn new(root: &Path, root_walk: Arc<WalkConfig>, buildtools: starlark_cst::Buildtools) -> DirCache {
+    /// A cache for the repository at `root`, parsing BUILD files with
+    /// `profile`.
+    pub fn new(root: &Path, root_walk: Arc<WalkConfig>, profile: impl bazel_starlark::IntoProfile) -> DirCache {
         DirCache {
             root: root.to_path_buf(),
-            buildtools,
+            profile: profile.into_profile(),
             root_walk,
             entries: Arc::default(),
         }
@@ -419,7 +419,7 @@ impl DirCache {
         let listing: Vec<(String, bool)> = entries.iter().map(|(n, t)| (n.clone(), t.is_dir())).collect();
         let mut file = None;
         if let Some(path) = match_build_file(&dir, &parent_walk.valid_build_file_names, &listing) {
-            match File::load(&path, rel, self.buildtools) {
+            match File::load(&path, rel, &self.profile) {
                 Ok(f) => file = Some(f),
                 Err(e) => errs.push(e.to_string()),
             }
@@ -799,7 +799,7 @@ mod tests {
     fn run(dir: &Path, rels: &[&str], mode: WalkMode) -> WalkResult<String> {
         let mut log = Vec::new();
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
-        let cache = DirCache::new(dir, Arc::new(WalkConfig::root(dir, &[], &names, &mut log)), Default::default());
+        let cache = DirCache::new(dir, Arc::new(WalkConfig::root(dir, &[], &names, &mut log)), bazel_starlark::Buildtools::default());
         let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| Ok((rel.to_owned(), Vec::new()));
         walk(cache, &String::new(), &rels, mode, &mut configure).unwrap()
@@ -871,7 +871,7 @@ mod tests {
             ("skip/e/f", ""),
         ]);
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
-        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), Default::default());
+        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), bazel_starlark::Buildtools::default());
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| Ok((rel.to_owned(), Vec::new()));
         let mut w = Walker::new(cache, &["a".to_owned()]);
         let main = w.walk(&String::new(), WalkMode::UpdateDirs, &mut configure).unwrap();
@@ -895,7 +895,7 @@ mod tests {
             ("skip/g", ""),
         ]);
         let names = vec!["BUILD.bazel".to_owned()];
-        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), Default::default());
+        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), bazel_starlark::Buildtools::default());
         let shared = cache.clone();
         assert!(shared.has_file("a/b/f.yaml"));
         assert!(shared.has_file("./a//b/f.yaml"));

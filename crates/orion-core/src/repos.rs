@@ -15,18 +15,20 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use bazel_starlark::IntoProfile;
+#[cfg(test)]
+use bazel_starlark::Buildtools;
 use orion_axl::{AttrValue, ExprValue, RuleView};
-use starlark_cst::Buildtools;
 
 use crate::rule::File;
 
 /// The repositories of the repo config file at `path`; none when it does
 /// not exist or is a directory.
-pub fn load(path: &Path, buildtools: Buildtools) -> Result<Vec<Arc<RuleView>>, String> {
+pub fn load(path: &Path, profile: impl IntoProfile) -> Result<Vec<Arc<RuleView>>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let f = File::load(path, "", buildtools).map_err(|e| e.to_string())?;
+    let f = File::load(path, "", profile).map_err(|e| e.to_string())?;
     let mut repos: Vec<(RuleView, bool)> = Vec::new();
     let mut add = |repo: RuleView, from_directive: bool| -> Result<(), String> {
         if repo.name.is_empty() {

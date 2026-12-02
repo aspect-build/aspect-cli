@@ -124,9 +124,9 @@ pub struct Options {
     pub log_prefix: String,
     /// Worker threads; 0 for the available parallelism.
     pub jobs: usize,
-    /// The buildtools commit whose parser and formatter BUILD files go
+    /// The formatting profile whose parser and formatter BUILD files go
     /// through.
-    pub buildtools: starlark_cst::Buildtools,
+    pub profile: Arc<bazel_starlark::Profile>,
     /// Directive values the run starts from at the repository root, as
     /// `(directive, value)`, for the languages that declare the directive:
     /// what a reference generator's language flags set, such as Gazelle's
@@ -165,7 +165,7 @@ impl Default for Options {
             remove_noop_keep_comments: false,
             log_prefix: "orion: ".to_owned(),
             jobs: 0,
-            buildtools: starlark_cst::Buildtools::default(),
+            profile: bazel_starlark::IntoProfile::into_profile(bazel_starlark::Buildtools::default()),
             flag_directives: Vec::new(),
             repo_config: None,
             extract_cache: None,

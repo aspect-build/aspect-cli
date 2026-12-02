@@ -52,6 +52,13 @@ COMPILE_DATA = glob([
     "src/builtins/**/*.aspect",
 ])
 
+# The builtin Starlark formatting profiles, which bazel-starlark-profile embeds.
+filegroup(
+    name = "starlark_format_profiles",
+    srcs = glob(["src/builtins/aspect/starlark_format/*.axl"]),
+    visibility = ["//crates/bazel-starlark-profile:__pkg__"],
+)
+
 rust_binary(
     name = "aspect-cli",
     srcs = SRCS,

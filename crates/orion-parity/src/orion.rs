@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 use orion_axl::{ExtensionRef, LanguageSpec};
 use orion_core::{Index, Mode, Options, Recursive};
-use starlark_cst::Buildtools;
+use bazel_starlark::{Buildtools, IntoProfile};
 
 use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput, EngineOutput};
@@ -193,10 +193,10 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         jobs: 1,
         index: if v1 { Index::All } else { Index::Lazy },
         recursive: if v1 { Recursive::True } else { Recursive::Auto },
-        buildtools: if input.reference == "aspect-gazelle" {
-            Buildtools::AtEaa4d125
+        profile: if input.reference == "aspect-gazelle" {
+            Buildtools::AtEaa4d125.into_profile()
         } else {
-            Buildtools::default()
+            Buildtools::default().into_profile()
         },
         ..Options::default()
     };
@@ -429,7 +429,7 @@ mod tests {
         let o = opts("aspect-gazelle", &[]).unwrap();
         assert_eq!(o.index, Index::All);
         assert_eq!(o.recursive, Recursive::True);
-        assert_eq!(o.buildtools, Buildtools::AtEaa4d125);
+        assert_eq!(o.profile.name, "buildtools_eaa4d125b423");
     }
 
     #[test]

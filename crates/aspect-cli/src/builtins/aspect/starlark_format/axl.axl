@@ -1,0 +1,15 @@
+"""The formatting profile of `.axl` files: the default profile's generic Starlark formatting, without file types or BUILD-file rewrites."""
+
+load("./default.axl", "DEFAULT")
+load("./profile.axl", "derive")
+
+PROFILE = derive(
+    DEFAULT,
+    "axl",
+    buildtools = "",
+    file_types = [],
+    layouts = {},
+    rewrites = [(name, ["default"]) for name, types in DEFAULT.rewrites if "default" in types],
+    keep_together = {},
+    compact_calls = {},
+)

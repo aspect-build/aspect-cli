@@ -9,15 +9,15 @@
 //! corpus_features run SET_DIR LIST      format the cases LIST names, one per line
 //! ```
 //!
-//! A case is formatted at both buildtools commits ([`Buildtools`]), and its
-//! features are, at each (prefixed `eaa4 ` at eaa4d125b423): its file type; the
+//! A case is formatted with every builtin profile of a buildtools commit, and its
+//! features are, with each (prefixed with the profile's commit): its file type; the
 //! parent and child kinds of every node of its tree in the file's layout style; the
 //! comment slots it fills (before, suffix, after and the closing bracket's, by node
 //! kind); the printer and rewrite decisions `starlark_cst::trace` records while it
 //! is formatted (in a second run, since tracing prints the file after every rewrite
 //! step); and, when the binary is built with `-C instrument-coverage --cfg
 //! orion_coverage`, every coverage counter of starlark-cst and bazel-starlark that
-//! formatting it at either commit increments. `run` formats at both commits without
+//! formatting it with any of them increments. `run` formats with each without
 //! resetting counters, so the profile it writes on exit covers the listed cases
 //! together.
 //!
@@ -25,11 +25,14 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
-use bazel_starlark::starlark_cst::{Comments, Expr, File, for_each_child_with, trace};
-use bazel_starlark::{Buildtools, FileType, parse_with};
+use bazel_starlark::starlark_cst::{Comments, Expr, Features, File, for_each_child_with, trace};
+use bazel_starlark::{FileType, Profile, parse_with, profiles};
 
-const COMMITS: [Buildtools; 2] = [Buildtools::At2eb4fcc, Buildtools::AtEaa4d125];
+fn commit_profiles() -> Vec<Arc<Profile>> {
+    profiles::buildtools().cloned().collect()
+}
 
 #[cfg(orion_coverage)]
 mod counters {
@@ -77,12 +80,6 @@ fn set_cases(dir: &Path) -> Vec<(String, String, std::path::PathBuf)> {
             continue;
         }
         let name = line.split('\t').next().unwrap();
-        if out
-            .last()
-            .is_some_and(|(_, n, _): &(String, String, _)| n == name)
-        {
-            continue;
-        }
         out.push((
             format!("{set}/{name}"),
             name.to_string(),
@@ -92,11 +89,11 @@ fn set_cases(dir: &Path) -> Vec<(String, String, std::path::PathBuf)> {
     out
 }
 
-fn format_case(name: &str, data: &[u8], buildtools: Buildtools) -> Option<(File, FileType)> {
+fn format_case(name: &str, data: &[u8], profile: &Arc<Profile>) -> Option<(File, FileType)> {
     let text = std::str::from_utf8(data).ok()?;
-    let f = parse_with(name, text, buildtools).ok()?;
+    let f = parse_with(name, text, profile).ok()?;
     let parsed = (f.file.clone(), f.ty);
-    let _ = bazel_starlark::format_with(name, data, buildtools);
+    let _ = bazel_starlark::format_with(name, data, &**profile);
     Some(parsed)
 }
 
@@ -114,7 +111,7 @@ fn comment_slots(out: &mut BTreeSet<String>, at: &str, c: &Comments) {
 
 fn node_features(
     out: &mut BTreeSet<String>,
-    buildtools: Buildtools,
+    features: Features,
     style: &str,
     parent: &str,
     x: &Expr,
@@ -145,38 +142,36 @@ fn node_features(
             }
         }
     }
-    for_each_child_with(x, buildtools, &mut |c| {
-        node_features(out, buildtools, style, kind, c)
+    for_each_child_with(x, features, &mut |c| {
+        node_features(out, features, style, kind, c)
     });
 }
 
 fn features(name: &str, data: &[u8]) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
     counters::reset();
-    let parsed: Vec<_> = COMMITS
+    let profiles = commit_profiles();
+    let parsed: Vec<_> = profiles
         .iter()
-        .map(|&b| format_case(name, data, b))
+        .map(|p| format_case(name, data, p))
         .collect();
     let hit = counters::hit();
     all.extend(hit.into_iter().map(|i| format!("cov {i}")));
-    for (&buildtools, parsed) in COMMITS.iter().zip(parsed) {
-        let prefix = match buildtools {
-            Buildtools::At2eb4fcc => "",
-            Buildtools::AtEaa4d125 => "eaa4 ",
-        };
+    for (profile, parsed) in profiles.iter().zip(parsed) {
+        let prefix = format!("{} ", &profile.buildtools[..12]);
         let mut out = BTreeSet::new();
         // Outside the counter window: tracing prints each rewrite step's result.
-        let (_, events) = trace::capture(|| format_case(name, data, buildtools));
+        let (_, events) = trace::capture(|| format_case(name, data, profile));
         match parsed {
             None => {
                 out.insert("parse error".to_string());
             }
             Some((file, ty)) => {
-                let style = format!("{:?}", ty.style());
+                let style = format!("{:?}", profile.style(ty));
                 out.insert(format!("type {ty:?}"));
                 comment_slots(&mut out, "File", &file.comments);
                 for s in &file.stmts {
-                    node_features(&mut out, buildtools, &style, "File", s);
+                    node_features(&mut out, profile.features, &style, "File", s);
                 }
                 out.extend(events.into_iter().map(|e| format!("trace {e}")));
             }
@@ -203,8 +198,8 @@ fn main() {
             let list = std::fs::read_to_string(&args[2]).expect("list");
             for name in list.lines().filter(|l| !l.is_empty()) {
                 let data = std::fs::read(dir.join(format!("{name}.in"))).expect("input");
-                for buildtools in COMMITS {
-                    format_case(name, &data, buildtools);
+                for profile in commit_profiles() {
+                    format_case(name, &data, &profile);
                 }
             }
         }

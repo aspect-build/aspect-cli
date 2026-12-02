@@ -30,11 +30,9 @@ The mutations are text edits at source positions from Python's `ast` and
 `tokenize`, which read the Starlark these files use; the type syntax needs
 Python 3.12 or later.
 
-Every candidate is settled with the buildtools oracle at both commits (see
-sets.py). A candidate is kept when a commit that parses it changes it and no
-earlier kept case has the same input and file name. The eaa4d125b423 row is
-recorded only for cases where that commit's result differs from the default
-commit's (including a syntax error at one of them). The set goes to `--out`
+Every candidate is settled with the buildtools oracle at every synced commit
+(see sets.py). A candidate is kept when a commit that parses it changes it and
+no earlier kept case has the same input and file name. The set goes to `--out`
 (default `<work>/full/mutants`) with its manifest; case `<n>/<file name>`
 records its per-case seed and mutation kinds.
 
@@ -1037,7 +1035,7 @@ def source_pool(corpus):
     imp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(imp)
     pool = {}
-    for row in sets.read_manifest(corpus):
+    for row in sets.read_manifest(corpus)[1]:
         name = row["case"]
         with open(os.path.join(corpus, name + ".in"), "rb") as f:
             data = f.read()
@@ -1135,8 +1133,7 @@ def main():
     stats = {"no-parse": 0, "unchanged": 0, "duplicate": 0}
     for name, target, data, seed, kinds in cands:
         results = {c: settled[c][name] for c in sets.COMMITS}
-        outs = sets.outcomes(results)
-        if outs is None:
+        if not sets.parses_somewhere(results):
             stats["no-parse"] += 1
             continue
         if all(r is None or r == data for r in results.values()):
@@ -1147,16 +1144,16 @@ def main():
             stats["duplicate"] += 1
             continue
         seen.add(key)
-        for row in sets.store_case(out, name, data, outs):
-            row.update(seed=str(seed), kinds=",".join(kinds))
-            rows.append(row)
+        row = sets.store_case(out, name, data, results)
+        row.update(seed=str(seed), kinds=",".join(kinds))
+        rows.append(row)
     shutil.rmtree(stage)
     sets.write_manifest(
-        out, rows, "# mutate.py --seed=%d --count=%d; type and kinds per case.\n" % (args.seed, args.count)
+        out, sets.COMMITS, rows, "# mutate.py --seed=%d --count=%d; type and kinds per case.\n" % (args.seed, args.count)
     )
     print(
-        "kept %d of %d candidates (%d rows) in %s; dropped %s"
-        % (len(seen), len(cands), len(rows), out, ", ".join("%d %s" % (v, k) for k, v in sorted(stats.items())))
+        "kept %d of %d candidates in %s; dropped %s"
+        % (len(rows), len(cands), out, ", ".join("%d %s" % (v, k) for k, v in sorted(stats.items())))
     )
 
 

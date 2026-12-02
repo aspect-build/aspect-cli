@@ -21,11 +21,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bazel_starlark::{BazelFile, FileType};
+use bazel_starlark::{BazelFile, FileType, IntoProfile, Profile};
 use orion_axl::AttrValue;
 use orion_axl::values::Symbol;
 use starlark_cst::{
-    AssignExpr, BinaryExpr, Buildtools, CallExpr, Comment, Comments, DictExpr, DotExpr, Expr, KeyValueExpr,
+    AssignExpr, BinaryExpr, CallExpr, Comment, Comments, DictExpr, DotExpr, Expr, KeyValueExpr,
     ListExpr, LiteralExpr, LoadStmt, LoadSymbol, StringExpr,
 };
 
@@ -158,9 +158,9 @@ pub struct File {
     pub directives: Vec<Directive>,
     /// The content on disk, or `None` for a file that does not exist yet.
     pub content: Option<Vec<u8>>,
-    /// The buildtools commit whose parser read the file and whose formatter
+    /// The formatting profile whose parser read the file and whose formatter
     /// prints it.
-    pub buildtools: Buildtools,
+    pub profile: Arc<Profile>,
     pub loads: Vec<Load>,
     pub rules: Vec<Rule>,
     comments: Comments,
@@ -203,12 +203,12 @@ pub fn remove_keep(comments: &Comments) -> Comments {
     }
 }
 
-/// The sort priority of an attribute name, as `tables.NamePriority`.
-pub fn name_priority(name: &str) -> i32 {
-    bazel_starlark::tables::NAME_PRIORITY
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map_or(0, |(_, p)| *p)
+/// The sort priority of an attribute name, as Gazelle's rule sync reads it from
+/// the `tables.NamePriority` of the buildtools it vendors (the Gazelle v2
+/// reference's profile; every synced commit has the same table).
+pub fn name_priority(name: &str) -> i64 {
+    let profile = bazel_starlark::profiles::for_buildtools(bazel_starlark::Buildtools::default());
+    profile.tables.name_priority.get(name).copied().unwrap_or(0)
 }
 
 fn attr_order(a: &str, b: &str) -> std::cmp::Ordering {
@@ -849,7 +849,7 @@ impl File {
             pkg: pkg.to_owned(),
             directives: Vec::new(),
             content: None,
-            buildtools: Buildtools::default(),
+            profile: bazel_starlark::Buildtools::default().into_profile(),
             loads: Vec::new(),
             rules: Vec::new(),
             comments: Comments::default(),
@@ -858,32 +858,31 @@ impl File {
         }
     }
 
-    /// Reads and parses the BUILD file at `path` as buildtools at
-    /// `buildtools` parses it.
-    pub fn load(path: &Path, pkg: &str, buildtools: Buildtools) -> Result<File, LoadError> {
+    /// Reads and parses the BUILD file at `path` with `profile`.
+    pub fn load(path: &Path, pkg: &str, profile: impl IntoProfile) -> Result<File, LoadError> {
         let data = std::fs::read(path).map_err(LoadError::Io)?;
-        File::from_data_with(path, pkg, data, buildtools)
+        File::from_data_with(path, pkg, data, profile)
     }
 
     /// Parses `data` as the BUILD file at `path`, as Gazelle's `LoadData`:
     /// a parse error, or two rules with one name, is an error.
     pub fn from_data(path: &Path, pkg: &str, data: Vec<u8>) -> Result<File, LoadError> {
-        File::from_data_with(path, pkg, data, Buildtools::default())
+        File::from_data_with(path, pkg, data, bazel_starlark::Buildtools::default())
     }
 
-    /// [`File::from_data`], parsing and later formatting as buildtools at
-    /// `buildtools` does.
+    /// [`File::from_data`], parsing and later formatting with `profile`.
     pub fn from_data_with(
         path: &Path,
         pkg: &str,
         data: Vec<u8>,
-        buildtools: Buildtools,
+        profile: impl IntoProfile,
     ) -> Result<File, LoadError> {
+        let profile = profile.into_profile();
         let text = std::str::from_utf8(&data).map_err(|_| LoadError::NotUtf8(path.to_owned()))?;
-        let parsed = starlark_cst::parse_with(&path.to_string_lossy(), text, buildtools)
+        let parsed = starlark_cst::parse_with(&path.to_string_lossy(), text, profile.features)
             .map_err(LoadError::Parse)?;
         let mut f = File::from_cst(path.to_owned(), pkg, parsed);
-        f.buildtools = buildtools;
+        f.profile = profile;
         let mut names = std::collections::BTreeSet::new();
         for r in &f.rules {
             let name = r.name();
@@ -1106,7 +1105,7 @@ impl File {
         let mut f = BazelFile {
             file: self.to_cst(),
             ty: FileType::Build,
-            buildtools: self.buildtools,
+            profile: self.profile.clone(),
         };
         bazel_starlark::format_file(&mut f).into_bytes()
     }

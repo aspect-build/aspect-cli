@@ -1,0 +1,5 @@
+"""The default profile for user-facing formatting, written by crates/starlark-cst/tools/sync.py --default."""
+
+load("./buildtools_2eb4fccefb52.axl", _PROFILE = "PROFILE")
+
+DEFAULT = _PROFILE

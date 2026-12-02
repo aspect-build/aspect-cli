@@ -8,7 +8,7 @@ its Starlark files by name (see `is_starlark`), skipping `.git`, `vendor`,
 `node_modules` and `bazel-*` directories, symlinks, files over 64 KiB and files
 that are not UTF-8, keeps only the first file by path among files with identical
 contents and the same file type, settles every file with the buildtools oracle at
-both commits, drops files neither commit parses, and writes the set to `<out>`
+every synced commit, drops files no commit parses, and writes the set to `<out>`
 (default `<work>/full/corpus`) with its manifest (see sets.py).
 
 The committed `corpus/` is the subset of this set that `minimise.py` keeps; this
@@ -126,18 +126,17 @@ def main():
     settled = sets.settle_all(args.work, [(name, path) for name, path, _ in files])
     sets.reset_dir(out)
     rows = []
-    kept = dropped = 0
+    dropped = 0
     for name, _, data in files:
-        outs = sets.outcomes({c: settled[c][name] for c in sets.COMMITS})
-        if outs is None:
+        results = {c: settled[c][name] for c in sets.COMMITS}
+        if not sets.parses_somewhere(results):
             dropped += 1
             continue
-        kept += 1
-        for row in sets.store_case(out, name, data, outs):
-            row.update(seed="-", kinds="-")
-            rows.append(row)
-    sets.write_manifest(out, rows)
-    print("imported %d cases (%d rows) into %s (%d did not parse)" % (kept, len(rows), out, dropped))
+        row = sets.store_case(out, name, data, results)
+        row.update(seed="-", kinds="-")
+        rows.append(row)
+    sets.write_manifest(out, sets.COMMITS, rows)
+    print("imported %d cases into %s (%d did not parse)" % (len(rows), out, dropped))
 
 
 if __name__ == "__main__":

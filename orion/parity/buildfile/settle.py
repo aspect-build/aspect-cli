@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Settles the goldens of a formatter corpus set in place.
 
-Usage: python3 -I settle.py [--work=DIR] SET_DIR
+Usage: python3 -I settle.py [--work=DIR] [--commit=COMMIT] SET_DIR
 
-Formats every input `SET_DIR/<case>.in` with the buildtools oracle at both
-commits and rewrites its goldens and manifest rows (see sets.py): a row for the
-default commit, and one for eaa4d125b423 where its result differs; each `golden`
-with its golden file when the output differs from the input, `unchanged` with
-none otherwise, or `error` when the commit does not parse the input. Seeds and
-mutation kinds are kept. One commit at least must parse every input.
+Formats every input `SET_DIR/<case>.in` with the buildtools oracle at every
+synced commit and rewrites its goldens and manifest (see sets.py), keeping seeds
+and mutation kinds. One commit at least must parse every input. With
+`--commit`, only that commit's column is settled (added if missing), which is
+how crates/starlark-cst/tools/sync.py settles every set at a newly synced
+commit; it cannot be the default commit, whose outputs the other columns'
+`golden` cells share.
 
 The corpus and mutants sets are generated whole by import.py, mutate.py and
 minimise.py (see full.sh); this script settles hand-written sets such as
@@ -26,14 +27,20 @@ import sets  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--work", default=sets.DEFAULT_WORK)
+    parser.add_argument("--commit")
     parser.add_argument("set_dir")
     args = parser.parse_args()
     set_dir = os.path.abspath(args.set_dir)
 
-    old = {}
+    if args.commit:
+        n = sets.settle_column(set_dir, args.commit[:12], args.work)
+        print("settled %d cases in %s at %s" % (n, set_dir, args.commit[:12]))
+        return
+
+    old, header = {}, ""
     if os.path.exists(os.path.join(set_dir, "manifest.tsv")):
-        for r in sets.read_manifest(set_dir):
-            old.setdefault(r["case"], []).append(r)
+        old = {r["case"]: r for r in sets.read_manifest(set_dir)[1]}
+        header = sets.header_comments(set_dir)
     names = []
     for root, _, files in os.walk(set_dir):
         for f in files:
@@ -48,17 +55,16 @@ def main():
     settled = sets.settle_all(args.work, cases)
     rows = []
     for name, path in cases:
-        outs = sets.outcomes({c: settled[c][name] for c in sets.COMMITS})
-        if outs is None:
+        results = {c: settled[c][name] for c in sets.COMMITS}
+        if not sets.parses_somewhere(results):
             raise SystemExit("settle.py: %s does not parse" % path)
         with open(path, "rb") as f:
             data = f.read()
-        prev = old.get(name, [])
-        seed, kinds = (prev[0]["seed"], prev[0]["kinds"]) if prev else ("-", "-")
-        for row in sets.store_case(set_dir, name, data, outs):
-            row.update(seed=seed, kinds=kinds)
-            rows.append(row)
-    sets.write_manifest(set_dir, rows)
+        row = sets.store_case(set_dir, name, data, results)
+        prev = old.get(name)
+        row.update(seed=prev["seed"] if prev else "-", kinds=prev["kinds"] if prev else "-")
+        rows.append(row)
+    sets.write_manifest(set_dir, sets.COMMITS, rows, header)
     print("settled %d cases in %s" % (len(cases), set_dir))
 
 

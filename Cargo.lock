@@ -591,7 +591,20 @@ dependencies = [
 name = "bazel-starlark"
 version = "0.0.0-dev"
 dependencies = [
+ "serde_json",
  "starlark-cst",
+]
+
+[[package]]
+name = "bazel-starlark-profile"
+version = "0.0.0-dev"
+dependencies = [
+ "anyhow",
+ "bazel-starlark",
+ "include_dir",
+ "starlark",
+ "starlark-cst",
+ "tempfile",
 ]
 
 [[package]]
