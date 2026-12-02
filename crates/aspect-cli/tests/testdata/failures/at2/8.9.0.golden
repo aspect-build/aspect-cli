@@ -30,7 +30,6 @@ ERROR: at/BUILD.bazel:1:8: //at:t: expected value of type 'list(output)' for att
          'genrule', but got "notalist.txt" (string)
 ERROR: at/BUILD.bazel:1:8: //at:t: missing value for mandatory attribute 'outs' in 'genrule' rule
 0 built, 5 failed, 5 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //at2:ok2  loading · q3/BUILD.bazel:3:8
   │ its package has an error

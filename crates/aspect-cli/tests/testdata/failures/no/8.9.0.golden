@@ -22,7 +22,6 @@ exit 1
 
 ✗ //no:n  W · exit 1 · no/BUILD.bazel:4:6
 0 built, 3 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //no:n  W · exit 1 · no/BUILD.bazel:4:6
   │ same

@@ -24,7 +24,6 @@ exit 1
   │ ERROR: fr fake last
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-9
 5 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.merged.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //cm:faildebug  Genrule · exit 4 · cm/BUILD.bazel:8:8
   │ fd one

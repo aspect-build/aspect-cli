@@ -14,7 +14,6 @@ exit 1
 ✗ //sp:docs  Check · sp/BUILD.bazel:2:4
   │ output 'sp/docs.out' was not created
 0 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //sp:api  Check · exit 2 · sp/BUILD.bazel:3:4
   │ api broke

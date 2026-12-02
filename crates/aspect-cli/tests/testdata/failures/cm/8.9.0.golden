@@ -24,7 +24,6 @@ exit 1
   │ fd three
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-5
 5 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //cm:failred  Genrule · exit 5 · cm/BUILD.bazel:9:8
   │ red error text

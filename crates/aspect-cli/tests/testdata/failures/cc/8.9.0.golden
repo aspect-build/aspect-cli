@@ -47,7 +47,6 @@ exit 1
 ✗ //cc2:stems  CppCompile · exit 1 · cc2/BUILD.bazel:2:11
 … and 3 more failures · aspect history show t-replay
 1 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //cc:lib  CppCompile · exit 1 · cc/BUILD.bazel:2:11
   │ cc/a.cc:1:18: error: use of undeclared identifier 'x'

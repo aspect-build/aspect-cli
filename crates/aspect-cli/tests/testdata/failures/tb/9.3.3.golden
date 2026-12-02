@@ -28,7 +28,6 @@ exit 1
   │ shard 1 fails
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/darwin_arm64-fastbuild/testlogs/tb/sh/shard_2_of_3/test.log
 5 built, 2 failed, 1 blocked · 1 test passed, 5 failed, 1 flaky · Bazel's raw log: ${FIXTURE}/9.3.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //tb:brk  Genrule · exit 7 · tb/BUILD.bazel:2:8
   │ brk gen failed

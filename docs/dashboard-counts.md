@@ -395,9 +395,10 @@ It has a `── Failures (N) ──` section when anything failed, a
 `── Other errors from Bazel ──` section when Bazel wrote errors no entry claims
 (on a passing build too), for a build Bazel was interrupted in a
 `■ Bazel was interrupted (exit 8)` line after both, then on every build the
-counts line and, for a task that keeps a history (any but one declared
+counts line. A task that keeps a history (any but one declared
 `task(keep_history = False)`, seen by `ctx.std.history.entry()`,
-`failures.history_id`), `All of it: aspect history show <id>`.
+`failures.history_id`) and ran a build ends, once, with
+`INFO: Full logs and results: aspect history show <id>`.
 
 ### Entries
 

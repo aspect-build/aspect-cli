@@ -237,6 +237,17 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
             runs.iter().all(|l| l.split_whitespace().any(|a| a == verb)),
             "{verb}: every run is a `{verb}`:\n{runs:#?}"
         );
+        let pointer = "INFO: Full logs and results: aspect history show ";
+        assert_eq!(
+            stderr.matches(pointer).count(),
+            1,
+            "{verb}: where the session is kept, once, not after each run:\n{stderr}"
+        );
+        let last_run = stderr.rfind("build_end=").expect("a run");
+        assert!(
+            stderr.find(pointer) > Some(last_run),
+            "{verb}: as the session ends, after the last run:\n{stderr}"
+        );
     }
 }
 

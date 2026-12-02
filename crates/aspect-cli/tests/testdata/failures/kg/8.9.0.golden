@@ -31,7 +31,6 @@ exit 1
 ✗ //kgo/p10:x  loading · kgo/p10/BUILD.bazel:1:8
 … and 27 more failures · aspect history show t-replay
 0 built, 37 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //kgo/p02:x  loading · kgo/p02/BUILD.bazel:1:8
   │ its package has an error
