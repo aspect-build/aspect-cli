@@ -38,7 +38,7 @@ tree-sitter-kotlin = { git = "https://github.com/fwcd/tree-sitter-kotlin", rev =
 tree-sitter-python = "=0.25.0"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-starlark = "=1.3.0"
-tree-sitter-typescript = "=0.23.2"
+tree-sitter-typescript-orion = { path = "../tree-sitter-typescript-orion" }
 yaml-rust = "0.4.5"
 
 [dev-dependencies]

@@ -1,0 +1,28 @@
+[package]
+name = "tree-sitter-typescript-orion"
+description = "tree-sitter-typescript 0.23.2's TypeScript and TSX grammars with Orion's grammar patch, generated at build time."
+version.workspace = true
+categories.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[lib]
+doctest = false
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"
+tree-sitter-generate = "=0.25.10"
+
+[dev-dependencies]
+tree-sitter = "0.25.10"
+
+[package.metadata.orion]
+ci = true

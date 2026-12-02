@@ -35,6 +35,11 @@ panic = "abort"
 debug = "line-tables-only"
 strip = false
 
+# The parser generator crates/tree-sitter-typescript-orion's build script runs,
+# optimized in debug builds too: it generates both grammars at every clean build.
+[profile.dev.package.tree-sitter-generate]
+opt-level = 3
+
 # The AXL interpreter, optimized in debug builds too: a full-screen feature
 # runs per key and per frame in it, too slowly unoptimized.
 [profile.dev.package.starlark]

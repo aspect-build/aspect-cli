@@ -134,6 +134,27 @@ mod tests {
     }
 
     #[test]
+    fn typescript_queries_see_the_patched_constructs() {
+        let texts = |grammar: &str, src: &str| -> Vec<String> {
+            let Value::List(ms) = run(grammar, r#"[(export_statement source: (string) @s) (call_expression function: (import) arguments: (arguments (string) @s))]"#, src)
+            else {
+                panic!()
+            };
+            ms.iter()
+                .map(|m| {
+                    let Some(Value::Map(caps)) = m.get("captures") else { panic!() };
+                    let Value::List(nodes) = &caps[0].1 else { panic!() };
+                    nodes[0].get("text").unwrap().as_str().unwrap().to_owned()
+                })
+                .collect()
+        };
+        for grammar in ["typescript", "tsx"] {
+            let src = "export type * from 'a'\nexport type * as B from 'b'\nx<typeof import('c')>()\nx<import('d').T>()\n";
+            assert_eq!(texts(grammar, src), vec!["'a'", "'b'", "'c'", "'d'"], "{grammar}");
+        }
+    }
+
+    #[test]
     fn bad_grammars_and_queries_are_refused() {
         let err = |args: [&str; 2]| AstKind.compile(&args.map(str::to_owned)).err().unwrap();
         assert!(err(["cobol", "(x)"]).contains("no grammar"));

@@ -5,7 +5,9 @@
 //! part of the extension API: an extraction over a grammar is cached under it,
 //! so an upgrade invalidates every cached result, and one that changes node
 //! types needs a new API version. Versions follow aspect-gazelle's
-//! tree-sitter module where it pins the grammar.
+//! tree-sitter module where it pins the grammar. A grammar the repository
+//! patches carries the patch's revision in its version, `+orion.N`: TypeScript
+//! and TSX, from `crates/tree-sitter-typescript-orion`.
 //!
 //! [`Source`] is a file's content as extractions see it: the bytes, and each
 //! grammar's tree, parsed on first use and shared by every extraction of the
@@ -67,8 +69,8 @@ pub const GRAMMARS: &[Grammar] = &[
     Grammar { id: "python", version: "0.25.0", language: || tree_sitter_python::LANGUAGE.into() },
     Grammar { id: "rust", version: "0.24.2", language: || tree_sitter_rust::LANGUAGE.into() },
     Grammar { id: "starlark", version: "1.3.0", language: || tree_sitter_starlark::LANGUAGE.into() },
-    Grammar { id: "tsx", version: "0.23.2", language: || tree_sitter_typescript::LANGUAGE_TSX.into() },
-    Grammar { id: "typescript", version: "0.23.2", language: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into() },
+    Grammar { id: "tsx", version: "0.23.2+orion.1", language: || tree_sitter_typescript_orion::LANGUAGE_TSX.into() },
+    Grammar { id: "typescript", version: "0.23.2+orion.1", language: || tree_sitter_typescript_orion::LANGUAGE_TYPESCRIPT.into() },
 ];
 
 /// The grammar named `id`.

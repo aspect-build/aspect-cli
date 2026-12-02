@@ -10,6 +10,7 @@ rust_library(
     ],
     deps = [
         "//crates/starlark-cst",
+        "//crates/tree-sitter-typescript-orion",
         "@crates//:bincode",
         "@crates//:blake3",
         "@crates//:oxc_allocator",
@@ -33,7 +34,6 @@ rust_library(
         "@crates//:tree-sitter-python",
         "@crates//:tree-sitter-rust",
         "@crates//:tree-sitter-starlark",
-        "@crates//:tree-sitter-typescript",
         "@crates//:yaml-rust",
     ],
 )

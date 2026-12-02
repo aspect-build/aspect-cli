@@ -510,13 +510,36 @@ with its directory.
   parser, because the JSON grammar rejects what aspect-gazelle accepts (trailing
   commas, common in `tsconfig.json`; whitespace inside a value that the strip deletes,
   so `[1 2]` reads as `[12]`; a stray `/`, which the strip drops).
-- Known gaps of the shared grammars, which AST queries inherit, as aspect-gazelle's
-  orion does today: `tree-sitter-typescript` 0.23.2 (the latest release, unchanged
-  upstream since) cannot parse an import type as a call's or an instantiation's type
-  argument (`x<typeof import("a")>()`, `x<import("a").T>()`; elsewhere, such as
-  `x<Array<typeof import("a")>>()` or a type annotation, it can), nor TypeScript 5's
-  `export type * from "a"` and `export type * as A from "a"`. Each leaves an `ERROR`
-  node in the tree. `js_module` is not affected, since it parses with oxc.
+- Patched grammars. `typescript` and `tsx` (`0.23.2+orion.1`) are tree-sitter-typescript
+  0.23.2, the latest release and unchanged upstream since, with a grammar patch, built
+  by `crates/tree-sitter-typescript-orion`. The release cannot parse two constructs
+  TypeScript accepts: an import type as a call's or an instantiation's type argument
+  (`x<typeof import("a")>()`, `x<import("a").T>()`; elsewhere, such as
+  `x<Array<typeof import("a")>>()` or a type annotation, it can), because a static
+  precedence picks the expression reading of `import(...)` before the type reading can
+  finish; and TypeScript 5's `export type * from "a"` and `export type * as A from
+  "a"`. For AST queries the release leaves an `ERROR` node there or, for some
+  multi-line type arguments, reads them as comparisons; `js_module` parses with oxc and
+  never depended on them.
+  - The repository holds the upstream inputs unchanged (each dialect's `grammar.json`
+    and `scanner.c`, `common/scanner.h`, the license) and the patch:
+    `patches/define-grammar.js.diff` (20 lines of `common/define-grammar.js`: the
+    precedences become parse-time conflicts, and `export type` takes `*` and
+    `* as`), the source of truth, and the `<dialect>-grammar.json.diff` it yields.
+  - The build script applies the `grammar.json` patches and generates both parsers
+    with the `tree-sitter-generate` crate matching the runtime (0.25.10, ABI 14), with
+    no Node and no committed `parser.c`, then compiles them with the scanners. Cargo
+    and Bazel cache the result, so the cost falls on clean builds: about 40 s of
+    generation for both dialects, with the generator optimized (a
+    `profile.dev.package` override and a `crate.annotation`) and its dependencies not.
+  - `check.sh` (development only; git, Node and tree-sitter CLI 0.24.4) checks that
+    the vendored files are v0.23.2's, that the JSON patches are what the grammar.js
+    diff generates, and that the generated parsers give the released parser's trees
+    (every node's kind, field, flags and byte range). Unpatched, they do on all 5,796
+    TypeScript and TSX files of the JS fixtures, the tier-2 repositories and a
+    `node_modules` of public packages. Patched, on all but 10, each containing one of
+    the two constructs where the release leaves an `ERROR` node; the patched parsers
+    add no error anywhere.
 - Grammars are pinned per API version. A grammar upgrade that changes node types needs
   a new API version. An extraction's cache key covers the versions of the grammars it
   parses with, so an upgrade invalidates its cached results.
@@ -524,7 +547,7 @@ with its directory.
   tree-sitter module where it has the grammar: `c` 0.24.2, `cpp` 0.23.4, `go` 0.25.0,
   `hcl` 1.2.0, `java` 0.23.5, `javascript` 0.25.0, `json` 0.24.8, `kotlin` (fwcd,
   commit `6b97885`), `python` 0.25.0, `rust` 0.24.2, `starlark` 1.3.0, `tsx` and
-  `typescript` 0.23.2, on the tree-sitter 0.25 runtime.
+  `typescript` 0.23.2 patched (see above), on the tree-sitter 0.25 runtime.
 - A file's extractions run over one `Source`, which parses it with a grammar the first
   time one asks for that grammar's tree; native extractors read the same tree
   (`source.tree(grammar)`). Results are cached by content, so a warm run parses nothing.
