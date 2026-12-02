@@ -401,3 +401,139 @@ lang = orion.language(
     let strict = run(&specs, &Options { strict: true, ..options(&root) });
     assert_eq!(strict.exit_code, 1);
 }
+
+const TWO_LANGUAGES: &str = r#"
+load("@orion//orion.axl", "orion")
+
+def _first(ctx):
+    for s in ctx.sources.src:
+        tag = s.extracted.tag
+        ctx.targets.add(
+            "first",
+            s.path.removesuffix(".src"),
+            attrs = {"srcs": [s.path]},
+            private = {"tag": tag[0].groups[0] if tag else "none", "_gazelle_imports": ["dep"]},
+        )
+
+def _second(ctx):
+    for r in ctx.other_gen:
+        ctx.targets.add("second", r.name + "_2", attrs = {"tag": r.private("tag")})
+
+first = orion.language(
+    name = "first",
+    api = 0,
+    kinds = [orion.kind(name = "first", loaded_from = "@r//:a.bzl", mergeable = ["srcs"])],
+    sources = {"src": orion.match.extensions(".src")},
+    extract = {"tag": orion.extract.regex("^tag: (\\w+)$", prefilter = "tag:")},
+    generate = _first,
+)
+
+second = orion.language(
+    name = "second",
+    api = 0,
+    kinds = [orion.kind(name = "second", loaded_from = "@r//:b.bzl", mergeable = ["tag"])],
+    generate = _second,
+)
+"#;
+
+fn two_languages() -> (tempfile::TempDir, Vec<LanguageSpec>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lang.axl"), TWO_LANGUAGES).unwrap();
+    let specs = orion_axl::load(&[ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: vec!["first".into(), "second".into()],
+    }])
+    .unwrap()
+    .languages
+    .into_iter()
+    .map(|l| l.spec)
+    .collect();
+    (dir, specs)
+}
+
+#[test]
+fn extraction_results_and_private_data_reach_later_callbacks_through_the_cache() {
+    let (_dir, specs) = two_languages();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("p/a.src", "tag: hello\n"), ("p/b.src", "untagged\n")]);
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = std::sync::Arc::new(orion_extract::Cache::open(cache_dir.path()));
+    let opts = Options {
+        extract_cache: Some(cache.clone()),
+        ..options(&root)
+    };
+    let out = run(&specs, &opts);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(root.join("p/BUILD.bazel")).unwrap(),
+        r#"load("@r//:a.bzl", "first")
+load("@r//:b.bzl", "second")
+
+first(
+    name = "a",
+    srcs = ["a.src"],
+)
+
+first(
+    name = "b",
+    srcs = ["b.src"],
+)
+
+second(
+    name = "a_2",
+    tag = "hello",
+)
+
+second(
+    name = "b_2",
+    tag = "none",
+)
+"#
+    );
+    assert_eq!(cache.take_counts().misses, 2);
+    assert!(cache_dir.path().join(orion_extract::cache::FILE_NAME).is_file());
+    let reopened = std::sync::Arc::new(orion_extract::Cache::open(cache_dir.path()));
+    let again = run(&specs, &Options { extract_cache: Some(reopened.clone()), mode: Mode::Diff, ..options(&root) });
+    assert_eq!((again.exit_code, again.stdout.len()), (0, 0), "{}", again.stderr);
+    assert_eq!(reopened.take_counts().hits, 2);
+}
+
+#[test]
+fn generate_rules_renders_each_directory_with_a_build_want() {
+    let (_dir, specs) = two_languages();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("p/a.src", "tag: t\n"),
+            ("p/BUILD.want", ""),
+            ("q/b.src", ""),
+        ],
+    );
+    let (rendered, out) = orion_core::run::generate_rules(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(rendered.keys().collect::<Vec<_>>(), vec!["p"]);
+    assert_eq!(
+        String::from_utf8(rendered["p"].clone()).unwrap(),
+        r#"load("@r//:a.bzl", "first")
+load("@r//:b.bzl", "second")
+
+first(
+    name = "a",
+    srcs = ["a.src"],
+    _gazelle_imports = ["dep"],
+)
+
+second(
+    name = "a_2",
+    tag = "t",
+)
+"#
+    );
+    assert!(!root.join("p/BUILD.bazel").exists(), "nothing is written");
+}

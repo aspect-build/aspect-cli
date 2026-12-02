@@ -132,6 +132,15 @@ pub struct Cache {
     counts: Mutex<Counts>,
 }
 
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cache")
+            .field("dir", &self.dir)
+            .field("results", &self.len())
+            .finish()
+    }
+}
+
 fn today() -> u32 {
     (SystemTime::now()
         .duration_since(UNIX_EPOCH)

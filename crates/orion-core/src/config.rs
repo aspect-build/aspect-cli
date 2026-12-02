@@ -127,6 +127,16 @@ pub struct Options {
     /// The buildtools commit whose parser and formatter BUILD files go
     /// through.
     pub buildtools: starlark_cst::Buildtools,
+    /// Directive values the run starts from at the repository root, as
+    /// `(directive, value)`, for the languages that declare the directive:
+    /// what a reference generator's language flags set, such as Gazelle's
+    /// `-proto`. They seed `ctx.config` before the root's own directives
+    /// apply, but are not in any `ctx.directives`.
+    pub flag_directives: Vec<(String, String)>,
+    /// The extraction cache; a run without one uses a fresh in-memory cache.
+    /// A cache passed to several runs serves them all, and one opened on a
+    /// directory is saved there when a run that changed it ends.
+    pub extract_cache: Option<Arc<orion_extract::Cache>>,
 }
 
 impl Default for Options {
@@ -149,6 +159,8 @@ impl Default for Options {
             log_prefix: "orion: ".to_owned(),
             jobs: 0,
             buildtools: starlark_cst::Buildtools::default(),
+            flag_directives: Vec::new(),
+            extract_cache: None,
         }
     }
 }

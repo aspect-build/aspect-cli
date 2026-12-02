@@ -1,5 +1,5 @@
 //! The plain-data values of the `orion` namespace: rule kinds, directive
-//! schemas, source matchers, extractor records, and the import, symbol and
+//! schemas, source matchers, extraction specs, and the import, symbol and
 //! index records callbacks build and return.
 //!
 //! Each type is both the Starlark value an extension holds and the Rust value
@@ -110,53 +110,13 @@ starlark_simple_value!(SourceMatcher);
 #[starlark_value(type = "orion.Matcher")]
 impl<'v> StarlarkValue<'v> for SourceMatcher {}
 
-/// The native extractors, whose result schemas are part of the API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, Allocative)]
-pub enum NativeExtractor {
-    #[display("go_file")]
-    GoFile,
-    #[display("c_preprocess")]
-    CPreprocess,
-    #[display("js_module")]
-    JsModule,
-    #[display("proto_file")]
-    ProtoFile,
-    #[display("python_module")]
-    PythonModule,
-    #[display("starlark_loads")]
-    StarlarkLoads,
-}
-
-/// What an extraction runs over a file's content.
-#[derive(Debug, Clone, PartialEq, Eq, Display, Allocative)]
-pub enum Extractor {
-    #[display("{_0}")]
-    Native(NativeExtractor),
-    #[display("tree_sitter")]
-    TreeSitter { grammar: String, query: String },
-    #[display("regex")]
-    Regex { pattern: String },
-    #[display("json")]
-    Json { query: String },
-    #[display("yaml")]
-    Yaml { query: String },
-    #[display("toml")]
-    Toml { query: String },
-    #[display("raw")]
-    Raw,
-}
-
-/// One extraction a language asks for: `orion.extract.*`. A record only; the
-/// extraction engine runs it.
+/// One extraction a language asks for: `orion.extract.*`, validated against
+/// the extraction registry when it is built. The core compiles and runs it.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.extract.{extractor}()")]
+#[display("orion.extract.{}()", spec.kind)]
 pub struct ExtractSpec {
-    pub extractor: Extractor,
-    /// Glob a file's path must match for the extraction to run on it.
-    pub filter: Option<String>,
-    /// Text a file must contain for a query to run on it, checked first because
-    /// it is cheap. Native extractors take none.
-    pub prefilter: Option<String>,
+    #[allocative(skip)]
+    pub spec: orion_extract::Spec,
 }
 
 starlark_simple_value!(ExtractSpec);
@@ -309,12 +269,16 @@ starlark_simple_value!(Indexed);
 #[starlark_value(type = "orion.Indexed")]
 impl<'v> StarlarkValue<'v> for Indexed {}
 
-/// One provider a `find` callback reports: `orion.FindResult(label, embeds)`.
+/// One provider of an import: what a `find` callback reports,
+/// `orion.FindResult(label, embeds)`, and what `ctx.find` returns.
 #[derive(Debug, Clone, PartialEq, Eq, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("orion.FindResult({label:?})")]
 pub struct FindResult {
     pub label: String,
     pub embeds: Vec<String>,
+    /// Whether the provider is the rule being resolved, or embeds it. Set by
+    /// `ctx.find`; False in what a `find` callback builds.
+    pub self_import: bool,
 }
 
 starlark_simple_value!(FindResult);
@@ -327,11 +291,12 @@ impl<'v> StarlarkValue<'v> for FindResult {
             "embeds" => {
                 Some(heap.alloc(self.embeds.iter().map(String::as_str).collect::<Vec<_>>()))
             }
+            "self_import" => Some(Value::new_bool(self.self_import)),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["label".to_owned(), "embeds".to_owned()]
+        vec!["label".to_owned(), "embeds".to_owned(), "self_import".to_owned()]
     }
 }

@@ -84,6 +84,9 @@ pub struct Private {
     /// Attributes holding `orion.Import` placeholders, set when the rule is
     /// resolved.
     pub pending: Vec<(String, AttrValue)>,
+    /// The private data its language generated it with, which other
+    /// languages and its `resolve` read and the BUILD file never shows.
+    pub data: Vec<(String, AttrValue)>,
 }
 
 /// An entry of a rule's call arguments in their original order.

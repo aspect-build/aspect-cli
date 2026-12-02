@@ -3,21 +3,30 @@
 //!
 //! - `configure(ctx)` runs once per directory, parents first. It reads
 //!   `ctx.rel`, `ctx.config`, `ctx.directives` (this directory's directives
-//!   that the language declares, each with `.key` and `.value`, in file order)
-//!   and `ctx.build_file`, and writes `ctx.data`, which starts as the parent
-//!   directory's. What `ctx.data` holds when the callback returns is what the
-//!   directory's other callbacks and its subdirectories see.
+//!   that the language declares, each with `.key` and `.value`, in file order),
+//!   `ctx.build_file` and `ctx.should_fix` (whether destructive fixes are
+//!   allowed), and writes `ctx.data`, which starts as the parent directory's.
+//!   What `ctx.data` holds when the callback returns is what the directory's
+//!   other callbacks and its subdirectories see.
 //! - `imports(ctx, rule)` reports how other rules may import `rule`, a rule of
 //!   one of the language's kinds, with an `orion.Indexed`, or None when it
 //!   cannot be imported.
 //! - `resolve(ctx, rule)` sets the resolve attributes of a generated rule with
 //!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate`
-//!   gave it, `orion.Import` placeholders included.
+//!   gave it, `orion.Import` placeholders included, and its private data.
+//!
+//! The `imports` and `resolve` ctx has `ctx.rel`, `ctx.config`, `ctx.data`
+//! and `ctx.label` (the rule's label), and the methods `ctx.override`,
+//! `ctx.relative` and, in `resolve`, `ctx.find`; every ctx has
+//! `ctx.apparent_name`. The methods ask the core (see [`crate::host`]).
 
 use std::sync::{Arc, Mutex};
 
 use allocative::Allocative;
 use derive_more::Display;
+use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
+use starlark::starlark_module;
+use starlark::values::none::NoneOr;
 use starlark::values::structs::AllocStruct;
 use starlark::values::{
     Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, Value, ValueLike, starlark_value,
@@ -26,8 +35,9 @@ use starlark::values::{
 use crate::generate::{
     AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_struct, dict_entries,
 };
+use crate::host::HostRef;
 use crate::language::{Hook, LanguageSpec};
-use crate::values::Indexed;
+use crate::values::{FindResult, Indexed};
 use crate::view::{BuildFileView, Rule, RuleView};
 
 /// The input of one `configure` call.
@@ -41,6 +51,9 @@ pub struct ConfigureRequest {
     /// The parent directory's `ctx.data`.
     pub data: Vec<(String, AttrValue)>,
     pub build_file: Option<Arc<BuildFileView>>,
+    /// Whether the run allows destructive fixes, `ctx.should_fix`.
+    pub should_fix: bool,
+    pub host: HostRef,
 }
 
 /// What a `configure` call left in `ctx.data`, and what it printed.
@@ -58,6 +71,9 @@ pub struct RuleRequest {
     pub config: Vec<(String, AttrValue)>,
     pub data: Vec<(String, AttrValue)>,
     pub rule: Arc<RuleView>,
+    /// The rule's label, absolute, `ctx.label`.
+    pub label: String,
+    pub host: HostRef,
 }
 
 /// What an `imports` call reported.
@@ -84,6 +100,10 @@ pub struct ConfigureContext<'v> {
     directives: Value<'v>,
     data: Value<'v>,
     build_file: Value<'v>,
+    should_fix: bool,
+    #[trace(static)]
+    #[allocative(skip)]
+    host: HostRef,
 }
 
 #[starlark_value(type = "orion.ConfigureContext")]
@@ -95,14 +115,32 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
             "directives" => Some(self.directives),
             "data" => Some(self.data),
             "build_file" => Some(self.build_file),
+            "should_fix" => Some(Value::new_bool(self.should_fix)),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["rel", "config", "directives", "data", "build_file"]
+        ["rel", "config", "directives", "data", "build_file", "should_fix"]
             .map(str::to_owned)
             .to_vec()
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_configure_context", configure_context_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn configure_context_methods(registry: &mut MethodsBuilder) {
+    /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
+    /// it does not depend on it.
+    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+        let this = this
+            .downcast_ref::<ConfigureContext>()
+            .expect("orion.ConfigureContext methods are called on one");
+        Ok(this.host.0.apparent_name(module))
     }
 }
 
@@ -113,6 +151,10 @@ pub struct RuleContext<'v> {
     rel: Value<'v>,
     config: Value<'v>,
     data: Value<'v>,
+    label: Value<'v>,
+    #[trace(static)]
+    #[allocative(skip)]
+    host: HostRef,
 }
 
 #[starlark_value(type = "orion.RuleContext")]
@@ -122,12 +164,73 @@ impl<'v> StarlarkValue<'v> for RuleContext<'v> {
             "rel" => Some(self.rel),
             "config" => Some(self.config),
             "data" => Some(self.data),
+            "label" => Some(self.label),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["rel", "config", "data"].map(str::to_owned).to_vec()
+        ["rel", "config", "data", "label"].map(str::to_owned).to_vec()
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_rule_context", rule_context_methods);
+        Some(RES.methods())
+    }
+}
+
+impl<'v> RuleContext<'v> {
+    fn of(value: Value<'v>) -> &'v RuleContext<'v> {
+        value
+            .downcast_ref::<RuleContext>()
+            .expect("orion.RuleContext methods are called on one")
+    }
+}
+
+#[starlark_module]
+fn rule_context_methods(registry: &mut MethodsBuilder) {
+    /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
+    /// it does not depend on it.
+    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+        Ok(RuleContext::of(this).host.0.apparent_name(module))
+    }
+
+    /// The label, absolute, that a `resolve` or `resolve_regexp` directive in
+    /// effect gives import `imp` of language `lang` from this language's
+    /// rules, or None.
+    fn r#override<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] lang: &str,
+        #[starlark(require = pos)] imp: &str,
+    ) -> anyhow::Result<NoneOr<String>> {
+        let found = RuleContext::of(this).host.0.override_label(lang, imp).map_err(anyhow::Error::msg)?;
+        Ok(NoneOr::from_option(found))
+    }
+
+    /// The indexed rules of this language that provide import `imp` of
+    /// language `lang`, as `orion.FindResult`s with absolute labels, in index
+    /// order. A result whose `self_import` is True is the rule being
+    /// resolved, or one embedding it.
+    fn find<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] lang: &str,
+        #[starlark(require = pos)] imp: &str,
+    ) -> anyhow::Result<Vec<FindResult>> {
+        let found = RuleContext::of(this).host.0.find(lang, imp).map_err(anyhow::Error::msg)?;
+        Ok(found
+            .into_iter()
+            .map(|f| FindResult {
+                label: f.label,
+                embeds: f.embeds,
+                self_import: f.self_import,
+            })
+            .collect())
+    }
+
+    /// `label` as written in the rule's package: relative to its repository
+    /// and, within the package, just `:name`.
+    fn relative<'v>(this: Value<'v>, #[starlark(require = pos)] label: &str) -> anyhow::Result<String> {
+        RuleContext::of(this).host.0.relative(label).map_err(anyhow::Error::msg)
     }
 }
 
@@ -165,6 +268,8 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             directives,
             data,
             build_file: alloc_build_file(heap, &request.build_file),
+            should_fix: request.should_fix,
+            host: request.host.clone(),
         });
         let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
         let prints = self.prints.take();
@@ -283,5 +388,7 @@ fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest) -> Value<'v> {
         rel: heap.alloc(request.rel.as_str()),
         config: alloc_struct(heap, &request.config),
         data: alloc_dict(heap, &request.data),
+        label: heap.alloc(request.label.as_str()),
+        host: request.host.clone(),
     })
 }

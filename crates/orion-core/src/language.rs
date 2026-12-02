@@ -1,6 +1,7 @@
 //! The languages of a run, as the core uses them: each extension's
-//! [`LanguageSpec`] with its kinds as [`KindInfo`]s, the kind tables merging
-//! and indexing look rules up in, and the `.bzl` loads the kinds need.
+//! [`LanguageSpec`] with its kinds as [`KindInfo`]s and its extractions
+//! compiled, the kind tables merging and indexing look rules up in, and the
+//! `.bzl` loads the kinds need.
 //!
 //! A kind is loaded from its `loaded_from` file, with the module name in the
 //! label mapped to the apparent name `MODULE.bazel` gives it (or, without one,
@@ -14,6 +15,7 @@ use std::sync::Arc;
 
 use orion_axl::LanguageSpec;
 use orion_axl::values::KindSpec;
+use orion_extract::{Compiled, Registry};
 
 use crate::config::{Config, MappedKind};
 use crate::directive::{Directive, Prefix};
@@ -27,6 +29,8 @@ pub struct Language {
     pub spec: LanguageSpec,
     /// Its kinds, in declaration order.
     pub kinds: Vec<Arc<KindInfo>>,
+    /// Its extractions by key, compiled, in declaration order.
+    pub extract: Vec<(String, Arc<Compiled>)>,
 }
 
 /// The languages of a run and the tables built from their kinds.
@@ -90,9 +94,20 @@ impl Languages {
                 out.builtins.insert(k.name.clone(), i);
                 kinds.push(info);
             }
+            let extract = spec
+                .extract
+                .iter()
+                .map(|(key, e)| {
+                    let compiled = Registry::builtin()
+                        .compile(&e.spec)
+                        .map_err(|err| anyhow::anyhow!("language `{}`: extract `{key}`: {err}", spec.name))?;
+                    Ok((key.clone(), Arc::new(compiled)))
+                })
+                .collect::<anyhow::Result<_>>()?;
             out.langs.push(Language {
                 spec: spec.clone(),
                 kinds,
+                extract,
             });
         }
         Ok(out)

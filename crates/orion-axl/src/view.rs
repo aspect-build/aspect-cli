@@ -11,9 +11,16 @@
 //! generated rule is copied into the BUILD file unchanged, comments included,
 //! as Gazelle does when an extension copies an attribute of an existing rule.
 //!
+//! A generated rule's view also carries its private data, which
+//! `rule.private(key)` reads and which never reaches the BUILD file. A BUILD
+//! file's view lists its `load` statements as `loads`, each with `name` and
+//! `symbols`.
+//!
 //! Views are shared through [`Arc`]s, so building a ctx copies no rule data.
 //! The one editable view is the rule a `resolve` callback gets, whose
-//! `set_attr` calls are collected for the core.
+//! `set_attr` calls are collected for the core. [`alloc_extracted`] turns an
+//! extraction result into Starlark: a record into a struct, a map into a
+//! dict.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +31,7 @@ use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::dict::AllocDict;
 use starlark::values::none::NoneType;
+use starlark::values::structs::AllocStruct;
 use starlark::values::{
     Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Value, ValueLike, starlark_value,
 };
@@ -86,12 +94,23 @@ pub struct RuleView {
     pub index: usize,
     /// Attributes in the order the core lists them.
     pub attrs: Vec<(String, AttrValue)>,
+    /// The private data the rule was generated with.
+    pub private: Vec<(String, AttrValue)>,
 }
 
 impl RuleView {
     fn get(&self, key: &str) -> Option<&AttrValue> {
         self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
+}
+
+/// A `load` statement of a BUILD file as a callback sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadView {
+    /// The file loaded, as written, such as `@rules_go//go:def.bzl`.
+    pub name: String,
+    /// The symbols it binds, in order.
+    pub symbols: Vec<String>,
 }
 
 /// A directory's BUILD file as a callback sees it.
@@ -104,6 +123,8 @@ pub struct BuildFileView {
     /// How many top-level statements the file has; with a rule's `index`, it
     /// places a generated rule with `ctx.targets.add(..., insert_at = ...)`.
     pub stmt_count: usize,
+    /// The `load` statements, in file order.
+    pub loads: Vec<LoadView>,
 }
 
 /// `ctx.build_file`.
@@ -119,6 +140,23 @@ impl<'v> StarlarkValue<'v> for BuildFile {
         match attr {
             "path" => Some(heap.alloc(self.0.path.as_str())),
             "stmt_count" => Some(heap.alloc(self.0.stmt_count as i64)),
+            "loads" => Some(
+                heap.alloc(
+                    self.0
+                        .loads
+                        .iter()
+                        .map(|l| {
+                            heap.alloc(AllocStruct([
+                                ("name", heap.alloc(l.name.as_str())),
+                                (
+                                    "symbols",
+                                    heap.alloc(l.symbols.iter().map(String::as_str).collect::<Vec<_>>()),
+                                ),
+                            ]))
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             "rules" => Some(
                 heap.alloc(
                     self.0
@@ -136,7 +174,7 @@ impl<'v> StarlarkValue<'v> for BuildFile {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["path", "rules", "stmt_count"].map(str::to_owned).to_vec()
+        ["path", "rules", "stmt_count", "loads"].map(str::to_owned).to_vec()
     }
 }
 
@@ -223,6 +261,20 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         })
     }
 
+    /// The private data `key` the rule was generated with, or `default`.
+    fn private<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos, default = NoneType)] default: Value<'v>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let this = Rule::of(this);
+        Ok(match this.view.private.iter().find(|(k, _)| k == key) {
+            Some((_, v)) => alloc_value(heap, v),
+            None => default,
+        })
+    }
+
     /// Set attribute `key` of the rule a `resolve` callback resolves.
     fn set_attr<'v>(
         this: Value<'v>,
@@ -277,6 +329,27 @@ pub fn alloc_value<'v>(heap: Heap<'v>, value: &AttrValue) -> Value<'v> {
             Some(plain) => alloc_value(heap, &plain),
             None => heap.alloc(e.clone()),
         },
+    }
+}
+
+/// An extraction result as a Starlark value on `heap`.
+pub fn alloc_extracted<'v>(heap: Heap<'v>, value: &orion_extract::Value) -> Value<'v> {
+    use orion_extract::Value as V;
+    match value {
+        V::None => Value::new_none(),
+        V::Bool(b) => Value::new_bool(*b),
+        V::Int(i) => heap.alloc(*i),
+        V::String(s) => heap.alloc(s.as_str()),
+        V::List(items) => heap.alloc(items.iter().map(|v| alloc_extracted(heap, v)).collect::<Vec<_>>()),
+        V::Record(fields) => heap.alloc(AllocStruct(
+            fields.iter().map(|(k, v)| (k.as_str(), alloc_extracted(heap, v))),
+        )),
+        V::Map(entries) => heap.alloc(AllocDict(
+            entries
+                .iter()
+                .map(|(k, v)| (k.as_str(), alloc_extracted(heap, v)))
+                .collect::<Vec<_>>(),
+        )),
     }
 }
 

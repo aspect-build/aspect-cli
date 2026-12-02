@@ -3,7 +3,7 @@
 
 use super::{Fixture, language_file};
 use crate::language::Hook;
-use crate::values::{DirectiveSpec, DirectiveType, Extractor, KindSpec, NativeExtractor, SourceMatcher};
+use crate::values::{DirectiveSpec, DirectiveType, KindSpec, SourceMatcher};
 
 #[test]
 fn a_full_language_round_trips_into_its_spec() {
@@ -20,7 +20,7 @@ fn a_full_language_round_trips_into_its_spec() {
         "go_generate_proto": orion.directive.bool(default = True),
     },
     sources = {"go": orion.match.extensions(".go"), "mod": orion.match.files("go.mod"), "s": orion.match.globs("**/*.s")},
-    extract = {"info": orion.extract.go_file(filter = "*.go"), "pkg": orion.extract.json(".name", prefilter = "name")},
+    extract = {"info": orion.extract.proto_file(filter = "*.proto"), "pkg": orion.extract.regex("^name: (.*)$", prefilter = "name")},
     configure = _cb, generate = _cb, resolve = _cb, on_finish = _cb,"#,
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
@@ -74,17 +74,23 @@ fn a_full_language_round_trips_into_its_spec() {
         ]
     );
     assert_eq!(
-        spec.extract[0].1.extractor,
-        Extractor::Native(NativeExtractor::GoFile)
-    );
-    assert_eq!(spec.extract[0].1.filter.as_deref(), Some("*.go"));
-    assert_eq!(
-        spec.extract[1].1.extractor,
-        Extractor::Json {
-            query: ".name".into()
+        spec.extract[0].1.spec,
+        orion_extract::Spec {
+            kind: "proto_file".into(),
+            args: vec![],
+            filter: Some("*.proto".into()),
+            prefilter: None,
         }
     );
-    assert_eq!(spec.extract[1].1.prefilter.as_deref(), Some("name"));
+    assert_eq!(
+        spec.extract[1].1.spec,
+        orion_extract::Spec {
+            kind: "regex".into(),
+            args: vec!["^name: (.*)$".into()],
+            filter: None,
+            prefilter: Some("name".into()),
+        }
+    );
     assert_eq!(
         spec.hooks().collect::<Vec<_>>(),
         vec![
@@ -152,6 +158,26 @@ fn constructors_refuse_invalid_arguments() {
             "",
             r#"api = 0, extract = {"q": orion.extract.regex("")}"#,
             "the query is empty",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.regex("(")}"#,
+            "orion.extract.regex: regex parse error",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.json(".a")}"#,
+            "orion.extract.json is not available in this Aspect CLI",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.go_file()}"#,
+            "orion.extract.go_file is not available in this Aspect CLI",
+        ),
+        (
+            "",
+            r#"api = 0, extract = {"q": orion.extract.raw(filter = "[")}"#,
+            "is not a valid glob",
         ),
         ("", r#"api = 0, generate = "not a function""#, "generate"),
         ("", r#"api = 0, kinds = ["go_library"]"#, "kinds"),

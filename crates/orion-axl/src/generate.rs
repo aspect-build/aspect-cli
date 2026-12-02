@@ -30,9 +30,15 @@
 //! copy whose changes are dropped), `ctx.files` (`regular`, `subdirs` and
 //! `generated` file names), `ctx.build_file` (an `orion.BuildFile`, or None
 //! when the directory has no BUILD file), `ctx.sources.<group>` (a list of
-//! sources, each with `.path`) and `ctx.targets` (`add` and `empty`). The
+//! sources, each with `.path` and `.extracted`, a struct of the language's
+//! extraction results by key, each None where the extraction did not run),
+//! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
+//! run generated and marked empty in this directory, as `orion.Rule`s with
+//! their private data), `ctx.targets` (`add` and `empty`), and the
+//! `ctx.apparent_name` and `ctx.match` methods (see [`crate::host`]). The
 //! other callbacks are in [`crate::hooks`].
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use allocative::Allocative;
@@ -51,10 +57,16 @@ use starlark::values::{
     starlark_value,
 };
 
+use crate::host::HostRef;
 use crate::language::{Hook, LanguageSpec};
 use crate::loader::Prints;
 use crate::values::{Import, Symbol};
-use crate::view::{BuildFile, BuildFileView, ExprValue, alloc_value};
+use crate::view::{BuildFile, BuildFileView, ExprValue, Rule, RuleView, alloc_extracted, alloc_value};
+
+/// A source file's extraction results, by the language's extract keys, in
+/// declaration order: `None` where the filter or prefilter left the file out
+/// or the extraction failed.
+pub type Extracted = Vec<(String, Option<Arc<orion_extract::Value>>)>;
 
 /// The input of one `generate` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,6 +84,15 @@ pub struct GenerateRequest {
     /// Source paths by group, for groups the language declares. A declared
     /// group missing here is an empty list in `ctx.sources`.
     pub sources: Vec<(String, Vec<String>)>,
+    /// Extraction results by source path. A source missing here has every
+    /// result None.
+    pub extracted: BTreeMap<String, Arc<Extracted>>,
+    /// Rules languages earlier in the run generated in this directory.
+    pub other_gen: Vec<Arc<RuleView>>,
+    /// Rules languages earlier in the run marked empty in this directory.
+    pub other_empty: Vec<Arc<RuleView>>,
+    /// What `ctx.apparent_name` and `ctx.match` ask.
+    pub host: HostRef,
 }
 
 /// The file names of a directory, `ctx.files`, each relative to it.
@@ -124,6 +145,10 @@ pub struct Target {
     /// The statement index to insert the rule at when it matches no existing
     /// rule, instead of the end of the file.
     pub insert_at: Option<usize>,
+    /// Private data, never written to the BUILD file: what the language's
+    /// own `resolve` and later languages' `generate` read with
+    /// `rule.private(key)`.
+    pub private: Vec<(String, AttrValue)>,
 }
 
 /// What one `generate` call emitted.
@@ -215,6 +240,17 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             kinds: language.kind_names(),
             emitted: emitted.clone(),
         });
+        let rules = |views: &[Arc<RuleView>]| {
+            heap.alloc(
+                views
+                    .iter()
+                    .map(|v| Rule {
+                        view: v.clone(),
+                        edits: None,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
         let ctx = heap.alloc_complex_no_freeze(GenerateContext {
             rel: heap.alloc(request.rel.as_str()),
             config: alloc_struct(heap, &request.config),
@@ -222,7 +258,11 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             files: alloc_files(heap, &request.files),
             build_file: alloc_build_file(heap, &request.build_file),
             sources: alloc_sources(heap, language, request),
+            other_gen: rules(&request.other_gen),
+            other_empty: rules(&request.other_empty),
             targets,
+            host: request.host.clone(),
+            view: request.build_file.clone(),
         });
         let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
         let prints = self.prints.take();
@@ -307,6 +347,7 @@ fn alloc_sources<'v>(
     language: &LanguageSpec,
     request: &GenerateRequest,
 ) -> Value<'v> {
+    let none: Arc<Extracted> = Arc::new(language.extract.iter().map(|(k, _)| (k.clone(), None)).collect());
     let groups = language.sources.iter().map(|(group, _)| {
         let paths = request
             .sources
@@ -317,7 +358,10 @@ fn alloc_sources<'v>(
         let list = heap.alloc(
             paths
                 .iter()
-                .map(|path| Source { path: path.clone() })
+                .map(|path| Source {
+                    path: path.clone(),
+                    extracted: request.extracted.get(path).cloned().unwrap_or_else(|| none.clone()),
+                })
                 .collect::<Vec<_>>(),
         );
         (group.as_str(), list)
@@ -335,7 +379,16 @@ pub struct GenerateContext<'v> {
     files: Value<'v>,
     build_file: Value<'v>,
     sources: Value<'v>,
+    other_gen: Value<'v>,
+    other_empty: Value<'v>,
     targets: Value<'v>,
+    #[trace(static)]
+    #[allocative(skip)]
+    host: HostRef,
+    /// The BUILD file `ctx.match` returns rules of.
+    #[trace(static)]
+    #[allocative(skip)]
+    view: Option<Arc<BuildFileView>>,
 }
 
 #[starlark_value(type = "orion.GenerateContext")]
@@ -348,6 +401,8 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
             "files" => Some(self.files),
             "build_file" => Some(self.build_file),
             "sources" => Some(self.sources),
+            "other_gen" => Some(self.other_gen),
+            "other_empty" => Some(self.other_empty),
             "targets" => Some(self.targets),
             _ => None,
         }
@@ -361,10 +416,63 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
             "files",
             "build_file",
             "sources",
+            "other_gen",
+            "other_empty",
             "targets",
         ]
         .map(str::to_owned)
         .to_vec()
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_generate_context", generate_context_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn generate_context_methods(registry: &mut MethodsBuilder) {
+    /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
+    /// it does not depend on it.
+    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+        Ok(GenerateContext::of(this).host.0.apparent_name(module))
+    }
+
+    /// The rule of `ctx.build_file` that a generated rule of `kind` named
+    /// `name` with `attrs` would merge into, as the merge matches rules: by
+    /// name and kind, then by the kind's `match_attrs`, then, for a
+    /// `match_any` kind, the one rule of the kind. None when there is no such
+    /// rule or the match is ambiguous.
+    fn r#match<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] kind: &str,
+        #[starlark(require = pos)] name: &str,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        attrs: UnpackDictEntries<String, Value<'v>>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let this = GenerateContext::of(this);
+        let attrs: Vec<(String, AttrValue)> = attrs
+            .entries
+            .into_iter()
+            .map(|(k, v)| Ok((k, attr_value(v)?)))
+            .collect::<anyhow::Result<_>>()?;
+        let found = this.host.0.match_rule(kind, name, &attrs).map_err(anyhow::Error::msg)?;
+        Ok(match (found, &this.view) {
+            (Some(i), Some(view)) if i < view.rules.len() => heap.alloc(Rule {
+                view: view.rules[i].clone(),
+                edits: None,
+            }),
+            _ => Value::new_none(),
+        })
+    }
+}
+
+impl<'v> GenerateContext<'v> {
+    fn of(value: Value<'v>) -> &'v GenerateContext<'v> {
+        value
+            .downcast_ref::<GenerateContext>()
+            .expect("orion.GenerateContext methods are called on one")
     }
 }
 
@@ -373,6 +481,8 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
 #[display("orion.Source({path:?})")]
 pub struct Source {
     path: String,
+    #[allocative(skip)]
+    extracted: Arc<Extracted>,
 }
 
 starlark_simple_value!(Source);
@@ -382,12 +492,18 @@ impl<'v> StarlarkValue<'v> for Source {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "path" => Some(heap.alloc(self.path.as_str())),
+            "extracted" => Some(heap.alloc(AllocStruct(self.extracted.iter().map(|(k, v)| {
+                (
+                    k.as_str(),
+                    v.as_ref().map_or(Value::new_none(), |v| alloc_extracted(heap, v)),
+                )
+            })))),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["path".to_owned()]
+        vec!["path".to_owned(), "extracted".to_owned()]
     }
 }
 
@@ -453,7 +569,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// string-keyed dicts, `orion.Import` placeholders and `orion.Expr`
     /// expressions; an attribute set to None is left out. `insert_at` places
     /// a rule that matches no existing rule before that statement of the
-    /// BUILD file rather than at its end.
+    /// BUILD file rather than at its end. `private` is data that travels with
+    /// the rule but never reaches the BUILD file: the language's `resolve`
+    /// and later languages' `generate` (through `ctx.other_gen`) read it with
+    /// `rule.private(key)`. Its values are those of attributes.
     fn add<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -464,18 +583,23 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             &'v Symbol,
         >,
         #[starlark(require = named, default = NoneOr::None)] insert_at: NoneOr<i32>,
+        #[starlark(require = named, default = UnpackDictEntries::default())]
+        private: UnpackDictEntries<String, Value<'v>>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check(kind, name)?;
-        let attrs = attrs
-            .entries
-            .into_iter()
-            .map(|(attr, value)| {
-                let converted = attr_value(value)
-                    .map_err(|e| anyhow::anyhow!("rule `{name}`, attribute `{attr}`: {e}"))?;
-                Ok((attr, converted))
-            })
-            .collect::<anyhow::Result<_>>()?;
+        let convert = |what: &str, entries: Vec<(String, Value<'v>)>| {
+            entries
+                .into_iter()
+                .map(|(key, value)| {
+                    let converted = attr_value(value)
+                        .map_err(|e| anyhow::anyhow!("rule `{name}`, {what} `{key}`: {e}"))?;
+                    Ok((key, converted))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+        };
+        let attrs = convert("attribute", attrs.entries)?;
+        let private = convert("private key", private.entries)?;
         this.emitted.lock().unwrap().targets.push(Target {
             kind: kind.to_owned(),
             name: name.to_owned(),
@@ -486,6 +610,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                 Some(i) if i >= 0 => Some(i as usize),
                 Some(i) => anyhow::bail!("rule `{name}`: insert_at must not be negative, got {i}"),
             },
+            private,
         });
         Ok(starlark::values::none::NoneType)
     }

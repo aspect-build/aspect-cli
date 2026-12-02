@@ -23,8 +23,8 @@ use crate::hooks::{ConfigureContext, RuleContext};
 use crate::view::{BuildFile, ExprValue, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::values::{
-    DirectiveSpec, DirectiveType, ExtractSpec, Extractor, FindResult, Import, ImportSpec, Indexed, KindSpec,
-    NativeExtractor, SourceMatcher, Symbol,
+    DirectiveSpec, DirectiveType, ExtractSpec, FindResult, Import, ImportSpec, Indexed, KindSpec,
+    SourceMatcher, Symbol,
 };
 
 /// Add the `orion` namespace to `globals`.
@@ -228,6 +228,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         Ok(FindResult {
             label,
             embeds: strings(embeds),
+            self_import: false,
         })
     }
 
@@ -339,33 +340,34 @@ fn match_members(builder: &mut GlobalsBuilder) {
     }
 }
 
-fn native(extractor: NativeExtractor, filter: NoneOr<String>) -> ExtractSpec {
-    ExtractSpec {
-        extractor: Extractor::Native(extractor),
-        filter: filter.into_option(),
-        prefilter: None,
-    }
-}
-
-/// A query extraction, refusing an empty query: `text` is the query or
-/// pattern inside `extractor`.
-fn query(
-    what: &str,
-    text: &str,
-    extractor: Extractor,
+/// An extraction of `kind` with `args`, checked against the registry so an
+/// unknown kind, a bad query or a bad filter fails where the extension
+/// declares it.
+fn extraction(
+    kind: &str,
+    args: Vec<String>,
     filter: NoneOr<String>,
     prefilter: NoneOr<String>,
 ) -> anyhow::Result<ExtractSpec> {
-    if text.is_empty() {
-        anyhow::bail!("orion.extract.{what}: the query is empty");
+    if args.iter().any(String::is_empty) {
+        anyhow::bail!("orion.extract.{kind}: the query is empty");
     }
-    Ok(ExtractSpec {
-        extractor,
+    let spec = orion_extract::Spec {
+        kind: kind.to_owned(),
+        args,
         filter: filter.into_option(),
         prefilter: prefilter.into_option(),
-    })
+    };
+    orion_extract::Registry::builtin()
+        .compile(&spec)
+        .map_err(anyhow::Error::msg)?;
+    Ok(ExtractSpec { spec })
 }
 
+/// Each constructor takes `filter`, a glob a file must match (its base name
+/// for a pattern without `/`, else its path relative to its package), and
+/// the query kinds take `prefilter`, text a file must contain. A kind this
+/// CLI's extraction registry does not have fails when the extension loads.
 #[starlark_module]
 fn extract_members(builder: &mut GlobalsBuilder) {
     /// Go's package clause, imports, build constraints, cgo directives and
@@ -373,42 +375,45 @@ fn extract_members(builder: &mut GlobalsBuilder) {
     fn go_file(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(native(NativeExtractor::GoFile, filter))
+        extraction("go_file", Vec::new(), filter, NoneOr::None)
     }
 
     /// C and C++ include directives and the `#if` tree.
     fn c_preprocess(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(native(NativeExtractor::CPreprocess, filter))
+        extraction("c_preprocess", Vec::new(), filter, NoneOr::None)
     }
 
     /// A JavaScript or TypeScript module's imports and exports.
     fn js_module(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(native(NativeExtractor::JsModule, filter))
+        extraction("js_module", Vec::new(), filter, NoneOr::None)
     }
 
-    /// A proto file's package, imports, options and services.
+    /// A proto file's package, imports, string options, and the services,
+    /// messages and enums it declares, as Gazelle reads them: a struct with
+    /// `package`, `imports` (sorted), `options` (each with `key` and
+    /// `value`), `has_services`, `services`, `messages` and `enums`.
     fn proto_file(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(native(NativeExtractor::ProtoFile, filter))
+        extraction("proto_file", Vec::new(), filter, NoneOr::None)
     }
 
     /// A Python module's imports, main detection and comment annotations.
     fn python_module(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(native(NativeExtractor::PythonModule, filter))
+        extraction("python_module", Vec::new(), filter, NoneOr::None)
     }
 
     /// A Starlark file's load statements.
     fn starlark_loads(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(native(NativeExtractor::StarlarkLoads, filter))
+        extraction("starlark_loads", Vec::new(), filter, NoneOr::None)
     }
 
     /// The captures of a tree-sitter `query` over files parsed with `grammar`.
@@ -418,34 +423,18 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        if grammar.is_empty() {
-            anyhow::bail!("orion.extract.tree_sitter: the grammar is empty");
-        }
-        query(
-            "tree_sitter",
-            &query_text.clone(),
-            Extractor::TreeSitter {
-                grammar,
-                query: query_text,
-            },
-            filter,
-            prefilter,
-        )
+        extraction("tree_sitter", vec![grammar, query_text], filter, prefilter)
     }
 
-    /// The matches of a regular expression.
+    /// Every match of a regular expression (Rust `regex` syntax, `^` and `$`
+    /// at line boundaries), each a struct with `text`, `groups` (None for a
+    /// group that did not take part) and `named` (a dict of named groups).
     fn regex(
         #[starlark(require = pos)] pattern: String,
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        query(
-            "regex",
-            &pattern.clone(),
-            Extractor::Regex { pattern },
-            filter,
-            prefilter,
-        )
+        extraction("regex", vec![pattern], filter, prefilter)
     }
 
     /// The results of a jq query over a JSON file.
@@ -454,13 +443,7 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        query(
-            "json",
-            &query_text.clone(),
-            Extractor::Json { query: query_text },
-            filter,
-            prefilter,
-        )
+        extraction("json", vec![query_text], filter, prefilter)
     }
 
     /// The results of a yq query over a YAML file.
@@ -469,13 +452,7 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        query(
-            "yaml",
-            &query_text.clone(),
-            Extractor::Yaml { query: query_text },
-            filter,
-            prefilter,
-        )
+        extraction("yaml", vec![query_text], filter, prefilter)
     }
 
     /// The results of a yq query over a TOML file.
@@ -484,23 +461,14 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        query(
-            "toml",
-            &query_text.clone(),
-            Extractor::Toml { query: query_text },
-            filter,
-            prefilter,
-        )
+        extraction("toml", vec![query_text], filter, prefilter)
     }
 
-    /// A file's whole content.
+    /// A file's whole content, as a string.
     fn raw(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] prefilter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {
-        Ok(ExtractSpec {
-            extractor: Extractor::Raw,
-            filter: filter.into_option(),
-            prefilter: None,
-        })
+        extraction("raw", Vec::new(), filter, prefilter)
     }
 }

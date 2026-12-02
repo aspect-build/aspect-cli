@@ -8,6 +8,7 @@ rust_library(
         "//crates/orion-core:__pkg__",
     ],
     deps = [
+        "//crates/orion-extract",
         "//crates/starlark-cst",
         "@crates//:allocative",
         "@crates//:anyhow",
