@@ -1329,8 +1329,9 @@ per-directory configuration, generated copies).
 
 How the core uses threads follows from those measurements: a stage of n jobs runs on
 at most n / 16 threads (`pool::threads_for`), the directory listing adds threads as
-its queue grows, and the default worker count is the performance cores. Sources are
-extracted when a callback reads them, so a file no callback reads is never parsed.
+its queue grows, the default worker count is the performance cores, at most eight,
+and each directory gets a worker of its own, whose heap frees when it ends. Sources
+are extracted when a callback reads them, so a file no callback reads is never parsed.
 
 ## The agent loop
 

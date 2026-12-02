@@ -122,7 +122,7 @@ pub struct Options {
     pub remove_noop_keep_comments: bool,
     /// What every logged message starts with.
     pub log_prefix: String,
-    /// Worker threads; 0 for the available parallelism.
+    /// Worker threads; 0 for the performance cores, at most eight.
     pub jobs: usize,
     /// The formatting profile whose parser and formatter BUILD files go
     /// through.

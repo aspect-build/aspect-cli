@@ -335,14 +335,20 @@ impl Prefetch {
 }
 
 /// The worker threads `options` ask for: `jobs`, or with 0 the machine's
-/// performance cores ([`performance_cores`]).
+/// performance cores ([`performance_cores`]), at most [`DEFAULT_THREADS`].
 fn threads(options: &Options) -> usize {
     if options.jobs == 0 {
-        performance_cores()
+        performance_cores().min(DEFAULT_THREADS)
     } else {
         options.jobs
     }
 }
+
+/// The most worker threads a run starts by default. Past eight, a thread
+/// adds its worker heap and allocator pages to the peak memory but no speed:
+/// on an M3 Max cockroach ran in 0.61 s on 8 threads and 0.65 s on 12, with
+/// a peak RSS of 384 MB against 426 MB; on 4 it took 0.77 s.
+pub const DEFAULT_THREADS: usize = 8;
 
 /// The cores a run's threads use by default: the available parallelism,
 /// less, on a Mac with efficiency cores, those cores. A thread on an
