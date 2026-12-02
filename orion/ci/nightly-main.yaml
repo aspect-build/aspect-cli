@@ -1,0 +1,40 @@
+name: Orion nightly
+# The Orion nightly, which runs on the orion branch's own scripts. GitHub runs
+# `schedule` triggers only from workflow files on the default branch, so this
+# file lives on main and checks out orion: every tier-2 repository including
+# the large and held-out ones, and the full formatter sets (orion/nightly.sh).
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: orion
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: orion
+          save-if: false
+      - uses: ./.github/actions/cargo-patch-crate
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.24.12"
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/aspect/orion-corpus
+          key: orion-corpus-all-${{ hashFiles('orion/parity/repos.json') }}
+          restore-keys: orion-corpus-all-
+      - name: Orion nightly
+        run: orion/nightly.sh
