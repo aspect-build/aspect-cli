@@ -3,8 +3,8 @@ file index with content ids, and argument batching.
 
 The parsers run on hand-written `-z` output. `git_files.index` runs against
 scratch repositories whose index is built with plumbing commands, so no commit
-(and no git identity) is needed; a `git` wrapper on PATH changes the work tree
-and index between the git commands it runs.
+(and no git identity) is needed; a `git` wrapper on PATH counts the git
+commands `git_files.index` runs and changes the work tree between them.
 
 Run with: aspect dev test-git-files
 """
@@ -152,8 +152,10 @@ def _restore_env(ctx, saved):
         else:
             ctx.std.env.set_var(k, v)
 
-# Keeps the developer's git config out of `--exclude-standard`.
-_GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+# Keeps the developer's git config out, and with it the global excludes and
+# attributes files git reads from `$XDG_CONFIG_HOME/git` (else
+# `~/.config/git`) even with no config naming them.
+_GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": "/dev/null"}
 
 def _scratch_repo(ctx):
     """A fresh repository; returns `(tmp, root)`, `root` as git spells it."""
@@ -267,8 +269,8 @@ def _test_index(ctx):
     ctx.std.fs.remove_dir_all(tmp)
     _restore_env(ctx, saved_env)
 
-# Runs `<hooks>/<subcommand>.<n>`, from git's working directory, before the
-# nth run of that git subcommand.
+# Counts each git subcommand's runs in `<hooks>/<subcommand>.count`, and runs
+# `<hooks>/<subcommand>.<n>`, from git's working directory, before the nth.
 _GIT_WRAPPER = """#!/bin/sh
 count="%s/$1.count"
 n=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 ))
@@ -278,22 +280,18 @@ PATH="%s" exec git "$@"
 """
 
 def _test_index_races(ctx):
-    """Work-tree and index changes that land between the git commands
-    `git_files.index` runs, injected through a `git` wrapper on PATH."""
+    """A file deleted between `git_files.index`'s lstat check and its
+    `hash-object` run, injected through a `git` wrapper on PATH. The
+    wrapper's counts also pin the listing to one `ls-files` run, the single
+    index read each index oid and its stat check come from."""
     saved_env = _set_env(ctx, _GIT_ENV)
     tmp, root = _scratch_repo(ctx)
-    for name in ["raced.bzl", "vanishing.bzl", "kept.bzl"]:
+    for name in ["tracked.bzl", "vanishing.bzl", "kept.bzl"]:
         ctx.std.fs.write(root + "/" + name, "before\n")
-    _git(ctx, root, ["add", "--", "raced.bzl"])
+    _git(ctx, root, ["add", "--", "tracked.bzl"])
 
-    # The index is rewritten after the first `ls-files`, as a checkout or
-    # `git add` racing the listing would: an index oid read before it must
-    # not be vouched for by a stat check made after it.
     hooks = ctx.std.fs.mkdtemp(prefix = "aspect-git-files-hooks")
     ctx.std.fs.create_dir_all(hooks + "/bin")
-    ctx.std.fs.write(hooks + "/ls-files.2", "echo after > raced.bzl && git add -- raced.bzl\n")
-
-    # An untracked file removed after its lstat check, before it is hashed.
     ctx.std.fs.write(hooks + "/hash-object.1", "rm -- vanishing.bzl\n")
 
     path = ctx.std.env.var("PATH")
@@ -305,9 +303,11 @@ def _test_index_races(ctx):
 
     if got == None:
         fail("git_files.index returned None")
-    _eq("vanished file left out", [f.path for f in got], ["kept.bzl", "raced.bzl"])
+    _eq("vanished file left out", [f.path for f in got], ["kept.bzl", "tracked.bzl"])
     for f in got:
         _eq("oid of " + f.path, f.oid, _oid(ctx, root, f.path))
+    _eq("one listing run", ctx.std.fs.read_to_string(hooks + "/ls-files.count").strip(), "1")
+    _eq("one hash retry", ctx.std.fs.read_to_string(hooks + "/hash-object.count").strip(), "2")
 
     ctx.std.fs.remove_dir_all(hooks)
     ctx.std.fs.remove_dir_all(tmp)
