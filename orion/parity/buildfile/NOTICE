@@ -8,6 +8,9 @@ buildtools/testdata/
   2eb4fccefb52eeea5cbae46bd145afc0dc625ad5, unmodified, with buildtools' own
   goldens. Copyright Google LLC, Apache License 2.0 (buildtools/LICENSE).
 
+buildtools/testdata-eaa4d125b423/
+  The same at commit eaa4d125b4237660202c4c4624863e0de67a4d44, unmodified.
+
 corpus/
   Real Starlark files, each stored as <path>.in, with <path>.golden when
   build.Format changes it. import.py imports the full set from the sources

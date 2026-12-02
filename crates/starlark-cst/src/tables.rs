@@ -1,5 +1,5 @@
-//! LALR(1) tables of buildtools' Starlark grammar (`build/parse.y`), as goyacc
-//! generated them in `build/parse.y.go` at the pinned buildtools commit. The
+//! LALR(1) tables of buildtools' Starlark grammar (`build/parse.y`) at buildtools
+//! 2eb4fccefb52, as goyacc generated them in `build/parse.y.go` at that commit. The
 //! driver in `parse.rs` interprets them exactly as goyacc's generated parser
 //! does, so conflicts resolve the same way. Regenerate them from `parse.y.go`
 //! rather than editing them by hand.

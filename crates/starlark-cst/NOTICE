@@ -3,10 +3,12 @@ starlark-cst is a Rust port of the `build` package of buildtools:
   https://github.com/bazelbuild/buildtools
   commit 2eb4fccefb52eeea5cbae46bd145afc0dc625ad5 (Go module version
   v0.0.0-20250930140053-2eb4fccefb52)
+  commit eaa4d125b4237660202c4c4624863e0de67a4d44 (Go module version
+  v0.0.0-20260904073137-eaa4d125b423)
   Copyright Google LLC
   Licensed under the Apache License, Version 2.0
 
 The lexer, parser actions, comment assignment, printer and string quoting follow
 build/lex.go, build/parse.y, build/syntax.go, build/print.go, build/quote.go and
-build/walk.go. src/tables.rs holds the LALR tables goyacc generated from
-build/parse.y into build/parse.y.go at that commit.
+build/walk.go at both commits. src/tables.rs and src/tables_eaa4.rs hold the LALR
+tables goyacc generated from build/parse.y into build/parse.y.go at each commit.

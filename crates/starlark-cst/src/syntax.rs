@@ -8,6 +8,25 @@
 //!
 //! Nodes built by hand (not parsed) leave positions at their zero value, which the
 //! printer treats as "not from the source".
+//!
+//! The tree is the union of what the supported buildtools commits parse (see
+//! [`Buildtools`]): type aliases, type applications, `...` and the extra fields of
+//! [`DefStmt`] only come from parsing at [`Buildtools::AtEaa4d125`].
+
+/// The buildtools commit whose behaviour parsing, printing and walking reproduce.
+/// The commits differ in syntax (eaa4d125 adds annotated assignments, `type`
+/// aliases, generic `def`s, `...` and type applications such as `dict[str, int]`),
+/// in where comments attach (after one-line blocks, before the `)` of a `def`
+/// header, after its `:`) and in which nodes a walk visits (type annotations from
+/// eaa4d125 on).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Buildtools {
+    /// buildtools at 2eb4fccefb52, the commit Gazelle v2 vendors.
+    #[default]
+    At2eb4fcc,
+    /// buildtools at eaa4d125b423, the commit aspect-gazelle vendors.
+    AtEaa4d125,
+}
 
 /// A position between two bytes of input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -33,6 +52,24 @@ impl Position {
             p.line_rune = 1;
         }
         p.line_rune += rest.chars().count() as i32;
+        p
+    }
+
+    /// Returns the position at the end of the bytes `s`, assuming `s` starts at
+    /// `self`, counting runes as Go does: each byte that is not part of a UTF-8
+    /// encoding is one rune.
+    pub fn advance_bytes(self, s: &[u8]) -> Position {
+        let mut p = self;
+        p.byte += s.len() as i32;
+        let mut rest = s;
+        if let Some(i) = s.iter().rposition(|&b| b == b'\n') {
+            p.line += s.iter().filter(|&&b| b == b'\n').count() as i32;
+            rest = &s[i + 1..];
+            p.line_rune = 1;
+        }
+        for chunk in rest.utf8_chunks() {
+            p.line_rune += (chunk.valid().chars().count() + chunk.invalid().len()) as i32;
+        }
         p
     }
 }
@@ -153,12 +190,54 @@ impl Ident {
     }
 }
 
-/// An identifier with a type annotation: `x: int`.
+/// An identifier with a type annotation: `x: int`, as a parameter or, from
+/// [`Buildtools::AtEaa4d125`] on, as a statement or the left side of an assignment.
 #[derive(Clone, Debug)]
 pub struct TypedIdent {
     pub comments: Comments,
     pub ident: Ident,
     pub type_: Expr,
+}
+
+/// A type application: a type name followed by type arguments, `dict[str, int]`.
+#[derive(Clone, Debug)]
+pub struct TypeAppExpr {
+    pub comments: Comments,
+    /// An [`Expr::Ident`] or [`Expr::Dot`].
+    pub type_: Expr,
+    /// Position of `[`.
+    pub args_start: Position,
+    pub args: Vec<Expr>,
+    pub end: End,
+    /// Print the arguments on one line.
+    pub force_compact: bool,
+    /// Print one argument per line.
+    pub force_multi_line: bool,
+}
+
+/// The `...` of a type argument.
+#[derive(Clone, Debug, Default)]
+pub struct EllipsisExpr {
+    pub comments: Comments,
+    pub pos: Position,
+}
+
+/// A type alias: `type Name = T` or `type Name[T, U] = dict[T, U]`, only at the top
+/// level of a file.
+#[derive(Clone, Debug)]
+pub struct TypeAliasStmt {
+    pub comments: Comments,
+    /// Position of the `type` soft keyword.
+    pub type_pos: Position,
+    /// An [`Expr::Ident`].
+    pub name: Expr,
+    /// The type parameters: an [`Expr::List`] of at least one [`Expr::Ident`].
+    pub type_params: Option<Expr>,
+    /// Position of `=`.
+    pub equal_pos: Position,
+    pub type_: Expr,
+    /// Break the line after `=`.
+    pub line_break: bool,
 }
 
 /// `pass`, `break` or `continue`.
@@ -385,6 +464,49 @@ pub struct ConditionalExpr {
     pub else_: Expr,
 }
 
+/// A name in a `load`: a symbol of the loaded module or the name it binds. As in
+/// buildtools, the name is bytes: a symbol comes from a string literal, whose
+/// escapes can make it other than UTF-8.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoadSymbol {
+    pub comments: Comments,
+    pub name_pos: Position,
+    pub name: Vec<u8>,
+}
+
+impl LoadSymbol {
+    /// A symbol not from the source.
+    pub fn new(name: impl Into<Vec<u8>>) -> LoadSymbol {
+        LoadSymbol {
+            name: name.into(),
+            ..LoadSymbol::default()
+        }
+    }
+
+    pub fn span(&self) -> (Position, Position) {
+        (self.name_pos, self.name_pos.advance_bytes(&self.name))
+    }
+
+    /// The name, if it is UTF-8.
+    pub fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(&self.name).ok()
+    }
+
+    /// The symbol as a string literal with the same comments and positions, as a
+    /// `load` argument prints.
+    pub fn as_string(&self) -> StringExpr {
+        let (_, end) = self.span();
+        StringExpr {
+            comments: self.comments.clone(),
+            start: self.name_pos,
+            value: self.name.clone(),
+            triple_quote: false,
+            end,
+            token: String::new(),
+        }
+    }
+}
+
 /// `load(module, "x", y = "z")`. `from[i]` is the name in the loaded module and
 /// `to[i]` the name it binds here; both exist for every argument.
 #[derive(Clone, Debug, Default)]
@@ -392,13 +514,13 @@ pub struct LoadStmt {
     pub comments: Comments,
     pub load: Position,
     pub module: StringExpr,
-    pub from: Vec<Ident>,
-    pub to: Vec<Ident>,
+    pub from: Vec<LoadSymbol>,
+    pub to: Vec<LoadSymbol>,
     pub rparen: End,
     pub force_compact: bool,
 }
 
-/// `def name(params) -> type_: body`.
+/// `def name[type_params](params) -> type_: body`.
 #[derive(Clone, Debug, Default)]
 pub struct DefStmt {
     pub comments: Comments,
@@ -413,6 +535,16 @@ pub struct DefStmt {
     pub force_multi_line: bool,
     /// The return type annotation.
     pub type_: Option<Expr>,
+    /// The type parameters of a generic function: an [`Expr::List`] of at least one
+    /// [`Expr::Ident`].
+    pub type_params: Option<Expr>,
+    /// The `)` closing the parameters, with the comments before it. Set by parsing at
+    /// [`Buildtools::AtEaa4d125`]; the printer then keeps `)` on the line of the last
+    /// parameter unless comments come before it.
+    pub params_end: Option<End>,
+    /// The `:` ending the header, with its end-of-line comments. Set by parsing at
+    /// [`Buildtools::AtEaa4d125`], where comments after `:` attach to it.
+    pub colon: Option<End>,
 }
 
 /// `return` with an optional result.
@@ -478,6 +610,9 @@ pub enum Expr {
     Return(Box<ReturnStmt>),
     For(Box<ForStmt>),
     If(Box<IfStmt>),
+    TypeApp(Box<TypeAppExpr>),
+    Ellipsis(Box<EllipsisExpr>),
+    TypeAlias(Box<TypeAliasStmt>),
 }
 
 macro_rules! each_variant {
@@ -512,6 +647,9 @@ macro_rules! each_variant {
             Expr::Return($x) => $body,
             Expr::For($x) => $body,
             Expr::If($x) => $body,
+            Expr::TypeApp($x) => $body,
+            Expr::Ellipsis($x) => $body,
+            Expr::TypeAlias($x) => $body,
         }
     };
 }
@@ -581,6 +719,9 @@ impl Expr {
                 };
                 (x.if_pos, stmts_end(body))
             }
+            Expr::TypeApp(x) => (x.type_.span().0, x.end.pos.advance("]")),
+            Expr::Ellipsis(x) => (x.pos, x.pos.advance("...")),
+            Expr::TypeAlias(x) => (x.type_pos, x.type_.span().1),
         }
     }
 
@@ -616,6 +757,9 @@ impl Expr {
             Expr::Return(_) => "Return",
             Expr::For(_) => "For",
             Expr::If(_) => "If",
+            Expr::TypeApp(_) => "TypeApp",
+            Expr::Ellipsis(_) => "Ellipsis",
+            Expr::TypeAlias(_) => "TypeAlias",
         }
     }
 

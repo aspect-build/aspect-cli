@@ -1,20 +1,30 @@
 //! The formatter parity corpus in `orion/parity/buildfile/`: every case formats an
-//! input and compares the bytes with what buildtools' `build.Format` produces.
+//! input and compares the bytes with what buildtools' `build.Format` produces, at
+//! both buildtools commits the port reproduces ([`Buildtools`]).
 //!
 //! Suites:
 //!
-//! - `buildtools/testdata`: buildtools' own `build/testdata` pairs, run the way its
-//!   `print_test.go` runs them (each golden is idempotent under the parsers its name
-//!   allows, each `.in` formats to its goldens, BUILD goldens survive `.bzl`
-//!   formatting and `.bzl` goldens format to BUILD goldens, `.error` files fail to
-//!   parse), including the flags its tests set for `.stripslashes.` and `050.` cases.
+//! - `buildtools/testdata`: buildtools' own `build/testdata` pairs at 2eb4fccefb52,
+//!   run the way that commit's `print_test.go` runs them (each golden is
+//!   idempotent under the parsers its name allows, each `.in` formats to its
+//!   goldens, BUILD goldens survive `.bzl` formatting and `.bzl` goldens format to
+//!   BUILD goldens, `.error` files fail to parse), including the flags its tests
+//!   set for `.stripslashes.` and `050.` cases.
+//! - `buildtools/testdata-eaa4d125b423`: the same at eaa4d125b423, formatted as that
+//!   commit, the way its `print_test.go` runs them: goldens are idempotent only
+//!   under their own parser (`.build.golden` BUILD, `.bzl.golden` `.bzl`), a plain
+//!   `.golden` is the output of all three parsers, `.default.golden` of the default
+//!   one, and case 077 (sorted only as `.bzl`) skips the BUILD/`.bzl` cross checks.
+//!   Its case ids end in `@eaa4d125b423`.
 //! - `corpus` (real files), `mutants` (real files mutated to undo what the formatter
 //!   does) and `regressions` (minimised reproductions of fixed port bugs): sets
 //!   described by their `manifest.tsv` (see `orion/parity/buildfile/sets.py`). A
 //!   case `<name>` formats `<name>.in`, parsed as `build.Parse` parses `<name>`, and
 //!   compares it with its golden, or with the input itself when buildtools leaves it
-//!   unchanged. Goldens of buildtools commits other than the default are reported
-//!   but not gating, since the port formats as the default commit.
+//!   unchanged, or expects a syntax error. Every case runs at both commits: as
+//!   `<set>/<name>` at 2eb4fccefb52 and as `<set>/<name>@eaa4d125b423` at
+//!   eaa4d125b423, which expects its own row's result or, without one, the same
+//!   result as 2eb4fccefb52.
 //!
 //! The committed `corpus` and `mutants` are subsets of full sets that
 //! `orion/parity/buildfile/full.sh` regenerates from pinned sources; with
@@ -24,7 +34,7 @@
 //! `passing.txt` is a ratchet: every case listed there must exist and pass,
 //! everything else is reported without failing the test. Run with
 //! `ORION_UPDATE_PASSING=1` (on the committed sets) to rewrite the list from the
-//! gating cases that pass now. No Go runs here.
+//! cases that pass now. No Go runs here.
 //!
 //! With `ORION_BUILDFILE_RESULTS=<path>` the test also writes every case's
 //! outcome to that file as JSON, before checking the ratchet, for the agent loop
@@ -36,15 +46,15 @@
 //!             "kinds": [...]}]}
 //! ```
 //!
-//! `category` and `detail` are empty for a passing case; `input` and `golden` are
-//! relative to the repository root when they lie inside it, and `golden` is empty
-//! for a syntax-error case.
+//! Every case gates, so `gating` is always true. `category` and `detail` are empty
+//! for a passing case; `input` and `golden` are relative to the repository root
+//! when they lie inside it, and `golden` is empty for a syntax-error case.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use bazel_starlark::{FileType, Rewriter, file_type, parse_as, print};
+use bazel_starlark::{Buildtools, FileType, Rewriter, file_type_with, parse_as_with, print};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -65,22 +75,27 @@ enum Check {
         shorten: bool,
     },
     /// `input` must not parse.
-    SyntaxError { input: PathBuf, ty: FileType },
+    SyntaxError {
+        input: PathBuf,
+        name: String,
+        ty: FileType,
+    },
 }
 
 struct Case {
     id: String,
-    /// Whether the ratchet covers the case: false for goldens of a buildtools
-    /// commit whose behaviours the port does not offer yet.
-    gating: bool,
+    buildtools: Buildtools,
     /// The mutation kinds of a mutant, for the report.
     kinds: Vec<String>,
     check: Check,
 }
 
-/// The buildtools commit `bazel-starlark` formats as; goldens of other commits are
-/// reported without gating.
+/// The buildtools commit `bazel-starlark` formats as by default, as the manifests
+/// name it.
 const DEFAULT_COMMIT: &str = "2eb4fccefb52";
+
+/// The other buildtools commit, as the manifests and case ids name it.
+const EAA4_COMMIT: &str = "eaa4d125b423";
 
 /// The generated sets, real files and mutants: under `ORION_BUILDFILE_SETS` when set
 /// (the full sets that `orion/parity/buildfile/full.sh` generates), otherwise the
@@ -103,23 +118,40 @@ fn ty_name(ty: FileType) -> &'static str {
         FileType::Default => "default",
         FileType::Workspace => "workspace",
         FileType::Module => "module",
+        FileType::Repo => "repo",
+        FileType::Vendor => "vendor",
     }
 }
 
-fn buildtools_cases() -> Vec<Case> {
-    let dir = root().join("buildtools/testdata");
+/// The suffix of the ids of cases at `buildtools`.
+fn id_suffix(buildtools: Buildtools) -> String {
+    match buildtools {
+        Buildtools::At2eb4fcc => String::new(),
+        Buildtools::AtEaa4d125 => format!("@{EAA4_COMMIT}"),
+    }
+}
+
+/// The cases of buildtools' `build/testdata` in `dir`, as the `print_test.go` of
+/// the commit `buildtools` runs them (see the module docs).
+fn buildtools_cases(dir_name: &str, buildtools: Buildtools) -> Vec<Case> {
+    let eaa4 = buildtools == Buildtools::AtEaa4d125;
+    let dir = root().join("buildtools").join(dir_name);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .expect("buildtools testdata")
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     let exists = |n: &str| dir.join(n).exists();
+    let suffix = id_suffix(buildtools);
     let mut cases = Vec::new();
     let mut format = |suite: &str, input: &str, golden: &str, ty: FileType| {
-        let id = format!("buildtools/{suite}/{input}->{golden}@{}", ty_name(ty));
+        let id = format!(
+            "buildtools/{suite}/{input}->{golden}@{}{suffix}",
+            ty_name(ty)
+        );
         cases.push(Case {
             id,
-            gating: true,
+            buildtools,
             kinds: Vec::new(),
             check: Check::Format {
                 input: dir.join(input),
@@ -132,8 +164,19 @@ fn buildtools_cases() -> Vec<Case> {
         });
     };
     let bzl_types = [FileType::Bzl, FileType::Default];
+    // Cases whose `.bzl` formatting sorts what BUILD formatting does not, so the
+    // two goldens do not convert into each other.
+    let irreversible = |prefix: &str| eaa4 && prefix == "077";
 
     for n in names.iter().filter(|n| n.ends_with(".golden")) {
+        if eaa4 {
+            if n.ends_with(".build.golden") {
+                format("golden", n, n, FileType::Build);
+            } else if n.ends_with(".bzl.golden") {
+                format("golden", n, n, FileType::Bzl);
+            }
+            continue;
+        }
         if !n.ends_with(".bzl.golden") {
             format("golden", n, n, FileType::Build);
         }
@@ -145,24 +188,45 @@ fn buildtools_cases() -> Vec<Case> {
     }
     for n in names.iter().filter(|n| n.ends_with(".in")) {
         let prefix = &n[..n.len() - 3];
-        let (out_bzl, out_build) = if exists(&format!("{prefix}.golden")) {
-            (format!("{prefix}.golden"), format!("{prefix}.golden"))
+        if eaa4 {
+            let outs = [
+                (
+                    "golden",
+                    &[FileType::Default, FileType::Bzl, FileType::Build][..],
+                ),
+                ("default.golden", &[FileType::Default]),
+                ("bzl.golden", &[FileType::Bzl]),
+                ("build.golden", &[FileType::Build]),
+                ("stripslashes.golden", &[FileType::Build]),
+            ];
+            for (ext, types) in outs {
+                let out = format!("{prefix}.{ext}");
+                if exists(&out) {
+                    for ty in types {
+                        format("rewrite", n, &out, *ty);
+                    }
+                }
+            }
         } else {
-            (
-                format!("{prefix}.bzl.golden"),
-                format!("{prefix}.build.golden"),
-            )
-        };
-        for ty in bzl_types {
-            format("rewrite", n, &out_bzl, ty);
-        }
-        format("rewrite", n, &out_build, FileType::Build);
-        let strip = format!("{prefix}.stripslashes.golden");
-        if exists(&strip) {
-            format("rewrite", n, &strip, FileType::Build);
+            let (out_bzl, out_build) = if exists(&format!("{prefix}.golden")) {
+                (format!("{prefix}.golden"), format!("{prefix}.golden"))
+            } else {
+                (
+                    format!("{prefix}.bzl.golden"),
+                    format!("{prefix}.build.golden"),
+                )
+            };
+            for ty in bzl_types {
+                format("rewrite", n, &out_bzl, ty);
+            }
+            format("rewrite", n, &out_build, FileType::Build);
+            let strip = format!("{prefix}.stripslashes.golden");
+            if exists(&strip) {
+                format("rewrite", n, &strip, FileType::Build);
+            }
         }
         let build = format!("{prefix}.build.golden");
-        if exists(&build) {
+        if exists(&build) && !irreversible(prefix) {
             for ty in bzl_types {
                 format("build_as_bzl", &build, &build, ty);
             }
@@ -177,11 +241,12 @@ fn buildtools_cases() -> Vec<Case> {
     for n in names.iter().filter(|n| n.ends_with(".error")) {
         for ty in bzl_types {
             cases.push(Case {
-                id: format!("buildtools/error/{n}@{}", ty_name(ty)),
-                gating: true,
+                id: format!("buildtools/error/{n}@{}{suffix}", ty_name(ty)),
+                buildtools,
                 kinds: Vec::new(),
                 check: Check::SyntaxError {
                     input: dir.join(n),
+                    name: "testdata/x".to_string(),
                     ty,
                 },
             });
@@ -195,15 +260,15 @@ fn commit_of(version: &str) -> &str {
     version.rsplit('-').next().unwrap_or(version)
 }
 
-/// The cases of a set directory, one per row of its `manifest.tsv` (see
-/// `orion/parity/buildfile/sets.py`). Rows settled by the default buildtools commit
-/// are `<set>/<case>`; rows of another commit are `<set>/<case>@<commit>` and are
-/// not gating.
+/// The cases of a set directory, two for each case of its `manifest.tsv` (see
+/// `orion/parity/buildfile/sets.py`): `<set>/<case>` at 2eb4fccefb52, and
+/// `<set>/<case>@eaa4d125b423` at eaa4d125b423 with that commit's row, or the
+/// 2eb4fccefb52 row where it has none (the commits agree on the case).
 fn set_cases(sets: &Path, set: &str) -> Vec<Case> {
     let dir = sets.join(set);
     let manifest = std::fs::read_to_string(dir.join("manifest.tsv"))
         .unwrap_or_else(|e| panic!("{}: {e}", dir.join("manifest.tsv").display()));
-    let mut cases = Vec::new();
+    let mut rows: Vec<(String, String, String, Vec<String>)> = Vec::new();
     for line in manifest.lines() {
         if line.starts_with('#') || line.is_empty() {
             continue;
@@ -212,37 +277,74 @@ fn set_cases(sets: &Path, set: &str) -> Vec<Case> {
         let [name, expect, version, _seed, kinds] = fields[..] else {
             panic!("malformed manifest row {line:?}");
         };
-        let commit = commit_of(version);
-        let default = commit == DEFAULT_COMMIT;
-        let input = dir.join(format!("{name}.in"));
-        let golden = match (expect, default) {
-            ("unchanged", _) => input.clone(),
-            ("golden", true) => dir.join(format!("{name}.golden")),
-            ("golden", false) => dir.join(format!("{name}.{commit}.golden")),
-            _ => panic!("unknown expectation in {line:?}"),
-        };
-        let id = if default {
-            format!("{set}/{name}")
+        let kinds = if kinds == "-" {
+            Vec::new()
         } else {
-            format!("{set}/{name}@{commit}")
+            kinds.split(',').map(str::to_string).collect()
         };
-        cases.push(Case {
-            id,
-            gating: default,
-            kinds: if kinds == "-" {
-                Vec::new()
-            } else {
-                kinds.split(',').map(str::to_string).collect()
-            },
-            check: Check::Format {
-                input,
-                golden,
-                ty: file_type(name),
-                name: name.to_string(),
-                strip_slashes: false,
-                shorten: false,
-            },
-        });
+        let commit = commit_of(version);
+        assert!(
+            commit == DEFAULT_COMMIT || commit == EAA4_COMMIT,
+            "unknown buildtools version in {line:?}"
+        );
+        rows.push((
+            name.to_string(),
+            expect.to_string(),
+            commit.to_string(),
+            kinds,
+        ));
+    }
+    let mut cases = Vec::new();
+    for (name, expect, commit, kinds) in &rows {
+        if commit != DEFAULT_COMMIT {
+            continue;
+        }
+        let own = rows
+            .iter()
+            .find(|r| &r.0 == name && r.2 == EAA4_COMMIT)
+            .map(|r| (r.1.as_str(), EAA4_COMMIT));
+        for (buildtools, (expect, commit)) in [
+            (Buildtools::At2eb4fcc, (expect.as_str(), DEFAULT_COMMIT)),
+            (
+                Buildtools::AtEaa4d125,
+                own.unwrap_or((expect.as_str(), DEFAULT_COMMIT)),
+            ),
+        ] {
+            let input = dir.join(format!("{name}.in"));
+            let ty = file_type_with(name, buildtools);
+            let golden = match expect {
+                "unchanged" => input.clone(),
+                "golden" if commit == DEFAULT_COMMIT => dir.join(format!("{name}.golden")),
+                "golden" => dir.join(format!("{name}.{commit}.golden")),
+                "error" => {
+                    cases.push(Case {
+                        id: format!("{set}/{name}{}", id_suffix(buildtools)),
+                        buildtools,
+                        kinds: kinds.clone(),
+                        check: Check::SyntaxError {
+                            input,
+                            name: name.clone(),
+                            ty,
+                        },
+                    });
+                    continue;
+                }
+                _ => panic!("unknown expectation {expect:?} of {set}/{name}"),
+            };
+            cases.push(Case {
+                id: format!("{set}/{name}{}", id_suffix(buildtools)),
+                buildtools,
+                kinds: kinds.clone(),
+                check: Check::Format {
+                    input,
+                    golden,
+                    ty,
+                    name: name.clone(),
+                    strip_slashes: false,
+                    shorten: false,
+                },
+            });
+        }
     }
     cases
 }
@@ -282,11 +384,12 @@ fn run(case: &Case) -> Result<(), Failure> {
             let data = std::fs::read(input).map_err(|e| fail("io", e.to_string()))?;
             let want = std::fs::read(golden).map_err(|e| fail("io", e.to_string()))?;
             let text = String::from_utf8(data).map_err(|_| fail("not utf-8", String::new()))?;
-            let mut f =
-                parse_as(name, &text, *ty).map_err(|e| fail("parse error", e.to_string()))?;
+            let mut f = parse_as_with(name, &text, *ty, case.buildtools)
+                .map_err(|e| fail("parse error", e.to_string()))?;
             let rewriter = Rewriter {
                 strip_label_leading_slashes: *strip_slashes,
                 shorten_absolute_labels_to_relative: *shorten,
+                buildtools: case.buildtools,
                 ..Rewriter::default()
             };
             rewriter.rewrite(&mut f.file, f.ty);
@@ -300,10 +403,10 @@ fn run(case: &Case) -> Result<(), Failure> {
             }
             Ok(())
         }
-        Check::SyntaxError { input, ty } => {
+        Check::SyntaxError { input, name, ty } => {
             let data = std::fs::read(input).map_err(|e| fail("io", e.to_string()))?;
             let text = String::from_utf8_lossy(&data);
-            match parse_as("testdata/x", &text, *ty) {
+            match parse_as_with(name, &text, *ty, case.buildtools) {
                 Ok(_) => Err(fail("no syntax error", String::new())),
                 Err(_) => Ok(()),
             }
@@ -311,25 +414,29 @@ fn run(case: &Case) -> Result<(), Failure> {
     }
 }
 
-/// The file type a report groups a case under: its parser, refined by the file
-/// names whose parser differs between buildtools commits.
+/// The file type a report groups a case under: its parser, with the file names
+/// whose type differs between buildtools commits shown.
 fn type_label(case: &Case) -> String {
     let Check::Format { name, ty, .. } = &case.check else {
         return String::new();
     };
     let base = name.rsplit('/').next().unwrap_or(name);
     match base {
-        "REPO.bazel" | "VENDOR.bazel" => format!("default ({base})"),
-        b if b.ends_with(".build.bazel") => "default (*.build.bazel)".to_string(),
+        "REPO.bazel" | "VENDOR.bazel" => format!("{} ({base})", ty_name(*ty)),
+        b if b.ends_with(".build.bazel") => format!("{} (*.build.bazel)", ty_name(*ty)),
         _ => ty_name(*ty).to_string(),
     }
 }
 
-/// Prints pass counts per mutation kind and per file type for the cases of `set`.
-fn report_groups(set: &str, cases: &[Case], passed: &BTreeSet<String>) {
+/// Prints pass counts per mutation kind and per file type for the cases of `set`
+/// at `buildtools`.
+fn report_groups(set: &str, buildtools: Buildtools, cases: &[Case], passed: &BTreeSet<String>) {
     let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     let mut by_type: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
-    for c in cases.iter().filter(|c| c.id.starts_with(set) && c.gating) {
+    for c in cases
+        .iter()
+        .filter(|c| c.id.starts_with(set) && c.buildtools == buildtools)
+    {
         let ok = usize::from(passed.contains(&c.id));
         for k in &c.kinds {
             let e = by_kind.entry(k.clone()).or_default();
@@ -340,9 +447,10 @@ fn report_groups(set: &str, cases: &[Case], passed: &BTreeSet<String>) {
         e.0 += ok;
         e.1 += 1;
     }
+    let at = id_suffix(buildtools);
     for (what, map) in [("kind", &by_kind), ("file type", &by_type)] {
         for (k, (ok, total)) in map {
-            eprintln!("    {set} {what} {k}: {ok}/{total} pass");
+            eprintln!("    {set}{at} {what} {k}: {ok}/{total} pass");
         }
     }
 }
@@ -360,7 +468,11 @@ fn formatter_corpus() {
 
     let full = std::env::var_os("ORION_BUILDFILE_SETS").map(PathBuf::from);
     let sets_dir = full.clone().unwrap_or_else(root);
-    let mut cases = buildtools_cases();
+    let mut cases = buildtools_cases("testdata", Buildtools::At2eb4fcc);
+    cases.extend(buildtools_cases(
+        &format!("testdata-{EAA4_COMMIT}"),
+        Buildtools::AtEaa4d125,
+    ));
     for set in SETS {
         cases.extend(set_cases(&sets_dir, set));
     }
@@ -391,33 +503,40 @@ fn formatter_corpus() {
     }
 
     for suite in ["buildtools/", "corpus/", "mutants/", "regressions/"] {
-        for gating in [true, false] {
+        for buildtools in [Buildtools::At2eb4fcc, Buildtools::AtEaa4d125] {
             let ids: Vec<&String> = cases
                 .iter()
-                .filter(|c| c.id.starts_with(suite) && c.gating == gating)
+                .filter(|c| c.id.starts_with(suite) && c.buildtools == buildtools)
                 .map(|c| &c.id)
                 .collect();
             if ids.is_empty() {
                 continue;
             }
             let ok = ids.iter().filter(|id| passed.contains(**id)).count();
-            let note = if gating {
-                ""
-            } else {
-                " (other buildtools commits, not gating)"
+            let commit = match buildtools {
+                Buildtools::At2eb4fcc => DEFAULT_COMMIT,
+                Buildtools::AtEaa4d125 => EAA4_COMMIT,
             };
-            eprintln!("{suite}: {ok}/{} pass{note}", ids.len());
+            eprintln!("{suite} at {commit}: {ok}/{} pass", ids.len());
         }
     }
-    report_groups("mutants/", &cases, &passed);
+    for buildtools in [Buildtools::At2eb4fcc, Buildtools::AtEaa4d125] {
+        report_groups("mutants/", buildtools, &cases, &passed);
+    }
     let mut by_category: std::collections::BTreeMap<String, Vec<&(String, Failure)>> =
         Default::default();
     for f in &failures {
         by_category.entry(f.1.category.clone()).or_default().push(f);
     }
+    // ORION_BUILDFILE_ALL_FAILURES lists every failure rather than five per category.
+    let shown = if std::env::var_os("ORION_BUILDFILE_ALL_FAILURES").is_some() {
+        usize::MAX
+    } else {
+        5
+    };
     for (category, list) in &by_category {
         eprintln!("{category}: {} failing", list.len());
-        for (id, f) in list.iter().take(5) {
+        for (id, f) in list.iter().take(shown) {
             eprintln!("    {id}: {}", f.detail);
         }
     }
@@ -427,7 +546,6 @@ fn formatter_corpus() {
         write_results(Path::new(&path), &cases, &failures);
     }
 
-    let gating: BTreeSet<&String> = cases.iter().filter(|c| c.gating).map(|c| &c.id).collect();
     if std::env::var_os("ORION_UPDATE_PASSING").is_some() {
         assert!(
             full.is_none(),
@@ -436,7 +554,7 @@ fn formatter_corpus() {
         let mut text = String::from(
             "# Cases that pass and must keep passing; regenerate with ORION_UPDATE_PASSING=1.\n",
         );
-        for id in passed.iter().filter(|id| gating.contains(id)) {
+        for id in &passed {
             text.push_str(id);
             text.push('\n');
         }
@@ -445,10 +563,7 @@ fn formatter_corpus() {
         return;
     }
 
-    let newly: Vec<&String> = passed
-        .iter()
-        .filter(|id| gating.contains(id) && !listed.contains(*id))
-        .collect();
+    let newly: Vec<&String> = passed.iter().filter(|id| !listed.contains(*id)).collect();
     if !newly.is_empty() {
         eprintln!(
             "{} cases pass that passing.txt does not list; run with ORION_UPDATE_PASSING=1 to add them",
@@ -517,7 +632,7 @@ fn write_results(path: &Path, cases: &[Case], failures: &[(String, Failure)]) {
             format!(
                 "{{\"id\": {}, \"gating\": {}, \"status\": \"{}\", \"category\": {}, \"detail\": {}, \"input\": {}, \"golden\": {}, \"kinds\": [{}]}}",
                 json_string(&c.id),
-                c.gating,
+                true,
                 if failure.is_some() { "fail" } else { "pass" },
                 json_string(failure.map_or("", |f| f.category.as_str())),
                 json_string(failure.map_or("", |f| f.detail.as_str())),

@@ -1,12 +1,12 @@
 //! Every `.axl` file in the repository's crates parses, and printing it in the
-//! default style reproduces it byte for byte. The files are kept formatted by
-//! buildifier, so this checks that parsing loses nothing (comments, blank lines,
-//! layout) and that AXL syntax such as typed parameters and `->` return types is
-//! covered.
+//! default style reproduces it byte for byte, at both buildtools commits. The
+//! files are kept formatted by buildifier, so this checks that parsing loses
+//! nothing (comments, blank lines, layout) and that AXL syntax such as typed
+//! parameters and `->` return types is covered.
 
 use std::path::{Path, PathBuf};
 
-use starlark_cst::{PrintOptions, Style, parse, print_file};
+use starlark_cst::{Buildtools, PrintOptions, Style, parse_with, print_file};
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
@@ -33,30 +33,35 @@ fn axl_files_round_trip() {
         crates.display()
     );
 
-    let opts = PrintOptions::new(Style::Default);
     let mut failures = Vec::new();
-    for path in &files {
-        let text = std::fs::read_to_string(path).unwrap();
-        let name = path.display().to_string();
-        match parse(&name, &text) {
-            Err(e) => failures.push(format!("{name}: {e}")),
-            Ok(f) => {
-                let out = print_file(&f, &opts);
-                if out != text {
-                    let line = out
-                        .lines()
-                        .zip(text.lines())
-                        .position(|(a, b)| a != b)
-                        .map_or(0, |i| i + 1);
-                    failures.push(format!("{name}: output differs at line {line}"));
+    for buildtools in [Buildtools::At2eb4fcc, Buildtools::AtEaa4d125] {
+        let mut opts = PrintOptions::new(Style::Default);
+        opts.buildtools = buildtools;
+        for path in &files {
+            let text = std::fs::read_to_string(path).unwrap();
+            let name = path.display().to_string();
+            match parse_with(&name, &text, buildtools) {
+                Err(e) => failures.push(format!("{name} ({buildtools:?}): {e}")),
+                Ok(f) => {
+                    let out = print_file(&f, &opts);
+                    if out != text {
+                        let line = out
+                            .lines()
+                            .zip(text.lines())
+                            .position(|(a, b)| a != b)
+                            .map_or(0, |i| i + 1);
+                        failures.push(format!(
+                            "{name} ({buildtools:?}): output differs at line {line}"
+                        ));
+                    }
                 }
             }
         }
     }
     eprintln!(
-        "{} of {} .axl files round-trip",
-        files.len() - failures.len(),
-        files.len()
+        "{} of {} .axl files and commits round-trip",
+        2 * files.len() - failures.len(),
+        2 * files.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

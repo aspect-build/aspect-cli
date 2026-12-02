@@ -1,10 +1,17 @@
 //! The printer, a port of buildtools' `build/print.go`.
 //!
-//! Output depends on the tree and on [`PrintOptions`]: the layout [`Style`] and two
-//! optional hooks for dialect rules (which adjacent statements stay together, and
-//! which calls print compactly). The printer adds parentheses where the tree's
-//! structure needs them, keeps line breaks the source made where buildtools keeps
-//! them, and places every comment.
+//! Output depends on the tree and on [`PrintOptions`]: the layout [`Style`], the
+//! [`Buildtools`] commit to print as, and two optional hooks for dialect rules
+//! (which adjacent statements stay together, and which calls print compactly). The
+//! printer adds parentheses where the tree's structure needs them, keeps line
+//! breaks the source made where buildtools keeps them, and places every comment.
+//!
+//! The commits print the same nodes the same way, with two exceptions: eaa4d125
+//! keeps the `)` of a multi-line `def` header on the line of the last parameter
+//! only when no comments come before it (it then prints them and breaks the
+//! line), and prints the end-of-line comments of the header's `:`. Print a tree
+//! with the commit it was parsed with: the nodes that only eaa4d125 parses (type
+//! aliases, type applications, `...`, generic `def`s) print the same either way.
 
 use crate::quote::{is_correct_escaping, quote, unquote};
 use crate::syntax::*;
@@ -36,6 +43,8 @@ pub type CallCompact<'a> = &'a dyn Fn(&CallExpr) -> Option<bool>;
 #[derive(Clone, Copy)]
 pub struct PrintOptions<'a> {
     pub style: Style,
+    /// The buildtools commit whose printer to reproduce.
+    pub buildtools: Buildtools,
     /// Consulted for adjacent statements that neither have comments between them
     /// nor are `load` statements, before the style's own spacing rules.
     pub keep_together: Option<KeepTogether<'a>>,
@@ -46,6 +55,7 @@ impl PrintOptions<'_> {
     pub fn new(style: Style) -> PrintOptions<'static> {
         PrintOptions {
             style,
+            buildtools: Buildtools::default(),
             keep_together: None,
             call_compact: None,
         }
@@ -109,6 +119,8 @@ enum SeqMode {
     Seq,
     Def,
     Load,
+    TypeApp,
+    TypeParams,
 }
 
 struct Printer<'a> {
@@ -167,8 +179,12 @@ impl<'a> Printer<'a> {
     }
 
     fn spaces(&mut self, n: i32) {
-        // A negative width pads just the same, as Go's `%*s` does.
-        for _ in 0..n.unsigned_abs() {
+        // At 2eb4fcc a negative width pads just the same, as Go's `%*s` does.
+        let n = match self.opts.buildtools {
+            Buildtools::At2eb4fcc => n.unsigned_abs(),
+            Buildtools::AtEaa4d125 => n.max(0) as u32,
+        };
+        for _ in 0..n {
             self.out.push(b' ');
         }
     }
@@ -304,20 +320,24 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn expr(&mut self, v: &Expr, outer_prec: i32) {
+    /// Prints the whole-line comments before a node, starting a line at the margin.
+    fn preceding_comments(&mut self, c: &Comments) {
         self.newline_if_needed();
-        let before = &v.comments().before;
-        if !before.is_empty() {
+        if !c.before.is_empty() {
             self.trim();
             if self.indent() > 0 {
                 self.print("\n");
             }
             self.spaces(self.margin);
-            for com in before {
+            for com in &c.before {
                 self.print(com.token.trim());
                 self.newline();
             }
         }
+    }
+
+    fn expr(&mut self, v: &Expr, outer_prec: i32) {
+        self.preceding_comments(v.comments());
 
         let mut parenthesized = false;
         let mut add_paren = |p: &mut Printer, prec: i32| {
@@ -485,7 +505,12 @@ impl<'a> Printer<'a> {
                     } else {
                         args.push(Expr::Assign(Box::new(AssignExpr {
                             comments: Comments::default(),
-                            lhs: Expr::Ident(Box::new(to.clone())),
+                            // A renamed symbol binds an identifier, which is UTF-8.
+                            lhs: Expr::Ident(Box::new(Ident {
+                                comments: to.comments.clone(),
+                                name_pos: to.name_pos,
+                                name: String::from_utf8_lossy(&to.name).into_owned(),
+                            })),
                             op_pos: Position::default(),
                             op: "=".to_string(),
                             line_break: false,
@@ -565,11 +590,17 @@ impl<'a> Printer<'a> {
             Expr::Def(x) => {
                 self.print("def ");
                 self.print(&x.name);
+                self.optional_type_params(x.type_params.as_ref());
+                let anchor = x.type_params.as_ref().map_or(x.start_pos, |t| t.span().1);
+                let params_end = match self.opts.buildtools {
+                    Buildtools::At2eb4fcc => None,
+                    Buildtools::AtEaa4d125 => x.params_end.as_ref(),
+                };
                 self.seq(
                     "()",
-                    x.start_pos,
+                    anchor,
                     &x.params,
-                    None,
+                    params_end,
                     SeqMode::Def,
                     x.force_compact,
                     x.force_multi_line,
@@ -579,6 +610,9 @@ impl<'a> Printer<'a> {
                     self.expr(t, PREC_LOW);
                 }
                 self.print(":");
+                if let (Buildtools::AtEaa4d125, Some(colon)) = (self.opts.buildtools, &x.colon) {
+                    self.comment.extend(colon.comments.suffix.iter().cloned());
+                }
                 self.nested_statements(&x.body);
             }
             Expr::For(x) => {
@@ -600,6 +634,34 @@ impl<'a> Printer<'a> {
                 self.print("if ");
                 self.expr(&x.cond, PREC_LOW);
             }
+            Expr::TypeApp(x) => {
+                self.expr(&x.type_, PREC_SUFFIX);
+                self.seq(
+                    "[]",
+                    x.args_start,
+                    &x.args,
+                    Some(&x.end),
+                    SeqMode::TypeApp,
+                    x.force_compact,
+                    x.force_multi_line,
+                );
+            }
+            Expr::Ellipsis(_) => self.print("..."),
+            Expr::TypeAlias(x) => {
+                self.print("type ");
+                self.expr(&x.name, PREC_LOW);
+                self.optional_type_params(x.type_params.as_ref());
+                self.print(" =");
+                if x.line_break {
+                    self.margin += LIST_INDENTATION;
+                    self.breakline();
+                    self.expr(&x.type_, PREC_LOW);
+                    self.margin -= LIST_INDENTATION;
+                } else {
+                    self.print(" ");
+                    self.expr(&x.type_, PREC_LOW);
+                }
+            }
         }
 
         if parenthesized {
@@ -607,6 +669,29 @@ impl<'a> Printer<'a> {
             self.print(")");
         }
         self.comment.extend(v.comments().suffix.iter().cloned());
+    }
+
+    /// Prints the type parameters of a generic `def` or type alias, `[T, U]`, keeping
+    /// the source's line breaks.
+    fn optional_type_params(&mut self, type_params: Option<&Expr>) {
+        let Some(t) = type_params else { return };
+        let Expr::List(list) = t else {
+            panic!(
+                "printer: type parameters must be a list, got {}",
+                t.kind_name()
+            );
+        };
+        self.preceding_comments(&list.comments);
+        self.seq(
+            "[]",
+            list.start,
+            &list.list,
+            Some(&list.end),
+            SeqMode::TypeParams,
+            false,
+            list.force_multi_line,
+        );
+        self.comment.extend(list.comments.suffix.iter().cloned());
     }
 
     /// Prints a typed parameter's identifier, with any comments it carries.
@@ -719,10 +804,14 @@ impl<'a> Printer<'a> {
         if mode == SeqMode::Seq {
             return true;
         }
-        if mode == SeqMode::Call && list.is_empty() && !force_multi_line {
+        if matches!(mode, SeqMode::Call | SeqMode::TypeApp) && list.is_empty() && !force_multi_line
+        {
             return true;
         }
-        if (self.level != 0 || self.opts.style == Style::Default || mode == SeqMode::Def)
+        if (self.level != 0
+            || self.opts.style == Style::Default
+            || mode == SeqMode::Def
+            || mode == SeqMode::TypeParams)
             && mode != SeqMode::Load
         {
             let mut previous_end = start;
@@ -739,7 +828,8 @@ impl<'a> Printer<'a> {
             }
             if let Some(end) = end {
                 is_new_seq = is_new_seq && end.pos.line == 0;
-                if is_different_lines(previous_end, end.pos) {
+                // A `def` keeps its `)` on the line of the last parameter.
+                if mode != SeqMode::Def && is_different_lines(previous_end, end.pos) {
                     return false;
                 }
             }
@@ -814,14 +904,18 @@ impl<'a> Printer<'a> {
                     self.print(",");
                 }
             }
+            let mut printed_final_comments = false;
             if let Some(end) = end {
                 for com in &end.comments.before {
                     self.newline();
                     self.print(com.token.trim());
+                    printed_final_comments = true;
                 }
             }
             self.margin -= indentation;
-            if mode != SeqMode::Def {
+            // A `def` prints `)` after its last parameter, unless comments came
+            // before it.
+            if mode != SeqMode::Def || printed_final_comments {
                 self.newline();
             }
         }
@@ -867,7 +961,7 @@ impl<'a> Printer<'a> {
 
 fn needs_trailing_comma(mode: SeqMode, v: &Expr) -> bool {
     match mode {
-        SeqMode::Def | SeqMode::Paren => false,
+        SeqMode::Def | SeqMode::Paren | SeqMode::TypeApp => false,
         SeqMode::Call => !matches!(v, Expr::Unary(u) if u.op == "*" || u.op == "**"),
         _ => true,
     }

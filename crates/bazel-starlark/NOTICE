@@ -3,12 +3,15 @@ bazel-starlark is a Rust port of parts of buildtools:
   https://github.com/bazelbuild/buildtools
   commit 2eb4fccefb52eeea5cbae46bd145afc0dc625ad5 (Go module version
   v0.0.0-20250930140053-2eb4fccefb52)
+  commit eaa4d125b4237660202c4c4624863e0de67a4d44 (Go module version
+  v0.0.0-20260904073137-eaa4d125b423)
   Copyright Google LLC
   Licensed under the Apache License, Version 2.0
 
 src/rewrite.rs follows build/rewrite.go, src/tables.rs holds the tables of
 tables/tables.go, src/labels.rs follows labels/labels.go, and the file types and
-MODULE.bazel layout rules in src/lib.rs follow build/lex.go and build/print.go.
+MODULE.bazel layout rules in src/lib.rs follow build/lex.go and build/print.go,
+at both commits.
 
 src/gosort.rs is a port of the sorting algorithms of Go's sort package
 (sort.go, zsortinterface.go), which carries this notice:

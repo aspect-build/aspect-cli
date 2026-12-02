@@ -5,11 +5,11 @@
 //! codes below. Newlines inside brackets are skipped; at the top level each newline
 //! is a token, and so is a comment alone on its line. Every other comment is kept
 //! aside, as a line comment or an end-of-line (suffix) comment, and attached to the
-//! syntax tree after parsing.
+//! syntax tree after parsing. At [`Buildtools::AtEaa4d125`], `...` is a token.
 
 use crate::parse::ParseError;
 use crate::quote::unquote;
-use crate::syntax::{Comment, Position};
+use crate::syntax::{Buildtools, Comment, Position};
 
 pub(crate) const AUGM: i32 = 57346;
 pub(crate) const AND: i32 = 57347;
@@ -44,6 +44,8 @@ pub(crate) const BREAK: i32 = 57375;
 pub(crate) const CONTINUE: i32 = 57376;
 pub(crate) const INDENT: i32 = 57377;
 pub(crate) const UNINDENT: i32 = 57378;
+/// `...`, a token only at buildtools eaa4d125.
+pub(crate) const ELLIPSIS: i32 = 57379;
 
 /// One token and the data the grammar actions read from it.
 #[derive(Clone, Debug, Default)]
@@ -60,6 +62,7 @@ pub(crate) struct Token {
 
 pub(crate) struct Lexer<'a> {
     filename: &'a str,
+    buildtools: Buildtools,
     /// The whole input, with a newline appended.
     complete: Vec<u8>,
     /// Byte offset of the remaining input.
@@ -111,12 +114,13 @@ fn keyword(tok: &str) -> i32 {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(filename: &'a str, data: &str) -> Lexer<'a> {
+    pub fn new(filename: &'a str, data: &str, buildtools: Buildtools) -> Lexer<'a> {
         let mut complete = Vec::with_capacity(data.len() + 1);
         complete.extend_from_slice(data.as_bytes());
         complete.push(b'\n');
         Lexer {
             filename,
+            buildtools,
             complete,
             rem: 0,
             token_start: 0,
@@ -133,6 +137,12 @@ impl<'a> Lexer<'a> {
             indent: 0,
             indents: vec![0],
         }
+    }
+
+    /// The position after the last token read, where buildtools reports syntax
+    /// errors.
+    pub fn pos(&self) -> Position {
+        self.pos
     }
 
     pub fn error(&self, msg: impl Into<String>, pos: Position) -> ParseError {
@@ -338,6 +348,15 @@ impl<'a> Lexer<'a> {
             self.depth -= 1;
             self.read_rune()?;
             return Ok(self.make(c, pos, None));
+        }
+        if c == b'.' as i32
+            && self.buildtools == Buildtools::AtEaa4d125
+            && self.complete[self.rem..].starts_with(b"...")
+        {
+            self.rem += 3;
+            self.pos.line_rune += 3;
+            self.pos.byte += 3;
+            return Ok(self.make(ELLIPSIS, pos, None));
         }
         if punct(c, b".:;,") {
             self.read_rune()?;

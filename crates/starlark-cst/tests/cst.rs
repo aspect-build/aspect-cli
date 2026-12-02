@@ -113,3 +113,184 @@ fn edits_calls_lists_and_comments() {
         "package(default_visibility = [\"//x\"])\n\n# generated\ngo_library(\n    name = \"x\",\n    srcs = [\n        \"a.go\",\n        \"b.go\",\n    ],  # keep\n    visibility = [\"//visibility:public\"],\n)\n"
     );
 }
+
+fn print_at(src: &str, style: Style, buildtools: Buildtools) -> String {
+    let mut opts = PrintOptions::new(style);
+    opts.buildtools = buildtools;
+    print_file(&parse_with("test.bzl", src, buildtools).unwrap(), &opts)
+}
+
+/// buildtools eaa4d125's `TestParseError`, plus the type syntax 2eb4fcc rejects.
+#[test]
+fn eaa4_reports_type_syntax_errors() {
+    let eaa4 = |src| parse_with("test", src, Buildtools::AtEaa4d125);
+    for (src, want) in [
+        ("x: dict[str, int,]", "test:1:19: syntax error near ]"),
+        ("x: str, int", "test:1:8: syntax error near ,"),
+        ("x: str,", "test:1:8: syntax error near ,"),
+        (
+            "def f():\n  type T = int\n",
+            "test:2:3: syntax error: type alias not at top level",
+        ),
+        ("tpye MyInt = int\n", "test:1:11: syntax error near MyInt"),
+        ("foo bar\n", "test:1:8: syntax error near bar"),
+    ] {
+        assert_eq!(eaa4(src).unwrap_err().to_string(), want, "{src:?}");
+    }
+    for src in [
+        "x: int = 1\n",
+        "type T = int\n",
+        "def f[T](x: T) -> T:\n    pass\n",
+        "x: tuple[int, ...]\n",
+    ] {
+        assert!(eaa4(src).is_ok(), "{src:?}");
+        assert!(parse("test", src).is_err(), "{src:?}");
+    }
+}
+
+/// The trees of buildtools eaa4d125's `parseTests` for type syntax.
+#[test]
+fn eaa4_parses_type_aliases_and_applications() {
+    let f = parse_with(
+        "test",
+        "type OptionalDict[T, U] = dict[T, U] | None",
+        Buildtools::AtEaa4d125,
+    )
+    .unwrap();
+    let Expr::TypeAlias(alias) = &f.stmts[0] else {
+        panic!("{:?}", f.stmts[0]);
+    };
+    assert_eq!(alias.type_pos.byte, 0);
+    assert_eq!(alias.name.as_ident(), Some("OptionalDict"));
+    let Some(Expr::List(params)) = &alias.type_params else {
+        panic!()
+    };
+    assert_eq!((params.start.byte, params.end.pos.byte), (17, 22));
+    assert_eq!(alias.equal_pos.byte, 24);
+    let Expr::Binary(union) = &alias.type_ else {
+        panic!()
+    };
+    assert_eq!((union.op.as_str(), union.op_start.byte), ("|", 37));
+    let Expr::TypeApp(app) = &union.x else {
+        panic!()
+    };
+    assert_eq!(app.type_.as_ident(), Some("dict"));
+    assert_eq!((app.args_start.byte, app.end.pos.byte), (30, 35));
+    assert_eq!(app.args.len(), 2);
+    assert!(app.force_compact);
+
+    let f = parse_with(
+        "test",
+        "type T = typing.Sequence[int]",
+        Buildtools::AtEaa4d125,
+    )
+    .unwrap();
+    let Expr::TypeAlias(alias) = &f.stmts[0] else {
+        panic!()
+    };
+    let Expr::TypeApp(app) = &alias.type_ else {
+        panic!()
+    };
+    assert!(matches!(&app.type_, Expr::Dot(d) if d.name == "Sequence"));
+    assert!(!app.force_compact);
+}
+
+/// buildtools eaa4d125's `TestPrintTypeExprForceMultiLine`: type expressions keep
+/// their layout.
+#[test]
+fn eaa4_prints_type_expressions_as_written() {
+    for src in [
+        "type T = list[\n    int,\n    str\n]\n",
+        "x: list[\n    # comment 1\n    int,\n    # comment 2\n    str\n    # comment 3\n] = [123, \"four\"]\n",
+        "type T = Callable[[\n    int,\n    str,\n], int]\n",
+        "type NumericResult = struct[{\n    \"name\": str,\n    \"data\": Sequence[_Numeric] | None,\n}, ...]\n",
+        "type T = struct[\n    {\n        \"a\": int,\n        \"b\": str,\n    },\n    ...\n]\n",
+        "type T = typing.Sequence\n",
+        "type T = typing.Sequence[int]\n",
+        "type T = a.b.c.D[int, str]\n",
+        "type T = typing.Mapping[str, typing.Sequence[int]]\n",
+    ] {
+        assert_eq!(print_at(src, Style::Default, Buildtools::AtEaa4d125), src);
+    }
+}
+
+/// The comment placements that changed at eaa4d125 (buildtools testdata 056 and
+/// 078): before the `)` of a `def` header, after its `:`, and after a one-line
+/// block.
+#[test]
+fn eaa4_moves_def_header_and_block_comments() {
+    let header = "def f(\n        a,\n        b):  # c\n    pass\n";
+    assert_eq!(
+        print_at(header, Style::Default, Buildtools::At2eb4fcc),
+        header
+    );
+    let f = parse_with("test", header, Buildtools::AtEaa4d125).unwrap();
+    let Expr::Def(def) = &f.stmts[0] else {
+        panic!()
+    };
+    assert_eq!(def.colon.as_ref().unwrap().comments.suffix[0].token, "# c");
+    assert_eq!(
+        print_at(header, Style::Default, Buildtools::AtEaa4d125),
+        header
+    );
+    let src = "def f(\n        a,\n        b\n        # before\n        ):\n    pass\n";
+    assert_eq!(
+        print_at(src, Style::Default, Buildtools::AtEaa4d125),
+        "def f(\n        a,\n        b\n        # before\n):\n    pass\n"
+    );
+    assert_eq!(
+        print_at(src, Style::Default, Buildtools::At2eb4fcc),
+        "def f(\n        a,\n        b):\n    # before\n    pass\n"
+    );
+    let src = "def f(): pass\n# after\n\nx = 1\n";
+    let f = parse_with("test", src, Buildtools::AtEaa4d125).unwrap();
+    assert!(matches!(f.stmts[1], Expr::CommentBlock(_)));
+    let f = parse("test", src).unwrap();
+    assert_eq!(f.stmts[0].comments().after[0].token, "# after");
+}
+
+#[test]
+fn eaa4_walks_type_annotations() {
+    let src = "def f(a: list[int]) -> str:\n    pass\n";
+    let count = |buildtools| {
+        let f = parse_with("test", src, buildtools).unwrap();
+        let mut kinds = Vec::new();
+        walk_with(&f.stmts[0], buildtools, &mut Vec::new(), &mut |x, _| {
+            kinds.push(x.kind_name());
+            true
+        });
+        kinds
+    };
+    assert_eq!(
+        count(Buildtools::At2eb4fcc),
+        ["Def", "TypedIdent", "Branch"]
+    );
+    assert_eq!(
+        count(Buildtools::AtEaa4d125),
+        [
+            "Def",
+            "TypedIdent",
+            "TypeApp",
+            "Ident",
+            "Ident",
+            "Ident",
+            "Branch"
+        ]
+    );
+}
+
+#[test]
+fn load_symbols_keep_their_bytes() {
+    let f = parse("BUILD", "load(\"//:a.bzl\", \"a\\377\", b = \"c\\376\")\n").unwrap();
+    let Expr::Load(load) = &f.stmts[0] else {
+        panic!()
+    };
+    assert_eq!(load.from[0].name, b"a\xff");
+    assert_eq!(load.to[0].name, b"a\xff");
+    assert_eq!(load.from[1].name, b"c\xfe");
+    assert_eq!(load.to[1].as_str(), Some("b"));
+    assert_eq!(
+        print_file(&f, &PrintOptions::new(Style::Default)),
+        "load(\"//:a.bzl\", \"a\\377\", b = \"c\\376\")\n"
+    );
+}

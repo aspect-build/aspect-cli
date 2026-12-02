@@ -1,14 +1,23 @@
 //! Bazel's Starlark dialect on top of `starlark-cst`: file types, the rewrite pass
 //! and rule tables, labels, and [`format`], which is byte-identical to buildtools'
 //! `build.Format` (github.com/bazelbuild/buildtools, Apache 2.0; see NOTICE for the
-//! commit).
+//! commits).
 //!
 //! `build.Format` is a rewrite (see [`Rewriter`]) followed by printing in the layout
-//! of the file type: the declarative layout for BUILD, WORKSPACE and MODULE.bazel
-//! files, the default layout for `.bzl` and other Starlark files. MODULE.bazel files
-//! also keep related statements (a `bazel_dep` and its override, an extension and
-//! its `use_repo`) together and print `bazel_dep`, `use_repo` and `use_extension`
-//! calls on one line when the source did.
+//! of the file type: the declarative layout for BUILD, WORKSPACE, MODULE.bazel,
+//! REPO.bazel and VENDOR.bazel files, the default layout for `.bzl` and other
+//! Starlark files. MODULE.bazel files also keep related statements (a `bazel_dep`
+//! and its override, an extension and its `use_repo`) together and print
+//! `bazel_dep`, `use_repo` and `use_extension` calls on one line when the source
+//! did.
+//!
+//! Every step reproduces one of two buildtools commits, chosen by [`Buildtools`]:
+//! 2eb4fccefb52 (the default; Gazelle v2 vendors it) or eaa4d125b423
+//! (aspect-gazelle's). Besides the syntax and comment placement of `starlark-cst`,
+//! eaa4d125 gives REPO.bazel, VENDOR.bazel and `*.build.bazel` files the BUILD
+//! rewrites and layout (2eb4fcc reads them as generic Starlark) and sorts the
+//! string lists of `visibility()` calls in `.bzl` files. The functions without
+//! `_with` reproduce 2eb4fccefb52.
 
 mod gosort;
 pub mod labels;
@@ -17,12 +26,14 @@ pub mod tables;
 
 pub use rewrite::{Rewriter, sort_load_args};
 pub use starlark_cst;
+pub use starlark_cst::Buildtools;
 use starlark_cst::{CallExpr, Expr, File, ParseError, PrintOptions, Style};
 
 /// The kind of Starlark file, which selects the rewrites and the layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileType {
-    /// Generic Starlark, including REPO.bazel and VENDOR.bazel files.
+    /// Generic Starlark, including REPO.bazel and VENDOR.bazel files at
+    /// buildtools 2eb4fccefb52.
     Default,
     /// BUILD files.
     Build,
@@ -32,27 +43,45 @@ pub enum FileType {
     Bzl,
     /// MODULE.bazel and `*.MODULE.bazel` files.
     Module,
+    /// REPO.bazel files, from buildtools eaa4d125b423 on: BUILD rewrites and layout.
+    Repo,
+    /// VENDOR.bazel files, from buildtools eaa4d125b423 on: BUILD rewrites and
+    /// layout.
+    Vendor,
 }
 
 impl FileType {
     /// The layout this file type prints in.
     pub fn style(self) -> Style {
         match self {
-            FileType::Build | FileType::Workspace | FileType::Module => Style::Declarative,
+            FileType::Build
+            | FileType::Workspace
+            | FileType::Module
+            | FileType::Repo
+            | FileType::Vendor => Style::Declarative,
             FileType::Default | FileType::Bzl => Style::Default,
         }
     }
 }
 
-/// The file type buildtools' `build.Parse` picks for a file name: `BUILD`,
-/// `BUILD.bazel`, `*.BUILD` and `BUILD.*` are BUILD files, `WORKSPACE` and its
-/// variants WORKSPACE files, `MODULE.bazel` and `*.MODULE.bazel` module files and
-/// `*.bzl` `.bzl` files (all ignoring case and a trailing `.oss`); everything else,
-/// including the empty name, is generic Starlark.
+/// The file type buildtools 2eb4fccefb52's `build.Parse` picks for a file name (see
+/// [`file_type_with`]).
 pub fn file_type(filename: &str) -> FileType {
+    file_type_with(filename, Buildtools::default())
+}
+
+/// The file type the `buildtools` commit's `build.Parse` picks for a file name:
+/// `BUILD`, `BUILD.bazel`, `*.BUILD` and `BUILD.*` are BUILD files, `WORKSPACE` and
+/// its variants WORKSPACE files, `MODULE.bazel` and `*.MODULE.bazel` module files
+/// and `*.bzl` `.bzl` files (all ignoring case and a trailing `.oss`). At
+/// eaa4d125b423, `REPO.bazel` and `VENDOR.bazel` have types of their own and
+/// `*.build.bazel` are BUILD files. Everything else, including the empty name, is
+/// generic Starlark.
+pub fn file_type_with(filename: &str, buildtools: Buildtools) -> FileType {
     if filename.is_empty() {
         return FileType::Default;
     }
+    let eaa4 = buildtools == Buildtools::AtEaa4d125;
     let base = filename
         .rsplit('/')
         .next()
@@ -62,6 +91,12 @@ pub fn file_type(filename: &str) -> FileType {
     if base == "module.bazel" || base.ends_with(".module.bazel") {
         return FileType::Module;
     }
+    if eaa4 && base == "repo.bazel" {
+        return FileType::Repo;
+    }
+    if eaa4 && base == "vendor.bazel" {
+        return FileType::Vendor;
+    }
     let ext = base.rfind('.').map(|i| &base[i..]).unwrap_or("");
     match ext {
         ".bzl" => return FileType::Bzl,
@@ -69,7 +104,11 @@ pub fn file_type(filename: &str) -> FileType {
         _ => {}
     }
     let stem = &base[..base.len() - ext.len()];
-    if ext == ".build" || stem == "build" || stem.starts_with("build.") {
+    if ext == ".build"
+        || stem == "build"
+        || stem.starts_with("build.")
+        || (eaa4 && base.ends_with(".build.bazel"))
+    {
         FileType::Build
     } else if ext == ".workspace" || stem == "workspace" || stem.starts_with("workspace.") {
         FileType::Workspace
@@ -78,23 +117,54 @@ pub fn file_type(filename: &str) -> FileType {
     }
 }
 
-/// A parsed file and its type.
+/// A parsed file, its type and the buildtools commit it was parsed as, which
+/// [`print`] and [`format_file`] reproduce too.
 #[derive(Clone, Debug)]
 pub struct BazelFile {
     pub file: File,
     pub ty: FileType,
+    pub buildtools: Buildtools,
 }
 
-/// Parses `data` as the type [`file_type`] picks for `filename`, as `build.Parse`.
+/// Parses `data` as the type [`file_type`] picks for `filename`, as `build.Parse`
+/// at buildtools 2eb4fccefb52.
 pub fn parse(filename: &str, data: &str) -> Result<BazelFile, ParseError> {
-    parse_as(filename, data, file_type(filename))
+    parse_with(filename, data, Buildtools::default())
 }
 
-/// Parses `data` as a file of type `ty`, as `build.ParseBuild` and its siblings.
+/// Parses `data` as the type [`file_type_with`] picks for `filename`, as
+/// `build.Parse` at the `buildtools` commit.
+pub fn parse_with(
+    filename: &str,
+    data: &str,
+    buildtools: Buildtools,
+) -> Result<BazelFile, ParseError> {
+    parse_as_with(
+        filename,
+        data,
+        file_type_with(filename, buildtools),
+        buildtools,
+    )
+}
+
+/// Parses `data` as a file of type `ty`, as `build.ParseBuild` and its siblings at
+/// buildtools 2eb4fccefb52.
 pub fn parse_as(filename: &str, data: &str, ty: FileType) -> Result<BazelFile, ParseError> {
+    parse_as_with(filename, data, ty, Buildtools::default())
+}
+
+/// Parses `data` as a file of type `ty`, as `build.ParseBuild` and its siblings at
+/// the `buildtools` commit.
+pub fn parse_as_with(
+    filename: &str,
+    data: &str,
+    ty: FileType,
+    buildtools: Buildtools,
+) -> Result<BazelFile, ParseError> {
     Ok(BazelFile {
-        file: starlark_cst::parse(filename, data)?,
+        file: starlark_cst::parse_with(filename, data, buildtools)?,
         ty,
+        buildtools,
     })
 }
 
@@ -121,8 +191,9 @@ fn is_dev_dependency(call: &CallExpr) -> bool {
 
 /// The module extension proxy a MODULE.bazel statement uses, and whether the
 /// statement is a `use_repo`: `use_repo(proxy, ...)`, `proxy.tag(...)` or
-/// `proxy = use_extension(...)`.
-fn used_extension_proxy(x: &Expr) -> (String, bool) {
+/// `proxy = use_extension(...)`, where at eaa4d125 the proxy may carry a type
+/// annotation.
+fn used_extension_proxy(x: &Expr, buildtools: Buildtools) -> (String, bool) {
     match x {
         Expr::Call(call) => {
             if call.x.as_ident() == Some("use_repo") {
@@ -135,8 +206,10 @@ fn used_extension_proxy(x: &Expr) -> (String, bool) {
             (String::new(), false)
         }
         Expr::Assign(a) => {
-            let Some(name) = a.lhs.as_ident() else {
-                return (String::new(), false);
+            let name = match &a.lhs {
+                Expr::Ident(i) => &i.name,
+                Expr::TypedIdent(t) if buildtools == Buildtools::AtEaa4d125 => &t.ident.name,
+                _ => return (String::new(), false),
             };
             if is_call_to(&a.rhs, &["use_extension"]) {
                 (name.to_string(), false)
@@ -151,7 +224,7 @@ fn used_extension_proxy(x: &Expr) -> (String, bool) {
 /// The MODULE.bazel statement grouping: runs of `bazel_dep`s of the same kind
 /// (dev or not), a `bazel_dep` and the override of the same module, statements of
 /// one module extension, and runs of `include`s print without blank lines.
-fn module_keep_together(s1: &Expr, s2: &Expr) -> bool {
+fn module_keep_together(s1: &Expr, s2: &Expr, buildtools: Buildtools) -> bool {
     if let (Expr::Call(a), Expr::Call(b)) = (s1, s2)
         && is_call_to(s1, &["bazel_dep"])
         && is_call_to(s2, &["bazel_dep"])
@@ -170,9 +243,9 @@ fn module_keep_together(s1: &Expr, s2: &Expr) -> bool {
     {
         return true;
     }
-    let (ext1, use_repo1) = used_extension_proxy(s1);
+    let (ext1, use_repo1) = used_extension_proxy(s1, buildtools);
     if !ext1.is_empty() {
-        let (ext2, use_repo2) = used_extension_proxy(s2);
+        let (ext2, use_repo2) = used_extension_proxy(s2, buildtools);
         if ext1 == ext2 && (!use_repo1 || use_repo2) {
             return true;
         }
@@ -192,24 +265,45 @@ fn module_call_compact(call: &CallExpr) -> Option<bool> {
     Some(start.line == end.line)
 }
 
-/// The printer options of a file type.
+/// The printer options of a file type at buildtools 2eb4fccefb52.
 pub fn print_options(ty: FileType) -> PrintOptions<'static> {
+    print_options_with(ty, Buildtools::default())
+}
+
+/// The printer options of a file type at the `buildtools` commit.
+pub fn print_options_with(ty: FileType, buildtools: Buildtools) -> PrintOptions<'static> {
     let mut opts = PrintOptions::new(ty.style());
+    opts.buildtools = buildtools;
     if ty == FileType::Module {
-        opts.keep_together = Some(&module_keep_together);
+        fn at_2eb4(a: &Expr, b: &Expr) -> bool {
+            module_keep_together(a, b, Buildtools::At2eb4fcc)
+        }
+        fn at_eaa4(a: &Expr, b: &Expr) -> bool {
+            module_keep_together(a, b, Buildtools::AtEaa4d125)
+        }
+        opts.keep_together = Some(match buildtools {
+            Buildtools::At2eb4fcc => &at_2eb4,
+            Buildtools::AtEaa4d125 => &at_eaa4,
+        });
         opts.call_compact = Some(&module_call_compact);
     }
     opts
 }
 
-/// Prints a file without rewriting it, as `build.FormatWithoutRewriting`.
+/// Prints a file without rewriting it, as `build.FormatWithoutRewriting` at the
+/// commit the file was parsed as.
 pub fn print(f: &BazelFile) -> String {
-    starlark_cst::print_file(&f.file, &print_options(f.ty))
+    starlark_cst::print_file(&f.file, &print_options_with(f.ty, f.buildtools))
 }
 
-/// Rewrites and prints a file with the default tables, as `build.Format`.
+/// Rewrites and prints a file with the default tables, as `build.Format` at the
+/// commit the file was parsed as.
 pub fn format_file(f: &mut BazelFile) -> String {
-    Rewriter::default().rewrite(&mut f.file, f.ty);
+    Rewriter {
+        buildtools: f.buildtools,
+        ..Rewriter::default()
+    }
+    .rewrite(&mut f.file, f.ty);
     print(f)
 }
 
@@ -232,11 +326,21 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-/// Formats a file the way buildtools' `build.Format` does after `build.Parse`,
-/// choosing the file type from `path`.
+/// Formats a file the way buildtools 2eb4fccefb52's `build.Format` does after
+/// `build.Parse`, choosing the file type from `path`.
 pub fn format(path: &str, data: &[u8]) -> Result<Vec<u8>, FormatError> {
+    format_with(path, data, Buildtools::default())
+}
+
+/// Formats a file the way the `buildtools` commit's `build.Format` does after
+/// `build.Parse`, choosing the file type from `path`.
+pub fn format_with(
+    path: &str,
+    data: &[u8],
+    buildtools: Buildtools,
+) -> Result<Vec<u8>, FormatError> {
     let text = std::str::from_utf8(data).map_err(|_| FormatError::NotUtf8)?;
-    let mut f = parse(path, text).map_err(FormatError::Parse)?;
+    let mut f = parse_with(path, text, buildtools).map_err(FormatError::Parse)?;
     Ok(format_file(&mut f).into_bytes())
 }
 
@@ -256,6 +360,13 @@ mod tests {
         assert_eq!(file_type("defs.bzl"), FileType::Bzl);
         assert_eq!(file_type("REPO.bazel"), FileType::Default);
         assert_eq!(file_type("x.star"), FileType::Default);
+        assert_eq!(file_type("foo.BUILD.bazel"), FileType::Default);
+        let eaa4 = |name| file_type_with(name, Buildtools::AtEaa4d125);
+        assert_eq!(eaa4("REPO.bazel"), FileType::Repo);
+        assert_eq!(eaa4("a/VENDOR.bazel"), FileType::Vendor);
+        assert_eq!(eaa4("foo.BUILD.bazel"), FileType::Build);
+        assert_eq!(eaa4("build.bzl"), FileType::Bzl);
+        assert_eq!(eaa4("MODULE"), FileType::Default);
     }
 
     #[test]

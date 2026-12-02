@@ -240,7 +240,7 @@ Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
 
 **Oracle.**
 
-- Tier 1 is buildtools' own `build/testdata` pairs.
+- Tier 1 is buildtools' own `build/testdata` pairs, at each of the two commits below.
 - For every BUILD and `.bzl` file in the corpus, `format(parse(x))` must equal
   `build.Format` of `x`, settled once with a small Go program linking the buildtools
   commit each reference vendors. Buildifier with lint off is equivalent at the same
@@ -250,8 +250,9 @@ Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
   and `*.build.bazel` files get BUILD layout only at `eaa4d125`, which also adds newer
   syntax (annotated assignments, `type` aliases, generic `def`), moves comments after
   one-line blocks and in multi-line `def` headers, and sorts `visibility([...])` in
-  `.bzl` files. `bazel-starlark` takes the buildtools behaviour as an option, and each
-  case uses its reference's.
+  `.bzl` files. `starlark-cst` and `bazel-starlark` take the buildtools behaviour as an
+  option (`Buildtools`, default `2eb4fcc`), and each case uses its reference's. The
+  parity sets run every case at both commits.
 - Real files are mostly formatted already, so seeded mutants of them (layout changes
   and changes the rewrite pass reverts) exercise the rewrite pass and the printer's
   decisions. Both full sets regenerate from pinned sources

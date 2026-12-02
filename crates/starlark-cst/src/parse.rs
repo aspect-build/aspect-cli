@@ -3,8 +3,11 @@
 //!
 //! The driver in [`parse`] is goyacc's generated driver, step for step, so every
 //! shift/reduce decision (and therefore every tree) matches buildtools. Each
-//! reduction runs the action of its rule number in [`reduce`]. As in goyacc, a rule
-//! without an action passes its first symbol's value through unchanged.
+//! [`Buildtools`] commit has its own grammar and tables (`tables.rs`,
+//! `tables_eaa4.rs`). Each reduction runs the action of its rule in [`reduce`],
+//! which numbers actions as the 2eb4fccefb52 grammar numbers its rules; rules that
+//! grammar lacks get numbers from 200 up (see [`eaa4_action`]). As in goyacc, a
+//! rule without an action passes its first symbol's value through unchanged.
 //!
 //! Comments reach the tree in two ways. Comments alone on a top-level line are
 //! tokens, and the statement actions attach them: to the next statement as
@@ -16,7 +19,7 @@
 
 use crate::lex::{Lexer, Token};
 use crate::syntax::*;
-use crate::tables::*;
+use crate::{tables, tables_eaa4};
 
 /// A syntax error, with the position where the parser gave up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,11 +46,18 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parses a Starlark file. `filename` is recorded as [`File::path`] and used in
-/// error messages.
+/// Parses a Starlark file as buildtools 2eb4fccefb52 does. `filename` is recorded
+/// as [`File::path`] and used in error messages.
 pub fn parse(filename: &str, data: &str) -> Result<File, ParseError> {
-    let mut lexer = Lexer::new(filename, data);
-    let stmts = run(&mut lexer)?;
+    parse_with(filename, data, Buildtools::default())
+}
+
+/// Parses a Starlark file as the `buildtools` commit does: its grammar, where its
+/// comments attach and, at eaa4d125, the check that `type` aliases are top-level
+/// statements.
+pub fn parse_with(filename: &str, data: &str, buildtools: Buildtools) -> Result<File, ParseError> {
+    let mut lexer = Lexer::new(filename, data, buildtools);
+    let stmts = run(&mut lexer, buildtools)?;
     let mut file = File {
         path: filename.to_string(),
         comments: Comments::default(),
@@ -55,8 +65,86 @@ pub fn parse(filename: &str, data: &str) -> Result<File, ParseError> {
     };
     let line = std::mem::take(&mut lexer.line_comments);
     let suffix = std::mem::take(&mut lexer.suffix_comments);
-    assign_comments(&mut file, line, suffix);
+    assign_comments(&mut file, line, suffix, buildtools);
+    if buildtools == Buildtools::AtEaa4d125 {
+        check_type_alias(&file)?;
+    }
     Ok(file)
+}
+
+/// Fails on a `type` alias below the top level, as buildtools' `checkTypeAlias`.
+fn check_type_alias(file: &File) -> Result<(), ParseError> {
+    fn nested(stmts: &[Expr], top: bool) -> Option<Position> {
+        stmts.iter().find_map(|s| match s {
+            Expr::TypeAlias(t) if !top => Some(t.type_pos),
+            Expr::Def(d) => nested(&d.body, false),
+            Expr::For(f) => nested(&f.body, false),
+            Expr::If(i) => nested(&i.true_body, false).or_else(|| nested(&i.false_body, false)),
+            _ => None,
+        })
+    }
+    match nested(&file.stmts, true) {
+        None => Ok(()),
+        Some(pos) => Err(ParseError {
+            message: "syntax error: type alias not at top level".to_string(),
+            filename: file.path.clone(),
+            pos,
+        }),
+    }
+}
+
+/// The parser tables of one grammar, as goyacc names them `yy<NAME>`.
+struct Tables {
+    exca: &'static [i16],
+    act: &'static [i16],
+    pact: &'static [i16],
+    pgo: &'static [i16],
+    r1: &'static [i8],
+    r2: &'static [i8],
+    chk: &'static [i16],
+    def: &'static [i16],
+    tok1: &'static [i8],
+    tok2: &'static [i8],
+    last: i32,
+    private: i32,
+    flag: i32,
+}
+
+macro_rules! tables {
+    ($m:ident) => {
+        Tables {
+            exca: &$m::EXCA,
+            act: &$m::ACT,
+            pact: &$m::PACT,
+            pgo: &$m::PGO,
+            r1: &$m::R1,
+            r2: &$m::R2,
+            chk: &$m::CHK,
+            def: &$m::DEF,
+            tok1: &$m::TOK1,
+            tok2: &$m::TOK2,
+            last: $m::LAST,
+            private: $m::PRIVATE,
+            flag: $m::FLAG,
+        }
+    };
+}
+
+const TABLES_2EB4: Tables = tables!(tables);
+const TABLES_EAA4: Tables = tables!(tables_eaa4);
+
+/// The action of rule `rule` of the eaa4d125 grammar: the number of the same rule
+/// in the 2eb4fccefb52 grammar if that one has it with the same action, else
+/// `200 + rule`. Rules 17 and 90 to 93 read a `type_expr` where the older grammar
+/// reads a `test` and keep its actions; `stmts: stmts _COMMENT '\n'` (12) and the
+/// `def` rule (18) keep their numbers, and [`reduce`] runs them per commit.
+fn eaa4_action(rule: i32) -> i32 {
+    match rule {
+        1..=14 | 16..=33 => rule,
+        37..=40 => rule - 3,
+        47..=157 => rule - 9,
+        _ => 200 + rule,
+    }
 }
 
 /// The semantic value of a grammar symbol: goyacc's `yySymType`.
@@ -72,8 +160,8 @@ struct Val {
     kvs: Vec<Expr>,
     string: Option<StringExpr>,
     ifstmt: Option<IfStmt>,
-    loadarg: Option<(Ident, Ident)>,
-    loadargs: Vec<(Ident, Ident)>,
+    loadarg: Option<(LoadSymbol, LoadSymbol)>,
+    loadargs: Vec<(LoadSymbol, LoadSymbol)>,
     def_header: Option<DefStmt>,
     /// Position of the trailing comma of a list, or zero.
     comma: Position,
@@ -104,21 +192,26 @@ struct Sym {
 }
 
 /// Translates a lexer token code to the grammar's internal token number.
-fn translate(c: i32) -> i32 {
-    let t = if c <= 0 {
-        TOK1[0] as i32
-    } else if (c as usize) < TOK1.len() {
-        TOK1[c as usize] as i32
-    } else if c >= PRIVATE && ((c - PRIVATE) as usize) < TOK2.len() {
-        TOK2[(c - PRIVATE) as usize] as i32
+fn translate(t: &Tables, c: i32) -> i32 {
+    let n = if c <= 0 {
+        t.tok1[0] as i32
+    } else if (c as usize) < t.tok1.len() {
+        t.tok1[c as usize] as i32
+    } else if c >= t.private && ((c - t.private) as usize) < t.tok2.len() {
+        t.tok2[(c - t.private) as usize] as i32
     } else {
         0
     };
-    if t == 0 { TOK2[1] as i32 } else { t }
+    if n == 0 { t.tok2[1] as i32 } else { n }
 }
 
 /// Runs goyacc's driver over the token stream and returns the file's statements.
-fn run(lexer: &mut Lexer) -> Result<Vec<Expr>, ParseError> {
+fn run(lexer: &mut Lexer, buildtools: Buildtools) -> Result<Vec<Expr>, ParseError> {
+    let t = match buildtools {
+        Buildtools::At2eb4fcc => &TABLES_2EB4,
+        Buildtools::AtEaa4d125 => &TABLES_EAA4,
+    };
+    let (exca, act, chk, last) = (t.exca, t.act, t.chk, t.last);
     let mut stack: Vec<Sym> = Vec::with_capacity(64);
     let mut state: i32 = 0;
     let mut val = Val::default();
@@ -131,17 +224,17 @@ fn run(lexer: &mut Lexer) -> Result<Vec<Expr>, ParseError> {
             val: std::mem::take(&mut val),
         });
 
-        let n = PACT[state as usize] as i32;
-        if n > FLAG {
+        let n = t.pact[state as usize] as i32;
+        if n > t.flag {
             if lookahead.is_none() {
-                let t = lexer.lex()?;
-                token = translate(t.kind);
-                lookahead = Some(t);
+                let tok = lexer.lex()?;
+                token = translate(t, tok.kind);
+                lookahead = Some(tok);
             }
             let n = n + token;
-            if (0..LAST).contains(&n) {
-                let next = ACT[n as usize] as i32;
-                if CHK[next as usize] as i32 == token {
+            if (0..last).contains(&n) {
+                let next = act[n as usize] as i32;
+                if chk[next as usize] as i32 == token {
                     val = Val::from_token(lookahead.take().unwrap());
                     token = -1;
                     state = next;
@@ -150,26 +243,26 @@ fn run(lexer: &mut Lexer) -> Result<Vec<Expr>, ParseError> {
             }
         }
 
-        let mut rule = DEF[state as usize] as i32;
+        let mut rule = t.def[state as usize] as i32;
         if rule == -2 {
             if lookahead.is_none() {
-                let t = lexer.lex()?;
-                token = translate(t.kind);
-                lookahead = Some(t);
+                let tok = lexer.lex()?;
+                token = translate(t, tok.kind);
+                lookahead = Some(tok);
             }
             let mut xi = 0;
-            while !(EXCA[xi] == -1 && EXCA[xi + 1] as i32 == state) {
+            while !(exca[xi] == -1 && exca[xi + 1] as i32 == state) {
                 xi += 2;
             }
             xi += 2;
             loop {
-                let e = EXCA[xi] as i32;
+                let e = exca[xi] as i32;
                 if e < 0 || e == token {
                     break;
                 }
                 xi += 2;
             }
-            rule = EXCA[xi + 1] as i32;
+            rule = exca[xi + 1] as i32;
             if rule < 0 {
                 return Ok(Vec::new());
             }
@@ -180,21 +273,20 @@ fn run(lexer: &mut Lexer) -> Result<Vec<Expr>, ParseError> {
                 msg += " near ";
                 msg += &lexer.last_token;
             }
-            let pos = lookahead.as_ref().map(|t| t.pos).unwrap_or_default();
-            return Err(lexer.error(msg, pos));
+            return Err(lexer.error(msg, lexer.pos()));
         }
 
-        let len = R2[rule as usize] as usize;
+        let len = t.r2[rule as usize] as usize;
         let mut args: Vec<Val> = stack.drain(stack.len() - len..).map(|s| s.val).collect();
-        let lhs = R1[rule as usize] as i32;
-        let g = PGO[lhs as usize] as i32;
+        let lhs = t.r1[rule as usize] as i32;
+        let g = t.pgo[lhs as usize] as i32;
         let j = g + stack.last().unwrap().state + 1;
-        state = if j >= LAST {
-            ACT[g as usize] as i32
+        state = if j >= last {
+            act[g as usize] as i32
         } else {
-            let s = ACT[j as usize] as i32;
-            if CHK[s as usize] as i32 != -lhs {
-                ACT[g as usize] as i32
+            let s = act[j as usize] as i32;
+            if chk[s as usize] as i32 != -lhs {
+                act[g as usize] as i32
             } else {
                 s
             }
@@ -202,9 +294,12 @@ fn run(lexer: &mut Lexer) -> Result<Vec<Expr>, ParseError> {
         if rule == 1 {
             return Ok(std::mem::take(&mut args[0].exprs));
         }
-        val = reduce(rule, &mut args).map_err(|msg| {
-            lexer.error(msg, lookahead.as_ref().map(|t| t.pos).unwrap_or_default())
-        })?;
+        let action = match buildtools {
+            Buildtools::At2eb4fcc => rule,
+            Buildtools::AtEaa4d125 => eaa4_action(rule),
+        };
+        val = reduce(action, &mut args, buildtools)
+            .map_err(|e| lexer.error(e.message, e.pos.unwrap_or_else(|| lexer.pos())))?;
     }
 }
 
@@ -259,10 +354,11 @@ fn typed(x: Expr, y: Expr) -> Result<Expr, String> {
 }
 
 /// Reports whether an expression may appear in the compact form of a sequence: a
-/// literal, a literal or identifier under a unary operator, or an empty sequence.
+/// literal, a literal or identifier under a unary operator, an empty sequence or
+/// `...`.
 fn is_simple_expression(x: &Expr) -> bool {
     match x {
-        Expr::Literal(_) | Expr::String(_) | Expr::Ident(_) => true,
+        Expr::Literal(_) | Expr::String(_) | Expr::Ident(_) | Expr::Ellipsis(_) => true,
         Expr::Unary(u) => matches!(u.x, Some(Expr::Literal(_)) | Some(Expr::Ident(_))),
         Expr::List(l) => l.list.is_empty(),
         Expr::Tuple(t) => t.list.is_empty(),
@@ -446,10 +542,52 @@ fn push_line_comment(list: &mut Vec<Expr>, last: &mut bool, pos: Position, tok: 
     });
 }
 
-/// Runs the action of grammar rule `rule` (numbered as in goyacc's output) on the
-/// values of its right-hand side and returns the value of its left-hand side.
-fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, String> {
+/// A grammar action's error: a message and the position to report it at, or `None`
+/// for the lexer's current one.
+struct ActionError {
+    message: String,
+    pos: Option<Position>,
+}
+
+impl From<&str> for ActionError {
+    fn from(message: &str) -> ActionError {
+        message.to_string().into()
+    }
+}
+
+impl From<String> for ActionError {
+    fn from(message: String) -> ActionError {
+        ActionError { message, pos: None }
+    }
+}
+
+/// Whether a statement has an indented body: comments after one start a new
+/// comment block at eaa4d125, as they do after the expanded form of a one-line
+/// block (see [`extract_trailing_comments`]).
+fn is_block_stmt(x: &Expr) -> bool {
+    matches!(x, Expr::Def(_) | Expr::For(_) | Expr::If(_))
+}
+
+/// A list of type parameters `[T, U]`, from its brackets and identifiers.
+fn type_params(start: Position, list: Vec<Expr>, end: Position) -> Expr {
+    Expr::List(Box::new(ListExpr {
+        comments: Comments::default(),
+        start,
+        force_multi_line: force_multi_line(start, &list, end),
+        list,
+        end: End {
+            comments: Comments::default(),
+            pos: end,
+        },
+    }))
+}
+
+/// Runs action `rule` (a rule number of the 2eb4fccefb52 grammar as goyacc numbers
+/// them, or one [`eaa4_action`] assigns) on the values of the rule's right-hand
+/// side and returns the value of its left-hand side.
+fn reduce(rule: i32, d: &mut [Val], buildtools: Buildtools) -> Result<Val, ActionError> {
     let mut v = Val::default();
+    let eaa4 = buildtools == Buildtools::AtEaa4d125;
     match rule {
         // suite: '\n' comments _INDENT stmts _UNINDENT
         2 => {
@@ -486,6 +624,9 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, String> {
         7 | 12 => {
             v.exprs = std::mem::take(&mut d[0].exprs);
             v.last_stmt = d[0].last_stmt;
+            if rule == 12 && eaa4 && v.last_stmt && v.exprs.last().is_some_and(is_block_stmt) {
+                v.last_stmt = false;
+            }
             let tok = std::mem::take(&mut d[1].tok);
             push_line_comment(&mut v.exprs, &mut v.last_stmt, d[1].pos, tok);
         }
@@ -556,6 +697,12 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, String> {
             let mut def = d[0].def_header.take().unwrap();
             def.body = std::mem::take(&mut d[2].exprs);
             def.colon_pos = d[1].pos;
+            if eaa4 {
+                def.colon = Some(End {
+                    comments: Comments::default(),
+                    pos: d[1].pos,
+                });
+            }
             v.expr = Some(Expr::Def(Box::new(def)));
             v.last_stmt = d[2].last_stmt;
         }
@@ -870,17 +1017,20 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, String> {
             if s.triple_quote {
                 start = start.advance("''");
             }
-            let from = Ident {
+            let from = LoadSymbol {
                 comments: Comments::default(),
                 name_pos: start,
-                // Identifier names are text: bytes of the literal that are not
-                // UTF-8 become U+FFFD, where buildtools keeps them.
-                name: String::from_utf8_lossy(&s.value).into_owned(),
+                name: s.value,
             };
             let to = if rule == 65 {
                 from.clone()
             } else {
-                into_ident(d[0].expr())?
+                let i = into_ident(d[0].expr())?;
+                LoadSymbol {
+                    comments: i.comments,
+                    name_pos: i.name_pos,
+                    name: i.name.into_bytes(),
+                }
             };
             v.loadarg = Some((from, to));
         }
@@ -1053,7 +1203,213 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, String> {
             v.exprs = std::mem::take(&mut d[0].exprs);
             v.exprs.append(&mut d[1].exprs);
         }
-        // Rules without an action pass their first symbol's value through.
+        // def_header: _DEF _IDENT type_params_opt '(' parameters_type_opt ')'
+        215 => {
+            let params = std::mem::take(&mut d[4].exprs);
+            v.def_header = Some(DefStmt {
+                start_pos: d[0].pos,
+                force_compact: force_compact(d[3].pos, &params, d[5].pos),
+                force_multi_line: force_multi_line(d[3].pos, &params, d[5].pos),
+                params,
+                name: std::mem::take(&mut d[1].tok),
+                type_params: d[2].expr.take(),
+                params_end: Some(End {
+                    comments: Comments::default(),
+                    pos: d[5].pos,
+                }),
+                ..DefStmt::default()
+            });
+        }
+        // small_stmt: ident ':' type_expr '=' expr
+        234 => {
+            let x = d[0].expr();
+            let t = typed(x, d[2].expr())?;
+            let y = d[4].expr();
+            v.expr = Some(binary(t, d[3].pos, &d[3].tok, y));
+        }
+        // small_stmt: ident ':' type_expr
+        235 => {
+            let x = d[0].expr();
+            v.expr = Some(typed(x, d[2].expr())?);
+        }
+        // type_alias_stmt_start: ident ident
+        241 => {
+            let keyword = into_ident(d[0].expr())?;
+            let name = d[1].expr();
+            if keyword.name != "type" {
+                let Expr::Ident(i) = &name else {
+                    return Err("internal error: expected an identifier".into());
+                };
+                return Err(ActionError {
+                    message: format!("syntax error near {}", i.name),
+                    pos: Some(name.span().1),
+                });
+            }
+            v.expr = Some(Expr::TypeAlias(Box::new(TypeAliasStmt {
+                comments: Comments::default(),
+                type_pos: keyword.name_pos,
+                name,
+                type_params: None,
+                equal_pos: Position::default(),
+                type_: Expr::ident(""),
+                line_break: false,
+            })));
+        }
+        // type_alias_stmt: type_alias_stmt_start type_params_opt '=' type_expr
+        242 => {
+            let Some(Expr::TypeAlias(mut alias)) = d[0].expr.take() else {
+                return Err("internal error: expected a type alias".into());
+            };
+            let type_ = d[3].expr();
+            alias.type_params = d[1].expr.take();
+            alias.equal_pos = d[2].pos;
+            alias.line_break = d[2].pos.line < type_.span().0.line;
+            alias.type_ = type_;
+            v.expr = Some(Expr::TypeAlias(alias));
+        }
+        // type_params_opt: / type_exprs_opt: / type_args_opt: / type_keyvalues_opt:
+        243 | 358 | 371 | 380 => {}
+        // type_params_opt: '[' type_params_idents comma_opt ']'
+        244 => {
+            let list = std::mem::take(&mut d[1].exprs);
+            v.expr = Some(type_params(d[0].pos, list, d[3].pos));
+        }
+        // type_params_idents: ident / type_exprs: type_expr / type_args: type_arg
+        245 | 360 | 373 => {
+            v.exprs = vec![d[0].expr()];
+        }
+        // type_params_idents: type_params_idents ',' ident /
+        // type_exprs: type_exprs commas type_expr / type_args: type_args commas type_arg
+        246 | 361 | 374 => {
+            v.exprs = std::mem::take(&mut d[0].exprs);
+            v.exprs.push(d[2].expr());
+        }
+        // type_exprs_opt: type_exprs commas_opt / type_args_opt: type_args commas_opt.
+        // Unlike `tests_opt`, these keep no trailing comma, so `(T,)` is a
+        // parenthesized type rather than a tuple, as in buildtools.
+        359 | 372 => {
+            v.exprs = std::mem::take(&mut d[0].exprs);
+        }
+        // type_expr: type_expr '|' type_atom
+        363 => {
+            let x = d[0].expr();
+            let y = d[2].expr();
+            v.expr = Some(binary(x, d[1].pos, &d[1].tok, y));
+        }
+        // type_atom: '(' type_exprs_opt ')'
+        366 => {
+            let mut list = std::mem::take(&mut d[1].exprs);
+            let (start, end_pos) = (d[0].pos, d[2].pos);
+            let end = End {
+                comments: Comments::default(),
+                pos: end_pos,
+            };
+            if list.len() == 1 && d[1].comma.line == 0 {
+                let fml = force_multi_line(start, &list, end_pos);
+                v.expr = Some(Expr::Paren(Box::new(ParenExpr {
+                    comments: Comments::default(),
+                    start,
+                    x: list.pop().unwrap(),
+                    end,
+                    force_multi_line: fml,
+                })));
+            } else {
+                v.expr = Some(Expr::Tuple(Box::new(TupleExpr {
+                    comments: Comments::default(),
+                    no_brackets: false,
+                    start,
+                    force_compact: force_compact(start, &list, end_pos),
+                    force_multi_line: force_multi_line(start, &list, end_pos),
+                    list,
+                    end,
+                })));
+            }
+        }
+        // type_name: type_name '.' _IDENT
+        368 => {
+            v.expr = Some(Expr::Dot(Box::new(DotExpr {
+                comments: Comments::default(),
+                x: d[0].expr(),
+                dot: d[1].pos,
+                name_pos: d[2].pos,
+                name: std::mem::take(&mut d[2].tok),
+            })));
+        }
+        // type_application: type_name '[' type_args ']'
+        369 => {
+            let args = std::mem::take(&mut d[2].exprs);
+            v.expr = Some(Expr::TypeApp(Box::new(TypeAppExpr {
+                comments: Comments::default(),
+                type_: d[0].expr(),
+                args_start: d[1].pos,
+                force_compact: force_compact(d[1].pos, &args, d[3].pos),
+                force_multi_line: force_multi_line(d[1].pos, &args, d[3].pos),
+                args,
+                end: End {
+                    comments: Comments::default(),
+                    pos: d[3].pos,
+                },
+            })));
+        }
+        // type_list: '[' type_args_opt ']'
+        370 => {
+            let list = std::mem::take(&mut d[1].exprs);
+            v.expr = Some(Expr::List(Box::new(ListExpr {
+                comments: Comments::default(),
+                start: d[0].pos,
+                force_multi_line: force_multi_line(d[0].pos, &list, d[2].pos),
+                list,
+                end: End {
+                    comments: Comments::default(),
+                    pos: d[2].pos,
+                },
+            })));
+        }
+        // type_arg: _ELLIPSIS
+        378 => {
+            v.expr = Some(Expr::Ellipsis(Box::new(EllipsisExpr {
+                comments: Comments::default(),
+                pos: d[0].pos,
+            })));
+        }
+        // type_dict: '{' type_keyvalues_opt '}'
+        379 => {
+            let list = std::mem::take(&mut d[1].kvs);
+            v.expr = Some(Expr::Dict(Box::new(DictExpr {
+                comments: Comments::default(),
+                start: d[0].pos,
+                force_multi_line: force_multi_line(d[0].pos, &list, d[2].pos),
+                list,
+                end: End {
+                    comments: Comments::default(),
+                    pos: d[2].pos,
+                },
+            })));
+        }
+        // type_keyvalues_opt: type_keyvalues commas_opt
+        381 => {
+            v.kvs = std::mem::take(&mut d[0].kvs);
+        }
+        // type_keyvalues: type_keyvalue
+        382 => {
+            v.kvs = vec![d[0].kv.take().unwrap()];
+        }
+        // type_keyvalues: type_keyvalues commas type_keyvalue
+        383 => {
+            v.kvs = std::mem::take(&mut d[0].kvs);
+            v.kvs.push(d[2].kv.take().unwrap());
+        }
+        // type_keyvalue: string ':' type_arg
+        384 => {
+            v.kv = Some(Expr::KeyValue(Box::new(KeyValueExpr {
+                comments: Comments::default(),
+                key: Expr::String(Box::new(d[0].string.take().unwrap())),
+                colon: d[1].pos,
+                value: d[2].expr(),
+            })));
+        }
+        // Rules without an action pass their first symbol's value through:
+        // type_expr: type_atom (162) and the other single-symbol type rules.
         _ => {
             if let Some(first) = d.first_mut() {
                 v = std::mem::take(first);
@@ -1075,6 +1431,8 @@ struct OrderEntry {
 trait OrderVisitor {
     fn pre(&mut self, start: Position, comments: &mut Comments);
     fn post(&mut self, end: Position, takes_suffix: bool, comments: &mut Comments);
+    /// The commit whose `order` to follow.
+    fn buildtools(&self) -> Buildtools;
 }
 
 fn order_end(e: &mut End, v: &mut dyn OrderVisitor) {
@@ -1084,6 +1442,12 @@ fn order_end(e: &mut End, v: &mut dyn OrderVisitor) {
 }
 
 fn order_ident(i: &mut Ident, v: &mut dyn OrderVisitor) {
+    let (s, t) = i.span();
+    v.pre(s, &mut i.comments);
+    v.post(t, true, &mut i.comments);
+}
+
+fn order_symbol(i: &mut LoadSymbol, v: &mut dyn OrderVisitor) {
     let (s, t) = i.span();
     v.pre(s, &mut i.comments);
     v.post(t, true, &mut i.comments);
@@ -1107,20 +1471,24 @@ fn order_list(list: &mut [Expr], v: &mut dyn OrderVisitor) {
 }
 
 /// Visits `x` and the nodes under it that comments attach to, in the order of
-/// buildtools' `input.order`.
+/// buildtools' `input.order` at the visitor's commit: eaa4d125 also visits a typed
+/// identifier's name, and a `def`'s type parameters, closing `)`, return type and
+/// `:`.
 fn order(x: &mut Expr, v: &mut dyn OrderVisitor) {
     let (start, end) = x.span();
     let takes_suffix = !matches!(
         x,
         Expr::Def(_) | Expr::If(_) | Expr::For(_) | Expr::CommentBlock(_)
     );
+    let eaa4 = v.buildtools() == Buildtools::AtEaa4d125;
     v.pre(start, x.comments_mut());
     match x {
         Expr::CommentBlock(_)
         | Expr::Literal(_)
         | Expr::String(_)
         | Expr::Ident(_)
-        | Expr::Branch(_) => {}
+        | Expr::Branch(_)
+        | Expr::Ellipsis(_) => {}
         Expr::Call(c) => {
             order(&mut c.x, v);
             order_list(&mut c.list, v);
@@ -1129,12 +1497,27 @@ fn order(x: &mut Expr, v: &mut dyn OrderVisitor) {
         Expr::Load(l) => {
             order_string(&mut l.module, v);
             for i in 0..l.from.len() {
-                order_ident(&mut l.to[i], v);
-                order_ident(&mut l.from[i], v);
+                order_symbol(&mut l.to[i], v);
+                order_symbol(&mut l.from[i], v);
             }
             order_end(&mut l.rparen, v);
         }
-        Expr::TypedIdent(t) => order(&mut t.type_, v),
+        Expr::TypedIdent(t) => {
+            if eaa4 {
+                order_ident(&mut t.ident, v);
+            }
+            order(&mut t.type_, v);
+        }
+        Expr::TypeApp(t) => {
+            order(&mut t.type_, v);
+            order_list(&mut t.args, v);
+            order_end(&mut t.end, v);
+        }
+        Expr::TypeAlias(t) => {
+            order(&mut t.name, v);
+            order_opt(&mut t.type_params, v);
+            order(&mut t.type_, v);
+        }
         Expr::Dot(d) => order(&mut d.x, v),
         Expr::List(l) => {
             order_list(&mut l.list, v);
@@ -1202,7 +1585,19 @@ fn order(x: &mut Expr, v: &mut dyn OrderVisitor) {
         }
         Expr::Return(r) => order_opt(&mut r.result, v),
         Expr::Def(d) => {
+            if eaa4 {
+                order_opt(&mut d.type_params, v);
+            }
             order_list(&mut d.params, v);
+            if eaa4 {
+                if let Some(e) = &mut d.params_end {
+                    order_end(e, v);
+                }
+                order_opt(&mut d.type_, v);
+                if let Some(e) = &mut d.colon {
+                    order_end(e, v);
+                }
+            }
             order_list(&mut d.body, v);
         }
         Expr::For(f) => {
@@ -1230,8 +1625,8 @@ fn order_file(f: &mut File, v: &mut dyn OrderVisitor) {
 }
 
 /// Records the order and spans of the nodes.
-#[derive(Default)]
 struct Collect {
+    buildtools: Buildtools,
     pre: Vec<OrderEntry>,
     post: Vec<OrderEntry>,
 }
@@ -1251,10 +1646,14 @@ impl OrderVisitor for Collect {
             takes_suffix,
         });
     }
+    fn buildtools(&self) -> Buildtools {
+        self.buildtools
+    }
 }
 
 /// Installs the comments computed for each node.
 struct Install {
+    buildtools: Buildtools,
     before: Vec<Vec<Comment>>,
     suffix: Vec<Vec<Comment>>,
     pre_index: usize,
@@ -1277,14 +1676,26 @@ impl OrderVisitor for Install {
         comments.suffix.reverse();
         self.post_index += 1;
     }
+    fn buildtools(&self) -> Buildtools {
+        self.buildtools
+    }
 }
 
 /// Attaches the comments the lexer set aside: each line comment to the first node
 /// in preorder starting at or after it, each end-of-line comment to the last node
 /// in postorder ending at or before it (never to a block statement). Leftover line
 /// comments go to the end of the file, leftover end-of-line comments to its start.
-fn assign_comments(file: &mut File, line: Vec<Comment>, mut suffix: Vec<Comment>) {
-    let mut collect = Collect::default();
+fn assign_comments(
+    file: &mut File,
+    line: Vec<Comment>,
+    mut suffix: Vec<Comment>,
+    buildtools: Buildtools,
+) {
+    let mut collect = Collect {
+        buildtools,
+        pre: Vec::new(),
+        post: Vec::new(),
+    };
     order_file(file, &mut collect);
 
     let mut suffix_for: Vec<Vec<Comment>> = vec![Vec::new(); collect.post.len()];
@@ -1315,6 +1726,7 @@ fn assign_comments(file: &mut File, line: Vec<Comment>, mut suffix: Vec<Comment>
     let remaining_line: Vec<Comment> = line.collect();
 
     let mut install = Install {
+        buildtools,
         before: before_for,
         suffix: suffix_for,
         pre_index: 0,
@@ -1323,4 +1735,25 @@ fn assign_comments(file: &mut File, line: Vec<Comment>, mut suffix: Vec<Comment>
     };
     order_file(file, &mut install);
     file.comments.after.extend(remaining_line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every eaa4d125 rule that shares an action with a 2eb4fcc rule has as many
+    /// symbols as that rule, so the action reads the values it expects.
+    #[test]
+    fn eaa4_actions_take_their_rules_symbols() {
+        for rule in 2..tables_eaa4::R2.len() as i32 {
+            let action = eaa4_action(rule);
+            if action < 200 {
+                assert_eq!(
+                    tables::R2[action as usize],
+                    tables_eaa4::R2[rule as usize],
+                    "eaa4d125 rule {rule} runs action {action}"
+                );
+            }
+        }
+    }
 }

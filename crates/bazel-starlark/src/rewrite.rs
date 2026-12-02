@@ -5,6 +5,10 @@
 //! The rewrites run in buildtools' order, each only on the file types in its scope.
 //! Sorting uses ports of Go's sort algorithms ([`crate::gosort`]) wherever ties or
 //! inconsistent comparisons could make the order depend on the algorithm.
+//!
+//! [`Rewriter::buildtools`] selects the commit: at eaa4d125b423 the rewrites also
+//! reach type annotations (the nodes its walk visits, see `starlark_cst::walk_with`)
+//! and sort the string lists of `visibility()` calls in `.bzl` files.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +34,8 @@ pub struct Rewriter {
     pub strip_label_leading_slashes: bool,
     /// Rewrite absolute labels in the file's own package as relative ones.
     pub shorten_absolute_labels_to_relative: bool,
+    /// The buildtools commit whose rewrites to reproduce.
+    pub buildtools: Buildtools,
 }
 
 fn set(items: &[&str]) -> HashSet<String> {
@@ -50,17 +56,26 @@ impl Default for Rewriter {
                 .collect(),
             strip_label_leading_slashes: false,
             shorten_absolute_labels_to_relative: false,
+            buildtools: Buildtools::default(),
         }
     }
 }
 
-const SCOPE_BUILD: &[FileType] = &[FileType::Build, FileType::Workspace, FileType::Module];
+const SCOPE_BUILD: &[FileType] = &[
+    FileType::Build,
+    FileType::Workspace,
+    FileType::Module,
+    FileType::Repo,
+    FileType::Vendor,
+];
 const SCOPE_BOTH: &[FileType] = &[
     FileType::Default,
     FileType::Bzl,
     FileType::Build,
     FileType::Workspace,
     FileType::Module,
+    FileType::Repo,
+    FileType::Vendor,
 ];
 
 type RewriteFn = fn(&mut File, FileType, &Rewriter);
@@ -91,7 +106,7 @@ const REWRITES: &[(&str, RewriteFn, &[FileType])] = &[
 impl Rewriter {
     /// Applies every rewrite whose scope includes `ty`.
     pub fn rewrite(&self, f: &mut File, ty: FileType) {
-        let opts = crate::print_options(ty);
+        let opts = crate::print_options_with(ty, self.buildtools);
         for (name, rewrite, scope) in REWRITES {
             if scope.contains(&ty) {
                 let before = trace::active().then(|| starlark_cst::print_file(f, &opts));
@@ -128,10 +143,11 @@ fn keep_sorted(x: &Expr) -> bool {
 
 /// Walks every node of the file in preorder with, for each ancestor (the file
 /// included), whether it is marked `buildifier: leave-alone`.
-fn walk_file(f: &mut File, cb: &mut dyn FnMut(&mut Expr, &[bool])) {
+fn walk_file(f: &mut File, w: &Rewriter, cb: &mut dyn FnMut(&mut Expr, &[bool])) {
     let mut stack = vec![has_comment(&f.comments, "buildifier: leave-alone")];
-    walk_stmts_mut(
+    walk_stmts_mut_with(
         &mut f.stmts,
+        w.buildtools,
         &mut stack,
         &mut leave_alone1,
         &mut |x, stk| {
@@ -145,14 +161,39 @@ fn leave_alone(stk: &[bool], x: &Expr) -> bool {
     stk.iter().any(|&b| b) || leave_alone1(x)
 }
 
-/// Reports whether a comment containing `text` is attached anywhere in the file.
-fn is_comment_anywhere(f: &mut File, text: &str) -> bool {
+/// Walks every node of the file in preorder, as [`Rewriter::buildtools`] walks it;
+/// `cb` returns whether to visit the node's children.
+fn walk_nodes(f: &mut File, w: &Rewriter, cb: &mut dyn FnMut(&mut Expr) -> bool) {
+    walk_stmts_mut_with(
+        &mut f.stmts,
+        w.buildtools,
+        &mut Vec::new(),
+        &mut |_| (),
+        &mut |x, _| cb(x),
+    );
+}
+
+/// Reports whether a comment containing `text` is attached anywhere in the file:
+/// to a node the walk visits or, at eaa4d125 (whose walk visits them), to the `)`
+/// or `:` of a `def` header.
+fn is_comment_anywhere(f: &mut File, text: &str, w: &Rewriter) -> bool {
     if has_comment(&f.comments, text) {
         return true;
     }
+    let eaa4 = w.buildtools == Buildtools::AtEaa4d125;
     let mut found = false;
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+    walk_nodes(f, w, &mut |x| {
         if !found && has_comment(x.comments(), text) {
+            found = true;
+        }
+        if !found
+            && eaa4
+            && let Expr::Def(d) = x
+            && [&d.params_end, &d.colon]
+                .into_iter()
+                .flatten()
+                .any(|e| has_comment(&e.comments, text))
+        {
             found = true;
         }
         !found
@@ -175,8 +216,8 @@ fn arg_name(x: &Expr) -> &str {
 }
 
 /// Removes parentheses around expressions that never need them.
-fn remove_parens(f: &mut File, _: FileType, _: &Rewriter) {
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+fn remove_parens(f: &mut File, _: FileType, w: &Rewriter) {
+    walk_nodes(f, w, &mut |x| {
         while let Expr::Paren(p) = &*x {
             if p.force_multi_line || !p.comments.is_empty() {
                 break;
@@ -217,7 +258,7 @@ fn rule_name_priority(w: &Rewriter, rule: &str, arg: &str) -> i32 {
 
 /// Sorts the trailing keyword arguments of calls by priority, then name.
 fn sort_call_args(f: &mut File, _: FileType, w: &Rewriter) {
-    walk_file(f, &mut |x, stk| {
+    walk_file(f, w, &mut |x, stk| {
         if leave_alone(stk, x) {
             return;
         }
@@ -415,7 +456,7 @@ fn fix_labels(f: &mut File, _: FileType, w: &Rewriter) {
         }
     };
 
-    walk_file(f, &mut |x, stk| {
+    walk_file(f, w, &mut |x, stk| {
         if leave_alone(stk, x) {
             return;
         }
@@ -470,15 +511,27 @@ fn find_and_modify_strings(x: &mut Expr, callback: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// Sorts string lists in sortable keyword arguments, and lists marked `keep sorted`.
+/// Sorts string lists in sortable keyword arguments (and, at eaa4d125, the arguments
+/// of `visibility()` in `.bzl` files), and lists marked `keep sorted`.
 fn sort_string_lists(f: &mut File, ty: FileType, w: &Rewriter) {
     let sort_list = &mut |x: &mut Expr| sort_string_list(x, w);
-    walk_file(f, &mut |x, stk| match x {
+    let eaa4 = w.buildtools == Buildtools::AtEaa4d125;
+    walk_file(f, w, &mut |x, stk| match x {
         Expr::Call(_) => {
-            if ty == FileType::Default || ty == FileType::Bzl || leave_alone(stk, x) {
+            if ty == FileType::Default || (ty == FileType::Bzl && !eaa4) || leave_alone(stk, x) {
                 return;
             }
             let Expr::Call(call) = x else { unreachable!() };
+            if ty == FileType::Bzl {
+                // eaa4d125 sorts the lists passed to `visibility()` like a sortable
+                // argument's, ignoring comments on the arguments themselves.
+                if call.x.as_ident() == Some("visibility") {
+                    for arg in call.list.iter_mut() {
+                        find_and_modify_strings(arg, sort_list);
+                    }
+                }
+                return;
+            }
             let rule = call_name(call);
             for arg in call.list.iter_mut() {
                 if leave_alone1(arg) {
@@ -755,9 +808,9 @@ fn fix_plus_chain(b: &mut BinaryExpr, skip: &mut HashSet<usize>) {
 }
 
 /// Turns `x +\n[...]` into `x + [\n...\n]`, which suits the compact layout better.
-fn fix_multiline_plus(f: &mut File, _: FileType, _: &Rewriter) {
+fn fix_multiline_plus(f: &mut File, _: FileType, w: &Rewriter) {
     let mut skip: HashSet<usize> = HashSet::new();
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+    walk_nodes(f, w, &mut |x| {
         let Expr::Binary(b) = x else { return true };
         if b.op != "+" || skip.contains(&(&**b as *const BinaryExpr as usize)) {
             return true;
@@ -786,8 +839,8 @@ fn is_function_call(x: &Expr, name: &str) -> bool {
 
 /// Moves `load` statements above the first other statement (after any docstring,
 /// comment blocks and `workspace()` call). Not in WORKSPACE files.
-fn move_load_on_top(f: &mut File, ty: FileType, _: &Rewriter) {
-    if ty == FileType::Workspace || is_comment_anywhere(f, "disable=load-on-top") {
+fn move_load_on_top(f: &mut File, ty: FileType, w: &Rewriter) {
+    if ty == FileType::Workspace || is_comment_anywhere(f, "disable=load-on-top", w) {
         return;
     }
     let mut misplaced: Vec<usize> = Vec::new();
@@ -921,8 +974,8 @@ fn compare_load_labels(l1: &[u8], l2: &[u8]) -> bool {
 }
 
 /// Sorts each run of consecutive `load` statements by module.
-fn sort_load_statements(f: &mut File, _: FileType, _: &Rewriter) {
-    if is_comment_anywhere(f, "disable=out-of-order-load") {
+fn sort_load_statements(f: &mut File, _: FileType, w: &Rewriter) {
+    if is_comment_anywhere(f, "disable=out-of-order-load", w) {
         return;
     }
     let mut chunks: Vec<Vec<usize>> = Vec::new();
@@ -959,8 +1012,8 @@ fn sort_load_statements(f: &mut File, _: FileType, _: &Rewriter) {
 }
 
 struct LoadArgs<'a> {
-    from: &'a mut Vec<Ident>,
-    to: &'a mut Vec<Ident>,
+    from: &'a mut Vec<LoadSymbol>,
+    to: &'a mut Vec<LoadSymbol>,
 }
 
 impl Data for LoadArgs<'_> {
@@ -988,10 +1041,10 @@ pub fn sort_load_args(load: &mut LoadStmt) {
         from: &mut load.from,
         to: &mut load.to,
     });
-    let mut from: Vec<Ident> = Vec::new();
-    let mut to: Vec<Ident> = Vec::new();
+    let mut from: Vec<LoadSymbol> = Vec::new();
+    let mut to: Vec<LoadSymbol> = Vec::new();
     for (f, t) in load.from.drain(..).zip(load.to.drain(..)) {
-        if to.last().is_some_and(|l: &Ident| l.name == t.name) {
+        if to.last().is_some_and(|l: &LoadSymbol| l.name == t.name) {
             *from.last_mut().unwrap() = f;
             *to.last_mut().unwrap() = t;
         } else {
@@ -1003,8 +1056,8 @@ pub fn sort_load_args(load: &mut LoadStmt) {
     load.to = to;
 }
 
-fn sort_all_load_args(f: &mut File, _: FileType, _: &Rewriter) {
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+fn sort_all_load_args(f: &mut File, _: FileType, w: &Rewriter) {
+    walk_nodes(f, w, &mut |x| {
         if let Expr::Load(l) = x {
             sort_load_args(l);
         }
@@ -1014,7 +1067,7 @@ fn sort_all_load_args(f: &mut File, _: FileType, _: &Rewriter) {
 
 /// Sorts the repository names of `use_repo` calls in MODULE.bazel.
 fn sort_use_repo_positionals(f: &mut File, _: FileType, w: &Rewriter) {
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+    walk_nodes(f, w, &mut |x| {
         let Expr::Call(call) = x else { return true };
         if call.x.as_ident() != Some("use_repo") || call.list.len() < 3 {
             return true;
@@ -1062,8 +1115,8 @@ fn format_string(value: &str, old: i32, new: i32) -> String {
 }
 
 /// Reindents the triple-quoted docstrings of functions to the function body.
-fn format_docstrings(f: &mut File, _: FileType, _: &Rewriter) {
-    walk_file(f, &mut |x, stk| {
+fn format_docstrings(f: &mut File, _: FileType, w: &Rewriter) {
+    walk_file(f, w, &mut |x, stk| {
         let Expr::Def(def) = x else { return };
         let Some(Expr::String(doc)) = def.body.first_mut() else {
             return;
@@ -1091,8 +1144,8 @@ fn argument_type(x: &Expr) -> i32 {
 }
 
 /// Orders call arguments: positional, keyword, `*args`, `**kwargs`.
-fn reorder_arguments(f: &mut File, _: FileType, _: &Rewriter) {
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+fn reorder_arguments(f: &mut File, _: FileType, w: &Rewriter) {
+    walk_nodes(f, w, &mut |x| {
         if let Expr::Call(call) = x {
             let less = |a: &Expr, b: &Expr| argument_type(a) < argument_type(b);
             if !gosort::is_sorted_slice(&mut call.list, less) {
@@ -1103,8 +1156,8 @@ fn reorder_arguments(f: &mut File, _: FileType, _: &Rewriter) {
     });
 }
 
-fn edit_literals(f: &mut File, edit: fn(&mut String)) {
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+fn edit_literals(f: &mut File, w: &Rewriter, edit: fn(&mut String)) {
+    walk_nodes(f, w, &mut |x| {
         if let Expr::Literal(l) = x {
             edit(&mut l.token);
         }
@@ -1113,8 +1166,8 @@ fn edit_literals(f: &mut File, edit: fn(&mut String)) {
 }
 
 /// Spells octal literals `0o123` rather than `0123`.
-fn edit_octals(f: &mut File, _: FileType, _: &Rewriter) {
-    edit_literals(f, |t| {
+fn edit_octals(f: &mut File, _: FileType, w: &Rewriter) {
+    edit_literals(f, w, |t| {
         let b = t.as_bytes();
         if b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit() {
             *t = format!("0o{}", &t[1..]);
@@ -1124,8 +1177,8 @@ fn edit_octals(f: &mut File, _: FileType, _: &Rewriter) {
 
 /// Spells floats with a leading `0` and a lowercase exponent without `+` or
 /// leading zeros.
-fn edit_floats(f: &mut File, _: FileType, _: &Rewriter) {
-    edit_literals(f, |t| {
+fn edit_floats(f: &mut File, _: FileType, w: &Rewriter) {
+    edit_literals(f, w, |t| {
         if !t.contains('.') {
             return;
         }
@@ -1144,8 +1197,8 @@ fn edit_floats(f: &mut File, _: FileType, _: &Rewriter) {
 }
 
 /// Prints calls without arguments as `f()` even if the source broke the line.
-fn collapse_empty(f: &mut File, _: FileType, _: &Rewriter) {
-    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+fn collapse_empty(f: &mut File, _: FileType, w: &Rewriter) {
+    walk_nodes(f, w, &mut |x| {
         if let Expr::Call(c) = x
             && c.list.is_empty()
         {
