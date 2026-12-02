@@ -818,8 +818,10 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Sets the modification time of `path`, a file or a directory, to now,
-    /// as `touch` does, so that whatever ages entries by it (`aspect gc`) sees
-    /// it used. Fails if `path` does not exist: it creates nothing.
+    /// so that whatever ages entries by it (`aspect gc`) sees it used. Fails
+    /// if `path` does not exist, since it creates nothing, and unless this
+    /// user owns `path` and may read it: unlike the `touch` command, write
+    /// access alone is not enough.
     fn touch<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] path: values::StringValue,
