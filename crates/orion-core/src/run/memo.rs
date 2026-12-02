@@ -319,6 +319,13 @@ pub(crate) struct Memo {
     dirty: Mutex<Dirty>,
 }
 
+/// Whether two language configurations hold the same values and data.
+fn same_config(a: &LangConfig, b: &LangConfig) -> bool {
+    a.values == b.values
+        && (a.data == b.data
+            || matches!((a.data.entries(), b.data.entries()), (Ok(x), Ok(y)) if x == y))
+}
+
 /// Whether two lists of listings are the same listings.
 fn same_infos(a: &[Arc<DirInfo>], b: &[Arc<DirInfo>]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y))
@@ -358,13 +365,25 @@ impl Memo {
             .then(|| e.clone())
     }
 
+    /// The entry of directory `rel` configured anew to `out`. A language's
+    /// configuration equal in value to the one the previous cycle gave it is
+    /// that configuration: its `ctx.data` layer is compared by identity
+    /// downstream, so keeping it keeps the directories below unchanged.
     pub(super) fn configure_entry(
         &self,
+        rel: &str,
         info: &Arc<DirInfo>,
         parent: &[Arc<LangConfig>],
         rec: &Rec,
-        out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>),
+        mut out: (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>),
     ) -> Arc<ConfigureEntry> {
+        if let Some(prev) = self.prev.configure.get(rel) {
+            for (new, old) in out.0.iter_mut().zip(&prev.out.0) {
+                if same_config(new, old) {
+                    *new = old.clone();
+                }
+            }
+        }
         Arc::new(ConfigureEntry {
             info: info.clone(),
             parent: parent.to_vec(),

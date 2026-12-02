@@ -1677,7 +1677,7 @@ impl Pipeline for Session {
                             worker,
                             &rec,
                         );
-                        memo.configure_entry(&files[i], parent, &rec, out)
+                        memo.configure_entry(&batch[i], &files[i], parent, &rec, out)
                     }
                 };
                 memo.keep_configure(&batch[i], entry.clone());

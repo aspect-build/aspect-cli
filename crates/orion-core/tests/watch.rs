@@ -354,6 +354,14 @@ fn go_edits_match_a_fresh_run_after_every_cycle() {
     );
     s.cycle("exclude a directory", &["BUILD.bazel"]);
 
+    let root = s.read("BUILD.bazel");
+    s.write("BUILD.bazel", &format!("# A comment.\n{root}"));
+    let c = s.cycle(
+        "edit the root BUILD file without changing its directives",
+        &["BUILD.bazel"],
+    );
+    assert_eq!(c.regenerated, vec![""], "the configuration below is unchanged");
+
     s.write(
         "api/api.proto",
         "syntax = \"proto3\";\n\npackage api;\n\nmessage M {}\n",
