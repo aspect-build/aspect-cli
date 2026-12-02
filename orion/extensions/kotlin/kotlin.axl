@@ -22,8 +22,8 @@ in each generated rule's private data (`_kotlin`: the imports to resolve,
 each with the file it came from, and the repository name).
 """
 
-load("@orion//orion.axl", "orion")
 load("@orion//labels.axl", "labels")
+load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("./jvm.axl", "jvm")
 load("./maven.axl", "maven")

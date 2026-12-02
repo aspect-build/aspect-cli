@@ -8,8 +8,8 @@ The `proto` directive is read too, for the proto mode gazelle_cc reads
 through the proto language's configuration.
 """
 
-load("@orion//orion.axl", "orion")
 load("@orion//labels.axl", "labels")
+load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("./platforms.axl", "ARCH_ALIASES", "KNOWN_ARCH", "KNOWN_OS", "KNOWN_PLATFORM_MACROS", "OS_ALIASES")
 

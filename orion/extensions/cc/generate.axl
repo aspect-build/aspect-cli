@@ -10,8 +10,8 @@ for `resolve`: `_imports` (`hdr` and `src` include lists), `_existing_deps`
 library with `main` a unit test links) and `_repo_name`.
 """
 
-load("@orion//orion.axl", "orion")
 load("@orion//labels.axl", "labels")
+load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("./config.axl", "config")
 load("./fileinfo.axl", "fileinfo")

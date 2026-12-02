@@ -11,8 +11,8 @@ sources, to `implementation_deps`; an include only some configured platforms
 reach goes to a `select()` on their constraints.
 """
 
-load("@orion//orion.axl", "orion")
 load("@orion//labels.axl", "labels")
+load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 load("./bzldep_index.axl", "BZLMOD_INDEX")
 load("./generate.axl", "generation")

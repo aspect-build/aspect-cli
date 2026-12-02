@@ -19,6 +19,7 @@ and tsconfig `paths`.
 """
 
 load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
 load("@orion//resolve.axl", _chain = "resolution")
 load(
     "./config.axl",
@@ -40,7 +41,6 @@ load(
     _apply_directives = "apply_directives",
     _root_config = "root",
 )
-load("@orion//paths.axl", "paths")
 load("./node.axl", "node")
 load("./pnpm.axl", "pnpm")
 load("./tsconfig.axl", "tsconfig")

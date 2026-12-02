@@ -297,7 +297,7 @@ def _go_mod_module(content: str) -> str | None:
         if rest and rest[0] not in " \t\"`(":
             continue
         rest = rest.strip()
-        if rest.startswith("(") :
+        if rest.startswith("("):
             rest = rest[1:].strip().removesuffix(")").strip()
         if len(rest) >= 2 and rest[0] in "\"`" and rest[-1] == rest[0]:
             rest = rest[1:-1]
