@@ -53,6 +53,33 @@ def _test_any_other_cycle_failure_raises(_ctx):
     err, _ = catch(watch.run_pending, ws, _failing_cycle)
     _eq("error raised", str(err), "not a cancel")
 
+def _looped(ctx, cycles, last = None):
+    """`watch.loop` over one batch per cycle in `cycles`, each returning what
+    its function does; the last one ends the session, as Ctrl-C does."""
+    token = ctx.cancellation.root.child()
+    pending = list(cycles)
+    batches = []
+    for _ in cycles:
+        batches.extend([struct(), None])
+
+    def cycle():
+        run = pending.pop(0)
+        if not pending:
+            token.cancel()
+        return run()
+
+    if not cycles:
+        token.cancel()
+    return watch.loop(struct(try_pop = _session(batches).try_pop, cancellation = token), cycle, last = last)
+
+def _test_a_session_ends_with_its_last_runs_result(ctx):
+    _eq("passing after a failure", _looped(ctx, [lambda: 1, lambda: 0]), 0)
+    _eq("failing after a pass", _looped(ctx, [lambda: 0, lambda: 1]), 1)
+    _eq("a cycle with no result keeps the one before", _looped(ctx, [lambda: 1, lambda: None]), 1)
+    _eq("a cancelled spawn keeps the first run's", _looped(ctx, [_cancelled_spawn], last = 3), 3)
+    _eq("no rerun: the first run's", _looped(ctx, [], last = 2), 2)
+    _eq("no result at all", _looped(ctx, []), 0)
+
 def _test_bazel_symlink_ignores_follow_resolved_prefix(_ctx):
     ignores = watch.ignores("/repo/my-workspace", "links/%workspace%-")
     _eq("custom bin symlink", "/repo/my-workspace/links/my-workspace-bin" in ignores, True)
@@ -113,6 +140,7 @@ _UNIT_TESTS = [
     _test_disabled_or_absolute_symlink_prefix,
     _test_workspace_ignore_files_filter_events,
     _test_repo_patterns_only_match_directories,
+    _test_a_session_ends_with_its_last_runs_result,
 ]
 
 def _test_impl(ctx):

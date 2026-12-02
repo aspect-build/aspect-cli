@@ -3,6 +3,7 @@
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("@std//time.axl", "sleep_iter")
 load("./bazel_ignores.axl", "bazel_ignores")
+load("./environment.axl", "detect_ci", "warn")
 
 # Workspace entries never worth a rebuild: VCS internals and bazel's
 # convenience symlinks (bazel-bin, bazel-out,
@@ -48,13 +49,24 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
           is cancelled, and a task's own tick loop checks it the same way.
 
     `cancellation` defaults to `ctx.cancellation.root`, which Ctrl+C cancels:
-    `loop` then returns 0, the session's normal ending. Pass a token of your
+    `loop` then returns, the session's normal ending. Pass a token of your
     own to end the session from AXL instead.
 
     Additional ignore paths may be absolute or relative to the invocation
     directory. Bazel ignore files are read once; restart the watch session
     after changing them.
+
+    The session keeps the flags `rc` resolved when it started: the CLI hands
+    Bazel the rc it parsed, with `--ignore_all_rc_files`, so an edit to one
+    of the rc files it read (`rc.sources()`, the home rc too) takes effect
+    only in a new session. A batch that arrives after such an edit warns,
+    once per edit, naming the file.
+
+    A session in CI (`detect_ci`) never ends, so it is refused: the task
+    exits 1 before watching anything.
     """
+    if detect_ci(ctx.std.env):
+        ctx.std.process.exit(1, "--watch runs until Ctrl-C and would not end in CI (CI is set); drop --watch")
     root = ctx.std.env.bazel_root_dir()
     extra_ignores = [_absolute(ctx, path) for path in ignore]
     symlink_prefix = rc.flag_value("--symlink_prefix", command = "build") if rc != None else None
@@ -65,6 +77,15 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
         extra_ignores
     )
     w = ctx.std.fs.watch(root, ignore = ignored_paths)
+    rc_files = [p for p in rc.sources() if not p.startswith("<")] if rc != None else []
+    rc_read = {p: ctx.std.fs.try_read_to_string(p) for p in rc_files}
+
+    def warn_rc_changes():
+        for path in rc_files:
+            now = ctx.std.fs.try_read_to_string(path)
+            if now != rc_read[path]:
+                rc_read[path] = now
+                warn(ctx.std, "%s changed; this --watch session keeps the Bazel flags it read when it started. Restart it to use the change." % path)
 
     def is_directory(path):
         err, metadata = catch(ctx.std.fs.try_metadata, path, types = [std.io.Error])
@@ -74,6 +95,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
         batch = w.try_pop()
         if batch == None:
             return None
+        warn_rc_changes()
         return _filter_batch(batch, root, ignored_paths, ignored_patterns, is_directory = is_directory)
 
     return struct(
@@ -86,12 +108,14 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
 _TICK_MS = 100
 
-def _run(run_cycle) -> None:
-    """Run one cycle. Ctrl-C can land while the cycle starts Bazel, which then
-    raises `BazelSpawnCancelled` rather than returning a cancelled build; that
-    is dropped, and `loop` ends the session as it would between cycles. Any
-    other failure raises unchanged."""
-    catch(run_cycle, types = [BazelSpawnCancelled])
+def _run(run_cycle):
+    """Run one cycle and return what it returns. Ctrl-C can land while the
+    cycle starts Bazel, which then raises `BazelSpawnCancelled` rather than
+    returning a cancelled build; that is dropped (None returned), and `loop`
+    ends the session as it would between cycles. Any other failure raises
+    unchanged."""
+    _err, result = catch(run_cycle, types = [BazelSpawnCancelled])
+    return result
 
 def _run_pending(ws: struct, run_cycle) -> bool:
     """Run one cycle (see `run`) when a settled batch is ready, coalescing
@@ -105,18 +129,29 @@ def _run_pending(ws: struct, run_cycle) -> bool:
     _run(run_cycle)
     return True
 
-def _loop(ws: struct, run_cycle) -> int:
+def _loop(ws: struct, run_cycle, last = None) -> int | TaskConclusion:
     """Re-run `run_cycle` on each settled batch of workspace changes — the
     simple watch shape for tasks whose cycle is just re-running a bazel
     command. Batches already queued when a cycle starts are coalesced into
     it; a failed cycle waits for the next change like any other.
 
-    Runs until `ws.cancellation` is cancelled, then returns 0 (see `new`)."""
+    Runs until `ws.cancellation` is cancelled (see `new`), then returns the
+    result of the last cycle that returned one (an exit code or a
+    `TaskConclusion`), `last` (the first run's) when none did, else 0. A
+    session Ctrl-C ends after a failed run so ends failed, which a cancelled
+    task reads as `Cancelled`, and one after a passing run passes."""
+    result = [last]
+
+    def cycle():
+        got = run_cycle()
+        if got != None:
+            result[0] = got
+
     for _tick in sleep_iter(_TICK_MS):
         if ws.cancellation.cancelled:
-            return 0
-        _run_pending(ws, run_cycle)
-    return 0
+            break
+        _run_pending(ws, cycle)
+    return 0 if result[0] == None else result[0]
 
 watch = namespace(
     filter_batch = _filter_batch,

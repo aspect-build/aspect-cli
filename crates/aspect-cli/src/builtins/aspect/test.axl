@@ -137,14 +137,15 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return run(final = True)
 
-    watch.run(lambda: run(final = False))
+    first = watch.run(lambda: run(final = False))
 
     def rerun():
         rs.reset()
-        run(final = False)
+        return run(final = False)
 
-    # Reruns per change until Ctrl-C, the session's normal ending.
-    return watch.loop(ws, rerun)
+    # Reruns per change until Ctrl-C, the session's normal ending, which
+    # concludes with the last run's result.
+    return watch.loop(ws, rerun, last = first)
 
 test = task(
     show_task_options = True,
@@ -170,7 +171,7 @@ test = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first test invocation, watching the workspace and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C.",
+            description = "Stay running after the first test invocation, watching the workspace and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a .bazelrc.",
         ),
     } | bazel_invocation.targets_arg("test") | bazel_invocation.args("the test invocation") | repro_flavor_args(),
     implementation = _impl,
