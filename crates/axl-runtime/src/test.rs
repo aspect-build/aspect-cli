@@ -9,9 +9,15 @@
 //! - `.run_task(idx)` — discover tasks via `MultiPhaseEval`, execute task `idx`.
 //!
 //! `.with_loader()` opts into a real `AxlLoader` so `load("@std//...")` works.
-//! `.with_module(name, files)` gives `run_task` and `repr` a dependency
-//! module to `load("@<name>//...")` from. A loaded file is frozen, as in the
-//! CLI, while the snippet's own module never is.
+//! `.with_module(name, files)` gives `run_task`, and `repr` together with
+//! `.with_loader()`, a dependency module to `load("@<name>//...")` from. A
+//! loaded file is frozen, as in the CLI, while the snippet's own module never is.
+//!
+//! gRPC handlers are bare `FrozenValue`s on the loader's heaps (see
+//! `crate::engine::frozen_handler`), and one can still be running on a blocking
+//! thread after the snippet returns. So `repr` and `run_task` declare their
+//! loader before their tokio runtime: the runtime drops first, which waits for
+//! that thread, and only then does the loader.
 //!
 //! Macros at the crate root cover the two most common one-liners:
 //! `axl_eval!(c)` (= `eval(c).with_loader().repr()`) and
@@ -205,8 +211,9 @@ impl EvalBuilder {
     }
 
     /// Declare a dependency module `name` for [`EvalBuilder::run_task`] and
-    /// [`EvalBuilder::repr`], made of `files` (`(subpath, contents)`), so the
-    /// snippet can `load("@<name>//<subpath>", ...)` from it.
+    /// [`EvalBuilder::repr`] (with [`EvalBuilder::with_loader`]), made of
+    /// `files` (`(subpath, contents)`), so the snippet can
+    /// `load("@<name>//<subpath>", ...)` from it.
     pub fn with_module(mut self, name: &str, files: &[(&str, &str)]) -> Self {
         let files = files
             .iter()
@@ -253,23 +260,25 @@ impl EvalBuilder {
     /// Parse + evaluate, return `to_repr()` of the module's last value.
     pub fn repr(self) -> anyhow::Result<String> {
         let manifest_dir = manifest_dir();
-        let rt = Runtime::new()?;
-        let _g = rt.enter();
         let tmp = tempfile::tempdir()?;
         let modules = self.write_modules(tmp.path())?;
-        let loader = Loader::new(
+        // Declared before the runtime, so it is dropped after it.
+        let mut loader_slot = None;
+        let rt = Runtime::new()?;
+        let _g = rt.enter();
+        let loader = &*loader_slot.insert(Loader::new(
             "test".to_string(),
             manifest_dir.clone(),
             manifest_dir,
             None,
             &modules,
-        );
+        ));
         let ast = AstModule::parse("test", self.code, &dialect()).map_err(|e| anyhow!("{}", e))?;
         Module::with_temp_heap(|module| {
             let mut eval = Evaluator::new(&module);
             eval.extra = Some(&loader.env);
             if self.with_loader {
-                eval.set_loader(&loader);
+                eval.set_loader(loader);
             }
             let val = eval
                 .eval_module(ast, &loader.globals)
@@ -341,29 +350,32 @@ impl EvalBuilder {
         let script_path = tmp.path().join("test.axl");
         std::fs::write(&script_path, &self.code)?;
 
+        let modules = self.write_modules(tmp.path())?;
+        let mut root_mod = Mod::new(
+            tmp.path().to_path_buf(),
+            "_root".to_string(),
+            tmp.path().to_path_buf(),
+        );
+        for symbol in &self.features {
+            root_mod
+                .features
+                .push((script_path.clone(), symbol.clone()));
+        }
+        // Declared before the runtime, so it is dropped after it.
+        let mut loader_slot = None;
+
         let rt = Runtime::new()?;
         let _g = rt.enter();
 
         let signals = self.signals.clone().unwrap_or_else(Signals::new);
         let result = ModuleEnv::with(|env| -> anyhow::Result<Option<u8>> {
-            let modules = self.write_modules(tmp.path())?;
-            let mut root_mod = Mod::new(
-                tmp.path().to_path_buf(),
-                "_root".to_string(),
-                tmp.path().to_path_buf(),
-            );
-            for symbol in &self.features {
-                root_mod
-                    .features
-                    .push((script_path.clone(), symbol.clone()));
-            }
-            let mut loader = Loader::new(
+            let loader = loader_slot.insert(Loader::new(
                 "test".to_string(),
                 tmp.path().to_path_buf(),
                 tmp.path().to_path_buf(),
                 None,
                 &modules,
-            );
+            ));
             loader.env.signals = signals.clone();
             loader.env.config_editor = || None;
             if let Some((color, buildkite, coding_agent, verbose, inputs)) = self.host_env.clone() {
@@ -389,7 +401,7 @@ impl EvalBuilder {
                 )
                 .in_workspace(&workspace, crate::project_root::is_aspect_root(&workspace)),
             );
-            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let mut mpe = MultiPhaseEval::new(env, loader);
             let scripts = vec![script_path];
             raise_first(mpe.eval(&scripts, &root_mod, &modules))?;
             if !self.features.is_empty() || self.config.is_some() {

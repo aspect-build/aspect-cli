@@ -219,9 +219,9 @@ impl<'v> ModuleEnv<'v> {
 /// defines; every later phase still fails outright. Phase 2 therefore runs
 /// even when Phase 1 recorded a failure — the tolerance is per file, not per
 /// phase.
-pub struct MultiPhaseEval<'v, 'l> {
+pub struct MultiPhaseEval<'v, 'l, 'm> {
     env: &'l ModuleEnv<'v>,
-    loader: &'l AxlLoader<'l>,
+    loader: &'l AxlLoader<'m>,
     /// Global task map on the shared heap. Eagerly allocated empty in `new()`;
     /// Phase 1 inserts each discovered task; `ctx.tasks.add(...)` may insert more
     /// during Phase 2.
@@ -245,8 +245,8 @@ pub struct MultiPhaseEval<'v, 'l> {
     task_groups: RefCell<Vec<TaskGroupInfo>>,
 }
 
-impl<'v, 'l> MultiPhaseEval<'v, 'l> {
-    pub fn new(env: &'l ModuleEnv<'v>, loader: &'l AxlLoader<'l>) -> Self {
+impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
+    pub fn new(env: &'l ModuleEnv<'v>, loader: &'l AxlLoader<'m>) -> Self {
         let heap = env.heap();
         MultiPhaseEval {
             env,
@@ -276,7 +276,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// Load and evaluate an AXL file via AxlLoader (per-file frozen module).
     /// The loader manages caching, cycle detection, and the module-scope stack.
     #[tracing::instrument(level = "debug", skip_all, fields(path = %abs_path.display()))]
-    fn eval_file(&self, scope: &'l Mod, abs_path: &Path) -> Result<FrozenModule, EvalError> {
+    fn eval_file(&self, scope: &'m Mod, abs_path: &Path) -> Result<FrozenModule, EvalError> {
         self.loader.eval_module(scope, abs_path)
     }
 
@@ -312,8 +312,8 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     pub fn eval(
         &mut self,
         scripts: &[PathBuf],
-        root_mod: &'l Mod,
-        modules: &'l Vec<Mod>,
+        root_mod: &'m Mod,
+        modules: &'m Vec<Mod>,
     ) -> PhaseFailures {
         let mut out = PhaseFailures::default();
 
@@ -420,7 +420,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// Register every task and `task_group()` declaration a discovered script
     /// exports. One unit of Phase 1's per-file fault tolerance; see
     /// [`Self::eval`].
-    fn eval_script_tasks(&self, scope: &'l Mod, path: &Path) -> Result<(), EvalError> {
+    fn eval_script_tasks(&self, scope: &'m Mod, path: &Path) -> Result<(), EvalError> {
         let frozen = self.eval_file(scope, path)?;
         let symbols: Vec<String> = frozen
             .tasks()
@@ -434,7 +434,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// `use_task(label, symbols)` entry names.
     fn eval_used_tasks(
         &self,
-        scope: &'l Mod,
+        scope: &'m Mod,
         abs_path: &Path,
         label: &str,
         symbols: &[String],
@@ -513,7 +513,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// Register the feature one `use_feature(label, symbol)` entry names.
     fn eval_used_feature(
         &self,
-        scope: &'l Mod,
+        scope: &'m Mod,
         abs_path: &Path,
         symbol: &str,
     ) -> Result<(), EvalError> {
@@ -649,7 +649,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// against a workspace that did not fully load, and what each failure is
     /// reported as — lives in `docs/design.md`, "When a file does not load".
     #[tracing::instrument(name = "execute.configs", skip_all)]
-    pub fn execute_configs(&mut self, configs: &[(&Path, &'l Mod)]) -> PhaseFailures {
+    pub fn execute_configs(&mut self, configs: &[(&Path, &'m Mod)]) -> PhaseFailures {
         let heap = self.heap();
 
         let context_value = heap.alloc(ConfigContext::new(
@@ -735,7 +735,7 @@ impl<'v, 'l> MultiPhaseEval<'v, 'l> {
     /// tolerance; see [`Self::execute_configs`].
     fn run_config(
         &self,
-        scope: &'l Mod,
+        scope: &'m Mod,
         config_path: &Path,
         context_value: Value<'v>,
     ) -> Result<(), EvalError> {
