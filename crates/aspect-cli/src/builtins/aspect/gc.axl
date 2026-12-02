@@ -33,7 +33,8 @@ It also prunes the CLI's tool cache (`tools/` in `ctx.std.env.aspect_cache_dir()
 where `tools.axl` keeps the linters and formatters it downloads: an entry no
 run has used for `--download-cache-max-idle-days`, by its folder's mtime, which
 each use touches, goes, as does a staging folder an interrupted download left.
-Each is checked again as it goes, and one used since is left alone. One it
+Each is checked again as it goes, and one used since is left alone; one that
+goes is renamed aside first, so a run never finds it half removed. One it
 cannot remove is warned of and fails nothing, as a temp console folder is.
 
 It also removes the task history's folders of workspaces since removed, as
@@ -285,6 +286,21 @@ def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int) -> list:
         if output_bases.mtime_us(ctx, path) < cutoff_us:
             old.append(_CacheEntry(path = path, kb = output_bases.du_kb(ctx, path) or 0))
     return old
+
+def _remove_tool_entry(ctx: TaskContext, path: str) -> str:
+    """Remove the tool cache entry `path`; "" on success, else the error.
+
+    The entry is first renamed into a fresh staging folder beside it, so a run
+    of `tools.axl` finds it whole or not at all, never half removed; a removal
+    cut short leaves only that staging folder, which ages out like any other."""
+    err, aside = catch(ctx.std.fs.mkdtemp, prefix = ".tmp-", parent = path[:path.rfind("/")])
+    if err:
+        return str(err)
+    err, _ = catch(ctx.std.fs.rename, path, aside + "/entry")
+    if err:
+        _remove_tree(ctx, aside)
+        return "" if not ctx.std.fs.exists(path) else str(err)
+    return _remove_tree(ctx, aside)
 
 def _tools(n: int) -> str:
     return pluralize(n, "cached tool binary", "cached tool binaries")
@@ -580,7 +596,7 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
     for e in plan.tools:
         if output_bases.mtime_us(ctx, e.path) >= plan.cache_cutoff_us:
             continue
-        err = _remove_tree(ctx, e.path)
+        err = _remove_tool_entry(ctx, e.path)
         if err:
             warn(ctx.std, printable("could not remove " + e.path + ": " + err))
         else:

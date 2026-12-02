@@ -201,6 +201,7 @@ def _test_tool_cache_goes_by_last_use(ctx):
     outcome = testonly_collect(ctx, False, plan, False)
     _eq("removed", (outcome.tools, ctx.std.fs.exists(old)), (1, False))
     _eq("used since the scan, kept", (ctx.std.fs.exists(staging), ctx.std.fs.exists(fresh)), (True, True))
+    _eq("nothing set aside is left", sorted([e.path for e in ctx.std.fs.read_dir(root)]), [".tmp-left", "b" * 64])
     doc = testonly_document(root, False, {}, plan, outcome)
     _eq("document", (doc["tool_cache"]["stale"], doc["tool_cache"]["removed"]), (2, 1))
     _eq("no failure", testonly_failure(plan, outcome), None)
