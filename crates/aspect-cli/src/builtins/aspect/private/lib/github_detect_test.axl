@@ -808,9 +808,9 @@ def _test_parse_local_diff():
         "@@ -1 +1 @@",
         "-a",
         "+b",
-        r'diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"',
-        r'--- "a/caf\303\251.txt"',
-        r'+++ "b/caf\303\251.txt"',
+        'diff --git "a/caf\u00e9 \\"q\\".txt" "b/caf\u00e9 \\"q\\".txt"',
+        '--- "a/caf\u00e9 \\"q\\".txt"\t',
+        '+++ "b/caf\u00e9 \\"q\\".txt"\t',
         "@@ -0,0 +1 @@",
         "+c",
         "",
@@ -822,7 +822,7 @@ def _test_parse_local_diff():
             {"file": "kept.txt", "lines": [2, 3], "additions": 2, "deletions": 1},
             {"file": "new.txt", "lines": [0], "additions": 1, "deletions": 0},
             {"file": "sp ace.txt", "lines": [0], "additions": 1, "deletions": 1},
-            {"file": "caf\u00e9.txt", "lines": [0], "additions": 1, "deletions": 0},
+            {"file": "caf\u00e9 \"q\".txt", "lines": [0], "additions": 1, "deletions": 0},
         ],
     )
 

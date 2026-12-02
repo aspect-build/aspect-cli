@@ -4,14 +4,15 @@ Each case runs against a scratch repo whose local config rewrites porcelain
 `git diff` output (`OUTPUT_REWRITING_DIFF_CONFIG`), from a subdirectory, and
 checks the output shapes callers rely on: a plain unified patch with `a/` /
 `b/` headers and no ANSI, and git-root-relative `--name-only` paths, which
-`git_diff_names` gives unquoted. Pure cases cover `patch_header_path` and
-`utf8_decode` on hand-written input.
+`git_diff_names` gives unquoted, and patch headers that `patch_header_path`
+reads as the same names. A pure case covers `patch_header_path` on
+hand-written input.
 
 Run with:
   aspect dev test-git-diff
 """
 
-load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff", "utf8_decode")
+load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff")
 load("./git_scratch.axl", "git_run", "write_output_rewriting_diff_config")
 
 def _scratch_repo(ctx):
@@ -78,56 +79,67 @@ def _test_failure_is_reported(ctx):
         fail("failure — `git diff not-a-revision` should exit non-zero")
     ctx.std.fs.remove_dir_all(repo)
 
+def _test_header_paths_match_names(ctx):
+    """Each `+++` header of a patch, through `patch_header_path`, gives the
+    name `git_diff_names` lists, under the default `core.quotePath`. Names
+    that aren't UTF-8 can't be spelled in AXL, so a patch `git apply --cached`
+    reads adds them, one ending in a cut-short sequence and one lone byte."""
+    repo = _scratch_repo(ctx)
+    git_run(ctx, repo, ["config", "core.quotePath", "true"])
+    names = ["sub/caf\u00e9.txt", "sub/q\"uote.txt", "sub/back\\slash.txt", "sub/tab\there.txt", "sub/sp ace.txt", "sub/\U0001f600.txt"]
+    for name in names:
+        ctx.std.fs.write(repo + "/" + name, "a\n")
+    git_run(ctx, repo, ["add", "."])
+    patch = ""
+    for quoted in [r'"sub/cut\342\202.txt"', r'"sub/lone\351.txt"']:
+        a, b = '"a/' + quoted[1:], '"b/' + quoted[1:]
+        patch += "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1 @@\n+a\n" % (a, b, b)
+    ctx.std.fs.write(repo + "/new.patch", patch)
+    git_run(ctx, repo, ["apply", "--cached", "new.patch"])
+    ctx.std.fs.remove_file(repo + "/new.patch")
+    git_run(ctx, repo, ["commit", "-q", "-m", "names"])
+    git_run(ctx, repo, ["commit", "-q", "--allow-empty", "-m", "empty"])
+    out = _diff_ok(ctx, repo, "--unified=0", "HEAD~2", "HEAD")
+    got = sorted([patch_header_path(line.removeprefix("+++ ")).removeprefix("b/") for line in out.split("\n") if line.startswith("+++ ")])
+    listed = sorted(git_diff_names(ctx, repo, "HEAD~2", "HEAD") or [])
+    want = sorted(names + ["sub/f.txt", "top.txt", "sub/cut\ufffd.txt", "sub/lone\ufffd.txt"])
+    if listed != want:
+        fail("header paths: git_diff_names gave %r, want %r" % (listed, want))
+    if got != want:
+        fail("header paths: got %r, want %r" % (got, want))
+    ctx.std.fs.remove_dir_all(repo)
+
 def _test_patch_header_path(_ctx):
-    """Header fields as git writes them, under `core.quotePath` true and
-    false, against the path on disk. A raw string drops the backslash of a
-    `\\"`, so fields holding one are spelled with escapes."""
+    """Header fields as `run_git_diff` has git write them, against the path
+    on disk. A raw string drops the backslash of a `\\"`, so fields holding
+    one are spelled with escapes."""
     cases = [
         ("b/plain.txt", "b/plain.txt"),
         ("/dev/null", "/dev/null"),
         ("b/sp ace.txt\t", "b/sp ace.txt"),
-        (r'"b/caf\303\251.bzl"', "b/caf\u00e9.bzl"),
-        (r'"b/caf\303\251 x.bzl"' + "\t", "b/caf\u00e9 x.bzl"),
-        ('"b/caf\u00e9 \\"q\\".bzl"', 'b/caf\u00e9 "q".bzl'),
+        ("b/end space \t", "b/end space "),
+        ("b/caf\u00e9 \U0001f600.bzl\t", "b/caf\u00e9 \U0001f600.bzl"),
+        ('"b/caf\u00e9 \\"q\\".bzl"' + "\t", 'b/caf\u00e9 "q".bzl'),
         ('"b/q\\"uote.bzl"', 'b/q"uote.bzl'),
         (r'"b/back\\slash.bzl"', r"b/back\slash.bzl"),
+        (r'"b/lit\\303\\251"', r"b/lit\303\251"),
+        (r'"b/end\\"', "b/end\\"),
         (r'"b/\a\b\t\n\v\f\r"', "b/" + "".join([chr(c) for c in [7, 8, 9, 10, 11, 12, 13]])),
-        (r'"b/ctl\001x\177"', "b/ctl" + chr(1) + "x" + chr(127)),
-        (r'"b/\360\237\230\200\303\251"', "b/" + chr(128512) + "\u00e9"),
-        (r'"b/latin\351.txt"', "b/latin" + chr(65533) + ".txt"),
+        (r'"b/tab\t+x y"' + "\t", "b/tab\t+x y"),
+        (r'"b/ctl\001x\033\177"', "b/ctl" + chr(1) + "x" + chr(27) + chr(127)),
     ]
     for field, want in cases:
         got = patch_header_path(field)
         if got != want:
             fail("patch_header_path(%r): got %r, want %r" % (field, got, want))
 
-def _test_utf8_decode(_ctx):
-    fffd = chr(65533)
-    cases = [
-        ([], ""),
-        ([104, 105], "hi"),
-        ([195, 169], "\u00e9"),
-        ([226, 130, 172], chr(8364)),
-        ([240, 159, 152, 128], chr(128512)),
-        ([195], fffd),
-        ([195, 104], fffd + "h"),
-        ([192, 128], fffd + fffd),
-        ([237, 160, 128], fffd + fffd + fffd),
-        ([244, 144, 128, 128], fffd + fffd + fffd + fffd),
-        ([255], fffd),
-    ]
-    for data, want in cases:
-        got = utf8_decode(data)
-        if got != want:
-            fail("utf8_decode(%r): got %r, want %r" % (data, got, want))
-
 _TESTS = [
     _test_patch,
     _test_name_only,
     _test_names_verbatim,
     _test_failure_is_reported,
+    _test_header_paths_match_names,
     _test_patch_header_path,
-    _test_utf8_decode,
 ]
 
 def _test_impl(ctx):
