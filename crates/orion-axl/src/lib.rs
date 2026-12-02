@@ -14,9 +14,11 @@
 //!   [`hooks`] does the same for every other callback.
 //! - [`view`] holds the views of BUILD files and rules callbacks get, the
 //!   edits `fix` and `resolve` make, and the conversion between plain values
-//!   and Starlark values.
+//!   and Starlark values; [`select`] the expression values `orion.Select`
+//!   and `orion.Glob`.
 //! - [`report`] collects what callbacks print and report.
-//! - [`host`] is how a callback asks the core questions about the whole run.
+//! - [`host`] is how a callback asks the core questions about the whole run;
+//!   [`fs`] holds the ctx methods that read the file system through it.
 //! - [`stdlib`] is Orion's AXL standard library under `@orion//`: path,
 //!   label and naming helpers, the default resolution chain and the driver.
 //! - [`driver`] runs a driver, the AXL function that composes the core's
@@ -28,6 +30,7 @@
 
 pub mod api;
 pub mod driver;
+mod fs;
 pub mod generate;
 pub mod hooks;
 pub mod host;
@@ -35,12 +38,13 @@ pub mod language;
 pub mod loader;
 pub mod namespace;
 pub mod report;
+pub mod select;
 pub mod stdlib;
 pub mod values;
 pub mod view;
 
 pub use generate::{
-    AttrValue, CallbackError, ExistingEdit, Extracted, Files, GenerateOutput, GenerateRequest, Target, Worker,
+    AttrValue, CallbackError, Contribution, ExistingEdit, Extracted, Files, GenerateOutput, GenerateRequest, Target, Worker,
     generate, with_worker,
 };
 pub use driver::{DirInfo, Driver, Pipeline};
@@ -48,7 +52,7 @@ pub use hooks::{
     ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput, LifecycleOutput,
     LifecycleRequest, ResolveOutput, RuleRequest,
 };
-pub use host::{Found, Host, HostRef, NoHost};
+pub use host::{DirListing, Found, Host, HostRef, NoHost};
 pub use report::{Message, Severity};
 pub use view::{BuildFileView, ExprValue, FileEdit, LoadView, RuleView};
 pub use language::{Callback, Hook, LanguageSpec};

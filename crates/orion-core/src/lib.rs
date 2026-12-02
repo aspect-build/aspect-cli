@@ -12,7 +12,8 @@
 //!   loads; [`label`] reads and writes labels.
 //! - [`language`] holds the run's languages and their kinds; [`index`]
 //!   stores and looks up the rules resolution finds; [`pool`] runs callbacks
-//!   on worker threads; [`diff`] prints unified diffs.
+//!   on worker threads; [`repos`] reads the repository configuration;
+//!   [`diff`] prints unified diffs.
 
 pub mod config;
 pub mod diff;
@@ -23,6 +24,7 @@ pub mod language;
 pub mod merge;
 pub mod merger;
 pub mod pool;
+pub mod repos;
 pub mod rule;
 pub mod run;
 pub mod walk;

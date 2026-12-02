@@ -1,7 +1,8 @@
 //! The `orion` namespace an extension loads with
 //! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
 //! directive schemas, source matchers, extractor records, `orion.glob`, the
-//! placeholder and index record types, `orion.has`, and the callback ctx, view
+//! placeholder and index record types, the expression values `orion.Select`
+//! and `orion.Glob`, `orion.has`, and the callback ctx, view
 //! and driver types for annotations (`orion.ConfigureContext`,
 //! `orion.GenerateContext`, `orion.FixContext`, `orion.RuleContext`,
 //! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
@@ -20,9 +21,11 @@ use starlark::values::list_or_tuple::UnpackListOrTuple;
 use starlark::values::none::NoneOr;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::typing::StarlarkCallable;
+use starlark::values::Value;
 
 use crate::driver::{Dir, Run};
-use crate::generate::{GenerateContext, Source, Targets};
+use crate::generate::{AttrValue, GenerateContext, Source, Targets, attr_value};
+use crate::select::{GlobValue, SelectValue};
 use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
 use crate::view::{BuildFile, ExprValue, Load, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
@@ -250,6 +253,34 @@ fn orion_members(builder: &mut GlobalsBuilder) {
             embeds: strings(embeds),
             self_import: false,
         })
+    }
+
+    /// `select(branches)` as an attribute value, an `orion.Select`: each key
+    /// a condition label, each value what the attribute takes under it.
+    /// Concatenate it with lists and other selects with `+`.
+    #[allow(non_snake_case)]
+    fn Select<'v>(
+        #[starlark(require = pos)] branches: UnpackDictEntries<String, Value<'v>>,
+    ) -> anyhow::Result<SelectValue> {
+        let entries = branches
+            .entries
+            .into_iter()
+            .map(|(k, v)| Ok((k.clone(), attr_value(v).map_err(|e| anyhow::anyhow!("orion.Select: key {k:?}: {e}"))?)))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(SelectValue(AttrValue::Select(entries)))
+    }
+
+    /// `glob(patterns, exclude = exclude)` as an attribute value, an
+    /// `orion.Glob`.
+    #[allow(non_snake_case)]
+    fn Glob(
+        #[starlark(require = pos)] patterns: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+    ) -> anyhow::Result<GlobValue> {
+        Ok(GlobValue(AttrValue::Glob {
+            patterns: patterns.items,
+            exclude: exclude.items,
+        }))
     }
 
     /// Whether this CLI provides the optional capability `feature`.

@@ -16,7 +16,8 @@
 //! 4. **Generate**, a directory after every directory below it, directories
 //!    with no such ordering concurrently: each language's `fix`, then each
 //!    language in run order generates rules, seeing the rules earlier
-//!    languages generated as `ctx.other_gen`, and `map_kind` applies. The
+//!    languages generated as `ctx.other_gen` and what its own `generate`
+//!    contributed below as `ctx.contributions`, and `map_kind` applies. The
 //!    directories languages ask to index with `ctx.index_dirs` come back.
 //! 5. **Merge** the generated rules into the BUILD files before resolution.
 //! 6. **Index** the rules of the directories, updated or only indexed.
@@ -31,8 +32,9 @@
 //! stages too.
 //!
 //! [`generate_rules`] runs steps 1 to 3 and then only each language's
-//! `generate` in the directories holding a `BUILD.want`, rendering what they
-//! generated alone, as Gazelle's `TestGenerateRules` does.
+//! `generate`, in the order of step 4, rendering what the directories
+//! holding a `BUILD.want` generated alone, as Gazelle's `TestGenerateRules`
+//! does.
 //!
 //! Callbacks ask the core questions through an [`orion_axl::Host`]: the
 //! apparent names of modules, which existing rule a generated rule would
@@ -53,7 +55,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
-    AttrValue, BuildFileView, ConfigureRequest, DirInfo, ExistingEdit, ExprValue, Extracted, FileEdit, Files,
+    AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue, Extracted, FileEdit, Files,
     Finder, FixRequest, Found, GenerateRequest, Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView,
     Message, Pipeline, RuleRequest, RuleView, Worker, with_worker,
 };
@@ -251,10 +253,11 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
 }
 
 /// Gazelle's `TestGenerateRules` for `specs`: walks and configures every
-/// directory as a run does, then in each directory holding a `BUILD.want`
-/// calls each language's `generate` alone (no fix, `map_kind`, merge or
-/// resolution) and renders the rules generated there, rules marked empty
-/// left out, into an empty BUILD file: each rule's private
+/// directory as a run does, then in every updated directory calls each
+/// language's `generate` alone (no fix, `map_kind`, merge or resolution), a
+/// directory after those below it, and for each directory holding a
+/// `BUILD.want` renders the rules generated there, rules marked empty left
+/// out, into an empty BUILD file: each rule's private
 /// [`GAZELLE_IMPORTS_KEY`] as an attribute, loads fixed, formatted. Returns
 /// the renderings by directory (`""` for the root) and the run's output.
 pub fn generate_rules(specs: &[LanguageSpec], options: &Options) -> (BTreeMap<String, Vec<u8>>, Output) {
@@ -483,6 +486,10 @@ struct Run {
     should_fix: bool,
     /// Module name to apparent repository name, from `MODULE.bazel`.
     apparent: Arc<BTreeMap<String, String>>,
+    /// The repositories of the repository configuration, `ctx.repos`.
+    repos: Arc<Vec<Arc<RuleView>>>,
+    /// `ctx.index`: `all`, `lazy` or `none`.
+    index: &'static str,
 }
 
 /// The base name of directory `rel` of the repository at `root`, as Go's
@@ -498,8 +505,9 @@ fn dir_name(root: &Path, rel: &str) -> String {
 }
 
 /// What callbacks may read of the repository's files: the walk's listing,
-/// extended on demand, and each language's extractions, run through the
-/// extraction cache.
+/// extended on demand, each language's extractions, run through the
+/// extraction cache, and the file system as it is, for `ctx.list_dir` and
+/// `ctx.read_build_file`.
 struct RepoFiles {
     root: PathBuf,
     cache: Arc<Cache>,
@@ -507,6 +515,8 @@ struct RepoFiles {
     dirs: DirCache,
     /// Each language's extractions by key, in run order.
     extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
+    /// How `ctx.read_build_file` parses.
+    buildtools: starlark_cst::Buildtools,
 }
 
 impl RepoFiles {
@@ -552,6 +562,51 @@ impl RepoFiles {
             subdirs: info.subdirs.clone(),
             generated: info.gen_files.clone(),
         })
+
+    }
+
+    /// `rel` under the root, refusing absolute paths and `..`.
+    fn path(&self, rel: &str) -> Result<PathBuf, String> {
+        let p = Path::new(rel);
+        if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err(format!("{rel:?} is not a path inside the repository"));
+        }
+        Ok(self.root.join(p))
+    }
+
+    /// `ctx.list_dir(rel)`: the directory as the file system has it.
+    fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        let path = self.path(rel)?;
+        let entries = match std::fs::read_dir(&path) {
+            Ok(e) => e,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let mut listing = orion_axl::DirListing::default();
+        for e in entries {
+            let e = e.map_err(|e| format!("{}: {e}", path.display()))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                listing.dirs.push(name);
+            } else {
+                listing.files.push(name);
+            }
+        }
+        listing.files.sort();
+        listing.dirs.sort();
+        Ok(Some(listing))
+    }
+
+    /// `ctx.read_build_file(path)`: the file parsed, or None.
+    fn read_build_file(&self, rel: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        let path = self.path(rel)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let pkg = walk::parent(rel);
+        Ok(File::load(&path, pkg, self.buildtools).ok().map(|f| build_file_view(&f, &self.root)))
     }
 }
 
@@ -582,6 +637,14 @@ impl Host for ConfigureHost {
 
     fn has_file(&self, path: &str) -> Result<bool, String> {
         Ok(self.files.has_file(path))
+    }
+
+    fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        self.files.list_dir(rel)
+    }
+
+    fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        self.files.read_build_file(path)
     }
 }
 
@@ -637,6 +700,15 @@ impl Host for GenerateHost {
 
     fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
         Ok(self.files.dir(rel))
+
+    }
+
+    fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
+        self.files.list_dir(rel)
+    }
+
+    fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        self.files.read_build_file(path)
     }
 }
 
@@ -964,7 +1036,13 @@ impl Session {
             cache: extract_cache.clone(),
             dirs: cache.clone(),
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
+            buildtools: options.buildtools,
         });
+        let repo_config = match &options.repo_config {
+            Some(p) => work_dir.join(p),
+            None => config::workspace_file(&root),
+        };
+        let repos = check!(crate::repos::load(&repo_config, options.buildtools));
         Ok(Session {
             run: Run {
                 langs,
@@ -976,6 +1054,12 @@ impl Session {
                 },
                 should_fix: options.fix,
                 apparent,
+                repos: Arc::new(repos),
+                index: match options.index {
+                    Index::All => "all",
+                    Index::Lazy => "lazy",
+                    Index::None => "none",
+                },
             },
             options: options.clone(),
             work_dir,
@@ -1201,7 +1285,7 @@ impl Pipeline for Session {
                 Parent::Done(p) => p,
                 Parent::Batch(p) => &done[*p].get().expect("a parent is configured first").0,
             };
-            configure_languages(&self.run, &batch[i], files[i].file.as_ref(), parent, worker)
+            configure_languages(&self.run, &batch[i], files[i].file.as_ref(), &files[i].walk.valid_build_file_names, parent, worker)
         });
         let mut st = self.state();
         for (rel, (configs, events, errs)) in batch.iter().zip(outs) {
@@ -1257,9 +1341,14 @@ impl Pipeline for Session {
                 }
             }
         }
-        let outs: Vec<GenOut> = pool::run(ids.len(), &deps, self.threads, &|k, _: &[OnceLock<GenOut>], worker: &mut Worker| {
+        let n_langs = self.run.langs.langs.len();
+        let outs: Vec<GenOut> = pool::run(ids.len(), &deps, self.threads, &|k, done: &[OnceLock<GenOut>], worker: &mut Worker| {
             let d = &all[ids[k]];
-            generate_dir(&self.run, &d.visit, &d.srcs, worker)
+            let children = deps[k].iter().map(|&j| done[j].get().expect("a child generates first").pending.as_slice());
+            let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
+            let mut out = generate_dir(&self.run, &d.visit, &d.srcs, &contributions, worker);
+            out.pending.extend(up);
+            out
         });
         let mut st = self.state();
         st.dirs = all;
@@ -1438,12 +1527,13 @@ impl Pipeline for Session {
     }
 }
 
-/// The renderings of [`generate_rules`]: for each updated directory of `ids`
-/// holding a `BUILD.want`, its languages' generated rules alone in an empty
-/// BUILD file, with their [`GAZELLE_IMPORTS_KEY`] private data as an
-/// attribute and loads fixed for every language's kinds. Messages go to the
-/// reporter, the extraction errors first, then each directory's, in visit
-/// order.
+/// The renderings of [`generate_rules`]: every updated directory of `ids`
+/// generates, after the updated directories below it as in a run, and for
+/// each one holding a `BUILD.want`, its languages' generated rules alone in
+/// an empty BUILD file, with their [`GAZELLE_IMPORTS_KEY`] private data as
+/// an attribute and loads fixed for every language's kinds. Messages go to
+/// the reporter, the extraction errors first, then each directory's, in
+/// visit order.
 fn render_generated(
     run: &Run,
     root: &Config,
@@ -1452,21 +1542,36 @@ fn render_generated(
     ids: &[usize],
     rendered: &mut BTreeMap<String, Vec<u8>>,
 ) {
-    let wanted: Vec<usize> = ids
-        .iter()
-        .copied()
-        .filter(|&i| st.dirs[i].visit.update && st.dirs[i].visit.regular_files.iter().any(|f| f == "BUILD.want"))
-        .collect();
+    let updated: Vec<usize> = ids.iter().copied().filter(|&i| st.dirs[i].visit.update).collect();
+    let pos: BTreeMap<&str, usize> = updated.iter().enumerate().map(|(k, &i)| (st.dirs[i].visit.rel.as_str(), k)).collect();
+    let mut deps = vec![Vec::new(); updated.len()];
+    for (k, &i) in updated.iter().enumerate() {
+        let mut r = st.dirs[i].visit.rel.as_str();
+        while !r.is_empty() {
+            r = walk::parent(r);
+            if let Some(&p) = pos.get(r) {
+                deps[p].push(k);
+                break;
+            }
+        }
+    }
     let fixer = LoadFixer::new(&run.langs.loads(root));
-    let no_deps = vec![Vec::new(); wanted.len()];
+    let n_langs = run.langs.langs.len();
     let dirs = &st.dirs;
-    let outs: Vec<(Vec<Event>, Vec<u8>)> = pool::run(wanted.len(), &no_deps, threads, &|k, _: &[OnceLock<(Vec<Event>, Vec<u8>)>], worker: &mut Worker| {
-        let d = &dirs[wanted[k]];
+    type Out = (Vec<Event>, Option<Vec<u8>>, Vec<Pending>);
+    let outs: Vec<Out> = pool::run(updated.len(), &deps, threads, &|k, done: &[OnceLock<Out>], worker: &mut Worker| {
+        let d = &dirs[updated[k]];
+        let children = deps[k].iter().map(|&j| done[j].get().expect("a child generates first").2.as_slice());
+        let (contributions, mut up) = gather_contributions(&d.visit.rel, n_langs, children);
         let mut events = Vec::new();
-        let generated = generate_langs(run, &d.visit, d.visit.file.as_ref(), &d.srcs, worker, &mut events).rules;
+        let out = generate_langs(run, &d.visit, d.visit.file.as_ref(), &d.srcs, &contributions, worker, &mut events);
+        up.extend(out.pending);
+        if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
+            return (events, None, up);
+        }
         let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
         f.buildtools = run.buildtools;
-        for mut r in generated {
+        for mut r in out.rules {
             let imports = r.private.data.iter().find(|(key, _)| key == GAZELLE_IMPORTS_KEY);
             if let Some(e) = imports.and_then(|(_, value)| expr_from_value(value)) {
                 r.set_attr(GAZELLE_IMPORTS_KEY, e);
@@ -1474,18 +1579,20 @@ fn render_generated(
             f.insert_rule(r);
         }
         fixer.fix(&mut f);
-        (events, f.format())
+        (events, Some(f.format()), up)
     });
     for &i in ids {
         for e in std::mem::take(&mut st.dirs[i].events) {
             st.rep.report(e);
         }
     }
-    for (k, (events, content)) in outs.into_iter().enumerate() {
+    for (k, (events, content, _)) in outs.into_iter().enumerate() {
         for e in events {
             st.rep.report(e);
         }
-        rendered.insert(st.dirs[wanted[k]].visit.rel.clone(), content);
+        if let Some(content) = content {
+            rendered.insert(st.dirs[updated[k]].visit.rel.clone(), content);
+        }
     }
 }
 
@@ -1495,6 +1602,7 @@ fn configure_languages(
     run: &Run,
     rel: &str,
     file: Option<&File>,
+    build_file_names: &[String],
     parent: &[Arc<LangConfig>],
     worker: &mut Worker,
 ) -> (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>) {
@@ -1518,6 +1626,10 @@ fn configure_languages(
             data: parent[li].data.clone(),
             build_file: view.clone(),
             should_fix: run.should_fix,
+            repos: run.repos.clone(),
+            build_file_names: build_file_names.to_vec(),
+            index: run.index.to_owned(),
+            repo_root: run.root.to_string_lossy().into_owned(),
             host: HostRef::new(ConfigureHost {
                 names: run.apparent.clone(),
                 files: run.files.clone(),
@@ -1569,6 +1681,40 @@ fn fix_langs(run: &Run, v: &Visit<Config>, file: &mut File, worker: &mut Worker,
     }
 }
 
+/// A contribution on its way up to the directory it is for.
+#[derive(Debug, Clone)]
+struct Pending {
+    lang: usize,
+    target: String,
+    contribution: Contribution,
+}
+
+/// The contributions of `children` for directory `rel`, by language, each
+/// ordered by contributing directory, and the rest, passed further up.
+fn gather_contributions<'a>(
+    rel: &str,
+    n_langs: usize,
+    children: impl Iterator<Item = &'a [Pending]>,
+) -> (Vec<Arc<Vec<Contribution>>>, Vec<Pending>) {
+    let mut mine: Vec<Vec<Contribution>> = vec![Vec::new(); n_langs];
+    let mut up = Vec::new();
+    for p in children.flatten() {
+        if p.target == rel {
+            mine[p.lang].push(p.contribution.clone());
+        } else {
+            up.push(p.clone());
+        }
+    }
+    let mine = mine
+        .into_iter()
+        .map(|mut cs| {
+            cs.sort_by(|a, b| a.rel.cmp(&b.rel));
+            Arc::new(cs)
+        })
+        .collect();
+    (mine, up)
+}
+
 /// What the languages generating one directory emitted.
 #[derive(Default)]
 struct LangsOut {
@@ -1581,17 +1727,20 @@ struct LangsOut {
     provided: Vec<(usize, String, Vec<Symbol>)>,
     /// Edits `ctx.targets.edit_existing` asked for.
     edits: Vec<ExistingEdit>,
+    /// Contributions for directories above.
+    pending: Vec<Pending>,
 }
 
 /// Runs each enabled language's `generate` in directory `v`, whose BUILD
 /// file is `file`, in run order, each seeing the rules the languages before
-/// it generated and marked empty. Failures and what the callbacks said go to
-/// `events`.
+/// it generated and marked empty, and its own `contributions` from
+/// directories below. Failures and what the callbacks said go to `events`.
 fn generate_langs(
     run: &Run,
     v: &Visit<Config>,
     file: Option<&File>,
     srcs: &[LangSources],
+    contributions: &[Arc<Vec<Contribution>>],
     worker: &mut Worker,
     events: &mut Vec<Event>,
 ) -> LangsOut {
@@ -1622,6 +1771,7 @@ fn generate_langs(
             extracted,
             other_gen: out.rules.iter().map(|r| rule_view(r, r.kind())).collect(),
             other_empty: out.empty.iter().map(|r| rule_view(r, r.kind())).collect(),
+            contributions: contributions.get(li).cloned().unwrap_or_default(),
             host: HostRef::new(GenerateHost {
                 names: run.apparent.clone(),
                 files: run.files.clone(),
@@ -1661,6 +1811,17 @@ fn generate_langs(
                 }
                 out.provided.extend(o.files.into_iter().map(|(name, symbols)| (li, name, symbols)));
                 out.edits.extend(o.edits);
+                for (target, key, value) in o.contributed {
+                    out.pending.push(Pending {
+                        lang: li,
+                        target,
+                        contribution: Contribution {
+                            rel: v.rel.clone(),
+                            key,
+                            value,
+                        },
+                    });
+                }
             }
         }
     }
@@ -1677,10 +1838,20 @@ struct GenOut {
     index_dirs: Vec<String>,
     /// The index records of the files languages provided.
     provided: Vec<Record>,
+    /// Contributions for directories above, this one's and those it passes
+    /// on.
+    pending: Vec<Pending>,
 }
 
-/// Fixes and generates updated directory `v` and applies `map_kind`.
-fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], worker: &mut Worker) -> GenOut {
+/// Fixes and generates updated directory `v` and applies `map_kind`;
+/// `contributions` are each language's from directories below.
+fn generate_dir(
+    run: &Run,
+    v: &Visit<Config>,
+    srcs: &[LangSources],
+    contributions: &[Arc<Vec<Contribution>>],
+    worker: &mut Worker,
+) -> GenOut {
     let c = &v.config;
     let langs = &run.langs;
     let mut out = GenOut {
@@ -1689,6 +1860,7 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], worker: &mut
         generated: None,
         index_dirs: Vec::new(),
         provided: Vec::new(),
+        pending: Vec::new(),
     };
     let mut file = v.file.clone();
     if let Some(f) = &mut file {
@@ -1700,8 +1872,10 @@ fn generate_dir(run: &Run, v: &Visit<Config>, srcs: &[LangSources], worker: &mut
         index_dirs,
         provided,
         edits,
-    } = generate_langs(run, v, file.as_ref(), srcs, worker, &mut out.events);
+        pending,
+    } = generate_langs(run, v, file.as_ref(), srcs, contributions, worker, &mut out.events);
     out.index_dirs = index_dirs;
+    out.pending = pending;
     if c.index_libraries {
         for (li, name, symbols) in provided {
             out.provided.push(Record {

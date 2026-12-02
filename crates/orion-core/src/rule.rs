@@ -25,7 +25,7 @@ use bazel_starlark::{BazelFile, FileType};
 use orion_axl::AttrValue;
 use orion_axl::values::Symbol;
 use starlark_cst::{
-    AssignExpr, Buildtools, CallExpr, Comment, Comments, DictExpr, DotExpr, Expr, KeyValueExpr,
+    AssignExpr, BinaryExpr, Buildtools, CallExpr, Comment, Comments, DictExpr, DotExpr, Expr, KeyValueExpr,
     ListExpr, LiteralExpr, LoadStmt, LoadSymbol, StringExpr,
 };
 
@@ -233,8 +233,13 @@ fn kind_expr(kind: &str) -> Expr {
 
 /// The expression for a plain attribute value, as Gazelle's `ExprFromValue`:
 /// strings, `True` and `False`, integers, lists, and dicts with sorted keys
-/// whose list values print one entry per line. `None` and placeholders have
-/// no expression.
+/// whose list values print one entry per line. A select is Gazelle's
+/// `SelectStringListValue`: its keys sorted with `//conditions:default`
+/// last, its dict and each non-empty list of another key one entry per line.
+/// A concatenation joins its parts with `+`, a first part that is a list
+/// printed one entry per line, as Gazelle's `PlatformStrings` prints. A glob
+/// is `glob(patterns)`, with `exclude = [...]` when it has exclusions.
+/// `None` and placeholders have no expression.
 pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
     Some(match value {
         AttrValue::None | AttrValue::Import(_) => return None,
@@ -270,7 +275,87 @@ pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
             }))
         }
         AttrValue::Expr(e) => e.expr().clone(),
+        AttrValue::Select(entries) => {
+            const DEFAULT: &str = "//conditions:default";
+            let mut entries: Vec<_> = entries.iter().collect();
+            entries.sort_by(|a, b| (a.0 == DEFAULT, &a.0).cmp(&(b.0 == DEFAULT, &b.0)));
+            let list = entries
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let mut value = expr_from_value(v)?;
+                    if let Expr::List(l) = &mut value
+                        && k != DEFAULT
+                        && !l.list.is_empty()
+                    {
+                        l.force_multi_line = true;
+                    }
+                    Some(Expr::KeyValue(Box::new(KeyValueExpr {
+                        comments: Comments::default(),
+                        key: Expr::string(k.as_str()),
+                        colon: Default::default(),
+                        value,
+                    })))
+                })
+                .collect();
+            call(
+                "select",
+                vec![Expr::Dict(Box::new(DictExpr {
+                    list,
+                    force_multi_line: true,
+                    ..DictExpr::default()
+                }))],
+            )
+        }
+        AttrValue::Concat(parts) => {
+            let mut parts = parts.iter().filter_map(expr_from_value);
+            let mut expr = parts.next()?;
+            let mut rest = parts.peekable();
+            if rest.peek().is_some()
+                && let Expr::List(l) = &mut expr
+            {
+                l.force_multi_line = true;
+            }
+            for y in rest {
+                expr = Expr::Binary(Box::new(BinaryExpr {
+                    comments: Comments::default(),
+                    x: expr,
+                    op_start: Default::default(),
+                    op: "+".to_owned(),
+                    line_break: false,
+                    y,
+                }));
+            }
+            expr
+        }
+        AttrValue::Glob { patterns, exclude } => {
+            let strings = |v: &[String]| Expr::list(v.iter().map(|s| Expr::string(s.as_str())).collect());
+            let mut args = vec![strings(patterns)];
+            if !exclude.is_empty() {
+                args.push(Expr::Assign(Box::new(AssignExpr {
+                    comments: Comments::default(),
+                    lhs: Expr::ident("exclude"),
+                    op_pos: Default::default(),
+                    op: "=".to_owned(),
+                    line_break: false,
+                    rhs: strings(exclude),
+                })));
+            }
+            call("glob", args)
+        }
     })
+}
+
+/// A call of the function `name` with arguments `list`.
+fn call(name: &str, list: Vec<Expr>) -> Expr {
+    Expr::Call(Box::new(CallExpr {
+        comments: Comments::default(),
+        x: Expr::ident(name),
+        list_start: Default::default(),
+        list,
+        end: Default::default(),
+        force_compact: false,
+        force_multi_line: false,
+    }))
 }
 
 /// The string value of a string literal.
@@ -1076,6 +1161,29 @@ mod tests {
 
     fn fmt(f: &mut File) -> String {
         String::from_utf8(f.format()).unwrap()
+    }
+
+    #[test]
+    fn selects_concatenations_and_globs_print_as_gazelle_prints_them() {
+        let strs = |v: &[&str]| AttrValue::List(v.iter().map(|x| AttrValue::String((*x).into())).collect());
+        let select = AttrValue::Select(vec![
+            ("//conditions:default".into(), strs(&[])),
+            ("@r//go/platform:linux".into(), strs(&["l.go"])),
+            ("@r//go/platform:darwin".into(), strs(&["d.go"])),
+        ]);
+        let mut f = File::empty(PathBuf::from("BUILD.bazel"), "");
+        let mut r = Rule::new("go_library", "x");
+        r.set_attr("srcs", expr_from_value(&AttrValue::Concat(vec![strs(&["a.go"]), select])).unwrap());
+        let glob = AttrValue::Glob {
+            patterns: vec!["t/**".into()],
+            exclude: Vec::new(),
+        };
+        r.set_attr("data", expr_from_value(&glob).unwrap());
+        f.insert_rule(r);
+        assert_eq!(
+            fmt(&mut f),
+            "go_library(\n    name = \"x\",\n    srcs = [\n        \"a.go\",\n    ] + select({\n        \"@r//go/platform:darwin\": [\n            \"d.go\",\n        ],\n        \"@r//go/platform:linux\": [\n            \"l.go\",\n        ],\n        \"//conditions:default\": [],\n    }),\n    data = glob([\"t/**\"]),\n)\n"
+        );
     }
 
     #[test]

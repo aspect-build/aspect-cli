@@ -4,8 +4,15 @@
 //! - `configure(ctx)` runs once per directory, parents first. It reads
 //!   `ctx.rel`, `ctx.config`, `ctx.directives` (this directory's directives
 //!   that the language declares, each with `.key` and `.value`, in file order),
-//!   `ctx.build_file` and `ctx.should_fix` (whether destructive fixes are
-//!   allowed), and writes `ctx.data`, which starts as the parent directory's.
+//!   `ctx.build_file`, `ctx.should_fix` (whether destructive fixes are
+//!   allowed) and `ctx.repos` (the repository rules of the run's repository
+//!   configuration: Gazelle's `-repo_config` file, else the WORKSPACE file,
+//!   with its `# gazelle:repository` directives, as `orion.Rule`s),
+//!   `ctx.build_file_names` (the names a BUILD file may have here, the first
+//!   naming new ones), `ctx.index` (which directories the run indexes:
+//!   `all`, `lazy` or `none`) and `ctx.repo_root` (the repository root's
+//!   absolute path), and writes `ctx.data`, which starts as the parent
+//!   directory's.
 //!   What `ctx.data` holds when the callback returns is what the directory's
 //!   other callbacks and its subdirectories see.
 //! - `fix(ctx)` runs in each updated directory with a BUILD file, before any
@@ -39,7 +46,8 @@
 //! (optionally of another `provider` language), `ctx.finders`, `ctx.is_self`
 //! and `ctx.relative`. Every ctx has `ctx.apparent_name` and `ctx.report`;
 //! the `configure`, `generate` and rule ctx have `ctx.extract` and
-//! `ctx.has_file`. The methods ask the core (see [`crate::host`]).
+//! `ctx.has_file`, and the `configure` ctx `ctx.list_dir` and
+//! `ctx.read_build_file`. The methods ask the core (see [`crate::host`]).
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -77,6 +85,17 @@ pub struct ConfigureRequest {
     pub build_file: Option<Arc<BuildFileView>>,
     /// Whether the run allows destructive fixes, `ctx.should_fix`.
     pub should_fix: bool,
+    /// The repository rules of the run's repository configuration,
+    /// `ctx.repos`.
+    pub repos: Arc<Vec<Arc<RuleView>>>,
+    /// The file names a BUILD file may have in this directory, the first
+    /// naming new files, `ctx.build_file_names`.
+    pub build_file_names: Vec<String>,
+    /// Which directories the run indexes: `all`, `lazy` or `none`,
+    /// `ctx.index`.
+    pub index: String,
+    /// The repository root's absolute path, `ctx.repo_root`.
+    pub repo_root: String,
     pub host: HostRef,
 }
 
@@ -194,6 +213,10 @@ pub struct ConfigureContext<'v> {
     data: Value<'v>,
     build_file: Value<'v>,
     should_fix: bool,
+    repos: Value<'v>,
+    build_file_names: Value<'v>,
+    index: Value<'v>,
+    repo_root: Value<'v>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
@@ -209,12 +232,27 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
             "data" => Some(self.data),
             "build_file" => Some(self.build_file),
             "should_fix" => Some(Value::new_bool(self.should_fix)),
+            "repos" => Some(self.repos),
+            "build_file_names" => Some(self.build_file_names),
+            "index" => Some(self.index),
+            "repo_root" => Some(self.repo_root),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["rel", "config", "directives", "data", "build_file", "should_fix"]
+        [
+            "rel",
+            "config",
+            "directives",
+            "data",
+            "build_file",
+            "should_fix",
+            "repos",
+            "build_file_names",
+            "index",
+            "repo_root",
+        ]
             .map(str::to_owned)
             .to_vec()
     }
@@ -269,6 +307,29 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         report_method(eval, severity, message, path)
+    }
+
+    /// The directory at `rel`, relative to the repository root, as the file
+    /// system has it, without the walk's exclusions: a struct with `files`
+    /// (entries that are not directories, symbolic links included) and
+    /// `dirs`, each sorted; None when there is no such directory.
+    fn list_dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        crate::fs::list_dir(&ConfigureContext::of(this).host, rel, heap)
+    }
+
+    /// The BUILD file at `path`, relative to the repository root, as an
+    /// `orion.BuildFile`, or None when there is no such file or it does not
+    /// parse.
+    fn read_build_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        crate::fs::read_build_file(&ConfigureContext::of(this).host, path, heap)
+    }
+}
+
+impl<'v> ConfigureContext<'v> {
+    fn of(value: Value<'v>) -> &'v ConfigureContext<'v> {
+        value
+            .downcast_ref::<ConfigureContext>()
+            .expect("orion.ConfigureContext methods are called on one")
     }
 }
 
@@ -682,6 +743,16 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             data,
             build_file: alloc_build_file(heap, &request.build_file),
             should_fix: request.should_fix,
+            repos: heap.alloc(
+                request
+                    .repos
+                    .iter()
+                    .map(|r| Rule::read_only(r.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            build_file_names: heap.alloc(request.build_file_names.iter().map(String::as_str).collect::<Vec<_>>()),
+            index: heap.alloc(request.index.as_str()),
+            repo_root: heap.alloc(request.repo_root.as_str()),
             host: request.host.clone(),
         });
         match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {

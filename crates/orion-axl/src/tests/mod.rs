@@ -9,6 +9,7 @@ mod example;
 mod library;
 mod namespace;
 mod parallel;
+mod values;
 
 use std::path::PathBuf;
 

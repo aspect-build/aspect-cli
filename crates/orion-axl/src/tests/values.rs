@@ -1,0 +1,163 @@
+//! The expression values (`orion.Select`, `orion.Glob`), generic kinds,
+//! contributions between directories, the repository rules `configure`
+//! sees, and the file system reads of `configure` and `generate`.
+
+use std::sync::Arc;
+
+use super::{Fixture, language_file};
+use crate::generate::{AttrValue, Contribution, GenerateRequest, generate, with_worker};
+use crate::hooks::ConfigureRequest;
+use crate::host::{DirListing, Host, HostRef};
+use crate::view::{BuildFileView, RuleView};
+
+fn s(v: &str) -> AttrValue {
+    AttrValue::String(v.into())
+}
+
+fn strs(v: &[&str]) -> AttrValue {
+    AttrValue::List(v.iter().map(|x| s(x)).collect())
+}
+
+struct FsHost;
+
+impl Host for FsHost {
+    fn list_dir(&self, rel: &str) -> Result<Option<DirListing>, String> {
+        Ok((rel == "d").then(|| DirListing {
+            files: vec!["a".into()],
+            dirs: vec!["sub".into()],
+        }))
+    }
+
+    fn read_build_file(&self, path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        Ok((path == "d/BUILD").then(|| {
+            Arc::new(BuildFileView {
+                path: path.into(),
+                ..Default::default()
+            })
+        }))
+    }
+}
+
+fn load(kwargs: &str, preamble: &str) -> crate::LanguageSpec {
+    let fx = Fixture::new(&[("lang.axl", &language_file(preamble, kwargs))]);
+    fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec
+}
+
+#[test]
+fn selects_concatenate_and_globs_build() {
+    let spec = load(
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#,
+        r#"
+def _generate(ctx):
+    sel = orion.Select({"//c:a": ["x"], "//conditions:default": []})
+    ctx.targets.add("lib", "n", attrs = {
+        "one": sel,
+        "both": ["g"] + sel + sel,
+        "data": orion.Glob(["t/**"], exclude = ["t/x"]),
+    }, private = {"sel": sel})
+    ctx.targets.add("alias", "a", attrs = {"actual": ":n"})
+    ctx.targets.add("filegroup", "f", attrs = {"srcs": ["x"]})
+"#,
+    );
+    let out = generate(&spec, &GenerateRequest::default()).unwrap();
+    let select = AttrValue::Select(vec![("//c:a".into(), strs(&["x"])), ("//conditions:default".into(), strs(&[]))]);
+    let t = &out.targets[0];
+    assert_eq!(t.attrs[0], ("one".into(), select.clone()));
+    assert_eq!(
+        t.attrs[1],
+        ("both".into(), AttrValue::Concat(vec![strs(&["g"]), select.clone(), select.clone()]))
+    );
+    assert_eq!(
+        t.attrs[2],
+        (
+            "data".into(),
+            AttrValue::Glob {
+                patterns: vec!["t/**".into()],
+                exclude: vec!["t/x".into()],
+            }
+        )
+    );
+    assert_eq!(t.private, vec![("sel".into(), select)]);
+    assert_eq!((out.targets[1].kind.as_str(), out.targets[2].kind.as_str()), ("alias", "filegroup"));
+}
+
+#[test]
+fn contributions_reach_the_directories_above() {
+    let spec = load(
+        r#"api = 0, kinds = [orion.kind(name = "lib")], generate = _generate"#,
+        r#"
+def _generate(ctx):
+    ctx.contribute("", "pkg", ctx.rel)
+    ctx.contribute("a", "pkg", True)
+    got = [c.rel + "=" + str(c.value) for c in ctx.contributions("pkg")]
+    ctx.targets.add("lib", "n", attrs = {"got": got})
+"#,
+    );
+    let out = generate(
+        &spec,
+        &GenerateRequest {
+            rel: "a/b".into(),
+            contributions: Arc::new(vec![Contribution {
+                rel: "a/b/c".into(),
+                key: "pkg".into(),
+                value: AttrValue::Bool(false),
+            }]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(out.targets[0].attrs[0], ("got".into(), strs(&["a/b/c=False"])));
+    assert_eq!(
+        out.contributed,
+        vec![
+            ("".into(), "pkg".into(), s("a/b")),
+            ("a".into(), "pkg".into(), AttrValue::Bool(true)),
+        ]
+    );
+    let err = generate(&spec, &GenerateRequest { rel: "".into(), ..Default::default() }).unwrap_err();
+    assert!(err.message.contains("is not a directory above"), "{}", err.message);
+}
+
+#[test]
+fn configure_sees_repositories_and_reads_the_file_system() {
+    let spec = load(
+        r#"api = 0, configure = _configure"#,
+        r#"
+def _configure(ctx):
+    ctx.data["repos"] = [r.kind + ":" + r.name + ":" + r.attr("importpath", "") for r in ctx.repos]
+    ctx.data["names"] = ctx.build_file_names
+    ctx.data["index"] = ctx.index
+    ctx.data["root"] = ctx.repo_root
+    ctx.data["dirs"] = ctx.list_dir("d").dirs
+    ctx.data["none"] = ctx.list_dir("e")
+    ctx.data["build"] = ctx.read_build_file("d/BUILD").path
+"#,
+    );
+    let out = with_worker(|w| {
+        w.configure(
+            &spec,
+            &ConfigureRequest {
+                repos: Arc::new(vec![Arc::new(RuleView {
+                    kind: "go_repository".into(),
+                    name: "r".into(),
+                    attrs: vec![("importpath".into(), s("example.com/r"))],
+                    ..Default::default()
+                })]),
+                build_file_names: vec!["BUILD".into()],
+                index: "lazy".into(),
+                repo_root: "/ws".into(),
+                host: HostRef::new(FsHost),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let get = |k: &str| out.data.iter().find(|(key, _)| key == k).unwrap().1.clone();
+    assert_eq!(get("repos"), strs(&["go_repository:r:example.com/r"]));
+    assert_eq!(get("names"), strs(&["BUILD"]));
+    assert_eq!(get("index"), s("lazy"));
+    assert_eq!(get("root"), s("/ws"));
+    assert_eq!(get("dirs"), strs(&["sub"]));
+    assert_eq!(get("none"), AttrValue::None);
+    assert_eq!(get("build"), s("d/BUILD"));
+}

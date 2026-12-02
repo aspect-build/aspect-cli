@@ -133,6 +133,10 @@ pub struct Options {
     /// `-proto`. They seed `ctx.config` before the root's own directives
     /// apply, but are not in any `ctx.directives`.
     pub flag_directives: Vec<(String, String)>,
+    /// The repository configuration file languages read repositories from
+    /// (`ctx.repos`), relative to `work_dir` or absolute: Gazelle's
+    /// `-repo_config`. Without it, the repository's WORKSPACE file.
+    pub repo_config: Option<PathBuf>,
     /// The extraction cache; a run without one uses a fresh in-memory cache.
     /// A cache passed to several runs serves them all, and one opened on a
     /// directory is saved there when a run that changed it ends.
@@ -163,6 +167,7 @@ impl Default for Options {
             jobs: 0,
             buildtools: starlark_cst::Buildtools::default(),
             flag_directives: Vec::new(),
+            repo_config: None,
             extract_cache: None,
             driver: orion_axl::Driver::Default,
         }

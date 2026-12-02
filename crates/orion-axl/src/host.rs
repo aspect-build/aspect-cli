@@ -17,6 +17,15 @@
 //! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |
+//! | `ctx.list_dir(rel)` | `configure`, `generate` | a directory's files and subdirectories, or None |
+//! | `ctx.read_build_file(path)` | `configure`, `generate` | a BUILD file, parsed, or None |
+//!
+//! The last two read the file system as it is, relative to the repository
+//! root, without the walk's exclusions, unlike `ctx.dir`: they serve
+//! references that read it that way, such as Gazelle's Go language listing
+//! the files `//go:embed` patterns may match (an excluded directory's files
+//! included) and detecting the naming convention from the BUILD files below
+//! the root.
 //!
 //! `ctx.finders` calls other languages' `find` callbacks itself (see
 //! [`crate::hooks`]) and asks the host only `is_self` of what they return.
@@ -27,6 +36,7 @@
 use std::sync::Arc;
 
 use crate::generate::{AttrValue, Files};
+use crate::view::BuildFileView;
 
 /// A rule the index found for an import: `orion.FindResult`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +118,20 @@ pub trait Host: Send + Sync {
     fn has_file(&self, _path: &str) -> Result<bool, String> {
         Err("ctx.has_file is not available in this run".to_owned())
     }
+
+    /// The directory at `rel`, relative to the repository root: the names of
+    /// its entries that are not directories and of those that are, each
+    /// sorted, a symbolic link counting as a file; None when there is no such
+    /// directory.
+    fn list_dir(&self, _rel: &str) -> Result<Option<DirListing>, String> {
+        Err("ctx.list_dir is available only in configure and generate".to_owned())
+    }
+
+    /// The BUILD file at `path`, relative to the repository root, parsed, or
+    /// None when there is no such file or it does not parse.
+    fn read_build_file(&self, _path: &str) -> Result<Option<Arc<BuildFileView>>, String> {
+        Err("ctx.read_build_file is available only in configure and generate".to_owned())
+    }
 }
 
 /// `ctx.extract(key, path)` on any ctx: the result as a Starlark value, or
@@ -123,6 +147,13 @@ pub(crate) fn ctx_extract<'v>(
         Some(v) => crate::view::alloc_extracted(heap, &v),
         None => starlark::values::Value::new_none(),
     })
+}
+
+/// What [`Host::list_dir`] returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirListing {
+    pub files: Vec<String>,
+    pub dirs: Vec<String>,
 }
 
 /// A host that answers nothing but `apparent_name`, with `""`.

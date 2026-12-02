@@ -39,10 +39,12 @@
 //! run generated and marked empty in this directory, as `orion.Rule`s with
 //! their private data), `ctx.targets` (`add`, `empty`, `provide` and
 //! `edit_existing`), and the methods `ctx.apparent_name`, `ctx.match`,
-//! `ctx.map_kind`, `ctx.alias_kind`, `ctx.dir`, `ctx.extract` and
-//! `ctx.has_file` (see [`crate::host`]),
+//! `ctx.map_kind`, `ctx.alias_kind`, `ctx.dir`, `ctx.extract`,
+//! `ctx.has_file`, `ctx.list_dir` and `ctx.read_build_file` (see [`crate::host`]),
 //! `ctx.index_dirs(rels)` (directories whose rules resolution needs indexed,
-//! visited when indexing is lazy) and `ctx.report`. The other callbacks are
+//! visited when indexing is lazy), `ctx.report`, and
+//! `ctx.contribute(ancestor_rel, key, value)` and `ctx.contributions(key)`,
+//! which pass values from a directory up to the directories above it. The other callbacks are
 //! in [`crate::hooks`].
 
 use std::collections::BTreeMap;
@@ -104,8 +106,20 @@ pub struct GenerateRequest {
     pub other_gen: Vec<Arc<RuleView>>,
     /// Rules languages earlier in the run marked empty in this directory.
     pub other_empty: Vec<Arc<RuleView>>,
-    /// What `ctx.apparent_name` and `ctx.match` ask.
+    /// What directories below contributed to this one, `ctx.contributions`,
+    /// ordered by contributing directory, then by call.
+    pub contributions: Arc<Vec<Contribution>>,
+    /// What the ctx methods ask the core.
     pub host: HostRef,
+}
+
+/// A value a directory below contributed with `ctx.contribute`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contribution {
+    /// The contributing directory.
+    pub rel: String,
+    pub key: String,
+    pub value: AttrValue,
 }
 
 /// The file names of a directory, `ctx.files`, each relative to it.
@@ -132,6 +146,12 @@ pub enum AttrValue {
     Import(Import),
     /// An expression read from a BUILD file, kept verbatim.
     Expr(ExprValue),
+    /// `select({key: value, ...})`, from `orion.Select`.
+    Select(Vec<(String, AttrValue)>),
+    /// Lists and selects joined with `+`.
+    Concat(Vec<AttrValue>),
+    /// `glob(patterns, exclude = exclude)`, from `orion.Glob`.
+    Glob { patterns: Vec<String>, exclude: Vec<String> },
 }
 
 impl AttrValue {
@@ -140,7 +160,8 @@ impl AttrValue {
         match self {
             AttrValue::Import(_) => true,
             AttrValue::List(items) => items.iter().any(AttrValue::has_import),
-            AttrValue::Dict(entries) => entries.iter().any(|(_, v)| v.has_import()),
+            AttrValue::Dict(entries) | AttrValue::Select(entries) => entries.iter().any(|(_, v)| v.has_import()),
+            AttrValue::Concat(parts) => parts.iter().any(AttrValue::has_import),
             _ => false,
         }
     }
@@ -192,6 +213,8 @@ pub struct GenerateOutput {
     pub index_dirs: Vec<String>,
     /// What the callback printed and reported, in order.
     pub messages: Vec<Message>,
+    /// `(ancestor_rel, key, value)` of each `ctx.contribute`, in call order.
+    pub contributed: Vec<(String, String, AttrValue)>,
 }
 
 /// A callback failed: it raised an error, or emitted something invalid.
@@ -293,6 +316,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             targets,
             emitted: emitted.clone(),
             host: request.host.clone(),
+            contributions: request.contributions.clone(),
             view: request.build_file.clone(),
         });
         let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
@@ -316,6 +340,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             files,
             edits,
             index_dirs,
+            contributed,
         } = std::mem::take(&mut *emitted.lock().unwrap());
         Ok(GenerateOutput {
             targets,
@@ -323,6 +348,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             edits,
             empty,
             index_dirs,
+            contributed,
             messages,
         })
     }
@@ -361,7 +387,7 @@ pub(crate) fn alloc_build_file<'v>(
     }
 }
 
-fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
+pub(crate) fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
     let list = |names: &[String]| heap.alloc(names.iter().map(String::as_str).collect::<Vec<_>>());
     heap.alloc(AllocStruct([
         ("regular", list(&files.regular)),
@@ -427,13 +453,18 @@ pub struct GenerateContext<'v> {
     other_gen: Value<'v>,
     other_empty: Value<'v>,
     targets: Value<'v>,
-    /// Shared with `ctx.targets`; `ctx.index_dirs` adds to it.
+    /// Shared with `ctx.targets`; `ctx.index_dirs` and `ctx.contribute` add
+    /// to it.
     #[trace(static)]
     #[allocative(skip)]
     emitted: Arc<Mutex<Emitted>>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
+    /// What directories below contributed.
+    #[trace(static)]
+    #[allocative(skip)]
+    contributions: Arc<Vec<Contribution>>,
     /// The BUILD file `ctx.match` returns rules of.
     #[trace(static)]
     #[allocative(skip)]
@@ -528,10 +559,74 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         })
     }
 
+    /// The directory at `rel`, relative to the repository root, as the file
+    /// system has it, without the walk's exclusions (unlike `ctx.dir`): a
+    /// struct with `files` (entries that are not directories, symbolic links
+    /// included) and `dirs`, each sorted; None when there is no such
+    /// directory.
+    fn list_dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        crate::fs::list_dir(&GenerateContext::of(this).host, rel, heap)
+    }
+
     /// The kind a `map_kind` directive in effect in the directory maps
     /// `kind` to, or `kind` itself.
     fn map_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<String> {
         GenerateContext::of(this).host.0.map_kind(kind).map_err(anyhow::Error::msg)
+    }
+
+    /// The BUILD file at `path`, relative to the repository root, as an
+    /// `orion.BuildFile`, or None when there is no such file or it does not
+    /// parse.
+    fn read_build_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        crate::fs::read_build_file(&GenerateContext::of(this).host, path, heap)
+    }
+
+    /// Contribute `value` under `key` to the directory `ancestor_rel`, which
+    /// must be above this one (`""` for the root). Its `generate` sees it in
+    /// `ctx.contributions(key)`, since a directory generates after every
+    /// directory below it. Values are those of attributes.
+    fn contribute<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] ancestor_rel: &str,
+        #[starlark(require = pos)] key: &str,
+        #[starlark(require = pos)] value: Value<'v>,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        let this = GenerateContext::of(this);
+        let rel = this.rel.unpack_str().unwrap_or_default();
+        let above = if ancestor_rel.is_empty() {
+            !rel.is_empty()
+        } else {
+            rel.strip_prefix(ancestor_rel).is_some_and(|r| r.starts_with('/'))
+        };
+        if !above {
+            anyhow::bail!("ctx.contribute: {ancestor_rel:?} is not a directory above {rel:?}");
+        }
+        let value = attr_value(value).map_err(|e| anyhow::anyhow!("ctx.contribute: {e}"))?;
+        this.emitted
+            .lock()
+            .unwrap()
+            .contributed
+            .push((ancestor_rel.to_owned(), key.to_owned(), value));
+        Ok(starlark::values::none::NoneType)
+    }
+
+    /// What directories below this one contributed under `key`: a list of
+    /// structs with `rel` (the contributing directory) and `value`, ordered
+    /// by `rel`, then by when each was contributed.
+    fn contributions<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+        let this = GenerateContext::of(this);
+        Ok(heap.alloc(
+            this.contributions
+                .iter()
+                .filter(|c| c.key == key)
+                .map(|c| {
+                    heap.alloc(AllocStruct([
+                        ("rel", heap.alloc(c.rel.as_str())),
+                        ("value", alloc_value(heap, &c.value)),
+                    ]))
+                })
+                .collect::<Vec<_>>(),
+        ))
     }
 
     /// The rule of `ctx.build_file` that a generated rule of `kind` named
@@ -635,12 +730,17 @@ impl<'v> StarlarkValue<'v> for Source {
     }
 }
 
+/// The kinds every language may emit without declaring them, which the core
+/// merges as Gazelle merges its generic `alias` and `filegroup` rules.
+pub const GENERIC_KINDS: &[&str] = &["alias", "filegroup"];
+
 /// `ctx.targets`: collects the rules a call emits, converted to Rust as they
 /// arrive.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("orion.Targets")]
 pub struct Targets {
-    /// The kinds the language declares; a rule of any other kind is refused.
+    /// The kinds the language declares; a rule of any other kind is refused,
+    /// except the core's generic kinds, [`GENERIC_KINDS`].
     #[trace(static)]
     kinds: Arc<Vec<String>>,
     /// Shared with the worker, which reads it after the call.
@@ -657,6 +757,7 @@ struct Emitted {
     files: Vec<(String, Vec<Symbol>)>,
     edits: Vec<ExistingEdit>,
     index_dirs: Vec<String>,
+    contributed: Vec<(String, String, AttrValue)>,
 }
 
 #[starlark_value(type = "orion.Targets")]
@@ -676,7 +777,7 @@ impl Targets {
     }
 
     fn check_kind(&self, kind: &str) -> anyhow::Result<()> {
-        if !self.kinds.iter().any(|k| k == kind) {
+        if !self.kinds.iter().any(|k| k == kind) && !GENERIC_KINDS.contains(&kind) {
             anyhow::bail!(
                 "kind `{kind}` is not declared by the language; declared: {}",
                 self.kinds.join(", ")
@@ -688,10 +789,12 @@ impl Targets {
 
 #[starlark_module]
 fn targets_methods(registry: &mut MethodsBuilder) {
-    /// Emit a rule. `name` may be empty for a rule without one, such as
-    /// `package`. Attribute values are bools, ints, strings, lists,
-    /// string-keyed dicts, `orion.Import` placeholders and `orion.Expr`
-    /// expressions; an attribute set to None is left out. `insert_at` places
+    /// Emit a rule of one of the language's kinds, or of a generic kind
+    /// (`alias`, `filegroup`). `name` may be empty for a rule without one,
+    /// such as `package`. Attribute values are bools, ints, strings, lists,
+    /// string-keyed dicts, `orion.Import` placeholders, `orion.Expr`
+    /// expressions and `orion.Select` and `orion.Glob` values; an attribute
+    /// set to None is left out. `insert_at` places
     /// a rule that matches no existing rule before that statement of the
     /// BUILD file rather than at its end. `private` is data that travels with
     /// the rule but never reaches the BUILD file: the language's `resolve`
@@ -824,6 +927,12 @@ pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
     }
     if let Some(expr) = value.downcast_ref::<ExprValue>() {
         return Ok(AttrValue::Expr(expr.clone()));
+    }
+    if let Some(s) = value.downcast_ref::<crate::select::SelectValue>() {
+        return Ok(s.0.clone());
+    }
+    if let Some(g) = value.downcast_ref::<crate::select::GlobValue>() {
+        return Ok(g.0.clone());
     }
     let items = ListRef::from_value(value)
         .map(|l| l.content())
