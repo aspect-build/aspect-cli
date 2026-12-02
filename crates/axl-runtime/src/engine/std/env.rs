@@ -260,9 +260,10 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The CLI's cache folder, for what a task downloads once and keeps
-    /// across runs: `$ASPECT_CLI_CACHE` when it is set and not empty, else
-    /// `aspect` in the platform's cache folder (`~/Library/Caches` on macOS,
-    /// `$XDG_CACHE_HOME` or `~/.cache` on Linux). It may not exist yet.
+    /// across runs: `$ASPECT_CLI_CACHE`, made absolute, when it is set and
+    /// not empty, else `aspect` in the platform's cache folder
+    /// (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on
+    /// Linux). It may not exist yet.
     fn aspect_cache_dir<'v>(
         #[allow(unused)] this: values::Value<'v>,
         heap: Heap<'v>,
