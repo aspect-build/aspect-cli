@@ -35,11 +35,18 @@
 //! cache. A batch that changes a `MODULE.aspect`, which declares languages,
 //! or an extension file the languages were loaded from, or a directory above
 //! one, loads the languages again too.
+//!
+//! A watcher can lose an event without saying so (macOS FSEvents does under
+//! heavy I/O). [`Watch::rescan`] catches up without one: it asks the
+//! directory listings which paths changed status since the last time the
+//! session had looked at the whole tree ([`crate::walk::DirCache::changed_since`],
+//! which reads no file) and runs a cycle with them, or nothing when there are
+//! none.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use orion_axl::LanguageSpec;
 
@@ -94,7 +101,15 @@ pub struct Watch {
     own: BTreeMap<String, Vec<u8>>,
     /// The files the last cycle wrote, which the next cycle reads again.
     wrote: Vec<String>,
+    /// When the session last looked at the whole tree: the start of the run
+    /// that set it up, or of the last [`Watch::rescan`].
+    verified: Option<SystemTime>,
 }
+
+/// How far before the last look at the tree [`Watch::rescan`] looks back, for
+/// file systems whose timestamps lag the clock: Linux stamps with a clock
+/// that advances once a scheduler tick, at most 10 ms.
+pub const RESCAN_MARGIN: Duration = Duration::from_millis(100);
 
 impl Watch {
     /// A session running the languages `load` loads with `options`.
@@ -109,6 +124,7 @@ impl Watch {
             tables: Tables::default(),
             own: BTreeMap::new(),
             wrote: Vec::new(),
+            verified: None,
         }
     }
 
@@ -122,6 +138,7 @@ impl Watch {
     /// of what changed. The first cycle is a full run whatever changed.
     pub fn cycle(&mut self, changed: &[PathBuf], rescan: bool) -> Cycle {
         let start = Instant::now();
+        let started = SystemTime::now();
         let changed: Vec<String> = changed.iter().filter_map(|p| self.rel(p)).collect();
         let theirs: Vec<String> = changed.into_iter().filter(|c| !self.is_own(c)).collect();
         let own = self.base.is_some() && theirs.is_empty() && !rescan;
@@ -173,6 +190,7 @@ impl Watch {
                 Ok(base) => {
                     self.root = Some(base.root().to_path_buf());
                     self.base = Some(base.clone());
+                    self.verified = Some(started);
                     base
                 }
                 Err(output) => {
@@ -203,6 +221,28 @@ impl Watch {
             written,
             elapsed: start.elapsed(),
         }
+    }
+
+    /// Catches up with changes the watcher did not report: runs a cycle with
+    /// the paths that changed status since the session last looked at the
+    /// whole tree (see the module docs), and returns it; None, having run
+    /// nothing, when no path changed or no cycle has set the session up yet.
+    /// A cycle that only reads again files earlier cycles wrote runs nothing
+    /// (`ran` false). Paths a cycle since then already had come back here,
+    /// which redoes their directories to the same result.
+    pub fn rescan(&mut self) -> Option<Cycle> {
+        let base = self.base.clone()?;
+        let since = self.verified?;
+        let started = SystemTime::now();
+        let changed = base
+            .dir_cache()
+            .changed_since(since.checked_sub(RESCAN_MARGIN).unwrap_or(since));
+        self.verified = Some(started);
+        if changed.is_empty() {
+            return None;
+        }
+        let paths: Vec<PathBuf> = changed.into_iter().map(PathBuf::from).collect();
+        Some(self.cycle(&paths, false))
     }
 
     /// Whether a change of `rel`, relative to the root, changes the

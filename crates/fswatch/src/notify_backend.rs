@@ -229,6 +229,10 @@ impl Subscription for NotifySubscription {
         Ok(batch.map(reconcile).and_then(non_empty))
     }
 
+    fn idle(&self) -> bool {
+        self.pending.lock().unwrap().is_empty()
+    }
+
     fn drain(&mut self) {
         // notify's inotify backend requests shutdown on drop without waiting
         // for callbacks to stop. Give the new watcher separate event state so

@@ -23,7 +23,8 @@
 //! [`orion_core::Watch`]) instead: the task calls its `cycle` after each
 //! settled batch of file changes, and each cycle redoes only what the
 //! changes reach, keeping the languages, the caches and the previous
-//! results warm between cycles.
+//! results warm between cycles; its `rescan` catches up with changes the
+//! watcher did not report ([`orion_core::Watch::rescan`]).
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -226,6 +227,31 @@ fn load_languages(
     })
 }
 
+/// A cycle as AXL sees it: see `cycle` of `aspect.OrionWatch`.
+fn alloc_cycle<'v>(w: &OrionWatch, c: orion_core::Cycle, heap: Heap<'v>) -> values::Value<'v> {
+    let mut stderr = String::new();
+    for line in std::mem::take(&mut *w.prints.lock().unwrap()) {
+        stderr.push_str(&line);
+        stderr.push('\n');
+    }
+    stderr.push_str(&c.output.stderr);
+    let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
+    heap.alloc(AllocStruct([
+        ("ran", heap.alloc(c.ran)),
+        ("own", heap.alloc(c.own)),
+        ("exit_code", heap.alloc(c.output.exit_code)),
+        (
+            "stdout",
+            heap.alloc(String::from_utf8_lossy(&c.output.stdout).into_owned()),
+        ),
+        ("stderr", heap.alloc(stderr)),
+        ("updated", heap.alloc(c.updated as i32)),
+        ("regenerated", strings(c.regenerated)),
+        ("written", strings(c.written)),
+        ("millis", heap.alloc(c.elapsed.as_millis() as i32)),
+    ]))
+}
+
 #[starlark_module]
 fn orion_watch_methods(registry: &mut MethodsBuilder) {
     /// Run a cycle after the paths in `changed` changed, relative to the
@@ -246,27 +272,21 @@ fn orion_watch_methods(registry: &mut MethodsBuilder) {
         let w = this.downcast_ref_err::<OrionWatch>().into_anyhow_result()?;
         let paths: Vec<PathBuf> = changed.items.iter().map(PathBuf::from).collect();
         let c = w.inner.borrow_mut().cycle(&paths, rescan);
-        let mut stderr = String::new();
-        for line in std::mem::take(&mut *w.prints.lock().unwrap()) {
-            stderr.push_str(&line);
-            stderr.push('\n');
-        }
-        stderr.push_str(&c.output.stderr);
-        let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
-        Ok(heap.alloc(AllocStruct([
-            ("ran", heap.alloc(c.ran)),
-            ("own", heap.alloc(c.own)),
-            ("exit_code", heap.alloc(c.output.exit_code)),
-            (
-                "stdout",
-                heap.alloc(String::from_utf8_lossy(&c.output.stdout).into_owned()),
-            ),
-            ("stderr", heap.alloc(stderr)),
-            ("updated", heap.alloc(c.updated as i32)),
-            ("regenerated", strings(c.regenerated)),
-            ("written", strings(c.written)),
-            ("millis", heap.alloc(c.elapsed.as_millis() as i32)),
-        ])))
+        Ok(alloc_cycle(w, c, heap))
+    }
+
+    /// Catch up with changes the watcher did not report: look, without
+    /// reading any file, for the paths of the listed directories whose
+    /// status changed since the session last looked at the whole tree, and
+    /// run a cycle with them. Returns that cycle, as `cycle` does, or None
+    /// when nothing changed (or no cycle has run yet), having run nothing.
+    fn rescan<'v>(this: values::Value<'v>, heap: Heap<'v>) -> anyhow::Result<values::Value<'v>> {
+        let w = this.downcast_ref_err::<OrionWatch>().into_anyhow_result()?;
+        let c = w.inner.borrow_mut().rescan();
+        Ok(match c {
+            Some(c) => alloc_cycle(w, c, heap),
+            None => values::Value::new_none(),
+        })
     }
 }
 

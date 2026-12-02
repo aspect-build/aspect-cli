@@ -40,6 +40,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
       try_pop() → None | fs.WatchBatch — non-blocking; a settled batch of
           workspace changes.
+      idle() → bool: whether no change is pending, settled or not.
       root — the watched workspace root.
       ignored_paths — absolute path prefixes excluded from the watch.
       ignored_patterns — absolute `REPO.bazel` globs excluded from the watch.
@@ -77,6 +78,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
     return struct(
         cancellation = cancellation or ctx.cancellation.root,
+        idle = w.idle,
         ignored_paths = ignored_paths,
         ignored_patterns = ignored_patterns,
         try_pop = try_pop,

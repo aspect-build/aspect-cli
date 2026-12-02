@@ -29,7 +29,8 @@ pub(crate) fn duration_ms(value: i32, what: &str) -> anyhow::Result<u64> {
 }
 
 /// A live recursive file watch. Poll with `try_pop()`; drop pending noise
-/// (e.g. changes caused by our own build) with `drain()`.
+/// (e.g. changes caused by our own build) with `drain()`; `idle()` says
+/// whether any change is pending.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<fs.Watch>")]
 pub struct Watch {
@@ -149,6 +150,13 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
                 })
             }
         })
+    }
+
+    /// Whether no change is pending, settled or not: nothing reported since
+    /// the last batch `try_pop` returned or the last `drain`.
+    fn idle<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
+        let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
+        Ok(watch.inner.borrow().idle())
     }
 
     /// Discard every pending change accumulated so far.

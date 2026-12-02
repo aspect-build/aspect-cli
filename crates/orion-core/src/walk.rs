@@ -317,6 +317,9 @@ pub struct DirInfo {
     pub deps: Vec<String>,
     /// What listing it logged.
     pub log: Vec<String>,
+    /// Whether the directory could be read when it was listed: callbacks
+    /// look up directories that do not exist, which list as empty.
+    pub exists: bool,
 }
 
 /// Each listed directory's information and the errors listing it gave, by
@@ -562,6 +565,116 @@ impl DirCache {
         walk_changed
     }
 
+    /// The paths, relative to the repository root, that changed at or after
+    /// `since` among what the listed directories hold, judged by status
+    /// change time (`ctime`, which no tool sets back) alone: each listed
+    /// directory that is gone, or that did not exist when listed and does
+    /// now; in each listed directory changed since, the
+    /// entries the walk would list now that it does not, and those it lists
+    /// that are gone; and each listed file, and each `directive_file` a
+    /// listed BUILD file reads, changed since. Reads no file; directories
+    /// not listed (excluded, or not visited yet) are not looked at. Lists on
+    /// the cache's threads.
+    pub fn changed_since(&self, since: std::time::SystemTime) -> Vec<String> {
+        let listed: Vec<(String, Arc<DirInfo>)> = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(rel, (info, _))| (rel.clone(), info.clone()))
+            .collect();
+        let threads = self.threads.max(1).min(listed.len().max(1));
+        let chunk = listed.len().div_ceil(threads).max(1);
+        let mut out: Vec<String> = std::thread::scope(|s| {
+            let handles: Vec<_> = listed
+                .chunks(chunk)
+                .map(|part| {
+                    s.spawn(move || {
+                        let mut found = Vec::new();
+                        for (rel, info) in part {
+                            self.dir_changed_since(rel, info, since, &mut found);
+                        }
+                        found
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("a rescan thread panicked"))
+                .collect()
+        });
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// [`DirCache::changed_since`] for the listed directory `rel`.
+    fn dir_changed_since(
+        &self,
+        rel: &str,
+        info: &DirInfo,
+        since: std::time::SystemTime,
+        found: &mut Vec<String>,
+    ) {
+        let dir = self.root.join(rel);
+        let changed = match (info.exists, changed_at(&dir)) {
+            (false, None) => return,
+            (true, Some(t)) => t,
+            (_, _) => {
+                if !rel.is_empty() {
+                    found.push(rel.to_owned());
+                }
+                return;
+            }
+        };
+        if changed >= since && !info.walk.is_excluded_dir(rel) {
+            let mut now = BTreeSet::new();
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let (Ok(name), Ok(ty)) = (e.file_name().into_string(), e.file_type()) else {
+                        continue;
+                    };
+                    let entry_rel = join(rel, &name);
+                    let is_dir = if ty.is_symlink() && info.walk.should_follow(&entry_rel) {
+                        std::fs::metadata(dir.join(&name)).is_ok_and(|m| m.is_dir())
+                    } else {
+                        ty.is_dir()
+                    };
+                    let listed = if is_dir {
+                        !info.walk.is_excluded_dir(&entry_rel)
+                    } else {
+                        !info.walk.is_excluded_file(&entry_rel)
+                    };
+                    if listed {
+                        now.insert(name);
+                    }
+                }
+            }
+            let before: BTreeSet<&String> =
+                info.subdirs.iter().chain(&info.regular_files).collect();
+            for name in &now {
+                if !before.contains(name) {
+                    found.push(join(rel, name));
+                }
+            }
+            for name in before {
+                if !now.contains(name) {
+                    found.push(join(rel, name));
+                }
+            }
+        }
+        for name in &info.regular_files {
+            if changed_at(&dir.join(name)).is_some_and(|t| t >= since) {
+                found.push(join(rel, name));
+            }
+        }
+        for dep in &info.deps {
+            if changed_at(&self.root.join(dep)).is_none_or(|t| t >= since) {
+                found.push(dep.clone());
+            }
+        }
+    }
+
     fn load(
         &self,
         rel: &str,
@@ -571,8 +684,10 @@ impl DirCache {
         let mut errs = Vec::new();
         let dir = self.root.join(rel);
         let mut entries: Vec<(String, std::fs::FileType)> = Vec::new();
+        let mut exists = false;
         match std::fs::read_dir(&dir) {
             Ok(rd) => {
+                exists = true;
                 for e in rd.flatten() {
                     if let (Ok(name), Ok(ty)) = (e.file_name().into_string(), e.file_type()) {
                         entries.push((name, ty));
@@ -629,6 +744,7 @@ impl DirCache {
                 walk: Arc::new(walk),
                 deps,
                 log: Vec::new(),
+                exists,
             },
             errs,
         ))
@@ -1460,4 +1576,14 @@ mod tests {
         assert_eq!(parent("a/b"), "a");
         assert_eq!(parent("a"), "");
     }
+}
+
+/// When `path` last changed status (`ctime`), not following a symbolic
+/// link; None when it does not exist.
+fn changed_at(path: &Path) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    let secs = u64::try_from(m.ctime()).ok()?;
+    let nanos = u32::try_from(m.ctime_nsec()).ok()?;
+    Some(std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos))
 }

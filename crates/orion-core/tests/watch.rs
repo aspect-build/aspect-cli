@@ -565,3 +565,71 @@ fn a_changed_data_file_loads_the_languages_again() {
     assert_eq!(c.output.exit_code, 0, "{:?}", c.output);
     assert!(read().contains("\"second\""), "{}", read());
 }
+
+/// Waits out the margin [`Watch::rescan`] looks back by, so that what was
+/// written before is behind the next rescan's horizon.
+fn past_rescan_margin() {
+    std::thread::sleep(orion_core::watch::RESCAN_MARGIN * 2);
+}
+
+/// Rescans until one runs nothing, at most three, and returns what the ones
+/// that ran wrote: changes come back once as the session's own.
+fn rescan_until_quiet(s: &mut Session) -> Vec<String> {
+    let mut written = Vec::new();
+    for _ in 0..3 {
+        past_rescan_margin();
+        match s.watch.rescan() {
+            None => return written,
+            Some(c) => written.extend(c.written),
+        }
+    }
+    panic!("the tree never went quiet; wrote {written:?}");
+}
+
+#[test]
+fn a_rescan_catches_up_with_changes_no_event_reported() {
+    let (_dir, specs) = inline_language(CONTRIBUTING);
+    let mut s = Session::new(
+        specs,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("a/a.src", ""),
+            ("b/b.src", ""),
+        ],
+        index_all,
+    );
+    s.cycle("the first cycle", &[]);
+    let before = read_tree(&s.root);
+    assert_eq!(rescan_until_quiet(&mut s), Vec::<String>::new());
+    assert_eq!(read_tree(&s.root), before, "a quiet rescan writes nothing");
+
+    // Changes the watcher never reports: a new source, a new directory and
+    // a removed one.
+    s.write("a/more.src", "");
+    s.write("c/c.src", "");
+    s.remove("b");
+    let fresh = s
+        .tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("rescan")
+        .join("repo");
+    copy_tree(&s.root, &fresh);
+    let c = s.watch.rescan().expect("the rescan finds the changes");
+    assert!(c.ran, "{c:?}");
+    let want = run(&s.specs, &(s.options)(&fresh));
+    assert_eq!(want.exit_code, 0, "{}", want.stderr);
+    assert_eq!(
+        read_tree(&s.root),
+        read_tree(&fresh),
+        "the rescan leaves what a fresh run does"
+    );
+    assert!(s.read("a/BUILD.bazel").contains("more.src"));
+    assert!(s.read("BUILD.bazel").contains("\"c\""));
+    assert!(!s.read("BUILD.bazel").contains("\"b\""));
+    let after = read_tree(&s.root);
+    assert_eq!(rescan_until_quiet(&mut s), Vec::<String>::new());
+    assert_eq!(read_tree(&s.root), after, "a quiet rescan writes nothing");
+}

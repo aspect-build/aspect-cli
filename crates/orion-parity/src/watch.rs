@@ -421,10 +421,14 @@ pub struct Bench {
     /// Directories each cycle generated again, and how many it updates.
     pub regenerated: Vec<usize>,
     pub updated: usize,
+    /// Each rescan of the unchanged tree ([`orion_core::Watch::rescan`]),
+    /// after the cycles.
+    pub rescans: Vec<Duration>,
 }
 
 /// Touches a source file of case `input` `n` times, timing the cycle after
-/// each touch and a fresh run on the same tree. The touch alternates between
+/// each touch and a fresh run on the same tree, then times `n` rescans of
+/// the unchanged tree. The touch alternates between
 /// appending a newline and removing it, so every cycle sees new content.
 pub fn bench(engine: &Arc<OrionEngine>, input: &EngineInput<'_>, n: usize) -> Result<Bench> {
     let root = input.root;
@@ -453,6 +457,7 @@ pub fn bench(engine: &Arc<OrionEngine>, input: &EngineInput<'_>, n: usize) -> Re
         fresh: Vec::new(),
         regenerated: Vec::new(),
         updated: first.updated,
+        rescans: Vec::new(),
     };
     orion_core::run(specs, &fresh_options);
     for i in 0..n {
@@ -473,6 +478,18 @@ pub fn bench(engine: &Arc<OrionEngine>, input: &EngineInput<'_>, n: usize) -> Re
         b.fresh.push(start.elapsed());
     }
     fs::write(root.join(&s1), original)?;
+    watch.cycle(&[PathBuf::from(&s1)], false);
+    // Past the margin a rescan looks back by, then one to settle what the
+    // cycles wrote.
+    std::thread::sleep(orion_core::watch::RESCAN_MARGIN * 2);
+    watch.rescan();
+    for _ in 0..n {
+        let start = Instant::now();
+        if let Some(c) = watch.rescan() {
+            anyhow::bail!("a rescan of the unchanged tree ran a cycle: {c:?}");
+        }
+        b.rescans.push(start.elapsed());
+    }
     Ok(b)
 }
 

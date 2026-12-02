@@ -65,6 +65,11 @@ impl Pending {
         Some(self.take())
     }
 
+    /// Whether nothing is pending.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes.is_empty() && !self.rescan
+    }
+
     pub(crate) fn clear(&mut self) {
         self.take();
     }

@@ -109,7 +109,7 @@ Flags:
 | `--lang` | restrict to these languages |
 | `--strict` | treat errors as failures |
 | `--fix` | allow destructive fixes |
-| `--watch` | watch mode |
+| `--watch` | watch mode: `true` (bare), `false`, `no-rescan`, or a rescan interval in seconds (see Watch mode) |
 | positional | directories |
 
 Rules:
@@ -312,6 +312,23 @@ gives.
   paths are all files the session wrote, still as written, gets a cycle of its own
   that reads them back, which changes nothing unless a language is not idempotent,
   and once read back, they start no cycle at all.
+- **Rescans:** a watcher can lose events without saying so (macOS FSEvents does
+  under heavy I/O). While idle (no cycle running and no change pending in the
+  watcher), the task calls `Watch::rescan` every 60 seconds (`--watch=<seconds>`,
+  `--watch=no-rescan` for none) and after the machine wakes from sleep, seen as the
+  wall clock moving more than two seconds further than the monotonic clock across a
+  tick. A rescan reads no file: `DirCache::changed_since` stats each listed directory
+  and file (and each `directive_file`), and reports those whose status change time
+  (`ctime`, which no tool sets back) is at or after the session's last look at the
+  whole tree, less 100 ms for file systems stamping with a coarse clock, plus the entries a changed directory gained or lost
+  against its listing; the rescan runs an ordinary cycle with those paths, or
+  nothing. Directories the walk leaves out are not looked at, so a file outside the
+  listings that a callback reads (`ctx.list_dir` of an excluded directory) is only
+  caught by an event. The task reports a rescan's cycle only when it writes files or
+  ends otherwise than the cycle before. A rescan is one parallel stat walk:
+  with the profiling build, a quiet one takes 0.3 ms on publish-to-bcr (96
+  directories) and 20 ms on cockroach (2,804), where a fresh run takes 11 ms and
+  468 ms (`orion-parity tier2 watch --bench`).
 - **Modes:** `fix`, `diff` and `print` all mean per cycle what they mean for one
   run, so none is refused with `--watch`. The task prints a line per cycle
   (directories regenerated out of those updated, files written, time) and the

@@ -7,7 +7,9 @@
 //! pipeline with a driver of its own through
 //! `ctx.aspect.orion.run(driver = ...)`.
 //!
-//! A root `# aspect:format_profile` directive pins the formatting profile;
+//! While watching, a rescan finds changes the file watcher did not report and
+//! prints nothing when it finds none. A root `# aspect:format_profile`
+//! directive pins the formatting profile;
 //! `aspect setup configure` moves a Gazelle target's arguments to root
 //! directives once; languages run in the order their modules are declared,
 //! and two modules defining a task of one name are an error naming both.
@@ -228,30 +230,47 @@ impl Drop for Session {
     }
 }
 
-#[test]
-fn watch_updates_build_files_after_each_change_until_ctrl_c() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let root = dir.path().canonicalize().expect("canonical");
-    for (path, content) in with_example(SOURCES) {
+/// Writes `files` under `root` and starts `aspect <args>` there, its stderr
+/// going to `stderr_path` (outside `root`, so the session does not see its
+/// own output change).
+fn start_session(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+    args: &[&str],
+    stderr_path: &std::path::Path,
+) -> Session {
+    for (path, content) in files {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).expect("parent dir");
         std::fs::write(path, content).expect("write file");
     }
-    let stderr_path = root.join("stderr.txt");
-    let mut session = Session(
+    Session(
         Command::new(aspect_cli())
-            .args(["configure", "--watch"])
-            .current_dir(&root)
+            .args(args)
+            .current_dir(root)
             .env_clear()
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", root.join("cache"))
             .env("HOME", root.join("home"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&stderr_path).expect("stderr file"))
+            .stderr(std::fs::File::create(stderr_path).expect("stderr file"))
             .process_group(0)
             .spawn()
-            .expect("spawning `aspect configure --watch`"),
+            .unwrap_or_else(|e| panic!("spawning `aspect {}`: {e}", args.join(" "))),
+    )
+}
+
+#[test]
+fn watch_updates_build_files_after_each_change_until_ctrl_c() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    let stderr_path = root.join("stderr.txt");
+    let mut session = start_session(
+        &root,
+        &with_example(SOURCES),
+        &["configure", "--watch"],
+        &stderr_path,
     );
     let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
     let build = root.join("lib/strings/BUILD.bazel");
@@ -546,4 +565,80 @@ fn two_modules_with_a_task_of_one_name_are_an_error_naming_both() {
         ),
         "{err}"
     );
+}
+
+/// The watcher never reports a change under `bazel-out/` (it leaves out
+/// Bazel's output symlinks by name), while the walk lists a real directory
+/// of that name: a change there stands for one the watcher lost.
+#[test]
+fn a_watch_rescan_finds_a_change_the_watcher_did_not_report() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
+    let mut files = with_example(&[("MODULE.bazel", ""), ("bazel-out/lib/a.ex", "")]);
+    files.push(("bazel-out/lib/BUILD.bazel", ""));
+    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    let build = root.join("bazel-out/lib/BUILD.bazel");
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    assert!(
+        std::fs::read_to_string(&build).is_ok_and(|b| b.contains("\"a.ex\"")),
+        "{}",
+        stderr()
+    );
+    std::fs::write(root.join("bazel-out/lib/b.ex"), "").expect("add a source");
+    wait_for("a rescan to find the new source", &stderr_path, || {
+        std::fs::read_to_string(&build).is_ok_and(|b| b.contains("\"b.ex\""))
+    });
+    wait_for("its summary", &stderr_path, || {
+        stderr().matches("wrote bazel-out/lib/BUILD.bazel").count() == 2
+    });
+}
+
+#[test]
+fn a_quiet_watch_rescan_writes_and_prints_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("repo");
+    let stderr_path = base.join("stderr.txt");
+    let mut files = with_example(SOURCES);
+    files.push(("lib/strings/BUILD.bazel", LIBRARY_BUILD));
+    let _session = start_session(&root, &files, &["configure", "--watch=1"], &stderr_path);
+    let stderr = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    wait_for("the first cycle", &stderr_path, || {
+        stderr().contains("Watching for changes")
+    });
+    let printed = stderr();
+    let build = root.join("lib/strings/BUILD.bazel");
+    let modified = std::fs::metadata(&build).and_then(|m| m.modified()).ok();
+    // Three rescans at least, one a second.
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(stderr(), printed, "a quiet rescan printed");
+    assert_eq!(
+        std::fs::read_to_string(&build).ok().as_deref(),
+        Some(LIBRARY_BUILD)
+    );
+    assert_eq!(
+        std::fs::metadata(&build).and_then(|m| m.modified()).ok(),
+        modified,
+        "a quiet rescan wrote"
+    );
+}
+
+#[test]
+fn watch_takes_true_false_no_rescan_or_seconds() {
+    assert_exit_1_with(
+        &run(&with_example(SOURCES), &["configure", "--watch=sometimes"]),
+        &["--watch=sometimes: pass true, false, no-rescan or a number of seconds"],
+    );
+    let (output, files) = run_reading(
+        &with_example(SOURCES),
+        &["configure", "--watch=false"],
+        &["lib/strings/BUILD.bazel"],
+    );
+    assert_ok(&output);
+    assert_eq!(files[0].as_deref(), Some(LIBRARY_BUILD));
 }

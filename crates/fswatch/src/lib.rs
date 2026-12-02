@@ -77,6 +77,11 @@ pub trait Subscription: Send {
     /// Discard everything accumulated so far (e.g. writes caused by our own
     /// build).
     fn drain(&mut self);
+
+    /// Whether no change is pending: nothing reported since the last batch
+    /// [`Subscription::try_recv`] released or the last drain, settled or
+    /// not.
+    fn idle(&self) -> bool;
 }
 
 /// Watch backend selector.

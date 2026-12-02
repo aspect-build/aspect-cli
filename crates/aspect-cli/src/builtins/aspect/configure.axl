@@ -7,14 +7,24 @@ arguments its rule passes become `# aspect:` directives in the root BUILD file
 With `--watch` the task keeps an Orion watch session (`ctx.aspect.orion.watch`)
 and runs a cycle per settled batch of file changes from the workspace watcher
 (`private/lib/watch.axl`); each cycle redoes only what the changes reach and
-leaves the tree as a one-shot run would. Ctrl-C ends the session.
+leaves the tree as a one-shot run would. A watcher can lose events without
+saying so, so while idle the session also rescans (`session.rescan()`, which
+reads no file) every 60 seconds by default and after the machine wakes from
+sleep, seen as the wall clock moving further than the monotonic clock, which
+stops while the machine sleeps. Ctrl-C ends the session.
 """
 
 load("@aspect//starlark_format/profiles.axl", "profiles")
-load("@std//time.axl", "sleep_iter")
+load("@std//time.axl", "monotonic", "now_ms", "sleep_iter")
 load("./private/lib/watch.axl", "watch")
 
 _TICK_MS = 100
+
+_RESCAN_S = 60
+
+# How much further the wall clock must move than the monotonic clock across
+# a tick for the machine to count as having slept.
+_SLEPT_MS = 2000
 
 def _flags(ctx: TaskContext) -> dict:
     return dict(
@@ -28,9 +38,26 @@ def _flags(ctx: TaskContext) -> dict:
         format_profile = profiles.DEFAULT,
     )
 
+def _rescan_ms(value: str) -> int | None:
+    """The rescan interval `--watch=<value>` asks for, in milliseconds, 0
+    for none; None when the value is not one `--watch` takes."""
+    if value == "true":
+        return _RESCAN_S * 1000
+    if value == "no-rescan":
+        return 0
+    if value.isdigit() and int(value) > 0:
+        return int(value) * 1000
+    return None
+
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
-    if ctx.args.watch:
-        return _watch(ctx)
+    if ctx.args.watch != "false":
+        rescan_ms = _rescan_ms(ctx.args.watch)
+        if rescan_ms == None:
+            return TaskConclusion(
+                exit_code = 1,
+                message = "--watch=%s: pass true, false, no-rescan or a number of seconds" % ctx.args.watch,
+            )
+        return _watch(ctx, rescan_ms)
     err, result = catch(ctx.aspect.orion.run, **_flags(ctx))
     if err:
         return TaskConclusion(exit_code = 1, message = err.message)
@@ -71,7 +98,13 @@ def _report(ctx: TaskContext, c, last) -> None:
         return
     print(_summary(c))
 
-def _watch(ctx: TaskContext) -> int | TaskConclusion:
+def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
+    """Runs a cycle per settled batch of changes until Ctrl-C, and, when
+    `rescan_ms` is not 0, a rescan whenever that long has passed since the
+    last one or the machine woke from sleep, once no change is pending. A
+    rescan reports only a cycle that wrote files or ended otherwise than the
+    cycle before."""
+
     # Watch before the first cycle so edits made during it aren't missed.
     ws = watch.new(ctx)
     err, session = catch(ctx.aspect.orion.watch, **_flags(ctx))
@@ -80,14 +113,29 @@ def _watch(ctx: TaskContext) -> int | TaskConclusion:
     last = session.cycle()
     _report(ctx, last, None)
     print("Watching for changes; stop with Ctrl-C.")
+    tick_mono, tick_wall = monotonic(), now_ms()
+    rescanned = tick_mono
+    woke = False
     for _tick in sleep_iter(_TICK_MS):
         if ws.cancellation.cancelled:
             return 0
+        mono, wall = monotonic(), now_ms()
+        if (wall - tick_wall) - (mono - tick_mono) * 1000 > _SLEPT_MS:
+            woke = True
+        tick_mono, tick_wall = mono, wall
         batch = watch.take_pending(ws)
-        if batch == None:
+        if batch != None:
+            c = session.cycle(changed = [e.path for e in batch.events], rescan = batch.rescan)
+            if c.ran:
+                _report(ctx, c, last)
+                last = c
             continue
-        c = session.cycle(changed = [e.path for e in batch.events], rescan = batch.rescan)
-        if c.ran:
+        if not rescan_ms or not (woke or (mono - rescanned) * 1000 >= rescan_ms) or not ws.idle():
+            continue
+        woke = False
+        c = session.rescan()
+        rescanned = monotonic()
+        if c != None and c.ran and (c.written or c.exit_code != last.exit_code):
             _report(ctx, c, last)
             last = c
     return 0
@@ -133,7 +181,7 @@ configure = task(
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.
 
-With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before. Every `--mode` works with `--watch`.""",
+With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` works with `--watch`.""",
     implementation = _impl,
     args = {
         "mode": args.string(
@@ -163,9 +211,10 @@ With `--watch` it stays running: after each settled batch of file changes it upd
             default = False,
             description = "Allow destructive fixes, such as deleting rules whose sources are gone.",
         ),
-        "watch": args.boolean(
-            default = False,
-            description = "Stay running and update after each settled batch of file changes, redoing only what the changes reach. Stop with Ctrl-C.",
+        "watch": args.string(
+            default = "false",
+            bare = "true",
+            description = "Stay running and update after each settled batch of file changes, redoing only what the changes reach; stop with Ctrl-C. While idle it also rescans for changes the file watcher did not report, without reading files: every 60 seconds and after the machine wakes from sleep with 'true' (a bare --watch), every N seconds with a number N, never with 'no-rescan'. 'false' does not watch.",
         ),
         "dirs": args.positional(
             minimum = 0,

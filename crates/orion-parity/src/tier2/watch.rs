@@ -1,7 +1,7 @@
 //! `tier2 watch`: watch mode held to fresh runs on the selected repositories
 //! (see [`crate::watch`]), each in a copy of its pinned checkout with the
 //! inputs its cases get, or, with `--bench N`, the latency of a one-file
-//! change against a fresh run.
+//! change against a fresh run and of a rescan of the unchanged tree.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -87,13 +87,14 @@ pub fn command(
                     format!("{:.1} ms", median(&b.own))
                 };
                 println!(
-                    "{}: {} directories updated; first cycle {:.0} ms; one-file change: cycle median {:.1} ms (regenerated {:?}), its own writes {own}, fresh run median {:.1} ms",
+                    "{}: {} directories updated; first cycle {:.0} ms; one-file change: cycle median {:.1} ms (regenerated {:?}), its own writes {own}, fresh run median {:.1} ms; quiet rescan median {:.1} ms",
                     repo.id,
                     b.updated,
                     ms(&b.first),
                     median(&b.cycles),
                     b.regenerated,
                     median(&b.fresh),
+                    median(&b.rescans),
                 );
                 report(Ok(Vec::new()))
             }
