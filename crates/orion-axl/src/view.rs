@@ -84,21 +84,39 @@ fn list_strings(e: &Expr) -> Vec<String> {
 
 impl ExprValue {
     /// The patterns and excludes of a `glob(...)` call, as Gazelle's
-    /// `rule.ParseGlobExpr` reads them, or `None` for any other expression.
+    /// `rule.ParseGlobExpr` reads them, or `None` for any other expression:
+    /// a first and second positional list are the patterns and the
+    /// excludes, until a keyword argument; `include` and `exclude` lists
+    /// set them by keyword.
     pub fn glob(&self) -> Option<(Vec<String>, Vec<String>)> {
         let Expr::Call(call) = &*self.0 else { return None };
         if call.x.as_ident() != Some("glob") {
             return None;
         }
         let (mut patterns, mut excludes) = (Vec::new(), Vec::new());
-        for arg in &call.list {
+        let mut positional = true;
+        for (i, arg) in call.list.iter().enumerate() {
             match arg {
-                Expr::Assign(kw) => match kw.lhs.as_ident() {
-                    Some("include") => patterns = list_strings(&kw.rhs),
-                    Some("exclude") => excludes = list_strings(&kw.rhs),
+                Expr::List(_) if positional => match i {
+                    0 => patterns = list_strings(arg),
+                    1 => {
+                        excludes = list_strings(arg);
+                        break;
+                    }
                     _ => {}
                 },
-                other => patterns = list_strings(other),
+                Expr::Assign(kw) => {
+                    positional = false;
+                    if !matches!(kw.rhs, Expr::List(_)) {
+                        continue;
+                    }
+                    match kw.lhs.as_ident() {
+                        Some("include") => patterns = list_strings(&kw.rhs),
+                        Some("exclude") => excludes = list_strings(&kw.rhs),
+                        _ => {}
+                    }
+                }
+                _ => {}
             }
         }
         Some((patterns, excludes))
@@ -669,5 +687,30 @@ pub fn literal(expr: &Expr) -> Option<AttrValue> {
             .collect::<Option<_>>()
             .map(AttrValue::Dict),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glob(src: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let file = starlark_cst::parse("BUILD", &format!("x = {src}\n")).unwrap();
+        let Expr::Assign(a) = &file.stmts[0] else { panic!() };
+        ExprValue::new(a.rhs.clone()).glob()
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn globs_read_as_gazelle_parses_them() {
+        assert_eq!(glob(r#"glob(["a/**"], ["a/b"])"#), Some((strs(&["a/**"]), strs(&["a/b"]))));
+        assert_eq!(glob(r#"glob(["a"], exclude = ["b"])"#), Some((strs(&["a"]), strs(&["b"]))));
+        assert_eq!(glob(r#"glob(include = ["a"], exclude = ["b"])"#), Some((strs(&["a"]), strs(&["b"]))));
+        assert_eq!(glob(r#"glob(["a"], ["b"], ["c"])"#), Some((strs(&["a"]), strs(&["b"]))));
+        assert_eq!(glob(r#"glob(allow_empty = True, ["a"])"#), Some((vec![], vec![])));
+        assert_eq!(glob(r#"select({})"#), None);
     }
 }
