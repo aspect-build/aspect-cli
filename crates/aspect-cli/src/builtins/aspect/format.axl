@@ -13,6 +13,9 @@ Usage:
     # Specify the formatter target
     aspect format --formatter-target=//path/to:formatter_bin
 
+A file list (positional files or `--scope=changed`) is passed to the formatter
+in batches that stay under the OS argument-length limit, one invocation per
+batch.
 """
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
@@ -23,7 +26,7 @@ load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTE
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
 load("./private/lib/environment.axl", "detail", "error", "info", "warn")
 load("./private/lib/format_results.axl", fmt_init_data = "init_data", format_conclusion = "conclusion")
-load("./private/lib/format_spawn.axl", "compute_spawn_args")
+load("./private/lib/format_spawn.axl", "run_batches")
 load("./private/lib/git_diff.axl", "git_diff_args")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases", "pick_task_status", "resolve_severity")
@@ -521,12 +524,12 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             phase = phases.Phase(name = "format", description = "Format files", emoji = "✨"),
         )
 
-    spawn_args = compute_spawn_args(
+    exit = run_batches(
         ctx.args.formatter_args,
         format_args,
         ctx.args.formatter_args_for_tree_walk,
+        lambda argv: ep.command(args = argv, cwd = spawn_cwd).spawn().wait(),
     )
-    exit = ep.command(args = spawn_args, cwd = spawn_cwd).spawn().wait()
 
     if not exit.success:
         # Formatter itself errored — skip the formatting-required check;

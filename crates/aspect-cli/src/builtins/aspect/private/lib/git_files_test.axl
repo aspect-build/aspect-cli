@@ -1,0 +1,344 @@
+"""Unit tests for `lib/git_files.axl` and `lib/argv.axl`: the work-tree
+file index with content ids, and argument batching.
+
+The parsers run on hand-written `-z` output. `git_files.index` runs against
+scratch repositories whose index is built with plumbing commands, so no commit
+(and no git identity) is needed; a `git` wrapper on PATH counts the git
+commands `git_files.index` runs and changes the work tree between them.
+
+Run with: aspect dev test-git-files
+"""
+
+load("./argv.axl", "chunk_args")
+load("./git_files.axl", "git_files", "listing_pathspecs", "ls_files_pathspec", "parse_hash_object", "parse_listing", "plan_index")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _z(*fields):
+    return "\x00".join(fields) + "\x00"
+
+# ─── chunk_args ──────────────────────────────────────────────────────────────
+
+def _test_chunk_args_empty(_ctx):
+    _eq("no args → no batches", chunk_args([]), [])
+
+def _test_chunk_args_fits_in_one(_ctx):
+    _eq("under budget → one batch", chunk_args(["a", "bb", "ccc"], budget = 100), [["a", "bb", "ccc"]])
+
+def _test_chunk_args_splits_on_budget(_ctx):
+    # Each arg costs len + 1: "aaaa" = 5, so two fit in 10 and the third spills.
+    _eq(
+        "budget reached → next batch",
+        chunk_args(["aaaa", "bbbb", "cccc"], budget = 10),
+        [["aaaa", "bbbb"], ["cccc"]],
+    )
+
+def _test_chunk_args_oversized_arg_gets_own_batch(_ctx):
+    _eq(
+        "an arg over budget is kept, alone",
+        chunk_args(["a", "x" * 50, "b"], budget = 10),
+        [["a"], ["x" * 50], ["b"]],
+    )
+
+# ─── parsers ─────────────────────────────────────────────────────────────────
+
+def _test_parse_listing(_ctx):
+    out = _z(
+        "? untracked",
+        "? with\ttab",
+        "?  leading space",
+        "? new\nline",
+        "? ünïcode",
+        "H 100644 1111111111111111111111111111111111111111 0\ta.bzl",
+        "H 160000 2222222222222222222222222222222222222222 0\tthird_party/sub",
+        "M 100644 3333333333333333333333333333333333333333 1\tconflict.bzl",
+        "M 100644 4444444444444444444444444444444444444444 2\tconflict.bzl",
+        "M 100644 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2\tours_only.bzl",
+        "H 120000 5555555555555555555555555555555555555555 0\tlink",
+        "H 100755 6666666666666666666666666666666666666666 0\twith space.sh",
+        "S 100644 7777777777777777777777777777777777777777 0\tskip.bzl",
+        "h 100644 8888888888888888888888888888888888888888 0\tassumed.bzl",
+        "s 100644 9999999999999999999999999999999999999999 0\tboth.bzl",
+        "H 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0\tedited.bzl",
+        "C 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0\tedited.bzl",
+        "c 100644 8888888888888888888888888888888888888888 0\tassumed.bzl",
+        "C 100644 3333333333333333333333333333333333333333 1\tconflict.bzl",
+    )
+    staged, untracked, modified = parse_listing(out)
+    got = [(e.path, e.oid[:1], e.conflicted, e.unchecked) for e in staged]
+    _eq("staged", got, [
+        ("a.bzl", "1", False, False),
+        ("third_party/sub", "2", False, True),
+        ("conflict.bzl", "3", True, False),
+        ("ours_only.bzl", "b", True, False),
+        ("link", "5", False, True),
+        ("with space.sh", "6", False, False),
+        ("skip.bzl", "7", False, True),
+        ("assumed.bzl", "8", False, True),
+        ("both.bzl", "9", False, True),
+        ("edited.bzl", "a", False, False),
+    ])
+    _eq("untracked, verbatim", untracked, ["untracked", "with\ttab", " leading space", "new\nline", "ünïcode"])
+    _eq("modified, either case", modified, ["edited.bzl", "assumed.bzl", "conflict.bzl"])
+    _eq("empty output", parse_listing(""), ([], [], []))
+
+def _test_ls_files_pathspec(_ctx):
+    _eq("at root", ls_files_pathspec("/repo", "/repo"), ".")
+    _eq("below root", ls_files_pathspec("/repo", "/repo/pkg/sub"), ":(literal)pkg/sub")
+    _eq("above root", ls_files_pathspec("/ws/repo", "/ws"), ".")
+    _eq("sibling prefix is not below", ls_files_pathspec("/repo", "/repo2"), ".")
+
+def _test_listing_pathspecs(_ctx):
+    specs = listing_pathspecs("/repo", "/repo/pkg")
+    _eq("scope first", specs[0], ":(literal)pkg")
+    _eq("both spellings of on", specs[1:3], [":(exclude,attr:aspect-format-ignored)", ":(exclude,attr:aspect-format-ignored=true)"])
+    _eq("one pair per attribute", len(specs), 9)
+
+def _test_parse_hash_object(_ctx):
+    _eq("one per line", parse_hash_object("aa\nbb\n"), ["aa", "bb"])
+    _eq("empty", parse_hash_object(""), [])
+
+def _test_plan_index(_ctx):
+    staged, untracked, modified = parse_listing(_z(
+        "? new",
+        "H 100644 aaaa 0\tclean",
+        "H 100644 bbbb 0\tedited",
+        "H 100644 cccc 0\tgone",
+        "M 100644 dddd 1\tmerge",
+        "M 100644 eeee 2\tmerge",
+        "S 100644 ffff 0\tskipped",
+        "h 100644 0000 0\tassumed",
+        "C 100644 bbbb 0\tedited",
+        "C 100644 cccc 0\tgone",
+    ))
+    known, to_hash = plan_index(staged, untracked, modified)
+    _eq("index oids kept for current entries", known, {"clean": "aaaa"})
+    _eq(
+        "modified, conflicted, unchecked, then untracked are hashed",
+        to_hash,
+        ["edited", "gone", "merge", "skipped", "assumed", "new"],
+    )
+
+# ─── git_files.index against a scratch repository ────────────────────────────
+
+def _run(ctx, cwd, program, args):
+    out = ctx.std.process.command(program).args(args).current_dir(cwd) \
+        .stdout("piped").stderr("piped").spawn().wait_with_output()
+    if not out.status.success:
+        fail("%s %s: %s" % (program, " ".join(args), out.stderr))
+    return out.stdout
+
+def _git(ctx, cwd, args):
+    return _run(ctx, cwd, "git", args)
+
+def _sh(ctx, cwd, argv):
+    _run(ctx, cwd, argv[0], argv[1:])
+
+def _oid(ctx, root, path):
+    return _git(ctx, root, ["hash-object", "--", path]).strip()
+
+def _set_env(ctx, values):
+    """Set `values` in the environment and return what they replaced, for
+    `_restore_env`."""
+    saved = {k: ctx.std.env.var(k) for k in values}
+    for k, v in values.items():
+        ctx.std.env.set_var(k, v)
+    return saved
+
+def _restore_env(ctx, saved):
+    for k, v in saved.items():
+        if v == None:
+            ctx.std.env.remove_var(k)
+        else:
+            ctx.std.env.set_var(k, v)
+
+# Keeps the developer's git config out, and with it the global excludes and
+# attributes files git reads from `$XDG_CONFIG_HOME/git` (else
+# `~/.config/git`) even with no config naming them.
+_GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": "/dev/null"}
+
+def _scratch_repo(ctx):
+    """A fresh repository; returns `(tmp, root)`, `root` as git spells it."""
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-git-files")
+    _git(ctx, tmp, ["init", "-q"])
+    return tmp, _git(ctx, tmp, ["rev-parse", "--show-toplevel"]).strip()
+
+def _test_index(ctx):
+    saved_env = _set_env(ctx, _GIT_ENV)
+    tmp, root = _scratch_repo(ctx)
+
+    for d in ["pkg", "nested", "replaced"]:
+        ctx.std.fs.create_dir_all(root + "/" + d)
+    files = {
+        ".gitignore": "ignored.bzl\n",
+        ".gitattributes": "gen.bzl linguist-generated\nkept_gen.bzl linguist-generated=false\nuntracked_gen.bzl rules-lint-ignored\n",
+        "tracked.bzl": "same\n",
+        "edited.bzl": "before\n",
+        "staged_then_edited.bzl": "one\n",
+        "with space.bzl": "",
+        "-dash.bzl": "dash\n",
+        "new\nline.bzl": "nl\n",
+        "gen.bzl": "",
+        "kept_gen.bzl": "",
+        "deleted.bzl": "",
+        "skipped.bzl": "skip before\n",
+        "assumed.bzl": "assume before\n",
+        "sparse.bzl": "outside the cone\n",
+        "intent.bzl": "intent\n",
+        "conflict.bzl": "resolved\n",
+        "untracked.bzl": "same\n",
+        "untracked_gen.bzl": "",
+        "ignored.bzl": "",
+        "pkg/inner.bzl": "inner\n",
+        "nested/f.bzl": "",
+        "replaced/f.bzl": "",
+    }
+    for name, content in files.items():
+        ctx.std.fs.write(root + "/" + name, content)
+    _git(ctx, root, ["add", "--", ".gitignore", ".gitattributes", "tracked.bzl", "edited.bzl", "staged_then_edited.bzl", "with space.bzl", "-dash.bzl", "new\nline.bzl", "gen.bzl", "kept_gen.bzl", "deleted.bzl", "skipped.bzl", "assumed.bzl", "sparse.bzl", "pkg/inner.bzl", "replaced/f.bzl"])
+    _git(ctx, root, ["add", "-N", "intent.bzl"])
+    _git(ctx, root, ["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,submodule"])
+    _git(ctx, root, ["update-index", "--add", "--cacheinfo", "120000,2222222222222222222222222222222222222222,link"])
+    _git(ctx, root, ["update-index", "--skip-worktree", "skipped.bzl", "sparse.bzl"])
+    _git(ctx, root, ["update-index", "--assume-unchanged", "assumed.bzl"])
+    stages = "".join(["100644 %s %d\tconflict.bzl\n" % (c * 40, n) for c, n in [("3", 1), ("4", 2), ("5", 3)]])
+    ctx.std.fs.write(root + "/.git/stages", stages)
+    _sh(ctx, root, ["sh", "-c", "git update-index --index-info < \"$0\"", root + "/.git/stages"])
+    ctx.std.fs.write(root + "/staged_then_edited.bzl", "two\n")
+    _git(ctx, root, ["add", "--", "staged_then_edited.bzl"])
+    ctx.std.fs.write(root + "/staged_then_edited.bzl", "three\n")
+    ctx.std.fs.remove_file(root + "/deleted.bzl")
+    ctx.std.fs.remove_file(root + "/sparse.bzl")
+    ctx.std.fs.write(root + "/edited.bzl", "after\n")
+    ctx.std.fs.write(root + "/skipped.bzl", "skip after\n")
+    ctx.std.fs.write(root + "/assumed.bzl", "assume after\n")
+
+    # A tracked file's directory replaced by a file: lstat on the tracked
+    # path fails with ENOTDIR rather than ENOENT.
+    ctx.std.fs.remove_dir_all(root + "/replaced")
+    ctx.std.fs.write(root + "/replaced", "now a file\n")
+
+    # Untracked entries git lists that are not regular files: hashing any of
+    # them would follow a link, fail, or block.
+    _git(ctx, root + "/nested", ["init", "-q"])
+    _sh(ctx, root, ["ln", "-s", "nowhere", "dangling"])
+    _sh(ctx, root, ["ln", "-s", "tracked.bzl", "file_link"])
+    _sh(ctx, root, ["ln", "-s", "pkg", "dir_link"])
+    _sh(ctx, root, ["mkfifo", "fifo"])
+
+    # Tracked symlinks: one still a link, one now a regular file.
+    _sh(ctx, root, ["ln", "-s", "tracked.bzl", "tracked_link"])
+    _sh(ctx, root, ["ln", "-s", "tracked.bzl", "link_now_file.bzl"])
+    _git(ctx, root, ["add", "--", "tracked_link", "link_now_file.bzl"])
+    ctx.std.fs.remove_file(root + "/link_now_file.bzl")
+    ctx.std.fs.write(root + "/link_now_file.bzl", "a file\n")
+
+    got = git_files.index(ctx, root, root)
+    if got == None:
+        fail("git_files.index returned None")
+    _eq(
+        "from the root",
+        [f.path for f in got],
+        sorted([
+            ".gitattributes",
+            ".gitignore",
+            "-dash.bzl",
+            "assumed.bzl",
+            "conflict.bzl",
+            "edited.bzl",
+            "intent.bzl",
+            "kept_gen.bzl",
+            "link_now_file.bzl",
+            "new\nline.bzl",
+            "pkg/inner.bzl",
+            "replaced",
+            "skipped.bzl",
+            "staged_then_edited.bzl",
+            "tracked.bzl",
+            "untracked.bzl",
+            "with space.bzl",
+        ]),
+    )
+    by_path = {f.path: f.oid for f in got}
+    for path in by_path:
+        _eq("oid of " + path, by_path[path], _oid(ctx, root, path))
+    _eq("equal content, equal oid", by_path["untracked.bzl"], by_path["tracked.bzl"])
+    _eq("from a subdirectory", [f.path for f in git_files.index(ctx, root, root + "/pkg")], ["pkg/inner.bzl"])
+    _eq("no git root", git_files.index(ctx, None, root), None)
+
+    ctx.std.fs.remove_dir_all(tmp)
+    _restore_env(ctx, saved_env)
+
+# Counts each git subcommand's runs in `<hooks>/<subcommand>.count`, and runs
+# `<hooks>/<subcommand>.<n>`, from git's working directory, before the nth.
+_GIT_WRAPPER = """#!/bin/sh
+count="%s/$1.count"
+n=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$count"
+if [ -f "%s/$1.$n" ]; then sh "%s/$1.$n" || exit 1; fi
+PATH="%s" exec git "$@"
+"""
+
+def _test_index_races(ctx):
+    """A file deleted between `git_files.index`'s lstat check and its
+    `hash-object` run, injected through a `git` wrapper on PATH. The
+    wrapper's counts also pin the listing to one `ls-files` run, the single
+    index read each index oid and its stat check come from."""
+    saved_env = _set_env(ctx, _GIT_ENV)
+    tmp, root = _scratch_repo(ctx)
+    for name in ["tracked.bzl", "vanishing.bzl", "kept.bzl"]:
+        ctx.std.fs.write(root + "/" + name, "before\n")
+    _git(ctx, root, ["add", "--", "tracked.bzl"])
+
+    hooks = ctx.std.fs.mkdtemp(prefix = "aspect-git-files-hooks")
+    ctx.std.fs.create_dir_all(hooks + "/bin")
+    ctx.std.fs.write(hooks + "/hash-object.1", "rm -- vanishing.bzl\n")
+
+    path = ctx.std.env.var("PATH")
+    ctx.std.fs.write(hooks + "/bin/git", _GIT_WRAPPER % (hooks, hooks, hooks, path))
+    _sh(ctx, root, ["chmod", "+x", hooks + "/bin/git"])
+    ctx.std.env.set_var("PATH", hooks + "/bin:" + path)
+    got = git_files.index(ctx, root, root)
+    ctx.std.env.set_var("PATH", path)
+
+    if got == None:
+        fail("git_files.index returned None")
+    _eq("vanished file left out", [f.path for f in got], ["kept.bzl", "tracked.bzl"])
+    for f in got:
+        _eq("oid of " + f.path, f.oid, _oid(ctx, root, f.path))
+    _eq("one listing run", ctx.std.fs.read_to_string(hooks + "/ls-files.count").strip(), "1")
+    _eq("one hash retry", ctx.std.fs.read_to_string(hooks + "/hash-object.count").strip(), "2")
+
+    ctx.std.fs.remove_dir_all(hooks)
+    ctx.std.fs.remove_dir_all(tmp)
+    _restore_env(ctx, saved_env)
+
+_UNIT_TESTS = [
+    _test_chunk_args_empty,
+    _test_chunk_args_fits_in_one,
+    _test_chunk_args_splits_on_budget,
+    _test_chunk_args_oversized_arg_gets_own_batch,
+    _test_parse_listing,
+    _test_ls_files_pathspec,
+    _test_listing_pathspecs,
+    _test_parse_hash_object,
+    _test_plan_index,
+    _test_index,
+    _test_index_races,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("git_files.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+git_files_tests = task(
+    summary = "Run the git file-listing AXL unit tests.",
+    kind = "test-git-files",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

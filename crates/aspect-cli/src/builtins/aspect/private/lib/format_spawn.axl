@@ -1,11 +1,12 @@
-"""Pure helpers for the format task's formatter binary spawn.
+"""Helpers for the format task's formatter binary spawn.
 
-Extracted from `format.axl` so the spawn-argv composition and the
-tree-walk hint condition can be unit-tested without standing up the
-full task lifecycle. Both helpers are total functions over their
-inputs — no I/O, no ctx access — so the tests in
-`lib/format_spawn_test.axl` cover every code path directly.
+They live apart from `format.axl` so the spawn-argv composition and the
+batching can be unit-tested without standing up the full task lifecycle.
+None of them touches ctx: `run_batches` takes the spawn as a callable, so
+the tests in `lib/format_spawn_test.axl` cover every code path directly.
 """
+
+load("./argv.axl", "ARGV_BUDGET_CHARS", "chunk_args")
 
 def compute_spawn_args(formatter_args, format_args, tree_walk_args):
     """Compose the formatter binary's argv.
@@ -27,3 +28,19 @@ def compute_spawn_args(formatter_args, format_args, tree_walk_args):
     if not format_args:
         out = out + list(tree_walk_args)
     return out
+
+def run_batches(formatter_args, format_args, tree_walk_args, run, budget = ARGV_BUDGET_CHARS):
+    """Run the formatter over `format_args` with `run(argv) -> status`, one
+    call per `chunk_args` batch under `budget`, each batch's argv composed by
+    `compute_spawn_args`; with no files, one call with the tree-walk args.
+
+    Every batch runs, as one invocation over all the files would format
+    them all. Returns the first failing batch's status (`.success` false),
+    else the last one's."""
+    failed = None
+    status = None
+    for batch in chunk_args(format_args, budget) or [[]]:
+        status = run(compute_spawn_args(formatter_args, batch, tree_walk_args))
+        if not status.success and failed == None:
+            failed = status
+    return failed or status
