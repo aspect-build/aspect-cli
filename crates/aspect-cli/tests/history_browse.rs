@@ -566,7 +566,8 @@ fn show_takes_a_cut_index_as_saying_nothing() {
 }
 
 /// A build whose files the task removed, keeping only its newest builds',
-/// is still shown, saying when; `--output=json` keeps its record's note.
+/// is still shown, saying when; `--output=json` keeps its record's note
+/// and its server's pid.
 #[test]
 fn show_lists_a_build_whose_files_were_removed() {
     let entry = "20261106T000000000Z-00000000-0000-0000-0000-00000000000a";
@@ -574,7 +575,7 @@ fn show_lists_a_build_whose_files_were_removed() {
     let seed = |h: &std::path::Path| {
         std::fs::create_dir_all(h.join(entry).join("bazel/2")).expect("entry");
         let record = format!(
-            r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "{id}", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "--watch", "//..."], "argv_redacted": true, "cwd": "/w", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:09.000Z", "duration_ms": 9000, "exit_code": 0, "bazel": [{{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/1", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:01.000Z", "exit_code": 1, "summary": {{"invocation_id": "a", "targets_configured": 1, "targets_built": 0, "targets_failed": 1, "targets_skipped": 0, "tests_passed": 0, "tests_flaky": 0, "tests_failed": 0, "failures": [{{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/1/actions/a.stderr"]}}], "failures_not_listed": 0}}, "files_removed": "2026-11-06T00:00:05.000Z"}}, {{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/2", "started": "2026-11-06T00:00:05.000Z", "ended": "2026-11-06T00:00:06.000Z", "exit_code": 0}}]}}"#
+            r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "{id}", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "--watch", "//..."], "argv_redacted": true, "cwd": "/w", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:09.000Z", "duration_ms": 9000, "exit_code": 0, "bazel": [{{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/1", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:01.000Z", "exit_code": 1, "server_pid": 4242, "summary": {{"invocation_id": "a", "targets_configured": 1, "targets_built": 0, "targets_failed": 1, "targets_skipped": 0, "tests_passed": 0, "tests_flaky": 0, "tests_failed": 0, "failures": [{{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/1/actions/a.stderr"]}}], "failures_not_listed": 0}}, "files_removed": "2026-11-06T00:00:05.000Z"}}, {{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/2", "started": "2026-11-06T00:00:05.000Z", "ended": "2026-11-06T00:00:06.000Z", "exit_code": 0}}]}}"#
         );
         std::fs::write(h.join(entry).join("task.json"), record).expect("task.json");
     };
@@ -611,6 +612,7 @@ fn show_lists_a_build_whose_files_were_removed() {
         "2026-11-06T00:00:05.000Z"
     );
     assert_eq!(shown["bazel"][0]["exit_code"], 1);
+    assert_eq!(shown["bazel"][0]["server_pid"], 4242, "{stdout}");
     assert_eq!(
         shown["bazel"][0]["summary"]["failures"][0]["logs"][0], "bazel/1/actions/a.stderr",
         "a removed log's path kept beside `files_removed`"

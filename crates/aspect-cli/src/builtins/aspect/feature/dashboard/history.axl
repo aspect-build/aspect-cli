@@ -1083,22 +1083,22 @@ def _removed_builds_line(record: dict, show: str, builds_kept: int | None, since
 # run's record lists every build, each a few KiB at most.
 _MAX_RECORD_BYTES = 8 << 20
 
-def _removed_since(state: dict, record: dict, n: int) -> str:
+def _removed_since(state: dict, record: dict, n: int) -> tuple:
     """How `record`'s build `n` has had its files removed since `record`
-    was read, as its `task.json` says now: "pruned" (the run's own
-    `evicted`, a prune took the whole entry's files), "task" (its
-    `files_removed`, the task keeping only its newest builds), or "" for
-    neither."""
+    was read, as its `task.json` says now, and when: ("pruned", its
+    `evicted`) where a prune took the whole entry's files, ("task", None)
+    where the task did, keeping only its newest builds (its
+    `files_removed`), or ("", None) for neither."""
     got = state["read"](record.get("dir", "") + "/task.json", _MAX_RECORD_BYTES) if record.get("dir") else None
     now = json.try_decode(got[0], None) if got != None and got[1] == 0 else None
     if type(now) != "dict":
-        return ""
+        return ("", None)
     if now.get("evicted"):
-        return "pruned"
+        return ("pruned", now["evicted"])
     builds = now.get("bazel")
     if type(builds) != "list" or n >= len(builds) or type(builds[n]) != "dict":
-        return ""
-    return "task" if builds[n].get("files_removed") else ""
+        return ("", None)
+    return ("task" if builds[n].get("files_removed") else "", None)
 
 def past_run(state: dict, record: dict) -> dict:
     """The run of a history `record` (`ctx.std.history`), read back as the
@@ -1152,16 +1152,17 @@ def past_run(state: dict, record: dict) -> dict:
             _add_lines(s, [" · ".join([p for p in [command_parts(r)[0], r["outcome_text"], r["took"], show] if p])], cli = True)
 
         # Each stream opened only as it is replayed: one file open at a time.
-        since, unopened, pruned = 0, [], False
+        since, unopened, pruned = 0, [], None
         for n, build, events in builds:
             err, stream = catch(lambda: bazel.build_events.read(events))
-            how = "" if not err else _removed_since(state, record, n)
             if not err:
                 _replay_build(s, record, build, events, stream)
-            elif how == "task":
+                continue
+            how, at = ("pruned", pruned) if pruned else _removed_since(state, record, n)
+            if how == "task":
                 since += 1
             elif how == "pruned":
-                pruned = True
+                pruned = at
             else:
                 why = _read_error(err.message, record.get("dir", "")).removeprefix("the build events at ")
                 unopened.append("build events of Bazel %d could not be read: %s · %s" % (n + 1, why, show))
@@ -1169,7 +1170,7 @@ def past_run(state: dict, record: dict) -> dict:
         if removed:
             _add_lines(s, [removed], cli = True)
         if pruned:
-            _add_lines(s, ["This run's files were removed since it was opened · " + show], cli = True)
+            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(_stamp_ms(pruned), now_ms()), show)], cli = True)
         if unopened:
             _add_lines(s, unopened, cli = True)
         if unreadable:

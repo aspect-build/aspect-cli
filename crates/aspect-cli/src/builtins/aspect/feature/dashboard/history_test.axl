@@ -877,11 +877,31 @@ def _test_files(ctx):
         said[1].endswith(" · aspect history show tttt0002"),
         len(said),
     ), ("Files of 1 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0002", True, True, 2))
-    evicted = past_run(dict(files, builds_kept = 10, read = reading({"evicted": "2026-11-21T15:42:00.000Z", "bazel": builds})), _record("tttt0003", dir = tmp, bazel = builds))
-    _eq("one a prune took since it was opened says so, not unread", [l for l in evicted["log"] if l.startswith("Files of ") or l.startswith("build events of ") or l.startswith("This run's")], [
-        "Files of 1 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0003",
-        "This run's files were removed since it was opened · aspect history show tttt0003",
-    ])
+
+    # Both unremoved builds' streams gone, the record read back once.
+    reads = []
+    went_too = tmp + "/bazel/4/build_events.binpb"
+    both_went = [builds[0], dict(builds[1], build_events = went_too), builds[2]]
+    pruned_record = {"evicted": "2026-11-21T15:42:00.000Z", "bazel": both_went}
+
+    def reading_pruned(path, limit):
+        if path == tmp + "/task.json":
+            if limit:
+                reads.append(path)
+            return (json.encode(pruned_record), 0)
+        return ("", 0) if path in (went, went_too) else files["read"](path, limit)
+
+    evicted = past_run(dict(files, builds_kept = 10, read = reading_pruned), _record("tttt0003", dir = tmp, bazel = both_went))
+    said = [l for l in evicted["log"] if l.startswith("Files of ") or l.startswith("build events of ") or l.startswith("This run's")]
+    _eq("one a prune took since it was opened says when, not unread, its record read back once", (
+        said[0],
+        said[1].startswith("This run's files were removed (pruned "),
+        said[1].endswith(") · aspect history show tttt0003"),
+        "?" in said[1],
+        len(said),
+        len(reads),
+        evicted.get("builds", []),
+    ), ("Files of 1 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0003", True, True, False, 2, 1, []))
     ctx.std.fs.remove_dir_all(tmp)
     pruned = past_run(files, _record("gggg0000", dir = tmp))
     _eq("a run whose files went since the list says so", pruned["log"][0], "This run's files were removed since the list was read · aspect history show gggg0000")

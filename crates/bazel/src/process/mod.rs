@@ -9,8 +9,8 @@ pub mod signal;
 
 /// Returns `false` when the process does not exist (ESRCH) or is a zombie.
 /// EPERM (process exists but we can't signal it) is treated as alive, and
-/// so is one whose state can't be read (a sandbox denying it): only a
-/// zombie proven one counts as exited.
+/// so is one whose state can't be read (a sandbox denying it): only one
+/// proven a zombie counts as exited.
 pub fn is_pid_alive(pid: u32) -> bool {
     // SAFETY: kill(pid, 0) is the standard POSIX existence check. Signal 0 is
     // never delivered; the call only validates the pid and our permission to
@@ -50,7 +50,7 @@ fn is_pid_zombie(pid: u32) -> bool {
         );
         (
             ret,
-            io::Error::last_os_error().raw_os_error(),
+            io::Error::last_os_error().raw_os_error().unwrap_or(0),
             info.pbi_status,
         )
     };
@@ -64,12 +64,12 @@ fn is_pid_zombie(pid: u32) -> bool {
 /// sandbox that denies `process-info-pidinfo` above all, says nothing, so
 /// the process counts as alive, as an EPERM from `kill` does.
 #[cfg(target_os = "macos")]
-fn bsdinfo_says_zombie(ret: libc::c_int, errno: Option<i32>, status: u32) -> bool {
+fn bsdinfo_says_zombie(ret: libc::c_int, errno: i32, status: u32) -> bool {
     const SZOMB: u32 = 5;
     if ret > 0 {
         status == SZOMB
     } else {
-        errno == Some(libc::ESRCH)
+        errno == libc::ESRCH
     }
 }
 
@@ -133,7 +133,28 @@ pub fn is_path_open_for_pid(path: &Path, pid: u32) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
+
+    /// A `sleep 30` killed and reaped when dropped, a failed assert
+    /// included, so no test leaves one behind.
+    struct Sleeping(Child);
+
+    impl Sleeping {
+        fn spawn() -> Self {
+            Self(Command::new("sleep").arg("30").spawn().unwrap())
+        }
+
+        fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    impl Drop for Sleeping {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
     /// Waits for `child` to exit without reaping it, leaving a zombie.
     fn wait_for_zombie(child: &std::process::Child) {
@@ -152,10 +173,9 @@ mod tests {
 
     #[test]
     fn a_zombie_and_a_reaped_pid_are_not_alive_and_a_running_one_is() {
-        let mut running = Command::new("sleep").arg("30").spawn().unwrap();
+        let running = Sleeping::spawn();
         assert!(is_pid_alive(running.id()));
-        running.kill().unwrap();
-        running.wait().unwrap();
+        drop(running);
 
         let mut child = Command::new("true").spawn().unwrap();
         wait_for_zombie(&child);
@@ -167,12 +187,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn only_szomb_or_esrch_reads_as_a_zombie() {
-        assert!(bsdinfo_says_zombie(136, None, 5));
-        assert!(bsdinfo_says_zombie(0, Some(libc::ESRCH), 0));
-        assert!(!bsdinfo_says_zombie(136, None, 2), "running");
-        assert!(!bsdinfo_says_zombie(0, Some(libc::EPERM), 0), "denied");
-        assert!(!bsdinfo_says_zombie(0, None, 0), "no errno");
-        assert!(!bsdinfo_says_zombie(-1, Some(libc::EINVAL), 0));
+        assert!(bsdinfo_says_zombie(136, 0, 5));
+        assert!(bsdinfo_says_zombie(0, libc::ESRCH, 0));
+        assert!(!bsdinfo_says_zombie(136, 0, 2), "running");
+        assert!(!bsdinfo_says_zombie(0, libc::EPERM, 0), "denied");
+        assert!(!bsdinfo_says_zombie(-1, libc::EINVAL, 0));
     }
 
     /// The pid that `a_live_process_whose_state_is_denied_is_alive` hands
@@ -219,7 +238,10 @@ mod tests {
             eprintln!("skipped: sandbox-exec can't apply a profile here");
             return;
         }
-        let mut live = Command::new("sleep").arg("30").spawn().unwrap();
+        let live = Sleeping::spawn();
+        // It inherits the environment: without `__CF_USER_TEXT_ENCODING`
+        // the test binary dies (SIGTRAP) in CoreFoundation's start under
+        // this profile, so no `env_clear()`.
         let out = Command::new("sandbox-exec")
             .args(["-p", PROFILE])
             .arg(std::env::current_exe().unwrap())
@@ -231,8 +253,7 @@ mod tests {
             .env(DENIED_PID, live.id().to_string())
             .output()
             .unwrap();
-        live.kill().unwrap();
-        live.wait().unwrap();
+        drop(live);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
             out.status.success() && stdout.contains("1 passed"),

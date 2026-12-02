@@ -206,7 +206,7 @@ def _browse_impl(ctx: TaskContext) -> int:
 _OUTPUT = args.string(
     default = "text",
     values = ["text", "json"],
-    description = "`text` for people, or `json`: the records as task.json has them, redacted (a build's Bazel server pid, where read, is `server_pid`; a build whose files the task removed has `files_removed`, its failures' `logs` still naming the files that went).",
+    description = "`text` for people, or `json`: the records as task.json has them, redacted.",
 )
 
 history_list = task(
@@ -236,7 +236,7 @@ history_show = task(
     kind = "show",
     group = ["history"],
     summary = "Show one task run from the history: its command, builds, failures and logs.",
-    description = "Show one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure, and where the run's files are.",
+    description = "Show one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure or when that build's files were removed (a task keeps the files of its newest 10 builds), and where the run's files are.",
     implementation = _show_impl,
     keep_history = False,
     args = {

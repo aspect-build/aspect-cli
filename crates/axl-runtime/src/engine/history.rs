@@ -2774,6 +2774,7 @@ mod tests {
         let probe = entry.join("probe");
         if fs::File::create(&probe).is_ok() {
             let _ = fs::remove_file(&probe);
+            eprintln!("skipped: the read-only entry can be written here (root?)");
             return;
         }
         next(&h);
