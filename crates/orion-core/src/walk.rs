@@ -318,12 +318,20 @@ type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<String>)>;
 /// Each directory's [`DirInfo`], listed once. Clones share their listings,
 /// so callbacks on worker threads can list directories the walk has not
 /// ([`DirCache::has_file`]).
+///
+/// [`DirCache::prefetch`] lists whole subtrees on several threads ahead of
+/// the walk, which then finds each directory listed. What listing a
+/// directory logs is kept with it and goes to whoever gets it first, so the
+/// walk's messages come out as they would without the prefetch.
 #[derive(Clone)]
 pub struct DirCache {
     root: PathBuf,
     profile: Arc<bazel_starlark::Profile>,
     root_walk: Arc<WalkConfig>,
     entries: Arc<Mutex<Entries>>,
+    /// What prefetched listings logged, until a `get` takes it.
+    pending_log: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
+    threads: usize,
 }
 
 impl DirCache {
@@ -339,7 +347,94 @@ impl DirCache {
             profile: profile.into_profile(),
             root_walk,
             entries: Arc::default(),
+            pending_log: Arc::default(),
+            threads: 1,
         }
+    }
+
+    /// This cache, prefetching with `threads` threads; with one, the default,
+    /// [`DirCache::prefetch`] does nothing.
+    pub fn with_threads(mut self, threads: usize) -> DirCache {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Lists every directory under each of `roots` that the walk would reach
+    /// from it (subdirectories it does not leave out), on the cache's threads,
+    /// so the walk finds them listed. Each root's parents are listed first.
+    /// A directory whose listing is fatal is left for the walk to list, and
+    /// fail on, again.
+    pub fn prefetch(&self, roots: &[String]) {
+        if self.threads <= 1 {
+            return;
+        }
+        let mut queue = Vec::new();
+        for root in roots {
+            let mut at = String::new();
+            let mut reachable = self.prefetch_one("").is_some();
+            for part in root.split('/').filter(|p| !p.is_empty()) {
+                at = join(&at, part);
+                reachable = reachable && self.prefetch_one(&at).is_some();
+            }
+            if reachable {
+                queue.push(at);
+            }
+        }
+        let state = std::sync::Mutex::new((queue, 0usize));
+        let cond = std::sync::Condvar::new();
+        std::thread::scope(|scope| {
+            for _ in 0..self.threads {
+                scope.spawn(|| {
+                    loop {
+                        let rel = {
+                            let mut st = state.lock().unwrap();
+                            loop {
+                                if let Some(rel) = st.0.pop() {
+                                    st.1 += 1;
+                                    break rel;
+                                }
+                                if st.1 == 0 {
+                                    return;
+                                }
+                                st = cond.wait(st).unwrap();
+                            }
+                        };
+                        let subdirs = self.prefetch_one(&rel).unwrap_or_default();
+                        let mut st = state.lock().unwrap();
+                        st.0.extend(subdirs.into_iter().map(|d| join(&rel, &d)));
+                        st.1 -= 1;
+                        cond.notify_all();
+                    }
+                });
+            }
+        });
+    }
+
+    /// Lists `rel`, whose parent is listed, unless it is: its subdirectories,
+    /// or None when its listing is fatal.
+    fn prefetch_one(&self, rel: &str) -> Option<Vec<String>> {
+        let parent_walk = {
+            let entries = self.entries.lock().unwrap();
+            if let Some((info, _)) = entries.get(rel) {
+                return Some(info.subdirs.clone());
+            }
+            if rel.is_empty() {
+                self.root_walk.clone()
+            } else {
+                entries.get(parent(rel))?.0.walk.clone()
+            }
+        };
+        let mut log = Vec::new();
+        let (info, errs) = self.load(rel, &parent_walk, &mut log).ok()?;
+        let subdirs = info.subdirs.clone();
+        let mut entries = self.entries.lock().unwrap();
+        if !entries.contains_key(rel) {
+            entries.insert(rel.to_owned(), (Arc::new(info), errs));
+            if !log.is_empty() {
+                self.pending_log.lock().unwrap().insert(rel.to_owned(), log);
+            }
+        }
+        Some(subdirs)
     }
 
     /// Whether the walk lists the regular file `path`, relative to the
@@ -392,6 +487,9 @@ impl DirCache {
         let parent_walk = {
             let entries = self.entries.lock().unwrap();
             if let Some((info, errs)) = entries.get(rel) {
+                if let Some(pending) = self.pending_log.lock().unwrap().remove(rel) {
+                    log.extend(pending);
+                }
                 return Ok((info.clone(), errs.clone()));
             }
             if rel.is_empty() {
@@ -667,6 +765,17 @@ impl<C: Clone> Walker<C> {
         mode: WalkMode,
         configure: &mut Configure<'_, C>,
     ) -> Result<WalkResult<C>, String> {
+        let roots: Vec<String> = match mode {
+            WalkMode::VisitAllUpdateSubdirs | WalkMode::VisitAllUpdateDirs => vec![String::new()],
+            WalkMode::UpdateSubdirs => self
+                .should_update_rel
+                .iter()
+                .filter(|(_, update)| **update)
+                .map(|(rel, _)| rel.clone())
+                .collect(),
+            WalkMode::UpdateDirs => Vec::new(),
+        };
+        self.cache.prefetch(&roots);
         self.visit(mode, root_config, "", false, configure)?;
         Ok(self.result())
     }
@@ -848,13 +957,18 @@ mod tests {
     }
 
     fn run(dir: &Path, rels: &[&str], mode: WalkMode) -> WalkResult<String> {
+        run_with(dir, rels, mode, 1)
+    }
+
+    fn run_with(dir: &Path, rels: &[&str], mode: WalkMode, threads: usize) -> WalkResult<String> {
         let mut log = Vec::new();
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
         let cache = DirCache::new(
             dir,
             Arc::new(WalkConfig::root(dir, &[], &names, &mut log)),
             bazel_starlark::Buildtools::default(),
-        );
+        )
+        .with_threads(threads);
         let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
             Ok((rel.to_owned(), Vec::new()))
@@ -943,6 +1057,78 @@ mod tests {
         assert_eq!(
             visited(&r),
             vec![("c".to_owned(), true), (String::new(), true)]
+        );
+    }
+
+    #[test]
+    fn prefetching_changes_nothing_the_walk_reports() {
+        let mut files = vec![
+            ("WORKSPACE", ""),
+            (
+                "BUILD.bazel",
+                "# gazelle:exclude x/skip\n# gazelle:exclude [bad\n",
+            ),
+            ("i/BUILD.bazel", "# gazelle:ignore *.go\n"),
+            ("u/BUILD.bazel", "# gazelle:generation_mode update_only\n"),
+            ("u/in/f", ""),
+            ("x/skip/f", ""),
+            ("x/keep/BUILD", "# gazelle:follow [bad\n"),
+        ];
+        let deep: Vec<String> = (0..40).map(|i| format!("d{}/e{}/f", i % 7, i)).collect();
+        files.extend(deep.iter().map(|p| (p.as_str(), "")));
+        let dir = tree(&files);
+        let summary = |r: &WalkResult<String>| {
+            let visits: Vec<_> = r
+                .visits
+                .iter()
+                .map(|v| {
+                    (
+                        v.rel.clone(),
+                        v.update,
+                        v.subdirs.clone(),
+                        v.regular_files.clone(),
+                        v.log.clone(),
+                    )
+                })
+                .collect();
+            (
+                visits,
+                r.errors.clone(),
+                r.log.clone(),
+                r.configured.clone(),
+            )
+        };
+        for (rels, mode) in [
+            (vec![""], WalkMode::UpdateSubdirs),
+            (vec![""], WalkMode::VisitAllUpdateSubdirs),
+            (vec!["x", "d3"], WalkMode::UpdateSubdirs),
+            (vec!["d3"], WalkMode::VisitAllUpdateDirs),
+            (vec!["d3/e3"], WalkMode::UpdateDirs),
+        ] {
+            let serial = summary(&run_with(dir.path(), &rels, mode, 1));
+            assert!(!serial.0.is_empty());
+            for threads in [2, 8] {
+                assert_eq!(
+                    summary(&run_with(dir.path(), &rels, mode, threads)),
+                    serial,
+                    "{rels:?} {mode:?} with {threads} threads"
+                );
+            }
+        }
+        let logs: Vec<String> = summary(&run_with(dir.path(), &[""], WalkMode::UpdateSubdirs, 8))
+            .0
+            .into_iter()
+            .flat_map(|v| v.4)
+            .collect();
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("exclusion pattern is not valid")),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("follow pattern is not valid")),
+            "{logs:?}"
         );
     }
 

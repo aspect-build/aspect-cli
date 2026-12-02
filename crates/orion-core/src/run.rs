@@ -1162,7 +1162,7 @@ impl Session {
             options.jobs
         };
         let known = langs.known_directives();
-        let cache = DirCache::new(&root, root_walk, &options.profile);
+        let cache = DirCache::new(&root, root_walk, &options.profile).with_threads(threads);
         let extract_cache = options
             .extract_cache
             .clone()
