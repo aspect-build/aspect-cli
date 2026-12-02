@@ -8,10 +8,10 @@
 
 mod common;
 
-use common::{aspect_cli, base_env, basil_bin};
+use common::{base_env, basil_bin};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// Features whose shorthand is skipped, and why. A new collision fails
 /// [`no_feature_shorthand_collides`]: rename the feature or flag, or add it
@@ -35,7 +35,7 @@ fn listed_flags(source: &str) -> BTreeSet<&str> {
 }
 
 fn aspect(dir: &Path, args: &[&str]) -> Output {
-    Command::new(aspect_cli())
+    common::aspect_command()
         .args(args)
         .current_dir(dir)
         .env_clear()
@@ -289,7 +289,7 @@ fn a_feature_named_like_a_bazel_flag_leaves_it_to_bazel() {
     std::fs::write(root.join(".aspect/bazel_named.axl"), BAZEL_NAMED).expect("features");
 
     let argv_log = root.join("argv.log");
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args([
             "--quiet",
             "build",

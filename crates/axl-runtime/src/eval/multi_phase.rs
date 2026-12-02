@@ -37,7 +37,19 @@ use crate::eval::exit::TaskExit;
 use crate::eval::load::AxlLoader;
 use crate::eval::outcome::{Ending, Outcome};
 use crate::eval::task::FrozenTaskModuleLike;
-use crate::module::Mod;
+use crate::module::{AXL_BUILTIN_MODULE_NAME, Mod};
+
+/// Where in the CLI's own module its internal tasks are defined: run by the
+/// CLI itself, never by name (`TaskMap::insert_internal`).
+const INTERNAL_TASKS_DIR: &str = "private/task/";
+
+/// Whether `label`, a `use_task` of `scope`, defines internal tasks: the
+/// builtin module's, under [`INTERNAL_TASKS_DIR`].
+fn internal_task_file(scope: &Mod, label: &str) -> bool {
+    !scope.is_root()
+        && scope.name == AXL_BUILTIN_MODULE_NAME
+        && label.starts_with(INTERNAL_TASKS_DIR)
+}
 
 /// `(open, reset)` for `role` of `palette` on a console line, both empty when
 /// color is off or the role has no styling. The opening "Running" line takes
@@ -242,6 +254,9 @@ pub struct MultiPhaseEval<'v, 'l, 'm> {
     /// The `task_group()` declarations Phases 1 and 2 discovered, in
     /// discovery order.
     task_groups: RefCell<Vec<TaskGroupInfo>>,
+    /// Whether phase 1 loads the CLI's internal task files
+    /// ([`Self::load_internal_tasks`]).
+    internal_tasks: bool,
 }
 
 impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
@@ -256,7 +271,23 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             telemetry_value: Telemetry::alloc(heap, loader.env.telemetry.clone()),
             hooks_value: TaskHooks::alloc(heap),
             task_groups: RefCell::new(Vec::new()),
+            internal_tasks: true,
         }
+    }
+
+    /// Whether phase 1 loads the CLI's internal task files (those under
+    /// [`INTERNAL_TASKS_DIR`] of the builtin module, [`internal_task_file`]):
+    /// loaded unless told otherwise, and best left out by a caller that knows
+    /// it will not run them, as their files (and all they load) cost the
+    /// start of every command. Set before [`Self::eval`].
+    pub fn load_internal_tasks(&mut self, load: bool) {
+        self.internal_tasks = load;
+    }
+
+    /// Whether `label`, a `use_task` of `scope`, is a file
+    /// [`Self::eval`] leaves out ([`Self::load_internal_tasks`]).
+    fn skips(&self, scope: &Mod, label: &str) -> bool {
+        !self.internal_tasks && internal_task_file(scope, label)
     }
 
     /// Drain exporter specs collected from `ctx.telemetry.exporters.add(...)`
@@ -316,11 +347,18 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     ) -> PhaseFailures {
         let mut out = PhaseFailures::default();
 
+        let skip_internal = !self.internal_tasks;
         let roots = scripts
             .iter()
             .map(|path| (root_mod, path.clone()))
             .chain(modules.iter().chain([root_mod]).flat_map(|r#mod| {
-                let tasks = r#mod.tasks.keys().map(move |path| (r#mod, path.clone()));
+                let tasks = r#mod
+                    .tasks
+                    .iter()
+                    .filter(move |(_, (label, _))| {
+                        !(skip_internal && internal_task_file(r#mod, label))
+                    })
+                    .map(move |(path, _)| (r#mod, path.clone()));
                 let features = r#mod
                     .features
                     .iter()
@@ -340,6 +378,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             // Evaluate module specs (use_task and use_feature entries from MODULE.aspect)
             for mode in modules.iter().chain(vec![root_mod]) {
                 for (abs_path, (label, symbols)) in mode.tasks.iter() {
+                    if self.skips(mode, label) {
+                        continue;
+                    }
                     if let Err(error) = self.eval_used_tasks(mode, abs_path, label, symbols) {
                         self.record(&mut out, abs_path, AxlFileRole::Tasks, error);
                     }
@@ -457,7 +498,8 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 )));
             }
         }
-        self.register_tasks(scope, &frozen, symbols.iter().map(String::as_str))
+        let internal = internal_task_file(scope, label);
+        self.register_tasks_as(scope, &frozen, symbols.iter().map(String::as_str), internal)
     }
 
     /// Thaw `symbols` out of `frozen` and insert them into the shared
@@ -475,6 +517,19 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         scope: &Mod,
         frozen: &FrozenModule,
         symbols: impl IntoIterator<Item = &'s str>,
+    ) -> Result<(), EvalError> {
+        self.register_tasks_as(scope, frozen, symbols, false)
+    }
+
+    /// [`Self::register_tasks`], `internal` ones apart
+    /// ([`TaskMap::insert_internal`]): the CLI's own under
+    /// [`INTERNAL_TASKS_DIR`].
+    fn register_tasks_as<'s>(
+        &self,
+        scope: &Mod,
+        frozen: &FrozenModule,
+        symbols: impl IntoIterator<Item = &'s str>,
+        internal: bool,
     ) -> Result<(), EvalError> {
         let heap = self.heap();
         let task_map = self
@@ -503,7 +558,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             thawed.push(Task::from_frozen(frozen_value, heap));
         }
         for live_task in thawed {
-            task_map.insert(heap.alloc(live_task));
+            if internal {
+                live_task.mark_internal();
+                task_map.insert_internal(heap.alloc(live_task));
+            } else {
+                task_map.insert(heap.alloc(live_task));
+            }
         }
         self.task_groups.borrow_mut().extend(groups);
         Ok(())
@@ -551,12 +611,17 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Snapshot of all tasks discovered in Phase 1 (plus any added during Phase 2 via
     /// `ctx.tasks.add(...)`), borrowed as `&dyn TaskLike` so callers don't have to
     /// downcast `Value`s themselves.
+    ///
+    /// Every task: those `ctx.tasks` holds, then the CLI's internal ones
+    /// ([`Self::internal_task_count`] of them, last).
     pub fn tasks(&self) -> Vec<&'v dyn TaskLike<'v>> {
-        self.tasks
+        let map = self
+            .tasks
             .downcast_ref::<TaskMap>()
-            .expect("self.tasks is a TaskMap")
-            .values()
+            .expect("self.tasks is a TaskMap");
+        map.values()
             .into_iter()
+            .chain(map.internal_values())
             .map(|v| -> &'v dyn TaskLike<'v> {
                 if let Some(t) = v.downcast_ref::<Task<'v>>() {
                     return t;
@@ -572,9 +637,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// The command path of every task in [`Self::tasks`], sorted: what a
     /// `task_presets` or `task_templates` key is checked against.
     pub fn task_paths(&self) -> Vec<String> {
+        let visible = self.tasks().len() - self.internal_task_count();
         let mut paths: Vec<String> = self
             .tasks()
             .into_iter()
+            .take(visible)
             .map(|t| task_command_path(t.group(), &t.kind()))
             .collect();
         paths.sort();
@@ -588,6 +655,15 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// the CLI's business.
     pub fn task_groups(&self) -> Vec<TaskGroupInfo> {
         self.task_groups.borrow().clone()
+    }
+
+    /// How many of [`Self::tasks`] are the CLI's internal ones, at its end.
+    pub fn internal_task_count(&self) -> usize {
+        self.tasks
+            .downcast_ref::<TaskMap>()
+            .expect("self.tasks is a TaskMap")
+            .internal_values()
+            .len()
     }
 
     /// Snapshot of all features discovered in Phase 1, borrowed as `&dyn FeatureLike`.
@@ -799,6 +875,27 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             path: task_command_path(task.group(), &task.kind()),
         };
         let host = Host::of(&self.loader.env).map_err(|e| EvalError::UnknownError(anyhow!(e)))?;
+        let internal = task_index >= self.tasks().len() - self.internal_task_count();
+        if internal {
+            // An internal task's own screen is all it shows, whatever the
+            // `Console` feature's config says, or whether it can be read;
+            // but what a link to a file opens is the user's, as for any task.
+            let editor = (self.loader.env.config_editor)();
+            match self
+                .features()
+                .into_iter()
+                .find(|f| f.name() == CONSOLE_FEATURE)
+            {
+                Some(feature) => {
+                    console_value::link_format_only(&args_builder(feature, self.heap()), editor)
+                }
+                None => crate::out::set_unconfigured_link_format(editor),
+            }
+            let console =
+                Console::silent(identity, host).with_palette(&self.loader.env.theme.get());
+            diag::set_verbose(console.verbosity());
+            return Ok(Arc::new(console));
+        }
         let console = match self
             .features()
             .into_iter()
@@ -917,6 +1014,57 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 })?;
         }
 
+        Ok(())
+    }
+
+    /// Drop the hooks registered around the task so far (`ctx.hooks`, from
+    /// config files and features), so phase 4 runs only those the task body
+    /// registers itself. For an internal task (the TUI): a repository's
+    /// hooks are for the tasks it runs, which run them in their own
+    /// processes.
+    pub fn drop_task_hooks(&self) {
+        self.hooks_value
+            .downcast_ref::<TaskHooks>()
+            .expect("hooks_value is a TaskHooks")
+            .clear();
+    }
+
+    /// Record the task `task_index` as stopped before it started, as a stop
+    /// would end it (ended, cancelled, exit 130), without running anything of
+    /// it: no hook, no body, no Bazel. For a bridged run whose TUI was
+    /// gone before it began, so nothing would watch it. Nothing for a task
+    /// that keeps no history.
+    pub fn record_unstarted(
+        &mut self,
+        task_index: usize,
+        task_name: String,
+        task_id: Option<String>,
+    ) -> Result<(), EvalError> {
+        let task = *self.tasks().get(task_index).ok_or_else(|| {
+            EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
+        })?;
+        if !task.keep_history() {
+            return Ok(());
+        }
+        let env = &self.loader.env;
+        env.history.begin_task(
+            &task_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            HistoryTaskStart {
+                name: task_name,
+                kind: task.kind(),
+                group: task.group().clone(),
+                cli_version: env.cli_version.clone(),
+                workspace: Some(env.bazel_root_dir.clone()),
+                git_root: env.git_root_dir.clone(),
+            },
+        );
+        env.history.end_task(
+            std::time::Duration::ZERO,
+            Some(130),
+            String::new(),
+            String::new(),
+            true,
+        );
         Ok(())
     }
 
@@ -1172,7 +1320,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 
         // How long the task ran, for its record and its closing line alike:
         // to here, its post-task hooks and defers in, but for the time a
-        // screen waited for its reader (the Dashboard's finished screen).
+        // screen waited for its reader (a finished screen held until left).
         // Reads the phases off the heap-allocated TaskInfo too, any phase
         // still active when `_impl` returned closed so the breakdown is whole.
         let (elapsed, phases) = {
@@ -1257,6 +1405,19 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .env
             .history
             .set_command_line(argv, secret_flags, value_shorts);
+    }
+
+    /// The task's secret values, its secret flags' and its typed
+    /// variables', once its command line and how it was typed are set
+    /// ([`History::secret_values`](crate::engine::history::History::secret_values)).
+    pub fn task_secret_values(&self) -> Vec<String> {
+        self.loader.env.history.secret_values()
+    }
+
+    /// How the task was typed with variables, for its history record
+    /// ([`History::set_typed`](crate::engine::history::History::set_typed)).
+    pub fn set_task_typed(&self, typed: crate::engine::task_record::TypedLine) {
+        self.loader.env.history.set_typed(typed);
     }
 
     pub fn finish(self) -> FinishedEval {
@@ -1665,8 +1826,8 @@ fn display_width(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        ModuleEnv, MultiPhaseEval, TimingMode, display_width, format_duration,
-        render_phase_breakdown, render_timing_segment, task_label_for,
+        AXL_BUILTIN_MODULE_NAME, ModuleEnv, MultiPhaseEval, TimingMode, display_width,
+        format_duration, render_phase_breakdown, render_timing_segment, task_label_for,
     };
     use crate::engine::arguments::Arguments;
     use crate::engine::passthrough;
@@ -2078,6 +2239,88 @@ def config(ctx):
             Ok(())
         })
         .unwrap();
+    }
+
+    /// Phase 1 leaves the builtin module's internal task files unloaded when
+    /// told to, nothing of them evaluated (not even a load that would
+    /// fail), and loads them by default; a repository's own `private/task/`
+    /// file is no internal one and always loads.
+    #[test]
+    fn internal_task_files_load_only_when_wanted() {
+        let builtin = tempfile::tempdir().unwrap();
+        let task = "def _impl(ctx):\n    pass\n\nt = task(implementation = _impl, args = {})\n";
+        std::fs::create_dir_all(builtin.path().join("private/task")).unwrap();
+        std::fs::write(
+            builtin.path().join("private/task/t.axl"),
+            format!("load(\"./helper.axl\", \"HELPER\")\n{task}"),
+        )
+        .unwrap();
+        std::fs::write(
+            builtin.path().join("private/task/helper.axl"),
+            "HELPER = 1\n",
+        )
+        .unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("private/task")).unwrap();
+        std::fs::write(
+            proj.path().join("private/task/mine.axl"),
+            task.replace("t = task", "mine = task"),
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let mut aspect = Mod::new(
+            builtin.path().to_path_buf(),
+            AXL_BUILTIN_MODULE_NAME.to_string(),
+            builtin.path().to_path_buf(),
+        );
+        aspect.tasks.insert(
+            builtin.path().join("private/task/t.axl"),
+            ("private/task/t.axl".to_string(), vec!["t".to_string()]),
+        );
+        let modules = vec![aspect];
+        let mut root_mod = Mod::new(
+            proj.path().to_path_buf(),
+            "_root".to_string(),
+            proj.path().to_path_buf(),
+        );
+        root_mod.tasks.insert(
+            proj.path().join("private/task/mine.axl"),
+            (
+                "private/task/mine.axl".to_string(),
+                vec!["mine".to_string()],
+            ),
+        );
+        for load in [false, true] {
+            // Broken unless left out: what it loads is gone.
+            if !load {
+                std::fs::remove_file(builtin.path().join("private/task/helper.axl")).ok();
+            } else {
+                std::fs::write(
+                    builtin.path().join("private/task/helper.axl"),
+                    "HELPER = 1\n",
+                )
+                .unwrap();
+            }
+            ModuleEnv::with(|env| -> anyhow::Result<()> {
+                let loader = Loader::new(
+                    "test".to_string(),
+                    proj.path().to_path_buf(),
+                    proj.path().to_path_buf(),
+                    None,
+                    &modules,
+                );
+                let mut mpe = MultiPhaseEval::new(env, &loader);
+                mpe.load_internal_tasks(load);
+                let failures = mpe.eval(&[], &root_mod, &modules);
+                assert!(failures.is_empty(), "load {load}: {:?}", failures.files);
+                assert_eq!(mpe.internal_task_count(), usize::from(load), "load {load}");
+                assert_eq!(mpe.tasks().len(), 1 + usize::from(load), "load {load}");
+                Ok(())
+            })
+            .unwrap();
+        }
     }
 
     /// Runs a project config that loads `GREETING` through `facade.axl` and

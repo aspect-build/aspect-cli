@@ -418,20 +418,26 @@ and `catch` never swallows it. A second Ctrl+C ends everything at once.
 
 The whole vocabulary is eight names: `ctx.cancellation.root`,
 `ctx.cancellation.new()` (a token nothing cancels but you), `tok.child()`,
-`tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, `cancellation =
-tok` on `command(...).spawn()` / `.status()` and `ctx.bazel.build/test`, and
-`ctx.cancellation.exit_code`: the code a task that ends on its own terms
-after the root was cancelled returns to end as the default would, by the
-first signal's kind: 143 when that was SIGTERM or a hangup, 130 otherwise
+`tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, `cancellation = tok`
+on `command(...).spawn()` / `.status()` and `ctx.bazel.build`, `test`, `run`
+and `runs`, and `ctx.cancellation.exit_code`: the code a task that ends on its
+own terms after the root was cancelled returns to end as the default would, by
+the first signal's kind: 143 when that was SIGTERM or a hangup, 130 otherwise
 (Ctrl+C, or `root.cancel()` with no signal), None while the root is not
-cancelled. Every
-`std.process.Child` and `bazel.Build` carries its own token as
-`handle.cancellation`, a `child()` of the one it was spawned under, so
+cancelled. Every `std.process.Child` and `bazel.Build` carries its own token
+as `handle.cancellation`, a `child()` of the one it was spawned under, so
 `handle.cancellation.cancel()` stops that one process the appropriate way.
 `interrupt()`, `terminate()` and `kill()` send one signal with no escalation.
 A process spawned after the root was cancelled (cleanup in a hook or defer) is
 bound to a token of its own, so cleanup is never cancelled by the cancel it
-cleans up after.
+cleans up after; so are the Bazel clients the runtime starts for a cleanup
+step (`ctx.bazel.query`, `info`, `shutdown`, the version probe). A Bazel
+build is the exception: with no `cancellation =` and the root cancelled
+already, `ctx.bazel.build`, `ctx.bazel.test`, `ctx.bazel.run` and
+`ctx.bazel.runs` start no client and fail as the stop (so a Ctrl+C just
+before a build never leaves one running uncancelled); a cleanup build after
+a stop passes `cancellation = ctx.cancellation.new()`, and its server probe
+and aspects are bound to that token too.
 
 ```python
 # A library takes a token as a plain argument.
@@ -460,11 +466,14 @@ for _tick in sleep_iter(100):
 
 Iterators never end on a cancel, so a loop stays yours to leave. Cleanup that
 must wait on something after a cancel belongs in a post-task hook or a
-`ctx.defer`: blocking calls block normally there. A read of `ctx.std.io.stdin`
-is ended with the task, so a prompt nobody will answer does not hold a cancelled
-run. The BES sink library registers `ctx.defer(drain_bes_sinks, ctx, sinks)`, so
-even a task ended at the deadline gives an interrupted bazel's `BuildFinished`
-a bounded window to reach its backend.
+`ctx.defer`: blocking calls block normally there, within a bound. A task still
+running when the stop's grace ends is ended, and its hooks and defers get the
+exit window after it (4s); then every process still running is killed and the
+CLI exits, so a cleanup build there must fit. A read of `ctx.std.io.stdin` is
+ended with the task, so a prompt nobody will answer does not hold a cancelled
+run. The BES sink library registers `ctx.defer(drain_bes_sinks, ctx, sinks)`,
+so even a task ended at the deadline gives an interrupted bazel's
+`BuildFinished` a bounded window to reach its backend.
 
 A child's streams the task does not set are the runtime's. Stdin is
 `/dev/null`; stdout and stderr are piped through the CLI, copied to the
@@ -552,3 +561,38 @@ reports each command's `category`, the built-in commands under `builtins`,
 and each group under `groups` with its `description`, its `commands` and the
 `category` help lists it under (`null` for a nested group, which is not
 listed at the top level); `aspect describe deploy` selects one group.
+
+**§19 Where a task shows.** `task(display = ...)` says where the Aspect
+terminal UI (the TUI: a bare `aspect`, or `--tui`) shows a run of the task.
+Outside the TUI it changes nothing, but for `"terminal"` below.
+
+- `"pane"`, the default: the run's output goes into its block in the TUI's
+  pane. A run that starts a Bazel build moves to its run view at that
+  build, as every build does.
+- `"view"`: the run gets its run view from its start (Output, Failures,
+  Metrics, Details), and its block in the pane keeps only its recap: its
+  line and its first failures. For a task that draws a lot, or whose
+  results read best in the tabs.
+- `"terminal"`: the task needs the real terminal (it prompts, or runs an
+  interactive program). The TUI gives the terminal up, runs the task with
+  it, and takes it back once it ends; its block keeps only its end line.
+  Such a task ignores `--tui`, with a note (`ignored --tui: aspect run
+  needs the terminal`). `run`, `init`, `gc`, `auth login`,
+  `auth configure`, `setup tools-bazel-wrapper` and `axl add` are
+  declared so.
+
+Any other value fails at load, naming the three.
+
+```python
+deploy = task(
+    summary = "Ship the services",
+    display = "view",
+    implementation = _deploy_impl,
+)
+
+shell = task(
+    summary = "A shell with the toolchain on PATH",
+    display = "terminal",
+    implementation = _shell_impl,
+)
+```

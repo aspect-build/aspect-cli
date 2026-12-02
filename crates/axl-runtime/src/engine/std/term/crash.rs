@@ -10,6 +10,9 @@
 //! belongs to the screen that published it, by generation, and only that
 //! screen's release or suspend withdraws it ([`CRASH_WRITER`]): a screen
 //! released after another was taken leaves the newer one's state in place.
+//! A screen moving to or from the alternate screen publishes its state
+//! again ([`crash_alternate`]). Fds 1 and 2 a program's lend captured are
+//! published the same way ([`LENT`]), for a crash while no screen is held.
 
 use std::marker::PhantomData;
 use std::os::fd::RawFd;
@@ -22,18 +25,22 @@ use nix::sys::termios::Termios;
 use super::capture::Order;
 use super::fd::writable;
 use super::replies::wheel_restore;
-use super::{HELD, LEAVE, LOCK_WAIT, lock_until, release};
+use super::{HELD, LOCK_WAIT, leave, lock_until, release};
 
 /// What a crash handler needs to give the terminal back, without allocating
 /// or locking: published while a screen is held. Its three descriptors are
 /// the process's own copies, kept at the same numbers across takes and
 /// never closed ([`CRASH_WRITER`]), so a handler still reading an older state
 /// writes to open descriptors.
+#[derive(Clone)]
 pub(super) struct CrashState {
     tty: RawFd,
     termios: libc::termios,
     stdout: RawFd,
     stderr: RawFd,
+    /// Whether the screen is on the alternate screen, which the restore
+    /// leaves; a screen drawn inline never entered it.
+    alternate: bool,
     /// `output: <output.ansi>\n`, written to stderr after the restore: the
     /// screen's dump cannot be made from a signal handler.
     note: [u8; CRASH_NOTE],
@@ -123,37 +130,31 @@ struct CrashWriter {
     /// the first take and renewed by each later one at the same numbers, so
     /// the process keeps three copies however often a screen is taken.
     fds: Option<[RawFd; 3]>,
-    /// The generation of the screen whose state is published, if any.
+    /// The generation of the screen whose state is published, and a copy
+    /// of that state, to publish again changed ([`crash_alternate`]).
     generation: Option<u64>,
+    published: Option<CrashState>,
 }
 
 static CRASH_WRITER: Mutex<CrashWriter> = Mutex::new(CrashWriter {
     fds: None,
     generation: None,
+    published: None,
 });
 
 /// Set aside what [`restore_terminal_after_crash`] needs while a screen is
 /// held: copies of the terminal and of the process's real stdout and
-/// stderr, the terminal's modes from before the take, and the crash note,
-/// published whole for the screen of `generation`.
+/// stderr, the terminal's modes from before the take, whether it is on the
+/// alternate screen (`alternate`), and the crash note, published whole for
+/// the screen of `generation`.
 pub(super) fn remember_for_crash(
     generation: u64,
     tty: RawFd,
     termios: &Termios,
     stdout: RawFd,
     stderr: RawFd,
+    alternate: bool,
 ) {
-    // SAFETY: plain descriptor duplicates; -1 on failure, which the
-    // handler's calls then fail on harmlessly. `dup2` onto a kept number
-    // clears close-on-exec, so it is set again.
-    let keep = |fd: RawFd| unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
-    let renew = |at: RawFd, fd: RawFd| unsafe {
-        if at < 0 || libc::dup2(fd, at) < 0 {
-            return keep(fd);
-        }
-        libc::fcntl(at, libc::F_SETFD, libc::FD_CLOEXEC);
-        at
-    };
     let mut writer = CRASH_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
     let fds = match writer.fds {
         None => [keep(tty), keep(stdout), keep(stderr)],
@@ -162,14 +163,128 @@ pub(super) fn remember_for_crash(
     writer.fds = Some(fds);
     writer.generation = Some(generation);
     let (note, note_len) = crash_note();
-    CRASH.replace(Some(Box::new(CrashState {
+    let state = CrashState {
         tty: fds[0],
         termios: termios.clone().into(),
         stdout: fds[1],
         stderr: fds[2],
+        alternate,
         note,
         note_len,
-    })));
+    };
+    writer.published = Some(state.clone());
+    CRASH.replace(Some(Box::new(state)));
+}
+
+/// Note that the screen of `generation` moved to the alternate screen
+/// (`on`) or back to the main one, for a crash's restore: its state
+/// published again, changed. Nothing where another's state is published,
+/// or none.
+pub(super) fn crash_alternate(generation: u64, on: bool) {
+    let Some(mut writer) = lock_until(&CRASH_WRITER, Instant::now() + LOCK_WAIT) else {
+        return;
+    };
+    if writer.generation != Some(generation) {
+        return;
+    }
+    if let Some(state) = writer.published.as_mut() {
+        state.alternate = on;
+        CRASH.replace(Some(Box::new(state.clone())));
+    }
+}
+
+/// A copy of `fd` of the crash state's own, above the standard streams; -1
+/// on failure, which a handler's calls then fail on harmlessly.
+fn keep(fd: RawFd) -> RawFd {
+    // SAFETY: a plain descriptor duplicate.
+    unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) }
+}
+
+/// `fd` copied onto `at`, a number [`keep`] gave before, so a handler still
+/// reading an older state never writes to a closed descriptor; a new copy
+/// where there is none yet. `dup2` clears close-on-exec, so it is set again.
+///
+/// Where `dup3` takes `O_CLOEXEC` (Linux) both are one call. Elsewhere,
+/// between the two, `at` is inheritable: a process another thread spawns
+/// in that window (microseconds, at a take or a lend) keeps a copy of the
+/// terminal open. A fresh close-on-exec copy swapped in would close that
+/// window but leave the old number to close under a handler that read it,
+/// or open for the life of the process at each take; macOS has no `dup3`
+/// to do both at once. The copy is the terminal the child shares already.
+fn renew(at: RawFd, fd: RawFd) -> RawFd {
+    if at < 0 {
+        return keep(fd);
+    }
+    // SAFETY: plain calls on descriptors the crash state owns.
+    unsafe {
+        // Copied and closed on exec at once, where the system can.
+        #[cfg(target_os = "linux")]
+        {
+            if libc::dup3(fd, at, libc::O_CLOEXEC) < 0 {
+                return keep(fd);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if libc::dup2(fd, at) < 0 {
+                return keep(fd);
+            }
+            libc::fcntl(at, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        at
+    }
+}
+
+/// Fds 1 and 2 as a lend found them ([`super::quiet_while_lent`]), for a
+/// crash while a program has the terminal and no screen is held: each a
+/// copy of the process's own (-1 for one the lend left as it was),
+/// published whole as [`CRASH`] is.
+struct LentFds([RawFd; 2]);
+
+static LENT: SignalSafeSlot<LentFds> = SignalSafeSlot::new();
+
+/// The numbers of [`LENT`]'s copies, kept across lends, as
+/// [`CrashWriter::fds`] are: [`LENT`] changes only under this lock.
+static LENT_WRITER: Mutex<[RawFd; 2]> = Mutex::new([-1, -1]);
+
+/// Set aside fds 1 and 2 as a lend found them (`saved`, None for one it
+/// left as it was), for a crash before the lend ends to put back.
+pub(super) fn remember_lent(saved: [Option<RawFd>; 2]) {
+    let mut kept = LENT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut fds = [-1; 2];
+    for (i, fd) in saved.into_iter().enumerate() {
+        if let Some(fd) = fd {
+            kept[i] = renew(kept[i], fd);
+            fds[i] = kept[i];
+        }
+    }
+    LENT.replace(Some(Box::new(LentFds(fds))));
+}
+
+/// The lend over: a crash leaves fds 1 and 2 as they are. The lock is
+/// waited on for [`LOCK_WAIT`] at most, as [`forget_for_crash`]'s is; a
+/// state not withdrawn then stays, and a later crash puts back fds already
+/// back.
+pub(super) fn forget_lent() {
+    let Some(_kept) = lock_until(&LENT_WRITER, Instant::now() + LOCK_WAIT) else {
+        return;
+    };
+    LENT.replace(None);
+}
+
+/// Fds 1 and 2 back on what a lend found them on, where one has them
+/// captured ([`remember_lent`]), so a crash's report reaches the terminal
+/// rather than the capture's pipe, which no one reads after.
+/// Async-signal-safe: atomics and `dup2`.
+pub(super) fn lent_descriptors_back() {
+    LENT.with(|l| {
+        for (fd, target) in l.0.into_iter().zip([1, 2]) {
+            if fd >= 0 {
+                // SAFETY: a descriptor the lend's slot keeps open.
+                unsafe { libc::dup2(fd, target) };
+            }
+        }
+    });
 }
 
 /// Withdraw the crash state if the screen of `generation` published it: that
@@ -184,6 +299,7 @@ pub(super) fn forget_for_crash(generation: u64) {
     };
     if writer.generation == Some(generation) {
         writer.generation = None;
+        writer.published = None;
         CRASH.replace(None);
     }
 }
@@ -213,9 +329,14 @@ unsafe fn write_if_ready(fd: RawFd, bytes: &[u8]) {
 }
 
 /// For a crash handler: give back the terminal a held screen has, so the
-/// crash report reaches it and the shell is usable after. Async-signal-safe:
-/// only atomics, `tcsetattr`, `select`, the clock, the errno read, `write`
-/// and `dup2` on descriptors set aside when the screen was taken. What was
+/// crash report reaches it and the shell is usable after: its modes, and
+/// the alternate screen left only where the screen is on it; with none
+/// held, fds 1 and 2 a lend captured put back ([`lent_descriptors_back`])
+/// and the interrupts a release left off on again
+/// ([`interrupts_on_after_crash`]). Async-signal-safe: only atomics,
+/// `tcsetattr`, `select`, the clock, the errno read, `write` and `dup2` on
+/// descriptors set aside when the screen was taken or the terminal lent
+/// (and, for the interrupts, `/dev/tty` opened and closed). What was
 /// captured is not replayed. Also [`release_all`](super::release_all)'s
 /// fallback when a release is stuck writing to a terminal that takes
 /// nothing: each write waits a moment at most for the terminal to be ready
@@ -224,18 +345,61 @@ unsafe fn write_if_ready(fd: RawFd, bytes: &[u8]) {
 pub fn restore_terminal_after_crash() {
     // SAFETY: descriptors that are never closed, and a termios and note
     // that live in the state.
-    CRASH.with(|s| unsafe {
+    let restored = CRASH.with(|s| unsafe { restore(s) });
+    if restored.is_none() {
+        lent_descriptors_back();
+        interrupts_on_after_crash();
+    }
+}
+
+/// With no screen held, the terminal's interrupts on again where they were
+/// left off for a take that never came ([`super::INTERRUPTS_OFF`]), as the
+/// process's end otherwise puts them, so a crash does not leave the shell
+/// without Ctrl+C. Async-signal-safe: an atomic load, then `open`,
+/// `tcgetpgrp`, `tcgetattr`, `tcsetattr` and `close` of `/dev/tty`, from
+/// the foreground only (from the background, `tcsetattr` would stop the
+/// process).
+fn interrupts_on_after_crash() {
+    if !super::INTERRUPTS_OFF.load(Ordering::SeqCst) {
+        return;
+    }
+    // SAFETY: plain calls on a descriptor opened here and closed here.
+    unsafe {
+        let fd = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        if fd < 0 {
+            return;
+        }
+        let mut modes: libc::termios = std::mem::zeroed();
+        if libc::tcgetpgrp(fd) == libc::getpgrp() && libc::tcgetattr(fd, &mut modes) == 0 {
+            modes.c_lflag |= libc::ISIG;
+            libc::tcsetattr(fd, libc::TCSANOW, &modes);
+        }
+        libc::close(fd);
+    }
+}
+
+/// [`restore_terminal_after_crash`] from `s`.
+///
+/// # Safety
+///
+/// `s`'s descriptors are open or -1, as the crash state keeps them.
+unsafe fn restore(s: &CrashState) {
+    // SAFETY: plain calls on the descriptors the caller vouches for.
+    unsafe {
         libc::tcsetattr(s.tty, libc::TCSANOW, &s.termios);
-        write_if_ready(s.tty, LEAVE);
+        write_if_ready(s.tty, leave(s.alternate));
         write_if_ready(s.tty, wheel_restore());
         libc::dup2(s.stdout, 1);
         libc::dup2(s.stderr, 2);
         if s.note_len > 0 {
             write_if_ready(2, &s.note[..s.note_len]);
         }
-    });
+    }
 }
 
+/// Release a held screen, or put back fds 1 and 2 a lend captured, when a
+/// panic ends the process, before the report is written; installed at the
+/// first take or lend, once.
 pub(super) fn install_panic_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -244,10 +408,14 @@ pub(super) fn install_panic_hook() {
             // Only where a panic ends the process: an unwinding one may not
             // (a task's thread, a tokio task), and the build goes on. The
             // panicking thread may hold the lock, so it is tried once, not
-            // waited on.
+            // waited on. With no screen held, fds 1 and 2 a lend captured
+            // go back first, so the report reaches the terminal.
             if cfg!(panic = "abort") {
                 match lock_until(&HELD, Instant::now()) {
                     Some(held) => {
+                        if held.is_none() {
+                            lent_descriptors_back();
+                        }
                         let _ = release(held, true, None, &mut Order::none());
                     }
                     None => restore_terminal_after_crash(),
@@ -290,10 +458,10 @@ pub(super) mod tests {
         later
             .local_flags
             .toggle(nix::sys::termios::LocalFlags::ECHO);
-        remember_for_crash(1, tty, &termios, 1, 2);
+        remember_for_crash(1, tty, &termios, 1, 2, true);
         let (t, o, e, _) = published().unwrap();
         for generation in 2..=21 {
-            remember_for_crash(generation, tty, &later, 1, 2);
+            remember_for_crash(generation, tty, &later, 1, 2, true);
         }
         let later_lflag = libc::termios::from(later).c_lflag;
         assert_eq!(published(), Some((t, o, e, later_lflag)));
@@ -317,8 +485,8 @@ pub(super) mod tests {
             .local_flags
             .toggle(nix::sys::termios::LocalFlags::ECHO);
         let second_lflag = libc::termios::from(second.clone()).c_lflag;
-        remember_for_crash(101, tty, &first, 1, 2);
-        remember_for_crash(102, tty, &second, 1, 2);
+        remember_for_crash(101, tty, &first, 1, 2, true);
+        remember_for_crash(102, tty, &second, 1, 2, true);
         forget_for_crash(101);
         assert_eq!(published().map(|p| p.3), Some(second_lflag));
         forget_for_crash(102);
@@ -345,7 +513,7 @@ pub(super) mod tests {
             .open("/dev/tty")
             .unwrap();
         let termios = nix::sys::termios::tcgetattr(&tty).unwrap();
-        remember_for_crash(1, tty.as_raw_fd(), &termios, 1, 2);
+        remember_for_crash(1, tty.as_raw_fd(), &termios, 1, 2, true);
         restore_terminal_after_crash();
     }
 
@@ -397,7 +565,11 @@ pub(super) mod tests {
         let mut master = std::fs::File::from(pty.master);
         let mut got = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !got.windows(LEAVE.len()).any(|w| w == LEAVE) && Instant::now() < deadline {
+        while !got
+            .windows(super::super::LEAVE.len())
+            .any(|w| w == super::super::LEAVE)
+            && Instant::now() < deadline
+        {
             if !super::super::fd::pipe_readable(master.as_raw_fd(), Duration::from_millis(50)) {
                 continue;
             }
@@ -424,10 +596,61 @@ pub(super) mod tests {
         let status = status.unwrap_or_else(|| panic!("the child did not end within 10 s: {said}"));
         assert!(status.success(), "the child failed: {status}: {said}");
         assert!(
-            got.windows(LEAVE.len()).any(|w| w == LEAVE),
+            got.windows(super::super::LEAVE.len())
+                .any(|w| w == super::super::LEAVE),
             "the leave sequence never reached the terminal: {:?}",
             String::from_utf8_lossy(&got)
         );
+    }
+
+    /// A screen moving to or from the alternate screen publishes its state
+    /// again, changed; another screen's move leaves it as it is.
+    #[test]
+    fn a_move_to_the_main_screen_is_published_again() {
+        let _one = CRASH_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let pty = private_pty();
+        let tty = pty.slave.as_raw_fd();
+        let termios = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
+        let alternate = || CRASH.with(|s| s.alternate);
+        remember_for_crash(201, tty, &termios, 1, 2, true);
+        crash_alternate(201, false);
+        assert_eq!(alternate(), Some(false));
+        crash_alternate(200, true);
+        assert_eq!(alternate(), Some(false), "another screen's move");
+        forget_for_crash(201);
+        crash_alternate(201, true);
+        assert_eq!(alternate(), None, "withdrawn: nothing published");
+    }
+
+    /// A crash's restore leaves the alternate screen only for a screen on
+    /// it: one drawn inline never entered it, and leaving it would show
+    /// whatever the terminal kept there.
+    #[test]
+    fn a_crash_leaves_the_alternate_screen_only_from_it() {
+        use std::io::Read;
+        for alternate in [false, true] {
+            let pty = private_pty();
+            let tty = pty.slave.as_raw_fd();
+            let termios = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
+            let state = CrashState {
+                tty,
+                termios: termios.into(),
+                stdout: -1,
+                stderr: -1,
+                alternate,
+                note: [0; CRASH_NOTE],
+                note_len: 0,
+            };
+            // SAFETY: the pty's slave, open; -1 for the standard streams,
+            // which `dup2` refuses.
+            unsafe { restore(&state) };
+            let mut master = std::fs::File::from(pty.master);
+            let mut got = vec![0u8; 4096];
+            let n = master.read(&mut got).unwrap();
+            let got = String::from_utf8_lossy(&got[..n]);
+            assert!(got.contains("\x1b[?25h"), "{got:?}");
+            assert_eq!(got.contains("\x1b[?1049l"), alternate, "{got:?}");
+        }
     }
 
     /// What the stress test publishes: one generation in every word, so a

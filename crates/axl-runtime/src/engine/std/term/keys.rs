@@ -338,7 +338,7 @@ fn parse_key(bytes: &[u8]) -> (Option<String>, usize) {
             ..,
         ] => (Some(format!("shift-{}", arrow(*d))), 6),
         // Alt (Option) with an arrow: xterm's `ESC [ 1 ; 3 <dir>`, and an ESC
-        // before the arrow where Option is Meta (the macOS Terminal).
+        // before the arrow where Option is Meta (Terminal.app).
         [
             ESC,
             b'[',
@@ -350,6 +350,19 @@ fn parse_key(bytes: &[u8]) -> (Option<String>, usize) {
         ] => (Some(format!("alt-{}", arrow(*d))), 6),
         [ESC, ESC, b'[' | b'O', d @ (b'A' | b'B' | b'C' | b'D'), ..] => {
             (Some(format!("alt-{}", arrow(*d))), 4)
+        }
+        // Ctrl with ← or →, a word at a time at a prompt; with ↑ or ↓ it is
+        // skipped below.
+        [ESC, b'[', b'1', b';', b'5', d @ (b'C' | b'D'), ..] => {
+            (Some(format!("ctrl-{}", arrow(*d))), 6)
+        }
+        // Ctrl with Home or End: xterm's `ESC [ 1 ; 5 H` and `F`, rxvt's
+        // `ESC [ 7 ^` and `ESC [ 8 ^`.
+        [ESC, b'[', b'1', b';', b'5', e @ (b'H' | b'F'), ..] => {
+            named(if *e == b'H' { "ctrl-home" } else { "ctrl-end" }, 6)
+        }
+        [ESC, b'[', e @ (b'7' | b'8'), b'^', ..] => {
+            named(if *e == b'7' { "ctrl-home" } else { "ctrl-end" }, 4)
         }
         // Shift+arrows as other terminals send them: older xterm's
         // `ESC [ 2 <dir>` and `ESC O 2 <dir>`, rxvt's `ESC [ a`…`d`.
@@ -366,6 +379,14 @@ fn parse_key(bytes: &[u8]) -> (Option<String>, usize) {
         [ESC, b'[', b'4' | b'8', b'~', ..] => named("end", 4),
         [ESC, b'[', b'5', b'~', ..] => named("pageup", 4),
         [ESC, b'[', b'6', b'~', ..] => named("pagedown", 4),
+        // Shift with Page Up or Down (`ESC [ 5 ; 2 ~`): Ghostty sends it for
+        // Shift+Fn+↑↓ on a Mac, where Terminal.app sends Page Up or Down
+        // alone (`ESC [ 5 ~`), keeping Fn+↑↓ for its own scrollback; the
+        // same page either way.
+        [ESC, b'[', p @ (b'5' | b'6'), b';', b'2', b'~', ..] => {
+            named(if *p == b'5' { "pageup" } else { "pagedown" }, 6)
+        }
+        [ESC, b'[', b'3', b'~', ..] => named("delete", 4),
         // A mouse report (`mouse(True)`): SGR's `ESC [ < b ; x ; y M` (or
         // `m`, a release), or the legacy `ESC [ M` and three bytes, each
         // offset by 32, from a terminal without SGR ([`mouse_key`]).
@@ -547,6 +568,10 @@ mod tests {
             "Ctrl+\\ with interrupts off"
         );
         assert_eq!(k(b"\x1b[1~"), (Some("home".into()), 4), "tmux");
+        assert_eq!(k(b"\x1b[1;5H"), (Some("ctrl-home".into()), 6));
+        assert_eq!(k(b"\x1b[1;5F"), (Some("ctrl-end".into()), 6));
+        assert_eq!(k(b"\x1b[7^"), (Some("ctrl-home".into()), 4), "rxvt");
+        assert_eq!(k(b"\x1b[8^"), (Some("ctrl-end".into()), 4), "rxvt");
         assert_eq!(k(b"\x1b[4~"), (Some("end".into()), 4), "tmux");
         assert_eq!(k(b"\x1b[8~"), (Some("end".into()), 4), "rxvt");
         assert_eq!(k(b"\x1b[1;2Bx"), (Some("shift-down".into()), 6));
@@ -557,10 +582,24 @@ mod tests {
             "Option as Meta"
         );
         assert_eq!(k(b"\x1b[5~"), (Some("pageup".into()), 4), "Fn+up on a Mac");
+        assert_eq!(
+            k(b"\x1b[5;2~x"),
+            (Some("pageup".into()), 6),
+            "Shift+Fn+up in Ghostty"
+        );
+        assert_eq!(k(b"\x1b[6;2~"), (Some("pagedown".into()), 6));
         assert_eq!(k(b"\x1b[Z"), (Some("shift-tab".into()), 3), "Shift+Tab");
+        assert_eq!(k(b"\x1b[1;5D"), (Some("ctrl-left".into()), 6));
+        assert_eq!(
+            k(b"\x1b[1;5B"),
+            (None, 6),
+            "Ctrl+Down is no key of a screen"
+        );
+        assert_eq!(k(b"\x1b[3~x"), (Some("delete".into()), 4));
+        assert_eq!(k(b"\x1b\x7f"), (Some("alt-backspace".into()), 2));
         assert_eq!(k("é".as_bytes()), (Some("é".into()), 2));
         assert_eq!(
-            k(b"\x1b[1;5Cz"),
+            k(b"\x1b[1;6Cz"),
             (None, 6),
             "an unknown sequence is skipped whole"
         );

@@ -287,6 +287,26 @@ impl Arg {
         }
     }
 
+    /// The `--<long>` flag this arg is set by on the command line, for an
+    /// arg named `name`: its `long` override, else `name` in kebab case.
+    /// None for one the command line never sets as a flag (positional,
+    /// trailing, passthrough, custom, or `config_only`).
+    pub fn cli_long(&self, name: &str) -> Option<String> {
+        if !self.is_cli_exposed() {
+            return None;
+        }
+        match self {
+            Self::Positional { .. }
+            | Self::TrailingVarArgs { .. }
+            | Self::Passthrough { .. }
+            | Self::Custom { .. } => None,
+            _ => Some(
+                self.long_override()
+                    .map_or_else(|| name.replace('_', "-"), str::to_owned),
+            ),
+        }
+    }
+
     /// The `description = "…"` this arg was declared with, if any.
     pub fn description(&self) -> Option<&str> {
         match self {

@@ -26,7 +26,7 @@ use bazel::command::query as bazel_query;
 
 use std::sync::Arc;
 
-use super::runner::CancellableRunner;
+use super::runner::DefaultRunner;
 use crate::engine::cancellation::Signals;
 use crate::engine::children;
 
@@ -115,7 +115,7 @@ pub fn run(
     directory: Option<String>,
     announce: super::build::AnnounceSpawn,
 ) -> anyhow::Result<Query> {
-    let runner = CancellableRunner(signals);
+    let runner = DefaultRunner(signals);
     let mut cmd = bazel_query::command(&runner, expr, startup_flags, flags, directory);
     let out = temp_dir().join("query.bin");
     let _ = fs::remove_file(&out);
@@ -141,8 +141,9 @@ pub fn run(
         super::build::announce_spawn(announce, version.as_ref(), &cmd);
     }
 
-    // Bound to the root so a cancel reaches the client: large queries can
-    // run for many seconds, and the wait is a safe point.
+    // Bound to the default binding so a cancel reaches the client (large
+    // queries can run for many seconds, and the wait is a safe point) while a
+    // query a cleanup step runs after the stop still runs.
     let status = children::spawn_bazel(&mut cmd, signals)
         .with_context(|| "failed to spawn bazel")?
         .wait()?;

@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use axl_runtime::engine::task_record::{self, Git};
-use common::{aspect_cli, base_env};
+use common::base_env;
 
 const NAP: &str = r#"load("@std//time.axl", "sleep")
 
@@ -76,7 +76,7 @@ fn a_task_records_the_commit_branch_and_dirty_flag_it_ran_on() {
     let commit = git(root, &["rev-parse", "HEAD"]);
     std::fs::write(repo.join("MODULE.bazel"), "# changed\n").expect("change");
 
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .arg("nap")
         .current_dir(&repo)
         .env_clear()

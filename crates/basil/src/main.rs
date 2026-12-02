@@ -4,18 +4,22 @@
 //!
 //! Verbs:
 //!   - `info <key>...`  — prints `key: value` lines; supports `server_pid`,
-//!     `release`, `output_base`. The pid printed defaults to the basil
-//!     process's own pid; tests can override via `BASIL_SERVER_PID` so a
-//!     long-lived holder process stands in for the server whose open files
-//!     the `bazel` crate's streams ask about, for the whole test.
+//!     `release`, `output_base`, `install_base` (`BASIL_INSTALL_BASE`, else
+//!     one in the temp dir). The pid printed defaults to the basil process's
+//!     own pid; tests can override via `BASIL_SERVER_PID` so a long-lived
+//!     holder process stands in for the server whose open files the `bazel`
+//!     crate's streams ask about, for the whole test.
 //!   - `--version` — prints `bazel <release>`, from `BASIL_RELEASE` as `info`'s
 //!     `release` is; with any other argument beside it, fails as Bazel does.
+//!   - `query` - matches nothing: exits 0 with no output.
 //!   - `build` / `test` — finds `--build_event_binary_file <path>`, finds
 //!     `--scenario=<name>` somewhere in argv, and writes a sequence of
 //!     length-delimited `BuildEvent` protobufs into the BES path according
 //!     to the named scenario. Each "attempt" creates the file over, writes it
 //!     and closes it, as Bazel truncates and rewrites the file for each
-//!     attempt of a build it retries after a cache eviction.
+//!     attempt of a build it retries after a cache eviction. With
+//!     `BASIL_COMMAND_LINE` set, its `UnstructuredCommandLine` (its own
+//!     arguments) follows the start, as Bazel's does.
 //!
 //!     When `--execution_log_compact_file <path>` is also present, a scenario
 //!     with `execlog_entries` writes that many `ExecLogEntry` protobufs there, in
@@ -70,11 +74,11 @@ use std::time::{Duration, Instant};
 
 use axl_proto::build_event_stream::{
     ActionExecuted, BuildEvent, BuildEventId, BuildFinished, BuildStarted, File, NamedSetOfFiles,
-    TestResult, TestStatus, WorkspaceConfig,
+    TargetComplete, TargetConfigured, TestResult, TestStatus, TestSummary, WorkspaceConfig,
     build_event::Payload,
     build_event_id::{
-        ActionCompletedId, BuildFinishedId, BuildStartedId, Id, NamedSetOfFilesId, TestResultId,
-        WorkspaceConfigId,
+        ActionCompletedId, BuildFinishedId, BuildStartedId, Id, NamedSetOfFilesId,
+        TargetCompletedId, TargetConfiguredId, TestResultId, TestSummaryId, WorkspaceConfigId,
     },
     build_finished::ExitCode,
     file,
@@ -112,6 +116,8 @@ fn main() {
     match verb {
         "info" => run_info(&args),
         "build" | "test" => run_build(&args, verb),
+        // A query that matches nothing: empty streamed-proto output.
+        "query" => {}
         "__async_bep_tail_writer" => run_async_bep_tail_writer(&args),
         "" => {
             eprintln!("basil: no verb given");
@@ -169,7 +175,8 @@ fn run_info(args: &[String]) {
     // `BASIL_HOLD_INFO` names a file that, once a test creates it, makes info
     // hang as a Bazel client waiting on a server lock does: it creates
     // `<file>.held`, waits for a SIGINT and fails, as an interrupted client
-    // does.
+    // does; with `BASIL_HOLD_INFO_ANSWERS`, it answers after the SIGINT
+    // instead, as a client the signal reached as it finished.
     if let Some(hold) = env::var_os("BASIL_HOLD_INFO")
         && Path::new(&hold).exists()
     {
@@ -177,8 +184,10 @@ fn run_info(args: &[String]) {
         held.push(".held");
         fs::write(&held, b"").unwrap_or_else(|e| panic!("basil: writing {held:?}: {e}"));
         wait_for_interrupt(false);
-        eprintln!("Bazel caught interrupt signal; cancelling pending invocation.");
-        process::exit(1);
+        if env::var_os("BASIL_HOLD_INFO_ANSWERS").is_none() {
+            eprintln!("Bazel caught interrupt signal; cancelling pending invocation.");
+            process::exit(1);
+        }
     }
     // Honors BASIL_SERVER_PID so tests can pin the reported pid to a holder
     // process (e.g. `sleep 60`) that outlives basil's own short-lived info
@@ -296,6 +305,10 @@ fn run_build(args: &[String], verb: &str) {
         stamp_stderr_line(line);
         if std::mem::take(&mut drawn) {
             eprint!("\r\x1b[1A\x1b[K");
+        }
+        if *line == STDERR_KIND {
+            eprintln!("{}", stderr_kind());
+            continue;
         }
         match line.strip_prefix("stdout:") {
             Some(out) => {
@@ -550,6 +563,19 @@ struct Scenario {
     interrupt_before_last: bool,
 }
 
+/// A `stderr_lines` entry that writes what stderr is instead
+/// ([`stderr_kind`]).
+const STDERR_KIND: &str = "<stderr kind>";
+
+/// `stderr: a terminal of <cols>x<rows>`, or `stderr: not a terminal`: what
+/// the client was given to write its console to.
+fn stderr_kind() -> String {
+    match bazel::console::capture::window_size(2) {
+        Some(ws) => format!("stderr: a terminal of {}x{}", ws.ws_col, ws.ws_row),
+        None => "stderr: not a terminal".to_string(),
+    }
+}
+
 /// Whether `line` is one of bazel's progress lines: `[1 / 2] …` or a phase.
 fn is_progress(line: &str) -> bool {
     (line.starts_with('[') && line.contains(" / ") && line.contains(']'))
@@ -653,6 +679,14 @@ fn write_scenario(path: &str, scenario: &Scenario, handshake: Option<&str>) {
         let mut f = fs::File::create(path)
             .unwrap_or_else(|e| panic!("basil: creating BES path {path:?}: {e}"));
         for (i, ev) in events.iter().enumerate() {
+            // After its start, with `BASIL_COMMAND_LINE` set, its command
+            // line, as Bazel sends it: the arguments basil got, each as given.
+            if i == 1
+                && env::var_os("BASIL_COMMAND_LINE").is_some()
+                && matches!(events[0].payload, Some(Payload::Started(_)))
+            {
+                write_bep_event(&mut f, &unstructured_command_line());
+            }
             // Holding back the last event of the last attempt is what keeps the
             // consumer's drain loop alive for the handshake.
             if let Some(file) = handshake {
@@ -883,6 +917,12 @@ fn scenario(name: &str) -> Scenario {
             ..Default::default()
         },
 
+        // What the client's stderr is, a terminal (and its size) or not.
+        "stderr_kind" => Scenario {
+            stderr_lines: &[STDERR_KIND],
+            ..Default::default()
+        },
+
         // `success` with console chatter on stderr, for the captured-output
         // pipeline: a warning, a repeated line and a credential to rewrite.
         "stderr_chatter" => Scenario {
@@ -1105,6 +1145,76 @@ fn scenario(name: &str) -> Scenario {
             ..scenario("action_and_test_logs")
         },
 
+        // `bazel test` of a test target that fails to build: configured as
+        // a test, it completes without success and its summary is
+        // `FAILED_TO_BUILD`, as Bazel posts it; the build fails (exit 1).
+        "test_fails_to_build" => Scenario {
+            attempts: vec![vec![
+                BuildEvent {
+                    payload: Some(Payload::Started(BuildStarted {
+                        command: "test".to_string(),
+                        ..Default::default()
+                    })),
+                    ..build_started()
+                },
+                event(
+                    Id::TargetConfigured(TargetConfiguredId {
+                        label: "//pkg:unbuilt".to_string(),
+                        ..Default::default()
+                    }),
+                    Payload::Configured(TargetConfigured {
+                        target_kind: "sh_test rule".to_string(),
+                        ..Default::default()
+                    }),
+                ),
+                event(
+                    Id::TargetCompleted(TargetCompletedId {
+                        label: "//pkg:unbuilt".to_string(),
+                        ..Default::default()
+                    }),
+                    Payload::Completed(TargetComplete::default()),
+                ),
+                event(
+                    Id::TestSummary(TestSummaryId {
+                        label: "//pkg:unbuilt".to_string(),
+                        ..Default::default()
+                    }),
+                    Payload::TestSummary(TestSummary {
+                        overall_status: TestStatus::FailedToBuild as i32,
+                        ..Default::default()
+                    }),
+                ),
+                build_finished(1, true),
+            ]],
+            exit: ExitBehavior::Code(1),
+            ..Default::default()
+        },
+
+        // `//pkg:bin` failing by itself (a missing source file: a failed
+        // completion with a message and no root cause), and failing for
+        // `//pkg:broken`'s failed action (its root cause another target's
+        // action): one label failed in one build and blocked in another.
+        "bin_fails_itself" => Scenario {
+            attempts: vec![vec![
+                build_started(),
+                failed_target("//pkg:bin", "missing input file '//pkg:bin.src'", &[]),
+                build_finished(1, true),
+            ]],
+            exit: ExitBehavior::Code(1),
+            ..Default::default()
+        },
+        "bin_blocked_by_broken" => Scenario {
+            attempts: vec![vec![
+                build_started(),
+                action_with_logs("//pkg:broken", false, None, None),
+                failed_target("//pkg:broken", "", &["//pkg:broken"]),
+                failed_target("//pkg:bin", "", &["//pkg:broken"]),
+                build_finished(1, true),
+            ]],
+            exit: ExitBehavior::Code(1),
+            ..Default::default()
+        },
+
         "action_and_test_logs" => {
             let dir = SCRATCH
                 .get()
@@ -1174,6 +1284,23 @@ fn build_started() -> BuildEvent {
     }
 }
 
+/// `UnstructuredCommandLine`, the arguments basil was run with, as Bazel
+/// sends the command line it got.
+fn unstructured_command_line() -> BuildEvent {
+    use axl_proto::build_event_stream::UnstructuredCommandLine;
+    use axl_proto::build_event_stream::build_event_id::UnstructuredCommandLineId;
+    BuildEvent {
+        id: Some(BuildEventId {
+            id: Some(Id::UnstructuredCommandLine(UnstructuredCommandLineId {})),
+        }),
+        last_message: false,
+        payload: Some(Payload::UnstructuredCommandLine(UnstructuredCommandLine {
+            args: std::env::args().collect(),
+        })),
+        ..Default::default()
+    }
+}
+
 /// An `ActionExecuted` payload carried on an `action_completed` id — the
 /// shape that makes `type(event.payload)` and `event.kind` disagree.
 fn action_executed() -> BuildEvent {
@@ -1235,6 +1362,43 @@ fn action_with_logs(
     }
 }
 
+/// A failed `TargetCompleted` of `label`, saying `message` where it is not
+/// empty, its root causes the failed actions of `causes` (as Bazel names
+/// them: each action's label and primary output).
+fn failed_target(label: &str, message: &str, causes: &[&str]) -> BuildEvent {
+    BuildEvent {
+        children: causes
+            .iter()
+            .map(|c| BuildEventId {
+                id: Some(Id::ActionCompleted(ActionCompletedId {
+                    label: (*c).to_string(),
+                    primary_output: format!(
+                        "bazel-out/bin/{}.out",
+                        c.rsplit(':').next().unwrap_or("")
+                    ),
+                    ..Default::default()
+                })),
+            })
+            .collect(),
+        ..event(
+            Id::TargetCompleted(TargetCompletedId {
+                label: label.to_string(),
+                ..Default::default()
+            }),
+            Payload::Completed(TargetComplete {
+                success: false,
+                failure_detail: (!message.is_empty()).then(|| {
+                    axl_proto::failure_details::FailureDetail {
+                        message: message.to_string(),
+                        ..Default::default()
+                    }
+                }),
+                ..Default::default()
+            }),
+        )
+    }
+}
+
 /// One test attempt for `label`, with `log` as its only output.
 fn test_result_with_log(label: &str, status: TestStatus, log: File) -> BuildEvent {
     BuildEvent {
@@ -1256,6 +1420,16 @@ fn test_result_with_log(label: &str, status: TestStatus, log: File) -> BuildEven
             }],
             ..Default::default()
         })),
+        ..Default::default()
+    }
+}
+
+/// An event of `id` carrying `payload`.
+fn event(id: Id, payload: Payload) -> BuildEvent {
+    BuildEvent {
+        id: Some(BuildEventId { id: Some(id) }),
+        last_message: false,
+        payload: Some(payload),
         ..Default::default()
     }
 }

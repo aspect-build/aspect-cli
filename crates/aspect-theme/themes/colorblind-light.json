@@ -10,7 +10,9 @@
     "warning": { "rgb": "#a2387e", "256": 126, "16": "magenta" },
     "error": { "rgb": "#b84a00", "256": 130, "16": "red" },
     "link.hover": { "fg": "@text", "bold": true, "underline": true },
-    "selection": { "bg": { "rgb": "#e4e4e4", "256": 254 }, "16": { "reverse": true } },
+    "selection": { "bg": { "rgb": "#e4e4e4", "256": 253 }, "16": { "reverse": true } },
+    "chosen": { "bg": { "rgb": "#d4e2f7", "256": 153 }, "16": { "reverse": true } },
+    "cursor": { "bg": { "rgb": "#a3abb7", "256": 248 }, "16": { "reverse": true } },
     "tip.important": { "fg": "@text", "bold": true, "underline": true }
   }
 }

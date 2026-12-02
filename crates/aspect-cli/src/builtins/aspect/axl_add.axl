@@ -348,6 +348,7 @@ add = task(
     group = ["axl"],
     summary = "Add an AXL dependency to MODULE.aspect",
     implementation = _impl,
+    display = "terminal",
     args = {
         "dep_spec": args.positional(),
         "name": args.string(),

@@ -1,0 +1,1667 @@
+//! The bridge: how a child aspect-cli reports to the TUI, the full screen
+//! that started it (`std.process.Command.bridge()`), on a descriptor of its
+//! own, never on its stdout.
+//!
+//! The parent makes a pipe, puts its write end on the child's fd [`FD`] and
+//! names it in [`VAR`] (`{"pid": <parent>, "fd": 3, "cols": C, "rows": R}`).
+//! The child (`main`, before any thread exists) takes the variable out of
+//! its environment and judges it ([`judge`]): heeded only when `pid` is its
+//! parent and the descriptor is open. Accepted ([`accept`]), the descriptor
+//! is closed on exec, so nothing the child runs inherits it, and the CLI's
+//! own output (its lines, `print()`, diagnostics, the AXL streams, its
+//! children's output passed on) goes into a feed ([`route`]) rather than to
+//! fds 1 and 2, still copied to the run's output files. The task's AXL sees
+//! the bridge as `ctx.std.bridge` ([`Bridge`]): `send()` writes a message,
+//! one JSON object a line, to the descriptor, and to `ui.jsonl` in the
+//! run's history entry (the owner's alone), both redacted of the run's
+//! secrets as its output files are (the runtime's one set,
+//! [`crate::out::secrets`], which the CLI notes as it starts, a run that
+//! keeps no history included), so what the TUI shows live is what it shows
+//! reopened; `cli_lines()` drains the feed and
+//! `cli_dropped()` counts what it let go. What is sent before the history
+//! entry is known (a `view` as the task starts) is held and written to
+//! `ui.jsonl` first once it is. `ui.jsonl` keeps at most [`MAX_UI_LOG`]
+//! bytes: past them a `{"t": "cut", "max_bytes": N}` line ends it, but for
+//! the `exit` after it, so its head always survives. What is held before
+//! the entry is known is at most [`MAX_EARLY_UI`] bytes: past them the
+//! same `cut` line (`max_bytes` that cap) follows what was held.
+//!
+//! No part of a secret survives a cut: a CLI line cut to fit a message is
+//! redacted whole before the cut, the feed's lines are drained with the
+//! task's secrets, so one the feed cut ends short of a secret it split
+//! ([`Feed::drain_with`]), and `redact()` lets `feature/bridge.axl` redact
+//! a line before it cuts one. At the process's end [`finish`] sends what is
+//! left of the feed (`{"t": "cli", "lines": ...}`, split to stay under
+//! [`MAX_MESSAGE_BYTES`] each) and then `{"t": "exit", "code": N,
+//! "cancelled": B, "closing_line_printed": C}`.
+//!
+//! Writes are whole lines under one process-wide lock, and block while the
+//! pipe is full: a slow parent pauses the child, never kills it. Once the
+//! reader is gone a write's `EPIPE` is ignored, and nothing more is sent.
+
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::{FromRawFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use allocative::Allocative;
+use bazel::console::feed::{Feed, Source};
+use derive_more::Display;
+use starlark::StarlarkResultExt;
+use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
+use starlark::starlark_module;
+use starlark::starlark_simple_value;
+use starlark::values::none::{NoneOr, NoneType};
+use starlark::values::{
+    self, Heap, NoSerialize, ProvidesStaticType, Value, ValueLike, starlark_value,
+};
+
+/// The variable a bridged child is told its bridge by.
+pub const VAR: &str = "ASPECT_BRIDGE";
+
+/// The descriptor the bridge's write end is on in the child.
+pub const FD: RawFd = 3;
+
+/// The file in a run's history entry that keeps every message it sent.
+pub const UI_LOG: &str = "ui.jsonl";
+
+/// What [`VAR`] says: who started this process, where to write, and the
+/// size of the screen it shows this run in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offer {
+    pub pid: i32,
+    pub fd: RawFd,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// [`VAR`]'s value for a child of `pid`, the bridge on [`FD`], a screen of
+/// `cols` by `rows`, and `dir` its run folder ([`make_run_dir`]).
+pub fn offer_value(pid: u32, cols: u16, rows: u16, dir: Option<&Path>) -> String {
+    let mut offer = serde_json::json!({"pid": pid, "fd": FD, "cols": cols, "rows": rows});
+    if let Some(dir) = dir.and_then(Path::to_str) {
+        offer["dir"] = dir.into();
+    }
+    offer.to_string()
+}
+
+/// What every run folder's name starts with ([`make_run_dir`]), which
+/// `aspect gc` sweeps once stale.
+pub const RUN_DIR_PREFIX: &str = "aspect-tui-";
+
+/// A run folder for a bridged child this process is about to start: a
+/// private folder in the temp dir (`aspect-tui-<random>`, the owner's
+/// alone), named in the child's offer, where a run that keeps no history
+/// writes what this process follows (its builds' events: [`run_dir`]).
+/// The parent removes it once it has read the run. None where none could
+/// be made: such a run's builds are then not followed.
+pub fn make_run_dir() -> Option<PathBuf> {
+    crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), RUN_DIR_PREFIX).ok()
+}
+
+/// The run folder [`VAR`]'s `value` names, when it is one this process may
+/// write: an absolute path to a folder named as [`make_run_dir`] names
+/// them, no symbolic link, owned by this process's user and closed to
+/// everyone else. Read once the offer is accepted ([`set_run_dir`]).
+pub fn run_dir_of(value: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let json: serde_json::Value = serde_json::from_str(value).ok()?;
+    let dir = PathBuf::from(json.get("dir")?.as_str()?);
+    let named = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(RUN_DIR_PREFIX));
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    // SAFETY: getuid only reads this process's user.
+    let uid = unsafe { libc::getuid() };
+    (dir.is_absolute() && named && meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+        .then_some(dir)
+}
+
+/// The run folder of this bridged child ([`run_dir_of`]).
+static RUN_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Note this bridged child's run folder. Once.
+pub fn set_run_dir(dir: PathBuf) {
+    let _ = RUN_DIR.set(dir);
+}
+
+/// The run folder this bridged child was given, if any.
+pub fn run_dir() -> Option<&'static Path> {
+    RUN_DIR.get().map(PathBuf::as_path)
+}
+
+/// [`VAR`]'s value as an [`Offer`], when it is the JSON object it should
+/// be: `pid` above 1, `fd` exactly [`FD`] (never a standard stream), `cols`
+/// and `rows` above 0.
+pub fn parse(value: &str) -> Option<Offer> {
+    let json: serde_json::Value = serde_json::from_str(value).ok()?;
+    let int = |key: &str| json.get(key)?.as_i64();
+    let offer = Offer {
+        pid: i32::try_from(int("pid")?).ok().filter(|&p| p > 1)?,
+        fd: i32::try_from(int("fd")?).ok().filter(|&fd| fd == FD)?,
+        cols: u16::try_from(int("cols")?).ok().filter(|&c| c > 0)?,
+        rows: u16::try_from(int("rows")?).ok().filter(|&r| r > 0)?,
+    };
+    Some(offer)
+}
+
+/// What a process does with the bridge it was offered ([`judge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Its parent offered it, on a descriptor that is open: a bridged child.
+    Accepted(Offer),
+    /// The offer names a process that is not its parent and is gone: the
+    /// TUI that started it went before it began, so it runs nothing.
+    ParentGone,
+    /// No offer, or none to heed: an ordinary run.
+    Plain,
+}
+
+/// Judge [`VAR`]'s `value`, for a process whose parent is `parent`:
+/// accepted when it parses, names `parent`, and its descriptor is open
+/// (`fd_open`); when it names another process that is `gone`, the run's
+/// the TUI went before it began; else it is not heeded.
+pub fn judge(
+    value: Option<&str>,
+    parent: i32,
+    fd_open: impl Fn(RawFd) -> bool,
+    gone: impl Fn(i32) -> bool,
+) -> Verdict {
+    let Some(offer) = value.and_then(parse) else {
+        return Verdict::Plain;
+    };
+    if offer.pid == parent && fd_open(offer.fd) {
+        return Verdict::Accepted(offer);
+    }
+    if offer.pid != parent && gone(offer.pid) {
+        Verdict::ParentGone
+    } else {
+        Verdict::Plain
+    }
+}
+
+/// Whether `fd` is an open descriptor of this process.
+pub fn fd_open(fd: RawFd) -> bool {
+    // SAFETY: F_GETFD only reads the descriptor's flags.
+    unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
+}
+
+/// The bridge this process accepted.
+struct Accepted {
+    offer: Offer,
+    writer: Mutex<Writer>,
+    /// The CLI's own output, for `cli_lines()` and [`finish`].
+    feed: Arc<Feed>,
+}
+
+/// The bridge's write end and the run's `ui.jsonl`.
+struct Writer {
+    out: File,
+    /// The reader went (`EPIPE`): nothing more is written to `out`.
+    gone: bool,
+    /// The run's `ui.jsonl`, once its history entry is known.
+    ui: Option<UiLog>,
+    /// The run's `ui.jsonl` could not be opened: not tried again, and
+    /// nothing more held for it.
+    ui_failed: bool,
+    /// The messages sent before the history entry was known, for `ui`
+    /// once it opens, and the bytes of JSON they take: at most
+    /// [`MAX_EARLY_UI`]. Past it (`early_cut`) none more is held but the
+    /// `exit`, and `ui` is cut once they are written, as at its own cap.
+    early: Vec<serde_json::Value>,
+    early_bytes: usize,
+    early_cut: bool,
+}
+
+/// The most `ui.jsonl` keeps, in bytes, before its `cut` line: as a run's
+/// output files keep, well within what a run read back reads of it.
+pub const MAX_UI_LOG: u64 = 64 << 20;
+
+/// The most JSON, in bytes, of the messages held for `ui.jsonl` before the
+/// run's history entry is known.
+const MAX_EARLY_UI: usize = 1 << 20;
+
+/// A run's `ui.jsonl`, open to append, and how much of [`MAX_UI_LOG`] it
+/// took.
+struct UiLog {
+    file: File,
+    written: u64,
+    cap: u64,
+    /// Whether it has stopped at `cap`, its `cut` line written.
+    full: bool,
+}
+
+impl UiLog {
+    /// Append `line`, a message's: within `cap`, else cut ([`UiLog::cut`])
+    /// and nothing more, but for `exit`, the run's last message, which is
+    /// always kept.
+    fn append(&mut self, line: &[u8], exit: bool) {
+        if !exit && (self.full || self.written + line.len() as u64 > self.cap) {
+            self.cut(self.cap);
+            return;
+        }
+        self.written += line.len() as u64;
+        let _ = self.file.write_all(line);
+    }
+
+    /// End the log short, once: `{"t": "cut", "max_bytes": max}`, the cap
+    /// it reached, after which only the `exit` is written.
+    fn cut(&mut self, max: u64) {
+        if !std::mem::replace(&mut self.full, true)
+            && let Ok(cut) = json_line(&serde_json::json!({"t": "cut", "max_bytes": max}))
+        {
+            let _ = self.file.write_all(&cut);
+        }
+    }
+}
+
+impl Writer {
+    fn new(out: File) -> Writer {
+        Writer {
+            out,
+            gone: false,
+            ui: None,
+            ui_failed: false,
+            early: vec![],
+            early_bytes: 0,
+            early_cut: false,
+        }
+    }
+
+    /// Keep `message`, redacted already ([`write_line`]), in `ui.jsonl`:
+    /// written there once it is open, held until then, within
+    /// [`MAX_EARLY_UI`] ([`Writer::early`]); nothing once it could not be
+    /// opened.
+    fn keep(&mut self, message: &serde_json::Value) {
+        let Some(ui) = self.ui.as_mut() else {
+            if self.ui_failed {
+                return;
+            }
+            let size = json_len(message);
+            if message["t"] == "exit" {
+                self.early.push(message.clone());
+            } else if !self.early_cut && self.early_bytes + size <= MAX_EARLY_UI {
+                self.early_bytes += size;
+                self.early.push(message.clone());
+            } else {
+                self.early_cut = true;
+            }
+            return;
+        };
+        if let Ok(line) = json_line(message) {
+            ui.append(&line, message["t"] == "exit");
+        }
+    }
+
+    /// Open `path` as the run's `ui.jsonl` ([`open_ui_log`]) and write the
+    /// messages held for it, redacted again of the run's secrets as known
+    /// now, oldest first, then, when some were let go, its `cut` line
+    /// (`max_bytes`: [`MAX_EARLY_UI`]), before an `exit` held among them.
+    /// One that does not open is not tried again, and what was held for it
+    /// goes.
+    fn open_ui_at(&mut self, path: &Path) {
+        let Ok(file) = open_ui_log(path) else {
+            self.ui_failed = true;
+            self.early.clear();
+            self.early_bytes = 0;
+            return;
+        };
+        let written = file.metadata().map_or(0, |m| m.len());
+        self.ui = Some(UiLog {
+            file,
+            written,
+            cap: MAX_UI_LOG,
+            full: false,
+        });
+        self.early_bytes = 0;
+        // Held as they were sent: redacted again of the secrets known now.
+        let secrets = crate::out::secrets();
+        let (exit, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.early)
+            .into_iter()
+            .map(|m| redacted(&m, &secrets).unwrap_or(m))
+            .partition(|m| m["t"] == "exit");
+        for message in held {
+            self.keep(&message);
+        }
+        if std::mem::take(&mut self.early_cut)
+            && let Some(ui) = self.ui.as_mut()
+        {
+            ui.cut(MAX_EARLY_UI as u64);
+        }
+        for message in exit {
+            self.keep(&message);
+        }
+    }
+}
+
+static ACCEPTED: OnceLock<Accepted> = OnceLock::new();
+
+/// Set once [`finish`] has sent the end: the CLI's output goes to fds 1
+/// and 2 again, and nothing more is sent.
+static FINISHED: AtomicBool = AtomicBool::new(false);
+
+/// Become `offer`'s bridged child: its descriptor closed on exec, so no
+/// process this one starts inherits it, and the CLI's own output routed into
+/// the bridge's feed from now on ([`route`]). Once; a second offer is
+/// ignored.
+pub fn accept(offer: Offer) {
+    // SAFETY: setting the close-on-exec flag of a descriptor this process
+    // was handed for its own use.
+    unsafe {
+        libc::fcntl(offer.fd, libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    // SAFETY: the descriptor is open ([`judge`]) and is this process's to
+    // own from now on.
+    let out = unsafe { File::from_raw_fd(offer.fd) };
+    let _ = ACCEPTED.set(Accepted {
+        offer,
+        writer: Mutex::new(Writer::new(out)),
+        feed: Arc::new(Feed::default()),
+    });
+}
+
+/// The offer this process accepted, if it is a bridged child.
+pub fn accepted() -> Option<Offer> {
+    ACCEPTED.get().map(|a| a.offer)
+}
+
+/// Whether this process is a bridged child whose bridge's reader has gone
+/// (its read end closed): its descriptor polls as an error or a hangup.
+pub fn reader_gone() -> bool {
+    let Some(a) = ACCEPTED.get() else {
+        return false;
+    };
+    let mut out = libc::pollfd {
+        fd: a.offer.fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: poll of one descriptor of this process's own, no wait.
+    unsafe { libc::poll(&mut out, 1, 0) > 0 && out.revents & (libc::POLLERR | libc::POLLHUP) != 0 }
+}
+
+/// Take `bytes`, the CLI's own write to fd 1 or 2, into the bridge's feed,
+/// when this process is a bridged child that has not finished: whether it
+/// took them. The writer copies them to the output files itself.
+pub(crate) fn route(fd: i32, bytes: &[u8]) -> bool {
+    let Some(a) = ACCEPTED.get() else {
+        return false;
+    };
+    if FINISHED.load(Ordering::SeqCst) {
+        return false;
+    }
+    a.feed.write(
+        if fd == 1 {
+            Source::Stdout
+        } else {
+            Source::Stderr
+        },
+        bytes,
+    );
+    true
+}
+
+/// Send `message` as one line, to the bridge and to the run's `ui.jsonl`
+/// (held for it until the run's history entry is known): the line written
+/// whole, waiting while the pipe is full. A reader gone is no error: the
+/// line still goes to `ui.jsonl`. Nothing once [`finish`]
+/// has sent the end, or in a process that is no bridged child. A `build`
+/// or `view` message notes that the run has its run view
+/// ([`has_view`]).
+pub fn send(message: &serde_json::Value) -> std::io::Result<()> {
+    let Some(a) = ACCEPTED.get() else {
+        return Ok(());
+    };
+    if FINISHED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if matches!(message["t"].as_str(), Some("build" | "view")) {
+        HAS_VIEW.store(true, Ordering::SeqCst);
+    }
+    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
+    write_line(&mut writer, message)
+}
+
+/// Set once this bridged child sent a `build` or `view` message: the
+/// TUI shows its run in its run view.
+static HAS_VIEW: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process is a bridged child whose run has its run view in
+/// the TUI ([`send`]), which its record keeps (`display: "view"`).
+pub fn has_view() -> bool {
+    HAS_VIEW.load(Ordering::SeqCst)
+}
+
+/// The `display=` of the task this bridged child runs
+/// ([`set_task_display`]).
+static TASK_DISPLAY: OnceLock<&'static str> = OnceLock::new();
+
+/// Note the `display=` of the task this bridged child runs (`"pane"`,
+/// `"view"` or `"terminal"`), for its record ([`display`]). The first
+/// note holds.
+pub fn set_task_display(display: &'static str) {
+    let _ = TASK_DISPLAY.set(display);
+}
+
+/// The variable the TUI marks a run it gives the terminal to by
+/// (`task(display = "terminal")`), set to `"terminal"`: that run is no
+/// bridged child, yet its record says how the TUI showed it.
+pub const DISPLAY_VAR: &str = "ASPECT_TUI_DISPLAY";
+
+/// Set once this process found itself marked as a run the TUI gave the
+/// terminal to ([`set_on_terminal`]).
+static ON_TERMINAL: AtomicBool = AtomicBool::new(false);
+
+/// Note that the TUI gave this run the terminal ([`DISPLAY_VAR`]), for its
+/// record ([`display`]).
+pub fn set_on_terminal() {
+    ON_TERMINAL.store(true, Ordering::SeqCst);
+}
+
+/// How the TUI shows this run, as its record keeps it (`display`):
+/// `"view"` once it has its run view ([`has_view`]), else its
+/// task's `display=` ([`set_task_display`], `"pane"` when not noted);
+/// `"terminal"` for a run the TUI gave the terminal to
+/// ([`set_on_terminal`]). None for a run the TUI does not show.
+pub fn display() -> Option<&'static str> {
+    if ACCEPTED.get().is_none() {
+        return ON_TERMINAL.load(Ordering::SeqCst).then_some("terminal");
+    }
+    if has_view() {
+        return Some("view");
+    }
+    Some(TASK_DISPLAY.get().copied().unwrap_or("pane"))
+}
+
+/// [`send`]'s write, under the writer's lock: redacted of the run's
+/// secrets ([`crate::out::secrets`]: its typed variables' values from the
+/// start, its secret flags' once its flags are read), to `ui.jsonl`
+/// ([`Writer::keep`]) and to the bridge, so the TUI shows live what a run
+/// reopened shows.
+fn write_line(writer: &mut Writer, message: &serde_json::Value) -> std::io::Result<()> {
+    open_ui(writer);
+    let shown = redacted(message, &crate::out::secrets());
+    let message = shown.as_ref().unwrap_or(message);
+    let line = json_line(message)?;
+    writer.keep(message);
+    if writer.gone {
+        return Ok(());
+    }
+    match writer.out.write_all(&line) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+            writer.gone = true;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Open the run's `ui.jsonl` once its history entry is known
+/// ([`crate::out::kept_output`], [`Writer::open_ui_at`]), unless it could
+/// not be opened before.
+fn open_ui(writer: &mut Writer) {
+    if writer.ui.is_none()
+        && !writer.ui_failed
+        && let Some((ansi, _)) = crate::out::kept_output()
+    {
+        writer.open_ui_at(&ansi.with_file_name(UI_LOG));
+    }
+}
+
+/// `path`, a run's `ui.jsonl`, opened to append, made the owner's alone
+/// (mode 0600) when it is created: it keeps what the run showed, as its
+/// output files do.
+fn open_ui_log(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// `value` as one line of JSON, its newline included.
+fn json_line(value: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// The fields of each kind of message that are the protocol's: what says
+/// what a message is or counts (`t`, `ms`, the task ID, `verb`, `kinds`,
+/// counts, exit codes, the paths the TUI opens), kept as sent, so a secret
+/// that is also one of its words (`exit`, `lines`, `build`) cannot change
+/// what a message is. Every other field, a kind's own or one added later,
+/// and every field of a kind not named here, is redacted ([`redacted`]).
+const PROTOCOL_FIELDS: &[(&str, &[&str])] = &[
+    ("task", &["id"]),
+    (
+        "frame",
+        &["kinds", "bazel", "seqs", "dropped", "all_actions"],
+    ),
+    ("cli", &["dropped"]),
+    ("events", &["path"]),
+    ("attempt_end", &["exit_code"]),
+    ("end", &["log", "log_kept"]),
+    ("build", &["verb"]),
+    ("exit", &["code", "cancelled", "closing_line_printed"]),
+    ("cut", &["max_bytes"]),
+];
+
+/// The fields every kind of message keeps: what it is and when it was sent.
+const ALWAYS_KEPT_FIELDS: &[&str] = &["t", "ms"];
+
+/// A tip's fields that say what it is, kept; its others (`title`, `body`,
+/// `key`, which Bazel's output can give, `vars` and the like) are redacted,
+/// the keys of their maps too.
+const TIP_PROTOCOL_FIELDS: &[&str] = &[
+    "id",
+    "severity",
+    "type",
+    "surfaces",
+    "show",
+    "max_shown",
+    "combine_across_tasks",
+    "_occurrence",
+];
+
+/// `message` with each of `secrets` redacted, as the output files redact
+/// them, a secret a colour change splits too ([`crate::out::redact_shown`]),
+/// in every field that is not the protocol's ([`PROTOCOL_FIELDS`]): every
+/// string under it, and the keys of the maps under it (a task update's
+/// data below its fixed keys, a tip's `vars`); never a message's own keys,
+/// a task update's `data` keys or a tip's. None when there was nothing to
+/// redact.
+fn redacted(message: &serde_json::Value, secrets: &[String]) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    fn text(s: &str, secrets: &[String], changed: &mut bool) -> String {
+        let shown = crate::out::redact_shown(s, secrets);
+        *changed |= matches!(shown, std::borrow::Cow::Owned(_));
+        shown.into_owned()
+    }
+    /// Every string in `value` and every key below it.
+    fn walk(value: &Value, secrets: &[String], changed: &mut bool) -> Value {
+        match value {
+            Value::String(s) => Value::String(text(s, secrets, changed)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| walk(item, secrets, changed))
+                    .collect(),
+            ),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(k, v)| (text(k, secrets, changed), walk(v, secrets, changed)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    /// An object whose own keys are kept: each value walked, but those
+    /// `kept` names, kept as they are.
+    fn keyed(
+        fields: &serde_json::Map<String, Value>,
+        kept: &[&str],
+        secrets: &[String],
+        changed: &mut bool,
+    ) -> Value {
+        Value::Object(
+            fields
+                .iter()
+                .map(|(k, v)| {
+                    let v = if kept.contains(&k.as_str()) {
+                        v.clone()
+                    } else {
+                        walk(v, secrets, changed)
+                    };
+                    (k.clone(), v)
+                })
+                .collect(),
+        )
+    }
+    /// The keys in `value`, however deep, its values kept: a map whose
+    /// values come from a fixed set (`disk`, `remote`, counts).
+    fn keys_only(value: &Value, secrets: &[String], changed: &mut bool) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| keys_only(item, secrets, changed))
+                    .collect(),
+            ),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(k, v)| (text(k, secrets, changed), keys_only(v, secrets, changed)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    /// A field of a message of kind `kind`: a task update's `data` keeps
+    /// its own keys; a tip keeps its own keys and what says what it is; the
+    /// execution log's counts (`spawns`) keep `delta`'s own keys and
+    /// `log_kinds`' (counters by kind), the keys under the rest (`runners`,
+    /// `log_runners`: runners and paths) redacted, their values kept, and
+    /// `actions` (paths to a kind) their keys alone.
+    fn field(
+        kind: &str,
+        name: &str,
+        value: &Value,
+        secrets: &[String],
+        changed: &mut bool,
+    ) -> Value {
+        match (kind, name, value) {
+            ("spawns", "delta", Value::Object(fields)) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(k, v)| {
+                        let v = if k == "log_kinds" {
+                            v.clone()
+                        } else {
+                            keys_only(v, secrets, changed)
+                        };
+                        (k.clone(), v)
+                    })
+                    .collect(),
+            ),
+            ("spawns", "actions", _) => keys_only(value, secrets, changed),
+            (_, "data", Value::Object(fields)) => keyed(fields, &[], secrets, changed),
+            (_, "tips", Value::Array(tips)) => Value::Array(
+                tips.iter()
+                    .map(|tip| match tip {
+                        Value::Object(fields) => {
+                            keyed(fields, TIP_PROTOCOL_FIELDS, secrets, changed)
+                        }
+                        other => walk(other, secrets, changed),
+                    })
+                    .collect(),
+            ),
+            _ => walk(value, secrets, changed),
+        }
+    }
+    if secrets.is_empty() {
+        return None;
+    }
+    let Value::Object(fields) = message else {
+        return None;
+    };
+    let kind = fields.get("t").and_then(Value::as_str).unwrap_or_default();
+    let protocol = PROTOCOL_FIELDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(&[][..], |(_, f)| *f);
+    let mut changed = false;
+    let shown: serde_json::Map<String, Value> = fields
+        .iter()
+        .map(|(k, v)| {
+            let v = if ALWAYS_KEPT_FIELDS.contains(&k.as_str()) || protocol.contains(&k.as_str()) {
+                v.clone()
+            } else {
+                field(kind, k, v, secrets, &mut changed)
+            };
+            (k.clone(), v)
+        })
+        .collect();
+    changed.then_some(Value::Object(shown))
+}
+
+/// The most JSON, in bytes, the lines of one `cli` message [`finish`] sends
+/// take, so a message stays well within the line a reader keeps
+/// (`Readable.poller()`'s 16 MiB). `feature/bridge.axl` keeps its own
+/// messages under the same.
+pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
+
+/// Lines the CLI's feed let go since `cli_dropped()` last took them: past
+/// its [`bazel::console::feed::MAX_LINES`] between drains.
+static CLI_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The CLI's own lines since the last drain, each `[line, links, coloured,
+/// seq]` (`term::lines_linked_and_coloured`), a line the feed cut ending
+/// short of any of `secrets` it split ([`Feed::drain_with`]); with `ended`,
+/// a line still being written too. Those the feed let go meanwhile are
+/// added to [`CLI_DROPPED`]. Empty in a process that is no bridged child.
+fn cli_lines(ended: bool, secrets: &[String]) -> Vec<serde_json::Value> {
+    let Some(a) = ACCEPTED.get() else {
+        return vec![];
+    };
+    if ended {
+        a.feed.finish(Source::Stdout);
+        a.feed.finish(Source::Stderr);
+    }
+    let drained = a.feed.drain_with(secrets);
+    CLI_DROPPED.fetch_add(drained.dropped, Ordering::SeqCst);
+    match crate::engine::std::term::lines_linked_and_coloured(drained) {
+        serde_json::Value::Array(lines) => lines,
+        _ => vec![],
+    }
+}
+
+/// The JSON bytes `value` takes.
+fn json_len(value: &serde_json::Value) -> usize {
+    serde_json::to_vec(value).map_or(0, |v| v.len())
+}
+
+/// `entry`, a CLI line (`[line, links, coloured, seq]`), cut to take at
+/// most `room` bytes of JSON where it alone would take more: its text
+/// redacted of `secrets` whole ([`crate::out::redact_shown`]), as a cut
+/// could split one where no later redaction would find it, then cut to a
+/// share of `room` (no character is more than eight bytes as JSON writes
+/// it) with `…` where it was cut, its links dropped and its coloured form
+/// the cut text, as `feature/bridge.axl` cuts its lines.
+fn fit_line(entry: &mut serde_json::Value, room: usize, secrets: &[String]) {
+    if json_len(entry) <= room {
+        return;
+    }
+    let Some(parts) = entry.as_array_mut().filter(|p| p.len() >= 3) else {
+        return;
+    };
+    let text = crate::out::redact_shown(parts[0].as_str().unwrap_or_default(), secrets);
+    let cut: String = text.chars().take((room / 8).max(1)).chain(['…']).collect();
+    parts[0] = serde_json::Value::String(cut.clone());
+    parts[1] = serde_json::json!([]);
+    parts[2] = serde_json::Value::String(cut);
+}
+
+/// `lines` as `{"t": "cli", "lines": [...]}` messages whose lines take at
+/// most `cap` bytes of JSON each: a burst as several, a line longer than
+/// one cut, redacted of `secrets` first ([`fit_line`]). `dropped`, when
+/// there are any, goes on the first as `dropped`: the feed let go the
+/// oldest of its lines, before these; with no lines and nothing dropped,
+/// none.
+fn cli_messages(
+    lines: Vec<serde_json::Value>,
+    dropped: u64,
+    cap: usize,
+    secrets: &[String],
+) -> Vec<serde_json::Value> {
+    let mut batches: Vec<Vec<serde_json::Value>> = vec![];
+    let mut size = 0;
+    for mut line in lines {
+        fit_line(&mut line, cap, secrets);
+        let cost = json_len(&line);
+        match batches.last_mut() {
+            Some(batch) if size + cost <= cap => batch.push(line),
+            _ => {
+                batches.push(vec![line]);
+                size = 0;
+            }
+        }
+        size += cost;
+    }
+    if batches.is_empty() && dropped > 0 {
+        batches.push(vec![]);
+    }
+    batches
+        .into_iter()
+        .enumerate()
+        .map(|(i, lines)| {
+            let mut message = serde_json::json!({"t": "cli", "lines": lines});
+            if i == 0 && dropped > 0 {
+                message["dropped"] = dropped.into();
+            }
+            message
+        })
+        .collect()
+}
+
+/// End the bridge, once, after everything this process prints: what is
+/// left of the CLI's own output (`{"t": "cli", "lines": [...]}` messages of
+/// at most [`MAX_MESSAGE_BYTES`] of lines each, the first with `dropped`
+/// when the feed let lines go, when there is any), then `{"t": "exit",
+/// "code": N, "cancelled": B}` ([`exit_message`]), `cancelled` whether the
+/// run was stopped as its root token records it. From then on the CLI's
+/// output goes to fds 1 and 2 again. With `wait` the writer's lock is
+/// waited for, as any send waits; without it (a forced exit) the end is
+/// skipped while a send holds it. Nothing, and no wait on the stop's
+/// watcher, for a process with no bridge.
+pub fn finish(wait: bool, code: u8) {
+    if ACCEPTED.get().is_none() {
+        return;
+    }
+    finish_with(wait, code, root_cancelled());
+}
+
+/// [`finish`], `cancelled` as a caller that judged the stop itself says:
+/// a run that handed itself over to a program counts a stop that reached
+/// this process ([`crate::engine::cancellation::stop_noted`]) before its
+/// watcher recorded it, as its record does; a bad `--tui` argument, before
+/// any handler, a SIGINT held blocked
+/// ([`crate::engine::cancellation::blocked_stop_pending`]).
+pub fn finish_with(wait: bool, code: u8, cancelled: bool) {
+    let Some(a) = ACCEPTED.get() else {
+        return;
+    };
+    let mut writer = if wait {
+        a.writer.lock().unwrap_or_else(|p| p.into_inner())
+    } else {
+        match a.writer.try_lock() {
+            Ok(w) => w,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
+    };
+    if FINISHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    send_cli_lines(&mut writer);
+    let _ = write_line(&mut writer, &exit_message(code, cancelled));
+}
+
+/// What is left of the CLI's own output, as [`cli_messages`] of at most
+/// [`MAX_MESSAGE_BYTES`] each, under the writer's lock.
+fn send_cli_lines(writer: &mut Writer) {
+    open_ui(writer);
+    let secrets = crate::out::secrets();
+    let lines = cli_lines(true, &secrets);
+    let dropped = CLI_DROPPED.swap(0, Ordering::SeqCst);
+    for message in cli_messages(lines, dropped, MAX_MESSAGE_BYTES, &secrets) {
+        let _ = write_line(writer, &message);
+    }
+}
+
+/// The program a bridged run handed itself over to (`Command.exec()`, run
+/// as this process's child: `process.rs`'s `hand_over_bridged`), for the
+/// watch that stops a run once its TUI is gone to stop it too; 0 for
+/// none.
+static HANDED_OVER_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Set while a bridged run is starting the program it hands itself over to,
+/// before it is noted as running ([`set_handed_over`]): a stop then is the
+/// program's to get, which the signal watch waits out ([`handing_over`]).
+static HANDING_OVER: AtomicBool = AtomicBool::new(false);
+
+/// Note that a bridged run is starting the program it hands itself over
+/// to (true), or no longer (false, once it is noted or could not start).
+pub fn set_handing_over(on: bool) {
+    HANDING_OVER.store(on, Ordering::SeqCst);
+}
+
+/// Whether a bridged run is starting the program it hands itself over to
+/// ([`set_handing_over`]).
+pub fn handing_over() -> bool {
+    HANDING_OVER.load(Ordering::SeqCst)
+}
+
+/// Note the program a bridged run handed itself over to ([`HANDED_OVER_PID`]).
+pub fn set_handed_over(pid: i32) {
+    HANDED_OVER_PID.store(pid, Ordering::SeqCst);
+}
+
+/// The program a bridged run handed itself over to, 0 for none or once it
+/// was reaped.
+pub fn handed_over_pid() -> i32 {
+    HANDED_OVER_PID.load(Ordering::SeqCst)
+}
+
+/// Set once the task's console printed its closing line (the `verdict`
+/// slot, [`note_closing_line`]), which the `exit` message reports: a run that
+/// ended without one (refused before its task started, or killed) leaves
+/// the TUI to say how it ended.
+static CLOSING_LINE: AtomicBool = AtomicBool::new(false);
+
+/// Note that the task's console printed its closing line, which its
+/// record, already ended, then keeps
+/// ([`crate::engine::history::record_closing_line`]).
+pub fn note_closing_line() {
+    CLOSING_LINE.store(true, Ordering::SeqCst);
+    crate::engine::history::record_closing_line();
+}
+
+/// Whether the task's console printed its closing line, as the `exit`
+/// message and the run's record say it (`closing_line_printed`). None in a
+/// process that is no bridged child.
+pub fn closing_line_printed() -> Option<bool> {
+    ACCEPTED.get()?;
+    Some(CLOSING_LINE.load(Ordering::SeqCst))
+}
+
+/// The signal a stop is passed on to a program as: SIGTERM where the first
+/// stop was a SIGTERM or a hangup
+/// ([`crate::engine::cancellation::first_stop_signal`]), as the run itself
+/// takes them, else SIGINT. Async-signal-safe: an atomic load
+/// alone.
+pub fn stop_signal() -> i32 {
+    match crate::engine::cancellation::first_stop_signal() {
+        libc::SIGTERM | libc::SIGHUP => libc::SIGTERM,
+        _ => libc::SIGINT,
+    }
+}
+
+/// Who ends a bridged run that handed itself over to a program: nobody
+/// yet ([`RUNNING`]), the program by ending ([`ENDED`], claimed by the
+/// thread waiting on it, [`claim_handed_over_end`]), or a stop the program
+/// outlasted ([`ENDING`], [`end_handed_over`]). The first claim wins, so the
+/// process ends with the program's code or with the stop's, never by a
+/// race between them.
+static HANDED_OVER_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(RUNNING);
+const RUNNING: u8 = 0;
+const ENDED: u8 = 1;
+const ENDING: u8 = 2;
+
+/// The program a bridged run handed itself over to has ended, seen but not
+/// yet reaped, so its pid is still its own: whether the run ends with it
+/// (its code, or by its signal), rather than with a stop already ending it
+/// ([`end_handed_over`]).
+pub fn claim_handed_over_end() -> bool {
+    let _held = HANDED_OVER_SIGNALS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    HANDED_OVER_STATE
+        .compare_exchange(RUNNING, ENDED, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
+/// Held across a signal to the program a bridged run handed itself over
+/// to and the check before it ([`signal_handed_over`]), and across its end
+/// being claimed ([`claim_handed_over_end`]), which comes before it is reaped:
+/// a signal goes only to a program not yet reaped, whose pid is its own.
+/// Nothing that can block runs under it.
+static HANDED_OVER_SIGNALS: Mutex<()> = Mutex::new(());
+
+/// Whether the program a bridged run handed itself over to is still
+/// running: there is one, and it has not ended.
+pub fn handed_over_running() -> bool {
+    handed_over_pid() > 0 && HANDED_OVER_STATE.load(Ordering::SeqCst) == RUNNING
+}
+
+/// Send `signal` to the program a bridged run handed itself over to, if it
+/// is still running ([`HANDED_OVER_SIGNALS`]); whether it was sent.
+#[cfg(unix)]
+pub fn signal_handed_over(signal: i32) -> bool {
+    let _held = HANDED_OVER_SIGNALS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !handed_over_running() {
+        return false;
+    }
+    // SAFETY: a signal to this process's own child, which cannot be reaped
+    // while this is held (its end is claimed under it first).
+    unsafe { libc::kill(handed_over_pid(), signal) == 0 }
+}
+
+/// Set once a stop was passed on to the program a bridged run handed
+/// itself over to ([`pass_stop_once`]).
+static STOP_PASSED: AtomicBool = AtomicBool::new(false);
+
+/// Pass a stop on to the program a bridged run handed itself over to as
+/// `signal` ([`signal_handed_over`]), once however many ask: the run
+/// starting it (a stop that came before the spawn), the signal watch (one
+/// the program missed), the watch that stops a run once its TUI is gone,
+/// and a forced exit before its kill all may. One passed by the run just
+/// after the spawn (a stop that came before it) lands on the program's
+/// first instructions, before any handler of its own is set. Whether this
+/// call passed it.
+pub fn pass_stop_once(signal: i32) -> bool {
+    if STOP_PASSED.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let _ = STOP_PASSED_AT.set(std::time::Instant::now());
+    signal_handed_over(signal)
+}
+
+/// When a stop was passed on to the handed-over program ([`pass_stop_once`]).
+static STOP_PASSED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// When a stop was passed on to the program a bridged run handed itself
+/// over to, if one was ([`pass_stop_once`]): what the program's grace to
+/// end on it is counted from.
+pub fn stop_passed_at() -> Option<std::time::Instant> {
+    STOP_PASSED_AT.get().copied()
+}
+
+/// End a bridged run whose program (`Command.exec()`, [`HANDED_OVER_PID`]) a
+/// stop has outlasted, with `code`: its record takes `code` as a stopped
+/// run's ([`crate::engine::history::hand_over_ended`]), the TUI is told the
+/// run ended so (`{"t": "exit"}`, [`finish`]), the program is killed, and
+/// the process exits with `code`. Where this process leads its own group (as a run the
+/// TUI starts does), everything left in that group, the program's own
+/// children among them, is killed as it exits ([`kill_group_after_exit`]).
+/// Only while the program has not ended ([`HANDED_OVER_STATE`]): one that
+/// has ends the run with its own code, and a second stop waits for the
+/// end, as does this one then. Never returns.
+#[cfg(unix)]
+pub fn end_handed_over(code: u8) -> ! {
+    if HANDED_OVER_STATE
+        .compare_exchange(RUNNING, ENDING, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        loop {
+            std::thread::park();
+        }
+    }
+    crate::engine::history::hand_over_ended(code, true);
+    finish_with(false, code, true);
+    crate::engine::temp_console::end();
+    // Not yet reaped, as the program had not ended: its pid is its own.
+    let pid = handed_over_pid();
+    if pid > 0 {
+        // SAFETY: a signal to this process's own child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    // SAFETY: getpgrp and getpid only read this process's ids.
+    if unsafe { libc::getpgrp() == libc::getpid() } {
+        kill_group_after_exit();
+    }
+    std::process::exit(i32::from(code));
+}
+
+/// SIGKILL to everything in this process's group once this process has
+/// exited, so its own exit code stands: a forked helper in the group waits
+/// for the end of a pipe only this process holds open, then kills the
+/// group, itself included. The caller leads the group, so nothing outside
+/// what it started is reached. Where the helper cannot be made, the group
+/// is killed at once, this process with it.
+#[cfg(unix)]
+fn kill_group_after_exit() {
+    use std::os::fd::IntoRawFd;
+    // `std::io::pipe` makes both ends close-on-exec: with `pipe2` on Linux,
+    // with `pipe` and then `fcntl` on macOS, where a fork on another thread
+    // in that instant could inherit the write end and hold the helper back
+    // until that process exits (the bridge pipe's caveat, too).
+    let Ok((read, write)) = std::io::pipe() else {
+        // SAFETY: a signal to the group this process leads.
+        unsafe { libc::kill(0, libc::SIGKILL) };
+        return;
+    };
+    let (read, write) = (read.into_raw_fd(), write.into_raw_fd());
+    // SAFETY: fork, close, read, kill and _exit are async-signal-safe, all
+    // the helper calls after the fork; the signals go to the group this
+    // process leads.
+    unsafe {
+        match libc::fork() {
+            0 => {
+                libc::close(write);
+                let mut byte = 0u8;
+                // Until this process exits (end of file) or the read fails
+                // other than for a signal, never spinning on an error.
+                while libc::read(read, (&raw mut byte).cast(), 1) < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
+                }
+                libc::kill(0, libc::SIGKILL);
+                libc::_exit(0);
+            }
+            -1 => {
+                libc::kill(0, libc::SIGKILL);
+            }
+            _ => {
+                // The write end stays open until this process exits.
+                libc::close(read);
+            }
+        }
+    }
+}
+
+/// Once the command a run hands itself over to (`Command.exec()`) has
+/// started, as this process's child (`process.rs`'s `hand_over_bridged`):
+/// the CLI's lines not yet sent go to the TUI, as [`finish`] sends them at
+/// the end, and `{"t": "replaced"}` after them, so the TUI knows the run
+/// handed over; an exec that cannot start sends none, the task going on.
+/// The program's own output reaches the TUI on the stdout and stderr it
+/// inherits, never the bridge or `ui.jsonl`; the bridge's `exit` follows
+/// once it ends ([`end_handed_over`]).
+pub fn before_exec() {
+    let Some(a) = ACCEPTED.get() else {
+        return;
+    };
+    let mut writer = a.writer.lock().unwrap_or_else(|p| p.into_inner());
+    if FINISHED.load(Ordering::SeqCst) {
+        return;
+    }
+    send_cli_lines(&mut writer);
+    let _ = write_line(&mut writer, &serde_json::json!({"t": "replaced"}));
+}
+
+/// Whether the run was stopped as its root token records it (a SIGINT,
+/// SIGTERM or hangup), once the watcher has recorded a stop the signal
+/// handler noted ([`crate::engine::cancellation::settle_noted_stop`]).
+fn root_cancelled() -> bool {
+    let signals = crate::engine::cancellation::Signals::global();
+    crate::engine::cancellation::settle_noted_stop(signals);
+    signals.root().is_cancelled()
+}
+
+/// The bridge's last message: `{"t": "exit", "code": N, "cancelled": B,
+/// "closing_line_printed": C}`, `code` the process's exit code,
+/// `cancelled` whether its run was stopped and `closing_line_printed`
+/// whether its console printed the task's closing line
+/// ([`note_closing_line`]).
+fn exit_message(code: u8, cancelled: bool) -> serde_json::Value {
+    let printed = closing_line_printed().unwrap_or(false);
+    serde_json::json!({"t": "exit", "code": code, "cancelled": cancelled, "closing_line_printed": printed})
+}
+
+/// Send `{"t": "terminal"}` and end the bridge: the task this child was
+/// asked to run needs the terminal, which the TUI gives it instead.
+pub fn refuse_for_terminal() {
+    let _ = send(&serde_json::json!({"t": "terminal"}));
+    FINISHED.store(true, Ordering::SeqCst);
+}
+
+/// `ctx.std.bridge`: the bridge to the TUI that started this run.
+#[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("<std.Bridge>")]
+pub struct Bridge;
+
+starlark_simple_value!(Bridge);
+
+#[starlark_value(type = "std.Bridge")]
+impl<'v> values::StarlarkValue<'v> for Bridge {
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("bridge_methods", bridge_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn bridge_methods(registry: &mut MethodsBuilder) {
+    /// Send `message` to the TUI: JSON-encoded as one line, written whole
+    /// (waiting while the TUI is behind), and kept in the run's history
+    /// entry (`ui.jsonl`). Once the TUI stopped reading it goes only there.
+    fn send<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] message: Value<'v>,
+    ) -> anyhow::Result<NoneType> {
+        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
+        if message.get_type() != "dict" {
+            anyhow::bail!("send() takes a dict, got '{}'", message.get_type());
+        }
+        send(&message.to_json_value()?)?;
+        Ok(NoneType)
+    }
+
+    /// The lines the CLI wrote since the last call (its console's, `print()`,
+    /// diagnostics, the task's own `ctx.std.io` writes and its children's
+    /// output), each `[line, links, coloured, seq]`: `line` with its escape
+    /// sequences stripped, `links` its OSC 8 links as `[start, end, url]` by
+    /// character, `coloured` the same text with its colour kept, and `seq`
+    /// its place in the order lines arrived, counted with `output_feed()`'s
+    /// `seqs`. A line past 64 KiB is cut as it is written, ending short of
+    /// any part of the task's secret values the cut split. What is left at
+    /// the end goes to the TUI by itself.
+    ///
+    /// With `max_chars`, a line whose entry alone would take more than that
+    /// as JSON is cut to fit, `…` where it was cut, its links dropped and its
+    /// coloured form the cut text, and redacted of the task's secret values
+    /// before the cut, as a cut could split one where `ui.jsonl`'s redaction
+    /// would no longer find it.
+    fn cli_lines<'v>(
+        this: Value<'v>,
+        #[starlark(require = named, default = NoneOr::None)] max_chars: NoneOr<i32>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
+        let secrets = crate::out::secrets();
+        let mut lines = cli_lines(false, &secrets);
+        if let NoneOr::Other(max) = max_chars {
+            let room = usize::try_from(max)
+                .ok()
+                .filter(|&m| m > 0)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("cli_lines(): max_chars must be above 0, got {max}")
+                })?;
+            for line in &mut lines {
+                fit_line(line, room, &secrets);
+            }
+        }
+        Ok(heap.alloc(serde_json::Value::Array(lines)))
+    }
+
+    /// `text` redacted of the run's secret values, as its output files and
+    /// `ui.jsonl` redact them (`<REDACTED>`, a secret a colour change
+    /// splits found too, a `<REDACTED>` already there left whole): for a
+    /// line about to be cut, as a cut could split one where `ui.jsonl`'s
+    /// redaction would no longer find it. The secrets are the runtime's one
+    /// set ([`crate::out::secrets`]): its typed variables' values from the
+    /// CLI's start, its secret flags' once its flags are read, whether or
+    /// not the run keeps a history entry.
+    fn redact<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] text: &str,
+    ) -> anyhow::Result<String> {
+        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
+        Ok(crate::out::redact_shown(text, &crate::out::secrets()).into_owned())
+    }
+
+    /// The command line this run was started with, as the task history
+    /// keeps it: the program first, each secret flag's value redacted, and
+    /// each value the TUI's variables gave it.
+    fn command_line<'v>(
+        this: Value<'v>,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Vec<String>> {
+        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
+        Ok(crate::engine::store::Env::from_eval(eval)?
+            .history
+            .shown_command_line())
+    }
+
+    /// For a run the TUI typed with variables, its words as typed, redacted
+    /// as `command_line()` is but for each word that names a variable
+    /// (`$TOKEN`), kept as typed; empty for any other run.
+    fn typed_command_line<'v>(
+        this: Value<'v>,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Vec<String>> {
+        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
+        Ok(crate::engine::store::Env::from_eval(eval)?
+            .history
+            .shown_typed_command_line())
+    }
+
+    /// How many of the CLI's lines were let go since the last call, unsent:
+    /// past the 10,000 a drain keeps, when `cli_lines()` is called too
+    /// seldom. Counted from 0 again after each call.
+    fn cli_dropped<'v>(this: Value<'v>) -> anyhow::Result<u64> {
+        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
+        Ok(CLI_DROPPED.swap(0, Ordering::SeqCst))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    /// A run folder is heeded only where this user made it as
+    /// `make_run_dir` makes one: named so, a folder and no link, closed to
+    /// everyone else.
+    #[test]
+    fn a_run_folder_is_heeded_only_as_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let of = |dir: &Path| run_dir_of(&offer_value(42, 80, 24, Some(dir)));
+        let made = make_run_dir().expect("a run folder");
+        assert!(
+            made.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(RUN_DIR_PREFIX)
+        );
+        assert_eq!(
+            std::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(of(&made), Some(made.clone()));
+        assert_eq!(run_dir_of(&offer_value(42, 80, 24, None)), None);
+
+        let scratch = tempfile::tempdir().unwrap();
+        let other = scratch.path().join("elsewhere");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(of(&other), None, "not named as one");
+        let open = scratch.path().join(format!("{RUN_DIR_PREFIX}open"));
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(of(&open), None, "open to others");
+        let link = scratch.path().join(format!("{RUN_DIR_PREFIX}link"));
+        std::os::unix::fs::symlink(&made, &link).unwrap();
+        assert_eq!(of(&link), None, "a link");
+        assert_eq!(of(Path::new("aspect-tui-relative")), None, "relative");
+        std::fs::remove_dir_all(&made).unwrap();
+    }
+
+    #[test]
+    fn an_offer_parses_only_whole() {
+        assert_eq!(
+            parse(r#"{"pid": 42, "fd": 3, "cols": 120, "rows": 40}"#),
+            Some(Offer {
+                pid: 42,
+                fd: 3,
+                cols: 120,
+                rows: 40,
+            })
+        );
+        assert_eq!(
+            parse(&offer_value(42, 120, 40, None)),
+            Some(Offer {
+                pid: 42,
+                fd: 3,
+                cols: 120,
+                rows: 40,
+            })
+        );
+        for bad in [
+            "",
+            "{",
+            "42",
+            r#"{"pid": 42, "fd": 3, "cols": 120}"#,
+            r#"{"pid": "42", "fd": 3, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 1, "fd": 3, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 42, "fd": -1, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 42, "fd": 0, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 42, "fd": 1, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 42, "fd": 2, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 42, "fd": 4, "cols": 120, "rows": 40}"#,
+            r#"{"pid": 42, "fd": 3, "cols": 0, "rows": 40}"#,
+            r#"{"pid": 42, "fd": 3, "cols": 70000, "rows": 40}"#,
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+
+    /// Heeded from the parent alone, on an open descriptor; a gone process
+    /// that is not the parent means the run's the TUI went first.
+    #[test]
+    fn an_offer_is_heeded_from_the_parent_on_an_open_descriptor() {
+        let offer = |pid: i32| format!(r#"{{"pid": {pid}, "fd": 3, "cols": 80, "rows": 24}}"#);
+        let open = |_| true;
+        let closed = |_| false;
+        let alive = |_| false;
+        let gone = |_| true;
+        assert!(matches!(
+            judge(Some(&offer(7)), 7, open, alive),
+            Verdict::Accepted(Offer { pid: 7, .. })
+        ));
+        assert_eq!(judge(Some(&offer(7)), 7, closed, alive), Verdict::Plain);
+        assert_eq!(judge(Some(&offer(7)), 8, open, alive), Verdict::Plain);
+        assert_eq!(judge(Some(&offer(7)), 8, open, gone), Verdict::ParentGone);
+        assert_eq!(judge(Some("{not json"), 7, open, gone), Verdict::Plain);
+        assert_eq!(judge(None, 7, open, gone), Verdict::Plain);
+    }
+
+    /// What `ui.jsonl` keeps of a message is redacted of the secrets in
+    /// every field but the protocol's, a coloured line's too, a tip's `key`
+    /// and a field a kind gains later included, and the keys of a task's
+    /// own maps; a message with none, or a run with no secrets, is kept as
+    /// sent.
+    #[test]
+    fn a_message_is_kept_redacted_of_secrets() {
+        let secrets = vec!["s3cr3t".to_string()];
+        let message = serde_json::json!({
+            "t": "frame",
+            "lines": ["token s3cr3t", 7],
+            "cli": [["s3cr3t", [], "\u{1b}[1ms3c\u{1b}[0mr3t", 1]],
+            "kinds": ["s3cr3t"],
+        });
+        assert_eq!(
+            super::redacted(&message, &secrets),
+            Some(serde_json::json!({
+                "t": "frame",
+                "lines": ["token <REDACTED>", 7],
+                "cli": [["<REDACTED>", [], "\u{1b}[1m<REDACTED>\u{1b}[0m", 1]],
+                "kinds": ["s3cr3t"],
+            }))
+        );
+        let update = serde_json::json!({"t": "update", "data": {"s3cr3t": {"s3cr3t": "s3cr3t"}}});
+        assert_eq!(
+            super::redacted(&update, &secrets),
+            Some(
+                serde_json::json!({"t": "update", "data": {"s3cr3t": {"<REDACTED>": "<REDACTED>"}}})
+            )
+        );
+        let tips = serde_json::json!({"t": "tips", "tips": [{"id": "s3cr3t", "severity": "s3cr3t", "title": "s3cr3t", "key": "s3cr3t", "_agg_base": {"s3cr3t": ["s3cr3t"]}, "vars": {"s3cr3t": "s3cr3t"}}]});
+        assert_eq!(
+            super::redacted(&tips, &secrets),
+            Some(
+                serde_json::json!({"t": "tips", "tips": [{"id": "s3cr3t", "severity": "s3cr3t", "title": "<REDACTED>", "key": "<REDACTED>", "_agg_base": {"<REDACTED>": ["<REDACTED>"]}, "vars": {"<REDACTED>": "<REDACTED>"}}]})
+            )
+        );
+        // The execution log's counts: its own keys and its kinds kept, the
+        // runners and paths under the rest redacted; an action's kind kept.
+        let spawns = serde_json::json!({"t": "spawns", "delta": {"spawns": 1, "log_kinds": {"disk": 1}, "runners": {"s3cr3t-sandbox": 1}, "log_runners": {"out/s3cr3t/test.log": {"remote": 1}}}, "actions": {"out/s3cr3t/a.o": "disk"}});
+        assert_eq!(
+            super::redacted(
+                &spawns,
+                &[
+                    "s3cr3t".to_string(),
+                    "disk".to_string(),
+                    "remote".to_string()
+                ]
+            ),
+            Some(
+                serde_json::json!({"t": "spawns", "delta": {"spawns": 1, "log_kinds": {"disk": 1}, "runners": {"<REDACTED>-sandbox": 1}, "log_runners": {"out/<REDACTED>/test.log": {"<REDACTED>": 1}}}, "actions": {"out/<REDACTED>/a.o": "disk"}})
+            )
+        );
+        // Another kind's `actions` is redacted whole.
+        let other = serde_json::json!({"t": "frame", "actions": {"a": "s3cr3t"}});
+        assert_eq!(
+            super::redacted(&other, &["s3cr3t".to_string()]),
+            Some(serde_json::json!({"t": "frame", "actions": {"a": "<REDACTED>"}}))
+        );
+        // A field a known kind gains later is redacted, not passed through.
+        let extra = serde_json::json!({"t": "frame", "kinds": ["s3cr3t"], "said": "s3cr3t"});
+        assert_eq!(
+            super::redacted(&extra, &secrets),
+            Some(serde_json::json!({"t": "frame", "kinds": ["s3cr3t"], "said": "<REDACTED>"}))
+        );
+        assert_eq!(
+            super::redacted(&serde_json::json!({"t": "cli"}), &secrets),
+            None
+        );
+        assert_eq!(super::redacted(&message, &[]), None);
+    }
+
+    /// A secret that is one of the protocol's words (`exit`, `lines`,
+    /// `build`) changes no message's kind, key or verb: only the text that
+    /// holds it.
+    #[test]
+    fn a_secret_that_is_a_protocol_word_changes_no_message() {
+        let secrets: Vec<String> = ["exit", "lines", "build"].map(String::from).to_vec();
+        for message in [
+            serde_json::json!({"t": "exit", "code": 0, "cancelled": false}),
+            serde_json::json!({"t": "build", "verb": "build"}),
+            serde_json::json!({"t": "cli", "lines": []}),
+        ] {
+            assert_eq!(super::redacted(&message, &secrets), None, "{message}");
+        }
+        assert_eq!(
+            super::redacted(
+                &serde_json::json!({"t": "cli", "lines": [["build lines", [], "build", 1]]}),
+                &secrets
+            ),
+            Some(
+                serde_json::json!({"t": "cli", "lines": [["<REDACTED> <REDACTED>", [], "<REDACTED>", 1]]})
+            )
+        );
+    }
+
+    /// A burst goes as several messages, each within the cap, in order; a
+    /// line too long for one is cut, its links and colour dropped; what
+    /// was dropped (let go before them) rides on the first; nothing at all
+    /// sends nothing.
+    #[test]
+    fn cli_lines_go_as_messages_within_the_cap() {
+        let line = |text: &str, seq: u64| {
+            serde_json::json!([text, [[0, 1, "https://x"]], format!("\x1b[31m{text}"), seq])
+        };
+        let lines: Vec<_> = (0..10).map(|i| line(&"x".repeat(30), i)).collect();
+        let cap = 200;
+        let messages = cli_messages(lines, 0, cap, &[]);
+        assert!(messages.len() > 1, "{messages:?}");
+        let mut seqs = vec![];
+        for m in &messages {
+            assert_eq!(m["t"], "cli");
+            assert!(m.get("dropped").is_none());
+            let taken = m["lines"].as_array().unwrap();
+            assert!(taken.iter().map(json_len).sum::<usize>() <= cap, "{m}");
+            seqs.extend(taken.iter().map(|l| l[3].as_u64().unwrap()));
+        }
+        assert_eq!(seqs, (0..10).collect::<Vec<_>>());
+        let messages = cli_messages(
+            (0..10).map(|i| line(&"x".repeat(30), i)).collect(),
+            4,
+            cap,
+            &[],
+        );
+        let dropped: Vec<_> = messages.iter().map(|m| m.get("dropped").cloned()).collect();
+        assert_eq!(dropped[0], Some(serde_json::json!(4)), "{messages:?}");
+        assert!(dropped[1..].iter().all(Option::is_none), "{messages:?}");
+
+        let messages = cli_messages(vec![line(&"é".repeat(500), 7)], 3, cap, &[]);
+        assert_eq!(messages.len(), 1);
+        let cut = &messages[0]["lines"][0];
+        assert!(json_len(cut) <= cap, "{cut}");
+        assert!(cut[0].as_str().unwrap().ends_with('…'));
+        assert_eq!(cut[1], serde_json::json!([]));
+        assert_eq!(cut[2], cut[0]);
+        assert_eq!(cut[3], 7);
+        assert_eq!(messages[0]["dropped"], 3);
+
+        assert_eq!(
+            cli_messages(vec![], 2, cap, &[]),
+            vec![serde_json::json!({"t": "cli", "lines": [], "dropped": 2})]
+        );
+        assert!(cli_messages(vec![], 0, cap, &[]).is_empty());
+    }
+
+    /// A line cut to fit is redacted whole first: a secret the cut lands
+    /// inside leaves no part of it behind, in the line or its coloured form.
+    #[test]
+    fn a_line_is_redacted_before_it_is_cut() {
+        let secret = "SECRETVALUE1234";
+        let secrets = vec![secret.to_string()];
+        let text = format!("{}{secret}{}", "x".repeat(20), "y".repeat(200));
+        for room in [8 * 22, 8 * 25, 8 * 30] {
+            let mut entry = serde_json::json!([text, [], format!("\x1b[1m{text}"), 1]);
+            fit_line(&mut entry, room, &secrets);
+            for part in [&entry[0], &entry[2]] {
+                let cut = part.as_str().unwrap();
+                assert!(cut.ends_with('…'), "{cut}");
+                assert!(!cut.contains("SECR"), "room {room}: {cut}");
+            }
+        }
+        let mut short = serde_json::json!([secret, [], secret, 1]);
+        fit_line(&mut short, 1 << 10, &secrets);
+        assert_eq!(
+            short[0], secret,
+            "a line that fits is left to ui.jsonl's redaction"
+        );
+    }
+
+    /// A writer whose bridge goes nowhere, for what it keeps in `ui.jsonl`.
+    fn writer() -> Writer {
+        Writer::new(File::create("/dev/null").unwrap())
+    }
+
+    /// The messages `path`, a `ui.jsonl`, holds.
+    fn kept(path: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// What is sent before the history entry is known is held, and written
+    /// first, redacted of the run's secrets as known then, once `ui.jsonl`
+    /// opens.
+    #[test]
+    fn messages_before_the_entry_reach_ui_jsonl_once_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UI_LOG);
+        let mut writer = writer();
+        writer.keep(&serde_json::json!({"t": "view"}));
+        writer.keep(
+            &serde_json::json!({"t": "cli", "lines": [["hEldS3cretVal", [], "hEldS3cretVal", 1]]}),
+        );
+        assert!(!path.exists());
+        // A secret noted after the message was held: redacted as it is written.
+        crate::out::add_secrets(["hEldS3cretVal".to_owned()]);
+        writer.open_ui_at(&path);
+        writer.keep(&serde_json::json!({"t": "task", "id": "x"}));
+        assert_eq!(
+            kept(&path),
+            vec![
+                serde_json::json!({"t": "view"}),
+                serde_json::json!({"t": "cli", "lines": [["<REDACTED>", [], "<REDACTED>", 1]]}),
+                serde_json::json!({"t": "task", "id": "x"}),
+            ]
+        );
+    }
+
+    /// A `ui.jsonl` that cannot be opened is not tried again, and nothing
+    /// more is held for it, what was held let go.
+    #[test]
+    fn a_ui_jsonl_that_cannot_open_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone").join(UI_LOG);
+        let mut writer = writer();
+        writer.keep(&serde_json::json!({"t": "view"}));
+        writer.open_ui_at(&path);
+        assert!(writer.ui_failed && writer.early.is_empty());
+        writer.keep(&serde_json::json!({"t": "task", "id": "x"}));
+        writer.keep(&serde_json::json!({"t": "exit", "code": 0}));
+        assert!(writer.early.is_empty() && writer.ui.is_none());
+    }
+
+    /// `ui.jsonl` stops at its cap with one `cut` line, its head kept and
+    /// the run's `exit` still written after it.
+    #[test]
+    fn ui_jsonl_stops_at_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UI_LOG);
+        let mut writer = writer();
+        writer.open_ui_at(&path);
+        writer.ui.as_mut().unwrap().cap = 200;
+        writer.keep(&serde_json::json!({"t": "task", "id": "x"}));
+        for i in 0..20 {
+            writer.keep(
+                &serde_json::json!({"t": "cli", "lines": [[format!("line {i}"), [], "", i]]}),
+            );
+        }
+        writer.keep(&serde_json::json!({"t": "exit", "code": 0}));
+        let got = kept(&path);
+        let size = std::fs::metadata(&path).unwrap().len();
+        let types: Vec<&str> = got.iter().map(|m| m["t"].as_str().unwrap()).collect();
+        assert_eq!(types[0], "task");
+        assert_eq!(&types[types.len() - 2..], ["cut", "exit"], "{types:?}");
+        assert_eq!(types.iter().filter(|t| **t == "cut").count(), 1);
+        assert_eq!(got[got.len() - 2]["max_bytes"], 200);
+        assert!(size < 400, "{size}");
+    }
+
+    /// Past [`MAX_EARLY_UI`] before the entry is known, no message more is
+    /// held, even one that would fit, and `ui.jsonl` gets what was held, a
+    /// `cut` line naming that cap, and then only the `exit`.
+    #[test]
+    fn messages_past_the_early_cap_are_cut_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UI_LOG);
+        let mut writer = writer();
+        writer.keep(&serde_json::json!({"t": "view"}));
+        let big = "x".repeat(MAX_EARLY_UI);
+        writer.keep(&serde_json::json!({"t": "cli", "lines": [[big, [], "", 1]]}));
+        writer.keep(&serde_json::json!({"t": "task", "id": "late"}));
+        writer.keep(&serde_json::json!({"t": "exit", "code": 0}));
+        writer.open_ui_at(&path);
+        writer.keep(&serde_json::json!({"t": "task", "id": "after"}));
+        assert_eq!(
+            kept(&path),
+            vec![
+                serde_json::json!({"t": "view"}),
+                serde_json::json!({"t": "cut", "max_bytes": MAX_EARLY_UI}),
+                serde_json::json!({"t": "exit", "code": 0}),
+            ]
+        );
+    }
+
+    /// `ui.jsonl` is made the owner's alone, whatever the umask allows.
+    #[test]
+    fn the_ui_log_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(UI_LOG);
+        open_ui_log(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    /// A descriptor another test thread could reuse is never looked at
+    /// closed: one far past any this process opens stands for that.
+    #[test]
+    fn an_open_descriptor_is_told_from_a_closed_one() {
+        let (_read, write) = std::io::pipe().unwrap();
+        assert!(fd_open(write.as_raw_fd()));
+        assert!(!fd_open(1 << 20));
+        assert!(!fd_open(-1));
+    }
+}

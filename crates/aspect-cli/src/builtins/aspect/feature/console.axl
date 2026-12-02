@@ -186,11 +186,11 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   `── Other errors from Bazel ──`, on a passing build too. Every build
   then ends with one line of counts (`193 built, 1 failed · 47 tests
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
-  kept: `build.output_log_kept`). Under the Dashboard the summary goes to
-  the scrollback only, when the screen is left. A task that ran a build
-  and keeps a history ends, once, however many builds it ran (a retry, a
-  `--watch` session), with `INFO: Full logs and results: aspect history
-  show <id>`, after everything else it printed;
+  kept: `build.output_log_kept`). Under the TUI the run's view shows the
+  failures in its own tab instead. A task that ran a build and keeps a
+  history ends, once, however many builds it ran (a retry, a `--watch`
+  session), with `INFO: Full logs and results: aspect history open <id>`
+  (`info` off a terminal), after everything else it printed;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -305,11 +305,13 @@ load("../private/lib/term_text.axl", "term_text")
 
 def _history_pointer(task_ctx):
     """Print where the task's whole run is kept, `INFO: Full logs and
-    results: aspect history show <id>`, for a task the history keeps an
-    entry of (`failures.history_id`); nothing for one it keeps none of."""
+    results: aspect history open <id>` on a terminal, `aspect history info
+    <id>` where no TUI opens (`failures.history_command`), for a task the
+    history keeps an entry of (`failures.history_id`); nothing for one it
+    keeps none of."""
     task_id = failures.history_id(task_ctx)
     if task_id:
-        info(task_ctx.std, "Full logs and results: aspect history show " + task_id)
+        info(task_ctx.std, "Full logs and results: %s %s" % (failures.history_command(task_ctx.std), task_id))
 
 def _console_impl(ctx: FeatureContext):
     if ctx.args.recap_max < 1:
@@ -363,8 +365,8 @@ def _console_impl(ctx: FeatureContext):
 
     # The failure summary at the end of each build's console: every failure
     # once with what Bazel said of it, the counts, Bazel's raw log and where
-    # the rest is. Not under the Dashboard (`output_display` `none`), which
-    # shows failures in its own tab and puts the summary in the scrollback.
+    # the rest is. Not under the TUI (`output_display` `none`), which
+    # shows failures in its own tab.
     summary = [None]
 
     def _fresh(task_ctx):
@@ -376,7 +378,7 @@ def _console_impl(ctx: FeatureContext):
         failure_records.collect_event(summary[0], event)
 
     # The summary lists as many failures as the recap would repeat errors,
-    # with or without the Dashboard.
+    # with or without the TUI.
     console_settings.set_recap_max(ctx, ctx.args.recap_max)
 
     def _summarize(task_ctx, build):
@@ -388,15 +390,15 @@ def _console_impl(ctx: FeatureContext):
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept):
+        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std)):
             err.write(line + "\n")
         summary[0] = None
 
     trait.build_event.append(_collect)
 
     # Where the whole run is kept, said once as the task ends: deferred from
-    # its first build's end, so it follows the post-task hooks (the
-    # Dashboard's scrollback) and the defers registered before it (the BES
+    # its first build's end, so it follows the post-task hooks and the
+    # defers registered before it (the BES
     # drain), whatever the display.
     pointed = [False]
 
@@ -570,7 +572,7 @@ Console = feature(
         ),
         "recap_max": args.int(
             default = RECAP_MAX,
-            description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history show` has all, for a task that keeps a history).",
+            description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history info` has all, for a task that keeps a history).",
         ),
         "collapse_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches collapse into the first of them, whatever their severity. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several. To collapse a phase's log group on CI, see `collapse_groups`.",

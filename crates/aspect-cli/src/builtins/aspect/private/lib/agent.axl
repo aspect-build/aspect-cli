@@ -60,7 +60,8 @@ offers the resume command all the same.
 
 load("@std//time.axl", "time")
 load("./process_info.axl", "is_same_process", "started_at")
-load("./text.axl", "has_unsafe_chars", "is_unsafe_char", "utf8_bytes_escaped")
+load("./shell.axl", "shell_quote")
+load("./text.axl", "has_unsafe_chars")
 
 # Harnesses whose own environment names a session, so no configuration is
 # needed. Recognition only: what is known about a kind once identified lives in
@@ -591,31 +592,6 @@ def label(agent: dict) -> str:
     if agent.get("parent_id", ""):
         return kind + " agent " + id + " in session " + agent["parent_id"]
     return (kind + " " + id) if id else kind
-
-def shell_quote(s: str) -> str:
-    """`s` as one shell word: as it is when it holds nothing a shell would
-    reinterpret, else single-quoted. A leading `~/` stays outside the quotes,
-    so the shell still expands it.
-
-    A word with characters a terminal would act on or hide is written as
-    `$'…'` with each of them as its UTF-8 bytes (`\\xHH`): shown safely, and
-    read back by any shell as the word it is — where plain quotes around an
-    escape would name something else. A quote and `!` are bytes too, so
-    interactive history expansion has nothing to act on."""
-    if not s:
-        return "''"
-    if s == "~":
-        return s
-    home = "~/" if s.startswith("~/") else ""
-    rest = s[len(home):]
-    if has_unsafe_chars(rest):
-        return home + "$'" + "".join([
-            "\\\\" if ch == "\\" else utf8_bytes_escaped(ch) if is_unsafe_char(ch) or ch in "'!" else ch
-            for ch in rest.elems()
-        ]) + "'"
-    if not rest or (not rest.startswith("=") and all([ch.isalnum() or ch in "-_./:@%+=," for ch in rest.elems()])):
-        return s
-    return home + "'" + rest.replace("'", "'\\''") + "'"
 
 def resume_hint(agent: dict) -> str:
     """How to return to this session, or "" when that is not known.

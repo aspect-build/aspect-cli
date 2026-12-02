@@ -1,9 +1,12 @@
 //! Whether hand-rendered output may carry ANSI color.
 //!
-//! Clap decides for itself whether `--help` and its errors carry color. The
+//! Clap's own output (`--help`, `aspect help`, `aspect feature <name>` and
+//! its errors) is printed through the CLI's output by the rules below
+//! without the CI addition ([`clap_supports_color`]: a terminal's alone, as
+//! clap's own print has it), and plain in a run the TUI started. The
 //! surfaces that print their own layout (`aspect feature`, the console lines
-//! around a task, and anything else assembling SGR sequences by hand) ask here,
-//! so they must agree with clap: the rules below are clap's (anstream's), in
+//! around a task, and anything else assembling SGR sequences by hand) ask here
+//! too, so they agree with clap: the rules below are clap's (anstream's), in
 //! its order, with one addition for stderr on CI hosts whose logs render ANSI.
 //!
 //! 1. A non-empty `NO_COLOR` (<https://no-color.org>) turns color off.
@@ -64,6 +67,25 @@ impl StreamColor {
 /// process ([`StreamColor::of_process`]).
 pub fn stdout_supports_color() -> bool {
     StreamColor::of_process().stdout
+}
+
+/// The stream Clap's output goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClapStream {
+    Stdout,
+    Stderr,
+}
+
+/// Whether Clap's output to `stream` may carry ANSI color: Clap's own rule
+/// over that stream ([`stdout_color_from`]), without the CI-log addition
+/// the runtime's console lines get, so an error on Buildkite or GitHub
+/// Actions stays plain as Clap printed it.
+pub fn clap_supports_color(stream: ClapStream) -> bool {
+    let tty = match stream {
+        ClapStream::Stderr => crate::engine::stderr_is_terminal(),
+        ClapStream::Stdout => crate::engine::stdout_is_terminal(),
+    };
+    stdout_color_from(tty, |name| std::env::var_os(name))
 }
 
 /// Whether the lines the runtime prints to stderr (the console slots, `WARNING:`

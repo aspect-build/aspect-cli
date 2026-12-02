@@ -340,6 +340,177 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     task_record::git_output(std::process::Command::new("git"), dir, args)
 }
 
+/// Why the terminal UI could not open for this command, the whole reason
+/// (`--tui=false`, then the terminal's), as the CLI judged it
+/// ([`set_tui_refusal_reason`]); None where it could. Unset, it was not
+/// judged.
+static TUI_REFUSAL_REASON: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Note why the terminal UI could not open for this command, the whole
+/// reason (None: it could), as the CLI judged it at its start, for
+/// `std.history.open_refusal`. The first note holds.
+pub fn set_tui_refusal_reason(why: Option<String>) {
+    let _ = TUI_REFUSAL_REASON.set(why);
+}
+
+/// Why `aspect history open` cannot open the TUI here ([`TUI_REFUSAL_REASON`]),
+/// None where it can.
+pub(crate) fn tui_refusal_reason() -> Option<String> {
+    TUI_REFUSAL_REASON
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Some("it was not judged here".to_owned()))
+}
+
+/// The error `aspect history open <id>` prints where the TUI cannot open
+/// for it, `why`: the one wording, the CLI's and the task's.
+pub fn open_refusal(id: &str, why: &str) -> String {
+    format!(
+        "error: aspect history open opens the TUI, which cannot open here ({why}); use `aspect history info {id}`"
+    )
+}
+
+/// The record of the run that handed over to a program
+/// ([`History::end_for_exec`]), for [`hand_over_ended`].
+static HANDED_OVER: Mutex<Option<Arc<RecordFile>>> = Mutex::new(None);
+
+/// The program the run handed over to, which this process waited on (a
+/// run the TUI shows), has ended, or a stop ended it: the record
+/// [`History::end_for_exec`] ended takes the program's `exit_code` (the
+/// stop's, 128 + its signal, for one a stop ended), whether the run was
+/// stopped (`cancelled`), and when it ended, the program's run counted in.
+/// Once; nothing for a run that keeps no record.
+pub fn hand_over_ended(exit_code: u8, cancelled: bool) {
+    let Some(file) = HANDED_OVER.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        return;
+    };
+    let duration = file.started().elapsed().unwrap_or_default();
+    file.update(|r| {
+        r.ended = Some(task_record::timestamp(SystemTime::now()));
+        r.duration_ms = Some(duration.as_millis() as u64);
+        r.exit_code = Some(exit_code);
+        r.cancelled = cancelled;
+    });
+}
+
+/// The record of the task this process runs, from [`History::begin_task`]
+/// until its end is written ([`History::end_task`]), for [`end_forced`].
+static RUNNING: Mutex<Option<Arc<RecordFile>>> = Mutex::new(None);
+
+/// The record of the task this process ran, once its end is written
+/// ([`History::end_task`]), in a bridged child: written again as its
+/// closing line is printed after it ([`record_closing_line`]).
+static AWAITING_CLOSING_LINE: Mutex<Option<Arc<RecordFile>>> = Mutex::new(None);
+
+/// The task's closing line was printed, after its record's end was
+/// written: the record written again, saying so (`closing_line_printed`). Nothing
+/// outside a bridged child, or where no record ended.
+pub fn record_closing_line() {
+    let ended = AWAITING_CLOSING_LINE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    if let Some(file) = ended {
+        file.update(|_| {});
+    }
+}
+
+/// The longest a forced exit waits for the record to be written, a record
+/// being begun meanwhile included.
+const FORCED_WRITE_WAIT: Duration = Duration::from_millis(500);
+
+/// Set while [`History::begin_task`] makes the task's record, until it is
+/// published as [`RUNNING`]: a forced exit ([`end_forced`]) waits for it.
+static BEGINNING: AtomicBool = AtomicBool::new(false);
+
+/// Set once a forced exit began ([`end_forced`]): a record begun after it
+/// is not made. With [`BEGINNING`], one of the two always sees the other
+/// (both `SeqCst`): a record is either never made or ended.
+static FORCED_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// The exit code a forced exit ends the record with, set before [`FORCED_EXIT`].
+static FORCED_CODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// How long `begin_task` stalls before it makes its record, in a unit test
+/// of a record begun past [`FORCED_WRITE_WAIT`].
+#[cfg(test)]
+static BEGIN_STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`BEGINNING`] cleared when dropped, however `begin_task` returns.
+struct Beginning;
+
+impl Drop for Beginning {
+    fn drop(&mut self) {
+        BEGINNING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// This process is exiting at once, its task cut short (a second signal, or
+/// a body that outlived its stop's grace): the record of the task still
+/// running is ended as a stopped run, `cancelled`, with `exit_code`, when
+/// it ended, how long it ran and its git details, so no surface reads it
+/// as abandoned.
+/// A record being begun ([`BEGINNING`]) is waited for, and none is begun
+/// from then on ([`FORCED_EXIT`]); one begun too slowly for the wait is ended by
+/// [`History::begin_task`] itself as it is published. Written on a thread
+/// of its own, all of it within [`FORCED_WRITE_WAIT`]: a record whose
+/// folder lock or file is slow to get, or that cannot be written, is left
+/// as it was rather than hold up the exit. Nothing where no record is
+/// running (none kept, or the task's end already written,
+/// [`write_forced_end`]).
+pub fn end_forced(exit_code: u8) {
+    let until = std::time::Instant::now() + FORCED_WRITE_WAIT;
+    FORCED_CODE.store(exit_code, Ordering::SeqCst);
+    FORCED_EXIT.store(true, Ordering::SeqCst);
+    while BEGINNING.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let Some(file) = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        return;
+    };
+    let (done, wait) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("history-forced-end".into())
+        .spawn(move || {
+            write_forced_end(&file, exit_code);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = wait.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+    }
+}
+
+/// End `file`'s record as a forced exit's ([`end_forced`]): a stopped run,
+/// `cancelled`, with `exit_code`, when it ended, how long it ran and its git
+/// details. A record the task's own end got to first ([`History::end_task`],
+/// `status` `ended`) is left as it is.
+fn write_forced_end(file: &RecordFile, exit_code: u8) {
+    let duration = file.started().elapsed().unwrap_or_default();
+    // As the task's end keeps them, within its short wait.
+    let git = file.git_details();
+    file.update(|r| {
+        if r.status == "ended" {
+            return;
+        }
+        r.status = "ended".into();
+        r.ended = Some(task_record::timestamp(SystemTime::now()));
+        r.duration_ms = Some(duration.as_millis() as u64);
+        r.exit_code = Some(exit_code);
+        r.cancelled = true;
+        if git.is_some() {
+            r.git = git;
+        }
+    });
+}
+
+/// [`RUNNING`] let go of, where it is `file`: its end is written.
+fn not_running(file: &Arc<RecordFile>) {
+    let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    if running.as_ref().is_some_and(|r| Arc::ptr_eq(r, file)) {
+        *running = None;
+    }
+}
+
 /// The common git directory of the checkout at `dir` (`git rev-parse
 /// --git-common-dir`), absolute and resolved: the same for a clone and each
 /// of its worktrees. None when git does not answer.
@@ -357,6 +528,17 @@ pub fn repo_of(dir: &Path) -> Option<(PathBuf, Option<String>)> {
         .filter(|url| !url.is_empty())
         .map(|url| shown_origin(&url));
     Some((repo, origin))
+}
+
+/// The git checkout `dir` is in: its repository and origin ([`repo_of`]),
+/// and the branch checked out, read from `HEAD` as a task's record reads it
+/// (None when `HEAD` is detached or on no commit yet). None outside a
+/// checkout, or when git does not answer.
+pub fn checkout_of(dir: &Path) -> Option<(PathBuf, Option<String>, Option<String>)> {
+    let (repo, origin) = repo_of(dir)?;
+    let branch = git(dir, &["rev-parse", "--symbolic-full-name", "HEAD"])
+        .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned));
+    Some((repo, origin, branch))
 }
 
 /// A remote's `url` without credentials: a scheme URL's login, found as the
@@ -655,6 +837,9 @@ pub struct History {
     /// The command line the task was run with; see
     /// [`set_command_line`](Self::set_command_line).
     command_line: Mutex<(Vec<String>, Vec<String>, Vec<String>)>,
+    /// How the TUI typed the task with variables; see
+    /// [`set_typed`](Self::set_typed).
+    typed: Mutex<task_record::TypedLine>,
     /// The task invocation's `task.json`, once [`begin_task`](Self::begin_task)
     /// has written it.
     task_record: Mutex<Option<Arc<RecordFile>>>,
@@ -859,6 +1044,7 @@ impl History {
             pruning: Mutex::new(None),
             trimming: Mutex::new(None),
             command_line: Mutex::new((vec![], vec![], vec![])),
+            typed: Mutex::new(task_record::TypedLine::default()),
             task_record: Mutex::new(None),
             slots: Mutex::new(vec![]),
             scanned: Mutex::new(Scanned::default()),
@@ -979,17 +1165,38 @@ impl History {
         *self.command_line.lock().unwrap() = (argv, secret_flags, value_shorts);
     }
 
+    /// For a run typed with variables (`$TOKEN`): its words as typed
+    /// (`words`, empty where they do not match the command line), which its
+    /// record keeps for the TUI (`typed_argv`), and
+    /// the values the variables gave them (`values`), secrets of the run,
+    /// redacted wherever its secret flags' values are.
+    pub fn set_typed(&self, typed: task_record::TypedLine) {
+        *self.typed.lock().unwrap() = typed;
+    }
+
     /// [`begin`](Self::begin) the task invocation `task_id`, and make its
     /// entry with its record, `task.json`, in it. An entry that cannot be made
     /// leaves the task without one, quietly: a history is a convenience, and
     /// a task with no build to keep files for should not warn about it.
+    /// Nothing once a forced exit began ([`end_forced`]), which waits for a
+    /// record begun before it to be made, its output kept and published as
+    /// [`RUNNING`], to end it.
     pub fn begin_task(&self, task_id: &str, start: TaskStart) {
+        BEGINNING.store(true, Ordering::SeqCst);
+        let _beginning = Beginning;
+        if FORCED_EXIT.load(Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(test)]
+        std::thread::sleep(Duration::from_millis(BEGIN_STALL_MS.load(Ordering::SeqCst)));
         self.begin(task_id);
         let dir = match self.current.lock().unwrap().as_ref() {
             Some(invocation) => invocation.dir.clone(),
             None => return,
         };
         let (argv, secret_flags, value_shorts) = self.command_line.lock().unwrap().clone();
+        let typed = self.typed.lock().unwrap().clone();
+        let (argv, argv_redacted) = task_record::recorded_argv(&argv, &typed);
         let record = TaskRecord {
             schema: task_record::SCHEMA,
             status: "running".into(),
@@ -1004,6 +1211,9 @@ impl History {
             argv,
             secret_flags,
             value_shorts,
+            argv_redacted,
+            typed_argv: typed.words,
+            values: typed.values,
             cwd: std::env::current_dir()
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),
@@ -1021,7 +1231,14 @@ impl History {
                     Ok(generation) => *self.output.lock().unwrap() = Some(generation),
                     Err(e) => tracing::debug!("no output files in {}: {e}", dir.display()),
                 }
-                *self.task_record.lock().unwrap() = Some(file);
+                *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
+                *self.task_record.lock().unwrap() = Some(file.clone());
+                // A forced exit that gave up waiting for this record: ended
+                // here, as it would have ended it.
+                if FORCED_EXIT.load(Ordering::SeqCst) {
+                    not_running(&file);
+                    write_forced_end(&file, FORCED_CODE.load(Ordering::SeqCst));
+                }
             }
             Err(e) => tracing::debug!("no history record for this task in {}: {e}", dir.display()),
         }
@@ -1404,10 +1621,36 @@ impl History {
         }
     }
 
-    /// The values the task's secret flags were given on its command line.
-    fn secret_values(&self) -> Vec<String> {
+    /// The task's command line as its record shows it: the program first,
+    /// each secret flag's value redacted ([`task_record::redact_argv`]), and
+    /// each variable the TUI typed it with ([`set_typed`](Self::set_typed),
+    /// [`task_record::recorded_argv`]).
+    pub fn shown_command_line(&self) -> Vec<String> {
         let (argv, secret_flags, value_shorts) = &*self.command_line.lock().unwrap();
-        task_record::secret_values(argv, secret_flags, value_shorts)
+        let typed = &*self.typed.lock().unwrap();
+        task_record::redact_argv(
+            &task_record::recorded_argv(argv, typed).0,
+            secret_flags,
+            value_shorts,
+        )
+    }
+
+    /// The task's command line as the TUI typed it, redacted as
+    /// [`shown_command_line`](Self::shown_command_line) is but for each word
+    /// that names a variable, kept as typed; empty for a run the TUI did not
+    /// type with variables.
+    pub fn shown_typed_command_line(&self) -> Vec<String> {
+        let typed = self.typed.lock().unwrap().words.clone();
+        task_record::redact_typed(&typed, &self.shown_command_line())
+    }
+
+    /// The task's secret values: those its secret flags were given on its
+    /// command line, and those the TUI's variables gave it.
+    pub fn secret_values(&self) -> Vec<String> {
+        let (argv, secret_flags, value_shorts) = &*self.command_line.lock().unwrap();
+        let mut values = task_record::secret_values(argv, secret_flags, value_shorts);
+        values.extend(self.typed.lock().unwrap().values.iter().cloned());
+        values
     }
 
     /// Add a link (a results page) to the task's record, kept scrubbed of
@@ -1433,7 +1676,8 @@ impl History {
     /// The task has ended: its record says how long it ran (`duration`, as
     /// its closing line says, the screen held for its reader left out) and
     /// how it ended, with the summaries of its builds whose streams are
-    /// over (one never waited for may not be). The temp console folders
+    /// over (one never waited for may not be), and what its `output.ansi`
+    /// holds so far (`output_count`). The temp console folders
     /// not to be kept are removed ([`super::temp_console::end`]).
     pub fn end_task(
         &self,
@@ -1447,14 +1691,24 @@ impl History {
         for slot in self.slots.lock().unwrap().drain(..) {
             slot.summarize(true);
         }
-        if let Some(generation) = self.output.lock().unwrap().take() {
+        let generation = self.output.lock().unwrap().take();
+        if let Some(generation) = generation {
             crate::out::flush_output(generation);
         }
         super::temp_console::end();
         let Some(file) = self.task_record.lock().unwrap().take() else {
             return;
         };
+        if let Some((bytes, line_ends)) = generation.and_then(crate::out::output_ansi_count) {
+            file.note_output_count(task_record::OutputCount { bytes, line_ends });
+        }
         file.end(duration, exit_code, conclusion, error, cancelled);
+        not_running(&file);
+        if super::bridge::accepted().is_some() {
+            *AWAITING_CLOSING_LINE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
+        }
         // A run that started no prune (it kept no build's files, or another
         // task had pruned) still caps the records, which runs like it add,
         // unless one did within `every`; and only past a cap, which the
@@ -1466,6 +1720,72 @@ impl History {
         {
             prune_records(&self.root, self.retention, current);
         }
+    }
+
+    /// The task is about to become another command (`Command.exec()`),
+    /// whose process this one turns into, or, in a run the TUI shows, which
+    /// it runs and waits on: its builds summarized, its output files written
+    /// out whole, and its record ended as a run that handed over
+    /// (`handed_over`, no exit code, as the command's own is not known yet)
+    /// with `conclusion` saying to what and its git details, kept open in case the exec fails
+    /// ([`exec_failed`](Self::exec_failed)) and for the program's end where
+    /// it is waited on ([`hand_over_ended`]); the temp console folders not
+    /// to be kept removed, as the task's end would, but for those of builds
+    /// still running ([`super::temp_console::before_exec`]). Nothing else for
+    /// a run that keeps no record.
+    pub fn end_for_exec(&self, conclusion: &str) {
+        for slot in self.slots.lock().unwrap().iter() {
+            slot.summarize(true);
+        }
+        if let Some(generation) = *self.output.lock().unwrap() {
+            crate::out::flush_output(generation);
+        }
+        // As the task's end would, but for builds still running: no end
+        // follows an exec that replaces the process.
+        super::temp_console::before_exec();
+        let Some(file) = self.task_record.lock().unwrap().clone() else {
+            return;
+        };
+        let duration = file.started().elapsed().unwrap_or_default();
+        // The git details as the task's end would keep them: no end
+        // follows, and the branch is what its run is filed by.
+        let git = file.git_details();
+        file.update(|r| {
+            r.status = "ended".into();
+            r.ended = Some(task_record::timestamp(SystemTime::now()));
+            r.duration_ms = Some(duration.as_millis() as u64);
+            r.exit_code = None;
+            r.handed_over = true;
+            r.conclusion = conclusion.to_owned();
+            if git.is_some() {
+                r.git = git;
+            }
+        });
+        not_running(&file);
+        *HANDED_OVER.lock().unwrap_or_else(|p| p.into_inner()) = Some(file);
+    }
+
+    /// The exec [`end_for_exec`](Self::end_for_exec) ended the record for
+    /// failed, so the task goes on: its record running again.
+    pub fn exec_failed(&self) {
+        HANDED_OVER.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let Some(file) = self.task_record.lock().unwrap().clone() else {
+            return;
+        };
+        // A forced exit under way keeps the record as the hand-over ended
+        // it: nothing would end it running again.
+        if FORCED_EXIT.load(Ordering::SeqCst) {
+            return;
+        }
+        *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(file.clone());
+        file.update(|r| {
+            r.status = "running".into();
+            r.ended = None;
+            r.duration_ms = None;
+            r.exit_code = None;
+            r.handed_over = false;
+            r.conclusion.clear();
+        });
     }
 
     /// Whether this is the first folder the history could not create, so a
@@ -1920,7 +2240,7 @@ fn prune(root: &Path, retention: Retention, current: &Path) {
 /// off before its rename (`<stem>.<uuid>.tmp`, [`task_record::write_private`]
 /// and [`write_index`]), once older than `guard`: a newer one may be a write
 /// still in flight.
-fn sweep_temps(dir: &Path, stem: &str, guard: Duration) {
+pub(crate) fn sweep_temps(dir: &Path, stem: &str, guard: Duration) {
     for e in fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -1928,11 +2248,15 @@ fn sweep_temps(dir: &Path, stem: &str, guard: Duration) {
     {
         let name = e.file_name();
         let name = name.to_string_lossy();
+        // The name first: only a temp file of `stem` is looked at.
+        if !(name.starts_with(&format!("{stem}.")) && name.ends_with(".tmp")) {
+            continue;
+        }
         let stale = e
             .metadata()
             .and_then(|m| m.modified())
             .is_ok_and(|t| idle_for(t, guard));
-        if name.starts_with(&format!("{stem}.")) && name.ends_with(".tmp") && stale {
+        if stale {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -2229,6 +2553,11 @@ fn over_a_cap(entries: &[PathBuf], retention: Retention) -> bool {
         .any(|e| !holds_build(e))
 }
 
+/// How recently an entry must have started for a prune to look in it for
+/// a record's temp file a forced exit left ([`sweep_temps`]): as long as a
+/// run is taken to be still running ([`task_record::RUNNING_IDLE`]).
+const TEMP_SWEEP_AGE: Duration = task_record::RUNNING_IDLE;
+
 /// Remove the records of runs with no build's files, their output with them,
 /// the most recently started counted first: those past
 /// [`Retention::records`] of them in their workspace's folder, or started
@@ -2238,12 +2567,27 @@ fn over_a_cap(entries: &[PathBuf], retention: Retention) -> bool {
 /// within [`Retention::guard`] or one still running ([`still_going`]),
 /// counts toward the total as one kept. They do not count toward
 /// [`Retention::keep`], which is for builds. Nothing is looked at but the
-/// entries' names unless they are past a cap ([`over_a_cap`]).
+/// entries' names unless they are past a cap ([`over_a_cap`]), and their
+/// temp files a forced exit left in the last week's ([`sweep_temps`]).
 fn prune_records(root: &Path, retention: Retention, current: &Path) {
     let entries: Vec<PathBuf> = all_entries(root)
         .into_iter()
         .filter(|p| p != current)
         .collect();
+    // A record a forced exit left half written beside it goes, kept or
+    // not: in the recent entries alone (by their names), the only ones a
+    // run could have been cut short in since a prune looked.
+    let sweep_since = SystemTime::now().checked_sub(TEMP_SWEEP_AGE);
+    for entry in &entries {
+        let name = entry.file_name().unwrap_or_default().to_string_lossy();
+        let recent = match (started(&name), sweep_since) {
+            (Some(started), Some(since)) => started >= since,
+            _ => false,
+        };
+        if recent {
+            sweep_temps(entry, "task", task_record::STALE_TEMP);
+        }
+    }
     if !over_a_cap(&entries, retention) {
         return;
     }
@@ -2349,7 +2693,7 @@ fn stamp(time: SystemTime) -> String {
 }
 
 /// The task ID a history entry's folder is named for (`<stamp>-<id>`), as
-/// `aspect history show` takes it; None for a folder that is not one.
+/// `aspect history info` takes it; None for a folder that is not one.
 pub fn entry_task_id(dir: &Path) -> Option<String> {
     let name = dir.file_name()?;
     is_invocation_name(name).then(|| name.to_str().unwrap_or("")[STAMP_LEN + 1..].to_string())
@@ -2403,6 +2747,33 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    /// A forced end that comes after the task's own end leaves the record
+    /// as the task ended it; one that comes first ends it as stopped.
+    #[test]
+    fn a_forced_end_leaves_an_ended_record_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = RecordFile::begin(dir.path(), TaskRecord::default(), None).unwrap();
+        file.end(
+            Duration::from_millis(5),
+            Some(0),
+            String::new(),
+            String::new(),
+            false,
+        );
+        write_forced_end(&file, 130);
+        let ended = file.snapshot();
+        assert_eq!((ended.exit_code, ended.cancelled), (Some(0), false));
+
+        let other = tempfile::tempdir().unwrap();
+        let file = RecordFile::begin(other.path(), TaskRecord::default(), None).unwrap();
+        write_forced_end(&file, 130);
+        let forced = file.snapshot();
+        assert_eq!(
+            (forced.status.as_str(), forced.exit_code, forced.cancelled),
+            ("ended", Some(130), true)
+        );
+    }
+
     /// The `n`th test task ID.
     fn id(n: u32) -> String {
         format!("00000000-0000-0000-0000-{n:012}")
@@ -2447,6 +2818,53 @@ mod tests {
     /// Task `n`'s entry's key in the sizes index.
     fn key(n: u32) -> String {
         format!("{}/{}", folder_name(&resolved_root(Path::new(WS))), name(n))
+    }
+
+    /// A record's temp file a forced exit left beside another entry of the
+    /// last week, older than a writer's moment, goes with a prune; a fresh
+    /// one stays, as does one in an entry older than a week (which no run
+    /// could have just cut short).
+    #[test]
+    fn a_prune_removes_a_records_stale_temp_beside_another_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("0".repeat(32));
+        let entry = |ago: Duration| {
+            folder.join(format!(
+                "{}-{}",
+                stamp(SystemTime::now() - ago),
+                uuid::Uuid::new_v4()
+            ))
+        };
+        let (recent, old, current) = (
+            entry(Duration::from_secs(60 * 60)),
+            entry(Duration::from_secs(8 * 24 * 60 * 60)),
+            entry(Duration::ZERO),
+        );
+        for d in [&recent, &old, &current] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let stale = |dir: &Path, name: &str| {
+            let path = dir.join(name);
+            fs::write(&path, b"{").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(120))
+                .unwrap();
+            path
+        };
+        let cut = stale(&recent, "task.0000.tmp");
+        let left = stale(&old, "task.1111.tmp");
+        let fresh = recent.join("task.2222.tmp");
+        fs::write(&fresh, b"{").unwrap();
+        prune_records(root.path(), Retention::default(), &current);
+        assert!(
+            !cut.exists(),
+            "the stale one beside a recent entry's record"
+        );
+        assert!(fresh.exists(), "a writer's, maybe");
+        assert!(left.exists(), "an entry past the week is not looked at");
     }
 
     fn history(root: &Path, budget: u64, keep: usize) -> History {
@@ -2520,6 +2938,7 @@ mod tests {
                     attempt: None,
                     logs: vec![log],
                     flaky: false,
+                    blocked_by: vec![],
                 }],
                 ..Default::default()
             });
@@ -2641,6 +3060,10 @@ mod tests {
                 b.patterns = vec![format!("//p{}:all", n % 2)];
                 let s = b.summary.as_mut().unwrap();
                 (s.targets_built, s.tests_failed) = (2, 1);
+                s.targets_skipped = 4;
+                s.targets_failed_own = Some(3);
+                s.targets_blocked = Some(5);
+                s.tests_failed_to_build = Some(1);
             });
             if n == 1 {
                 first_started = own_record(&h).bazel[0].started.clone();
@@ -2659,6 +3082,16 @@ mod tests {
         assert_eq!(d.started, first_started);
         assert_eq!(d.failed, 2, "5 and 10 exited 3");
         assert_eq!((d.targets_built, d.tests_failed), (22, 11));
+        assert_eq!(
+            (
+                d.targets_skipped,
+                d.targets_failed_own,
+                d.targets_blocked,
+                d.tests_failed_to_build
+            ),
+            (44, Some(33), Some(55), Some(11)),
+            "what a run's failure count takes of them, summed"
+        );
         assert_eq!(d.patterns, ["//p1:all", "//p0:all"]);
         let (_, slot) = build(&h);
         exit(&slot, 0);
@@ -3558,6 +3991,50 @@ mod tests {
         assert_eq!(fs::read_dir(root.path()).map(|d| d.count()).unwrap_or(0), 0);
     }
 
+    /// A record begun so slowly that a forced exit stopped waiting for it
+    /// ([`FORCED_WRITE_WAIT`]) is ended by `begin_task` as it is published,
+    /// as the forced exit would have: never left `running`. Run in a process
+    /// of its own (this test binary again), as the forced exit's state is
+    /// the process's.
+    #[test]
+    fn a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped() {
+        const CHILD: &str = "ASPECT_HISTORY_FORCED_EXIT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::history::tests::a_record_begun_past_a_forced_exits_wait_is_ended_as_stopped",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        BEGIN_STALL_MS.store(FORCED_WRITE_WAIT.as_millis() as u64 + 300, Ordering::SeqCst);
+        let forced = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            end_forced(130);
+        });
+        h.begin_task(&id(1), TaskStart::default());
+        forced.join().unwrap();
+        let record = h.record(&id(1)).unwrap().1;
+        assert_eq!(
+            (record.status.as_str(), record.exit_code, record.cancelled),
+            ("ended", Some(130), true),
+            "{record:?}"
+        );
+    }
+
     /// A run's entry is the folder its record is in, from its start to its
     /// end.
     #[test]
@@ -3576,6 +4053,39 @@ mod tests {
             false,
         );
         assert_eq!(h.entry(), None, "after the run ends");
+    }
+
+    /// A run that handed over has no exit code until the program it waited
+    /// on ends; then its record takes the program's code and whether the
+    /// run was stopped, once. One whose exec failed takes none.
+    #[test]
+    fn a_handed_over_runs_record_takes_its_programs_end() {
+        let root = tempfile::tempdir().unwrap();
+        let h = history(root.path(), 1 << 30, 10);
+        h.begin_task(&id(1), TaskStart::default());
+        h.end_for_exec("replaced by sh (exec)");
+        let read = || h.record(&id(1)).unwrap().1;
+        let before = read();
+        assert!(
+            before.handed_over && before.exit_code.is_none(),
+            "{before:?}"
+        );
+        hand_over_ended(130, true);
+        let after = read();
+        assert_eq!((after.exit_code, after.cancelled), (Some(130), true));
+        assert!(after.handed_over && after.ended.is_some() && after.duration_ms.is_some());
+        hand_over_ended(0, false);
+        assert_eq!(read().exit_code, Some(130), "once");
+
+        h.begin_task(&id(2), TaskStart::default());
+        h.end_for_exec("replaced by nothing (exec)");
+        h.exec_failed();
+        hand_over_ended(7, false);
+        let failed = h.record(&id(2)).unwrap().1;
+        assert_eq!(
+            (failed.status.as_str(), failed.exit_code),
+            ("running", None)
+        );
     }
 
     /// A workspace's folder is named by the MD5 of its root's path, in hex.
@@ -3671,6 +4181,25 @@ mod tests {
         );
         git(&clone, &["worktree", "add", "-q", "--detach", "../wt"]);
         (clone, worktree, plain)
+    }
+
+    /// A folder's checkout is its repository, its origin without
+    /// credentials and its branch, none for a detached worktree; a folder
+    /// in no checkout has none.
+    #[cfg(unix)]
+    #[test]
+    fn a_folders_checkout_names_its_repo_origin_and_branch() {
+        let top = tempfile::tempdir().unwrap();
+        let top = fs::canonicalize(top.path()).unwrap();
+        let (clone, worktree, plain) = clone_and_worktree(&top);
+        let repo = clone.join(".git");
+        let origin = Some("https://example.com/r.git".to_string());
+        assert_eq!(
+            checkout_of(&clone.join("sub")),
+            Some((repo.clone(), origin.clone(), Some("main".into())))
+        );
+        assert_eq!(checkout_of(&worktree), Some((repo, origin, None)));
+        assert_eq!(checkout_of(&plain), None);
     }
 
     /// A clone, its worktree and a plain folder in the clone are noted as one

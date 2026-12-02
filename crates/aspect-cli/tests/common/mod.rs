@@ -75,13 +75,17 @@ fn prune_runs(prefix: &str) {
         else {
             continue;
         };
-        // `ps -p` fails for a pid no process has, whoever's it would be.
+        // `ps -p` exits 1 and says nothing for a pid no process has,
+        // whoever's it would be. A `ps` that failed otherwise (it says why:
+        // under heavy load, a fork or sysctl it could not make) proves
+        // nothing, and the folder of a run still going (its history, basil's
+        // install base) must not go from under it.
         let gone = std::process::Command::new("ps")
-            .args(["-p", pid])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| !s.success());
+            .args(["-p", pid, "-o", "pid="])
+            .output()
+            .is_ok_and(|o| {
+                o.status.code() == Some(1) && o.stdout.is_empty() && o.stderr.is_empty()
+            });
         if gone {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -212,6 +216,7 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         "BUILDKITE_",
         "CI_",
         "CIRCLE",
+        "GIT_",
         "GITHUB_",
         "GITLAB_",
         "OTEL_",
@@ -253,6 +258,25 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         );
     }
     env
+}
+
+/// This CLI as a command to spawn, SIGINT and SIGQUIT at their default
+/// dispositions whatever the test inherited (a background job's are
+/// ignored), as an interactive shell starts a command: a test of a stop or
+/// a Ctrl+C reads the same however it was started.
+#[allow(dead_code)]
+pub fn aspect_command() -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(aspect_cli());
+    // SAFETY: only disposition changes between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    cmd
 }
 
 /// `cmd` without a coding agent's variables, which would switch the console
@@ -321,15 +345,25 @@ pub fn basil_bin() -> &'static str {
 }
 
 /// The pids of every process under `pid`, its children's children too,
-/// from `ps` (Linux and macOS alike); none when `ps` can't be run.
+/// from `ps` (Linux and macOS alike); none when `ps` can't be run. A `ps`
+/// that fails (a loaded machine refusing it a fork for a moment) is asked
+/// again, for up to 5s.
 #[allow(dead_code)]
 pub fn descendants(pid: u32) -> Vec<u32> {
     // `ps` names every process's parent on Linux and macOS alike.
-    let table = std::process::Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid="])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let table = loop {
+        let got = std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid="])
+            .output()
+            .ok()
+            .filter(|o| o.status.success() && !o.stdout.is_empty());
+        match got {
+            Some(o) => break String::from_utf8_lossy(&o.stdout).into_owned(),
+            None if std::time::Instant::now() >= deadline => break String::new(),
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    };
     let pairs: Vec<(u32, u32)> = table
         .lines()
         .filter_map(|l| {

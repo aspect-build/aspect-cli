@@ -35,10 +35,19 @@ pub struct RaisedError {
 impl RaisedError {
     fn new<'v>(value: Value<'v>, error: ErrorValueRef<'v>, eval: &Evaluator<'v, '_, '_>) -> Self {
         let message = error.message();
+        // A cause carrying a task's stop (a Bazel spawn refused once the
+        // task was stopped) ends the task with that exit, the raised error's
+        // message its own.
+        let carried = error
+            .carried_exit()
+            .map(|exit| TaskExit::new(exit.code, Some(message.to_owned())));
         let (rendered, exit) = if error.traceback() {
-            (format!("{}: {message}", error.type_name()), None)
+            (format!("{}: {message}", error.type_name()), carried)
         } else {
-            (message.to_owned(), Some(TaskExit::error(message)))
+            (
+                message.to_owned(),
+                Some(carried.unwrap_or_else(|| TaskExit::error(message))),
+            )
         };
         let slot = crate::engine::module_values::raise(eval, value);
         Self {

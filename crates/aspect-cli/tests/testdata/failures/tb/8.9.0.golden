@@ -26,7 +26,7 @@ exit 1
   │ FAIL: inner says fail
   │ ERROR: inner error line
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/darwin_arm64-fastbuild/testlogs/tb/bad/test.log
-5 built, 2 failed, 1 blocked · 1 test passed, 5 failed, 1 flaky · Bazel's raw log: ${FIXTURE}/8.9.0.console
+5 built, 2 failed, 1 blocked · 1 test passed, 4 failed, 1 flaky · Bazel's raw log: ${FIXTURE}/8.9.0.console
 --- Failures tab
 ✗ //tb:brk  Genrule · exit 7 · tb/BUILD.bazel:2:8
   │ brk gen failed

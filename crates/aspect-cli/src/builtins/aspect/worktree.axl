@@ -69,7 +69,6 @@ load(
     "session_id",
     "session_project",
     "session_state",
-    "shell_quote",
 )
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/bazel_paths.axl", "output_user_root")
@@ -77,6 +76,7 @@ load("./private/lib/confirm.axl", "confirm")
 load("./private/lib/duration.axl", "compact_ms", "phrase_ms")
 load("./private/lib/environment.axl", "info", "warn")
 load("./private/lib/output_bases.axl", "output_bases")
+load("./private/lib/shell.axl", "shell_quote")
 load("./private/lib/table.axl", "Column", "render", "tilde")
 load("./private/lib/text.axl", "display_width", "edit_distance", "has_unsafe_chars", "pad_right", "pluralize", "printable", "utf8_len")
 load(
@@ -2540,7 +2540,7 @@ def _resume_line(std, agent: dict, home: str = "") -> str:
     if not resume:
         return ""
     project = session_project(std, agent)
-    return ("cd " + shell_quote(tilde(project, home)) + " && " + resume) if project else resume
+    return ("cd " + shell_quote(tilde(project, home), home = True) + " && " + resume) if project else resume
 
 def _duration_cell(ms: int) -> str:
     """A duration for a table cell: `<1m` rather than `0m`, which reads as

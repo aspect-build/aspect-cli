@@ -4,7 +4,7 @@
 Only the `Console` feature writes it (`console_settings.set_recap_max`), from
 its `--console:recap-max` option, so config has one place to set that: the
 option. The failure summary's callers (the console's own and the
-`Dashboard`'s) read it through `console_settings.recap_max`. With the feature
+TUI's) read it through `console_settings.recap_max`. With the feature
 disabled the trait keeps its default, and the summary its own
 (`RECAP_MAX`).
 """

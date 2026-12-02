@@ -415,6 +415,7 @@ impl<'v> values::StarlarkValue<'v> for FrozenBazel {
 }
 
 pub(crate) use bazel::command::stderr_detail;
+pub use build::flush_build_events_each;
 pub(crate) use output::console_trait;
 
 /// The startup flags for an invocation: sourced from the active `Bazelrc`
@@ -501,14 +502,21 @@ fn resolve_invocation_flags<'v>(
 }
 
 /// The token a spawn is bound to: the one passed as `cancellation =`, else
-/// the run's root.
+/// the run's root. With none passed and the root cancelled already (a stop
+/// that came before the call), no Bazel starts: the task's exit instead
+/// (`Signals::exit_for`), which `invocation.axl` reads as
+/// `BazelSpawnCancelled`, rather than a client bound to a token of its own
+/// that no stop would ever reach.
 fn cancellation_token(
     signals: &cancellation::Signals,
     token: NoneOr<&cancellation::Token>,
-) -> tokio_util::sync::CancellationToken {
+) -> anyhow::Result<tokio_util::sync::CancellationToken> {
     match token.into_option() {
-        Some(token) => token.inner().clone(),
-        None => signals.default_binding(),
+        Some(token) => Ok(token.inner().clone()),
+        None if signals.root().is_cancelled() => {
+            Err(std::io::Error::other(signals.exit_for()).into())
+        }
+        None => Ok(signals.root().clone()),
     }
 }
 
@@ -641,7 +649,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   written as a copy.
     /// * `cancellation` - The `cancellation.Token` the client is bound to;
     ///   `ctx.cancellation.root` unless given. Cancelling it sends the client
-    ///   one SIGINT, bazel's graceful cancel.
+    ///   one SIGINT, bazel's graceful cancel. With none given and the root
+    ///   cancelled already (the task was stopped), no client starts and the
+    ///   call fails as the stop; a cleanup build after a stop passes
+    ///   `cancellation = ctx.cancellation.new()`.
     /// * `stdout` - Per-fd config for the child's stdout. Not passed →
     ///   inherit the parent's stdout. `None` → discard (`/dev/null`). A
     ///   `Writable` (e.g. `ctx.std.io.stderr`, `ctx.std.fs.create("out.log")`)
@@ -768,10 +779,14 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let execution_log = partition_execution_log(execution_log)?;
         let workspace_events = partition_workspace_events(workspace_events)?;
         let signals = Env::from_eval(eval)?.signals.clone();
+        // The token the client is bound to, resolved first: its probes are
+        // bound to it too.
+        let token = cancellation_token(&signals, cancellation)?;
         let (mut resolved_flags, resolved_startup_flags) =
             resolve_invocation_flags(&signals, this, "build", rc, &flags.items)?;
         resolved_flags.extend(wrappers::materialize_aspects(
             &signals,
+            &token,
             &aspects.items,
             &resolved_startup_flags,
         )?);
@@ -811,7 +826,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             },
             env.signals.clone(),
             &env.telemetry,
-            &cancellation_token(&env.signals, cancellation),
+            &token,
             env.rt.clone(),
             &env.history,
             keep_logs,
@@ -862,7 +877,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   written as a copy.
     /// * `cancellation` - The `cancellation.Token` the client is bound to;
     ///   `ctx.cancellation.root` unless given. Cancelling it sends the client
-    ///   one SIGINT, bazel's graceful cancel.
+    ///   one SIGINT, bazel's graceful cancel. With none given and the root
+    ///   cancelled already (the task was stopped), no client starts and the
+    ///   call fails as the stop; a cleanup build after a stop passes
+    ///   `cancellation = ctx.cancellation.new()`.
     /// * `stdout` - Per-fd config for the child's stdout. Not passed →
     ///   inherit the parent's stdout. `None` → discard (`/dev/null`). A
     ///   `Writable` (e.g. `ctx.std.io.stderr`, `ctx.std.fs.create("out.log")`)
@@ -987,10 +1005,14 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let execution_log = partition_execution_log(execution_log)?;
         let workspace_events = partition_workspace_events(workspace_events)?;
         let signals = Env::from_eval(eval)?.signals.clone();
+        // The token the client is bound to, resolved first: its probes are
+        // bound to it too.
+        let token = cancellation_token(&signals, cancellation)?;
         let (mut resolved_flags, resolved_startup_flags) =
             resolve_invocation_flags(&signals, this, "test", rc, &flags.items)?;
         resolved_flags.extend(wrappers::materialize_aspects(
             &signals,
+            &token,
             &aspects.items,
             &resolved_startup_flags,
         )?);
@@ -1030,7 +1052,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             },
             env.signals.clone(),
             &env.telemetry,
-            &cancellation_token(&env.signals, cancellation),
+            &token,
             env.rt.clone(),
             &env.history,
             keep_logs,
@@ -1148,7 +1170,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
 
         let requested: Vec<&str> = keys.items.iter().map(|k| k.as_str()).collect();
 
-        let mut cmd = runner::CancellableRunner(&Env::from_eval(eval)?.signals).command();
+        let mut cmd = runner::DefaultRunner(&Env::from_eval(eval)?.signals).command();
         cmd.args(&startup_flags);
         cmd.arg("info");
         cmd.args(&command_flags);
@@ -1208,7 +1230,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         require_claimed_flags(this)?;
         let startup_flags = read_startup_flags(this)?;
 
-        let mut cmd = runner::CancellableRunner(&Env::from_eval(eval)?.signals).command();
+        let mut cmd = runner::DefaultRunner(&Env::from_eval(eval)?.signals).command();
         cmd.args(&startup_flags);
         cmd.arg("shutdown");
         cmd.stdin(Stdio::null());
@@ -1516,8 +1538,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         // Send SIGINT to the Bazel client holding the server lock.
         // client_pid() uses --noblock_for_lock so it returns immediately.
         if let Some(pid) =
-            bazel::server::Server::new(&runner::CancellableRunner(&signals), &all_flags)
-                .client_pid()
+            bazel::server::Server::new(&runner::DefaultRunner(&signals), &all_flags).client_pid()
         {
             bazel::process::signal::interrupt(bazel::process::signal::Target::Pid(pid));
         }
@@ -1683,6 +1704,48 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
     fn local_path(#[starlark(require = pos)] uri: &str) -> anyhow::Result<NoneOr<String>> {
         Ok(NoneOr::from_option(
             bazel::bes::local_path(uri).map(|p| p.to_string_lossy().into_owned()),
+        ))
+    }
+
+    /// Follow a build event stream another process's build is still writing,
+    /// such as the task history's copy a build names as
+    /// `build.build_events_file`: `poll()` gives the whole events written
+    /// since the last call, the same `BuildEvent` values a live build's
+    /// `iterator()` yields, never waiting (none before the file is there).
+    /// `complete` says whether the last event `poll()` returned was Bazel's
+    /// final one, `error` why following stopped (a message that does not
+    /// decode) once every event before it was returned, and `restarts` how
+    /// often the file started over (a retried attempt), as far as the events
+    /// `poll()` returned so far go: a call never returns events from both
+    /// sides of a restart. With `kinds=[...]`, as `iterator()` takes it,
+    /// only events of those kinds are made into values; the rest are read
+    /// past (a follower of a large build need not build a value for each
+    /// of its events).
+    #[starlark(as_type = stored_events::FollowedBuildEvents)]
+    fn follow<'v>(
+        #[starlark(require = pos)] path: &str,
+        #[starlark(require = named, default = NoneOr::None)] kinds: NoneOr<
+            UnpackList<values::Value>,
+        >,
+    ) -> anyhow::Result<stored_events::FollowedBuildEvents> {
+        let kinds = match kinds {
+            NoneOr::None => None,
+            NoneOr::Other(list) => {
+                if list.items.is_empty() {
+                    anyhow::bail!(
+                        "kinds=[] is not valid; omit `kinds` to receive every event kind"
+                    );
+                }
+                let mut set = std::collections::HashSet::new();
+                for item in &list.items {
+                    set.insert(build::parse_event_kind(*item)?);
+                }
+                Some(set)
+            }
+        };
+        Ok(stored_events::FollowedBuildEvents::new(
+            std::path::Path::new(path),
+            kinds,
         ))
     }
 

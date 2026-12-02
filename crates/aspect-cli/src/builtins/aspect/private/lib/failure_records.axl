@@ -3,6 +3,7 @@ counts, every failed action, test and target with its logs, and the root
 causes that block other targets."""
 
 load("./bazel_results.axl", "bes_get", "testlog_path", "testlogs_dir", "testlogs_rel", "uri_to_path_under_root")
+load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
 
 _counts = term_text.counts
@@ -152,7 +153,7 @@ def counted_internal(payload) -> bool | None:
     failed finalizing (`failure_detail`'s `ACTION_OUTPUTS_NOT_CREATED`,
     `ACTION_FINALIZATION_FAILURE`), which it counts under the runner its
     spawn ran in; None when it said nothing. Only where not every action's
-    events say it (the Dashboard's `action_split`)."""
+    events say it (the TUI's `action_split`)."""
     category = bes_get(bes_get(payload, "failure_detail", None), "category", None)
     if category == None:
         return None
@@ -293,7 +294,7 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
 
 def collect_event(state: dict, event) -> None:
     """Gather one build event into `state` as the failure summary and the
-    Failures list read it, the same in the plain console, the Dashboard and
+    Failures list read it, the same in the plain console, the TUI and
     the replay test: the invocation's own events (`_INVOCATION_KINDS`; the
     canonical command line, `canonical_command_line`, and the target
     patterns, `patterns`, from their events' ids: those of the event
@@ -320,7 +321,7 @@ def collect_event(state: dict, event) -> None:
             state["inv"]["patterns_given"] = named
         given = state["inv"].get("patterns_given", [])
         state["inv"]["patterns"] = given + [p for p in state["inv"].get("patterns_aborted", []) if p not in given]
-    count_event(state["counts"], kind, event_id, payload, aborted)
+    count_event(state["counts"], kind, event_id, payload, aborted, children = bes_get(event, "children"))
     note_event(state, kind, event_id, payload, aborted)
     note_blocked(state, event)
 
@@ -481,14 +482,9 @@ def blocked_targets(state: dict) -> dict:
     state["blocked_cache"] = (key, blocked)
     return blocked
 
-def blocked_text(label: str, roots: list) -> str:
-    """`blocked by :broken`: a root cause in `label`'s package by its name,
-    another by its label, and how many more there are."""
-    pkg = label.rpartition(":")[0]
-    first = roots[0]
-    shown = ":" + first.rpartition(":")[2] if first.rpartition(":")[0] == pkg else first
-    more = len(roots) - 1
-    return "blocked by " + shown + ((_counts(" and %d more", more)) if more else "")
+# How a blocked target's root causes read (`blocked by :broken`), the same
+# in the view, the pane and `aspect history info`.
+blocked_text = history_query.blocked_text
 
 # How much of a log's end an excerpt reads: where its error usually is.
 _EXCERPT_READ_BYTES = 64 * 1024
@@ -565,7 +561,8 @@ def new_counts() -> dict:
         "flaky": {},
         "failed_attempts": {},
         "test_targets": {},
-        "test_unbuilt": {},
+        "tests_failed_to_build": {},
+        "tests_blocked": {},
         "testing": False,
         "failed_roots": {},
         "test_runs": 0,
@@ -624,6 +621,25 @@ def count_spawn(counts: dict, spawn) -> None:
         kinds[was] -= 1
         kinds["ran"] += 1
 
+# The slowest spawns a build keeps (`note_spawn_time`).
+SLOWEST_KEPT = 50
+
+def note_spawn_time(state: dict, spawn) -> None:
+    """Keep `spawn`, from the execution log, among the build's slowest by
+    wall time (its execution's, else its whole time), when it ran, locally
+    or remotely: a cache hit's time is its fetch, not the work, and one that
+    did not execute has none. The `SLOWEST_KEPT` longest are kept."""
+    if bes_get(spawn, "cache_hit", False) or "cache hit" in str(bes_get(spawn, "runner", "") or ""):
+        return
+    metrics = bes_get(spawn, "metrics")
+    ms = bes_get(metrics, "execution_wall_time_ms") or bes_get(metrics, "total_time_ms") or 0
+    if ms <= 0:
+        return
+    timed = state.setdefault("spawn_slowest", [])
+    timed.append((ms, str(bes_get(spawn, "mnemonic", "") or "action"), str(bes_get(spawn, "target_label", "") or "")))
+    if len(timed) > 2 * SLOWEST_KEPT:
+        state["spawn_slowest"] = sorted(timed, key = lambda t: -t[0])[:SLOWEST_KEPT]
+
 def note_log_file(counts: dict, id: int, file) -> None:
     """Keep an execution log file's path by its id where it is under a
     test's logs (`testlogs/`), where a test's spawns' first outputs meet
@@ -653,8 +669,9 @@ def count_aborted_test(counts: dict, label: str, reason: str, config: str = "") 
     reason; only the second has a result `FAILED_TO_BUILD`
     (`failed_attempts`, by label and configuration), so it is failed, as
     Bazel counts it, and the first skipped. An interrupt is no verdict, and
-    a test counted failed already (`test_unbuilt`) is not counted again."""
-    if not label or reason.lower() == "user_interrupted" or label in counts["test_unbuilt"]:
+    a test counted failed already (`tests_failed_to_build`), or blocked
+    (`tests_blocked`), is not counted again."""
+    if not label or reason.lower() == "user_interrupted" or label in counts["tests_failed_to_build"] or label in counts.get("tests_blocked", {}):
         return
     if (label, config) in counts["failed_attempts"]:
         counts["tests_failed"] += 1
@@ -674,7 +691,21 @@ def count_aborted(counts: dict, label: str, reason: str) -> None:
     else:
         counts["skipped"] += 1
 
-def count_event(counts: dict, kind: str, event_id, payload, aborted: bool | None = None) -> None:
+def _blocked_by_others(label: str, payload, children) -> bool:
+    """Whether a failed `target_completed` of `label` failed only for
+    others' failures, as the summary decides a blocked target: its root
+    causes (`children`) name others alone, and either one of them is a
+    failed action (another target's, as Bazel names it under a test it
+    blocked) or the target says no failure of its own (a `failure_detail`
+    message with no action under it is one: a missing source file)."""
+    roots = [_repaired(str(bes_get(bes_get(c, "id"), "label", "") or "")) for c in children or []]
+    if not roots or label in roots:
+        return False
+    acted = any([bes_get(bes_get(c, "id"), "primary_output", "") for c in children or []])
+    message = bes_get(bes_get(payload, "failure_detail", None), "message", "")
+    return acted or not message
+
+def count_event(counts: dict, kind: str, event_id, payload, aborted: bool | None = None, children = None) -> None:
     """Tally one build event into `counts`. `build_started` says whether the
     command tests (`testing`: `test` or `coverage`), which gates counting a
     test target that failed to build. Each action the events say failed,
@@ -746,11 +777,16 @@ def count_event(counts: dict, kind: str, event_id, payload, aborted: bool | None
             counts["built"] += 1
         else:
             _fail(counts, label)
-            if counts["testing"] and label in counts["test_targets"] and label not in counts["test_unbuilt"]:
-                # A test that failed to build (or was blocked): Bazel posts
-                # no summary for it, and counts it as failing to build.
-                counts["test_unbuilt"][label] = True
-                counts["tests_failed"] += 1
+            if counts["testing"] and label in counts["test_targets"] and label not in counts["tests_failed_to_build"]:
+                if _blocked_by_others(label, payload, children):
+                    # Blocked by others' failures: a blocked target alone,
+                    # no test of its own, as its record's summary has it.
+                    counts["tests_blocked"][label] = True
+                else:
+                    # A test that failed to build: Bazel posts no summary
+                    # for it, and counts it as failing to build.
+                    counts["tests_failed_to_build"][label] = True
+                    counts["tests_failed"] += 1
     elif kind == "test_result":
         # A test run, and whether a cache (Bazel's own, or a remote one)
         # gave it rather than running it.
@@ -777,7 +813,10 @@ def count_event(counts: dict, kind: str, event_id, payload, aborted: bool | None
             # Passed in the end: not a failure, nor a pass to count as one.
             counts["tests_flaky"] += 1
             counts["flaky"][label] = True
-        elif status in _FAILED_TEST_STATUSES:
+        elif status in _FAILED_TEST_STATUSES and label not in counts["tests_failed_to_build"] and label not in counts["tests_blocked"]:
+            # One that failed to build is counted failed as its target
+            # ended; one blocked by another's failure is no failed test,
+            # though Bazel's summary says it failed to build.
             counts["tests_failed"] += 1
             _list_failure(counts, label)
 
@@ -811,6 +850,25 @@ def build_succeeded(inv: dict) -> bool:
 
 # The build events the Details and Metrics tabs read.
 _INVOCATION_KINDS = ["build_started", "options_parsed", "workspace_status", "build_metadata", "build_finished", "build_metrics"]
+
+# The build events `collect_event` reads, by payload kind (an aborted
+# target's or label's is `aborted`), named as `type(event.payload)` gives
+# them: what a follower of a build's events needs to ask for
+# (`bazel.build_events.follow(kinds = ...)`), the rest read past rather
+# than made into values.
+READ_KINDS = _INVOCATION_KINDS + [
+    "command_line",
+    "pattern_expanded",
+    "progress",
+    "action_executed",
+    "target_configured",
+    "target_complete",
+    "test_result",
+    "test_summary",
+    "configuration",
+    "workspace_config",
+    "aborted",
+]
 
 def _log_paths(state: dict, record: dict) -> list:
     """Each of a failure's logs, `(stream, path)`, where it reads now (as
@@ -901,6 +959,7 @@ def _action_logs(state: dict, rec: dict) -> list:
     return _log_paths(state, rec) if state.get("read") != None else []
 
 failure_records = namespace(
+    READ_KINDS = READ_KINDS,
     ActionFailure = _ActionFailure,
     config_id = _config_id,
     label_of = _label_of,
@@ -926,11 +985,13 @@ failure_records = namespace(
     log_path = _log_path,
     log_paths = log_paths,
     MAX_LOG_BYTES = _MAX_LOG_BYTES,
-    testonly_new_counts = new_counts,
+    new_counts = new_counts,
     new_state = new_state,
     testonly_note_blocked = note_blocked,
     testonly_note_event = note_event,
     note_log_file = note_log_file,
+    note_spawn_time = note_spawn_time,
+    SLOWEST_KEPT = SLOWEST_KEPT,
     testonly_output_of = output_of,
     own_labels = _own_labels,
     plain_text = _plain_text,

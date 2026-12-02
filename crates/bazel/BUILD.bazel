@@ -37,6 +37,7 @@ rust_library(
         "@crates//http",
         "@crates//indexmap",
         "@crates//libc",
+        "@crates//memchr",
         "@crates//nix",
         "@crates//opentelemetry",
         "@crates//prost",
@@ -68,6 +69,8 @@ rust_test(
     compile_data = glob(["src/**/testdata/*"]),
     crate = ":bazel",
     crate_features = ["starlark"],
+    # The summary is checked against the run view's failure fixtures.
+    data = ["//crates/aspect-cli:failure_fixtures"],
     deps = [
         "@crates//opentelemetry_sdk",
         "@crates//tempfile",

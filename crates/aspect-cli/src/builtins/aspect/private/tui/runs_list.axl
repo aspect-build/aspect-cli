@@ -1,0 +1,1697 @@
+"""The TUI's runs list: the runs the task history keeps (`new_browser`,
+`history_records`), laid out in columns (`table_rows`) under the app's
+header (`header_parts`) and a title that counts them (`box_title`), and a
+run opened from it (`show_past`): the run going here as it is, one the TUI
+showed read back from what it sent (`child.axl`'s `replay_run`), any other
+read back from the history's files (`past_run`): its builds replayed from
+the events the history kept, its failures' logs the history's own copies
+inside its entry (`use_kept_logs`, `_within`), the Output its output as
+shown, under the header a run has once it ended (`past_header`).
+render.axl draws the list (`render_history`); keys.axl reads its keys,
+which move the choice as Workspaces' do (`LIST_MOVES`, `list_move`).
+
+While another run is shown, the run going here waits aside (`aside`), and
+what it sends goes there (`child.axl`'s `pump_child`).
+
+It also holds what every screen's keys row shares: fitting its labels and
+its note (`fit_ranked`, `fit_note`) and naming keys as this machine's
+keyboard does (`key_names`, `help_keys`: Fn with the arrows on a Mac,
+`on_mac`; over SSH, where the keyboard is unknown, a PC's in the row and
+both in `?`).
+"""
+
+load("@std//time.axl", "now_ms")
+load("./actions.axl", "tui_actions")
+load("./child.axl", "tui_child")
+load("./log.axl", "tui_log")
+load("./pointer.axl", "tui_pointer")
+load("./runs.axl", "tui_runs")
+load("../lib/failure_records.axl", "failure_records")
+load("../lib/history_query.axl", "history_query")
+load("../lib/history_records.axl", "MONTHS", "WEEKDAYS", "build_number", "civil", "command_line", "command_parts", "dropped_line", "local_parts", "read_error", "show_lines", "unlinked_under", "unread_why")
+load("../lib/results_pages.axl", "results_pages")
+load("../lib/term_text.axl", "term_text")
+load("../lib/text.axl", "printable")
+
+_c = term_text.c
+_fit = term_text.fit
+_middle = term_text.middle
+_tail = term_text.tail
+_RESET = term_text.RESET
+_text_width = term_text.text_width
+_thousands = term_text.thousands
+_bazel_line = failure_records.bazel_line
+_progress_counts = failure_records.progress_counts
+_SPINNER = tui_actions.SPINNER
+_add_lines = tui_log.add_lines
+_MAX_LOG = tui_log.MAX_LOG
+_NOTE_MS = tui_log.NOTE_MS
+_say_note = tui_log.say_note
+_end_build = tui_runs.end_build
+_live_of = tui_runs.live_of
+_new_build = tui_runs.new_build
+_new_run = tui_runs.new_run
+_on_run = tui_runs.on_run
+_show_run = tui_runs.show_run
+_take_event = tui_runs.take_event
+_fresh_view = tui_runs.fresh_view
+_child_running = tui_child.child_running
+_home_short = tui_child.home_short
+replay_run = tui_child.replay_run
+ui_log = tui_child.ui_log
+_outcome = history_query.outcome
+_stamp_ms = history_query.stamp_ms
+
+# How many runs History lists, and the filters `f` toggles: the main
+# tasks' runs (`history_settings.default_filter`) and every task's.
+_LIMIT = 500
+
+_FILTERS = ["default", "all runs"]
+
+def new_browser(history, workspace: str = "", default: dict | None = None) -> dict:
+    """What History keeps: `history` (`ctx.std.history`), the workspace whose runs it
+    lists (`workspace`, its Aspect root; `started_in`, the one the TUI
+    started in, which a switch leaves), the `list` arguments of its first
+    filter (`default`, `history_settings.default_filter`'s: the runs that
+    started Bazel unless `config.axl` names tasks, `main_tasks`) and each
+    filter's name (`labels`: `main tasks`, whatever tasks `config.axl`
+    names, which `?` and the empty list name, and `all tasks`); the text
+    `/` filters by (`text`, `typing` while it is typed, `pool` what it
+    searches then)."""
+    default = default or {"builds": True}
+    return {
+        "history": history,
+        "workspace": workspace,
+        "started_in": workspace,
+        "default": default,
+        "labels": {"default": "main tasks", "all runs": "all tasks"},
+        "filter": _FILTERS[0],
+        "text": "",
+        "typing": False,
+        "records": None,
+        "selected": 0,
+        "chosen": None,
+        "top": 0,
+        "reading": "",
+        "census": None,
+        "pool": None,
+        "folders": {},
+        "rows": {},
+        "now_ms": 0,
+    }
+
+def history_records(state: dict) -> list:
+    """The runs History shows, of its workspace, by its filter
+    (`history_query.query`) and its text (`history_query.matches`), read
+    once each time it opens or they change, the chosen one kept chosen when
+    it is still listed, though newer runs came above it. Read with them:
+    the time now, the workspace's census (`census`: how many runs it keeps,
+    the newer and unreadable), the workspaces of the runs listed by folder
+    (`history_query.workspaces`) for their rows (`row_of`), and, with none
+    listed, the default tasks no run anywhere is a run of, for what the
+    list says (`empty_text`). A run going here is one of them: its record
+    is written as it starts. While `/`'s text is typed, every run the
+    filter could match is read once (`history_query.text_pool`, kept as
+    `pool`) and each keystroke filters it in memory (`text_hits`); Enter or
+    Esc lets it go."""
+    b = state["browser"]
+    history = b["history"]
+    if b["records"] == None:
+        b["now_ms"] = now_ms()
+        b["rows"] = {}
+        kwargs = history_query.query(
+            history,
+            b["default"],
+            workspace = b["workspace"] or None,
+            all_tasks = b["filter"] == "all runs",
+            limit = _LIMIT + 1,
+        )
+        if not b["typing"]:
+            b["pool"] = None
+        if b["census"] == None or b.get("pool") == None:
+            b["census"] = history.census(workspace = kwargs["workspace"])
+        if b["text"] and b["typing"]:
+            # Every run of the workspace searched, not only the newest.
+            if b.get("pool") == None:
+                b["pool"] = history_query.text_pool(history, kwargs, b["now_ms"])
+            listed, b["matched"] = history_query.text_hits(b["pool"], b["text"], _LIMIT + 1)
+        elif b["text"]:
+            listed, b["matched"] = history_query.text_query(history, kwargs, b["text"], b["now_ms"], _LIMIT + 1)
+        else:
+            listed, b["matched"] = history.list(**kwargs), None
+        b["capped"] = len(listed) > _LIMIT
+        listed = listed[:_LIMIT]
+        b["folders"] = history_query.by_folder(history_query.workspaces(history, read = state.get("read"), dirs = history_query.folders_of(listed)))
+        b["records"] = listed
+        b["unseen"] = history_query.unseen_tasks(history, b["default"], history_query.ALL) if not b["records"] and b["filter"] == "default" and not b["text"] else []
+        ids = [row_id(r) for r in history_rows(state)]
+        b["selected"] = ids.index(b["chosen"]) if b["chosen"] in ids else min(b["selected"], max(0, len(ids) - 1))
+    rows = history_rows(state)
+    b["chosen"] = row_id(rows[b["selected"]]) if rows else None
+    return b["records"]
+
+def row_of(state: dict, record: dict) -> dict:
+    """`record`'s row (`history_query.row`) at the time History was read
+    (`now_ms`), made once for that time rather than for every frame."""
+    b = state["browser"]
+    now = b["now_ms"] or now_ms()
+    key = (record.get("dir", "") or record.get("task", {}).get("id", ""), now)
+    if key not in b["rows"]:
+        b["rows"][key] = history_query.row(record, now, b["folders"], typed = True)
+    return b["rows"][key]
+
+def history_rows(state: dict) -> list:
+    """The list's rows: the runs listed."""
+    return state["browser"]["records"] or []
+
+def row_id(row: dict) -> str:
+    """A row's ID: its run's task ID."""
+    return row.get("task", {}).get("id", "")
+
+def own_row(state: dict, row: dict) -> bool:
+    """Whether `row` is the record of the run the TUI started last, which
+    its run view shows live."""
+    child = state.get("child")
+    return child != None and bool(child.get("task_id")) and row_id(row) == child["task_id"]
+
+# How many rows a turn of the mouse wheel scrolls.
+WHEEL = 3
+
+# What each key moves a list's choice by (History's, Workspaces'): rows,
+# half a page, a page, or to an end.
+LIST_MOVES = {
+    "up": (-1, "row"),
+    "k": (-1, "row"),
+    "wheel-up": (-WHEEL, "row"),
+    "down": (1, "row"),
+    "j": (1, "row"),
+    "wheel-down": (WHEEL, "row"),
+    "u": (-1, "half"),
+    "shift-up": (-1, "half"),
+    "alt-up": (-1, "half"),
+    "ctrl-u": (-1, "half"),
+    "d": (1, "half"),
+    "shift-down": (1, "half"),
+    "alt-down": (1, "half"),
+    "ctrl-d": (1, "half"),
+    "b": (-1, "page"),
+    " ": (1, "page"),
+    "pageup": (-1, "page"),
+    "pagedown": (1, "page"),
+    "g": (-1, "end"),
+    "home": (-1, "end"),
+    "G": (1, "end"),
+    "end": (1, "end"),
+}
+
+def list_move(selected: int, n: int, key: str, page: int) -> int:
+    """The row of `n` chosen after `key` (`LIST_MOVES`'s), from `selected`,
+    a page being `page` rows."""
+    step, unit = LIST_MOVES[key]
+    step *= {"row": 1, "half": max(1, page // 2), "page": page, "end": 1 << 30}[unit]
+    return max(0, min(n - 1, selected + step))
+
+def _set_filter(state: dict, shown: str) -> None:
+    b = state["browser"]
+    b["filter"] = shown
+    b["records"] = None
+    b["selected"] = 0
+    b["chosen"] = None
+
+def cycle_filter(state: dict) -> None:
+    """`f`: the main tasks' runs, or every task's, from the top."""
+    shown = state["browser"]["filter"]
+    _set_filter(state, _FILTERS[(_FILTERS.index(shown) + 1) % len(_FILTERS)])
+
+def set_text(state: dict, text: str) -> None:
+    """The text `/` filters by, the list read again from the top."""
+    b = state["browser"]
+    b["text"] = text
+    b["records"] = None
+    b["selected"] = 0
+    b["chosen"] = None
+
+def open_history(state: dict) -> None:
+    """Show History, read anew each time it opens (a run started since
+    listed), the run chosen before still chosen where it is listed."""
+    if state.get("browser") == None:
+        return
+    state["browser"]["records"] = None
+    state["browser"]["census"] = None
+    state["mode"] = "history"
+    state["help"] = False
+    state["select"] = None
+
+def history_open(state: dict) -> bool:
+    """Whether the runs list is shown."""
+    return state.get("mode") == "history"
+
+def warned(row: str, again: str = "^C again") -> str:
+    """A keys row saying what a second press does, in the warning colour,
+    the press (`again`) bold."""
+    bold = _c("strong") + again + _RESET + _c("warning")
+    return _c("warning") + row.replace(again, bold) + _RESET
+
+# The fewest cells of a note a keys row shows: a shorter cut says nothing.
+MIN_NOTE = 6
+
+def _ranked_kept(parts: list, cols: int, with_help: bool = True) -> list:
+    """The labels `fit_ranked` keeps of `parts` in `cols`, `(label, rank,
+    first)` in reading order (`first`: one of the first two): the least
+    wanted dropped first until the rest fit, with `? keys` after them
+    where `with_help`; the first two only once every other is gone, and
+    one of a rank below 0 never."""
+    kept = [(l, r, i < 2) for i, (l, r) in enumerate(parts)]
+    for _ in range(len(parts)):
+        if _text_width(_ranked_row([l for l, _, _ in kept], with_help)) <= cols:
+            break
+        droppable = [(r, i) for i, (_, r, first) in enumerate(kept) if r >= 0 and not first]
+        droppable = droppable or [(r, i) for i, (_, r, _) in enumerate(kept) if r >= 0]
+        if not droppable:
+            break
+        worst = max([r for r, _ in droppable])
+        at = [i for r, i in droppable if r == worst][-1]
+        kept = kept[:at] + kept[at + 1:]
+    return kept
+
+def _ranked_row(labels: list, with_help: bool = True) -> str:
+    """A keys row of `labels`, `? keys` after them `with_help`, not yet
+    padded."""
+    return " " + " · ".join(labels + (["? keys"] if with_help else []))
+
+def fit_ranked(parts: list, cols: int, with_help: bool = True) -> str:
+    """A keys row of `parts`, `(label, rank)` in reading order (rank 0 the
+    most wanted), `cols` wide: the least wanted dropped first until the
+    rest fit, `? keys` after them `with_help` (never dropped); the first
+    two only once every other is gone, and one of a rank below 0 (a
+    neighbour on the strip, the way out) never; drawn in reading order.
+    Without `with_help`, no `? keys`: for a row where `?` types a
+    character (a line, a search, a filter)."""
+    return _fit(_ranked_row([l for l, _, _ in _ranked_kept(parts, cols, with_help)], with_help), cols)
+
+def ranked_min_width(parts: list, cols: int, with_help: bool = True, note: int = MIN_NOTE) -> int:
+    """How wide `fit_ranked`'s row of `parts` in `cols` is at its
+    narrowest whole, beside a note: those it never drops (a rank below 0),
+    `? keys`, and the first two where its own drop order keeps them beside
+    the note's shortest form (`note` cells and their spaces, `note_room`),
+    so a note never costs one of them that would fit beside that, and is
+    never cut below it while one of them could go; the labels it drops
+    before them go first to make the note room. No `? keys` without
+    `with_help`, as `fit_ranked`."""
+    kept = _ranked_kept(parts, max(0, cols - note - 2), with_help)
+    return _text_width(_ranked_row([l for l, r, first in kept if first or r < 0], with_help))
+
+def floor_width(parts: list, with_help: bool = True) -> int:
+    """How wide `fit_ranked`'s row of `parts` is at its very narrowest:
+    those it never drops (a rank below 0) and, `with_help`, `? keys`."""
+    return _text_width(_ranked_row([l for l, r in parts if r < 0], with_help))
+
+def note_room(short: list) -> int:
+    """The fewest cells a note that is no warning asks of a keys row beyond
+    a space each side (a warning is fitted to the keys the row never drops
+    instead, `floor_width`): its last shorter form's (`short`, shortest
+    last), so a copy's `copied?` or the stop's `stopping` always shows;
+    `MIN_NOTE` for a note with none; and where no colour is drawn the
+    second space that sets it apart from the keys (`_note_lead`)."""
+    least = max(MIN_NOTE, _text_width(short[-1])) if short else MIN_NOTE
+    return least + len(_note_lead()) - 1
+
+def _note_lead(warns: bool = False) -> str:
+    """What goes before a note in a keys row: a space; two where no colour
+    is drawn, which alone would not set it apart from the keys, but before
+    a warning, whose `! ` does (`warning_marked`)."""
+    return " " if _c("warning") or warns else "  "
+
+# What ends a note's first clause, where a cut note stops before a word
+# is cut (`run in progress · ^C to stop`, `cannot open 4abdb61f: …`).
+_CLAUSE_ENDS = [" · ", ": ", "; "]
+
+def fit_note(note: str, room: int, short: list = [], warns: bool = False) -> str:
+    """A keys row's note in `room` cells, a space each side (` 8
+    characters copied `), two before it where no colour is drawn and it
+    is no warning (`_note_lead`), one where only that lets it show at all,
+    so a copy is still confirmed. Where it does not fit whole: the first
+    of its shorter forms (`short`, `say_note`'s) that does (`8 copied`,
+    `copied`), and nothing where none does, never a fragment shorter than
+    its last; with none, its first clause alone (`_CLAUSE_ENDS`: `cannot
+    open 4abdb61f`), else its first words that fit, `…` after them, a word
+    never cut, "" where fewer than `MIN_NOTE` cells of it would show. A
+    warning (`warns`) where no colour is drawn starts with `! `, as the
+    notice does, so it stays told apart (`warning_marked`)."""
+    lead = _note_lead(warns)
+    fitted = _fit_note(note, room, short, warns, lead)
+    return fitted if fitted or lead == " " else _fit_note(note, room, short, warns, " ")
+
+def _fit_note(note: str, room: int, short: list, warns: bool, lead: str) -> str:
+    """`fit_note` with `lead` before the note."""
+    if not note:
+        return ""
+    note = warning_marked(note, warns)
+    room = room - len(lead) - 1
+    if _text_width(note) <= room:
+        return lead + note + " "
+    for form in short:
+        form = warning_marked(form, warns)
+        if _text_width(form) <= room:
+            return lead + form + " "
+    if short:
+        return ""
+    ends = [note.find(e) for e in _CLAUSE_ENDS if note.find(e) > 0]
+    if ends:
+        clause = note[:min(ends)]
+        if MIN_NOTE <= _text_width(clause) and _text_width(clause) <= room:
+            return lead + clause + " "
+    shown = ""
+    for word in note.split(" "):
+        longer = (shown + " " + word) if shown else word
+        if _text_width(longer) + 1 > room:
+            break
+        shown = longer
+    if not shown or _text_width(shown) + 1 < MIN_NOTE:
+        return ""
+    return lead + shown + "… "
+
+def warning_marked(text: str, warns: bool) -> str:
+    """`text`, a note, `! ` before it where it warns and no warning colour
+    is drawn (`NO_COLOR`), as the notice marks itself."""
+    return ("! " + text) if warns and not _c("warning") else text
+
+def keys_labels(state: dict) -> list:
+    """History's keys row's labels in reading order, each with how likely
+    it is wanted (`(label, rank)`, 0 the most), for the row to drop the
+    least likely first (`fit_ranked`); while `/` is typed, its own; with no
+    runs at all, only how to leave; with none listed (a filter matching
+    nothing), no key to choose or open one. The box title says what is
+    shown, so `f` and `/` say only what they do. Its neighbours on the
+    strip are named, Workspaces to the left and the pane to the right,
+    never dropped (rank -1)."""
+    b = state["browser"]
+    if b["typing"]:
+        return [("Enter keep", 0), ("Esc clear", 0)]
+    leave = [("← workspaces", -1), ("→ pane", -1)] + ([("Esc clear", 2)] if b["text"] else [])
+    if not b["records"] and not (b["census"] or {}).get("runs"):
+        return [("/ filter", 4)] + leave if b["text"] else leave
+    shows = "f " + b["labels"][_FILTERS[(_FILTERS.index(b["filter"]) + 1) % len(_FILTERS)]]
+    chosen = [("Enter open", 0), ("↑↓ choose", 6)] if b["records"] else []
+    copy = [("y copy command", 7)] if b["records"] else []
+    return chosen + [(shows, 3), ("/ filter", 4)] + copy + leave
+
+# The keys a Mac keyboard has none of, as its own keys send them (Fn with
+# an arrow), each `(PC name, Mac name)`, in the order they are replaced.
+_MAC_KEYS = [("^Home ^End", "^fn←→"), ("PgUp PgDn", "fn↑↓"), ("Home End", "fn←→")]
+
+# What Terminal.app takes instead of Page Up and Down, as it keeps fn↑↓
+# for its own scrollback: a `?` list's row of its own, `(keys, what)`.
+_TERMINAL_APP_PAGE = ("⇧fn↑↓", "PgUp PgDn in Terminal.app")
+
+def on_mac(state: dict) -> bool:
+    """Whether the keyboard is a Mac's, as far as the TUI can tell: it runs
+    on macOS (`os`, as `std.env.os()` names it, which a test sets), never
+    over SSH (`tui_pointer.remote`), where the keyboard's OS is unknown;
+    never judged by the terminal, which says nothing of the keyboard."""
+    return state.get("os") == "macos" and not tui_pointer.remote(state.get("env"))
+
+def maybe_mac(state: dict) -> bool:
+    """Whether the keyboard may be a Mac's: on a Mac (`on_mac`), or over
+    SSH, where it is unknown."""
+    return state.get("os") == "macos" or tui_pointer.remote(state.get("env"))
+
+def key_names(state: dict, text: str) -> str:
+    """`text`, keys as a PC keyboard names them (a keys row's label), as
+    this machine's names them: on a Mac (`on_mac`), Fn with an arrow for
+    the keys it has none of (`_MAC_KEYS`: `fn↑↓` for `PgUp PgDn`)."""
+    if not on_mac(state):
+        return text
+    for pc, mac in _MAC_KEYS:
+        text = text.replace(pc, mac)
+    return text
+
+def _other_names(keys: str, mac_first: bool) -> str:
+    """`keys` (a `?` list's keys column, a PC keyboard's names) with each
+    key `_MAC_KEYS` names followed by the other keyboard's name: on a Mac
+    (`mac_first`) the Mac's then the PC's (`fn↑↓ (PgUp PgDn)`), else the PC's
+    then the Mac's (`PgUp PgDn (fn↑↓)`)."""
+    out = keys
+    for pc, mac in _MAC_KEYS:
+        at = out.find(pc)
+        if at < 0 or (pc == "Home End" and out[max(0, at - 1):at] == "^"):
+            continue
+        out = out[:at] + ((mac + " (" + pc + ")") if mac_first else (pc + " (" + mac + ")")) + out[at + len(pc):]
+    return out
+
+# What a `?` list says after Shift with an arrow where the keyboard may be
+# a Mac's: Terminal.app sends it as the arrow alone.
+_TERMINAL_APP_SHIFT = " (⇧↑↓ is ↑↓ in Terminal.app)"
+
+def help_keys(state: dict, keys: str, what: str) -> tuple:
+    """A `?` list's entry, `(keys, what)`, its keys as a PC keyboard names
+    them: on a Mac, the Mac's keys with the PC's in the keys column (`fn↑↓
+    (PgUp PgDn)`); over SSH, where the keyboard is unknown, the PC's with
+    the Mac's (`PgUp PgDn (fn↑↓)`); else as given. Where the keyboard may
+    be a Mac's, Shift with an arrow (`⇧↑`) says what Terminal.app makes of
+    it (`_TERMINAL_APP_SHIFT`)."""
+    if not maybe_mac(state):
+        return (keys, what)
+    if "⇧↑" in keys:
+        what += _TERMINAL_APP_SHIFT
+    if [pc for pc, _ in _MAC_KEYS if pc in keys] == []:
+        return (keys, what)
+    return (_other_names(keys, on_mac(state)), what)
+
+def help_list(state: dict, groups: list) -> list:
+    """A `?` list's `groups`, `(name, entries)` each, its entries `(keys,
+    what)` as a PC keyboard names them, each named as this machine's
+    keyboard names them (`help_keys`); where the keyboard may be a Mac's,
+    Terminal.app's Page Up and Down on a row of their own
+    (`_TERMINAL_APP_PAGE`), once in the list, after the first entry with
+    Page Up and Down, so a narrow list never cuts them."""
+    told = not maybe_mac(state)
+    out = []
+    for name, entries in groups:
+        rows = []
+        for keys, what in entries:
+            rows.append(help_keys(state, keys, what))
+            if not told and "PgUp PgDn" in keys:
+                rows.append(_TERMINAL_APP_PAGE)
+                told = True
+        out.append((name, rows))
+    return out
+
+# The shortest a `?` list's keys row says how to scroll it, which a note
+# beside it leaves it (`help_hint`).
+HELP_HINT_SHORT = " ↑↓ scroll"
+
+# A `?` list's keys row without its page keys, between the whole hint and
+# `HELP_HINT_SHORT` (`help_hint`).
+_HELP_HINT_MIDDLE = " ↑↓ scroll · any other key closes"
+
+def _help_hints(hint: str) -> list:
+    """`hint`'s forms, longest first: whole, `_HELP_HINT_MIDDLE`,
+    `HELP_HINT_SHORT`."""
+    return [hint, _HELP_HINT_MIDDLE, HELP_HINT_SHORT]
+
+def help_hint(hint: str, cols: int) -> str:
+    """A `?` list's keys row, `hint` (` ↑↓ … scroll · any other key closes`),
+    in `cols` cells: the first of its forms that fits (`_help_hints`:
+    whole, then without the page keys, then `HELP_HINT_SHORT`), so a note
+    beside it (a copy's) shows with it."""
+    for form in _help_hints(hint):
+        if _text_width(form) <= cols:
+            return form
+    return _fit(HELP_HINT_SHORT, cols)
+
+def help_floor(hint: str, cols: int, note: str, short: list = [], warns: bool = False) -> int:
+    """The cells a `?` list's keys row keeps beside `note` (`fit_note`'s,
+    with `short` and `warns`): those of the first of `hint`'s forms
+    (`_help_hints`) beside which the note shows at all, so the note is fitted
+    beside the whole hint first, then the middle form, then
+    `HELP_HINT_SHORT`."""
+    for form in _help_hints(hint):
+        if note and fit_note(note, cols - _text_width(form), short, warns):
+            return _text_width(form)
+    return _text_width(HELP_HINT_SHORT)
+
+# The fewest cells a `?` list leaves what each key does, beside its keys.
+_HELP_WHAT_MIN = 14
+
+def help_keys_width(keys: list, width: int) -> int:
+    """A `?` list's keys column for rows `width` wide (0: unbounded), one
+    rule for every list and OS: a third of the row (20 cells at most) at
+    least, wider where its keys need it, each measured as it will show
+    (`help_keys_fitted`: the other keyboard's names left out first), up to
+    what leaves the descriptions `_HELP_WHAT_MIN` cells."""
+    base = min(20, max(8, width // 3)) if width else 20
+    cap = max(base, width - 3 - _HELP_WHAT_MIN) if width else 1 << 30
+    widest = max([0] + [_text_width(help_keys_fitted(k, cap)) for k in keys])
+    return min(cap, max(base, widest))
+
+def help_keys_fitted(keys: str, width: int) -> str:
+    """A `?` list's keys in `width` cells: where both keyboards' names do
+    not fit, the other keyboard's, in brackets (`fn↑↓ (PgUp PgDn)`), left
+    out before anything is cut."""
+    if _text_width(keys) <= width or " (" not in keys:
+        return keys
+    out = keys
+    for _ in range(keys.count(" (")):
+        at = out.find(" (")
+        end = out.find(")", at)
+        if at < 0 or end < 0:
+            break
+        out = out[:at] + out[end + 1:]
+    return out
+
+def page_rows(rows: int) -> int:
+    """How many runs the runs list shows at once, `rows` tall."""
+    return max(1, rows - 4)
+
+# What the app is called where it names itself: History's header and the
+# version tag at the keys row's end (`aspect v…`).
+APP_NAME = "aspect"
+
+def header_parts(state: dict, cols: int = 1 << 30) -> tuple:
+    """The app's header on History and Workspaces, `cols` wide at most, as
+    `(head, name, rest)`: its name and a separator, the workspace as shown
+    (`cut_name`), and its git branch after it; where they do not fit, the
+    branch dropped, then the workspace cut from the left, never dropped
+    whole where `…` fits. Render draws `name` in the warning colour while
+    the workspace is another than the one the TUI started in
+    (`header_away`)."""
+    b = state["browser"]
+    head = " " + APP_NAME
+    if not b["workspace"]:
+        return (head, "", "")
+    name = away_name(state, b["workspace"])
+    branch = printable(b.get("branch") or "", keep = "")
+    if branch and _text_width(head + " · " + name + " · " + branch) <= cols:
+        return (head + " · ", name, " · " + branch)
+    room = cols - _text_width(head + " · ")
+    if room < 1:
+        return (head, "", "")
+    return (head + " · ", cut_name(state, b["workspace"], room), "")
+
+def _header_text(state: dict, cols: int = 1 << 30) -> str:
+    """`header_parts` as one text, for tests."""
+    head, name, rest = header_parts(state, cols)
+    return head + name + rest
+
+def cut_name(state: dict, root: str, cells: int) -> str:
+    """`root` as `away_name` names it, in `cells` at most: where it does
+    not fit, cut from the left (`…` and its end), its ` (switched)` kept
+    at its end, so `NO_COLOR` still says so."""
+    name = _home_short(state, root)
+    switched = " (switched)" if away_name(state, root) != name else ""
+    if _text_width(name + switched) <= cells:
+        return name + switched
+    room = cells - _text_width(switched)
+    if room > 1:
+        return "…" + _tail(name, room - 1) + switched
+    return "…" if cells >= 1 else ""
+
+def away_name(state: dict, root: str) -> str:
+    """`root` as a header names it, home as `~`: with ` (switched)` after
+    it while the TUI is in another workspace than it started in and the
+    screen draws no colour (`NO_COLOR`), where the warning colour cannot
+    say so."""
+    name = _home_short(state, root)
+    return name + " (switched)" if header_away(state) and not _c("warning") else name
+
+def header_away(state: dict) -> bool:
+    """Whether the TUI shows another workspace than the one it started in
+    (Workspaces' Enter), which its headers name in the warning colour."""
+    b = state.get("browser") or {}
+    return bool(b.get("workspace")) and b.get("workspace") != b.get("started_in")
+
+def box_title(state: dict, width: int = 1 << 30) -> str:
+    """History's box title in `width` cells: what it shows by its filter
+    (`Main tasks`, `All tasks`), the text it is filtered by, and how many
+    runs it lists (`Main tasks · "needle" · 3`, `Main tasks · 25`; past
+    the row cap, `newest 500`), cut at the width."""
+    b = state["browser"]
+    n = len(b["records"] or [])
+    label = b["labels"][b["filter"]]
+    shown = label[:1].upper() + label[1:]
+    count = ("newest %s" % _thousands(n)) if b.get("capped") else _thousands(n)
+    reading = (" · reading " + b["reading"] + "…") if b["reading"] else ""
+    if b["text"] or b["typing"]:
+        shown += ' · "%s"' % printable(b["text"], keep = "") + ("▏" if b["typing"] else "")
+    return _fit("%s · %s%s" % (shown, count, reading), width).rstrip(" ")
+
+# How History says to list the runs its main-task listing hid, `%s` how
+# many: all of them, or the one.
+_KEY_HINT = "f shows all %s"
+
+_KEY_HINT_ONE = "f shows the %s run"
+
+def empty_text(state: dict) -> str:
+    """What History says with no run to show: none matching its text (as
+    `history_query.empty` says it); none at all here; or no main-task run
+    here (the tasks `config.axl` names, where it names some, and those no
+    run anywhere is a run of), and how many `f` shows
+    (`No main-task runs here · f shows all 7`)."""
+    b = state["browser"]
+    runs = (b["census"] or {}).get("runs", 0)
+    if b["text"]:
+        return history_query.empty(b["default"], runs, "this workspace", all_tasks = b["filter"] == "all runs", asked = True, asked_what = history_query.asked_words(text = b["text"]))["text"]
+    if b["filter"] == "all runs" or not runs:
+        return "No runs here."
+    tasks = b["default"].get("tasks") or []
+    named = (" (%s)" % ", ".join(tasks)) if tasks else ""
+    unseen = b.get("unseen") or []
+    never = (", no run of %s anywhere" % ", ".join(unseen)) if unseen else ""
+    return "No main-task runs%s here%s · %s" % (named, never, (_KEY_HINT_ONE if runs == 1 else _KEY_HINT) % _thousands(runs))
+
+def damaged_text(state: dict, width: int = 1 << 30) -> str:
+    """What of the history the list leaves out, and why, for under it, in
+    `width` cells at most: records a newer CLI wrote and records that do
+    not read; each part whole, all in a shorter form where
+    they do not fit (`3 from a newer aspect`), the last of those left out
+    until the rest do; "" for none."""
+    census = state["browser"]["census"] or {}
+    parts = []
+    n = census.get("newer", 0)
+    if n:
+        parts.append(("%s run%s from a newer aspect, not listed (upgrade to read %s)" % (_thousands(n), "" if n == 1 else "s", "it" if n == 1 else "them"), "%s from a newer aspect" % _thousands(n)))
+    n = census.get("unreadable", 0)
+    if n:
+        parts.append(("%s record%s unreadable" % (_thousands(n), "" if n == 1 else "s"), "%s unreadable" % _thousands(n)))
+    whole = " · ".join([long for long, _ in parts])
+    if _text_width(whole) <= width:
+        return whole
+    short = [brief for _, brief in parts]
+    for _ in range(len(parts)):
+        if _text_width(" · ".join(short)) <= width:
+            break
+        short.pop()
+    return " · ".join(short)
+
+def _live_status(state: dict) -> tuple:
+    """The run going here's state, `(text, role)`, the one form for its
+    row's status and the headers: `⠹ 4/14` while it builds (`⠹ running`
+    before Bazel counts), `■ stopping`; once it ended, the list's words
+    (`✔ ok`, `✗ exit 1`, `■ cancelled`)."""
+    live = _live_of(state)
+    if live["cancelling"] and not live["ended"]:
+        return ("■ stopping", "warning")
+    if live["ended"]:
+        return ended_status(live)
+    line = _bazel_line(live["progress"][0]) if live.get("progress") else ""
+    counts = _progress_counts(line) if line else None
+    spin = _SPINNER[state["frames"] % len(_SPINNER)]
+    return (spin + " " + ("%s/%s" % (_thousands(counts[0]), _thousands(counts[1])) if counts else "running"), "accent")
+
+def ended_status(run: dict, state: dict | None = None) -> tuple:
+    """How a run the TUI started ended, `(text, role)`, as the list says it
+    (`_status_text`) from what its record would say
+    (`history_query.outcome`, `outcome_text`) of its exit (`exit_code`,
+    `cancelled`, `replaced`): `✔ ok`, `✗ exit 1`, `■ cancelled`, `↪
+    replaced`, `↪ replaced · exit 5` for one whose program exited
+    non-zero; past what a record says, what only the TUI saw: the signal
+    that ended one with no code (`✗ ended by signal 9`)."""
+    code = run.get("exit_code")
+    signal = run.get("signal") if type(run.get("signal")) == "int" else None
+    said = "ended by signal %d" % signal if signal != None else "ended by a signal"
+    if code == None and not run.get("replaced") and not run.get("cancelled"):
+        return ("✗ " + said if signal != None else "✗ failed", "error")
+
+    # A run stopped after it handed over ended the program itself, with the
+    # stop's code: cancelled, as any run stopped (a replaced record, which
+    # has no code, can never read so).
+    replaced = bool(run.get("replaced")) and not run.get("cancelled")
+    rec = {"status": "ended", "exit_code": code, "cancelled": bool(run.get("cancelled")), "handed_over": replaced}
+    text, role = _status_text({"outcome": _outcome(rec), "outcome_text": history_query.outcome_text(rec), "exit_code": code, "id": ""}, state)
+    if replaced and code == None and signal != None:
+        text += " · " + said
+    return text, role
+
+def _live_most(state: dict) -> str:
+    """The widest the live run's status comes to while it builds as far as
+    Bazel has counted (`⠹ 14/14` for `⠹ 4/14`), for its column's width;
+    else its status."""
+    status = _live_status(state)[0]
+    live = _live_of(state)
+    line = _bazel_line(live["progress"][0]) if live.get("progress") and not live["ended"] and not live["cancelling"] else ""
+    counts = _progress_counts(line) if line else None
+    if not counts:
+        return status
+    total = _thousands(counts[1])
+    return status.partition(" ")[0] + " %s/%s" % (total, total)
+
+def ago(ms: int | None, now: int, short: bool = False) -> str:
+    """When a run started, `ms` (ms since 1970, a row's `started_ms`), as
+    the local clock tells it from `now` (ms since 1970), in the cells the
+    list's "when" column has: `just now`, `8m ago`, `16:36` earlier today,
+    `Fri 16:36` the six days before, `Nov 3 16:36` this year, else
+    `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few cells as say
+    it, never more than `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`, `2d` to
+    `99d`, then months to `23mo`, then years: `2y`). A start not known (a
+    stamp that did not read) is `?`; a start after `now` (a clock set back)
+    reads `now` short, `just now` long."""
+    if ms == None:
+        return "?"
+    since = now - ms
+    if short and since < 0:
+        return "now"
+    if short:
+        days = since // 86400000
+        if days >= 730:
+            return "%dy" % (days // 365)
+        if days >= 100:
+            return "%dmo" % (days * 12 // 365)
+        for unit, word in ((86400000, "d"), (3600000, "h"), (60000, "m")):
+            if since >= unit:
+                return "%d%s" % (since // unit, word)
+        return "now"
+    if since < 60000:
+        return "just now"
+    if since >= 0 and since < 3600000:
+        return "%dm ago" % (since // 60000)
+    day, clock, _, _ = local_parts(ms)
+    today = local_parts(now)[0]
+    if day == today:
+        return clock
+    if today - 7 < day and day < today:
+        return WEEKDAYS[day % 7] + " " + clock
+    y, m, d = civil(day)
+    if y == civil(today)[0]:
+        return "%s %d %s" % (MONTHS[m - 1], d, clock)
+    return "%d-%s%d-%s%d" % (y, "0" if m < 10 else "", m, "0" if d < 10 else "", d)
+
+def _span_ms(started, ended) -> int | None:
+    """The milliseconds from one record timestamp to another, or None
+    without both."""
+    a = _stamp_ms(started or "")
+    b = _stamp_ms(ended or "")
+    return b - a if a != None and b != None and b >= a else None
+
+def _status_text(row: dict, state: dict | None = None) -> tuple:
+    """A run's status column and its role, from its row
+    (`history_query.row`): its `outcome_text` after a glyph, `✔ ok`,
+    `✗ exit 1`, `✗ error`, `■ cancelled`, `◌ running`, `↪ replaced` (its
+    process handed over to another command; in the error role where that
+    program exited non-zero, `↪ replaced · exit 5`). A run still running, or left
+    so (`abandoned`), whose process this TUI saw a signal end (`signalled`,
+    kept by `note_signalled` for this session) reads `✗ ended by signal N`,
+    and one this TUI asked to stop that ended before it wrote its end
+    (`stopped`, `note_stopped`) reads `■ cancelled`, as its block in the
+    pane does; a later session knows only the record, and reads it as it
+    says."""
+    ended = row["outcome"]
+    if ended in ("running", "abandoned") and state != None:
+        b = state.get("browser") or {}
+        signal = b.get("signalled", {}).get(row["id"])
+        if signal != None:
+            return "✗ ended by signal %d" % signal, "error"
+        if b.get("stopped", {}).get(row["id"]):
+            return "■ cancelled", "warning"
+    glyph, role = {
+        "ok": ("✔", "success"),
+        "replaced": ("↪", "muted"),
+        "cancelled": ("■", "warning"),
+        "abandoned": ("■", "warning"),
+        "running": ("◌", "accent"),
+    }.get(ended, ("✗", "error"))
+    if ended == "replaced" and row.get("exit_code") not in (0, None):
+        # Its program failed: `↪ replaced · exit 5`, as an error.
+        role = "error"
+    return glyph + " " + row["outcome_text"], role
+
+def _shortened(label: str, level: int) -> str:
+    """`label` with each target's package shortened in the middle: at
+    `level` 1 its last folder kept (`//examples/tui:demo` →
+    `//…/tui:demo`), at 2 as few as still name it (`//…:demo`;
+    `_with_folders`); a target's name is never cut here."""
+    return _with_folders(label, 1 if level == 1 else 0)
+
+# Target names that name no one target, kept with a folder before them.
+_EVERY_TARGET = ("all", "*", "all-targets")
+
+def _target_parts(word: str):
+    """A label's word as `(head, folders, name, least)` where it names
+    targets (`//…`, `@repo//…`, `@@repo//…`), quoted as a shell writes it
+    or not (`'//foo:*'`, `$'…'`): what comes before its package (`//`,
+    `@repo//`, after the opening quote), the package's folders, the name
+    after them (`:demo`; for a recursive pattern `/...`, `/...:all`; for a
+    package alone its last folder, `/bar`, the target it names; the closing
+    quote after it), and the fewest folders that keep it meaning something
+    (one before `/...` or a name that names no one target, `:all`, `:*`);
+    None for any other word."""
+    for opening in ("$'", "'"):
+        if word.startswith(opening) and word.endswith("'") and len(word) > len(opening) + 1 and "'" not in word[len(opening):-1]:
+            parts = _target_parts(word[len(opening):-1])
+            return (opening + parts[0], parts[1], parts[2] + "'", parts[3]) if parts else None
+    slashes = word.find("//")
+    if slashes < 0 or (slashes > 0 and not word.startswith("@")):
+        return None
+    head = word[:slashes + 2]
+    package, colon, name = word[slashes + 2:].partition(":")
+    folders = [f for f in package.split("/") if f]
+    if colon:
+        if folders and folders[-1] == "...":
+            return (head, folders[:-1], "/..." + colon + name, 1)
+        return (head, folders, colon + name, 1 if name in _EVERY_TARGET else 0)
+    if not folders:
+        return None
+    if folders[-1] == "...":
+        return (head, folders[:-1], "/...", 1)
+    return (head, folders[:-1], "/" + folders[-1], 0)
+
+def _with_folders(label: str, kept: int) -> str:
+    """`label` with each target's package shortened in the middle to its
+    last `kept` folders (`//services/payments/api:image` at 2 →
+    `//…/payments/api:image`; at 0, `//…:image`; `@repo//…` keeping its
+    repository), never fewer than keep it meaning something
+    (`//…/tui/...`, `//…/tui:all`, `//…/bar` for `//foo/bar`);
+    a package no longer than that, and a target's name, left whole."""
+    words = []
+    for w in label.split(" "):
+        parts = _target_parts(w)
+        if parts:
+            head, folders, name, least = parts
+            keep = max(kept, least)
+            if len(folders) > keep:
+                w = head + "…" + "".join(["/" + f for f in folders[len(folders) - keep:]]) + name
+        words.append(w)
+    return " ".join(words)
+
+def _label_forms(label: str) -> list:
+    """`label`'s forms from whole to its packages' folders as few as still
+    name each target (`_with_folders`), each once, the most kept first."""
+    most = max([len(_target_parts(w)[1]) for w in label.split(" ") if _target_parts(w)] or [0])
+    forms = []
+    for kept in range(most, -1, -1):
+        form = _with_folders(label, kept)
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+def command_cell(label: str, flags: list, width: int) -> str:
+    """A run's command in `width` cells, the label (the task and its
+    targets, `command_parts`) the last to be cut: as many of its flags as
+    fit after it, a `<REDACTED>` one dropped first and the others from the
+    end, ` …` for those dropped; then its packages shortened in the
+    middle, as many folders kept as fit (`_label_forms`), never a target's
+    name while a package can still shrink, ` …` after it where that fits
+    too; then its last targets dropped whole, ` …` for them, while its
+    first is left after the task; else cut, ending in `…` straight after
+    what is left, so a cut never reads as dropped words."""
+    kept = list(flags)
+    if _text_width(" ".join([label] + kept)) <= width:
+        return " ".join([label] + kept)
+    for _ in range(len(flags)):
+        redacted = [i for i, f in enumerate(kept) if "<REDACTED>" in f]
+        kept.pop(redacted[-1] if redacted else len(kept) - 1)
+        if kept and _text_width(" ".join([label] + kept + ["…"])) <= width:
+            return " ".join([label] + kept + ["…"])
+    forms = _label_forms(label)
+    for text in forms:
+        if _text_width(text) <= width:
+            return text + " …" if flags and _text_width(text + " …") <= width else text
+    words = forms[-1].split(" ")
+    targets = [i for i, w in enumerate(words) if _target_parts(w)]
+    for n in range(len(words) - 1, targets[0] if targets else len(words), -1):
+        if _text_width(" ".join(words[:n]) + " …") <= width:
+            return " ".join(words[:n]) + " …"
+    cut = _fit(forms[-1], width).rstrip(" ")
+    return cut[:-2] + "…" if cut.endswith(" …") else cut
+
+def _cut_apart(names: list, width: int) -> dict:
+    """Each of `names` in at most `width` cells, those that differ kept
+    apart: whole where it fits, else cut from the left (its end, which
+    tells it apart, kept), else in the middle, else from the right; cut
+    from the left where none keeps them all apart."""
+    distinct = [n for i, n in enumerate(names) if n not in names[:i]]
+    cuts = [
+        lambda n: "…" + _tail(n, width - 1),
+        lambda n: _middle(n, width).rstrip(" "),
+        lambda n: _fit(n, width).rstrip(" "),
+    ]
+    for cut in cuts:
+        shown = {n: n if _text_width(n) <= width else cut(n) for n in distinct}
+        if len(set(shown.values())) == len(distinct):
+            return shown
+    return {n: n if _text_width(n) <= width else cuts[0](n) for n in distinct}
+
+# The columns' widths: "when" as wide as a row's comes to be as it ages
+# (`Nov 27 16:36`; short, `23mo`), the others at least the widest each comes
+# to hold (`4m05s`, an ID), so a column never comes and goes nor moves as
+# the clock does; with a run going (here, or elsewhere), its time so far
+# up to an hour (`59m59s…`), and the run going here's counts as
+# far as Bazel has counted (`⠹ 14/14` for `⠹ 4/14`, `_live_most`). The
+# workspace column at most `_WORKSPACE_CAP` (more where the row has room
+# to spare), at least `_WORKSPACE_LEAST` before it goes.
+_WHEN_MOST = 12
+
+_SHORT_WHEN_MOST = 4
+
+_TOOK_LEAST = 5
+
+_TOOK_GOING = 7
+
+_ID_WIDTH = 8
+
+_WORKSPACE_CAP = 20
+
+_WORKSPACE_LEAST = 10
+
+def _row_cells(state: dict, row, now: int) -> dict:
+    """A list row's cells, unpadded: its status, its glyph alone and role,
+    when it started (and in short, `when_short`), how long it took (so far,
+    `8.1s…`, for one still going), its workspace, its command's label and
+    flags (each safe to draw), its ID (`pruned` for one whose files a prune
+    removed), whether it is dimmed (pruned). The run going here reads as
+    its run view does (`_live_status`), its record's own words once that
+    is written."""
+    r = row_of(state, row)
+    status, role = _status_text(r, state)
+    most = status
+    if own_row(state, row) and _child_running(state):
+        status, role = _live_status(state)
+        most = _live_most(state)
+    label, flags = command_parts(r, tui_child.argv_home(state))
+    return dict(
+        status = status,
+        most = most,
+        role = role,
+        when = ago(r["started_ms"], now),
+        when_short = ago(r["started_ms"], now, short = True),
+        took = "" if status.startswith("✗") and r["outcome"] == "running" else r["took"],
+        label = printable(label, keep = "\t"),
+        flags = [printable(f, keep = "\t") for f in flags],
+        id = "pruned" if r["evicted"] else printable(r["short_id"], keep = ""),
+        dim = r["evicted"],
+    )
+
+def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
+    """`rows` (`history_rows`' visible ones) drawn in columns `width` wide,
+    the `chosen`th on the `chosen` tint. Status and when always; the
+    workspace (muted) while the list is not this workspace's alone; the
+    command; the duration and the ID (muted). A column is as wide as the widest it comes to hold
+    (`_WHEN_MOST`...), so none comes and goes nor moves as rows age. The
+    command's label is the last thing cut: a row's flags go first
+    (`command_cell`), then the ID column, then the duration, then the
+    workspace shortened to `_WORKSPACE_LEAST` (names kept apart,
+    `_cut_apart`), then status and when as short as they say it (a glyph,
+    `5m`) to keep it, then it gone, until every label fits with its last
+    folder and name whole; a longer package is shortened in its middle
+    (`command_cell`), so one long label takes no column from the others.
+    With "when" as wide as it comes to be, the plan, the room the command
+    and the workspace's name share, and a row's columns and command as
+    drawn never move with the clock. With the status and age short, a
+    row's command is its label alone (the task as typed and its builds'
+    patterns, `command_parts`), ` …` for the flags where it fits, the room
+    going to the workspace's name, then the labels whole. The command
+    column is as wide as its widest command, the ID beside it."""
+    now = state["browser"]["now_ms"]
+    cells = [_row_cells(state, r, now) for r in rows]
+    if not cells:
+        return []
+    placed = history_query.places([row_of(state, r) for r in rows], False)
+    for c, at in zip(cells, placed or [""] * len(cells)):
+        c["workspace"] = printable(at, keep = "")
+    widest = lambda key: max([_text_width(c[key]) for c in cells])
+    ws_full = widest("workspace") if placed != None else 0
+    going = [r for r in rows if row_of(state, r)["outcome"] == "running"]
+    took_w = max(_TOOK_LEAST, _TOOK_GOING if going else 0, widest("took")) if widest("took") or going else 0
+
+    # Wide enough for every label with its last folder and name whole.
+    # One label longer than half the row is cut rather than taking the
+    # other rows' columns: no wider than the next widest, or half the row.
+    widths = sorted([_text_width(_shortened(c["label"], 1)) for c in cells])
+    label_w = widths[-1]
+    if len(widths) > 1 and label_w > width // 2:
+        label_w = max(widths[-2], width // 2)
+    ws_cap = min(ws_full, _WORKSPACE_CAP)
+    plans = [
+        dict(id = True, took = True, ws = ws_cap, short = False),
+        dict(id = False, took = True, ws = ws_cap, short = False),
+        dict(id = False, took = False, ws = ws_cap, short = False),
+        dict(id = False, took = False, ws = min(ws_full, _WORKSPACE_LEAST), short = False),
+        dict(id = False, took = False, ws = min(ws_full, _WORKSPACE_LEAST), short = True),
+        dict(id = False, took = False, ws = 0, short = False),
+        dict(id = False, took = False, ws = 0, short = True),
+    ]
+
+    def others(plan):
+        # The cells beside the command, each with its separator.
+        status_w = 1 if plan["short"] else widest("most")
+        when_w = max(_SHORT_WHEN_MOST, widest("when_short")) if plan["short"] else max(_WHEN_MOST, widest("when"))
+        ws = [plan["ws"]] if plan["ws"] else []
+        return [status_w, when_w] + ([took_w] if plan["took"] and took_w else []) + ws + ([_ID_WIDTH] if plan["id"] else [])
+
+    def room(plan):
+        widths = others(plan)
+        used = 0
+        for w in widths:
+            used += w + 2
+        return width - used
+
+    # The first plan that keeps every label's last folder and name whole.
+    plan = plans[-1]
+    for p in plans:
+        if room(p) >= label_w:
+            plan = p
+            break
+
+    spare = room(plan)
+    if plan["ws"] and plan["ws"] < ws_full and spare > label_w:
+        # Room past what the labels need: the workspace's name longer,
+        # before a label's folders or flags come back.
+        plan = dict(plan, ws = min(ws_full, plan["ws"] + spare - label_w))
+        spare = room(plan)
+    status_w, when_w = others(plan)[0], others(plan)[1]
+
+    # With the status and age short, no flags: ` …` says they went, where
+    # it fits. The room they leave goes to the workspace's name, then the
+    # labels whole.
+    kept = lambda c: (["…"] if c["flags"] else []) if plan["short"] else c["flags"]
+    command_of = lambda c: _text_width(" ".join([c["label"]] + kept(c)))
+
+    # As wide as the widest command.
+    command_w = max(1, min(spare, max([command_of(c) for c in cells])))
+    shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
+    out = []
+    for i, c in enumerate(cells):
+        status = c["status"].partition(" ")[0] if plan["short"] else c["status"]
+        when = c["when_short"] if plan["short"] else c["when"]
+        pieces = [(_fit(status, status_w), c["role"]), (_fit(when, when_w), "")]
+        if plan["took"] and took_w:
+            pieces.append((_fit(c["took"], took_w), ""))
+        if plan["ws"]:
+            pieces.append((_fit(shown[c["workspace"]], plan["ws"]), "muted"))
+        flags = kept(c)
+        pieces.append((_fit(command_cell(c["label"], flags, command_w), command_w), ""))
+        if plan["id"]:
+            pieces.append((_fit(c["id"], _ID_WIDTH), "muted"))
+        joined = "  ".join([p for p, _ in pieces])
+        plain = _fit(joined, width)
+        if c["dim"]:
+            drawn = _c("muted") + plain + _RESET
+        elif _text_width(joined) > width:
+            drawn = plain
+        else:
+            drawn = "  ".join([(_c(role) + p + _RESET) if role else p for p, role in pieces]) + " " * (width - _text_width(joined))
+        out.append(term_text.chosen_row(drawn, plain) if i == chosen else drawn)
+    return out
+
+def show_past(state: dict, record: dict) -> bool:
+    """Show `record`'s run: the run going here, when it is that one's
+    (`show_live`); else read back, as the TUI showed it where it kept what
+    it sent (`replay_run`), else from the history's files (`past_run`),
+    the run going here kept aside in `live`; the list drawn first saying
+    what is being read (`state["draw"]`, where a screen is held), as a big
+    build takes a moment. One that cannot be read (a file of it gone
+    strange) leaves the list up, saying why (a file of its entry named from
+    there, so the reason fits). Opened from History, whose Esc and `q`
+    go back to it (`run_from`). Whether it showed the run."""
+    state["run_from"] = "history"
+    if own_row(state, record):
+        show_live(state)
+        return True
+    b = state["browser"]
+    id = record.get("task", {}).get("id", "")[:8]
+    if state.get("draw") != None:
+        b["reading"] = id
+        state["draw"]()
+    log = ui_log(state, record)
+    if log != None:
+        err, run = catch(replay_run, state, record, log)
+        if not err:
+            keep_logs(dict(run, read = state["read"], fs = state.get("fs")), record)
+    else:
+        err, run = catch(past_run, state, record)
+    b["reading"] = ""
+    if err:
+        _say_note(state, "cannot open %s: %s" % (id, read_error(err.message, record.get("dir", ""))), _NOTE_MS, warns = True)
+        return False
+    tui_runs.put_aside(state)
+    _show_run(state, run)
+    _fresh_view(state)
+    state["mode"] = "run"
+    return True
+
+def show_live(state: dict) -> None:
+    """Show the run going here (or that went last) again, if another is
+    shown in its place, its run view as it was left (`take_aside`)."""
+    tui_runs.take_aside(state)
+    state["mode"] = "run"
+
+def _within(dir: str, rel, fs = None) -> str | None:
+    """`dir` + `/` + `rel`, a path a record names inside its entry (`dir`):
+    None for one that is not a string, or not plain names (empty, absolute,
+    a `.` or a `..` in it), or, with `fs` (`std.fs`) to look, reaches its
+    file through a symbolic link, so a record cannot show a file outside
+    its run's."""
+    if type(rel) != "string" or [name for name in rel.split("/") if name in ("", ".", "..")]:
+        return None
+    if fs != None and not unlinked_under(fs, dir, dir + "/" + rel):
+        return None
+    return dir + "/" + rel
+
+def _is_test_log(name: str) -> bool:
+    """Whether a kept file `name` is a `test.log`: as kept, or numbered
+    (`test.2.log`) where another test's took the name."""
+    if name == "test.log":
+        return True
+    middle = name.removeprefix("test.").removesuffix(".log")
+    return name.startswith("test.") and name.endswith(".log") and middle.isdigit()
+
+# The most of a build's `actions.json` read; a longer one is not used.
+_MAX_INDEX_BYTES = 8 << 20
+
+def _summary_failures(build: dict) -> list:
+    """The failures a build's record summed up, each a dict; none for a
+    summary that is not one."""
+    summary = build.get("summary")
+    failures = summary.get("failures") if type(summary) == "dict" else None
+    return [f for f in failures if type(f) == "dict"] if type(failures) == "list" else []
+
+def _kept_files(dir: str, logs, kind: str, fs = None) -> list:
+    """A summary failure's `logs` as `(name, "kept:<path>")` files inside its
+    entry `dir` (`_within`, looking with `fs`; any other left out), a test's
+    `test.log` alone, as the live record has."""
+    files = []
+    for log in (logs if type(logs) == "list" else []):
+        path = _within(dir, log, fs)
+        if path == None:
+            continue
+        name = path.rpartition("/")[2]
+        if kind != "test" or _is_test_log(name):
+            files.append((name, "kept:" + path))
+    return files
+
+def _summary_records(dir: str, build: dict, fs = None) -> list:
+    """Failure records from a build's summary in its record, for a build
+    whose event stream was cut short before them: each a past run's, its
+    logs the history's copies inside its entry `dir` (`_kept_files`,
+    looking with `fs`)."""
+    out = []
+    for f in _summary_failures(build):
+        kind = "test" if f.get("kind") == "test" else "action"
+        attempt = f.get("attempt") if type(f.get("attempt")) == "list" and len(f["attempt"]) == 3 else [1, 1, 1]
+        record = {
+            "kind": kind,
+            "label": str(f.get("label", "")),
+            "detail": str(f.get("detail", "") or ("attempt %d" % attempt[2] if kind == "test" else "Action")),
+            "files": _kept_files(dir, f.get("logs"), kind, fs),
+            "output": "",
+            "config": "",
+            "success": False,
+            "past": True,
+            "indexed": True,
+        }
+        if kind == "test":
+            record.update(run = attempt[0], shard = attempt[1], attempt = attempt[2])
+        out.append(record)
+    return out
+
+def _attempt_of(entry: dict) -> int:
+    """An `actions.json` entry's `build_attempt`, 0 for one it has not or
+    gives as anything but a whole number."""
+    n = entry.get("build_attempt", 0)
+    if type(n) == "string" and n.isdigit():
+        return int(n)
+    return n if type(n) == "int" else 0
+
+def use_kept_logs(state: dict, dir: str, build: dict, actions: list = [], folder: str = "", attempts: int | None = None, indexed: dict = {}) -> None:
+    """Point each failure of a past run's `build` at the logs the history
+    kept for it (its summary's, inside its entry `dir`, `_kept_files`),
+    matched by label and the action's mnemonic or the test attempt, in
+    order, a failure that kept none holding its place; `_within` looks with
+    the state's `fs`, where it has one. Point each action
+    that wrote output at the logs its build's `actions.json` lists
+    (`actions`, its entries; `folder`, where it is, each log inside it,
+    `_within`), those that succeeded, matched by label and mnemonic in
+    order, among the build's last attempt's entries (`build_attempt`, when
+    Bazel restarted it; the last is `attempts`, the index's
+    `build_attempts`, when it says). Mark every record as the past's
+    (`past`), and whether the history kept an index of its kind's logs
+    (`indexed`, by kind)."""
+    kept = {}
+    for f in _summary_failures(build):
+        attempt = f.get("attempt")
+        key = (f.get("kind", ""), f.get("label", ""), tuple(attempt) if type(attempt) == "list" and attempt else f.get("detail", ""))
+        kept.setdefault(key, []).append(_kept_files(dir, f.get("logs"), f.get("kind", ""), state.get("fs")))
+    for record in state["fails"]:
+        record["past"] = True
+        record["indexed"] = indexed.get(record["kind"], False)
+        what = (record["run"], record["shard"], record["attempt"]) if record["kind"] == "test" else record["detail"]
+        logs = kept.get((record["kind"], record["label"], what))
+        mine = logs.pop(0) if logs else []
+        if mine:
+            record["files"] = mine
+
+    # The index lists every attempt of a build Bazel restarted in place,
+    # and the run shows its last.
+    actions = [a for a in actions if type(a) == "dict"]
+    last = attempts if attempts != None else max([_attempt_of(a) for a in actions] or [0])
+    listed = {}
+    for a in actions:
+        # Outputs are of actions that succeeded; a failure's log is its own.
+        if a.get("success") == False or _attempt_of(a) != last:
+            continue
+        key = (str(a.get("label", "")), str(a.get("mnemonic", "") or "Action"))
+        listed.setdefault(key, []).append(a)
+    for record in state["outputs"]:
+        record["past"] = True
+        entries = listed.get((record["label"], record["detail"]))
+        a = entries.pop(0) if entries else None
+        if a:
+            files = [(name, "kept:" + _within(folder, a[name])) for name in ("stderr", "stdout") if _within(folder, a.get(name), state.get("fs")) != None]
+            if files:
+                record["files"] = files
+
+def _use_index(s: dict, record: dict, build: dict, folder: str) -> None:
+    """`use_kept_logs` for one of `record`'s builds, its files in `folder`
+    (its `actions.json` index and which kinds of logs the history kept,
+    so a failure without one does not name a flag that was already on)."""
+    got = s["read"](folder + "/actions.json", _MAX_INDEX_BYTES)
+    index = json.try_decode(got[0], None) if got != None and got[1] == 0 else None
+    index = index if type(index) == "dict" else {}
+    actions = index.get("actions") if type(index.get("actions")) == "list" else []
+    attempts = index.get("build_attempts") if type(index.get("build_attempts")) == "int" else None
+    indexed = {
+        "action": s["read"](folder + "/actions.json", 0) != None,
+        "test": s["read"](folder + "/testlogs.json", 0) != None,
+    }
+    use_kept_logs(s, record.get("dir", ""), build, actions = actions, folder = folder, attempts = attempts, indexed = indexed)
+
+def keep_logs(run: dict, record) -> None:
+    """Point a run the TUI showed (live once ended, or read back) at the
+    logs the history kept of its builds, as a run read back from the
+    history's files is (`use_kept_logs`): each folded build's failures and
+    outputs, by the record's builds in order. Bazel's own
+    `bazel-out/_tmp/actions/stderr-N` paths are reused by its next build,
+    so a failure's text is read from the history's copy alone. Nothing
+    without a record."""
+    if record == None or not record.get("dir") or run.get("read") == None:
+        return
+    folded = run.get("builds") or []
+    for i, build in enumerate(record.get("bazel") or []):
+        if i >= len(folded) or type(build) != "dict":
+            break
+        events = build.get("build_events") or ""
+        folder = events.rpartition("/")[0] if events else "%s/bazel/%d" % (record["dir"], i + 1)
+        snapshot = folded[i]["snapshot"]
+        _use_index(dict(snapshot, read = run["read"], fs = run.get("fs")), record, build, folder)
+
+# What a past run's build whose kept event stream was cut short says.
+CUT_STREAM = "event stream ended early"
+
+def _replay_build(s: dict, record: dict, build: dict, events: str, stream) -> None:
+    """One of a past run's Bazel invocations into `s`, as the live screen
+    took it: its kept `events`, opened as `stream`
+    (`bazel.build_events.read`, `take_event`), its failures pointed at the
+    history's copies of their logs (`use_kept_logs`), Bazel's raw log the
+    history's copy beside them (`console.log`), its profile there
+    (`profile_path`) and its exit code (`bazel_exit`), then folded to a row
+    (`end_build`), timed by its record; one whose stream was cut short says
+    so on its row, and one still being written is in progress."""
+    _new_build(s, 0)
+    s["building"] = True
+    s["stream_cut"] = False
+    s["in_progress"] = False
+    s["build_command"] = build.get("command", "")
+    for event in stream:
+        _take_event(s, event)
+    folder = events.rpartition("/")[0]
+    _use_index(s, record, build, folder)
+    if not stream.complete and _outcome(record) == "running" and build.get("ended") == None:
+        # Still being written: what it has so far.
+        s["in_progress"] = True
+    elif not stream.complete:
+        # Cut short before its failures came, the record's summary of them.
+        s["stream_cut"] = True
+        if not s["fails"]:
+            s["fails"] = _summary_records(record.get("dir", ""), build, s.get("fs"))
+    code = build.get("exit_code")
+    s["build_failed"] = code not in (None, 0)
+    s["bazel_exit"] = code if type(code) == "int" else None
+    console = folder + "/console.log"
+    s["log_path"] = console if s["read"](console, 0) != None else ""
+    profile = folder + "/command.profile.gz"
+    s["profile_path"] = profile if s["read"](profile, 0) != None else ""
+
+    # As the record says it ended, for the failure summary's interrupted
+    # mark (cancelled and a non-zero exit, as every surface reads it); not
+    # `cancelling`, which the keys row reads as the run going's.
+    s["cancelled"] = _outcome(record) == "cancelled"
+    s["pages"] = results_pages(s["bes_base"], s["bazel_uuid"], {})
+    span = _span_ms(build.get("started"), build.get("ended"))
+    _end_build(s, span if span != None else 0)
+    if s.get("stream_cut"):
+        s["builds"][-1]["outcome"] = CUT_STREAM
+    elif s.get("in_progress"):
+        s["builds"][-1]["outcome"] = "in progress"
+        s["builds"][-1]["running"] = True
+
+def _size_text(n: int) -> str:
+    """A size in bytes as `12.3 MiB`, `40 KiB` or `512 bytes`."""
+    if n >= 1 << 20:
+        tenths = n * 10 // (1 << 20)
+        return "%d.%d MiB" % (tenths // 10, tenths % 10)
+    if n >= 1 << 10:
+        return "%d KiB" % (n // (1 << 10))
+    return "%d bytes" % n
+
+# The most of a past run's output read back: what the console keeps without
+# trimming it (`add_lines`), with the line naming the older ones.
+_REPLAY_LINES = _MAX_LOG - _MAX_LOG // 10 - 1
+
+def _dropped_line(dropped: dict, show: str, builds_kept: int | None) -> str:
+    """The line standing for a run's dropped builds (its record's
+    `dropped`), as `aspect history info` words it (`dropped_line`), for
+    `show` to list them."""
+    return "%s · %s" % (dropped_line(dropped, builds_kept), show)
+
+# The most of a `task.json` read back (`_removed_since`): a long `--watch`
+# run's record keeps its newest builds, each a few KiB at most.
+_MAX_RECORD_BYTES = 8 << 20
+
+def _removed_since(state: dict, record: dict, number: int) -> tuple:
+    """How `record`'s build numbered `number` has gone since `record` was
+    read, as its `task.json` says now, and with what: ("pruned", its
+    `evicted`) where a prune took the whole entry's files, ("dropped", the
+    record as it is now) where the task dropped it, keeping only its newest
+    builds, or ("", None) for neither."""
+    got = state["read"](record.get("dir", "") + "/task.json", _MAX_RECORD_BYTES) if record.get("dir") else None
+    now = json.try_decode(got[0], None) if got != None and got[1] == 0 else None
+    if type(now) != "dict":
+        return ("", None)
+    if now.get("evicted"):
+        return ("pruned", now["evicted"])
+    builds = now.get("bazel")
+    dropped = now.get("dropped")
+    if type(builds) != "list" or type(dropped) != "dict":
+        return ("", None)
+    listed = [build_number(b, n) for n, b in enumerate(builds) if type(b) == "dict"]
+    return ("dropped", now) if number not in listed and number <= (dropped.get("last") or 0) else ("", None)
+
+def past_run(state: dict, record: dict) -> dict:
+    """The run of a history `record` (`ctx.std.history`), read back as the
+    run view showed it: each Bazel invocation that kept its build events
+    (`bazel.build_events.read`) folded to a row as the live screen folds a
+    build that ended (`_replay_build`), its failures' logs the history's own
+    copies (a log it did not keep is not looked for in the output tree,
+    which may hold a later build's); and the Output the task's whole output
+    as it was shown (its `output.ansi`, through `ctx.std.history.read_output`,
+    the newest `_REPLAY_LINES`, a line first naming what older output was
+    left out; `replayed`), or, kept but unreadable (a mode-000 file, a
+    folder), why in its place, the rest of the run shown as ever. A run that
+    started no build has a line of its record first, and one whose task
+    dropped its older builds, keeping only its newest (`builds_kept`,
+    `use_context`'s), a line standing for those (`_dropped_line`), counting
+    one whose build events went between their check and their opening if
+    its record now says the task dropped it (it is still running), a line
+    saying so if it now says a prune took the run's files, and saying why
+    for any other that did not open; its folded builds count the dropped
+    ones as earlier (`builds_dropped`), one replayed and then dropped once.
+    One whose files a prune removed, or that went since the list was read,
+    shows its record in words (`show_lines`, as `aspect history info`
+    does). Ended, its time from its start to its last build's end (else its
+    duration), its results pages those it linked as well as the ones its
+    last build named."""
+    r = history_query.row(record, now_ms(), typed = True)
+    show = "aspect history info " + r["short_id"]
+    gone = bool(record.get("dir")) and state["read"](record["dir"] + "/task.json", 0) == None
+
+    def kept(build):
+        """`(path, why)`: the build's events' path where they read, else
+        why they do not where they are there (`unread_why`); neither where
+        they are not. A build whose folder the history could not look in
+        names no events (`build_events`): their path is read from its
+        `folder` then."""
+        path = build.get("build_events")
+        if path and state["read"](path, 0) != None:
+            return (path, None)
+        folder = build.get("folder")
+        if not path and type(folder) == "string" and folder and record.get("dir"):
+            path = "%s/%s/build_events.binpb" % (record["dir"], folder)
+        if not path:
+            return (None, None)
+        return (None, unread_why(state.get("fs"), state.get("history_root", ""), path))
+
+    builds = [(build_number(b, n), b) + kept(b) for n, b in enumerate(record.get("bazel", []))]
+    builds = [(n, b, events, why) for n, b, events, why in builds if events or why]
+    output, unreadable = None, ""
+    if not gone and not record.get("evicted"):
+        err, output = catch(lambda: state["browser"]["history"].read_output(record, limit = _REPLAY_LINES))
+        if err:
+            unreadable = read_error(err.message, record.get("dir", "")).removeprefix("output.ansi: ")
+
+    def read(s):
+        s["files_gone"] = gone
+        if r["evicted"]:
+            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(r["evicted_ms"], now_ms()), show), ""] + show_lines(record, builds_kept = state.get("builds_kept")), cli = True)
+            return
+        if gone:
+            _add_lines(s, ["This run's files were removed since the list was read · " + show, ""] + show_lines(record, builds_kept = state.get("builds_kept")), cli = True)
+            return
+        if not r["builds"]:
+            _add_lines(s, [" · ".join([p for p in [command_parts(r, tui_child.argv_home(state))[0], r["outcome_text"], r["took"], show] if p])], cli = True)
+
+        # Each stream opened only as it is replayed: one file open at a time.
+        dropped, unopened, pruned, replayed, now = r["dropped"], [], None, [], None
+        for n, build, events, why in builds:
+            if why:
+                # There, but a folder on its way or the file refuses to be
+                # read (no permission): said, never taken as not kept.
+                unopened.append("build events of Bazel %d could not be read: %s · %s" % (n, read_error(why, record.get("dir", "")), show))
+                continue
+            err, stream = catch(lambda: bazel.build_events.read(events))
+            if not err:
+                _replay_build(s, record, build, events, stream)
+                replayed.append(n)
+                continue
+            how, what = ("pruned", pruned) if pruned else _removed_since(state, record, n)
+            if how == "dropped":
+                now = what
+                dropped = now["dropped"]
+            elif how == "pruned":
+                pruned = what
+            else:
+                why = read_error(err.message, record.get("dir", "")).removeprefix("the build events at ")
+                unopened.append("build events of Bazel %d could not be read: %s · %s" % (n, why, show))
+        if dropped:
+            # A build replayed and then dropped is a row already.
+            listed = [build_number(b, i) for i, b in enumerate(now["bazel"]) if type(b) == "dict"] if now else []
+            again = [n for n in replayed if now and n not in listed and n <= (dropped.get("last") or 0)]
+            s["builds_dropped"] = s.get("builds_dropped", 0) + (dropped.get("builds") or 0) - len(again)
+            _add_lines(s, [_dropped_line(dropped, show, state.get("builds_kept"))], cli = True)
+        if pruned:
+            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(_stamp_ms(pruned), now_ms()), show)], cli = True)
+        if unopened:
+            _add_lines(s, unopened, cli = True)
+        if unreadable:
+            _add_lines(s, ["console could not be read: %s · %s" % (unreadable, show)], cli = True)
+            return
+        if output == None:
+            _add_lines(s, ["console not kept for this run · " + show], cli = True)
+            return
+        older = []
+        if output["dropped_bytes"]:
+            older.append(_size_text(output["dropped_bytes"]) + " of older output")
+        if output["dropped"]:
+            older.append("%s older lines" % _thousands(output["dropped"]))
+        if older:
+            _add_lines(s, [" and ".join(older) + ": " + show], cli = True)
+        lines = output["lines"]
+        _add_lines(s, [l["text"] for l in lines], [l["links"] for l in lines], [l["colour"] for l in lines])
+        s["replayed"] = True
+
+    run = _on_run(state, _new_run(task = r["task"], task_kind = record.get("task", {}).get("kind", "") if not record.get("task", {}).get("group") else "", phase = "History"), read)
+    pages = list(run["pages"])
+    for link in record.get("links", []):
+        page = (link.get("label", ""), link.get("url", ""))
+        if page[1] and page[1] not in [url for _, url in pages]:
+            pages.append(page)
+    recorded = record.get("bazel") or [{}]
+    span = _span_ms(record.get("started"), recorded[-1].get("ended"))
+    run.update(
+        ended = True,
+        progress = [],
+        start_ms = 0,
+        task_start_ms = 0,
+        now_ms = span if span != None else (record.get("duration_ms") or 0),
+        pages = pages,
+        past = record,
+        from_files = True,
+        succeeded = r["outcome"] == "ok",
+        output_only = not history_query.had_view(record),
+    )
+    return run
+
+def past_note(state: dict) -> str:
+    """What a past run's build tabs say when it has nothing for them: one
+    whose files a prune removed or that went since the list was read, one
+    still running elsewhere, one that started no build; "" for a run with
+    builds, or no past run."""
+    rec = state.get("past")
+    if rec == None:
+        return ""
+    now = (state.get("browser") or {}).get("now_ms") or now_ms()
+    r = history_query.row(rec, now, typed = True)
+    if r["evicted"]:
+        return "Files removed (pruned %s)" % ago(r["evicted_ms"], now)
+    if state.get("files_gone"):
+        return "Files removed since the list was read"
+    if r["outcome"] == "running":
+        return "Still running (as of %s); counts and failures appear when it ends" % local_parts(now)[1]
+    if not r["builds"]:
+        return "This run started no build"
+    return ""
+
+def past_running(state: dict) -> str:
+    """`Still running (as of HH:MM)` for a past run still going elsewhere,
+    for the panes whose counts and profile it has not got yet; else ""."""
+    rec = state.get("past")
+    if rec == None or _outcome(rec) != "running":
+        return ""
+    now = (state.get("browser") or {}).get("now_ms") or now_ms()
+    return "Still running (as of %s)" % local_parts(now)[1]
+
+def note_signalled(state: dict, task_id: str, signal: int) -> None:
+    """Keep, for this session, that the run `task_id` names ended by
+    `signal` (`_status_text`), its record having no word for it."""
+    b = state.get("browser")
+    if b != None and task_id:
+        b.setdefault("signalled", {})[task_id] = signal
+
+def note_stopped(state: dict, task_id: str) -> None:
+    """Keep, for this session, that the run `task_id` names was asked to
+    stop and ended before its record said how (`_status_text`): a stop
+    forced, its process ended at once."""
+    b = state.get("browser")
+    if b != None and task_id:
+        b.setdefault("stopped", {})[task_id] = True
+
+def run_folder(state: dict) -> str:
+    """The folder the shown run ran in: its record's (`past`), else the one
+    it was started in (`run_cwd`); "" where not known."""
+    if state.get("past") != None:
+        return state["past"].get("cwd", "") or ""
+    return state.get("run_cwd", "") or ""
+
+def away_note(state: dict) -> str:
+    """`in <folder>` (home as `~`) for a run that ran in another folder
+    than the TUI's, for its header; else ""."""
+    folder = run_folder(state)
+    here = (state.get("prompt") or {}).get("cwd", "")
+    if not folder or not here or folder == here:
+        return ""
+    return "in " + _home_short(state, folder)
+
+def past_header(state: dict, cols: int = 1 << 30) -> str:
+    """A run's header once it has a record that ended, `cols` wide at most:
+    the run's header as it ran, ended, its glyph in the spinner's place and
+    its age after: `✗ aspect build //examples/demo:demo · exit 1 · 3.3s ·
+    7m ago`, a run of more than one build its pair over them after how it
+    ended (`exit 1 · 2 failed · 1 blocked`), a run recorded
+    while it ran saying as of when the list was read, a cut event stream
+    saying so, and a run in another folder than the TUI's where
+    (`away_note`), after its command, whole in the order it was typed
+    (`command_line`), as the header had it while the run went. Too
+    narrow, the age goes first, then the cut stream's note and the
+    duration, while that keeps the command whole; else, with none of
+    those, its flags go (`command_cell`, the label put before them), then
+    the folder, before the command's label is shortened as the list
+    shortens one; and how it ended (the glyph says it too) before a
+    target's name is cut, so a narrower screen never shows more. A start
+    that does not read has no age."""
+    rec = state["past"]
+    b = state.get("browser") or {}
+    now = b.get("now_ms") or now_ms()
+    r = history_query.row(rec, now, b.get("folders"), typed = True)
+    status, _ = _status_text(r, state)
+    mark, _, ended = status.partition(" ")
+    kept = ["running, as of " + local_parts(now)[1] if ended == "running" else ended]
+
+    # A run of more than one build says its pair over them, as its line
+    # in the pane does; the Failures tab's badge is the build's own.
+    pair = history_query.failure_text(r["failure_pair"]) if r["counts"]["builds"] > 1 else ""
+    kept += [pair] if pair else []
+    optional = []
+    if r["took"] and r["outcome"] != "running":
+        optional.append(("took", r["took"]))
+    if [b for b in state.get("builds", []) if b.get("outcome") == CUT_STREAM]:
+        optional.append(("cut", CUT_STREAM))
+    if state.get("messages_cut"):
+        optional.append(("cut", tui_child.CUT_NOTE))
+    if r["started_ms"] != None:
+        optional.append(("age", ago(r["started_ms"], now)))
+    where = away_note(state)
+    if where:
+        optional.append(("in", where))
+    label, flags = command_parts(r, tui_child.argv_home(state))
+    label = printable(label, keep = "\t")
+    flags = [printable(f, keep = "\t") for f in flags]
+    typed = printable(command_line(r, tui_child.argv_home(state)), keep = "\t")
+
+    def text(cmd, parts):
+        where = [p for name, p in parts if name == "in"]
+        return " %s aspect %s · %s" % (mark, cmd, " · ".join(where + kept + [p for name, p in parts if name != "in"]))
+
+    # The command whole, in the order it was typed, as the header had it
+    # while the run went, the age dropped first, then the cut stream's
+    # note and the duration; only where it does not fit even then, its
+    # flags (`command_cell`, the label before them), none of those brought
+    # back (a narrower screen never shows more), the folder kept while the
+    # label fits whole beside it; else the label shortened, while its
+    # targets' names fit; else how it ended too.
+    order = ["age", "cut", "took"]
+    for drop in range(len(order) + 1):
+        parts = [p for p in optional if p[0] not in order[:drop]]
+        if cols - _text_width(text("", parts)) >= _text_width(typed):
+            return text(typed, parts)
+    folder = [p for p in optional if p[0] == "in"]
+    room = cols - _text_width(text("", folder))
+    if folder and room >= _text_width(label):
+        return text(command_cell(label, flags, max(1, room)), folder)
+    room = cols - _text_width(text("", []))
+    if room >= _text_width(_shortened(label, 2)):
+        return text(command_cell(label, flags, max(1, room)), [])
+    bare = " %s aspect " % mark
+    return bare + command_cell(label, flags, max(1, cols - _text_width(bare)))
+
+tui_runs_list = namespace(
+    APP_NAME = APP_NAME,
+    on_mac = on_mac,
+    maybe_mac = maybe_mac,
+    help_keys_width = help_keys_width,
+    HELP_HINT_SHORT = HELP_HINT_SHORT,
+    help_hint = help_hint,
+    help_floor = help_floor,
+    note_room = note_room,
+    help_keys_fitted = help_keys_fitted,
+    key_names = key_names,
+    help_list = help_list,
+    LIST_MOVES = LIST_MOVES,
+    WHEEL = WHEEL,
+    list_move = list_move,
+    ago = ago,
+    away_note = away_note,
+    note_signalled = note_signalled,
+    note_stopped = note_stopped,
+    box_title = box_title,
+    command_cell = command_cell,
+    CUT_STREAM = CUT_STREAM,
+    cycle_filter = cycle_filter,
+    damaged_text = damaged_text,
+    empty_text = empty_text,
+    cut_name = cut_name,
+    header_parts = header_parts,
+    testonly_header_text = _header_text,
+    history_open = history_open,
+    history_records = history_records,
+    home_short = _home_short,
+    history_rows = history_rows,
+    fit_ranked = fit_ranked,
+    MIN_NOTE = MIN_NOTE,
+    floor_width = floor_width,
+    fit_note = fit_note,
+    warning_marked = warning_marked,
+    ranked_min_width = ranked_min_width,
+    keys_labels = keys_labels,
+    new_browser = new_browser,
+    open_history = open_history,
+    page_rows = page_rows,
+    past_header = past_header,
+    past_note = past_note,
+    past_running = past_running,
+    past_run = past_run,
+    row_id = row_id,
+    run_folder = run_folder,
+    show_live = show_live,
+    show_past = show_past,
+    set_text = set_text,
+    status_text = _status_text,
+    ended_status = ended_status,
+    table_rows = table_rows,
+    header_away = header_away,
+    away_name = away_name,
+    testonly_use_kept_logs = use_kept_logs,
+    testonly_cut_apart = _cut_apart,
+    testonly_label_forms = _label_forms,
+    testonly_within = _within,
+    warned = warned,
+    keep_logs = keep_logs,
+)

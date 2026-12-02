@@ -4,13 +4,15 @@
 //!
 //! It is written when the task starts (`status: running`, with this
 //! process's pid, so a run that crashed is told by a pid no longer alive),
-//! again as each Bazel invocation ends, and once more when the task ends,
-//! each time whole, through a temp file renamed over it, so a reader never
-//! sees half of one. Like everything in the entry it is readable by its user
-//! alone (`0600`). A task that runs Bazel again and again (`--watch`) keeps
-//! only its newest Bazel invocations: one whose folder it removes leaves the
-//! record as it goes, counted in what was dropped ([`DroppedBuilds`]), so
-//! the record stays as small over hours as over minutes.
+//! again as each Bazel invocation ends, and once more when the task ends
+//! (for a run the TUI shows that handed over to a program, as it hands over
+//! and again when the program ends), each time whole, through a temp file
+//! renamed over it, so a reader never sees half of one. Like everything in
+//! the entry it is readable by its user alone (`0600`). A task that runs
+//! Bazel again and again (`--watch`) keeps only its newest Bazel
+//! invocations: one whose folder it removes leaves the record as it goes,
+//! counted in what was dropped ([`DroppedBuilds`]), so the record stays as
+//! small over hours as over minutes.
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -51,6 +53,14 @@ pub const SCHEMA: u32 = 1;
 /// since `git status` can take seconds in a large repository.
 const GIT_WAIT: Duration = Duration::from_millis(100);
 
+/// How much of a run's `output.ansi` is counted ([`TaskRecord::output_count`]):
+/// its first `bytes` hold `line_ends` newlines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputCount {
+    pub bytes: u64,
+    pub line_ends: u64,
+}
+
 /// A task invocation's record.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TaskRecord {
@@ -75,6 +85,22 @@ pub struct TaskRecord {
     /// a cluster's value from a secret flag in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_shorts: Vec<String>,
+    /// For a run the TUI typed with variables (`$TOKEN`), its words as typed,
+    /// as long as `argv` (the program first): a word that names a variable
+    /// as written, every other word as `argv` has it; each `$` and
+    /// backslash not part of a variable escaped ([`typed_form`]). The TUI
+    /// shows and recalls a run by them; nothing else reads them. Redacted
+    /// with `argv` ([`TaskRecord::redacted`]): each word that names no
+    /// variable as `argv`'s redacted word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typed_argv: Vec<String>,
+    /// The values the TUI's variables gave `argv`'s words ([`TypedLine`]):
+    /// secrets of this run whatever their flags, redacted wherever its
+    /// secret flags' values are. Never written: `argv` keeps each word that
+    /// holds one redacted ([`recorded_argv`]), and a run again expands its
+    /// variables anew ([`expand_typed`]).
+    #[serde(skip)]
+    pub values: Vec<String>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -86,10 +112,42 @@ pub struct TaskRecord {
     pub ended: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// The task's exit code; absent while it runs, and for a task that
-    /// failed with an error (`error`).
+    /// The task's exit code; absent while it runs and for a task that
+    /// failed with an error (`error`). For one that handed over
+    /// (`handed_over`), the program's, once a run the TUI shows saw it end
+    /// (or the stop that ended it: 128 + its signal); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u8>,
+    /// Whether the task became another command (`Command.exec()`). Its
+    /// exit code is that command's own, known only where the run waits on
+    /// it (a run the TUI shows), which then writes it, the time it ended and
+    /// whether the run was stopped (`cancelled`) once it ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed_over: bool,
+    /// How the TUI showed the run, written for every run it shows: for a
+    /// bridged child, `"view"` once it had its run view, as it
+    /// started a build (`{"t": "build"}` on the bridge) or its task asks
+    /// for one from its start (`task(display = "view")`, `{"t":
+    /// "view"}`), else its task's `display=` (`"pane"`); `"terminal"`
+    /// for a run the TUI gave the terminal to (`task(display =
+    /// "terminal")`, marked by `ASPECT_TUI_DISPLAY`). Absent only for a
+    /// run the TUI did not show ([`crate::engine::bridge::display`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
+    /// Whether the task's console printed its closing line, written once
+    /// the run ended for a run the TUI shows as a bridged child: false for
+    /// one that ended without it (stopped by force, or failed with an
+    /// error), whose output then does not say how it ended
+    /// ([`crate::engine::bridge::closing_line_printed`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing_line_printed: Option<bool>,
+    /// What the task's `output.ansi` held as its end was written, so a
+    /// reader counts its lines from there on rather than from its start
+    /// (`ctx.std.history.read_output`); what is printed after the task's
+    /// end (its closing line) is appended past it. Absent while the task
+    /// runs, and for a file its process did not write whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_count: Option<OutputCount>,
     /// The line the task ended on (`Successful build`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub conclusion: String,
@@ -211,6 +269,25 @@ pub struct DroppedBuilds {
     pub tests_passed: u64,
     /// Their summaries' tests failed, added up.
     pub tests_failed: u64,
+    /// Their summaries' targets skipped, added up.
+    #[serde(default)]
+    pub targets_skipped: u64,
+    /// Their summaries' targets that failed themselves
+    /// ([`Summary::targets_failed_own`], else `targets_failed` for one that
+    /// has none), added up: what a run's failure count takes of them, by
+    /// their sums, as their labels are gone. None, as in a [`Summary`], for
+    /// none summed (an older record's), which a reader then counts by
+    /// `targets_failed` (`history_query.failure_pair`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_failed_own: Option<u64>,
+    /// Their summaries' targets blocked by others' failures, added up; None
+    /// as `targets_failed_own`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets_blocked: Option<u64>,
+    /// Their summaries' tests that failed to build, added up (each counted
+    /// in `tests_failed` and as a target too); None as `targets_failed_own`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests_failed_to_build: Option<u64>,
     /// The target patterns they ran, each once, the first
     /// [`DROPPED_PATTERNS`] of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -259,6 +336,20 @@ impl DroppedBuilds {
         self.targets_failed += s.targets_failed;
         self.tests_passed += s.tests_passed;
         self.tests_failed += s.tests_failed;
+        self.targets_skipped += s.targets_skipped;
+        let add = |sum: &mut Option<u64>, n: u64| *sum = Some(sum.unwrap_or_default() + n);
+        add(
+            &mut self.targets_failed_own,
+            s.targets_failed_own.unwrap_or(s.targets_failed),
+        );
+        add(
+            &mut self.targets_blocked,
+            s.targets_blocked.unwrap_or_default(),
+        );
+        add(
+            &mut self.tests_failed_to_build,
+            s.tests_failed_to_build.unwrap_or_default(),
+        );
     }
 
     /// Whether the build numbered `number`, not in the record, is among
@@ -324,11 +415,25 @@ impl TaskRecord {
         if self.argv_redacted {
             return;
         }
-        let values = secret_values(&self.argv, &self.secret_flags, &self.value_shorts);
-        self.argv = redact_argv(&self.argv, &self.secret_flags, &self.value_shorts);
+        let values = self.secret_values();
+        let argv = scrub(
+            &redact_argv(&self.argv, &self.secret_flags, &self.value_shorts),
+            &self.values,
+        );
+        self.typed_argv = redact_typed(&self.typed_argv, &argv);
+        self.argv = argv;
         let text = scrub(&[self.error.clone(), self.conclusion.clone()], &values);
         (self.error, self.conclusion) = (text[0].clone(), text[1].clone());
+        self.values.clear();
         self.argv_redacted = true;
+    }
+
+    /// The run's secret values: its secret flags' (`secret_values`) and
+    /// what the TUI's variables gave it (`values`).
+    pub fn secret_values(&self) -> Vec<String> {
+        let mut values = secret_values(&self.argv, &self.secret_flags, &self.value_shorts);
+        values.extend(self.values.iter().cloned());
+        values
     }
 }
 
@@ -358,6 +463,215 @@ pub fn redact_argv(
     let (out, values) = split_secrets(argv, secret_flags, value_shorts);
     let out = scrub(&out, &values);
     bazel::bes::redact::redact_command_args(out.iter().map(String::as_str))
+}
+
+/// `typed` (a run's words as the TUI typed them, as long as `redacted`)
+/// as shown: a word that names a variable as typed, which holds no value,
+/// every other word as `redacted` (the run's `argv` redacted) has it, in
+/// typed form ([`typed_form`]), so a secret typed in it is redacted as
+/// there. Empty where the two differ in length.
+pub fn redact_typed(typed: &[String], redacted: &[String]) -> Vec<String> {
+    if typed.len() != redacted.len() {
+        return vec![];
+    }
+    typed
+        .iter()
+        .zip(redacted)
+        .map(|(t, r)| {
+            if names_variable(t) {
+                t.clone()
+            } else {
+                typed_form(r)
+            }
+        })
+        .collect()
+}
+
+/// A word as the TUI keeps it typed, in parts: `Ok(c)` a character (its
+/// escape read: `\$` a `$`, `\\` a backslash), `Err(name)` a variable
+/// (`$NAME`, `${NAME}`).
+fn typed_parts(word: &str) -> Vec<Result<char, String>> {
+    let chars: Vec<char> = word.chars().collect();
+    let mut parts = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            parts.push(Ok(chars[i + 1]));
+            i += 2;
+            continue;
+        }
+        if c == '$' {
+            let braced = chars.get(i + 1) == Some(&'{');
+            let at = (i + if braced { 2 } else { 1 }).min(chars.len());
+            let n = chars[at..]
+                .iter()
+                .enumerate()
+                .take_while(|(k, c)| {
+                    **c == '_' || c.is_ascii_alphabetic() || (*k > 0 && c.is_ascii_digit())
+                })
+                .count();
+            if n > 0 && (!braced || chars.get(at + n) == Some(&'}')) {
+                parts.push(Err(chars[at..at + n].iter().collect()));
+                i = at + n + usize::from(braced);
+                continue;
+            }
+        }
+        parts.push(Ok(c));
+        i += 1;
+    }
+    parts
+}
+
+/// Whether `word`, as the TUI keeps a typed word (`typed_argv`), names a
+/// variable (`$TOKEN`, `${TOKEN}`).
+pub fn names_variable(word: &str) -> bool {
+    typed_parts(word).iter().any(Result::is_err)
+}
+
+/// `word`, as the TUI keeps a typed word, with each variable's value from
+/// `var` and its escapes read, as the TUI's prompt runs it, and the values
+/// the variables gave it; an error that names a variable `var` has no
+/// value for.
+pub fn expand_typed(
+    word: &str,
+    var: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<(String, Vec<String>)> {
+    let mut out = String::with_capacity(word.len());
+    let mut values = vec![];
+    for part in typed_parts(word) {
+        match part {
+            Ok(c) => out.push(c),
+            Err(name) => match var(&name) {
+                Some(value) => {
+                    out.push_str(&value);
+                    values.push(value);
+                }
+                None => anyhow::bail!("{name} is unset"),
+            },
+        }
+    }
+    Ok((out, values))
+}
+
+/// The variable a run's [`TypedLine`] is told in, as JSON
+/// (`{"words": [...], "values": [...]}`): by the TUI, for a run it typed
+/// with variables, and by `ctx.std.history.command`, for a run of one
+/// again.
+pub const TYPED_VAR: &str = "ASPECT_TUI_TYPED";
+
+/// How a run was typed with variables (`$TOKEN`): its words as typed, the
+/// program first (`words`, each in [`typed_form`] but for its variables),
+/// and the values the variables gave them (`values`), secrets of the run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TypedLine {
+    pub words: Vec<String>,
+    pub values: Vec<String>,
+}
+
+impl TypedLine {
+    /// Read from [`TYPED_VAR`]'s JSON; None for anything else.
+    pub fn parse(text: &str) -> Option<TypedLine> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        value.as_object()?;
+        let list = |key: &str| -> Option<Vec<String>> {
+            match value.get(key) {
+                None => Some(vec![]),
+                Some(v) => serde_json::from_value(v.clone()).ok(),
+            }
+        };
+        Some(TypedLine {
+            words: list("words")?,
+            values: list("values")?,
+        })
+    }
+
+    /// As [`TYPED_VAR`] carries it.
+    pub fn to_json(&self) -> String {
+        serde_json::json!({"words": self.words, "values": self.values}).to_string()
+    }
+
+    /// What a run with `argv` records of it: the values, and the typed
+    /// words where they match it word for word after the program (as long,
+    /// each word the same in typed form or one that names a variable), the
+    /// program as `argv` has it; else none. A line that names more words
+    /// variables than were only redacts more of them.
+    pub fn for_run(&self, argv: &[String]) -> TypedLine {
+        let matches = !argv.is_empty()
+            && self.words.len() == argv.len()
+            && self.words[1..]
+                .iter()
+                .zip(&argv[1..])
+                .all(|(t, a)| *t == typed_form(a) || names_variable(t));
+        let words = if matches {
+            std::iter::once(typed_form(&argv[0]))
+                .chain(self.words[1..].iter().cloned())
+                .collect()
+        } else {
+            vec![]
+        };
+        TypedLine {
+            words,
+            values: self.values.clone(),
+        }
+    }
+}
+
+/// `argv` as a record keeps a run the TUI typed with variables, and
+/// whether it is redacted whole (`argv_redacted`): each word that
+/// `typed.words` (as long) says names a variable with its variables
+/// redacted (`--token=<REDACTED>`), so no value they gave is kept, the
+/// others as they are. Where the words cannot be matched (none typed),
+/// every word that holds a value, however short, redacted whole, the
+/// command line then not one to run again.
+pub fn recorded_argv(argv: &[String], typed: &TypedLine) -> (Vec<String>, bool) {
+    let values: Vec<&String> = typed.values.iter().filter(|v| !v.is_empty()).collect();
+    if values.is_empty() {
+        return (argv.to_vec(), false);
+    }
+    let redacted = bazel::bes::redact::REDACTED;
+    if typed.words.len() != argv.len() {
+        let words = argv
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if i > 0 && values.iter().any(|v| a.contains(v.as_str())) {
+                    redacted.to_owned()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        return (words, true);
+    }
+    let words = argv
+        .iter()
+        .zip(&typed.words)
+        .map(|(a, t)| {
+            if !names_variable(t) {
+                return a.clone();
+            }
+            typed_parts(t)
+                .into_iter()
+                .map(|p| p.map(String::from).unwrap_or_else(|_| redacted.to_owned()))
+                .collect()
+        })
+        .collect();
+    (words, false)
+}
+
+/// `word` as the TUI keeps a typed word that names no variable: each `$`
+/// and backslash escaped (`\$`, `\\`), so neither reads as a variable or
+/// an escape.
+pub fn typed_form(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    for c in word.chars() {
+        if c == '$' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The values `argv` gives the flags in `secret_flags`, in every spelling
@@ -534,7 +848,7 @@ pub fn alive(pid: u32) -> bool {
 /// How long a record may say `running` without being written before its
 /// run is taken to have ended without saying so, though a process has its
 /// pid: pids are reused, and a crash's would keep its files forever.
-const RUNNING_IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(crate) const RUNNING_IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Whether the run of `record`, last written at `written`, is still going:
 /// it says `running`, from a process other than this one (whose own run is
@@ -576,6 +890,8 @@ pub struct RecordFile {
     /// The git details, read beside the task (see [`read_git`]): the commit
     /// and branch, then whether the tree was dirty.
     git: Mutex<Option<Receiver<GitPart>>>,
+    /// What [`RecordFile::git_details`] read from `git`, kept for every caller after.
+    git_read: Mutex<Option<Option<Git>>>,
 }
 
 impl RecordFile {
@@ -599,16 +915,23 @@ impl RecordFile {
     /// [`begin`](Self::begin), the git details taken from `git`.
     fn begin_with(
         dir: &Path,
-        record: TaskRecord,
+        mut record: TaskRecord,
         git: Option<Receiver<GitPart>>,
     ) -> io::Result<Arc<Self>> {
-        let secrets = secret_values(&record.argv, &record.secret_flags, &record.value_shorts);
+        let secrets = record.secret_values();
+        if record.argv_redacted {
+            // Begun redacted ([`recorded_argv`]'s fallback): its secret
+            // flags' values go too, read above for the files to redact.
+            record.argv = redact_argv(&record.argv, &record.secret_flags, &record.value_shorts);
+            record.typed_argv.clear();
+        }
         let file = Arc::new(Self {
             path: dir.join(FILE_NAME),
             record: Mutex::new(record),
             started: SystemTime::now(),
             secrets,
             git: Mutex::new(git),
+            git_read: Mutex::new(None),
         });
         file.save()?;
         Ok(file)
@@ -618,7 +941,14 @@ impl RecordFile {
         &self.path
     }
 
-    /// The task's secret flag values, which its record and output redact.
+    /// When the record began, as the task's start.
+    pub fn started(&self) -> SystemTime {
+        self.started
+    }
+
+    /// The run's secret values as the record began: its secret flags' and
+    /// its typed variables' ([`TaskRecord::secret_values`]), which its
+    /// record and output files redact.
     pub fn secrets(&self) -> &[String] {
         &self.secrets
     }
@@ -650,6 +980,34 @@ impl RecordFile {
         self.record.lock().unwrap().clone()
     }
 
+    /// Note what the task's `output.ansi` holds ([`TaskRecord::output_count`]),
+    /// for [`RecordFile::end`] to write.
+    pub fn note_output_count(&self, count: OutputCount) {
+        self.record.lock().unwrap().output_count = Some(count);
+    }
+
+    /// The git details read beside the task ([`read_git`]): what had come
+    /// within [`GIT_WAIT`] of the first call, which every later call (the
+    /// task's end, a forced end beside it, a hand-over) gets too; None when
+    /// nothing had.
+    pub fn git_details(&self) -> Option<Git> {
+        let mut read = self.git_read.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(git) = read.as_ref() {
+            return git.clone();
+        }
+        let git = self.git.lock().unwrap().take().and_then(|rx| {
+            let GitPart::Head(mut git) = rx.recv_timeout(GIT_WAIT).ok()? else {
+                return None;
+            };
+            if let Ok(GitPart::Dirty(dirty)) = rx.try_recv() {
+                git.dirty = Some(dirty);
+            }
+            Some(git)
+        });
+        *read = Some(git.clone());
+        git
+    }
+
     /// The task's end: how long it ran (`duration`, its closing line's,
     /// which leaves out the screen held for its reader; `ended` is the start
     /// and that), how it ended (its error and closing line with any URL's
@@ -664,15 +1022,7 @@ impl RecordFile {
         error: String,
         cancelled: bool,
     ) {
-        let git = self.git.lock().unwrap().take().and_then(|rx| {
-            let GitPart::Head(mut git) = rx.recv_timeout(GIT_WAIT).ok()? else {
-                return None;
-            };
-            if let Ok(GitPart::Dirty(dirty)) = rx.try_recv() {
-                git.dirty = Some(dirty);
-            }
-            Some(git)
-        });
+        let git = self.git_details();
         self.update(|r| {
             r.status = "ended".into();
             r.ended = Some(timestamp(self.started + duration));
@@ -694,7 +1044,11 @@ impl RecordFile {
     }
 
     /// Write the record, holding its entry's lock ([`with_entry_lock`]),
-    /// which a prune's eviction holds too, so neither writes over the other.
+    /// which a prune's eviction holds too, so neither writes over the other,
+    /// `display` set to how the TUI shows this run when it does
+    /// ([`crate::engine::bridge::display`]), and, once it ended,
+    /// `closing_line_printed` to whether its closing line was printed, for
+    /// a bridged child.
     /// One a prune evicted meanwhile (a run silent past [`RUNNING_IDLE`],
     /// taken for a crash's) stays evicted: the eviction is taken in first,
     /// and whatever is written after it (an error, the line the task ended
@@ -721,12 +1075,17 @@ impl RecordFile {
             record.evict(SystemTime::now());
             record.evicted = Some(evicted);
         }
+        // A value the TUI's variables gave is never kept; a secret flag's
+        // until the files go, or from the start for a command line begun
+        // redacted.
+        let values = if record.evicted.is_some() || record.argv_redacted {
+            &self.secrets
+        } else {
+            &record.values
+        };
+        let text = scrub(&[record.error.clone(), record.conclusion.clone()], values);
+        (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
         if record.evicted.is_some() {
-            let text = scrub(
-                &[record.error.clone(), record.conclusion.clone()],
-                &self.secrets,
-            );
-            (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
             // Only the paths the eviction took the files of: a build
             // after it has logs of its own.
             for b in &mut record.bazel {
@@ -737,10 +1096,24 @@ impl RecordFile {
                 }
             }
         }
+        if let Some(display) = crate::engine::bridge::display() {
+            record.display = display.into();
+        }
+        if record.status == "ended" {
+            record.closing_line_printed = crate::engine::bridge::closing_line_printed();
+        }
         let text = serde_json::to_vec_pretty(&*record)?;
-        write_private(&self.path, &text)
+        write_private(&self.path, &text)?;
+        // One a process that exited at once left, cut short between writing
+        // its temp file and renaming it, goes with this write.
+        crate::engine::history::sweep_temps(dir, "task", STALE_TEMP);
+        Ok(())
     }
 }
+
+/// How old a temp file of [`write_private`]'s must be to be taken for one
+/// a writer left: one that is writing has it for a moment.
+pub(crate) const STALE_TEMP: Duration = Duration::from_secs(60);
 
 /// Run `f` holding an exclusive lock on the entry folder `dir` (an advisory
 /// `flock` of the folder itself, so no file of its own is left in it): the
@@ -764,7 +1137,7 @@ pub fn with_entry_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
 }
 
 /// Replace `path` whole with `bytes`, readable by this user alone, through a
-/// temp file beside it renamed over it.
+/// temp file beside it, synced to disk, renamed over it.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
@@ -774,6 +1147,9 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
+        // On disk before it takes the name: a crash after the rename never
+        // leaves the name on an empty file.
+        file.sync_all()?;
         fs::rename(&temp, path)
     })();
     if result.is_err() {
@@ -1106,6 +1482,30 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// A temp file a writer left beside the record goes with the next
+    /// write, once it is old enough to be no writer's; a fresh one stays.
+    #[test]
+    fn a_stale_temp_beside_the_record_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("task.json");
+        let stale = dir.path().join("task.0000.tmp");
+        let fresh = dir.path().join("task.1111.tmp");
+        for p in [&stale, &fresh] {
+            fs::write(p, b"{").unwrap();
+        }
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(SystemTime::now() - 2 * STALE_TEMP)
+            .unwrap();
+        write_private(&path, b"{}").unwrap();
+        crate::engine::history::sweep_temps(dir.path(), "task", STALE_TEMP);
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(path.exists());
+    }
+
     #[test]
     fn secret_flags_are_redacted_in_every_spelling() {
         let secrets = s(&["--token", "-t", "--deploy:key"]);
@@ -1309,6 +1709,169 @@ mod tests {
         }
     }
 
+    /// A typed word names a variable only by an unescaped `$NAME` or
+    /// `${NAME}`; it expands back with its escapes read, giving the values,
+    /// or names the variable that is unset.
+    #[test]
+    fn typed_words_name_and_expand_their_variables() {
+        for (word, names) in [
+            ("$TOKEN", true),
+            ("--x=${A}_rc", true),
+            ("a\\\\$B", true),
+            ("a\\$b", false),
+            ("$1", false),
+            ("${A", false),
+            ("a$", false),
+            ("plain", false),
+        ] {
+            assert_eq!(names_variable(word), names, "{word}");
+        }
+        let var = |n: &str| (n == "A").then(|| "v a l".to_owned());
+        assert_eq!(
+            expand_typed("--x=${A}_rc", var).unwrap(),
+            ("--x=v a l_rc".to_owned(), vec!["v a l".to_owned()])
+        );
+        assert_eq!(expand_typed("a\\\\$A\\$A", var).unwrap().0, "a\\v a l$A");
+        assert_eq!(
+            expand_typed("$NOPE", var).unwrap_err().to_string(),
+            "NOPE is unset"
+        );
+        for word in ["a$b", "back\\slash", "plain"] {
+            let typed = typed_form(word);
+            assert!(!names_variable(&typed));
+            assert_eq!(
+                expand_typed(&typed, var).unwrap(),
+                (word.to_owned(), vec![])
+            );
+        }
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// The typed words are kept for a run only where each matches its word
+    /// (in typed form) or names a variable, the program as it ran; the
+    /// values always, as secrets. Read from its JSON alone.
+    #[test]
+    fn typed_words_are_kept_only_where_they_match_the_run() {
+        let typed = TypedLine::parse(
+            r#"{"words": ["aspect", "build", "--token=$TOKEN", "a\\$b"], "values": ["s3cr3t"]}"#,
+        )
+        .unwrap();
+        let run = words(&["/bin/aspect", "build", "--token=s3cr3t", "a$b"]);
+        let mut want = typed.words.clone();
+        want[0] = "/bin/aspect".into();
+        assert_eq!(typed.for_run(&run).words, want, "the program as it ran");
+        assert_eq!(typed.for_run(&run).values, words(&["s3cr3t"]));
+        for other in [
+            words(&["aspect", "build", "--token=s3cr3t"]),
+            words(&["aspect", "test", "--token=s3cr3t", "a$b"]),
+            words(&["aspect", "build", "--token=s3cr3t", r"a\$b"]),
+        ] {
+            let got = typed.for_run(&other);
+            assert_eq!(
+                (got.words, got.values),
+                (vec![], words(&["s3cr3t"])),
+                "{other:?}"
+            );
+        }
+        assert_eq!(TypedLine::parse(&typed.to_json()), Some(typed));
+        assert!(TypedLine::parse(r#"["aspect"]"#).is_none());
+        assert!(TypedLine::parse(r#"{"words": [1]}"#).is_none());
+    }
+
+    /// A run typed with variables keeps none of their values: not in `argv`
+    /// on disk, nor anywhere shown; its typed words survive the
+    /// redaction, each other word as `argv`'s redacted, in typed form.
+    /// Where the words cannot be matched, each word that holds a value,
+    /// however short, is redacted whole and the command line is redacted
+    /// from the start, its secret flags' values with it.
+    #[test]
+    fn a_typed_runs_values_are_never_kept() {
+        let argv = words(&[
+            "aspect",
+            "build",
+            "--token=s3cr3t-tok",
+            "--define=X=pl4in-val",
+            "--key=lit",
+            "a$b",
+        ]);
+        let typed = TypedLine {
+            words: words(&[
+                "aspect",
+                "build",
+                "--token=$TOKEN",
+                "--define=X=$V",
+                "--key=lit",
+                "a\\$b",
+            ]),
+            values: words(&["s3cr3t-tok", "pl4in-val"]),
+        };
+        let (kept, whole) = recorded_argv(&argv, &typed);
+        assert!(!whole);
+        assert_eq!(kept[2..4], ["--token=<REDACTED>", "--define=X=<REDACTED>"]);
+        assert_eq!(kept[4..], argv[4..]);
+        let mut record = TaskRecord {
+            argv: kept,
+            secret_flags: vec!["--key".into()],
+            typed_argv: typed.words.clone(),
+            values: typed.values.clone(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        for never in ["s3cr3t-tok", "pl4in-val", "\"values\""] {
+            assert!(!json.contains(never), "{never}: {json}");
+        }
+        record.error = "failed with s3cr3t-tok".into();
+        let shown = record.redacted();
+        assert_eq!(
+            shown.typed_argv,
+            [
+                "aspect",
+                "build",
+                "--token=$TOKEN",
+                "--define=X=$V",
+                "--key=<REDACTED>",
+                "a\\$b"
+            ]
+        );
+        assert_eq!(shown.error, "failed with <REDACTED>");
+        assert!(shown.values.is_empty());
+
+        // Unmatched: each word holding a value redacted whole, a short one
+        // too, and the record begun redacted.
+        let short = TypedLine {
+            words: vec![],
+            values: words(&["ab"]),
+        };
+        let (kept, whole) = recorded_argv(&words(&["aspect", "build", "--x=ab", "//cd"]), &short);
+        assert!(whole);
+        assert_eq!(kept, ["aspect", "build", "<REDACTED>", "//cd"]);
+        assert_eq!(redact_typed(&typed.words[..2], &argv), Vec::<String>::new());
+    }
+
+    /// A command line begun redacted ([`recorded_argv`]'s fallback) is
+    /// written so from the start, its secret flags' values too, which its
+    /// output is still redacted of.
+    #[test]
+    fn a_command_line_begun_redacted_is_written_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = TaskRecord {
+            argv: words(&["aspect", "build", "<REDACTED>", "--key=s3cr3t-k"]),
+            argv_redacted: true,
+            secret_flags: vec!["--key".into()],
+            values: words(&["ab"]),
+            ..Default::default()
+        };
+        let file = RecordFile::begin(dir.path(), record, None).unwrap();
+        assert!(file.secrets().iter().any(|s| s == "s3cr3t-k"));
+        let on_disk = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!on_disk.contains("s3cr3t-k"), "{on_disk}");
+        let read: TaskRecord = serde_json::from_str(&on_disk).unwrap();
+        assert!(read.argv_redacted);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_run_is_running_only_from_another_live_process_written_lately() {
@@ -1375,6 +1938,7 @@ mod tests {
                         attempt: None,
                         logs: s(&["bazel/2/actions/a.stderr", "bazel/1/gone.stderr"]),
                         flaky: false,
+                        blocked_by: vec![],
                     }],
                     ..Default::default()
                 }),
@@ -1445,6 +2009,7 @@ mod tests {
                         attempt: None,
                         logs: s(&["bazel/1/actions/a.stderr"]),
                         flaky: false,
+                        blocked_by: vec![],
                     }],
                     ..Default::default()
                 }),
@@ -1505,6 +2070,7 @@ mod tests {
                 attempt,
                 logs: vec![],
                 flaky: false,
+                blocked_by: vec![],
             };
         let mut summary = Summary {
             failures: vec![
@@ -1801,6 +2367,7 @@ mod tests {
                 attempt,
                 logs: vec![],
                 flaky: false,
+                blocked_by: vec![],
             };
         let mut summary = Summary {
             failures: vec![
@@ -1842,6 +2409,7 @@ mod tests {
             attempt: None,
             logs: vec![],
             flaky: false,
+            blocked_by: vec![],
         };
         let mut summary = Summary {
             failures: vec![failure(), failure()],
@@ -1881,6 +2449,7 @@ mod tests {
                 attempt: None,
                 logs: vec![],
                 flaky: false,
+                blocked_by: vec![],
             }],
             ..Default::default()
         };

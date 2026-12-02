@@ -9,8 +9,8 @@
 
 mod common;
 
-use common::{aspect_cli, base_env};
-use std::process::{Command, Output};
+use common::base_env;
+use std::process::Output;
 
 const RECORDS: &str = r#"
 Item = record(
@@ -95,7 +95,7 @@ fn run(config_body: &str) -> Output {
             .collect::<String>()
     );
     std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .arg("check")
         .current_dir(dir.path())
         .env_clear()

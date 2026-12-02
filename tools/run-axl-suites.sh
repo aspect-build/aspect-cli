@@ -18,8 +18,7 @@
 # so dealing them by count alone lets two land in one shard and decide CI's
 # wall time. The seconds are a suite's wall time in a CI run's log, CLI
 # startup and colour rerun included, so they need refreshing when a suite
-# grows; a name there that no longer exists is skipped. test-dashboard, the
-# longest, gets a shard nearly to itself.
+# grows; a name there that no longer exists is skipped.
 #
 # The suites whose assertions on what is lit only mean something in colour
 # (`COLOUR_SUITES`) run a second time with CLICOLOR_FORCE=1, in the shard that
@@ -47,17 +46,18 @@ trap 'rm -f "$SUITES"' EXIT
 # neither a group nor a task nested deeper can match.
 "$ASPECT" dev axl-suites >"$SUITES"
 
-# Seconds per suite on a CI runner (main, 2026-12-02), colour reruns and CLI
+# Seconds per suite on a CI runner (2026-12-02), colour reruns and CLI
 # startup included. A table rather than an associative array, which macOS's
 # bash 3.2 lacks.
 SUITE_SECONDS='
-test-dashboard 360
-test-dashboard-history 122
+test-tui 260
+test-tui-prompt 210
+test-tui-runs 205
 test-cache-selection 101
 test-github-features 92
+test-tui-actions 76
 test-gitlab-features 74
 test-worktree 67
-test-dashboard-actions 64
 test-failure-replay 60
 test-gc 31
 test-path-glob 21
@@ -101,7 +101,7 @@ while read -r suite; do
 done <"$SUITES"
 
 COLOUR_SUITES=(
-    test-dashboard
+    test-tui
     test-failure-replay
 )
 for suite in "${COLOUR_SUITES[@]}"; do

@@ -758,6 +758,13 @@ impl Console {
         Console::new(&FULL, BTreeMap::new(), host.verbose, task, host)
     }
 
+    /// The `silent` layout, no header or verdict, whatever the config says:
+    /// for one of the CLI's internal tasks, whose own screen is all it
+    /// shows.
+    pub fn silent(task: TaskIdentity, host: Host) -> Console {
+        Console::new(&SILENT, BTreeMap::new(), host.verbose, task, host)
+    }
+
     /// Resolve `preset_name` plus `overrides` for `task`, on `host`.
     ///
     /// Fails on an unknown preset or an override that does not compile,
@@ -1106,6 +1113,15 @@ impl Console {
             crate::errln!("--- {text}");
         } else if !text.is_empty() {
             crate::errln!("{}", crate::out::linked(&text));
+            Self::said(slot, &text);
+        }
+    }
+
+    /// Note a closing line printed (`verdict`, `text` as rendered), for the
+    /// bridge's `exit`: none where it rendered empty.
+    fn said(slot: Slot, text: &str) {
+        if slot == Slot::Verdict && !text.is_empty() {
+            crate::engine::bridge::note_closing_line();
         }
     }
 }

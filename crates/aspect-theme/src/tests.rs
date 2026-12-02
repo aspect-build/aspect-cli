@@ -522,6 +522,9 @@ fn an_unknown_background_puts_the_follow_terminal_roles_on_ansi() {
         ("tip.important", "1;35"),
         ("selection", "7"),
         ("hover", "4"),
+        ("input", "1"),
+        ("chosen", "7"),
+        ("cursor", "7"),
         ("search.match", "1;4"),
     ] {
         for d in [24, 256, 16] {
@@ -907,4 +910,223 @@ fn config_json_layers_in_every_shape() {
             .all(|w| w.starts_with("~/.aspect/config.json \"")),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn input_lines_and_the_row_under_the_pointer_are_tinted_apart() {
+    let lib = Library::default();
+    for (name, input, hover) in [
+        (
+            "aspect-dark",
+            ("48;2;52;58;68", "48;5;237"),
+            ("48;2;68;75;85", "48;5;239"),
+        ),
+        (
+            "high-contrast-dark",
+            ("48;2;52;58;68", "48;5;237"),
+            ("48;2;68;75;85", "48;5;239"),
+        ),
+        (
+            "aspect-light",
+            ("48;2;230;233;238", "48;5;254"),
+            ("48;2;207;214;224", "48;5;252"),
+        ),
+    ] {
+        let theme = lib.load(name).unwrap();
+        assert_eq!(
+            (params(&theme, "input", 24), params(&theme, "input", 256)),
+            (input.0.to_string(), input.1.to_string()),
+            "{name} input"
+        );
+        assert_eq!(
+            (params(&theme, "hover", 24), params(&theme, "hover", 256)),
+            (hover.0.to_string(), hover.1.to_string()),
+            "{name} hover"
+        );
+        assert_eq!(
+            (params(&theme, "input", 16), params(&theme, "hover", 16)),
+            ("1".to_string(), "4".to_string()),
+            "{name} at 16 colours"
+        );
+    }
+}
+
+#[test]
+fn the_chosen_row_and_the_cursor_are_tints_apart_from_the_rest() {
+    let lib = Library::default();
+    for name in [
+        "aspect-dark",
+        "aspect-light",
+        "colorblind-dark",
+        "colorblind-light",
+        "high-contrast-dark",
+        "high-contrast-light",
+    ] {
+        let theme = lib.load(name).unwrap();
+        let chosen = params(&theme, "chosen", 24);
+        let cursor = params(&theme, "cursor", 24);
+        assert!(
+            chosen.contains("48;2;") && cursor.contains("48;2;"),
+            "{name}: {chosen} {cursor}"
+        );
+        for other in ["hover", "input", "selection"] {
+            let seen = params(&theme, other, 24);
+            assert!(
+                !seen.contains(&chosen) && !seen.contains(&cursor),
+                "{name}: {other} {seen}"
+            );
+            assert_ne!(
+                params(&theme, other, 256),
+                params(&theme, "chosen", 256),
+                "{name}: {other} at 256"
+            );
+        }
+        assert_eq!(
+            (params(&theme, "chosen", 16), params(&theme, "cursor", 16)),
+            ("7".to_string(), "7".to_string()),
+            "{name} at 16 colours"
+        );
+    }
+    for name in ["ansi", "mono"] {
+        let theme = lib.load(name).unwrap();
+        assert_eq!(
+            (params(&theme, "chosen", 256), params(&theme, "cursor", 256)),
+            ("7".to_string(), "7".to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The background a role's parameters set (`48;…`), "" for none.
+fn bg_of(params: &str) -> String {
+    let n: Vec<&str> = params.split(';').collect();
+    match n.iter().position(|p| *p == "48") {
+        Some(at) if n.get(at + 1) == Some(&"2") => n[at..(at + 5).min(n.len())].join(";"),
+        Some(at) => n[at..(at + 3).min(n.len())].join(";"),
+        None => String::new(),
+    }
+}
+
+/// Every tint that can show at once (an input line, a selection, a
+/// chosen row, the row under the pointer, the cursor) has a background
+/// of its own in every built-in theme that gives these tints backgrounds,
+/// at 24-bit and 256 colours alike; a theme that gives them none marks
+/// each another way (reverse video, an underline, bold).
+#[test]
+fn the_tints_shown_together_differ() {
+    let lib = Library::default();
+    let roles = ["input", "selection", "chosen", "hover", "cursor"];
+    let mut checked = 0;
+    for name in crate::builtin_names() {
+        let theme = lib.load(name).unwrap();
+        if roles
+            .iter()
+            .all(|r| bg_of(&params(&theme, r, 24)).is_empty())
+        {
+            for depth in [24, 256] {
+                for role in roles {
+                    let p = params(&theme, role, depth);
+                    assert!(
+                        marks(&p).iter().any(|m| ["1", "4", "7"].contains(m)),
+                        "{name}: {role} is marked no way at {depth}: {p:?}"
+                    );
+                }
+            }
+            continue;
+        }
+        checked += 1;
+        for depth in [24, 256] {
+            for (i, a) in roles.iter().enumerate() {
+                for b in &roles[i + 1..] {
+                    let (x, y) = (
+                        bg_of(&params(&theme, a, depth)),
+                        bg_of(&params(&theme, b, depth)),
+                    );
+                    assert!(
+                        !x.is_empty() && x != y,
+                        "{name}: {a} {x:?} and {b} {y:?} at {depth}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "no built-in theme gives the tints backgrounds");
+}
+
+/// The attributes SGR `params` set, a colour's own arguments (after 38, 48
+/// or 58: `5;n` or `2;r;g;b`) skipped, an underline's style (`4:3`) read as
+/// an underline (`4`), but `4:0`, which turns it off.
+fn marks(params: &str) -> Vec<&str> {
+    let codes: Vec<&str> = params.split(';').filter(|c| !c.is_empty()).collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < codes.len() {
+        let code = codes[i];
+        if ["38", "48", "58"].contains(&code) {
+            i += match codes.get(i + 1) {
+                Some(&"5") => 3,
+                Some(&"2") => 5,
+                _ => 1,
+            };
+            continue;
+        }
+        if code != "4:0" {
+            out.push(code.split(':').next().unwrap_or(code));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The `fg` and `bg` a role's 24-bit parameters (`38;2;r;g;b;48;2;r;g;b`)
+/// name, each `None` where it sets none.
+fn rgb_pair(params: &str) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
+    let n: Vec<&str> = params.split(';').collect();
+    let at = |lead: &str| {
+        n.windows(5)
+            .find(|w| w[0] == lead && w[1] == "2")
+            .map(|w| [w[2], w[3], w[4]].map(|c| c.parse().unwrap()))
+    };
+    (at("38"), at("48"))
+}
+
+/// WCAG's contrast ratio of two sRGB colours.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let lum = |c: [u8; 3]| {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Text on the cursor and, in the high-contrast themes, on a chosen row
+/// reads at 4.5:1 or better: each sets its own foreground for that.
+#[test]
+fn text_on_the_cursor_and_a_chosen_row_reads() {
+    let lib = Library::default();
+    let mut checked = vec![];
+    for name in ["aspect-dark", "colorblind-dark", "high-contrast-dark"] {
+        checked.push((name, "cursor"));
+    }
+    for name in ["high-contrast-dark", "high-contrast-light"] {
+        checked.push((name, "chosen"));
+    }
+    for (name, role) in checked {
+        let theme = lib.load(name).unwrap();
+        let (fg, bg) = rgb_pair(&params(&theme, role, 24));
+        let (fg, bg) = (fg.expect("its own fg"), bg.expect("a bg"));
+        assert!(
+            contrast(fg, bg) >= 4.5,
+            "{name} {role}: {:.2}",
+            contrast(fg, bg)
+        );
+    }
 }

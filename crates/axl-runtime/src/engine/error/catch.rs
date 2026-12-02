@@ -43,7 +43,20 @@ pub(crate) fn error_value_of<'v>(
     }
     let links = err.chain().map(ToString::to_string).collect();
     let stack = eval.call_stack();
-    plain_error(links, &stack, eval.heap())
+    plain_error(links, &stack, eval.heap(), exit_in(err))
+}
+
+/// The task exit a Rust error carries anywhere in its chain: a
+/// [`TaskExit`], or one an `io::Error` wraps.
+fn exit_in(err: &anyhow::Error) -> Option<TaskExit> {
+    err.chain().find_map(|e| {
+        e.downcast_ref::<TaskExit>().cloned().or_else(|| {
+            e.downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .and_then(|inner| inner.downcast_ref::<TaskExit>())
+                .cloned()
+        })
+    })
 }
 
 /// A Starlark error as an error value, as [`error_value_of`] does for an
@@ -58,6 +71,12 @@ fn starlark_error_value_of<'v>(
     if let Some(native) = NativeRaised::from_starlark(err) {
         return native.to_value(eval);
     }
+    let exit = match err.kind() {
+        starlark::ErrorKind::Native(e)
+        | starlark::ErrorKind::Other(e)
+        | starlark::ErrorKind::Value(e) => exit_in(e),
+        _ => None,
+    };
     let links = match err.kind() {
         starlark::ErrorKind::Native(e)
         | starlark::ErrorKind::Other(e)
@@ -71,21 +90,29 @@ fn starlark_error_value_of<'v>(
     } else {
         err.call_stack().clone()
     };
-    plain_error(links, &stack, eval.heap())
+    plain_error(links, &stack, eval.heap(), exit)
 }
 
-/// A chain of plain errors, one per message, the first outermost.
-fn plain_error<'v>(links: Vec<String>, stack: &CallStack, heap: Heap<'v>) -> Value<'v> {
+/// A chain of plain errors, one per message, the first outermost, which
+/// carries `exit` (the Rust error's, [`exit_in`]).
+fn plain_error<'v>(
+    links: Vec<String>,
+    stack: &CallStack,
+    heap: Heap<'v>,
+    exit: Option<TaskExit>,
+) -> Value<'v> {
     links
         .into_iter()
+        .enumerate()
         .rev()
-        .fold(Value::new_none(), |cause, message| {
+        .fold(Value::new_none(), |cause, (i, message)| {
             heap.alloc_complex(ErrorValue {
                 typ: Value::new_none(),
                 message,
                 cause,
                 values: Box::new([]),
                 stack: stack.clone(),
+                exit: if i == 0 { exit.clone() } else { None },
             })
         })
 }

@@ -540,6 +540,14 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
                     arg_name
                 ));
             }
+            if cli_arg.long_override() == Some(crate::engine::task::TUI_LONG) {
+                return Err(anyhow::anyhow!(
+                    "feature arg {:?}: `--{}` is the CLI's own flag, taken off the command \
+                     line before any task sees it; give the arg another `long`",
+                    arg_name,
+                    crate::engine::task::TUI_LONG,
+                ));
+            }
             if cli_arg.is_required() {
                 return Err(anyhow::anyhow!(
                     "feature arg {:?}: CLI args in features must be optional (required = true \
@@ -620,6 +628,21 @@ MyFeature = feature(implementation = _impl, enabled = False)
         ok(r#"
 def _impl(ctx): pass
 MyFeature = feature(implementation = _impl, enabled = True)
+"#);
+    }
+
+    /// A feature arg the command line would set as `--tui` (its `long`)
+    /// fails at load, as a task arg does; a namespaced one loads.
+    #[test]
+    fn a_feature_arg_on_the_tui_flag_fails() {
+        let e = err(r#"
+def _impl(ctx): pass
+MyFeature = feature(implementation = _impl, args = {"mode": args.boolean(long = "tui")})
+"#);
+        assert!(e.contains("`--tui` is the CLI's own flag"), "{e}");
+        ok(r#"
+def _impl(ctx): pass
+MyFeature = feature(implementation = _impl, args = {"mode": args.boolean(long = "my-feature:tui")})
 "#);
     }
 

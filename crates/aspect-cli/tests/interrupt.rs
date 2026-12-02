@@ -37,7 +37,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use axl_runtime::engine::task_record;
-use common::{aspect_cli, base_env, basil_bin, describe};
+use common::{base_env, basil_bin, describe};
 
 /// How long a fixture may take to say it is ready: past a minute under a
 /// whole-repo `bazel test` on a laptop, where every CLI of a binary stalled
@@ -96,7 +96,7 @@ impl Run {
         let aspect = dir.path().join(".aspect");
         std::fs::create_dir(&aspect).expect(".aspect");
         std::fs::write(aspect.join("fixture.axl"), source).expect("fixture");
-        let mut command = Command::new(aspect_cli());
+        let mut command = common::aspect_command();
         if ignore_hangup {
             use std::os::unix::process::CommandExt;
             // SAFETY: signal is async-signal-safe.
@@ -708,7 +708,7 @@ quits = task(summary = "Test fixture.", implementation = _impl)
         ("compact", "→ ⛔ Cancelled quits task (exit 8) "),
         ("agent", "→ Cancelled quits task (exit 8) "),
     ] {
-        let output = Command::new(aspect_cli())
+        let output = common::aspect_command()
             .args(["quits", &format!("--console:template-preset={preset}")])
             .current_dir(dir.path())
             .env_clear()
@@ -758,7 +758,7 @@ def config(ctx):
         ),
     )
     .expect("config.axl");
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(args)
         .current_dir(dir.path())
         .env_clear()
@@ -1234,7 +1234,7 @@ fn a_tool_a_signal_ends_ends_the_task_with_its_shell_code() {
         env.get("PATH").cloned().unwrap_or_default()
     );
     env.insert("PATH".into(), path);
-    let output = Command::new(aspect_cli())
+    let output = common::aspect_command()
         .args(["ci", "warming", "//..."])
         .current_dir(root)
         .env_clear()
@@ -1267,7 +1267,7 @@ fn build_in(root: &Path, config: &str) -> Command {
         ),
     )
     .expect("config.axl");
-    let mut cmd = Command::new(aspect_cli());
+    let mut cmd = common::aspect_command();
     cmd.args(["build", "//..."])
         .current_dir(root)
         .env_clear()

@@ -25,7 +25,9 @@ It also removes the CLI's own temp console folders (`aspect-console-*` in the
 temp dir) last written more than `TEMP_CONSOLE_MAX_AGE_DAYS` (7) days ago: the
 raw console logs of builds in tasks that keep no history, which a build keeps
 when it failed or its console hid lines, named the log or cut it short, and
-which a crash, an abort or a SIGKILL can leave. Only this user's: a shared
+which a crash, an abort or a SIGKILL can leave. The terminal UI's run folders
+(`aspect-tui-*`), which it removes once it has read a run, go the same way
+when a crash or a SIGKILL left one. Only this user's: a shared
 `/tmp` holds other users', and a folder it cannot read is left alone. One it
 cannot remove is warned of and fails nothing, or it would fail every run.
 
@@ -88,8 +90,12 @@ _CacheEntry = record(
 )
 
 # The temp folder a build's raw console log goes to when its task keeps no
-# history, as `axl_runtime::engine::temp_console::PREFIX` names it.
+# history, as `axl_runtime::engine::temp_console::PREFIX` names it; and the
+# run folder the terminal UI gives each run it starts
+# (`axl_runtime::engine::bridge::RUN_DIR_PREFIX`), which it removes once
+# read, but a crash or a SIGKILL can leave.
 _TEMP_CONSOLE_PREFIX = "aspect-console-"
+_TUI_RUN_PREFIX = "aspect-tui-"
 
 # How long a temp console folder stays: one a build kept (it hid lines, or
 # failed), or one a crash or a SIGKILL left, is swept once this old.
@@ -221,7 +227,8 @@ def _scan_download_cache(ctx: TaskContext, root: str, cutoff_us: int) -> tuple:
     return (seen, stale)
 
 def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int, uid: int | None = None) -> list:
-    """The temp console folders in `temp` last written before `cutoff_us`,
+    """The temp console folders in `temp` (and the terminal UI's run folders,
+    `aspect-tui-*`) last written before `cutoff_us`,
     each a `_CacheEntry`: a folder's last write is the newest of its own and
     its files' mtimes, the raw log being written while its build runs.
 
@@ -236,7 +243,7 @@ def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int, uid: int | 
     uid = uid if uid != None else ctx.std.env.uid()
     old = []
     for entry in ctx.std.fs.read_dir(temp):
-        if not entry.is_dir or not entry.path.startswith(_TEMP_CONSOLE_PREFIX):
+        if not entry.is_dir or not entry.path.startswith((_TEMP_CONSOLE_PREFIX, _TUI_RUN_PREFIX)):
             continue
         path = base + "/" + entry.path
         err, meta = catch(ctx.std.fs.symlink_metadata, path)
@@ -916,7 +923,7 @@ gc = task(
 
 Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
 
-It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
+It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history, and the terminal UI's run folders (`aspect-tui-*`) a crash left. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
 
 An output base is removed when its workspace is gone (once it has not been used in `--orphan-grace-hours`), or when it has not been used in `--base-max-idle-days`. A download-cache entry is removed when it has not been used in `--download-cache-max-idle-days`. Everything removed is re-creatable: a cold build, or one re-fetch.
 
@@ -926,6 +933,7 @@ Naming output bases (`aspect gc <hash>...`) removes those instead, whatever thei
 
 Without either, it never touches a running Bazel server whose workspace still exists, or anything beside the output bases that is not named like one (`install/`, `cache/`), and never treats an `aspect worktree` pool slot as orphaned; an idle one still goes by idle time. `aspect output-bases` lists every base and its state, read-only.""",
     implementation = _gc_impl,
+    display = "terminal",
     args = {
         "output_user_root": output_bases.output_user_root_arg(),
         "base_max_idle_days": _period_arg(

@@ -25,6 +25,17 @@
 //! delivered (`Origin::Terminal`); the sequences skip the signal it already
 //! has rather than send it twice.
 //!
+//! A bridged child (`Command.bridge()`), which leads its own process group,
+//! is left unreaped once a wait sees it end ([`poll`]), so the group's id,
+//! its pid, stays its own until a kill of what is left in the group
+//! ([`Bound::kill_group`]) or its binding's drop reaps it, after which
+//! nothing is sent to the group. Every other child is reaped as a wait
+//! sees it end: on Linux an unreaped leader keeps its group alive to a
+//! signal check, so its stop would never see the group go. A group such a
+//! leader led is still stopped, and still reached by `kill()` and the like
+//! ([`Bound::live_target`]), until it has read empty ([`Stop::until_emptied`]):
+//! a pid is not reused while a group of that id exists.
+//!
 //! No registry of PIDs exists. [`Signals`] keeps the stop states only so that
 //! process exit can wait for sequences in flight and the backstop can kill
 //! what is left.
@@ -90,19 +101,48 @@ pub(crate) struct Stop {
     kind: Kind,
     token: CancellationToken,
     signals: Arc<Signals>,
-    /// The child was reaped by a wait, so its pid may be reused: never
-    /// signal it again.
-    exited: AtomicBool,
+    /// A wait saw the child end (reaped, or for a bridged group leader
+    /// kept unreaped, [`poll`]), so its pid may be reused: never signal it
+    /// alone again.
+    ended: AtomicBool,
     /// The stop sequence ran to its end.
     finished: AtomicBool,
     /// A `try_wait` (or a wait) returned the child's exit, which every later
     /// `try_wait` returns too.
     reported: AtomicBool,
-    /// The child was reaped and then read as gone: for good. A group's id
-    /// may belong to an unrelated group from then on, so a later probe of it
-    /// says nothing about this child. A child outside any group latches here
-    /// on its reap.
+    /// The child's end was seen and its group then read as empty: gone for
+    /// good. Its group id may belong to an unrelated group from then on, so
+    /// a later probe of it says nothing about this child. A child outside
+    /// any group latches here once its end is seen.
     emptied: AtomicBool,
+    /// A bridged child aspect-cli (`Command.bridge()`), which runs its own
+    /// stop ladder once asked: [`Signals::has_live_bridged`].
+    bridged: AtomicBool,
+    /// When the task first asked the child to stop (`Child.interrupt()`,
+    /// `terminate()`), where a bridged child's ladder starts:
+    /// [`Signals::bridged_asked`].
+    asked: std::sync::OnceLock<Instant>,
+    /// A bridged child leading its own group, as its waits saw it
+    /// ([`poll`]).
+    leader_end: std::sync::Mutex<LeaderEnd>,
+    /// When [`Stop::scan_group`] last looked, and what it found.
+    group_scan: std::sync::Mutex<Option<(Instant, bool)>>,
+    /// A stop had reached this process (the root cancelled, or the stop
+    /// noted by the signal handler, `cancellation::stop_noted`) before the
+    /// child was spawned: a signal the terminal delivered to the group came
+    /// before it, so it never got that one ([`Stop::already_signalled`]).
+    spawned_after_stop: bool,
+}
+
+/// A bridged child that leads its own group, as [`poll`] sees it: not seen
+/// to end; ended, its status kept and the child left unreaped, so its pid
+/// (the group's id) is still its own; or reaped, after which nothing may
+/// be sent to the group ([`Bound::kill_group`]).
+#[derive(Debug, Clone, Copy)]
+enum LeaderEnd {
+    Running,
+    Ended(ExitStatus),
+    Reaped(ExitStatus),
 }
 
 impl Stop {
@@ -117,8 +157,8 @@ impl Stop {
         }
     }
 
-    pub(crate) fn exited(&self) -> bool {
-        self.exited.load(Ordering::SeqCst)
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// Cancelled, still alive as far as we know, and not yet done stopping.
@@ -135,15 +175,41 @@ impl Stop {
     /// never cancelled. What it left running (a browser or clipboard daemon a
     /// detached opener started) is stopped through the token or not at all,
     /// never by the backstop. An opener nobody waited on long enough to reap
-    /// counts: its exit, not its reap, is what leaves the rest behind.
+    /// counts: its exit, not its reap, is what leaves the rest behind. A
+    /// bridged child leading its own group is never this: one a wait saw end
+    /// is held unreaped ([`LeaderEnd::Ended`]) until its group is killed, and
+    /// the backstop must reach that group meanwhile. A bridged child in
+    /// another's group is reaped as it ends, as any is.
     pub(crate) fn left_behind(&self) -> bool {
+        let held = self.is_bridged() && self.leads_own_group();
         self.group.is_some()
             && !self.token.is_cancelled()
-            && (self.exited() || os::has_exited(self.pid))
+            && !held
+            && (self.ended() || os::has_exited(self.pid))
+    }
+
+    /// Whether the child leads a process group of its own (`process_group(0)`):
+    /// the group's id is its pid.
+    pub(crate) fn leads_own_group(&self) -> bool {
+        self.group.is_some() && self.group == i32::try_from(self.pid).ok()
     }
 
     pub(crate) fn is_bazel(&self) -> bool {
         self.kind == Kind::Bazel
+    }
+
+    /// Whether its token was cancelled: its stop sequence has begun.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    pub(crate) fn is_bridged(&self) -> bool {
+        self.bridged.load(Ordering::SeqCst)
+    }
+
+    /// When the task first asked the child to stop, if it has.
+    pub(crate) fn asked(&self) -> Option<Instant> {
+        self.asked.get().copied()
     }
 
     /// The backstop's graceful rung for a child the cancel never reached (one
@@ -152,15 +218,34 @@ impl Stop {
     /// about to exit and no runtime task would get to send it. A child whose
     /// stop sequence has begun already has its SIGINTs.
     pub(crate) fn interrupt_unless_stopping(&self) {
-        if !self.token.is_cancelled() && !self.gone() {
-            os::interrupt(self.target());
+        if !self.token.is_cancelled() {
+            self.signal_unless_gone(os::interrupt);
         }
+    }
+
+    /// A second stop, from the caller as the process is about to exit:
+    /// SIGTERM (`terminate`) or SIGINT, unless the child is already gone.
+    pub(crate) fn stop_again(&self, terminate: bool) {
+        self.signal_unless_gone(if terminate {
+            os::terminate
+        } else {
+            os::interrupt
+        });
     }
 
     /// The backstop's rung: kill outright, unless the child is already gone.
     pub(crate) fn kill(&self) {
-        if !self.gone() {
-            os::kill(self.target());
+        self.signal_unless_gone(os::kill);
+    }
+
+    /// `send` to what the sequence signals ([`Stop::target`]) unless the
+    /// child is gone, its leader's end held meanwhile: a reap
+    /// ([`Bound::kill_group`], a binding's drop) cannot come between the
+    /// look and the signal, after which the group's id may be another's.
+    fn signal_unless_gone(&self, send: fn(Target) -> bool) {
+        let end = self.leader_end.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.gone_with(*end) {
+            send(self.target());
         }
     }
 
@@ -171,19 +256,34 @@ impl Stop {
     /// on Linux an unreaped zombie is still a member, so a leader nobody has
     /// waited on keeps the group present and the remaining rungs run,
     /// harmlessly; macOS refuses a signal to a group whose members are all
-    /// zombies (EPERM), so it reads as gone.
+    /// zombies (EPERM), so it reads as gone. A leader a wait saw end and
+    /// left unreaped ([`LeaderEnd::Ended`], a bridged child) is a zombie
+    /// whose group is gone once no other member is left
+    /// ([`Stop::scan_group`]); once such a leader is reaped
+    /// ([`LeaderEnd::Reaped`], after its group was killed or its binding
+    /// dropped), its group is gone with it.
     ///
     /// A group whose leader was reaped stays gone once it has read empty
-    /// ([`Stop::emptied`]): its id is then free for reuse.
+    /// ([`Stop::until_emptied`]): its id is then free for reuse.
     fn gone(&self) -> bool {
+        let end = *self.leader_end.lock().unwrap_or_else(|p| p.into_inner());
+        self.gone_with(end)
+    }
+
+    /// [`Stop::gone`], its leader's end as `end` says.
+    fn gone_with(&self, end: LeaderEnd) -> bool {
         if self.emptied.load(Ordering::SeqCst) {
             return true;
         }
         let gone = match self.group {
-            Some(group) => !os::is_running(Target::Group(group)),
-            None => self.exited() || os::has_exited(self.pid),
+            Some(group) => match end {
+                LeaderEnd::Reaped(_) => true,
+                LeaderEnd::Ended(_) => !self.scan_group(group),
+                LeaderEnd::Running => !os::is_running(Target::Group(group)),
+            },
+            None => self.ended() || os::has_exited(self.pid),
         };
-        if gone && self.exited() {
+        if gone && self.ended() {
             self.emptied.store(true, Ordering::SeqCst);
         }
         gone
@@ -193,13 +293,28 @@ impl Stop {
     /// latches it gone; the check every [`EMPTIED_POLL`] bounds how stale a
     /// later signal's view of the group can be. Never resolves for a child
     /// outside a group, which its reap alone marks gone.
-    async fn emptied(&self) {
+    async fn until_emptied(&self) {
         if self.group.is_none() {
             return std::future::pending().await;
         }
-        while !(self.exited() && self.gone()) {
+        while !(self.ended() && self.gone()) {
             tokio::time::sleep(EMPTIED_POLL).await;
         }
+    }
+
+    /// [`others_in_group`] for this child's group, its leader left out,
+    /// looked again at most every [`GROUP_SCAN_EVERY`]: on Linux it reads
+    /// every process's `/proc` entry, and every wait asks it each tick.
+    fn scan_group(&self, group: i32) -> bool {
+        let mut scan = self.group_scan.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, found)) = *scan
+            && at.elapsed() < GROUP_SCAN_EVERY
+        {
+            return found;
+        }
+        let found = others_in_group(group, self.pid);
+        *scan = Some((Instant::now(), found));
+        found
     }
 
     /// Wait up to `grace` for the child to go, checking every [`POLL`].
@@ -215,9 +330,16 @@ impl Stop {
     }
 
     /// Whether a terminal already delivered the signal to this child: it
-    /// shares our process group, and the signal came from the terminal.
+    /// shares our process group, the signal came from the terminal, and it
+    /// came after the child started ([`Stop::spawned_after_stop`]).
     fn already_signalled(&self) -> bool {
-        self.group.is_none() && self.signals.group_signalled()
+        self.group.is_none() && !self.spawned_after_stop && self.signals.group_signalled()
+    }
+
+    /// Start the stop sequence of a child whose token was never cancelled
+    /// (one bound to a token of its own, [`Signals::cancel_unstopped_bazel`]).
+    pub(crate) fn cancel(&self) {
+        self.token.cancel();
     }
 
     /// What cancellation means for this child. Runs once, on its runtime
@@ -234,7 +356,8 @@ impl Stop {
         self.finished.store(true, Ordering::SeqCst);
     }
 
-    /// Interrupt, terminate, kill, with [`CHILD_GRACE`] between each. A child
+    /// Interrupt, terminate, kill, with [`CHILD_GRACE`] between each, each
+    /// rung unless the child is gone ([`Stop::signal_unless_gone`]). A child
     /// the terminal already interrupted starts at the grace. For a group,
     /// each graceful signal is followed by SIGCONT, so a stopped member (one
     /// that read the terminal from outside the foreground group) acts on it
@@ -242,32 +365,31 @@ impl Stop {
     /// own group is not stopped that way, so it gets no SIGCONT. After the
     /// kill, up to [`POST_KILL_GRACE`] for the killed processes to exit.
     async fn stop_process(&self) {
-        let target = self.target();
         let resume = || {
-            if let Target::Group(_) = target {
-                os::resume(target);
+            if let Target::Group(_) = self.target() {
+                self.signal_unless_gone(os::resume);
             }
         };
         if !self.already_signalled() {
-            os::interrupt(target);
+            self.signal_unless_gone(os::interrupt);
         }
         resume();
         if self.linger(CHILD_GRACE).await {
             return;
         }
-        os::terminate(target);
+        self.signal_unless_gone(os::terminate);
         resume();
         if self.linger(CHILD_GRACE).await {
             return;
         }
-        os::kill(target);
+        self.signal_unless_gone(os::kill);
         self.linger(POST_KILL_GRACE).await;
     }
 
-    /// Bazel's Ctrl+C sequence (see [`BAZEL_SIGINT_TICK`]). A terminal's
+    /// Bazel's Ctrl+C sequence (see [`BAZEL_SIGINT_TICK`]), each rung unless
+    /// the client is gone ([`Stop::signal_unless_gone`]). A terminal's
     /// SIGINT counts as the first rung.
     async fn stop_bazel(&self) {
-        let target = self.target();
         let mut sent = if self.already_signalled() { 1 } else { 0 };
         while sent < 2 {
             if sent > 0 {
@@ -276,7 +398,7 @@ impl Stop {
             if self.gone() {
                 return;
             }
-            os::interrupt(target);
+            self.signal_unless_gone(os::interrupt);
             sent += 1;
         }
         if self.signals.on_ci() {
@@ -286,11 +408,11 @@ impl Stop {
         if self.gone() {
             return;
         }
-        os::interrupt(target);
+        self.signal_unless_gone(os::interrupt);
         if self.linger(BAZEL_SIGINT_GRACE).await {
             return;
         }
-        os::kill(target);
+        self.signal_unless_gone(os::kill);
         tokio::time::sleep(BAZEL_POST_KILL_GRACE).await;
     }
 }
@@ -300,6 +422,9 @@ impl Stop {
 pub struct Bound {
     token: CancellationToken,
     stop: Arc<Stop>,
+    /// The runtime task that stops the child once its token is cancelled
+    /// ([`bind`]), ended with the binding by [`Bound::forget`].
+    task: Option<tokio::task::AbortHandle>,
 }
 
 impl std::fmt::Debug for Bound {
@@ -309,7 +434,7 @@ impl std::fmt::Debug for Bound {
             .field("group", &self.stop.group)
             .field("kind", &self.stop.kind)
             .field("cancelled", &self.token.is_cancelled())
-            .field("exited", &self.stop.exited())
+            .field("ended", &self.stop.ended())
             .finish()
     }
 }
@@ -331,10 +456,10 @@ impl Bound {
         &self.stop.signals
     }
 
-    /// Whether the child has been reaped. Its pid may belong to someone else
-    /// from then on, so nothing may be sent to it.
-    pub fn exited(&self) -> bool {
-        self.stop.exited()
+    /// Whether a wait saw the child end ([`Bound::mark_ended`]). Its pid
+    /// may belong to someone else from then on, so nothing may be sent to it.
+    pub fn ended(&self) -> bool {
+        self.stop.ended()
     }
 
     /// What a signal sent now may go to: [`Bound::target`] until the child
@@ -344,7 +469,7 @@ impl Bound {
     /// signal.
     pub fn live_target(&self) -> Option<Target> {
         let target = self.target();
-        if !self.exited() {
+        if !self.ended() {
             return Some(target);
         }
         match target {
@@ -370,26 +495,284 @@ impl Bound {
         self.stop.group.is_some() && self.stop.stopping()
     }
 
-    /// The child has been reaped. Its pid may be reused from here, so nothing
-    /// is sent to it alone again; a group it led is still stopped as a whole
-    /// until it has emptied.
-    pub fn mark_exited(&self) {
-        self.stop.exited.store(true, Ordering::SeqCst);
+    /// The child is a bridged aspect-cli, which stops itself on its own
+    /// ladder once asked ([`Signals::has_live_bridged`]).
+    pub fn mark_bridged(&self) {
+        self.stop.bridged.store(true, Ordering::SeqCst);
+    }
+
+    /// The task asked the child to stop (`Child.interrupt()`,
+    /// `terminate()`): the first time is kept ([`Signals::bridged_asked`]).
+    pub fn mark_asked(&self) {
+        let _ = self.stop.asked.set(Instant::now());
+    }
+
+    /// The process group the child leads, its pid, when it was spawned
+    /// into one of its own (`process_group(0)`); None for a child in this
+    /// process's group or another's.
+    pub fn own_group(&self) -> Option<i32> {
+        self.stop.group.filter(|_| self.stop.leads_own_group())
+    }
+
+    /// SIGKILL to the process group the child leads ([`Bound::own_group`]),
+    /// whatever is still in it, then a bridged child reaped where its end
+    /// was seen ([`poll`] leaves it unreaped): the signal goes while the
+    /// child's pid, the group's id, cannot be another process's. Whether it
+    /// was sent: false for a child that leads no group of its own, once it
+    /// was reaped (its pid may be another's by then: for any other child,
+    /// once a wait saw it end), and where the group is gone (Linux still
+    /// counts an ended child not yet reaped in it; macOS does not). Once
+    /// it is reaped, the binding is let go ([`Bound::forget`]): its pid
+    /// may be another's.
+    pub fn kill_group(&self) -> bool {
+        let Some(group) = self.own_group() else {
+            return false;
+        };
+        let mut end = self
+            .stop
+            .leader_end
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let LeaderEnd::Reaped(_) = *end {
+            return false;
+        }
+        if !self.holds_on_end() && self.ended() {
+            return false;
+        }
+        let sent = os::kill(Target::Group(group));
+        let reaped = if let LeaderEnd::Ended(status) = *end {
+            reap(self.stop.pid);
+            *end = LeaderEnd::Reaped(status);
+            true
+        } else {
+            false
+        };
+        drop(end);
+        if reaped {
+            self.forget();
+        }
+        sent
+    }
+
+    /// Whether a wait that sees the child end leaves it unreaped ([`poll`]):
+    /// a bridged child leading its own group, whose caller kills what is
+    /// left in it ([`Bound::kill_group`]).
+    fn holds_on_end(&self) -> bool {
+        self.stop.leads_own_group() && self.stop.is_bridged()
+    }
+
+    /// A wait saw the child end: reaped, or for a bridged one that leads its
+    /// own group kept unreaped until [`Bound::kill_group`] or the binding's
+    /// drop ([`poll`]). Its pid may be reused from here, so nothing is sent
+    /// to it alone again; a group it led is still stopped as a whole until
+    /// it has emptied. Once it is gone, the binding is let go and its task
+    /// ended.
+    pub fn mark_ended(&self) {
+        self.stop.ended.store(true, Ordering::SeqCst);
         if self.stop.gone() {
-            self.stop.signals.forget(&self.stop);
+            // Nothing left to stop: its task, parked on the token until a
+            // cancel, goes too, so a long session keeps none per child.
+            self.forget();
+        }
+    }
+
+    /// Let the run's signals forget the child and end the task waiting to
+    /// stop it: a bridged leader reaped with its group's kill
+    /// ([`Bound::kill_group`]) or its binding's drop, whose pid, the
+    /// group's id, may be another's from then on. Any other child is let
+    /// go once it is gone ([`Bound::mark_ended`], the task watching a
+    /// reaped leader's group empty).
+    fn forget(&self) {
+        self.stop.signals.forget(&self.stop);
+        if let Some(task) = &self.task {
+            task.abort();
         }
     }
 }
 
+impl Drop for Bound {
+    /// A child [`poll`] left unreaped is reaped with its binding, which is
+    /// then let go ([`Bound::forget`]): its pid may be another's.
+    fn drop(&mut self) {
+        let mut end = self
+            .stop
+            .leader_end
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let reaped = if let LeaderEnd::Ended(status) = *end {
+            reap(self.stop.pid);
+            *end = LeaderEnd::Reaped(status);
+            true
+        } else {
+            false
+        };
+        drop(end);
+        if reaped {
+            self.forget();
+        }
+    }
+}
+
+/// How long [`Stop::scan_group`] keeps what it found.
+const GROUP_SCAN_EVERY: Duration = Duration::from_millis(200);
+
+/// Whether process group `group` holds a live process other than
+/// `leader`, a zombie whose end was seen: on Linux, from `/proc` (each
+/// process's group, and whether it is a zombie or dead, `Z` or `X`);
+/// elsewhere, whether the group has any member: on macOS a group left with
+/// only its zombie leader fails the probe (`kill(-group, 0)`, EPERM), which
+/// reads as none.
+fn others_in_group(group: i32, leader: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return os::is_running(Target::Group(group));
+        };
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid == leader {
+                continue;
+            }
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            // After the command's closing parenthesis: state, ppid, pgrp.
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = rest.split_whitespace();
+            let (state, _, pgrp) = (fields.next(), fields.next(), fields.next());
+            if pgrp.and_then(|g| g.parse::<i32>().ok()) == Some(group)
+                && !matches!(state, Some("Z") | Some("X"))
+            {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = leader;
+        os::is_running(Target::Group(group))
+    }
+}
+
+/// Reap `pid`, a child of this process whose end was seen: it is a zombie,
+/// so this does not wait.
+fn reap(pid: u32) {
+    #[cfg(unix)]
+    {
+        let mut status = 0;
+        // SAFETY: waitpid on this process's own child, which has ended.
+        while unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) } < 0
+            && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+        {}
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// The exit status of `pid`, a child of this process, once it has ended,
+/// without reaping it (`waitid` with `WNOWAIT`).
+#[cfg(unix)]
+fn peek_exit(pid: u32) -> io::Result<Option<ExitStatus>> {
+    use std::os::unix::process::ExitStatusExt;
+    loop {
+        // SAFETY: waitid fills `info`, zeroed (a zero `si_signo` reads as
+        // still running), for this process's own child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        // SAFETY: a SIGCHLD siginfo carries the child's pid and status.
+        let (child, status) = unsafe { (info.si_pid(), info.si_status()) };
+        if info.si_signo != libc::SIGCHLD || child == 0 {
+            return Ok(None);
+        }
+        // The status as `waitpid` encodes it.
+        let raw = match info.si_code {
+            libc::CLD_EXITED => (status & 0xff) << 8,
+            libc::CLD_KILLED => status & 0x7f,
+            libc::CLD_DUMPED => (status & 0x7f) | 0x80,
+            _ => return Ok(None),
+        };
+        return Ok(Some(ExitStatus::from_raw(raw)));
+    }
+}
+
+/// Poll `child` for its exit, as every wait here does. A bridged child
+/// that leads its own group is not reaped as it ends: its status is kept
+/// on the binding and it stays a zombie, its pid, the group's id, its own
+/// until [`Bound::kill_group`] or the binding's drop reaps it, so a kill to
+/// the group never reaches another process's. Every other child is reaped.
+pub fn poll(child: &mut Child, bound: &Bound) -> io::Result<Option<ExitStatus>> {
+    #[cfg(unix)]
+    if bound.holds_on_end() {
+        let mut end = bound
+            .stop
+            .leader_end
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let LeaderEnd::Ended(status) | LeaderEnd::Reaped(status) = *end {
+            return Ok(Some(status));
+        }
+        let status = peek_exit(child.id())?;
+        if let Some(status) = status {
+            *end = LeaderEnd::Ended(status);
+        }
+        return Ok(status);
+    }
+    child.try_wait()
+}
+
+/// Whether a stop has reached this process: the root cancelled, or the
+/// stop noted by the signal handler before the watcher cancels it.
+fn stopped_already(signals: &Signals) -> bool {
+    signals.root().is_cancelled() || crate::engine::cancellation::stop_noted()
+}
+
 /// Bind a just-spawned child to `parent`: a `child()` token of its own and
 /// the runtime task that stops it when that token is cancelled. `group` is
-/// the process group the child leads, when it was spawned into one.
+/// the process group the child leads, when it was spawned into one. Whether
+/// a stop came before the child is read now; [`spawn`] reads it before the
+/// spawn ([`bind_spawned`]).
 pub fn bind(
     signals: &Arc<Signals>,
     parent: &CancellationToken,
     pid: u32,
     group: Option<i32>,
     kind: Kind,
+) -> Bound {
+    bind_spawned(signals, parent, pid, group, kind, stopped_already(signals))
+}
+
+/// [`bind`], `spawned_after_stop` whether a stop had reached this process
+/// before the child was spawned ([`Stop::spawned_after_stop`]).
+fn bind_spawned(
+    signals: &Arc<Signals>,
+    parent: &CancellationToken,
+    pid: u32,
+    group: Option<i32>,
+    kind: Kind,
+    spawned_after_stop: bool,
 ) -> Bound {
     let token = parent.child_token();
     let stop = Arc::new(Stop {
@@ -398,30 +781,37 @@ pub fn bind(
         kind,
         token: token.clone(),
         signals: signals.clone(),
-        exited: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
         finished: AtomicBool::new(false),
         reported: AtomicBool::new(false),
         emptied: AtomicBool::new(false),
+        bridged: AtomicBool::new(false),
+        asked: std::sync::OnceLock::new(),
+        leader_end: std::sync::Mutex::new(LeaderEnd::Running),
+        group_scan: std::sync::Mutex::new(None),
+        spawned_after_stop,
     });
     signals.track(stop.clone());
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+    let task = tokio::runtime::Handle::try_current().ok().map(|handle| {
         let waiting = stop.clone();
         // The binding stays tracked after its sequence: a bazel client the
         // ladder left running on CI, or anything that ignored the kill, must
         // still be found by the backstop. Only its being gone lets go of it:
         // a reap, or for a group the reaped leader's group emptying, which
         // this task watches for until the token is cancelled.
-        handle.spawn(async move {
-            tokio::select! {
-                _ = waiting.token.cancelled() => waiting.run().await,
-                _ = waiting.emptied() => {}
-            }
-            if waiting.gone() {
-                waiting.signals.forget(&waiting);
-            }
-        });
-    }
-    Bound { token, stop }
+        handle
+            .spawn(async move {
+                tokio::select! {
+                    _ = waiting.token.cancelled() => waiting.run().await,
+                    _ = waiting.until_emptied() => {}
+                }
+                if waiting.gone() {
+                    waiting.signals.forget(&waiting);
+                }
+            })
+            .abort_handle()
+    });
+    Bound { token, stop, task }
 }
 
 /// Spawn `cmd` bound to `parent`: the runtime's spawn-time configuration,
@@ -442,6 +832,7 @@ pub fn spawn(
         use std::os::unix::process::CommandExt;
         cmd.process_group(group);
     }
+    let spawned_after_stop = stopped_already(signals);
     let child = cmd.spawn()?;
     // Windows has no process groups to join: the child is stopped alone.
     let group = if cfg!(unix) {
@@ -449,13 +840,25 @@ pub fn spawn(
     } else {
         None
     };
-    let bound = bind(signals, parent, child.id(), group, kind);
+    let bound = bind_spawned(signals, parent, child.id(), group, kind, spawned_after_stop);
     Ok((child, bound))
 }
 
-/// Spawn a bazel client bound to the root.
+/// Spawn a bazel client bound to [`Signals::default_binding`]: the root, or,
+/// once it is cancelled, a token of its own, so a `query` or `shutdown` a
+/// cleanup step runs after the stop is not stopped at its spawn.
 pub fn spawn_bazel(cmd: &mut Command, signals: &Arc<Signals>) -> io::Result<Spawned> {
-    let (child, bound) = spawn(cmd, signals, signals.root(), None, Kind::Bazel)?;
+    spawn_bazel_bound(cmd, signals, &signals.default_binding())
+}
+
+/// Spawn a bazel client bound to `parent` (a build's own token, for its
+/// probes).
+pub fn spawn_bazel_bound(
+    cmd: &mut Command,
+    signals: &Arc<Signals>,
+    parent: &CancellationToken,
+) -> io::Result<Spawned> {
+    let (child, bound) = spawn(cmd, signals, parent, None, Kind::Bazel)?;
     Ok(Spawned {
         child: RefCell::new(Some(child)),
         bound,
@@ -505,8 +908,8 @@ fn cancelled(exit: TaskExit) -> io::Error {
 
 /// Wait for a child to exit, polling `poll` so the wait is a safe point:
 /// once the root is cancelled it returns the task's exit instead. With a
-/// `timeout`, `Ok(None)` when it passes first. Reaping marks the binding
-/// exited. `poll` is the child's `try_wait`, however the caller stores it.
+/// `timeout`, `Ok(None)` when it passes first. An end seen marks the binding
+/// ended. `poll` is the child's `try_wait`, however the caller stores it.
 ///
 /// A group leader whose token was cancelled is waited for as its group: the
 /// wait reports the leader's exit only once every member has gone or its
@@ -529,7 +932,7 @@ pub fn wait_with(
                 if reaped.is_none() {
                     reaped = poll()?;
                     if reaped.is_some() {
-                        bound.mark_exited();
+                        bound.mark_ended();
                     }
                 }
                 if reaped.is_some() && !bound.group_stopping() {
@@ -565,21 +968,22 @@ pub fn wait(
         let child = guard
             .as_mut()
             .ok_or_else(|| io::Error::other("child is no longer active"))?;
-        child.try_wait()
+        poll(child, bound)
     })
 }
 
-/// `Child::try_wait`, marking the binding exited when the child is reaped.
-/// Like [`wait_with`], a cancelled group leader reads as running until its
-/// group has gone; `Child::try_wait` keeps the status for the next call. An
-/// exit once returned stays returned: a leader that exited on its own and
-/// was reported is not reported running again when a later cancellation
-/// starts stopping the processes it left in its group. (A wait still waits
-/// for that stop to end.)
+/// [`poll`], marking the binding ended once the child has ended. Like
+/// [`wait_with`], a cancelled group leader reads as running until its
+/// group has gone; the status is kept for the next call (`Child::try_wait`,
+/// or [`LeaderEnd`] for a bridged leader left unreaped). An exit once
+/// returned stays returned: a leader that exited on its own and was
+/// reported is not reported running again when a later cancellation starts
+/// stopping the processes it left in its group. (A wait still waits for
+/// that stop to end.)
 pub fn try_wait(child: &mut Child, bound: &Bound) -> io::Result<Option<ExitStatus>> {
-    let status = child.try_wait()?;
+    let status = poll(child, bound)?;
     if status.is_some() {
-        bound.mark_exited();
+        bound.mark_ended();
         if !bound.reported() && bound.group_stopping() {
             return Ok(None);
         }
@@ -655,6 +1059,32 @@ pub(crate) mod tests {
     use crate::engine::cancellation::{Kind as SignalKind, Origin};
     use std::path::Path;
     use std::process::Stdio;
+
+    /// A group leader stays tracked until its binding forgets it, or until
+    /// a wait saw it end with its group empty: nothing is left in it for
+    /// the backstop to find. (One whose group still has members stays
+    /// tracked until it empties: `a_reaped_leaders_group_is_signalled_while_it_has_members`.)
+    #[test]
+    fn a_group_leader_is_tracked_until_forgotten_or_gone() {
+        let signals = Signals::new();
+        let bind_one = || {
+            bind(
+                &signals,
+                &signals.default_binding(),
+                u32::MAX,
+                Some(i32::MAX),
+                Kind::Process,
+            )
+        };
+        let bound = bind_one();
+        assert_eq!(signals.tracked(), 1);
+        bound.forget();
+        assert_eq!(signals.tracked(), 0);
+        let ended = bind_one();
+        assert_eq!(signals.tracked(), 1);
+        ended.mark_ended();
+        assert_eq!(signals.tracked(), 0, "its group has no member left");
+    }
 
     fn sleeper(group: bool) -> Command {
         use std::os::unix::process::CommandExt;
@@ -912,7 +1342,7 @@ pub(crate) mod tests {
             {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(bound.exited());
+            assert!(bound.ended());
             let target = bound.live_target();
             if target.is_none() {
                 os::kill(Target::Pid(job));
@@ -961,7 +1391,7 @@ pub(crate) mod tests {
                 while !exited() && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                assert_eq!(bound.exited(), reaped);
+                assert_eq!(bound.ended(), reaped);
                 let killed = signals.kill_all(false);
                 let spared = live(job);
                 let live_children = signals.has_live_children();
@@ -1025,6 +1455,156 @@ pub(crate) mod tests {
         });
     }
 
+    /// A bridged group leader's end is seen without reaping it, so the kill
+    /// of what is left in its group goes while its pid, the group's id, is
+    /// still its own; that kill reaps it, a second sends nothing, and its
+    /// waits still report its status.
+    #[test]
+    fn a_bridged_group_leaders_pid_stays_its_own_until_its_group_is_killed() {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("descendant.pid");
+            let token = CancellationToken::new();
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c")
+                .arg("sleep 30 & echo $! > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; exit 3")
+                .env("PID_FILE", &pid_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+            let (child, bound) = spawn(&mut cmd, &signals, &token, Some(0), Kind::Process).unwrap();
+            bound.mark_bridged();
+            let pid = child.id();
+            let cell = RefCell::new(Some(child));
+            let status = wait(&cell, &bound, Some(Duration::from_secs(10)))
+                .unwrap()
+                .expect("the leader exits");
+            assert_eq!(status.code(), Some(3));
+            assert!(
+                peek_exit(pid).unwrap().is_some(),
+                "the leader is left unreaped"
+            );
+            let descendant: u32 = std::fs::read_to_string(&pid_file)
+                .expect("descendant pid file")
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(os::is_running(Target::Pid(descendant)));
+
+            assert_eq!(signals.tracked(), 1, "tracked until reaped");
+            assert!(bound.kill_group());
+            assert_eq!(
+                peek_exit(pid).map_err(|e| e.raw_os_error()),
+                Err(Some(libc::ECHILD)),
+                "the kill reaps the leader"
+            );
+            assert_eq!(signals.tracked(), 0, "reaped, its binding let go");
+            assert!(bound.stop.gone(), "reaped: gone, whatever has its pid now");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while os::is_running(Target::Pid(descendant)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                !os::is_running(Target::Pid(descendant)),
+                "descendant survived"
+            );
+            assert!(!bound.kill_group(), "nothing is sent once it was reaped");
+            let again = wait(&cell, &bound, Some(Duration::from_secs(1)))
+                .unwrap()
+                .expect("the status stays");
+            assert_eq!(again.code(), Some(3));
+        });
+    }
+
+    /// Only a bridged child leading its own group is held from the
+    /// backstop's spared set: one that joined another's group, ended on a
+    /// token nothing cancelled, is left behind as any group member is.
+    #[test]
+    fn a_bridged_child_in_anothers_group_is_left_behind_as_any() {
+        with_runtime(|signals| {
+            let token = CancellationToken::new();
+            let (leader, leader_bound) =
+                spawn(&mut sleeper(true), &signals, &token, Some(0), Kind::Process).unwrap();
+            let group = leader.id() as i32;
+            let mut cmd = Command::new("true");
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let (joined, bound) =
+                spawn(&mut cmd, &signals, &token, Some(group), Kind::Process).unwrap();
+            bound.mark_bridged();
+            let cell = RefCell::new(Some(joined));
+            wait(&cell, &bound, Some(Duration::from_secs(10)))
+                .unwrap()
+                .expect("it ends");
+            assert!(bound.ended());
+            assert!(bound.stop.left_behind(), "in another's group: left behind");
+            assert!(!leader_bound.stop.left_behind(), "the leader still runs");
+            os::kill(Target::Group(group));
+            let leader = RefCell::new(Some(leader));
+            let _ = wait(&leader, &leader_bound, Some(Duration::from_secs(10)));
+        });
+    }
+
+    /// The backstop reaches a bridged leader's group while the leader is
+    /// held unreaped (its end seen, its token never cancelled): what it
+    /// left in the group is killed, then the leader is reaped with the
+    /// group's kill.
+    #[test]
+    fn the_backstop_reaches_a_bridged_leaders_group_held_unreaped() {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let token = CancellationToken::new();
+            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 3");
+            bound.mark_bridged();
+            wait(&cell, &bound, Some(Duration::from_secs(10)))
+                .unwrap()
+                .expect("the leader exits");
+            assert!(live(job), "the job outlives its leader");
+            assert_eq!(signals.kill_all(false), 1, "the backstop kills its group");
+            assert_job_gone(job, "the backstop missed the job");
+            bound.kill_group();
+            assert_eq!(signals.tracked(), 0, "reaped, its binding let go");
+        });
+    }
+
+    /// A group leader that is no bridged child is reaped as a wait sees it
+    /// end, so its group is gone with it (on Linux an unreaped leader keeps
+    /// it alive to a signal check) and nothing more is sent to it.
+    #[test]
+    fn a_plain_group_leader_is_reaped_as_it_ends() {
+        with_runtime(|signals| {
+            let token = CancellationToken::new();
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "exit 3"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+            let (child, bound) = spawn(&mut cmd, &signals, &token, Some(0), Kind::Process).unwrap();
+            let pid = child.id();
+            let cell = RefCell::new(Some(child));
+            let status = wait(&cell, &bound, Some(Duration::from_secs(10)))
+                .unwrap()
+                .expect("the leader exits");
+            assert_eq!(status.code(), Some(3));
+            assert_eq!(
+                peek_exit(pid).map_err(|e| e.raw_os_error()),
+                Err(Some(libc::ECHILD)),
+                "reaped"
+            );
+            assert!(!bound.stop.alive(), "its group is gone");
+            assert!(!bound.kill_group(), "nothing is sent once it was reaped");
+        });
+    }
+
     /// What each kind of child is signalled as: a bazel client as its tree.
     #[test]
     fn a_bazel_client_is_signalled_as_its_tree() {
@@ -1051,7 +1631,7 @@ pub(crate) mod tests {
                 assert_eq!(got, want, "{kind:?}");
                 let _ = child.kill();
                 let _ = child.wait();
-                bound.mark_exited();
+                bound.mark_ended();
             }
         });
     }
@@ -1171,7 +1751,7 @@ pub(crate) mod tests {
                     .unwrap_or(0)
             };
             let cleanup = || {
-                if !bound.exited() {
+                if !bound.ended() {
                     os::kill(tree);
                     let _ = wait(&cell, &bound, Some(Duration::from_secs(5)));
                 }
@@ -1352,7 +1932,7 @@ pub(crate) mod tests {
             assert_eq!(out.status.code(), Some(3));
             assert_eq!(out.stdout, b"out\n");
             assert_eq!(out.stderr, b"err\n");
-            assert!(bound.stop.exited());
+            assert!(bound.stop.ended());
         });
     }
 }

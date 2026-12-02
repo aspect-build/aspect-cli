@@ -83,14 +83,20 @@ rust_test(
 # unit tests inside `src/`, so without a target per file nothing under `tests/`
 # runs in CI, which has no `cargo test` step. Each resolves the binary through
 # `ASPECT_CLI_BIN` (with a `CARGO_BIN_EXE_…` fallback for cargo) via the shared
-# `tests/common/mod.rs`.
+# `tests/common/mod.rs`, whose spawn helper (`common::aspect_command`) resets
+# the CLI's signal dispositions through `@crates//libc`.
 INTEGRATION_TEST_COMMON_SRCS = [
     "tests/common/hang_diag.rs",
     "tests/common/mod.rs",
 ]
 
-# The pty helper the tests that run the CLI on a terminal share; it needs
-# `@crates//libc`, which the other integration tests do not depend on.
+# What every target built on `INTEGRATION_TEST_COMMON_SRCS` depends on.
+INTEGRATION_TEST_DEPS = [
+    "//crates/axl-runtime",
+    "@crates//libc",
+]
+
+# The pty helper the tests that run the CLI on a terminal share.
 PTY_SRCS = ["tests/pty/mod.rs"]
 
 # The helper the tests that drive a long-running CLI share; it needs
@@ -105,7 +111,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = ["//crates/axl-runtime"],
+    deps = INTEGRATION_TEST_DEPS,
 )
 
 rust_test(
@@ -120,8 +126,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -134,8 +139,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -157,9 +161,7 @@ rust_test(
     # under the stalls they guard against (one at a time, by a lock in the
     # test); run alone, not beside the rest of //... loading the machine.
     tags = ["exclusive"],
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -177,23 +179,48 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
 
+# The TUI from the runtime's side: bridged children, `--tui`, its
+# internal command; and the task history it reads.
 rust_test(
-    name = "history_browse_test",
-    srcs = ["tests/history_browse.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
-    crate_root = "tests/history_browse.rs",
+    name = "tui_test",
+    size = "large",
+    srcs = [
+        "tests/foreground_job/mod.rs",
+        "tests/tui.rs",
+    ] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/tui.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    # Its pseudo-terminal sessions each run the TUI and a child CLI; run
+    # alone, not beside the rest of //... loading the machine.
+    tags = ["exclusive"],
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
+        "@crates//tempfile",
+        "@crates//vt100",
+    ],
+)
+
+rust_test(
+    name = "history_cli_test",
+    srcs = ["tests/history_cli.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/history_cli.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -207,8 +234,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -221,8 +247,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -235,8 +260,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -252,8 +276,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -279,8 +302,7 @@ rust_test(
         "ASPECT_REPO_MODULE": "$(rootpath //:MODULE.aspect)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -294,8 +316,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -308,8 +329,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -322,8 +342,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -336,10 +355,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
-    ],
+    deps = INTEGRATION_TEST_DEPS,
 )
 
 # 194s on a loaded CI runner, too near the medium size's 300s timeout.
@@ -352,8 +368,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -366,8 +381,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -381,8 +395,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -395,8 +408,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -417,8 +429,34 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
+# The runtime under the TUI end to end: what a bridged run and the program
+# it hands over to get of a stop, and what `--tui` leaves to Bazel (basil).
+rust_test(
+    name = "tui_runtime_test",
+    size = "large",
+    srcs = [
+        "tests/foreground_job/mod.rs",
+        "tests/tui_runtime.rs",
+    ] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/tui_runtime.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    # Its runs hand the terminal over and time their stops; run alone, not
+    # beside the rest of //... loading the machine.
+    tags = ["exclusive"],
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
         "@crates//tempfile",
     ],
 )
@@ -435,9 +473,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -456,9 +492,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
@@ -475,9 +509,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -500,8 +532,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -523,9 +554,8 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
-        "@crates//libc",
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
         "@crates//tempfile",
     ],
 )
@@ -538,8 +568,7 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
     ],
@@ -594,4 +623,12 @@ release(
         ":bins",
         ":debug_bins",
     ],
+)
+
+# The recorded Bazel failures (each case's build events, console and
+# goldens), which the summary's test reads beside the run view's replay.
+filegroup(
+    name = "failure_fixtures",
+    srcs = glob(["tests/testdata/failures/**"]),
+    visibility = ["//crates/bazel:__pkg__"],
 )

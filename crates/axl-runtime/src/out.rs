@@ -30,9 +30,8 @@
 //! by AXL's `ctx.std.io` marked too (neither is ever linked), consecutive
 //! writes as one span ([`append_copy`]), and the task's files remember
 //! where the marked text is in `output.ansi`, a run of lines one span, so
-//! text read back from it in this process ([`output_ansi_since`],
-//! [`output_before_console_ansi`]) is marked again and stays unlinked when
-//! a screen's dump links it.
+//! text read back from it in this process ([`output_ansi_since`]) is
+//! marked again and stays unlinked when a screen's dump links it.
 
 /// `println!` that ignores a failed write (notably a closed pipe), and copies
 /// the line to the task's output as stdout's are ([`copy_std`]).
@@ -60,7 +59,7 @@ pub fn write_std(fd: i32, bytes: &[u8]) -> std::io::Result<()> {
 /// gets `recorded` in the command's place, after that newline where it ends
 /// a line of the CLI's own (a line an untracked child left was never copied):
 /// the command is for the CI log, and a history replayed in a later step
-/// (`aspect history show`) must not repeat it.
+/// (`aspect history info`) must not repeat it.
 pub fn write_ci_command(fd: i32, command: &[u8], recorded: &[u8]) -> std::io::Result<()> {
     axl_types::terminal::write_std_at_line_start(fd, command, |_, own| {
         let mut copied = if own { b"\n".to_vec() } else { Vec::new() };
@@ -135,6 +134,10 @@ struct LogFile {
     written: u64,
     /// Whether it has stopped at the cap.
     full: bool,
+    /// What it holds, in bytes and line ends, while it is known
+    /// ([`LogFile::count`]): the file empty when opened, every write
+    /// whole.
+    count: Option<(u64, u64)>,
 }
 
 impl LogFile {
@@ -145,26 +148,27 @@ impl LogFile {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let file = options.open(&path)?;
+        let empty = file.metadata().is_ok_and(|m| m.len() == 0);
         Ok(LogFile {
             name,
             path,
             file,
             written: 0,
             full: false,
+            count: empty.then_some((0, 0)),
         })
     }
 
     /// Write `text`, or as much of it as fits under `cap`, cut at a line's
     /// end (else where no escape or character is split), then a note.
     fn write(&mut self, text: &[u8], cap: u64) {
-        use std::io::Write as _;
         if self.full || text.is_empty() {
             return;
         }
         let room = cap.saturating_sub(self.written);
         if (text.len() as u64) < room {
             self.written += text.len() as u64;
-            let _ = self.file.write_all(text);
+            self.append(text);
             return;
         }
         let fits = &text[..room as usize];
@@ -174,41 +178,38 @@ impl LogFile {
         };
         self.written += cut as u64;
         self.full = true;
-        let _ = self.file.write_all(&text[..cut]);
+        self.append(&text[..cut]);
         let note = format!("\n... {} stops here: {} MiB\n", self.name, cap >> 20);
-        let _ = self.file.write_all(note.as_bytes());
+        self.append(note.as_bytes());
     }
 
-    /// The newest `max` bytes of the file up to `end`, then `tail`, from
-    /// the start of a line when the cut leaves one, else where no escape or
-    /// character is split; and where they start, `tail` taken to follow
-    /// at `end`.
-    fn newest(&self, end: u64, tail: &[u8], max: u64) -> (u64, Vec<u8>) {
-        use std::io::{Read as _, Seek as _};
-        let want = (end + tail.len() as u64).saturating_sub(max);
-        // A little before the cut, to tell whether it is at a line's start
-        // or inside an escape.
-        let from = want.saturating_sub(32).min(end);
-        let mut text = vec![];
-        let Ok(mut file) = std::fs::File::open(&self.path) else {
-            return (end, vec![]);
+    /// Write `bytes` to the file, counted ([`LogFile::count`]); a write
+    /// that fails leaves the file uncounted.
+    fn append(&mut self, bytes: &[u8]) {
+        use std::io::Write as _;
+        let wrote = self.file.write_all(bytes);
+        self.count = match (self.count, wrote) {
+            (Some((size, ends)), Ok(())) => Some((
+                size + bytes.len() as u64,
+                ends + bytes.iter().filter(|&&b| b == b'\n').count() as u64,
+            )),
+            _ => None,
         };
-        if file.seek(std::io::SeekFrom::Start(from)).is_err()
-            || file.take(end - from).read_to_end(&mut text).is_err()
-        {
-            return (end, vec![]);
-        }
-        text.extend_from_slice(tail);
-        let at = (want - from) as usize;
-        let start = if at == 0 || text[at - 1] == b'\n' {
-            at
-        } else if let Some(i) = text[at..].iter().position(|&b| b == b'\n') {
-            at + i + 1
-        } else {
-            safe_start(&text, at)
-        };
-        (from + start as u64, text.split_off(start))
     }
+}
+
+/// How many bytes `output.ansi` holds and how many line ends are among them,
+/// as this process wrote it for the task files of `generation`
+/// ([`keep_output`]); None for another generation's, or a file this process
+/// did not write whole (it held something when opened, or a write failed).
+/// After [`flush_output`], for the task's end: what is written after is
+/// appended past it, so a reader counts the lines from there on only.
+pub fn output_ansi_count(generation: u64) -> Option<(u64, u64)> {
+    let copies = OUTPUT.lock().ok()?;
+    let log = copies.log.as_ref()?;
+    (log.generation == generation)
+        .then_some(log.ansi.count)
+        .flatten()
 }
 
 /// The largest index at most `at` that splits no escape sequence and no
@@ -429,15 +430,6 @@ fn append_copy(buf: &mut Vec<u8>, end: &mut Option<usize>, bytes: &[u8], unlinke
     *end = Some(at);
 }
 
-/// Where Bazel's console began in each file, and what of the task's own
-/// unended line was held back then: for [`output_before_console`].
-struct ConsoleStart {
-    plain: u64,
-    ansi: u64,
-    task: Stream,
-    emitted: Style,
-}
-
 /// Where this process copies what it writes to its stdout and stderr: the
 /// task history's `output.log` and `output.ansi`; see [`keep_output`].
 struct OutputLog {
@@ -454,7 +446,6 @@ struct OutputLog {
     console: Stream,
     /// The colour `output.ansi` leaves set.
     emitted: Style,
-    console_start: Option<ConsoleStart>,
     /// Where in `output.ansi` the `unlinked` text is, sorted: the file
     /// keeps no markers, and its readers in this process put them back
     /// ([`with_unlinked`]).
@@ -579,15 +570,19 @@ impl Early {
 /// cursor movement up or an erase of the screen removed are kept: this is
 /// no terminal. An unended line past [`MAX_PENDING`] is written in parts, a
 /// carriage return in one overwriting only that part, and a secret a colour
-/// change splits right at the cut between parts can be written unredacted. `secrets` (the task's secret flag values, those
+/// change splits right at the cut between parts can be written unredacted.
+/// `secrets` (the run's secret values: its secret flags' and its typed
+/// variables', those
 /// [`task_record::scrubs`](crate::engine::task_record::scrubs)) are
-/// redacted, and each file stops at [`MAX_OUTPUT_LOG`]. [`OUTPUT_LOG`] is
+/// redacted, and noted as the run's ([`add_secrets`]), so all it shows is
+/// redacted of them too; each file stops at [`MAX_OUTPUT_LOG`]. [`OUTPUT_LOG`] is
 /// plain text, every escape and control character (C1 included) but tab
 /// and newline dropped. [`OUTPUT_ANSI`] is the same text with its colour
 /// (SGR, `ESC [ ... m`). A secret is found in the plain text, so one split
 /// by a colour change is redacted too, `<REDACTED>` in the colour of its
 /// first character.
 pub fn keep_output(dir: &std::path::Path, secrets: Vec<String>) -> std::io::Result<u64> {
+    add_secrets(secrets.iter().cloned());
     let log = OutputLog::open(dir, secrets)?;
     let generation = log.generation;
     if let Ok(mut copies) = OUTPUT.lock() {
@@ -730,38 +725,135 @@ pub fn output_ansi_path() -> Option<std::path::PathBuf> {
     copies.log.as_ref().map(|log| log.ansi.path.clone())
 }
 
+/// The run's secret values ([`add_secrets`]). One process-wide set, never
+/// emptied: a process runs one task, and its secrets stay its secrets.
+/// The TUI, which runs many, adds none of its children's: each child keeps
+/// its own (`Child::secrets`). Unit tests share the process, so one that
+/// adds a secret makes it every later test's too; each picks values of its
+/// own.
+static SECRETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Note values the run must show nowhere, each once and only those
+/// [`crate::engine::task_record::scrubs`] scrubs (a shorter one would
+/// match too much that is not it): its typed variables' (as soon as the
+/// CLI starts), its secret flags' (once its flags are read) and its
+/// record's ([`keep_output`]). What everything the run shows is redacted
+/// of ([`secrets`]), whether or not it keeps a history entry.
+pub fn add_secrets(values: impl IntoIterator<Item = String>) {
+    let mut kept = SECRETS.lock().unwrap_or_else(|p| p.into_inner());
+    for v in values {
+        if crate::engine::task_record::scrubs(&v) && !kept.contains(&v) {
+            kept.push(v);
+        }
+    }
+}
+
+/// The run's secret values, one set for the whole runtime: those the CLI
+/// noted and those its output files are redacted of ([`keep_output`]
+/// notes them too), each once, each long enough for
+/// [`crate::engine::task_record::scrubs`].
+pub fn secrets() -> Vec<String> {
+    SECRETS.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Where `output.ansi` is and the secrets its files redact, for a file
+/// kept beside them and redacted alike ([`redact_shown`]).
+pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
+    let copies = OUTPUT.lock().ok()?;
+    copies
+        .log
+        .as_ref()
+        .map(|log| (log.ansi.path.clone(), log.secrets.clone()))
+}
+
+/// `text` without its escape sequences, as a pipe shows it.
+pub fn strip_escapes(text: &str) -> String {
+    String::from_utf8_lossy(&bazel::console::ansi::strip(text.as_bytes())).into_owned()
+}
+
+/// `text` with each of `secrets` (those [`secrets`] gives) redacted as
+/// the output files redact them: found in the text as shown, its escape
+/// sequences skipped, so one a colour change splits is found too, and
+/// replaced by `<REDACTED>`, the escapes inside it kept after the marker so
+/// what follows keeps its colour. Borrowed when there is nothing to
+/// redact. Text whose escapes split a character is searched as it is.
+pub fn redact_shown<'a>(text: &'a str, secrets: &[String]) -> std::borrow::Cow<'a, str> {
+    use bazel::console::ansi;
+    use std::borrow::Cow;
+    if secrets.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    // No escape: the text is as shown, matched as it is.
+    if !text.contains('\x1b') {
+        let hidden = redactions(text, secrets);
+        if hidden.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for range in hidden {
+            out.push_str(&text[from..range.start]);
+            out.push_str(bazel::bes::redact::REDACTED);
+            from = range.end;
+        }
+        out.push_str(&text[from..]);
+        return Cow::Owned(out);
+    }
+    // The text as shown, checked first: where in `text` each of its bytes
+    // is only for text holding a secret.
+    let shown: Option<String> = ansi::segments(text.as_bytes())
+        .filter(|(is_escape, _)| !is_escape)
+        .map(|(_, seg)| std::str::from_utf8(seg).ok())
+        .collect();
+    if let Some(shown) = &shown
+        && redactions(shown, secrets).is_empty()
+    {
+        return Cow::Borrowed(text);
+    }
+    let mut visible = String::new();
+    let mut at = vec![];
+    let mut offset = 0;
+    for (is_escape, seg) in ansi::segments(text.as_bytes()) {
+        if !is_escape {
+            let Ok(part) = std::str::from_utf8(seg) else {
+                let scrubbed = crate::engine::task_record::scrub(&[text.to_owned()], secrets);
+                return match scrubbed.into_iter().next() {
+                    Some(s) if s != text => Cow::Owned(s),
+                    _ => Cow::Borrowed(text),
+                };
+            };
+            visible.push_str(part);
+            at.extend(offset..offset + seg.len());
+        }
+        offset += seg.len();
+    }
+    let hidden = redactions(&visible, secrets);
+    if hidden.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for range in hidden {
+        let (start, end) = (at[range.start], at[range.end - 1] + 1);
+        out.push_str(&text[from..start]);
+        out.push_str(bazel::bes::redact::REDACTED);
+        for (is_escape, seg) in ansi::segments(&text.as_bytes()[start..end]) {
+            if is_escape {
+                out.push_str(std::str::from_utf8(seg).unwrap_or_default());
+            }
+        }
+        from = end;
+    }
+    out.push_str(&text[from..]);
+    Cow::Owned(out)
+}
+
 /// [`copy_only`] for Bazel's console as the console forwards it, whole
-/// lines: kept apart from the task's own unended line, and where the first
-/// of it begins is kept, for [`output_before_console`].
+/// lines: kept apart from the task's own unended line.
 pub fn copy_console_output(bytes: &[u8]) {
     if let Ok(mut copies) = OUTPUT.lock() {
         copies.copy(bytes, true, false);
     }
-}
-
-/// What the task wrote before Bazel's console began (all it has written,
-/// when no console has), its unended line included, as `output.log` keeps
-/// it, its newest `max` bytes from a line's start: for a screen taken once
-/// the console is under way to show the task's output from its start
-/// without Bazel's lines twice.
-pub fn output_before_console(max: u64) -> Vec<u8> {
-    before_console(max, false)
-}
-
-/// [`output_before_console`] as `output.ansi` keeps it, with its colour,
-/// its `unlinked` text marked again ([`with_unlinked`]).
-pub fn output_before_console_ansi(max: u64) -> Vec<u8> {
-    before_console(max, true)
-}
-
-fn before_console(max: u64, colour: bool) -> Vec<u8> {
-    let Ok(copies) = OUTPUT.lock() else {
-        return vec![];
-    };
-    copies
-        .log
-        .as_ref()
-        .map_or_else(Vec::new, |log| log.before_console(max, colour))
 }
 
 /// Write what the output files hold back of an unended line: the task that
@@ -794,7 +886,6 @@ impl OutputLog {
             task: Stream::default(),
             console: Stream::default(),
             emitted: Style::default(),
-            console_start: None,
             unlinked: Default::default(),
             unlinked_open: false,
         })
@@ -833,17 +924,8 @@ impl OutputLog {
         }
     }
 
-    /// [`copy_console_output`]'s copy: where the console begins marked
-    /// first, past what the task has written, with its unended line.
+    /// [`copy_console_output`]'s copy, apart from the task's own lines.
     fn push_console(&mut self, bytes: &[u8]) {
-        if self.console_start.is_none() {
-            self.console_start = Some(ConsoleStart {
-                plain: self.plain.written,
-                ansi: self.ansi.written,
-                task: self.task.clone(),
-                emitted: self.emitted,
-            });
-        }
         if !self.full() {
             self.console.pending.extend_from_slice(bytes);
             self.drain(true, false);
@@ -924,30 +1006,6 @@ impl OutputLog {
                 .map(|span| tail_at + span.start as u64..tail_at + span.end as u64),
         );
         spans
-    }
-
-    /// [`output_before_console`]'s bytes, or with `colour`
-    /// [`output_before_console_ansi`]'s.
-    fn before_console(&self, max: u64, colour: bool) -> Vec<u8> {
-        let (plain_end, ansi_end, mut task, mut emitted) = match &self.console_start {
-            Some(start) => (start.plain, start.ansi, start.task.clone(), start.emitted),
-            None => (
-                self.plain.written,
-                self.ansi.written,
-                self.task.clone(),
-                self.emitted,
-            ),
-        };
-        let (plain, ansi, unlinked) =
-            render(&task.pending, &mut task.style, &mut emitted, &self.secrets);
-        match colour {
-            false => self.plain.newest(plain_end, &plain, max).1,
-            true => {
-                let (start, text) = self.ansi.newest(ansi_end, &ansi, max);
-                let spans = self.unlinked_spans(ansi_end, ansi_end, &unlinked);
-                with_unlinked(text, start, &spans)
-            }
-        }
     }
 }
 
@@ -1559,21 +1617,11 @@ impl Cells {
     }
 }
 
-/// Where in `text` a secret is, as sorted byte ranges that do not overlap.
+/// Where in `text` a secret is, as sorted byte ranges that do not overlap,
+/// a `<REDACTED>` already there skipped
+/// ([`bazel::bes::redact::redaction_ranges`]).
 fn redactions(text: &str, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
-    let mut found: Vec<std::ops::Range<usize>> = secrets
-        .iter()
-        .flat_map(|s| text.match_indices(s.as_str()).map(|(i, m)| i..i + m.len()))
-        .collect();
-    found.sort_by_key(|r| r.start);
-    let mut merged: Vec<std::ops::Range<usize>> = vec![];
-    for range in found {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    merged
+    bazel::bes::redact::redaction_ranges(text.as_bytes(), secrets)
 }
 
 /// AXL `print()` that survives a closed stderr.
@@ -1650,7 +1698,7 @@ pub(crate) fn set_unconfigured_link_format(
 /// `ASPECT_FILE_HYPERLINK_FORMAT` when it is a format or `auto`, else
 /// `config` (the `config.json` files' `editor`, [`config_link_format`]);
 /// `None` for `auto`.
-fn unconfigured_link_format(
+pub(crate) fn unconfigured_link_format(
     config: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Option<bazel::console::links::LinkFormat> {
     match env_link_format() {
@@ -1808,30 +1856,6 @@ pub(crate) fn links_written() -> u64 {
 fn print_link_style() -> Option<bazel::console::links::LinkStyle> {
     crate::color::console_supports_color()
         .then(|| bazel::console::links::LinkStyle::of(&crate::theme::of_process()))
-}
-
-/// `line` with its URLs and paths linked as AXL `print()`'s are, but as
-/// OSC 8 links only, no URL written out beside one: for a screen, which
-/// opens a link itself. As it is off a person's terminal; without
-/// `unlinked`'s markers either way.
-pub(crate) fn linked_for_screen(line: &str) -> String {
-    static LINKER: std::sync::LazyLock<Option<std::sync::Mutex<bazel::console::links::Linker>>> =
-        std::sync::LazyLock::new(|| {
-            let base = std::env::current_dir().ok()?;
-            Some(std::sync::Mutex::new(
-                bazel::console::links::Linker::new(vec![base])
-                    .with_files(bazel::console::links::FileLinks::none().written(false)),
-            ))
-        });
-    match LINKER.as_ref().and_then(|l| l.lock().ok()) {
-        Some(mut linker) if terminal_links() => {
-            linker.set_format(link_format());
-            String::from_utf8(linker.link_written(line.as_bytes()))
-                .unwrap_or_else(|_| line.to_string())
-        }
-        _ => String::from_utf8_lossy(&bazel::console::links::strip_unlinked(line.as_bytes()))
-            .into_owned(),
-    }
 }
 
 /// `line` with its URLs and paths linked as AXL `print()`'s are, for a line
@@ -2363,7 +2387,7 @@ mod tests {
 
 #[cfg(test)]
 mod output_log_tests {
-    use super::{Copies, Early, MAX_PENDING, OUTPUT_ANSI, OUTPUT_LOG, OutputLog};
+    use super::{Copies, Early, MAX_PENDING, OUTPUT_ANSI, OUTPUT_LOG, OutputLog, redact_shown};
 
     /// Its own log, not the process's, which other tests replace.
     fn open_log(secrets: &[&str]) -> (tempfile::TempDir, OutputLog) {
@@ -2562,6 +2586,44 @@ mod output_log_tests {
         assert_eq!(files(&dir).0, "defined in bazel-bin/\n");
     }
 
+    /// A secret in a piece of text is redacted as the files redact it, one
+    /// a colour change splits too, the colour after it kept; text with
+    /// none is left as it was.
+    #[test]
+    fn a_secret_in_text_is_redacted_as_shown() {
+        let secrets = ["s3cr3t".to_string(), "t0k3n".to_string()];
+        let shown = |text: &str| redact_shown(text, &secrets).into_owned();
+        assert_eq!(shown("a s3cr3t and t0k3n"), "a <REDACTED> and <REDACTED>");
+        assert_eq!(
+            shown("é \x1b[1ms3c\x1b[0mr3t!"),
+            "é \x1b[1m<REDACTED>\x1b[0m!"
+        );
+        assert!(matches!(
+            redact_shown("nothing here", &secrets),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            redact_shown("s3cr3t", &[]),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    /// Text redacted already is redacted again unchanged, though a secret
+    /// is part of the marker (`DACT`): the marker stays whole.
+    #[test]
+    fn redacting_again_keeps_the_marker_whole() {
+        let once = redact_shown("a s3cr3t b", &["s3cr3t".to_string()]).into_owned();
+        let secrets = ["DACT".to_string(), "s3cr3t".to_string()];
+        assert!(matches!(
+            redact_shown(&once, &secrets),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            redact_shown("DACT <REDACTED>", &secrets),
+            "<REDACTED> <REDACTED>"
+        );
+    }
+
     /// An unended line past the most held back is written, but not a secret,
     /// an escape or a character the cut would split.
     #[test]
@@ -2660,38 +2722,21 @@ mod output_log_tests {
         assert_eq!(files(&second).0, "-> Running second\nsecond\n");
     }
 
-    /// What the task wrote before Bazel's console began, its unended line
-    /// included, and none of the console; all of it with no console.
+    /// A log file counts what it holds as it writes, the cap's note too, so
+    /// the count is the file's; one that held something as it was opened
+    /// is not counted.
     #[test]
-    fn the_output_before_the_console() {
-        let (_dir, mut log) = open_log(&[]);
-        let coloured: &[u8] = b"\x1b[32mone\x1b[0m\ntwo, unended";
-        log.push(coloured);
-        assert_eq!(log.before_console(1 << 20, false), b"one\ntwo, unended");
-        assert_eq!(log.before_console(1 << 20, true), coloured);
-        log.push_console(b"INFO: from bazel\n");
-        log.push(b" and ended\n");
-        assert_eq!(log.before_console(1 << 20, false), b"one\ntwo, unended");
-        assert_eq!(log.before_console(1 << 20, true), coloured);
-        assert_eq!(log.before_console(7, false), b"unended", "its newest bytes");
-        assert_eq!(
-            log.before_console(18, true),
-            b"two, unended",
-            "from a line's start"
-        );
-    }
-
-    /// A cut at a line's start keeps that line; with no line's start, it
-    /// splits no escape and no character.
-    #[test]
-    fn the_newest_output_is_cut_cleanly() {
-        let (_dir, mut log) = open_log(&[]);
-        log.push(b"aaaa\nbbbb\n");
-        assert_eq!(log.before_console(5, false), b"bbbb\n");
-        let (_dir, mut log) = open_log(&[]);
-        log.push("\x1b[31mxyz\x1b[0mé".as_bytes());
-        log.flush();
-        assert_eq!(log.before_console(10, true), "xyz\x1b[0mé".as_bytes());
-        assert_eq!(log.before_console(1, true), b"");
+    fn a_log_file_counts_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = super::LogFile::open(dir.path(), super::OUTPUT_ANSI).unwrap();
+        log.write(b"one\ntwo\nthr", 1 << 20);
+        log.write(b"ee\nfour five six seven\n", 24);
+        let text = std::fs::read(dir.path().join(super::OUTPUT_ANSI)).unwrap();
+        let ends = text.iter().filter(|&&b| b == b'\n').count() as u64;
+        assert!(log.full);
+        assert_eq!(log.count, Some((text.len() as u64, ends)));
+        drop(log);
+        let again = super::LogFile::open(dir.path(), super::OUTPUT_ANSI).unwrap();
+        assert_eq!(again.count, None);
     }
 }

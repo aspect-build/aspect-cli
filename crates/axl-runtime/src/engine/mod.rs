@@ -12,10 +12,16 @@ mod std;
 mod template;
 mod wasm;
 
+pub use self::bazel::flush_build_events_each;
+pub use self::std::bridge;
 pub use self::std::process::finish_forwarders;
+#[cfg(unix)]
+pub use self::std::process::note_inherited_dispositions;
 pub use self::std::term::{
     reader_wait, release_all as release_terminal, restore_terminal_after_crash, route_cli_output,
+    set_tui_can_open, terminal_size,
 };
+pub use ::bazel::console::capture::set_screen_size;
 pub use axl_types::stream::{stderr_is_terminal, stdout_is_terminal};
 
 /// Re-exported for the credential helper: resolve the effective credentials

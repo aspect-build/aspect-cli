@@ -47,7 +47,7 @@ use axl_runtime::engine::arg::{Arg, PassthroughPosition};
 use axl_runtime::engine::arguments::Arguments;
 use axl_runtime::engine::feature::FeatureLike;
 use axl_runtime::engine::names::to_display_name;
-use axl_runtime::engine::task::{MAX_TASK_GROUPS, TaskLike};
+use axl_runtime::engine::task::{MAX_TASK_GROUPS, TaskDisplay, TaskLike};
 use axl_runtime::engine::task_group::TaskGroupInfo;
 use axl_runtime::engine::task_map::task_key;
 use axl_runtime::eval::TimingMode;
@@ -210,20 +210,79 @@ pub struct Dispatch {
     matches: ArgMatches,
 }
 
+/// What a root command [`Cmd::build_with`] builds is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    /// Parsing a command line. `--tui` is no argument: `main` takes it off
+    /// before Clap sees it (`strip_tui`), and one it leaves, a Bazel flag's
+    /// value (`--test_arg --tui`), is forwarded as typed.
+    Parse,
+    /// Rendering `--help`: `--tui` listed on the root and on each task it
+    /// can run ([`tui_arg`]).
+    Help,
+}
+
+/// What an internal task's command is named (`__tui`): no task's kind can
+/// start so, so it takes no name from a repository's tasks.
+pub const INTERNAL_COMMAND_PREFIX: &str = "__";
+
 impl<'a, 'v> Cmd<'a, 'v> {
-    /// Build the full root Clap command (`aspect`) with all task subcommands.
+    /// The tasks a user can name: all but the CLI's internal ones
+    /// (`TaskLike::internal`, as registered by `TaskMap::insert_internal`),
+    /// which the CLI runs itself, never by a name a user types. The same
+    /// task a repository loads and registers as its own is the repository's.
+    fn named_tasks(&self) -> Vec<&'v dyn TaskLike<'v>> {
+        self.tasks
+            .iter()
+            .copied()
+            .filter(|t| !t.internal())
+            .collect()
+    }
+
+    /// What [`GroupIndex`] set aside or could not match of the
+    /// `task_group()` declarations, each a warning, never an error: for
+    /// `main` to say once, whatever surfaces it builds.
+    pub fn group_warnings(&self) -> Vec<String> {
+        GroupIndex::new(
+            &self.named_tasks(),
+            &self.groups,
+            self.aspect_root,
+            self.modules,
+        )
+        .1
+    }
+
+    /// Build the full root Clap command (`aspect`) with all task subcommands
+    /// a user can name, to parse a command line.
+    #[cfg(test)]
+    pub fn build(&self, version: &str) -> Result<Command, CmdError> {
+        self.build_with(version, false, Surface::Parse)
+    }
+
+    /// The full root Clap command (`aspect`) with every task subcommand a
+    /// user can name, and with `internal` the internal tasks too, hidden,
+    /// each under [`INTERNAL_COMMAND_PREFIX`] and its kind, for `main` to
+    /// select (never there otherwise, so no suggestion names one); for what
+    /// `surface` says.
     ///
     /// Its help, and each group's, is drawn by [`crate::command_list`] into
     /// `after_help` rather than by clap's `{subcommands}`, which knows nothing
     /// of categories; every subcommand stays registered for parsing. A
     /// `task_group()` declaration [`GroupIndex`] sets aside or cannot match
-    /// is a warning, never an error.
-    pub fn build(&self, version: &str) -> Result<Command, CmdError> {
-        let (groups, warnings) =
-            GroupIndex::new(&self.tasks, &self.groups, self.aspect_root, self.modules);
-        for warning in &warnings {
-            diag::warn(warning);
-        }
+    /// is a warning, never an error, which [`Cmd::group_warnings`] gives
+    /// for `main` to say once.
+    pub fn build_with(
+        &self,
+        version: &str,
+        internal: bool,
+        surface: Surface,
+    ) -> Result<Command, CmdError> {
+        let (groups, _) = GroupIndex::new(
+            &self.named_tasks(),
+            &self.groups,
+            self.aspect_root,
+            self.modules,
+        );
         let reserved = shorthand_reserved(&self.tasks, &self.features);
         let feature_blocks: Vec<FeatureBlock> = self
             .features
@@ -234,9 +293,19 @@ impl<'a, 'v> Cmd<'a, 'v> {
         let cli_header = self.layout.glyphs.banner(banner::line(version));
 
         let mut tree = Tree::default();
+        // The internal tasks go on the root alone, hidden, never in the
+        // tree whose rows the help lists.
+        let mut internal_cmds = vec![];
         for (idx, task) in self.tasks.iter().enumerate() {
             let label = defined_in_label(task.path(), self.aspect_root, self.modules);
-            let task_cmd = task_command(idx, *task, &label, &feature_blocks, &cli_header);
+            let task_cmd = task_command(idx, *task, &label, &feature_blocks, &cli_header, surface);
+            if task.internal() {
+                if internal {
+                    let name = format!("{INTERNAL_COMMAND_PREFIX}{}", task.kind());
+                    internal_cmds.push(task_cmd.name(name).hide(true));
+                }
+                continue;
+            }
             tree.insert(*task, &label, task_cmd)?;
         }
 
@@ -269,6 +338,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
                     .help("Print version"),
             )
             .args(task_option_args().map(|arg| arg.global(true).hide(true)))
+            .args((surface == Surface::Help).then(tui_arg))
             .subcommand(
                 // `feature` is not a task: its parsing exists only so `main`
                 // can route to `Cmd::print_feature_help`. Disable clap's auto
@@ -341,10 +411,21 @@ impl<'a, 'v> Cmd<'a, 'v> {
                 options = help_style("title", "Options:"),
             ));
 
-        tree.attach(root, version, &[], &groups, &self.layout)
+        let root = tree.attach(root, version, &[], &groups, &self.layout)?;
+        Ok(internal_cmds.into_iter().fold(root, Command::subcommand))
     }
 
-    /// Walk the parsed matches to the deepest subcommand and extract task ids + uuids.
+    /// Whether task `task_id` declares an argument of its own that the
+    /// parser takes as `--<long>` (`output` for `--output`), so the flag is
+    /// the task's rather than one it forwards (to Bazel).
+    pub fn task_takes_flag(&self, task_id: usize, long: &str) -> bool {
+        self.tasks.get(task_id).is_some_and(|task| {
+            task.cli_args()
+                .into_iter()
+                .any(|(name, arg)| long_flag(Scope::Task, name, arg) == long)
+        })
+    }
+
     /// The flag spellings whose values are secrets (`args.string(secret =
     /// True)`) on task `task_id`'s command line: its own args' and every
     /// feature's, long and short, as the parser takes them, for redacting a
@@ -473,6 +554,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
         Ok(())
     }
 
+    /// Walk the parsed matches to the deepest subcommand and extract task ids + uuids.
     pub fn dispatch(&self, matches: ArgMatches) -> Result<Dispatch, CmdError> {
         let leaf = deepest_subcommand(&matches).ok_or(CmdError::NoTaskSelected)?;
         let task_id = *leaf
@@ -525,6 +607,35 @@ impl<'a, 'v> Cmd<'a, 'v> {
         })
     }
 
+    /// The command groups `aspect describe` names over `tasks` (the
+    /// named ones, `named_tasks`), as it indexes them.
+    fn group_index(&self, tasks: &[&'v dyn TaskLike<'v>]) -> GroupIndex {
+        GroupIndex::new(tasks, &self.groups, self.aspect_root, self.modules).0
+    }
+
+    /// The first word of every command `aspect describe` lists (a task's
+    /// name, or its group's), each once: what the TUI's prompt tells a
+    /// command of this workspace's from a shell's by.
+    pub fn command_words(&self, version: &str) -> Vec<String> {
+        let tasks = self.named_tasks();
+        let doc = describe_index(
+            version,
+            &tasks,
+            &self.features,
+            &self.group_index(&tasks),
+            self.modules,
+        );
+        let mut words: Vec<String> = doc["commands"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["command"].as_str()?.split(' ').nth(1).map(str::to_owned))
+            .collect();
+        words.sort();
+        words.dedup();
+        words
+    }
+
     /// Print the resolved surface as JSON (`aspect describe`): the index, or
     /// with `task` set, one task (`'cache diff'`), one command group
     /// (`'cache'`), one built-in command (`'version'`) or one feature
@@ -533,15 +644,20 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// Pretty-printed rather than compact: the output is read far more often
     /// than it is piped into another program, and diffs of it are useful.
     pub fn print_describe(&self, version: &str, task: Option<&str>) -> ExitCode {
-        // `build` has already reported the warnings.
-        let (groups, _) =
-            GroupIndex::new(&self.tasks, &self.groups, self.aspect_root, self.modules);
+        // `main` has already said the warnings (`group_warnings`).
+        let groups = self.group_index(&self.named_tasks());
         let doc = match task {
-            None => describe_index(version, &self.tasks, &self.features, &groups),
+            None => describe_index(
+                version,
+                &self.named_tasks(),
+                &self.features,
+                &groups,
+                self.modules,
+            ),
             Some(name) => {
                 let full = describe_json(
                     version,
-                    &self.tasks,
+                    &self.named_tasks(),
                     &self.features,
                     &groups,
                     self.aspect_root,
@@ -589,6 +705,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
         let mut blocks: Vec<(&dyn FeatureLike<'_>, FeatureBlock)> = self
             .features
             .iter()
+            .filter(|f| !internal_feature(**f, self.modules))
             .filter_map(|f| feature_block(*f, &reserved).map(|b| (*f, b)))
             .collect();
         blocks.sort_by(|(a, _), (b, _)| a.name().cmp(&b.name()));
@@ -608,8 +725,8 @@ impl<'a, 'v> Cmd<'a, 'v> {
             }
             Some(name) => match blocks.iter().find(|(f, _)| f.name() == name) {
                 Some((feat, block)) => {
-                    let coverage = shorthand_coverage(block, &self.tasks);
-                    render_feature_detail(
+                    let coverage = shorthand_coverage(block, &self.named_tasks());
+                    let help = render_feature_detail(
                         version,
                         *feat,
                         block,
@@ -618,8 +735,8 @@ impl<'a, 'v> Cmd<'a, 'v> {
                         self.modules,
                         &self.layout.glyphs,
                     )
-                    .print_help()
-                    .ok();
+                    .render_help();
+                    crate::print_clap_output(&help, crate::ClapStream::Stdout);
                     ExitCode::SUCCESS
                 }
                 None => {
@@ -1002,12 +1119,16 @@ fn with_override(mut clap_arg: ClapArg, arg: &Arg, override_strings: &[String]) 
 // root-only flag (`--version`) is recognized before the task name and forwarded
 // after it, matching what Clap itself would accept in each position.
 //
-// That is also the contract for the flags handled *outside* Clap. Today the only
-// argv inspection that precedes parsing is the credential-helper interception in
-// `main`, which matches a subcommand name (`aspect get`), not a flag. **A flag
-// intercepted before Clap must still be declared to Clap** — hidden if it should
-// not appear in help — or the router will treat it as unrecognized and forward
-// it to the wrapped tool while the interception also acts on it. The
+// That is also the contract for the flags handled *outside* Clap. The argv
+// inspection that precedes parsing is the credential-helper interception in
+// `main`, which matches a subcommand name (`aspect get`), not a flag, and
+// `strip_tui`, which takes `--tui` out of argv altogether, so neither leaves a
+// flag in argv that it also acts on; a `--tui` it keeps is a Bazel flag's value
+// (`--test_arg --tui`), which the router forwards as typed, so `--tui` is
+// declared on the help surface alone (`Surface::Help`). **A flag intercepted
+// before Clap and left in argv must still be declared to Clap** (hidden if it
+// should not appear in help), or the router will treat it as unrecognized and
+// forward it to the wrapped tool while the interception also acts on it. The
 // `no_flag_is_routed_where_clap_accepts_it` test enforces the declared half of
 // this.
 
@@ -1663,7 +1784,7 @@ struct FeatureBlock {
 }
 
 /// Long flags (without `--`) no feature's shorthand may take on any task: the
-/// CLI's own (`--help`, `--version`, the `--task:*` options), every feature
+/// CLI's own (`--help`, `--version`, `--tui`, the `--task:*` options), every feature
 /// arg's long flag, which a `long` override can leave unprefixed, and every
 /// spelling a task's pre-command passthrough bucket forwards (Bazel's startup
 /// options). The last is global rather than per task because the router
@@ -1673,7 +1794,7 @@ fn shorthand_reserved(
     tasks: &[&dyn TaskLike<'_>],
     features: &[&dyn FeatureLike<'_>],
 ) -> HashSet<String> {
-    let mut reserved: HashSet<String> = ["help", "version"].map(str::to_owned).into();
+    let mut reserved: HashSet<String> = ["help", "version", "tui"].map(str::to_owned).into();
     reserved.extend(
         task_option_args()
             .iter()
@@ -1795,6 +1916,22 @@ fn typed_shorthand(prefix: &str, matches: &ArgMatches) -> Option<bool> {
         return None;
     }
     matches.get_one::<bool>(&id).copied()
+}
+
+/// Whether `feat` is an internal switch of the builtins: defined under
+/// `private/feature/` of the builtin module (`@aspect`, as the `Bridge` a
+/// run the TUI shows reports with is), which only the CLI itself sets.
+/// Left out of `aspect feature` and `aspect describe`, its flags parsed as
+/// any feature's. A repository's own feature is never one, wherever it is.
+fn internal_feature(feat: &dyn FeatureLike<'_>, modules: &[Mod]) -> bool {
+    modules
+        .iter()
+        .filter(|m| !m.is_root() && m.name == axl_runtime::module::AXL_BUILTIN_MODULE_NAME)
+        .any(|m| {
+            feat.path()
+                .strip_prefix(&m.root)
+                .is_ok_and(|rel| rel.starts_with("private/feature"))
+        })
 }
 
 fn feature_block(feat: &dyn FeatureLike<'_>, reserved: &HashSet<String>) -> Option<FeatureBlock> {
@@ -2038,6 +2175,7 @@ fn describe_index(
     tasks: &[&dyn TaskLike<'_>],
     features: &[&dyn FeatureLike<'_>],
     groups: &GroupIndex,
+    modules: &[Mod],
 ) -> serde_json::Value {
     use serde_json::json;
 
@@ -2060,7 +2198,7 @@ fn describe_index(
         "commands": commands,
         "groups": describe_groups(groups, None),
         "builtins": describe_builtins(),
-        "features": features.iter().map(|f| f.name()).collect::<Vec<_>>(),
+        "features": features.iter().filter(|f| !internal_feature(**f, modules)).map(|f| f.name()).collect::<Vec<_>>(),
         "next": {
             "task_detail": "aspect describe '<command without the leading `aspect `>' — e.g. aspect describe 'cache diff'",
             "feature_detail": "aspect describe 'feature <name>' - e.g. aspect describe 'feature console'",
@@ -2240,10 +2378,13 @@ fn select_feature(full: &serde_json::Value, name: &str) -> Option<serde_json::Va
 /// built-in commands (see [`describe_builtins`]), and the feature flags
 /// accepted everywhere. A task's `category` is the one it declares, `null`
 /// when none; a task inside a group is listed in help under its group, so
-/// its own category is only a vote toward the group's. Each task and
-/// feature also lists, as `config_args`, the args only `.aspect/config.axl` can
-/// set (see [`describe_config_arg`]); they are kept out of `args` / `flags` so
-/// every entry there stays something a caller can type. A feature's
+/// its own category is only a vote toward the group's. A task's `display`
+/// is how the TUI shows its runs: `pane`, `screen`, or `terminal` for one
+/// that has the terminal to itself, for which `--tui` is ignored. Each task
+/// and feature also lists, as `config_args`, the args only
+/// `.aspect/config.axl` can set (see [`describe_config_arg`]); they are
+/// kept out of `args` / `flags` so every entry there stays something a
+/// caller can type. A feature's
 /// `shorthand` is its `--<name>` flag for `enabled` (null when skipped), and
 /// `shorthand_unavailable_on` the commands that take that flag themselves or
 /// forward it to the tool they wrap.
@@ -2291,6 +2432,7 @@ fn describe_json(
                 "summary": task.summary(),
                 "description": task.description(),
                 "category": json_category(&groups.fold(task.category())),
+                "display": task.display().as_str(),
                 "defined_in": defined_in_label(task.path(), aspect_root, modules),
                 "args": args,
                 "config_args": task
@@ -2305,6 +2447,7 @@ fn describe_json(
     let reserved = shorthand_reserved(tasks, features);
     let described_features: Vec<serde_json::Value> = features
         .iter()
+        .filter(|feat| !internal_feature(**feat, modules))
         .filter_map(|feat| {
             let block = feature_block(*feat, &reserved)?;
             let (shorthand, unavailable) = shorthand_coverage(&block, tasks);
@@ -2549,6 +2692,21 @@ const TASK_OPTIONS_HEADING: &str = "Task Options";
 /// Help heading for `-h, --help`, declared last so it closes the help output.
 const GENERIC_OPTIONS_HEADING: &str = "Options";
 
+/// `--tui[=true|false]` as `--help` lists it, on the root and on each
+/// task, of the [`Surface::Help`] command alone: `main` takes the flag off
+/// the command line before Clap parses it (`strip_tui`), so a parse never
+/// takes it, and a value it leaves reaches the task as typed.
+fn tui_arg() -> ClapArg {
+    ClapArg::new("tui")
+        .long("tui")
+        .value_name("true|false")
+        .num_args(0..=1)
+        .require_equals(true)
+        .default_missing_value("true")
+        .hide_possible_values(true)
+        .help("Run in the Aspect terminal UI (experimental)")
+}
+
 /// The `--task:*` flags, which identify and tune one task invocation.
 ///
 /// Each is declared twice under the same id. The root declares them as hidden
@@ -2596,8 +2754,9 @@ fn task_config_setter(task: &dyn TaskLike<'_>) -> String {
 }
 
 /// Assemble one task's clap command. `--help` lists the task's own options
-/// first, then `Task Options` when the task sets `show_task_options`, then
-/// `-h, --help`, then the args only `.aspect/config.axl` can set (see
+/// first, then `Task Options` when the task sets `show_task_options`, then,
+/// for [`Surface::Help`], `--tui` on a task it can run, then `-h, --help`,
+/// then the args only `.aspect/config.axl` can set (see
 /// [`config_args_section`]), then the dimmed [`help_footer`]; the features
 /// paragraph of that footer shows only on a task showing its task options,
 /// since both concern CI reporting.
@@ -2607,6 +2766,7 @@ fn task_command(
     label: &str,
     feature_blocks: &[FeatureBlock],
     cli_header: &str,
+    surface: Surface,
 ) -> Command {
     let kind = task.kind();
     let friendly_kind = task.friendly_kind();
@@ -2698,6 +2858,10 @@ fn task_command(
         }
     }
 
+    // Not on a task that needs the terminal, which `--tui` cannot show.
+    if surface == Surface::Help && !task.internal() && task.display() != TaskDisplay::Terminal {
+        cmd = cmd.arg(tui_arg().help_heading(GENERIC_OPTIONS_HEADING));
+    }
     cmd = cmd.arg(
         ClapArg::new("help")
             .short('h')
@@ -2746,7 +2910,7 @@ fn claimed_by_task(task: &dyn TaskLike<'_>) -> HashSet<String> {
 /// that shows its task options. Empty when neither applies.
 fn help_footer(task: &dyn TaskLike<'_>) -> String {
     const FEATURES: &str = "Features add CI reporting and artifact integrations \
-         (GitHub, Buildkite, GitLab, CircleCI, telemetry) and the dashboard. Their flags are accepted here \
+         (GitHub, Buildkite, GitLab, CircleCI, telemetry). Their flags are accepted here \
          but hidden; run `aspect feature` to list them.";
     passthrough_notes(task)
         .into_iter()
@@ -3465,6 +3629,27 @@ fn deepest_subcommand(matches: &ArgMatches) -> Option<&ArgMatches> {
     Some(leaf)
 }
 
+/// The command path of a group (`worktree`, `auth`, or the root, an empty
+/// path) the parse selected with no task under it, which a bare group's
+/// or bare `aspect`'s parse never gets to: one given only the CLI's own
+/// options (`--task:id`, which the TUI gives every command it runs). None
+/// where a task was selected.
+pub fn group_without_task(matches: &ArgMatches) -> Option<Vec<String>> {
+    let Some(leaf) = deepest_subcommand(matches) else {
+        return Some(vec![]);
+    };
+    if matches!(leaf.try_get_one::<usize>(TASK_ID_KEY), Ok(Some(_))) {
+        return None;
+    }
+    let mut path = vec![];
+    let mut at = matches;
+    while let Some((name, next)) = at.subcommand() {
+        path.push(name.to_owned());
+        at = next;
+    }
+    Some(path)
+}
+
 /// The deepest selected subcommand's name — the task kind (`build`, `test`, …),
 /// used as the default task name when neither `--task:name` nor `--task-key`
 /// is given.
@@ -3591,6 +3776,9 @@ mod tests {
         }
         fn keep_history(&self) -> bool {
             true
+        }
+        fn display(&self) -> TaskDisplay {
+            TaskDisplay::Pane
         }
         fn group(&self) -> &Vec<String> {
             &self.group
@@ -4167,7 +4355,7 @@ mod tests {
         let (index, warnings) = GroupIndex::new(&tasks, &[], Path::new("/repo"), &[]);
         assert_eq!(index.category(&["mix".to_owned()]), "Release");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        let doc = describe_index("1.2.3", &tasks, &[], &index);
+        let doc = describe_index("1.2.3", &tasks, &[], &index, &[]);
         let categories: Vec<&serde_json::Value> = doc["commands"]
             .as_array()
             .unwrap()
@@ -4318,7 +4506,7 @@ mod tests {
         let decls = vec![declared(&["auth"], "Sign in", "account")];
         let (groups, _) = GroupIndex::new(&tasks, &decls, Path::new("/repo"), &[]);
 
-        let index = describe_index("1.2.3", &tasks, &[], &groups);
+        let index = describe_index("1.2.3", &tasks, &[], &groups, &[]);
         let category_of = |command: &str| {
             index["commands"]
                 .as_array()
@@ -4656,6 +4844,7 @@ mod tests {
 
         // The command string is the whole point: an agent copies it verbatim.
         assert_eq!(t["command"], "aspect auth login");
+        assert_eq!(t["display"], "pane");
         assert_eq!(t["path"], serde_json::json!(["auth", "login"]));
         assert_eq!(doc["aspect_cli_version"], "1.2.3");
 
@@ -5418,7 +5607,9 @@ mod tests {
             groups: vec![],
             layout: Layout::PIPED,
         };
-        let mut root = cmd.build("0.0.0").expect("build ok");
+        let mut root = cmd
+            .build_with("0.0.0", false, Surface::Help)
+            .expect("build ok");
         root.build();
         let help = root
             .find_subcommand_mut(&task.name)
@@ -5462,7 +5653,8 @@ mod tests {
             .unwrap_or_else(|| panic!("no generic options heading: {help}"));
         assert_eq!(
             tail,
-            "  -h, --help  Print help\n\
+            "      --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+               -h, --help                Print help\n\
              \n\
              Set in .aspect/config.axl:\n      \
                    value_flags\n          \
@@ -5491,9 +5683,84 @@ mod tests {
             tail,
             "      --recipient <recipient>  [default: world]\n\
              \n\
-             Options:\n  \
-               -h, --help  Print help\n",
+             Options:\n      \
+                   --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+               -h, --help                Print help\n",
         );
+    }
+
+    /// Only the builtin module's `private/feature/` holds internal
+    /// features: a repository's own `private/feature/` folder, or another
+    /// module's, does not.
+    #[test]
+    fn only_the_builtin_modules_private_features_are_internal() {
+        let builtin = Mod::new(
+            PathBuf::from("/cache"),
+            axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_owned(),
+            PathBuf::from("/cache/aspect"),
+        );
+        let other = Mod::new(
+            PathBuf::from("/cache"),
+            "rules_x".to_owned(),
+            PathBuf::from("/cache/rules_x"),
+        );
+        let modules = [builtin, other];
+        let at = |path: &str| {
+            let mut f = stub_feature("Bridge");
+            f.path = PathBuf::from(path);
+            internal_feature(&f, &modules)
+        };
+        assert!(at("/cache/aspect/private/feature/bridge.axl"));
+        assert!(!at("/cache/aspect/feature/console.axl"));
+        assert!(!at("/repo/.aspect/private/feature/mine.axl"));
+        assert!(!at("/cache/rules_x/private/feature/theirs.axl"));
+        let none: [Mod; 0] = [];
+        let mut f = stub_feature("Bridge");
+        f.path = PathBuf::from("/cache/aspect/private/feature/bridge.axl");
+        assert!(!internal_feature(&f, &none));
+    }
+
+    /// `--tui` is declared on the help surface alone: the parse surface
+    /// leaves a `--tui` that reaches it (a Bazel flag's value) to the task's
+    /// passthrough, and help still lists it.
+    #[test]
+    fn tui_is_declared_for_help_alone() {
+        let task = config_args_task();
+        let cmd = Cmd {
+            tasks: vec![&task],
+            features: vec![],
+            groups: vec![],
+            layout: Layout::PIPED,
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+        };
+        let longs = |surface: Surface| {
+            let mut root = cmd.build_with("0.0.0", false, surface).expect("build ok");
+            root.build();
+            let on_root = root.get_arguments().any(|a| a.get_long() == Some("tui"));
+            let on_task = root
+                .find_subcommand("greet")
+                .expect("task")
+                .get_arguments()
+                .any(|a| a.get_long() == Some("tui"));
+            (on_root, on_task)
+        };
+        assert_eq!(longs(Surface::Parse), (false, false));
+        assert_eq!(longs(Surface::Help), (true, true));
+
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let argv: Vec<OsString> = ["aspect", "greet", "-c", "--tui", "--recipient=x"]
+            .map(OsString::from)
+            .into();
+        let routed = cmd.route_unrecognized_flags(&root, argv);
+        let matches = root.try_get_matches_from(routed).expect("parse ok");
+        let greet = matches.subcommand_matches("greet").expect("greet");
+        let forwarded: Vec<&String> = greet
+            .get_many::<String>("forwarded")
+            .expect("forwarded")
+            .collect();
+        assert_eq!(forwarded, ["-c", "--tui"]);
     }
 
     #[test]

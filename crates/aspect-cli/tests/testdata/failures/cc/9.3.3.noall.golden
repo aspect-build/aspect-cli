@@ -49,7 +49,7 @@ exit 1
 ✗ //cc2:stems  CppCompile · exit 1 · cc2/BUILD.bazel:2:11
 
 ✗ //cc2:stems  CppCompile · exit 1 · cc2/BUILD.bazel:2:11
-… and 3 more failures · aspect history show t-replay
+… and 3 more failures · aspect history info t-replay
 1 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.noall.console
 --- Failures tab
 ✗ //cc2:other  CppCompile · exit 1 · cc2/BUILD.bazel:3:11

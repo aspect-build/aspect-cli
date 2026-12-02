@@ -16,7 +16,7 @@ use starlark::values::none::NoneOr;
 use starlark::values::starlark_value;
 use starlark::values::{NoSerialize, ProvidesStaticType, Trace, UnpackValue, ValueLike};
 
-use super::runner::CancellableRunner;
+use super::runner::DefaultRunner;
 use crate::engine::cancellation::Signals;
 
 /// Probe the Bazel server and recover from a held lock or a wedged server
@@ -27,7 +27,7 @@ pub fn health_check(
     startup_flags: &[String],
     log: &mut dyn FnMut(&str),
 ) -> HealthCheckResult {
-    Server::new(&CancellableRunner(signals), startup_flags)
+    Server::new(&DefaultRunner(signals), startup_flags)
         .health(log)
         .into()
 }
@@ -220,8 +220,10 @@ starlark_simple_value!(Aspect);
 
 /// Materialize `aspects` into `@bazel_tools` and return the Bazel flags to
 /// append to the invocation; see [`bazel::aspect::materialize`].
+/// Its `bazel info` probe is bound to `token`, the build's own.
 pub(crate) fn materialize_aspects(
     signals: &Arc<Signals>,
+    token: &tokio_util::sync::CancellationToken,
     aspects: &[Aspect],
     startup_flags: &[String],
 ) -> anyhow::Result<Vec<String>> {
@@ -234,7 +236,7 @@ pub(crate) fn materialize_aspects(
             output_groups: a.output_groups.clone(),
         })
         .collect();
-    let runner = CancellableRunner(signals);
+    let runner = super::runner::TokenRunner(signals, token);
     bazel::aspect::materialize(&Server::new(&runner, startup_flags), &aspects)
 }
 
