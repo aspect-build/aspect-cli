@@ -110,8 +110,17 @@ Rules:
 
 - No flag may only mean something together with another flag.
 - Configuration otherwise lives in directives, as in v2.
-- Directives are read with both the `# gazelle:` and `# aspect:` prefixes. Parity
-  requires accepting the existing directive names and semantics unchanged.
+- Directives use the canonical prefix `# aspect:`, which aspect-gazelle already
+  accepts. Every Orion directive works under it, including Orion-only ones and those
+  that extensions declare.
+- `# gazelle:` is read for compatibility, so a Gazelle repo runs unchanged and parity
+  holds. It accepts only directives some reference generator defines, with their
+  existing names and semantics. Orion-only directives are refused under it, because
+  Gazelle itself rejects directives it doesn't know and the two tools may run side by
+  side during a migration.
+- Orion never writes `# gazelle:`. When one file has the same directive under both
+  prefixes, they apply in file order, as in Gazelle. An opt-in fix later rewrites a
+  repo's `# gazelle:` directives to `# aspect:` once it no longer runs Gazelle.
 
 ## Rust core
 
