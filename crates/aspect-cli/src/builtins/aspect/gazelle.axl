@@ -419,6 +419,9 @@ def _emit_final(ph, exit_code):
 
 # buildifier: disable=function-docstring
 def _gazelle_impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
+
     # Initialize data for status-check emission.
     data = gaz_init_data()
     ph = phases.new(ctx, data)
@@ -435,12 +438,13 @@ def _gazelle_impl(ctx: TaskContext) -> int | TaskConclusion:
 
         def rerun():
             ph.reset(gaz_init_data())
-            _run_gazelle(ph, rc, endpoint_auth_flags, announce_version, announce_command)
+            return _run_gazelle(ph, rc, endpoint_auth_flags, announce_version, announce_command)
 
-        _run_gazelle(ph, rc, endpoint_auth_flags, announce_version, announce_command)
+        first = _run_gazelle(ph, rc, endpoint_auth_flags, announce_version, announce_command)
 
-        # Re-runs per change until Ctrl-C, the session's normal ending.
-        return watch.loop(ws, rerun)
+        # Re-runs per change until Ctrl-C, the session's normal ending, which
+        # concludes with the last run's exit code.
+        return watch.loop(ws, rerun, last = first)
 
     return _emit_final(ph, _run_gazelle(ph, rc, endpoint_auth_flags, announce_version, announce_command))
 
@@ -764,7 +768,7 @@ gazelle = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first gazelle invocation, watching the workspace and re-running gazelle after each settled batch of changes. Stop with Ctrl-C.",
+            description = "Stay running after the first gazelle invocation, watching the workspace and re-running gazelle after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result.",
         ),
     } | bazel_flags.args("the gazelle build") | bazel_announce.args("the gazelle build") | bes_args() | repro_flavor_args(include_fix = True),
     implementation = _gazelle_impl,

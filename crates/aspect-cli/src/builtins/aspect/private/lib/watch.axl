@@ -37,6 +37,19 @@ def _filter_batch(batch, root: str, ignored_paths: list[str], ignored_patterns: 
             events.append(event)
     return struct(events = events, rescan = batch.rescan) if events or batch.rescan else None
 
+def _refuse_in_ci(ctx: TaskContext) -> None:
+    """End the task with exit 1 in CI (`detect_ci`), where a watch session
+    would never end; `CI` set to `false` or `0` alone is not CI. A task
+    calls this first, before a status surface opens or setup runs, so
+    nothing is reported for a session that never starts; `new` calls it
+    too, for a task that does not."""
+    ci = detect_ci(ctx.std.env)
+    if ci == "unknown" and ctx.std.env.var("CI").lower() in ("false", "0"):
+        return
+    if ci:
+        why = ("CI=" + ctx.std.env.var("CI")) if ci == "unknown" else ci + " detected"
+        ctx.std.process.exit(1, "--watch runs until Ctrl-C and would never end in CI (%s); drop --watch" % why)
+
 def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: cancellation.Token | None = None) -> struct:
     """Start watching the bazel workspace. Returns a session:
 
@@ -60,13 +73,14 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     Bazel the rc it parsed, with `--ignore_all_rc_files`, so an edit to one
     of the rc files it read (`rc.sources()`, the home rc too) takes effect
     only in a new session. A batch that arrives after such an edit warns,
-    once per edit, naming the file.
+    once per edit, naming the file. An rc file created mid-session (a
+    `try-import` target that was missing) was never read, so it does not
+    warn; nor does a pipe such as `--bazelrc=/dev/fd/N`, which reads empty
+    the second time.
 
-    A session in CI (`detect_ci`) never ends, so it is refused: the task
-    exits 1 before watching anything.
+    A session in CI never ends, so it is refused (`refuse_in_ci`).
     """
-    if detect_ci(ctx.std.env):
-        ctx.std.process.exit(1, "--watch runs until Ctrl-C and would not end in CI (CI is set); drop --watch")
+    _refuse_in_ci(ctx)
     root = ctx.std.env.bazel_root_dir()
     extra_ignores = [_absolute(ctx, path) for path in ignore]
     symlink_prefix = rc.flag_value("--symlink_prefix", command = "build") if rc != None else None
@@ -77,7 +91,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
         extra_ignores
     )
     w = ctx.std.fs.watch(root, ignore = ignored_paths)
-    rc_files = [p for p in rc.sources() if not p.startswith("<")] if rc != None else []
+    rc_files = [p for p in rc.sources() if not p.startswith("<") and not p.startswith("/dev/")] if rc != None else []
     rc_read = {p: ctx.std.fs.try_read_to_string(p) for p in rc_files}
 
     def warn_rc_changes():
@@ -109,11 +123,13 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 _TICK_MS = 100
 
 def _run(run_cycle):
-    """Run one cycle and return what it returns. Ctrl-C can land while the
-    cycle starts Bazel, which then raises `BazelSpawnCancelled` rather than
+    """Run one rerun and return what it returns. Ctrl-C can land while the
+    rerun starts Bazel, which then raises `BazelSpawnCancelled` rather than
     returning a cancelled build; that is dropped (None returned), and `loop`
-    ends the session as it would between cycles. Any other failure raises
-    unchanged."""
+    ends the session as it would between reruns, with the result before it.
+    Any other failure raises unchanged. A session's first run is not run
+    through this: a Ctrl-C as it starts Bazel ends the task as it ends one
+    without `--watch`."""
     _err, result = catch(run_cycle, types = [BazelSpawnCancelled])
     return result
 
@@ -137,9 +153,11 @@ def _loop(ws: struct, run_cycle, last = None) -> int | TaskConclusion:
 
     Runs until `ws.cancellation` is cancelled (see `new`), then returns the
     result of the last cycle that returned one (an exit code or a
-    `TaskConclusion`), `last` (the first run's) when none did, else 0. A
-    session Ctrl-C ends after a failed run so ends failed, which a cancelled
-    task reads as `Cancelled`, and one after a passing run passes."""
+    `TaskConclusion`), else `last`, the first run's (0 when None). A session
+    Ctrl-C ends after a failed run so ends failed, which a cancelled task
+    reads as `Cancelled`, and one after a passing run passes; a Ctrl-C that
+    interrupts a run's build ends with that interrupted build's result, as
+    it would without `--watch`."""
     result = [last]
 
     def cycle():
@@ -158,6 +176,6 @@ watch = namespace(
     ignores = _ignores,
     new = _new,
     loop = _loop,
-    run = _run,
+    refuse_in_ci = _refuse_in_ci,
     run_pending = _run_pending,
 )

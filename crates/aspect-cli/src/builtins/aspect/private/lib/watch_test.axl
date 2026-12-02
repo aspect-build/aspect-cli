@@ -46,7 +46,6 @@ def _failing_cycle():
 def _test_a_cycle_whose_spawn_was_cancelled_ends_quietly(_ctx):
     ws = struct(try_pop = _session([struct(), None]).try_pop)
     _eq("cancelled cycle result", watch.run_pending(ws, _cancelled_spawn), True)
-    _eq("cancelled first run", watch.run(_cancelled_spawn), None)
 
 def _test_any_other_cycle_failure_raises(_ctx):
     ws = struct(try_pop = _session([struct(), None]).try_pop)

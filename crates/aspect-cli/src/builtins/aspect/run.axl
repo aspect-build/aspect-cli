@@ -293,6 +293,8 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
     )
 
 def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
     bazel_trait = ctx.traits[BazelTrait]
 
     target = ctx.args.target[0]

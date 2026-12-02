@@ -107,6 +107,9 @@ def _finish_coverage(ctx):
                 _run_coverage_tool(ctx, ctx.args.coverage_tool, ctx.args.coverage_tool_args, report_path)
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
+
     # Coverage flags must land BEFORE the invocation handle resolves the rc, so
     # append to the trait here (the constructor folds `extra_flags` into the rc).
     if ctx.args.coverage:
@@ -137,7 +140,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return run(final = True)
 
-    first = watch.run(lambda: run(final = False))
+    first = run(final = False)
 
     def rerun():
         rs.reset()

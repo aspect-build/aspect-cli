@@ -32,6 +32,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # immutable record. Deployment endpoints/auth are injected by the Deployment
     # feature through the trait (see `feature/deployment.axl`). The whole flow is
     # visible below as thin verbs over the handle.
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
     bz = bazel_invocation.build(ctx)
     rs = results.build(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
         ctx,
@@ -52,7 +54,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if not ctx.args.watch:
         return rs.conclude(_run_build(bz, rs), bz.targets)
 
-    first = watch.run(lambda: rs.conclude(_run_build(bz, rs), bz.targets, final = False))
+    first = rs.conclude(_run_build(bz, rs), bz.targets, final = False)
 
     def rerun():
         rs.reset()
