@@ -171,8 +171,8 @@ fn constructors_refuse_invalid_arguments() {
         ),
         (
             "",
-            r#"api = 0, extract = {"q": orion.extract.go_file()}"#,
-            "orion.extract.go_file is not available in this Aspect CLI",
+            r#"api = 0, extract = {"q": orion.extract.c_preprocess()}"#,
+            "orion.extract.c_preprocess is not available in this Aspect CLI",
         ),
         (
             "",
