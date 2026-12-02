@@ -54,19 +54,39 @@ pub fn validate(pattern: &str) -> Result<(), BadPattern> {
 
 /// Whether `path` matches `pattern`; a malformed pattern matches nothing.
 pub fn matches(pattern: &str, path: &str) -> bool {
-    if validate(pattern).is_err() {
-        return false;
-    }
-    let names: Vec<&str> = path.split('/').collect();
-    expand_braces(pattern).iter().any(|alt| {
-        let segs: Vec<&str> = alt.split('/').collect();
-        match_segments(&segs, &names)
+    matches_any(&[pattern], path)
+}
+
+/// Whether any of `patterns` matches `path`. The walk asks this of every
+/// file and directory against every inherited `exclude`, so a pattern
+/// without metacharacters is compared as a string, and `path` is split
+/// into segments at most once.
+pub fn matches_any<S: AsRef<str>>(patterns: &[S], path: &str) -> bool {
+    let mut names: Option<Vec<&str>> = None;
+    patterns.iter().any(|p| {
+        let pattern = p.as_ref();
+        if is_literal(pattern) {
+            return pattern == path;
+        }
+        if validate(pattern).is_err() {
+            return false;
+        }
+        let names = names.get_or_insert_with(|| path.split('/').collect());
+        let alt_matches = |alt: &str| {
+            let segs: Vec<&str> = alt.split('/').collect();
+            match_segments(&segs, names)
+        };
+        if pattern.contains('{') {
+            expand_braces(pattern).iter().any(|alt| alt_matches(alt))
+        } else {
+            alt_matches(pattern)
+        }
     })
 }
 
-/// Whether any of `patterns` matches `path`.
-pub fn matches_any<S: AsRef<str>>(patterns: &[S], path: &str) -> bool {
-    patterns.iter().any(|p| matches(p.as_ref(), path))
+/// Whether `pattern` has no metacharacter, so it matches only itself.
+fn is_literal(pattern: &str) -> bool {
+    !pattern.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'{' | b'\\'))
 }
 
 fn match_segments(pat: &[&str], names: &[&str]) -> bool {
@@ -268,6 +288,22 @@ mod tests {
         for (p, s) in no {
             assert!(!matches(p, s), "{p} should not match {s}");
         }
+    }
+
+    #[test]
+    fn literal_patterns_match_only_themselves() {
+        assert!(is_literal("pkg/kv/kvpb/batch_generated.go"));
+        assert!(is_literal("a]b}c"));
+        assert!(!is_literal("**/x.go"));
+        assert!(!is_literal("a\\b"));
+        assert!(matches("a]b}c", "a]b}c"));
+        assert!(matches("a/b", "a/b"));
+        assert!(!matches("a/b", "a/b/c"));
+        assert!(!matches("a/b", "a"));
+        assert!(matches_any(&["x", "**/*.eg.go", "{p,q}/r"], "q/r"));
+        assert!(matches_any(&["x", "**/*.eg.go"], "a/b.eg.go"));
+        assert!(!matches_any(&["x", "[abc", "**/*.eg.go"], "a/b.go"));
+        assert!(!matches_any::<&str>(&[], "a"));
     }
 
     #[test]
