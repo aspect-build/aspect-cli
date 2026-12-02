@@ -103,6 +103,7 @@ pub mod corpus;
 pub mod engine;
 pub mod fixture;
 pub mod groups;
+pub mod orion;
 pub mod reference;
 pub mod repos;
 pub mod runner;

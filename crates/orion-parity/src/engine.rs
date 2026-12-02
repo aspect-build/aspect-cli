@@ -1,6 +1,6 @@
 //! The interface between the harness and a BUILD file generator under test, and
-//! the engines this crate provides: [`StubEngine`] and the reference generators
-//! ([`crate::reference`]).
+//! the engines this crate provides: Orion itself ([`crate::orion`]),
+//! [`StubEngine`] and the reference generators ([`crate::reference`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -73,9 +73,11 @@ impl Engine for StubEngine {
 }
 
 /// The engine named `name`. `parity_dir` is the `orion/parity` directory, which
-/// the reference engine finds its toolchain through.
+/// the orion engine finds its languages through and the reference engine its
+/// toolchain.
 pub fn by_name(name: &str, parity_dir: &Path) -> Result<Box<dyn Engine>> {
     match name {
+        "orion" => Ok(Box::new(crate::orion::OrionEngine::new(parity_dir))),
         "stub" => Ok(Box::new(StubEngine)),
         "reference" => Ok(Box::new(crate::reference::ReferenceEngine::locate(
             parity_dir,
@@ -85,12 +87,12 @@ pub fn by_name(name: &str, parity_dir: &Path) -> Result<Box<dyn Engine>> {
 }
 
 /// Names accepted by [`by_name`].
-pub const NAMES: &[&str] = &["stub", "reference"];
+pub const NAMES: &[&str] = &["orion", "stub", "reference"];
 
 /// The engine the branch scores: what `run` uses without `--engine`, and so what
 /// `orion/ci.sh` and the agent loop score with. Switching the branch to another
 /// engine is this one line.
-pub const DEFAULT: &str = "stub";
+pub const DEFAULT: &str = "orion";
 
 /// The environment variable that overrides [`DEFAULT`] for one run.
 pub const ENV: &str = "ORION_PARITY_ENGINE";

@@ -1,0 +1,324 @@
+//! The `orion` engine: runs orion-core in-process on a case, with the AXL
+//! languages the case names, its Gazelle-style arguments translated into
+//! [`orion_core::Options`].
+//!
+//! Languages come from `orion/extensions/<lang>/` and, for Gazelle's own test
+//! languages, `orion/parity/languages/`. A case language with no extension
+//! yet is left out, so the case runs with the languages that exist and its
+//! core behaviour still shows. Cases settled by Gazelle v2 also run with
+//! `visibility`, which v2's `gazelle_binary` always includes, first.
+//!
+//! Arguments are read as Gazelle's flag parser reads them: an optional
+//! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,
+//! `-name=value` or `-name value`, booleans needing `=` for a value) up to
+//! the first argument that is not one, then directories. Flags of the core
+//! map to options; flags of reference languages Orion does not have yet are
+//! dropped with their values; any other flag fails the case as Gazelle
+//! fails it. Cases settled by a Gazelle v1 core (`gazelle-v1`,
+//! `aspect-gazelle`) recurse and index everything by default, as v1 does,
+//! and aspect-gazelle's cases format as the buildtools commit it vendors.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use orion_axl::{ExtensionRef, LanguageSpec};
+use orion_core::{Index, Mode, Options, Recursive};
+use starlark_cst::Buildtools;
+
+use crate::engine::{Engine, EngineInput, EngineOutput};
+
+/// Where each Orion language's extension lives, relative to `orion/`: the
+/// module directory, the file and the exported symbol.
+const LANGUAGES: &[(&str, &str, &str, &str)] = &[
+    ("visibility", "extensions/visibility", "visibility.axl", "visibility"),
+    ("test_filegroup", "parity/languages", "test_filegroup.axl", "test_filegroup"),
+    (
+        "test_load_for_packed_rules",
+        "parity/languages",
+        "test_load_for_packed_rules.axl",
+        "test_load_for_packed_rules",
+    ),
+    ("test_same_kind_1", "parity/languages", "test_same_kind.axl", "test_same_kind_1"),
+    ("test_same_kind_2", "parity/languages", "test_same_kind.axl", "test_same_kind_2"),
+];
+
+/// How a flag takes its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arity {
+    /// A boolean: alone it means true; a value needs `=`.
+    Bool,
+    /// A value, after `=` or as the next argument.
+    Value,
+}
+
+/// Flags of reference languages Orion has no extension for yet; the engine
+/// drops them with their values.
+const FOREIGN_FLAGS: &[(&str, Arity)] = &[
+    ("go_prefix", Arity::Value),
+    ("external", Arity::Value),
+    ("go_naming_convention", Arity::Value),
+    ("go_naming_convention_external", Arity::Value),
+    ("go_grpc_compiler", Arity::Value),
+    ("go_proto_compiler", Arity::Value),
+    ("go_repository_mode", Arity::Bool),
+    ("go_repository_module_mode", Arity::Bool),
+    ("proto", Arity::Value),
+    ("proto_group", Arity::Value),
+    ("proto_import_prefix", Arity::Value),
+    ("custom-load", Arity::Value),
+    ("gitignore", Arity::Bool),
+];
+
+/// Flags of the core: Gazelle's `fix`/`update` flags.
+const CORE_FLAGS: &[(&str, Arity)] = &[
+    ("repo_root", Arity::Value),
+    ("index", Arity::Bool),
+    ("strict", Arity::Bool),
+    ("lang", Arity::Value),
+    ("bzlmod", Arity::Bool),
+    ("mode", Arity::Value),
+    ("fix", Arity::Bool),
+    ("r", Arity::Bool),
+    ("patch", Arity::Value),
+    ("print0", Arity::Bool),
+    ("cpuprofile", Arity::Value),
+    ("memprofile", Arity::Value),
+    ("known_import", Arity::Value),
+    ("repo_config", Arity::Value),
+    ("remove_noop_keep_comments", Arity::Bool),
+    ("exclude", Arity::Value),
+    ("build_file_name", Arity::Value),
+];
+
+/// The engine; it caches loaded languages by language set.
+pub struct OrionEngine {
+    orion_dir: PathBuf,
+    loaded: Mutex<BTreeMap<Vec<String>, Arc<Vec<LanguageSpec>>>>,
+}
+
+impl OrionEngine {
+    /// The engine for the `orion/parity` directory `parity_dir`.
+    pub fn new(parity_dir: &Path) -> OrionEngine {
+        OrionEngine {
+            orion_dir: parity_dir.join(".."),
+            loaded: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// The languages Orion has of `names`, in that order, loaded once.
+    fn languages(&self, names: &[String]) -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
+        if let Some(l) = self.loaded.lock().unwrap().get(names) {
+            return Ok(l.clone());
+        }
+        let refs: Vec<ExtensionRef> = names
+            .iter()
+            .filter_map(|n| LANGUAGES.iter().find(|(l, ..)| l == n))
+            .map(|(_, root, file, symbol)| ExtensionRef {
+                module: root.rsplit('/').next().unwrap_or(root).to_owned(),
+                root: self.orion_dir.join(root),
+                file: PathBuf::from(file),
+                symbols: vec![(*symbol).to_owned()],
+            })
+            .collect();
+        let specs = Arc::new(
+            orion_axl::load(&refs)?
+                .languages
+                .into_iter()
+                .map(|l| l.spec)
+                .collect::<Vec<_>>(),
+        );
+        self.loaded
+            .lock()
+            .unwrap()
+            .insert(names.to_vec(), specs.clone());
+        Ok(specs)
+    }
+}
+
+/// Why a case's arguments cannot run.
+#[derive(Debug, PartialEq, Eq)]
+struct ArgError(String);
+
+/// `input`'s arguments as options, for a case rooted at `root`.
+fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
+    let v1 = input.reference != "gazelle-v2";
+    let mut o = Options {
+        work_dir: input.root.to_path_buf(),
+        repo_root: Some(input.root.to_path_buf()),
+        log_prefix: "gazelle: ".to_owned(),
+        jobs: 1,
+        index: if v1 { Index::All } else { Index::Lazy },
+        recursive: if v1 { Recursive::True } else { Recursive::Auto },
+        buildtools: if input.reference == "aspect-gazelle" {
+            Buildtools::AtEaa4d125
+        } else {
+            Buildtools::default()
+        },
+        ..Options::default()
+    };
+    let mut args = input.arguments;
+    if let Some(cmd) = args.first() {
+        match cmd.as_str() {
+            "fix" => {
+                o.fix = true;
+                args = &args[1..];
+            }
+            "update" => args = &args[1..],
+            _ => {}
+        }
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        let Some(flag) = a.strip_prefix("--").or_else(|| a.strip_prefix('-')) else {
+            break;
+        };
+        if flag.is_empty() {
+            break;
+        }
+        i += 1;
+        let (name, inline) = match flag.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_owned())),
+            None => (flag, None),
+        };
+        let arity = CORE_FLAGS
+            .iter()
+            .chain(FOREIGN_FLAGS)
+            .find(|(n, _)| *n == name)
+            .map(|(_, a)| *a)
+            .ok_or_else(|| ArgError(format!("flag provided but not defined: -{name}")))?;
+        let value = match (arity, inline) {
+            (_, Some(v)) => v,
+            (Arity::Bool, None) => "true".to_owned(),
+            (Arity::Value, None) => {
+                let v = args
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| ArgError(format!("flag needs an argument: -{name}")))?;
+                i += 1;
+                v
+            }
+        };
+        let bad = |e: anyhow::Error| ArgError(format!("invalid value {value:?} for flag -{name}: {e}"));
+        let boolean = || match value.as_str() {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
+            "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
+            _ => Err(ArgError(format!(
+                "invalid boolean value {value:?} for -{name}: parse error"
+            ))),
+        };
+        match name {
+            "repo_root" => o.repo_root = Some(input.root.join(&value)),
+            "index" => o.index = Index::parse(&value).map_err(bad)?,
+            "strict" => o.strict = boolean()?,
+            "lang" => o.langs = value.split(',').map(str::to_owned).filter(|s| !s.is_empty()).collect(),
+            "mode" => o.mode = Mode::parse(&value).map_err(bad)?,
+            "fix" => o.fix = o.fix || boolean()?,
+            "r" => o.recursive = Recursive::parse(&value).map_err(bad)?,
+            "patch" => o.patch = Some(PathBuf::from(&value)),
+            "print0" => o.print0 = boolean()?,
+            "remove_noop_keep_comments" => o.remove_noop_keep_comments = boolean()?,
+            "exclude" => o.excludes.push(value),
+            "build_file_name" => o.build_file_names = value.split(',').map(str::to_owned).collect(),
+            _ => {}
+        }
+    }
+    o.dirs = args[i..].to_vec();
+    Ok(o)
+}
+
+impl Engine for OrionEngine {
+    fn name(&self) -> &str {
+        "orion"
+    }
+
+    fn run(&self, input: &EngineInput<'_>) -> EngineOutput {
+        let failure = |message: String| EngineOutput {
+            exit_code: 1,
+            stderr: format!("gazelle: {message}\n"),
+            ..EngineOutput::default()
+        };
+        let options = match options(input) {
+            Ok(o) => o,
+            Err(ArgError(e)) => return failure(format!("{e}\nTry -help for more information.")),
+        };
+        let mut names: Vec<String> = Vec::new();
+        if input.reference == "gazelle-v2" {
+            names.push("visibility".to_owned());
+        }
+        for l in input.languages {
+            if !names.contains(l) {
+                names.push(l.clone());
+            }
+        }
+        let specs = match self.languages(&names) {
+            Ok(s) => s,
+            Err(e) => return failure(format!("{e:#}")),
+        };
+        let out = orion_core::run(&specs, &options);
+        EngineOutput {
+            exit_code: out.exit_code,
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: out.stderr,
+            generated: BTreeMap::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::Oracle;
+
+    fn opts(reference: &str, args: &[&str]) -> Result<Options, ArgError> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let env = BTreeMap::new();
+        options(&EngineInput {
+            root: Path::new("/ws"),
+            arguments: &args,
+            env: &env,
+            languages: &[],
+            reference,
+            reference_skew: None,
+            oracle: Oracle::Tree,
+        })
+    }
+
+    #[test]
+    fn translates_gazelle_arguments() {
+        let o = opts("gazelle-v2", &["fix", "-mode", "diff", "-r=false", "-index", "-go_prefix", "x", "-go_repository_mode", "a", "b"]).unwrap();
+        assert!(o.fix);
+        assert_eq!(o.mode, Mode::Diff);
+        assert_eq!(o.recursive, Recursive::False);
+        assert_eq!(o.index, Index::All);
+        assert_eq!(o.dirs, vec!["a", "b"]);
+        let o = opts("gazelle-v2", &["-lang", "nolang", "-build_file_name=BUILD,BUILD.bazel"]).unwrap();
+        assert_eq!(o.langs, vec!["nolang"]);
+        assert_eq!(o.build_file_names, vec!["BUILD", "BUILD.bazel"]);
+        assert_eq!(o.index, Index::Lazy);
+        assert_eq!(o.recursive, Recursive::Auto);
+    }
+
+    #[test]
+    fn v1_cores_recurse_and_index_everything() {
+        let o = opts("aspect-gazelle", &[]).unwrap();
+        assert_eq!(o.index, Index::All);
+        assert_eq!(o.recursive, Recursive::True);
+        assert_eq!(o.buildtools, Buildtools::AtEaa4d125);
+    }
+
+    #[test]
+    fn unknown_flags_fail_as_gazelle_fails() {
+        assert_eq!(
+            opts("gazelle-v2", &["-nope"]).unwrap_err(),
+            ArgError("flag provided but not defined: -nope".into())
+        );
+        assert!(opts("gazelle-v2", &["-mode"]).is_err());
+        assert!(opts("gazelle-v2", &["-mode=update"]).is_err());
+    }
+}
