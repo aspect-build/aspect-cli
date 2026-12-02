@@ -1285,22 +1285,32 @@ runs over a fixed set of tier-2 repositories:
 - Per repository, the regenerate-repo case and the no-op case, each run on a fresh
   copy by the pinned reference binary and by Orion, cold (empty extraction cache),
   warm (a fresh copy with the cache filled) and, for the no-op case, rerun on the
-  same tree. Orion runs as `aspect configure` runs the pipeline: every core, a persistent
-  cache, the CLI's allocator, with the case's arguments translated as the harness
-  translates them.
+  same tree. Orion runs as `aspect configure` runs the pipeline: the default worker
+  count, a persistent cache, the CLI's allocator, with the case's arguments
+  translated as the harness translates them.
 - Wall time, user and system time, peak RSS and the load average per run, and
   whether the run wrote the expected BUILD files; only identical runs count.
 - `ORION_TIMINGS=1` makes a run report each stage's wall time, each language's
-  callback time per hook and its `ctx.data` conversion time, and the extraction
+  callback time per hook and its `ctx.data` handling time, and the extraction
   cache's counts (`tier2 bench --timings` records it per run).
 
-`orion/parity/perf/results.md` records the first measurement: Orion is slower than
-the references on all five repositories timed, from 0.18x the reference's speed on
-cockroach to 0.94x on a small Go repository, with 2.5 to 54 times its CPU time and,
-on cockroach, about 30 times its memory. Converting the Go language's `ctx.data` into
-and out of every callback is about half of Orion's CPU time on cockroach; fixing it
-means changing how `ctx.data` reaches callbacks (shared, frozen values, or a run-wide
-place for what the root derives), which comes before the goal can be met.
+Every number is from cargo's `profiling` profile, the shipped release settings, with
+mimalloc in secure mode as the CLI ships it.
+
+`orion/parity/perf/results.md` records the measurements. The first found Orion slower
+than the references on all five repositories timed. After the changes it lists, one
+per measured hotspot, Orion is faster than the references in every cell but one
+repository's: bazel-contrib-publish-to-bcr's no-op, about 9 ms behind cold and 3 ms
+warm, where loading the JS extension (about 8 ms of AXL) is most of the gap.
+Cockroach runs in 0.77-0.86 s against 1.54 s. Peak memory is 1.3x to 2.8x the
+references'; secure mode explains 37% to 60% of that gap on the larger repositories
+and all of it on the smallest, and the rest is live data (parsed BUILD files,
+per-directory configuration, generated copies).
+
+How the core uses threads follows from those measurements: a stage of n jobs runs on
+at most n / 16 threads (`pool::threads_for`), the directory listing adds threads as
+its queue grows, and the default worker count is the performance cores. Sources are
+extracted when a callback reads them, so a file no callback reads is never parsed.
 
 ## The agent loop
 
