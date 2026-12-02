@@ -72,6 +72,7 @@ minijinja = "2.12.0"
 
 aspect-telemetry = { path = "../aspect-telemetry" }
 axl-types = { path = "../axl-types" }
+bazel-starlark = { path = "../bazel-starlark" }
 bazel-starlark-profile = { path = "../bazel-starlark-profile" }
 orion-axl = { path = "../orion-axl" }
 orion-core = { path = "../orion-core" }

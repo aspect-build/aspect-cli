@@ -35,3 +35,5 @@ jobs:
           restore-keys: orion-corpus-
       - name: Orion tier 2 (tiny and small repositories)
         run: orion/tier2.sh --size tiny,small --no-holdout
+      - name: aspect configure on tier 2 (tiny and small repositories)
+        run: orion/configure.sh --size tiny,small --no-holdout

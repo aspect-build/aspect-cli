@@ -7,8 +7,13 @@
 //! pipeline with a driver of its own through
 //! `ctx.aspect.orion.run(driver = ...)`.
 //!
+//! A root `# aspect:format_profile` directive pins the formatting profile;
+//! `aspect setup configure` moves a Gazelle target's arguments to root
+//! directives once; languages run in the order their modules are declared.
+//!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
-//! the toy extension of `orion/extensions/example`.
+//! the toy extension of `orion/extensions/example`, and `ext/visibility` the
+//! visibility extension.
 
 mod common;
 
@@ -28,6 +33,17 @@ const EXAMPLE: &[(&str, &str)] = &[
     (
         "ext/example/naming.axl",
         include_str!("../../../orion/extensions/example/naming.axl"),
+    ),
+];
+
+const VISIBILITY: &[(&str, &str)] = &[
+    (
+        "ext/visibility/MODULE.aspect",
+        include_str!("../../../orion/extensions/visibility/MODULE.aspect"),
+    ),
+    (
+        "ext/visibility/visibility.axl",
+        include_str!("../../../orion/extensions/visibility/visibility.axl"),
     ),
 ];
 
@@ -351,4 +367,121 @@ fn a_task_can_run_a_driver_of_its_own() {
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(err.contains("orion: the report stage ran\n"), "{err}");
     assert_eq!(built[0].as_deref(), Some(LIBRARY_BUILD));
+}
+
+/// The run exited 0; its stderr is shown otherwise.
+fn assert_ok(output: &Output) {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_root_format_profile_directive_pins_the_formatting_profile() {
+    // `X = ...` parses with the default profile, buildifier 10.2.0's, and not
+    // with buildtools 2eb4fccefb52's, the one Gazelle v2 vendors, under
+    // which the run reports the file and leaves it alone.
+    let tree = |root: &'static str| {
+        vec![
+            ("MODULE.aspect", ""),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", root),
+            ("pkg/BUILD.bazel", "X = ...\n"),
+        ]
+    };
+    let syntax_error = "pkg/BUILD.bazel:1:7: syntax error near .";
+    let output = run(&tree(""), &["configure", "--mode=diff"]);
+    assert_ok(&output);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(syntax_error));
+    let output = run(
+        &tree("# aspect:format_profile buildtools_2eb4fccefb52\n"),
+        &["configure", "--mode=diff"],
+    );
+    assert_ok(&output);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains(syntax_error), "{err}");
+    assert_exit_1_with(
+        &run(
+            &tree("# aspect:format_profile nope\n"),
+            &["configure", "--mode=diff"],
+        ),
+        &["format_profile \"nope\" is not a builtin formatting profile"],
+    );
+}
+
+const GAZELLE_BUILD: &str = r#"gazelle_binary(
+    name = "bin",
+    languages = ["@gazelle//language/bazel/visibility"],
+)
+
+gazelle(
+    name = "gazelle",
+    args = ["-exclude=gen"],
+    command = "fix",
+    gazelle = ":bin",
+)
+"#;
+
+#[test]
+fn setup_configure_moves_gazelle_arguments_to_root_directives() {
+    let mut files = vec![
+        (
+            "MODULE.aspect",
+            "axl_local_dep(name = \"orion_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+        ),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", GAZELLE_BUILD),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "configure", "//:gazelle"],
+        &["BUILD.bazel"],
+    );
+    assert_ok(&output);
+    assert_eq!(
+        read[0].as_deref(),
+        Some(format!("# aspect:exclude gen\n\n{GAZELLE_BUILD}").as_str())
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(out.contains("Run `aspect configure --fix`"), "{out}");
+}
+
+#[test]
+fn setup_configure_writes_nothing_for_languages_no_module_declares() {
+    let (output, read) = run_reading(
+        &[
+            ("MODULE.aspect", ""),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", GAZELLE_BUILD),
+        ],
+        &["setup", "configure", "//:gazelle"],
+        &["BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("//:gazelle runs visibility, which no module declares"),
+        "{out}"
+    );
+    assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
+}
+
+#[test]
+fn languages_run_in_the_order_their_modules_are_declared() {
+    let mut files = vec![(
+        "MODULE.aspect",
+        "axl_local_dep(name = \"z_example\", path = \"ext/example\", auto_use_tasks = True)\naxl_local_dep(name = \"a_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+    )];
+    files.extend_from_slice(EXAMPLE);
+    files.extend_from_slice(VISIBILITY);
+    assert_exit_1_with(
+        &run(&files, &["configure", "--lang=nope"]),
+        &["(configured: example, visibility)"],
+    );
 }

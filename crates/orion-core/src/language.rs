@@ -177,14 +177,19 @@ impl Languages {
     }
 
     /// Every directive a reader knows, and whether `# gazelle:` may spell
-    /// it: the core's and the walk's, all of which Gazelle defines, and the
-    /// languages'. A directive several languages declare may use
+    /// it: the core's and the walk's, which Gazelle defines but for
+    /// [`crate::config::ORION_CORE_DIRECTIVES`], and the languages'. A directive several languages declare may use
     /// `# gazelle:` when one of them allows it.
     pub fn known_directives(&self) -> BTreeMap<String, bool> {
         let mut known: BTreeMap<String, bool> = crate::config::CORE_DIRECTIVES
             .iter()
             .chain(crate::walk::WALK_DIRECTIVES)
             .map(|s| (s.to_string(), true))
+            .chain(
+                crate::config::ORION_CORE_DIRECTIVES
+                    .iter()
+                    .map(|s| (s.to_string(), false)),
+            )
             .collect();
         for l in &self.langs {
             for (name, spec) in &l.spec.directives {

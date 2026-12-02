@@ -128,6 +128,41 @@ Rules:
   prefixes, they apply in file order, as in Gazelle. An opt-in fix later rewrites a
   repo's `# gazelle:` directives to `# aspect:` once it no longer runs Gazelle.
 
+**Inputs a repository declares.** A run reads its configuration from the repository,
+so `aspect configure` on a checkout needs no input a Bazel build would supply:
+
+- Bzlmod (Gazelle's `-bzlmod`) is on when the root has a `MODULE.bazel`, Bazel 8's
+  default; languages read it as `ctx.bzlmod`.
+- The repository configuration (Gazelle's `-repo_config`, `ctx.repos`) is, under
+  Bzlmod, what bazel-gazelle's `go_deps` extension would write, rebuilt from the
+  `go_deps` calls of `MODULE.bazel` and its `include()`s and the `go.mod` and
+  `go.work` files they name (`orion_core::go_deps`); without a `MODULE.bazel`, the
+  WORKSPACE file. Its files join the watch session's setup inputs.
+- Languages run in module order: the root module's `use_orion_language` lines, then
+  each `axl_local_dep` or `axl_archive_dep` in declaration order.
+- `Options::bzlmod` and `Options::repo_config` override both; the parity harness sets
+  them to Gazelle's defaults (no Bzlmod without `-bzlmod`, the WORKSPACE file without
+  `-repo_config`), and writes the `-repo_config` its reference reads with the same
+  `orion_core::go_deps`.
+
+**Gazelle rule arguments.** Orion reads directives, never a `gazelle` rule's
+attributes. A repository moves them once with `aspect setup configure <target>`
+(`orion_core::gazelle`): it reads the target's rule as the harness does (a `gazelle`
+or `gazelle_test` rule, an `aspect_gazelle` macro, a local `alias`), builds its
+arguments as bazel-gazelle's runner does, and writes the root `# aspect:` directive
+each language or walk flag sets (`-go_prefix` and `prefix` become `go_prefix`,
+`-build_tags` `build_tags`, `-exclude` `exclude`, and so on, from the one flag table
+`orion_core::gazelle::FLAGS` the harness also translates with), then prints the
+`aspect configure` flags that stay on the command line (`--fix` for a `fix`
+command, `--index`, `--recursive`, `--strict`, directories). It writes nothing when
+an argument has no equivalent (`-repo_root`, `-known_import`, environment other
+than `ENABLE_LANGUAGES`, ...) or when the languages the rule runs are not all
+declared in its order. A separate setup task, rather than a flag of `aspect
+configure`, keeps every flag of the run meaningful on its own. A flag directive is
+the root value of the same directive, except that it is not in `ctx.directives`;
+the Go language reads its naming-convention and compiler flags only where no
+directive sets them, which at the root makes the two the same.
+
 ## Rust core
 
 ### Where Rust ends and AXL begins
@@ -444,6 +479,7 @@ with buildifier should mostly mean generating a new profile.
 | User | Profile |
 | --- | --- |
 | `aspect configure` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
+| `aspect configure` on a repository whose root BUILD file says `# aspect:format_profile <name>` | that builtin profile, such as `buildtools_2eb4fccefb52` to keep Gazelle v2's formatting; the Orion-only directive is read from the root BUILD file before anything is parsed (`orion_core::config::pinned_profile`), is an error elsewhere, and an unknown name fails the run |
 | Orion parity cases | the reference's pinned commit: `buildtools_2eb4fccefb52` for Gazelle v2, `buildtools_eaa4d125b423` for aspect-gazelle |
 | The native AXL formatter | `axl`: `DEFAULT`'s generic Starlark formatting, every file the `default` type, no BUILD-file rewrites |
 | Rust callers that name no profile | `buildtools_2eb4fccefb52`, the functions without `_with` |
@@ -767,10 +803,13 @@ when it changes.
 - Runs in every configured directory, a directory after its parent.
 - Reads: `ctx.rel`, `ctx.config` (typed directive values, inherited),
   `ctx.directives` (this directory's directives the language declares, each with
-  `.key` and `.value`, in file order), `ctx.build_file` (read-only, or `None`),
+  `.key` and `.value`, in file order), `ctx.bzlmod` (whether the repository builds
+  with Bzlmod: Gazelle's `-bzlmod`, by default whether the root has a
+  `MODULE.bazel`), `ctx.build_file` (read-only, or `None`),
   `ctx.should_fix` (whether destructive fixes are allowed), `ctx.repos` (the
-  repository rules of the repository configuration: Gazelle's `-repo_config` file, else
-  the WORKSPACE file, with its `# gazelle:repository` directives and the repositories
+  repository rules of the repository configuration: Gazelle's `-repo_config` file,
+  under Bzlmod by default the `go_deps` configuration rebuilt from `MODULE.bazel`,
+  else the WORKSPACE file, with its `# gazelle:repository` directives and the repositories
   of the macros its `# gazelle:repository_macro` directives name, as `orion.Rule`s),
   `ctx.build_file_names` (the names
   a BUILD file may have in the directory, the first naming new ones), `ctx.index`
@@ -1016,9 +1055,10 @@ command-line flags of their own; the parity harness turns a reference language's
 flags that set a directive's root value, such as Gazelle's `-proto`, into that root
 value (`Options::flag_directives`), which `ctx.config` sees but `ctx.directives` does
 not. Go's flags that no Gazelle directive matches (`-go_prefix`, `-external`,
-`-go_repository_mode`, `-go_repository_module_mode`, and the core's `-bzlmod`) set
-Orion-only directives of the same name, and its repeatable `-go_proto_compiler` and
-`-go_grpc_compiler` join into `go_proto_compilers` and `go_grpc_compilers`.
+`-go_repository_mode` and `-go_repository_module_mode`) set Orion-only directives of
+the same name, and its repeatable `-go_proto_compiler` and `-go_grpc_compiler` join
+into `go_proto_compilers` and `go_grpc_compilers`; the table is
+`orion_core::gazelle::FLAGS`. The core's `-bzlmod` is `ctx.bzlmod`.
 
 **`find(ctx, lang, imp)`**
 
@@ -1262,8 +1302,23 @@ baseline's path (`orion/parity/baselines/<case id>.patch`) per case, and prints 
 restore rate per repo and mutation. The one input the repo cannot supply by itself is
 what Bazel computes from it: under Bzlmod, bazel-gazelle's runner passes `-bzlmod` and
 `-repo_config` naming the configuration the `go_deps` extension writes from `go.mod`.
-The harness writes the same `# gazelle:repository` directives from the `go.mod` or
-`go.work` that `MODULE.bazel` names, beside each case's tree.
+The harness writes the same `# gazelle:repository` directives beside each case's tree
+with `orion_core::go_deps`, the code `aspect configure` derives them with.
+
+**The `aspect configure` task itself.** The engine runs Orion with what the harness
+translates from the reference's invocation; `orion-parity tier2 configure`
+(`orion/configure.sh`) holds the CLI to the same expectations with only what a
+user supplies. In a copy of each repository's no-op tree it declares the languages
+in `MODULE.aspect` (module dependencies on `orion/extensions/<lang>`, in the
+generator's order), runs `aspect setup configure` on the CI target, then
+`aspect configure --mode=diff` with the flags setup printed. The diff must be empty;
+otherwise the root BUILD file pins the reference's buildtools profile and the run
+goes again. A repository whose no-op expectation is a baseline patch must instead
+leave each BUILD file as the baseline has it or as checked in: the reference binary
+has every language Orion ports and Gazelle v2, the repository's own may not (cockroach's
+binary has no `gazelle_cc`, whose load fixer adds the baseline's `cc_library`
+load). At the pinned commits every repository passes with the default profile:
+46 with no diff, and cockroach, gascity and cpp_formatting with their baselines.
 
 **Tier 3: differential fuzzing.**
 
@@ -1414,7 +1469,10 @@ Workflows runners, skip the `orion` head branch:
   baseline patch. The `orion` PR job runs the tiny and small repos that are not held
   out (`orion/tier2.sh --size tiny,small --no-holdout`), with the repo cache in the
   GitHub Actions cache keyed on `repos.json`; results go to
-  `orion/parity/tier2/scoreboard.json` under the same ratchet as tier 1.
+  `orion/parity/tier2/scoreboard.json` under the same ratchet as tier 1. It then runs
+  the `aspect configure` task itself on the same repositories
+  (`orion/configure.sh --size tiny,small --no-holdout`), which the nightly runs on
+  every repository.
 - **Before merging to `main`:**
   - restore full CI: remove the `head_ref != 'orion'` conditions from `ci.yaml` and the
     Buildkite pipeline;

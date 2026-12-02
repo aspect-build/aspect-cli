@@ -12,14 +12,19 @@
 //!   loads; [`label`] reads and writes labels.
 //! - [`language`] holds the run's languages and their kinds; [`index`]
 //!   stores and looks up the rules resolution finds; [`pool`] runs callbacks
-//!   on worker threads; [`repos`] reads the repository configuration;
+//!   on worker threads; [`repos`] reads the repository configuration,
+//!   which [`go_deps`] rebuilds under Bzlmod;
 //!   [`diff`] prints unified diffs.
+//! - [`gazelle`] reads what a repository's Gazelle target runs and migrates
+//!   its arguments to directives.
 //! - [`watch`] runs the pipeline again after each batch of file changes,
 //!   redoing only what the changes reach.
 
 pub mod config;
 pub mod diff;
 pub mod directive;
+pub mod gazelle;
+pub mod go_deps;
 pub mod index;
 pub mod label;
 pub mod language;

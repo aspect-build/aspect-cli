@@ -279,6 +279,10 @@ impl DiskStore {
     /// by atomic renames — its marker, its symlink, its unpacked tree — and is
     /// left alone when it is already current, so one process never removes a
     /// dep that another is loading from.
+    ///
+    /// Returns the name and root of each dep whose tasks are used: the
+    /// builtins, then `store`'s deps in declaration order, which is the order
+    /// their Orion languages run in.
     pub async fn expand_store(
         &self,
         store: &Mod,
@@ -446,7 +450,6 @@ impl DiskStore {
             }
         }
 
-        module_roots.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(module_roots)
     }
 }
@@ -573,7 +576,7 @@ mod tests {
         let url = serve(archive, 1).await;
 
         let mut root = root_mod(&dir);
-        root.deps.insert(Dep::Remote(AxlArchiveDep {
+        root.add_dep(Dep::Remote(AxlArchiveDep {
             urls: vec![url],
             integrity: Some(integrity),
             dev: false,
@@ -601,7 +604,7 @@ mod tests {
         let url = serve(archive, 1).await;
 
         let mut root = root_mod(&dir);
-        root.deps.insert(Dep::Remote(AxlArchiveDep {
+        root.add_dep(Dep::Remote(AxlArchiveDep {
             urls: vec![url],
             integrity: None,
             dev: false,

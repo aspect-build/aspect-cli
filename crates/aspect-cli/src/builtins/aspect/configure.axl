@@ -1,5 +1,9 @@
 """`aspect configure`: generate and update BUILD files with Orion's language extensions.
 
+`aspect setup configure` moves a repository's Gazelle target to it once: the
+arguments its rule passes become `# aspect:` directives in the root BUILD file
+(`ctx.aspect.orion.setup`).
+
 With `--watch` the task keeps an Orion watch session (`ctx.aspect.orion.watch`)
 and runs a cycle per settled batch of file changes from the workspace watcher
 (`private/lib/watch.axl`); each cycle redoes only what the changes reach and
@@ -88,9 +92,44 @@ def _watch(ctx: TaskContext) -> int | TaskConclusion:
             last = c
     return 0
 
+def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
+    err, r = catch(ctx.aspect.orion.setup, target = ctx.args.target[0])
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    for note in r.notes:
+        print("NOTE: " + note)
+    if r.problems:
+        for p in r.problems:
+            print("ERROR: " + p)
+        return TaskConclusion(exit_code = 1, message = "Nothing was written; fix the above and run it again.")
+    if r.written:
+        print("Wrote to %s:\n%s" % (r.written, "\n".join(["# aspect:" + d for d in r.directives])))
+    elif r.directives:
+        print("The root BUILD file has every directive already.")
+    command = " ".join(["aspect configure"] + r.flags)
+    print("Run `%s`, or `%s --mode=diff` to check." % (command, command))
+    return 0
+
+configure_setup = task(
+    group = ["setup"],
+    kind = "configure",
+    summary = "Move a Gazelle target's arguments to directives for aspect configure",
+    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file, since `aspect configure` reads directives, not rule arguments. It then prints the `aspect configure` command that replaces the rest, such as `--fix` for a `fix` command.
+
+It writes nothing and exits 1 when an argument has no equivalent, or when the languages the target runs (its `gazelle_binary`'s, or its `aspect_gazelle` languages) are not all declared with `use_orion_language`, in the same order. Running it again writes only what is missing.""",
+    implementation = _setup_impl,
+    args = {
+        "target": args.positional(
+            minimum = 1,
+            maximum = 1,
+            description = "The Gazelle target CI runs, as an absolute label, such as //:gazelle.",
+        ),
+    },
+)
+
 configure = task(
     summary = "Generate and update BUILD files with Orion",
-    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files.
+    description = """Generate and update BUILD files from source code, with language extensions written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_orion_language("<file>.axl", "<language>")`; they run in the order the modules are declared. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup configure` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default.
 
 With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, and, with `--strict`, when one reports an error; a failed run writes nothing.
 

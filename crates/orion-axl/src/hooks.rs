@@ -92,6 +92,8 @@ pub struct ConfigureRequest {
     /// The repository rules of the run's repository configuration,
     /// `ctx.repos`.
     pub repos: Arc<Vec<Arc<RuleView>>>,
+    /// Whether the repository builds with Bzlmod, `ctx.bzlmod`.
+    pub bzlmod: bool,
     /// The file names a BUILD file may have in this directory, the first
     /// naming new files, `ctx.build_file_names`.
     pub build_file_names: Vec<String>,
@@ -224,6 +226,7 @@ pub struct ConfigureContext<'v> {
     #[trace(static)]
     #[allocative(skip)]
     repos: Arc<Vec<Arc<RuleView>>>,
+    bzlmod: bool,
     build_file_names: Value<'v>,
     index: Value<'v>,
     repo_root: Value<'v>,
@@ -250,6 +253,7 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
                         .collect::<Vec<_>>(),
                 ),
             ),
+            "bzlmod" => Some(Value::new_bool(self.bzlmod)),
             "build_file_names" => Some(self.build_file_names),
             "index" => Some(self.index),
             "repo_root" => Some(self.repo_root),
@@ -266,6 +270,7 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
             "build_file",
             "should_fix",
             "repos",
+            "bzlmod",
             "build_file_names",
             "index",
             "repo_root",
@@ -850,6 +855,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             build_file: alloc_build_file(heap, &request.build_file),
             should_fix: request.should_fix,
             repos: request.repos.clone(),
+            bzlmod: request.bzlmod,
             build_file_names: heap.alloc(
                 request
                     .build_file_names

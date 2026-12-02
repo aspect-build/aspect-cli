@@ -37,6 +37,12 @@
 //! checked-in files or a baseline patch. [`run`] then scores any engine against
 //! that expectation; [`case`] holds the steps they share.
 //!
+//! # The `aspect configure` task
+//!
+//! [`configure`] runs the CLI's `aspect configure` on each repository's no-op
+//! tree as a user would, after the one-time setup a user does, and holds it
+//! to the same expectation.
+//!
 //! # Performance
 //!
 //! [`bench`] times Orion against the pinned reference on the regenerate-repo
@@ -46,6 +52,7 @@ pub mod bench;
 pub mod case;
 pub mod cases;
 pub mod cli;
+pub mod configure;
 pub mod fetch;
 pub mod inputs;
 pub mod invocation;

@@ -1126,3 +1126,110 @@ fn a_driver_of_its_own_composes_the_stages_and_adds_its_own() {
     );
     assert!(broken.stderr.contains("nope"), "{}", broken.stderr);
 }
+
+/// A language that generates, at the root, an `info` rule holding
+/// `ctx.bzlmod` and the names and import paths of `ctx.repos`.
+const REPOS_LANGUAGE: &str = r#"load("@orion//orion.axl", "orion")
+
+def _configure(ctx):
+    if ctx.rel == "":
+        ctx.data["bzlmod"] = ctx.bzlmod
+        ctx.data["repos"] = ["%s %s" % (r.name, r.attr("importpath")) for r in ctx.repos]
+
+def _generate(ctx):
+    if ctx.rel == "":
+        ctx.targets.add("info", "info", attrs = {"bzlmod": ctx.data["bzlmod"], "repos": ctx.data["repos"]})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "info", mergeable = ["bzlmod", "repos"])],
+    configure = _configure,
+    generate = _generate,
+)
+"#;
+
+#[test]
+fn bzlmod_and_the_repositories_come_from_the_module_or_workspace_files() {
+    let (_dir, specs) = inline_language(REPOS_LANGUAGE);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            (
+                "MODULE.bazel",
+                "go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\ngo_deps.from_file(go_mod = \"//:go.mod\")\n",
+            ),
+            (
+                "go.mod",
+                "module example.com/m\n\nrequire github.com/a/b v1.0.0\n",
+            ),
+            (
+                "WORKSPACE",
+                "go_repository(name = \"w\", importpath = \"example.com/w\")\n",
+            ),
+        ],
+    );
+    let info = |opts: &Options| {
+        let out = run(&specs, opts);
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        let build = std::fs::read_to_string(root.join("BUILD.bazel")).unwrap();
+        std::fs::remove_file(root.join("BUILD.bazel")).unwrap();
+        build
+    };
+    let build = info(&options(&root));
+    assert!(build.contains("bzlmod = True"), "{build}");
+    assert!(
+        build.contains("repos = [\"com_github_a_b github.com/a/b\"]"),
+        "{build}"
+    );
+    let build = info(&Options {
+        bzlmod: Some(false),
+        ..options(&root)
+    });
+    assert!(build.contains("bzlmod = False"), "{build}");
+    assert!(build.contains("repos = [\"w example.com/w\"]"), "{build}");
+    std::fs::remove_file(root.join("MODULE.bazel")).unwrap();
+    let build = info(&options(&root));
+    assert!(build.contains("bzlmod = False"), "{build}");
+    assert!(build.contains("repos = [\"w example.com/w\"]"), "{build}");
+}
+
+#[test]
+fn format_profile_is_read_from_the_root_build_file_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", ""),
+            (
+                "a/BUILD.bazel",
+                "# aspect:format_profile buildtools_2eb4fccefb52\n",
+            ),
+        ],
+    );
+    let out = run(&[], &options(&root));
+    assert!(
+        out.stderr.contains(
+            "a: the format_profile directive formats the whole repository; set it in the root BUILD file"
+        ),
+        "{}",
+        out.stderr
+    );
+    write_tree(
+        &root,
+        &[(
+            "BUILD.bazel",
+            "# gazelle:format_profile buildtools_2eb4fccefb52\n",
+        )],
+    );
+    let out = run(&[], &options(&root));
+    assert!(
+        out.stderr.contains("format_profile") && out.stderr.contains("# aspect:"),
+        "{}",
+        out.stderr
+    );
+}

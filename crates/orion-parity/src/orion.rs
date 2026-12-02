@@ -23,10 +23,13 @@
 //! `-name=value` or `-name value`, booleans needing `=` for a value) up to
 //! the first argument that is not one, then directories. Flags of the core
 //! map to options; a language's flag that sets the root value of a
-//! directive (`-proto`, `-go_prefix`; see [`LANGUAGE_FLAGS`]) becomes a flag
-//! directive, and `-bzlmod` also does; flags of reference languages Orion
-//! does not have yet are dropped with their values; any other flag fails
-//! the case as Gazelle fails it.
+//! directive (`-proto`, `-go_prefix`; see [`orion_core::gazelle::FLAGS`])
+//! becomes a flag directive; flags of reference languages Orion does not have yet are
+//! dropped with their values; any other flag fails the case as Gazelle fails
+//! it. Where Orion derives a setting from the repository and Gazelle has a
+//! default instead, the case gets Gazelle's: Bzlmod only with `-bzlmod` (or
+//! for aspect-gazelle, whose runner always passes it), and the WORKSPACE file
+//! as the repository configuration without `-repo_config`.
 //!
 //! A `generated_rules` case runs [`orion_core::run::generate_rules`], which
 //! renders each `BUILD.want` directory's generated rules alone, as
@@ -47,6 +50,7 @@ use std::sync::{Arc, Mutex};
 
 use bazel_starlark::{Buildtools, IntoProfile};
 use orion_axl::ExtensionRef;
+use orion_core::gazelle::{self, Arity, Flag};
 use orion_core::{Index, Loaded, Mode, Options, Recursive};
 
 use crate::corpus::Oracle;
@@ -92,97 +96,6 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
         "test_same_kind.axl",
         "test_same_kind_2",
     ),
-];
-
-/// How a flag takes its value.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Arity {
-    /// A boolean: alone it means true; a value needs `=`.
-    Bool,
-    /// A value, after `=` or as the next argument.
-    Value,
-}
-
-/// Flags of reference languages Orion has no extension for yet; the engine
-/// drops them with their values.
-const FOREIGN_FLAGS: &[(&str, Arity)] =
-    &[("custom-load", Arity::Value), ("gitignore", Arity::Bool)];
-
-/// Flags of reference languages that set the root value of a directive, for
-/// the languages that declare it: the flag, how it takes its value, the
-/// directive, and for a flag that may repeat, what joins its values into
-/// the directive's one value. Most set the directive of the same name; Go's
-/// `-go_proto_compiler` and `-go_grpc_compiler` repeat into the
-/// comma-separated `go_proto_compilers` and `go_grpc_compilers`.
-const LANGUAGE_FLAGS: &[(&str, Arity, &str, Option<&str>)] = &[
-    ("proto", Arity::Value, "proto", None),
-    ("proto_group", Arity::Value, "proto_group", None),
-    (
-        "proto_import_prefix",
-        Arity::Value,
-        "proto_import_prefix",
-        None,
-    ),
-    ("build_tags", Arity::Value, "build_tags", None),
-    ("go_prefix", Arity::Value, "go_prefix", None),
-    ("external", Arity::Value, "external", None),
-    (
-        "go_naming_convention",
-        Arity::Value,
-        "go_naming_convention",
-        None,
-    ),
-    (
-        "go_naming_convention_external",
-        Arity::Value,
-        "go_naming_convention_external",
-        None,
-    ),
-    (
-        "go_proto_compiler",
-        Arity::Value,
-        "go_proto_compilers",
-        Some(","),
-    ),
-    (
-        "go_grpc_compiler",
-        Arity::Value,
-        "go_grpc_compilers",
-        Some(","),
-    ),
-    (
-        "go_repository_mode",
-        Arity::Bool,
-        "go_repository_mode",
-        None,
-    ),
-    (
-        "go_repository_module_mode",
-        Arity::Bool,
-        "go_repository_module_mode",
-        None,
-    ),
-];
-
-/// Flags of the core: Gazelle's `fix`/`update` flags.
-const CORE_FLAGS: &[(&str, Arity)] = &[
-    ("repo_root", Arity::Value),
-    ("index", Arity::Bool),
-    ("strict", Arity::Bool),
-    ("lang", Arity::Value),
-    ("bzlmod", Arity::Bool),
-    ("mode", Arity::Value),
-    ("fix", Arity::Bool),
-    ("r", Arity::Bool),
-    ("patch", Arity::Value),
-    ("print0", Arity::Bool),
-    ("cpuprofile", Arity::Value),
-    ("memprofile", Arity::Value),
-    ("known_import", Arity::Value),
-    ("repo_config", Arity::Value),
-    ("remove_noop_keep_comments", Arity::Bool),
-    ("exclude", Arity::Value),
-    ("build_file_name", Arity::Value),
 ];
 
 /// The engine; it caches loaded languages by language set.
@@ -388,12 +301,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             Some((n, v)) => (n, Some(v.to_owned())),
             None => (flag, None),
         };
-        let arity = CORE_FLAGS
-            .iter()
-            .chain(FOREIGN_FLAGS)
-            .find(|(n, _)| *n == name)
-            .map(|(_, a)| *a)
-            .or_else(|| LANGUAGE_FLAGS.iter().find(|f| f.0 == name).map(|f| f.1))
+        let (arity, kind) = gazelle::flag(name)
             .ok_or_else(|| ArgError(format!("flag provided but not defined: -{name}")))?;
         let value = match (arity, inline) {
             (_, Some(v)) => v,
@@ -409,12 +317,12 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         };
         let bad =
             |e: anyhow::Error| ArgError(format!("invalid value {value:?} for flag -{name}: {e}"));
-        let boolean = || match value.as_str() {
-            "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
-            "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
-            _ => Err(ArgError(format!(
-                "invalid boolean value {value:?} for -{name}: parse error"
-            ))),
+        let boolean = || {
+            gazelle::parse_bool(&value).ok_or_else(|| {
+                ArgError(format!(
+                    "invalid boolean value {value:?} for -{name}: parse error"
+                ))
+            })
         };
         match name {
             "repo_root" => o.repo_root = Some(input.root.join(&value)),
@@ -436,15 +344,10 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             "exclude" => o.excludes.push(value),
             "build_file_name" => o.build_file_names = value.split(',').map(str::to_owned).collect(),
             "repo_config" => o.repo_config = Some(input.root.join(&value)),
-            "bzlmod" => {
-                boolean()?;
-                o.flag_directives.push(("bzlmod".to_owned(), value));
-            }
+            "bzlmod" => o.bzlmod = Some(boolean()?),
             _ => {
-                if let Some((_, arity, directive, join)) =
-                    LANGUAGE_FLAGS.iter().find(|f| f.0 == name)
-                {
-                    if *arity == Arity::Bool {
+                if let Flag::Directive { directive, join } = kind {
+                    if arity == Arity::Bool {
                         boolean()?;
                     }
                     let existing = join.and_then(|sep| {
@@ -458,13 +361,24 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
                             e.1.push_str(sep);
                             e.1.push_str(&value);
                         }
-                        None => o.flag_directives.push(((*directive).to_owned(), value)),
+                        None => o.flag_directives.push((directive.to_owned(), value)),
                     }
                 }
             }
         }
     }
     o.dirs = args[i..].to_vec();
+    // Gazelle's defaults, where Orion would derive them from the repository:
+    // no Bzlmod (aspect-gazelle's runner always passes `-bzlmod`), and the
+    // WORKSPACE file as the repository configuration.
+    o.bzlmod = Some(o.bzlmod.unwrap_or(input.reference == "aspect-gazelle"));
+    if o.repo_config.is_none() {
+        let root = o
+            .repo_root
+            .clone()
+            .unwrap_or_else(|| input.root.to_path_buf());
+        o.repo_config = Some(orion_core::config::workspace_file(&root));
+    }
     Ok(o)
 }
 
@@ -660,11 +574,14 @@ mod tests {
             o.flag_directives,
             vec![
                 ("go_proto_compilers".into(), "//a,//b".into()),
-                ("bzlmod".into(), "true".into()),
                 ("go_repository_mode".into(), "true".into()),
             ]
         );
+        assert_eq!(o.bzlmod, Some(true));
         assert_eq!(o.repo_config, Some(PathBuf::from("/ws/c")));
+        let o = opts("gazelle-v2", &[]).unwrap();
+        assert_eq!(o.bzlmod, Some(false));
+        assert_eq!(o.repo_config, Some(PathBuf::from("/ws/WORKSPACE")));
     }
 
     #[test]
@@ -673,6 +590,7 @@ mod tests {
         assert_eq!(o.index, Index::All);
         assert_eq!(o.recursive, Recursive::True);
         assert_eq!(o.profile.name, "buildtools_eaa4d125b423");
+        assert_eq!(o.bzlmod, Some(true));
     }
 
     #[test]

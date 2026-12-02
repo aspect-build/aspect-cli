@@ -40,7 +40,7 @@ def _new_config(ctx: orion.ConfigureContext) -> dict[str, typing.Any]:
         "cxxopts": [],
         "clinkopts": [],
         "index": ctx.index,
-        "bzlmod": c.bzlmod,
+        "bzlmod": ctx.bzlmod,
         "root_name": paths.base(ctx.repo_root),
         "root_parent_name": paths.base(paths.dir(ctx.repo_root)),
         "proto_mode": c.proto or "default",

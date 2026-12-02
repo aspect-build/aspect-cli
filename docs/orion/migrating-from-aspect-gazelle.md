@@ -477,6 +477,42 @@ no JS-specific code for that.
 
 ## Part 2: repositories
 
+### Steps for a Gazelle repository
+
+Starting from a clean tree where the repository's own Gazelle check passes:
+
+1. **Declare the languages** your Gazelle binary runs, in its order, in the root
+   `MODULE.aspect` (see [Declare the languages](#declare-the-languages)). For
+   `gazelle_binary(languages = DEFAULT_LANGUAGES)` that is visibility, proto and
+   Go:
+
+   ```python
+   axl_local_dep(name = "orion_visibility", path = "<aspect-cli>/orion/extensions/visibility", auto_use_tasks = True)
+   axl_local_dep(name = "orion_proto", path = "<aspect-cli>/orion/extensions/proto", auto_use_tasks = True)
+   axl_local_dep(name = "orion_go", path = "<aspect-cli>/orion/extensions/go", auto_use_tasks = True)
+   ```
+
+2. **Move the Gazelle target's arguments** to directives, once:
+
+   ```sh
+   aspect setup configure //:gazelle
+   ```
+
+   Name the target your CI runs. It reads the rule (`gazelle`, `gazelle_test` or
+   `aspect_gazelle`) and writes the `# aspect:` directives that replace what the
+   rule passes Gazelle (see [Gazelle rule arguments](#gazelle-rule-arguments))
+   into the root BUILD file, then prints the `aspect configure` command to use,
+   such as `aspect configure --fix` for a rule whose `command` is `fix`. It
+   writes nothing and exits 1 when a language the rule runs is not declared, is
+   declared out of order, or when an argument has no equivalent.
+
+3. **Check**: run the printed command with `--mode=diff` (see [Verify](#verify)).
+   Bzlmod and the Go repositories come from `MODULE.bazel` with no further step
+   (see [What `aspect configure` derives](#what-aspect-configure-derives)).
+
+4. **Commit** `MODULE.aspect` and the root BUILD file, and replace the Gazelle
+   check in CI with the printed command plus `--mode=diff`.
+
 ### Declare the languages
 
 A repository runs the languages of its root `MODULE.aspect` and of every AXL module
@@ -485,16 +521,86 @@ the CLI loads:
 ```python
 # MODULE.aspect at the repository root
 use_orion_language("tools/orion/jest.axl", "jest")
-axl_local_dep(name = "orion_go", path = "third_party/orion/go")
+axl_local_dep(name = "orion_go", path = "third_party/orion/go", auto_use_tasks = True)
 ```
 
 - Your own extensions: one `use_orion_language` line per file.
 - A language that lives in another module (Go, proto, Python, JS and the rest, which
   are AXL modules under `orion/extensions/` of the Aspect CLI repository until they
-  move to their rulesets): an AXL module dependency, whose own `MODULE.aspect` declares its
-  languages. `axl_local_dep` is exercised by the CLI's tests; remote module
-  dependencies (`axl_archive_dep`) are **untested** for Orion languages.
+  move to their rulesets): an AXL module dependency with `auto_use_tasks = True`,
+  whose own `MODULE.aspect` declares its languages. `axl_local_dep` is exercised by
+  the CLI's tests; remote module dependencies (`axl_archive_dep`) are **untested**
+  for Orion languages.
+- Languages run in declaration order: the root module's own, then each module
+  dependency's, in the order `MODULE.aspect` declares them. Declare them in your
+  Gazelle binary's order, which matters where one language reads another's rules:
+  proto before Go, C++, JS and Python.
 - `--lang` restricts a run to named languages and fails on a name no module declares.
+- A language whose Gazelle binary you do not run still affects files it never
+  generates rules for: Gazelle's load fixer adds the `load` of any of its kinds a
+  BUILD file uses unloaded. Declare only the languages your binary has.
+
+### What `aspect configure` derives
+
+What a Bazel build hands Gazelle through `bazel run //:gazelle`, `aspect configure`
+reads from the files that produce it:
+
+- **Bzlmod** (Gazelle's `-bzlmod`): on when the repository root has a
+  `MODULE.bazel`, as with Bazel 8's defaults. Languages read it as `ctx.bzlmod`.
+- **The Go repositories** (Gazelle's `-repo_config`): under Bzlmod, the
+  configuration bazel-gazelle's `go_deps` extension writes, rebuilt from the
+  `go_deps` declarations of `MODULE.bazel` and the files it `include()`s: every
+  module the `go.mod` of `go_deps.from_file(go_mod = ...)` or the modules of
+  `go_deps.from_file(go_work = ...)` require, every `go_deps.module(...)`, named
+  as `go_deps` names them, with the `go_naming_convention` of a
+  `go_deps.gazelle_override`. The Go modules rules_go, bazel-gazelle and
+  grpc-gateway provide as Bazel modules are named by the root module's
+  `bazel_dep` on them. Without a `MODULE.bazel`, the WORKSPACE file, with its
+  `# gazelle:repository` and `# gazelle:repository_macro` directives.
+
+`update-repos` stays out of scope: `go_deps` in `MODULE.bazel` remains how external
+Go modules are declared.
+
+### Gazelle rule arguments
+
+`aspect configure` reads directives, never a `gazelle` rule's attributes. `aspect
+setup configure` writes the directive for each argument; to migrate by hand, use
+the same table. Values join the way Gazelle joins them (`build_tags` with commas;
+repeated `-go_proto_compiler` into one comma-separated `go_proto_compilers`).
+
+| In the `gazelle` rule | Root directive or `aspect configure` flag |
+| --- | --- |
+| `prefix = "x"`, `-go_prefix x` | `# aspect:go_prefix x` |
+| `external = "x"`, `-external x` | `# aspect:external x` |
+| `build_tags = [...]`, `-build_tags a,b` | `# aspect:build_tags a,b` |
+| `-proto`, `-proto_group`, `-proto_import_prefix` | `# aspect:proto`, `# aspect:proto_group`, `# aspect:proto_import_prefix` |
+| `-go_naming_convention`, `-go_naming_convention_external` | the directives of the same names |
+| `-go_proto_compiler`, `-go_grpc_compiler` | `# aspect:go_proto_compilers`, `# aspect:go_grpc_compilers` |
+| `-go_repository_mode`, `-go_repository_module_mode` | `# aspect:go_repository_mode true`, `# aspect:go_repository_module_mode true` |
+| `-exclude x`, `-build_file_name a,b`, `-lang a,b` | `# aspect:exclude x`, `# aspect:build_file_name a,b`, `# aspect:lang a,b` |
+| `command = "fix"`, `-fix` | `--fix` |
+| `-index=false`, `-index`, `-r=false`, `-strict` | `--index=none`, `--index=all`, `--recursive=false`, `--strict` |
+| `-mode`, `-bzlmod`, `-cpuprofile`, `-memprofile` | nothing: the mode is a flag of each run, Bzlmod is derived |
+| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0`, `-remove_noop_keep_comments`, `env` other than `ENABLE_LANGUAGES` | no equivalent |
+
+### Formatting
+
+`aspect configure` formats BUILD files with the latest buildifier release it knows
+(`buildifier_v10_2_0`), while Gazelle formats with the buildtools version it was
+built with, so a file Gazelle left alone can change layout on the first run. To keep
+Gazelle's formatting, pin the profile in the root BUILD file:
+
+```python
+# aspect:format_profile buildtools_2eb4fccefb52
+```
+
+The builtin profiles are `buildifier_v10_2_0` (the default),
+`buildtools_2eb4fccefb52` (the buildtools Gazelle v2 vendors) and
+`buildtools_eaa4d125b423` (the one aspect-gazelle vendors); the directive is read
+from the root BUILD file only, and an unknown name fails the run with the list.
+Another buildtools version, such as an older Gazelle's, formats like whichever of
+these is closest; run `aspect configure` (fix mode) once and commit the layout
+changes on their own.
 
 ### Directives
 
@@ -524,13 +630,15 @@ axl_local_dep(name = "orion_go", path = "third_party/orion/go")
 | `-lang=a,b` | `--lang=a --lang=b` |
 | `-strict` | `--strict` |
 | positional directories | positional directories |
-| `-go_prefix`, `-exclude`, `-build_file_name` | the directives `# gazelle:prefix`, `# gazelle:exclude`, `# gazelle:build_file_name` |
-| `-repo_root`, `-repo_config`, `-known_import`, `-patch`, `-print0` | no flag; run from the repository (**untested** beyond that) |
+| language and walk flags such as `-go_prefix`, `-exclude`, `-build_file_name` | root directives (see [Gazelle rule arguments](#gazelle-rule-arguments)) |
+| `-bzlmod`, `-repo_config` | derived from `MODULE.bazel` (see [What `aspect configure` derives](#what-aspect-configure-derives)) |
+| `-repo_root`, `-known_import`, `-patch`, `-print0` | no flag; run from the repository (**untested** beyond that) |
 
 ### What stays and what goes
 
 - `go_deps` in `MODULE.bazel` stays the way external Go modules are declared.
-- There is no `update-repos`; WORKSPACE and GOPATH modes are not supported.
+- There is no `update-repos`, and no GOPATH mode. A repository without a
+  `MODULE.bazel` reads its Go repositories from its WORKSPACE file.
 - `gazelle` and `aspect_gazelle` targets in BUILD files are no longer needed to
   generate BUILD files once `aspect configure` replaces them.
 
@@ -542,10 +650,17 @@ axl_local_dep(name = "orion_go", path = "third_party/orion/go")
    - Exit code 0 and no output: Orion generates the BUILD files the repository has.
    - Exit code 1 and a unified diff on stdout: Orion would change those files.
 3. Read the diff before changing anything:
-   - **Formatting only** (blank lines, list layout, sorting of loads): `aspect configure`
-     formats with the latest buildifier release, which may differ from the
-     buildtools version your Gazelle binary vendors. Run `aspect configure` (fix mode)
-     and commit the result as its own change.
+   - **Formatting only** (blank lines, list layout, sorting of load symbols):
+     `aspect configure` formats with the latest buildifier release, which may
+     differ from the buildtools version your Gazelle binary vendors. Pin a profile
+     (see [Formatting](#formatting)), or run `aspect configure` (fix mode) and
+     commit the result as its own change.
+   - **Load statements reordered across many files**: your Gazelle is older than
+     the Gazelle v2 that Orion matches, which sorts them. Run `aspect configure`
+     (fix mode) and commit the result as its own change.
+   - **A `load` added for a kind no rule of yours generates** (such as
+     `cc_library`): a declared language your Gazelle binary does not have; remove
+     its declaration.
    - **Missing rules of a language**: the language is not declared (see Declare the
      languages), or Orion has no extension for it yet (buf, for example).
    - **Directives that stopped applying**: an Orion-only directive under
@@ -555,5 +670,6 @@ axl_local_dep(name = "orion_go", path = "third_party/orion/go")
      is not explained there, report it at
      https://github.com/aspect-build/aspect-cli/issues with the diff and a minimal
      reproduction.
-4. Once the diff is empty, replace the Gazelle check in CI with
-   `aspect configure --mode=diff`, which exits 1 when a BUILD file is out of date.
+4. Once the diff is empty, replace the Gazelle check in CI with the command
+   `aspect setup configure` printed plus `--mode=diff`, which exits 1 when a BUILD
+   file is out of date.

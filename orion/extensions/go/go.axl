@@ -2,7 +2,7 @@
 
 `config.axl` holds the configuration, `fix.axl` the fixes of existing files, `generate.axl` rule generation, `resolve.axl` indexing and resolution, `fileinfo.axl` and `platforms.axl` what files and platforms decide, and `std_packages.axl` the standard library.
 
-Gazelle's Go flags are directives here: `-build_tags`, `-go_naming_convention`, `-go_naming_convention_external` and `-go_proto_compiler`/`-go_grpc_compiler` (as `go_proto_compilers`/`go_grpc_compilers`) set the root value of the Gazelle directive of that name; `-go_prefix`, `-external`, `-go_repository_mode`, `-go_repository_module_mode` and `-bzlmod`, which no Gazelle directive matches, are Orion directives of their own name, read at the repository root.
+Gazelle's Go flags are directives here: `-build_tags`, `-go_naming_convention`, `-go_naming_convention_external` and `-go_proto_compiler`/`-go_grpc_compiler` (as `go_proto_compilers`/`go_grpc_compilers`) set the root value of the Gazelle directive of that name; `-go_prefix`, `-external`, `-go_repository_mode` and `-go_repository_module_mode`, which no Gazelle directive matches, are Orion directives of their own name, read at the repository root. Gazelle's `-bzlmod` is the core's `ctx.bzlmod`.
 """
 
 load("@orion//orion.axl", "orion")
@@ -97,7 +97,6 @@ go = orion.language(
         "external": orion.directive.enum(["external", "static", "vendored"]),
         "go_repository_mode": orion.directive.bool(),
         "go_repository_module_mode": orion.directive.bool(),
-        "bzlmod": orion.directive.bool(),
     },
     sources = {"go": orion.match.extensions(".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx", ".s", ".S", ".proto", ".pgo")},
     extract = {

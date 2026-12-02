@@ -1,5 +1,6 @@
 //! The repository configuration Gazelle reads for its Go language's external
-//! dependencies: the rules of the repo config file (`-repo_config`, else the
+//! dependencies: the rules of the repo config file (`-repo_config`; under
+//! Bzlmod, by default, the one [`crate::go_deps`] rebuilds; else the
 //! WORKSPACE file) that have a name, its `# gazelle:repository` directives,
 //! and the repositories of the macros its `# gazelle:repository_macro`
 //! directives name, as Gazelle's `repo.ListRepositories` lists them.
@@ -38,6 +39,22 @@ pub fn load(path: &Path, profile: impl IntoProfile) -> Result<Vec<Arc<RuleView>>
     }
     let profile = profile.into_profile();
     let f = File::load(path, "", &profile).map_err(|e| e.to_string())?;
+    from_file(path, f, profile)
+}
+
+/// The repositories of `data`, read as a repo config file at `path`, whose
+/// directory `repository_macro` paths are relative to.
+pub fn load_data(
+    path: &Path,
+    data: Vec<u8>,
+    profile: impl IntoProfile,
+) -> Result<Vec<Arc<RuleView>>, String> {
+    let profile = profile.into_profile();
+    let f = File::from_data_with(path, "", data, &profile).map_err(|e| e.to_string())?;
+    from_file(path, f, profile)
+}
+
+fn from_file(path: &Path, f: File, profile: Arc<Profile>) -> Result<Vec<Arc<RuleView>>, String> {
     let mut l = Loader {
         root: path.parent().map(Path::to_owned).unwrap_or_default(),
         profile,

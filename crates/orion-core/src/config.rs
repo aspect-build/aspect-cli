@@ -2,7 +2,8 @@
 //!
 //! The root [`Config`] comes from the run's [`Options`] and the repository:
 //! its root, its module name, the apparent repository names `MODULE.bazel`
-//! gives its dependencies. Each directory's config is its parent's plus its
+//! gives its dependencies. The root BUILD file may pin the run's formatting
+//! profile ([`pinned_profile`]). Each directory's config is its parent's plus its
 //! own directives, interpreted in Gazelle's order: the core's (`map_kind`,
 //! `alias_kind`, `lang`), the walk's (already applied by the directory cache,
 //! see [`crate::walk`]), `resolve` and `resolve_regexp`, then each language's
@@ -133,9 +134,16 @@ pub struct Options {
     /// `-proto`. They seed `ctx.config` before the root's own directives
     /// apply, but are not in any `ctx.directives`.
     pub flag_directives: Vec<(String, String)>,
+    /// Whether the repository builds with Bzlmod, `ctx.bzlmod`: Gazelle's
+    /// `-bzlmod`. Without it, whether the repository root has a
+    /// `MODULE.bazel`.
+    pub bzlmod: Option<bool>,
     /// The repository configuration file languages read repositories from
     /// (`ctx.repos`), relative to `work_dir` or absolute: Gazelle's
-    /// `-repo_config`. Without it, the repository's WORKSPACE file.
+    /// `-repo_config`. Without it, under Bzlmod, the configuration
+    /// bazel-gazelle's `go_deps` extension writes, rebuilt from the files
+    /// `MODULE.bazel` names ([`crate::go_deps`]); else the repository's
+    /// WORKSPACE file.
     pub repo_config: Option<PathBuf>,
     /// The extraction cache; a run without one uses a fresh in-memory cache.
     /// A cache passed to several runs serves them all, and one opened on a
@@ -172,6 +180,7 @@ impl Default for Options {
                 bazel_starlark::Buildtools::default(),
             ),
             flag_directives: Vec::new(),
+            bzlmod: None,
             repo_config: None,
             extract_cache: None,
             driver: orion_axl::Driver::Default,
@@ -311,12 +320,66 @@ pub const CORE_DIRECTIVES: &[&str] = &[
     "resolve_regexp",
 ];
 
+/// The directives only Orion defines that the core reads, which `# gazelle:`
+/// may not spell.
+pub const ORION_CORE_DIRECTIVES: &[&str] = &[FORMAT_PROFILE];
+
+/// The directive that pins the formatting profile of a repository's BUILD
+/// files, read from the root BUILD file only (see [`pinned_profile`]).
+pub const FORMAT_PROFILE: &str = "format_profile";
+
 /// Applies the core's directives of a directory to `c`, as Gazelle's
-/// `CommonConfigurer` and `resolve.Configurer`. Returns the errors.
+/// `CommonConfigurer` and `resolve.Configurer`. Returns the errors, among
+/// them a [`FORMAT_PROFILE`] directive outside the root, which pins the
+/// profile of the whole run.
 pub fn configure_core(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec<String> {
     let mut errs = configure_common(c, directives);
     errs.extend(configure_resolve(c, rel, directives));
+    if !rel.is_empty() && directives.iter().any(|d| d.key == FORMAT_PROFILE) {
+        errs.push(format!(
+            "{rel}: the {FORMAT_PROFILE} directive formats the whole repository; set it in the root BUILD file"
+        ));
+    }
     errs
+}
+
+/// The formatting profile a run over the repository at `root` formats its
+/// BUILD files with: the builtin profile the root BUILD file's last
+/// `# aspect:format_profile <name>` directive names, else `profile`. The
+/// root BUILD file is the first of `build_file_names` there; it is parsed
+/// with `profile`, and one that does not parse pins nothing, leaving the
+/// run to report it. Fails when the directive names no builtin profile.
+pub fn pinned_profile(
+    root: &Path,
+    build_file_names: &[String],
+    profile: &Arc<bazel_starlark::Profile>,
+) -> Result<Arc<bazel_starlark::Profile>, String> {
+    let Some(path) = build_file_names
+        .iter()
+        .map(|n| root.join(n))
+        .find(|p| p.is_file())
+    else {
+        return Ok(profile.clone());
+    };
+    let Ok(f) = crate::rule::File::load(&path, "", profile) else {
+        return Ok(profile.clone());
+    };
+    let Some(d) = f
+        .directives
+        .iter()
+        .filter(|d| d.key == FORMAT_PROFILE && d.prefix == crate::directive::Prefix::Aspect)
+        .last()
+    else {
+        return Ok(profile.clone());
+    };
+    let name = d.value.trim();
+    bazel_starlark::profiles::get(name).ok_or_else(|| {
+        format!(
+            "{}: {FORMAT_PROFILE} {name:?} is not a builtin formatting profile (builtin: {})",
+            path.display(),
+            bazel_starlark::profiles::NAMES.join(", ")
+        )
+    })
 }
 
 /// `map_kind`, `alias_kind` and `lang`. The first malformed directive ends
@@ -841,5 +904,34 @@ mod tests {
         assert_eq!(names["gazelle"], "gazelle");
         assert_eq!(names["main"], "main");
         assert_eq!(names["rules_x"], "x");
+    }
+
+    #[test]
+    fn the_root_build_file_pins_a_builtin_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
+        let default = bazel_starlark::profiles::default_profile();
+        let pin = |text: &str| {
+            std::fs::write(root.join("BUILD"), text).unwrap();
+            pinned_profile(root, &names, &default).map(|p| p.name.clone())
+        };
+        assert_eq!(pin(""), Ok(default.name.clone()));
+        assert_eq!(
+            pin(
+                "# aspect:format_profile buildtools_eaa4d125b423\n# aspect:format_profile buildtools_2eb4fccefb52\n"
+            ),
+            Ok("buildtools_2eb4fccefb52".to_owned())
+        );
+        assert_eq!(
+            pin("# gazelle:format_profile buildtools_2eb4fccefb52\n"),
+            Ok(default.name.clone())
+        );
+        assert!(
+            pin("# aspect:format_profile nope\n")
+                .unwrap_err()
+                .contains("\"nope\" is not a builtin formatting profile")
+        );
+        assert_eq!(pin("x = (\n"), Ok(default.name.clone()));
     }
 }

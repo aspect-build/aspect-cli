@@ -287,7 +287,10 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
 /// prefetches; a run whose repository root comes out differently, or that
 /// never takes the listing, lists as it would without it.
 pub struct Prefetch {
-    listing: Mutex<Option<std::thread::JoinHandle<Option<(PathBuf, DirCache)>>>>,
+    /// The listing's root, the formatting profile it parses with, and the
+    /// listing.
+    #[allow(clippy::type_complexity)]
+    listing: Mutex<Option<std::thread::JoinHandle<Option<(PathBuf, String, DirCache)>>>>,
 }
 
 impl std::fmt::Debug for Prefetch {
@@ -309,16 +312,19 @@ impl Prefetch {
                 }
                 .canonicalize()
                 .ok()?;
+                let profile =
+                    config::pinned_profile(&root, &options.build_file_names, &options.profile)
+                        .ok()?;
                 let root_walk = Arc::new(WalkConfig::root(
                     &root,
                     &options.excludes,
                     &options.build_file_names,
                     &mut Vec::new(),
                 ));
-                let cache = DirCache::new(&root, root_walk, &options.profile)
-                    .with_threads(threads(&options));
+                let cache =
+                    DirCache::new(&root, root_walk, &profile).with_threads(threads(&options));
                 cache.prefetch(&[String::new()]);
-                Some((root, cache))
+                Some((root, profile.name.clone(), cache))
             })
         });
         Arc::new(Prefetch {
@@ -326,11 +332,12 @@ impl Prefetch {
         })
     }
 
-    /// The listing, once finished, when it is of the repository at `root`.
-    fn take(&self, root: &Path) -> Option<DirCache> {
+    /// The listing, once finished, when it is of the repository at `root`,
+    /// parsed with the profile named `profile`.
+    fn take(&self, root: &Path, profile: &str) -> Option<DirCache> {
         let handle = self.listing.lock().unwrap().take()?;
-        let (listed_root, cache) = handle.join().ok()??;
-        (listed_root == root).then_some(cache)
+        let (listed_root, listed_profile, cache) = handle.join().ok()??;
+        (listed_root == root && listed_profile == profile).then_some(cache)
     }
 }
 
@@ -719,6 +726,8 @@ struct Run {
     apparent: Arc<BTreeMap<String, String>>,
     /// The repositories of the repository configuration, `ctx.repos`.
     repos: Arc<Vec<Arc<RuleView>>>,
+    /// Whether the repository builds with Bzlmod, `ctx.bzlmod`.
+    bzlmod: bool,
     /// `ctx.index`: `all`, `lazy` or `none`.
     index: &'static str,
 }
@@ -1221,6 +1230,11 @@ pub(crate) struct Base {
     dir_cache: DirCache,
     /// What setting up logged, which every run reports first.
     setup_log: Vec<String>,
+    /// The files the repository configuration was read from, absolute.
+    setup_files: Vec<PathBuf>,
+    /// The profile the run was asked to format with, which a root
+    /// `format_profile` directive replaces in `options`.
+    requested_profile: Arc<bazel_starlark::Profile>,
 }
 
 impl Base {
@@ -1241,8 +1255,9 @@ impl Base {
 
     /// Whether a change of `rel`, relative to the root, changes the setup
     /// itself: `rel` is `MODULE.bazel`, `REPO.bazel`, `.bazelignore`, a
-    /// WORKSPACE file or the repository configuration file, or one of the
-    /// directories to update or a directory above one.
+    /// WORKSPACE file or a file the repository configuration was read from,
+    /// a root BUILD file that now pins another formatting profile, or one
+    /// of the directories to update or a directory above one.
     pub(crate) fn changes_setup(&self, rel: &str) -> bool {
         const FILES: &[&str] = &[
             "MODULE.bazel",
@@ -1251,14 +1266,21 @@ impl Base {
             "WORKSPACE",
             "WORKSPACE.bazel",
         ];
-        let repo_config = match &self.options.repo_config {
-            Some(p) => self.work_dir.join(p),
-            None => config::workspace_file(&self.run.root),
+        let repins = || {
+            self.options.build_file_names.iter().any(|n| n == rel)
+                && config::pinned_profile(
+                    &self.run.root,
+                    &self.options.build_file_names,
+                    &self.requested_profile,
+                )
+                .map_or(true, |p| p.name != self.options.profile.name)
         };
         FILES.contains(&rel)
-            || repo_config
-                .strip_prefix(&self.run.root)
-                .is_ok_and(|p| p == Path::new(rel))
+            || repins()
+            || self.setup_files.iter().any(|f| {
+                f.strip_prefix(&self.run.root)
+                    .is_ok_and(|p| p == Path::new(rel))
+            })
             || self
                 .rels
                 .iter()
@@ -1354,6 +1376,22 @@ impl Base {
             )),
         };
         let root = check!(canonical(&root_arg, &root_arg.to_string_lossy()));
+        let profile = check!(config::pinned_profile(
+            &root,
+            &options.build_file_names,
+            &options.profile
+        ));
+        let requested_profile = options.profile.clone();
+        let pinned;
+        let options = if Arc::ptr_eq(&profile, &options.profile) {
+            options
+        } else {
+            pinned = Options {
+                profile,
+                ..options.clone()
+            };
+            &pinned
+        };
         let repo_name = check!(
             config::repo_name(&root).map_err(|e| format!("failed to extract repository name: {e}"))
         );
@@ -1457,7 +1495,11 @@ impl Base {
         };
         let threads = threads(options);
         let known = langs.known_directives();
-        let cache = match options.prefetch.as_ref().and_then(|p| p.take(&root)) {
+        let cache = match options
+            .prefetch
+            .as_ref()
+            .and_then(|p| p.take(&root, &options.profile.name))
+        {
             Some(cache) => cache,
             None => DirCache::new(&root, root_walk, &options.profile).with_threads(threads),
         };
@@ -1472,11 +1514,36 @@ impl Base {
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
             profile: options.profile.clone(),
         });
-        let repo_config = match &options.repo_config {
-            Some(p) => work_dir.join(p),
-            None => config::workspace_file(&root),
+        let bzlmod = options
+            .bzlmod
+            .unwrap_or_else(|| root.join("MODULE.bazel").is_file());
+        let (repos, setup_files) = match &options.repo_config {
+            Some(p) => {
+                let path = work_dir.join(p);
+                (
+                    check!(crate::repos::load(&path, &options.profile)),
+                    vec![path],
+                )
+            }
+            None if bzlmod => {
+                let derived = check!(crate::go_deps::config(&root).map_err(|e| format!(
+                    "reading the Go repositories MODULE.bazel declares: {e:#}"
+                )));
+                let repos = check!(crate::repos::load_data(
+                    &root.join("MODULE.bazel"),
+                    derived.config.into_bytes(),
+                    &options.profile
+                ));
+                (repos, derived.files)
+            }
+            None => {
+                let path = config::workspace_file(&root);
+                (
+                    check!(crate::repos::load(&path, &options.profile)),
+                    vec![path],
+                )
+            }
         };
-        let repos = check!(crate::repos::load(&repo_config, &options.profile));
         Ok(Base {
             run: Run {
                 langs,
@@ -1489,6 +1556,7 @@ impl Base {
                 should_fix: options.fix,
                 apparent,
                 repos: Arc::new(repos),
+                bzlmod,
                 index: match options.index {
                     Index::All => "all",
                     Index::Lazy => "lazy",
@@ -1506,6 +1574,8 @@ impl Base {
             rels,
             dir_cache: cache,
             setup_log,
+            setup_files,
+            requested_profile,
         })
     }
 }
@@ -2505,6 +2575,7 @@ fn configure_languages(
             build_file: view.clone(),
             should_fix: run.should_fix,
             repos: run.repos.clone(),
+            bzlmod: run.bzlmod,
             build_file_names: build_file_names.to_vec(),
             index: run.index.to_owned(),
             repo_root: run.root.to_string_lossy().into_owned(),

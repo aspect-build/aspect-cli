@@ -6,7 +6,7 @@
 //! process's working directory: the AXL driver `fix_update` of
 //! `@orion//driver.axl`, or a driver of the repository's own. BUILD files
 //! format with the AXL formatting profile the task passes, converted once
-//! before the run. The run's output comes back to the task, which prints it.
+//! before the run, unless the root BUILD file pins a builtin one. The run's output comes back to the task, which prints it.
 //! `run` starts listing the repository ([`orion_core::Prefetch`]) before it
 //! loads the extensions, so the two overlap.
 //!
@@ -15,6 +15,9 @@
 //!
 //! With `ORION_TIMINGS` set, the run's stderr ends with how long loading the
 //! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
+//!
+//! `ctx.aspect.orion.setup` migrates a repository's Gazelle target once
+//! ([`orion_core::gazelle::migrate`]), for `aspect setup configure`.
 //!
 //! `ctx.aspect.orion.watch` sets up a watch session ([`OrionWatch`], an
 //! [`orion_core::Watch`]) instead: the task calls its `cycle` after each
@@ -275,7 +278,9 @@ fn orion_methods(registry: &mut MethodsBuilder) {
     /// (an `orion.Run`) in place of `fix_update` of `@orion//driver.axl`.
     /// `format_profile` is the `Profile` (from
     /// `@aspect//starlark_format/profile.axl`) BUILD files format with;
-    /// without it, buildtools 2eb4fccefb52's, the Gazelle v2 reference's.
+    /// without it, buildtools 2eb4fccefb52's, the Gazelle v2 reference's. A
+    /// root BUILD file's `# aspect:format_profile <name>` directive replaces
+    /// either with that builtin profile.
     /// Returns a struct with the run's `exit_code`, `stdout` (files printed,
     /// diffs) and `stderr` (messages). Fails when an extension does not load,
     /// `lang` names a language none declares, `driver` names no function or
@@ -332,6 +337,121 @@ fn orion_methods(registry: &mut MethodsBuilder) {
                 heap.alloc(String::from_utf8_lossy(&out.stdout).into_owned()),
             ),
             ("stderr", heap.alloc(stderr)),
+        ])))
+    }
+
+    /// Migrate the Gazelle target `target` (an absolute label, such as
+    /// `//:gazelle`) of the repository to `aspect configure`: the `# aspect:`
+    /// directives that replace its arguments go into the root BUILD file
+    /// (`BUILD.bazel` is created when there is none), formatted as the file
+    /// was. Nothing is written when anything stands in the way: an argument
+    /// with no equivalent, or languages the target runs that no module
+    /// declares or that run in another order. Returns a struct with
+    /// `problems` (what stood in the way), `notes` (configured languages the
+    /// target does not run), `directives` (`key value` strings), `written`
+    /// (the root BUILD file's path relative to the root, or None when it
+    /// had every directive) and `flags` (the `aspect configure` flags and
+    /// directories that replace the rest). Fails when the target's rule
+    /// cannot be read or an extension does not load.
+    fn setup<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named)] target: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let env = Env::from_eval(eval)?;
+        let root = env.bazel_root_dir.clone();
+        let m = orion_core::gazelle::migrate(&root, target)?;
+        let configured: Vec<String> = orion_axl::load(&env.orion_extensions)?
+            .languages
+            .into_iter()
+            .map(|l| l.spec.name)
+            .collect();
+        let mut problems = m.unsupported.clone();
+        let missing: Vec<&str> = m
+            .languages
+            .iter()
+            .filter(|l| !configured.contains(l))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "{target} runs {}, which no module declares: declare the Orion extensions {} in MODULE.aspect, in this order",
+                missing.join(", "),
+                m.extensions.join(", ")
+            ));
+        }
+        let ours: Vec<&String> = configured
+            .iter()
+            .filter(|l| m.languages.contains(l))
+            .collect();
+        let theirs: Vec<&String> = m
+            .languages
+            .iter()
+            .filter(|l| configured.contains(l))
+            .collect();
+        if ours != theirs {
+            problems.push(format!(
+                "languages run in module order, which is {}; {target} runs them in the order {}: reorder the declarations",
+                ours.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+                theirs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        let notes: Vec<String> = configured
+            .iter()
+            .filter(|l| !m.languages.contains(l) && l.as_str() != "visibility")
+            .map(|l| {
+                format!("{l} is configured but {target} does not run it; aspect configure will")
+            })
+            .collect();
+        let mut written = None;
+        if problems.is_empty() && !m.directives.is_empty() {
+            let names = orion_core::Options::default().build_file_names;
+            let rel = names
+                .iter()
+                .find(|n| root.join(n).is_file())
+                .unwrap_or(&names[0])
+                .clone();
+            let path = root.join(&rel);
+            let text = if path.is_file() {
+                std::fs::read_to_string(&path)?
+            } else {
+                String::new()
+            };
+            let profile = orion_core::config::pinned_profile(
+                &root,
+                &names,
+                &bazel_starlark::profiles::default_profile(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            if let Some(new) =
+                orion_core::gazelle::with_directives(&rel, &text, &m.directives, &profile)?
+            {
+                std::fs::write(&path, new)?;
+                written = Some(rel);
+            }
+        }
+        let heap = eval.heap();
+        let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
+        Ok(heap.alloc(AllocStruct([
+            ("problems", strings(problems)),
+            ("notes", strings(notes)),
+            (
+                "directives",
+                strings(
+                    m.directives
+                        .iter()
+                        .map(|(k, v)| format!("{k} {v}"))
+                        .collect(),
+                ),
+            ),
+            (
+                "written",
+                match written {
+                    Some(w) => heap.alloc(w),
+                    None => values::Value::new_none(),
+                },
+            ),
+            ("flags", strings(m.flags)),
         ])))
     }
 

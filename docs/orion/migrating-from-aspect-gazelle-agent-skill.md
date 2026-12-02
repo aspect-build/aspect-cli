@@ -81,8 +81,17 @@ Check each one. If any fails, stop and report which.
 
 4. **Declare the other languages.** For each built-in language the old generator ran
    (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
-   module that provides it as a dependency in `MODULE.aspect`. If no module provides
-   a language the repository needs, stop (see Stop conditions).
+   module that provides it as a dependency in `MODULE.aspect`, with
+   `auto_use_tasks = True`, in the order the old generator ran them (proto before
+   the languages that read it). If no module provides a language the repository
+   needs, stop (see Stop conditions).
+
+   Then run `aspect setup configure <the generator target CI runs>`. It writes the
+   `# aspect:` directives that replace the rule's arguments into the root BUILD
+   file and prints the `aspect configure` command to use from then on (with
+   `--fix` for a `fix` command). If it exits 1, fix what it names: a language not
+   declared or declared out of order, or an argument with no equivalent (stop on
+   the latter).
 
 5. **Fix directives that name the old host language.** Run
    `git grep -n -e 'gazelle:resolve [^ ]* orion ' -e 'gazelle:lang .*orion'`.

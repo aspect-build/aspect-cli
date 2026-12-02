@@ -136,7 +136,10 @@ rust_test(
     name = "configure_test",
     srcs = ["tests/configure.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     # The test embeds the example extension.
-    compile_data = ["//orion/extensions/example:files"],
+    compile_data = [
+        "//orion/extensions/example:files",
+        "//orion/extensions/visibility:files",
+    ],
     crate_root = "tests/configure.rs",
     data = [":aspect-cli"],
     env = {

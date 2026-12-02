@@ -8,6 +8,7 @@
 //! orion-parity tier2 ratchet
 //! orion-parity tier2 bench  --repo ID... [--runs N] [--scenario S]... [--tool T]... --out FILE [--work DIR] [--timings]
 //! orion-parity tier2 watch  [SELECTION] [--bench N]
+//! orion-parity tier2 configure [SELECTION] --cli PATH [--work DIR] [--out DIR]
 //! ```
 //!
 //! SELECTION is `--repo ID` (repeatable), `--size tiny,small,...` and
@@ -155,6 +156,24 @@ pub enum Command {
         #[arg(long, default_value_t = 0)]
         jobs: usize,
     },
+    /// Run the `aspect configure` task of the CLI binary at `--cli` on each
+    /// selected repository's checkout as a user would, after the one-time
+    /// setup, and hold its diff to the no-op expectation. Exits 1 when a
+    /// repository differs or fails.
+    Configure {
+        #[command(flatten)]
+        sel: SelectionArgs,
+        /// The Aspect CLI binary, such as target/debug/aspect-cli.
+        #[arg(long)]
+        cli: PathBuf,
+        /// Where the copies and the CLI's cache live; defaults to a directory
+        /// under the system's temporary directory.
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// Write each differing repository's diff to `<DIR>/<repo>.diff`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Hold watch mode to fresh runs on each selected repository's checkout,
     /// over a script of edits; fail if a cycle differs.
     Watch {
@@ -253,6 +272,19 @@ pub fn dispatch(parity_dir: &Path, results: &Path, command: Command) -> Result<E
             cache,
             jobs,
         } => super::bench::orion_child(parity_dir, &repo, &root, &cache, jobs),
+        Command::Configure {
+            sel,
+            cli,
+            work,
+            out,
+        } => super::configure::command(
+            parity_dir,
+            &repos,
+            &sel.selection(),
+            &cli,
+            &work.unwrap_or_else(|| std::env::temp_dir().join("orion-configure")),
+            out.as_deref(),
+        ),
         Command::Watch { sel, bench } => {
             super::watch::command(parity_dir, &repos, &sel.selection(), sel.jobs(), bench)
         }
