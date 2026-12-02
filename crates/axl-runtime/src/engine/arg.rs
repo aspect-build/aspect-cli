@@ -430,7 +430,7 @@ impl Arg {
     ///
     /// The check is on the Starlark type: a string, a bool, an int, a list of
     /// those, or what an `args.custom` type matches, plus `args.string(values
-    /// = [...])` membership. A string arg whose `values` include "true" and
+    /// = [...])` membership. A string arg whose `values` include "true" or
     /// "false" also takes the matching bool, the boolean spelling a tri-state
     /// flag keeps, and stores it as that string: the task compares strings,
     /// as it gets them from the command line. Every other value is stored as
