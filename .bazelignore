@@ -10,3 +10,5 @@ examples/py_runnable
 # their own MODULE, WORKSPACE and BUILD files
 orion/parity/reference
 orion/parity/fixtures
+# The kinds-table generator, a standalone Go module
+orion/parity/tier2/kinds

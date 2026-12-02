@@ -1,0 +1,133 @@
+{
+  "references": {
+    "gazelle": {
+      "go": {
+        "binary_language": "go",
+        "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+        "version": "2.0.0-beta.2",
+        "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+        "package": "language/go",
+        "pinned_by": "orion/parity/reference/versions.json: gazelle"
+      },
+      "proto": {
+        "binary_language": "proto",
+        "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+        "version": "2.0.0-beta.2",
+        "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+        "package": "language/proto",
+        "pinned_by": "orion/parity/reference/versions.json: gazelle"
+      },
+      "visibility": {
+        "binary_language": "defaults",
+        "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+        "version": "2.0.0-beta.2",
+        "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+        "package": "language/defaults",
+        "pinned_by": "orion/parity/reference/versions.json: gazelle; gazelle_binary(version = 2) builds language/bazel/visibility as language/defaults"
+      },
+      "bzl": {
+        "binary_language": "starlark",
+        "repo": "https://github.com/bazelbuild/bazel-skylib",
+        "version": "1.9.2",
+        "commit": "3de43ed45e1c7923d53c4db56ca3de3e46601580",
+        "package": "gazelle/bzl",
+        "pinned_by": "orion/parity/reference/versions.json: bazel_skylib_gazelle_plugin"
+      },
+      "python": {
+        "binary_language": "py",
+        "repo": "https://github.com/bazel-contrib/rules_python",
+        "version": "2.5.1",
+        "commit": "4dc287f010f39efa223d93cbd2262753d1e00343",
+        "package": "gazelle/python",
+        "pinned_by": "orion/parity/reference/versions.json: rules_python_gazelle_plugin"
+      },
+      "cc": {
+        "binary_language": "cc",
+        "repo": "https://github.com/EngFlow/gazelle_cc",
+        "version": "0.6.0",
+        "commit": "50dbcbcfd9199c19a50522695c568b9380caabe5",
+        "package": "language/cc",
+        "pinned_by": "orion/parity/reference/versions.json: gazelle_cc"
+      }
+    },
+    "aspect_gazelle": {
+      "go": {
+        "binary_language": "go",
+        "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+        "version": "0.54.0",
+        "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
+        "package": "language/go",
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+      },
+      "proto": {
+        "binary_language": "proto",
+        "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+        "version": "0.54.0",
+        "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
+        "package": "language/proto",
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+      },
+      "visibility": {
+        "binary_language": "visibility_extension",
+        "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+        "version": "0.54.0",
+        "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
+        "package": "language/bazel/visibility",
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle 0.54.0 (tag v0.54.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+      },
+      "bzl": {
+        "binary_language": "starlark",
+        "repo": "https://github.com/aspect-build/aspect-gazelle",
+        "version": "prebuilt-v0.0.29",
+        "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+        "package": "runner/vendored/bzl",
+        "pinned_by": "orion/parity/reference/versions.json: aspect_gazelle; runner/runner.go links the vendored copy"
+      },
+      "python": {
+        "binary_language": "python",
+        "repo": "https://github.com/bazel-contrib/rules_python",
+        "version": "2.2.0",
+        "commit": "be0ae538b68e1a393c529ef80ddcc5129aa240d8",
+        "package": "gazelle/python",
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep rules_python_gazelle_plugin 2.2.0 (tag 2.2.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+      },
+      "cc": {
+        "binary_language": "cc",
+        "repo": "https://github.com/EngFlow/gazelle_cc",
+        "version": "0.6.0",
+        "commit": "50dbcbcfd9199c19a50522695c568b9380caabe5",
+        "package": "language/cc",
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep gazelle_cc 0.6.0 (tag v0.6.0), linked through the resolve_regexp directives in runner/BUILD.bazel"
+      },
+      "js": {
+        "binary_language": "js",
+        "repo": "https://github.com/aspect-build/aspect-gazelle",
+        "version": "prebuilt-v0.0.29",
+        "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+        "package": "language/js",
+        "pinned_by": "orion/parity/reference/versions.json: aspect_gazelle; runner/MODULE.bazel local_path_override ../language/js"
+      },
+      "kotlin": {
+        "binary_language": "kotlin",
+        "repo": "https://github.com/aspect-build/aspect-gazelle",
+        "version": "prebuilt-v0.0.29",
+        "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+        "package": "language/kotlin",
+        "pinned_by": "orion/parity/reference/versions.json: aspect_gazelle; runner/MODULE.bazel local_path_override ../language/kotlin"
+      },
+      "buf": {
+        "binary_language": "buf",
+        "repo": "https://github.com/bufbuild/rules_buf",
+        "version": "0.5.4",
+        "commit": "ceeb12c9cc2212cc3be308171e8d1c4f64fd7f8a",
+        "package": "gazelle/buf",
+        "pinned_by": "aspect-gazelle prebuilt-v0.0.29 runner/MODULE.bazel: bazel_dep rules_buf 0.5.4 (tag v0.5.4), linked through the resolve_regexp directives in runner/BUILD.bazel"
+      }
+    }
+  },
+  "skipped": {
+    "aspect_gazelle": {
+      "orion": "its kinds come from the extensions it loads at run time, not from its Go source"
+    }
+  }
+}

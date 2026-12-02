@@ -1,0 +1,1248 @@
+{
+  "version": 1,
+  "generated_by": "orion/parity/tier2/kinds/gen.sh",
+  "references": {
+    "aspect_gazelle": {
+      "buf": {
+        "binary_language": "buf",
+        "source": {
+          "repo": "https://github.com/bufbuild/rules_buf",
+          "version": "0.5.4",
+          "commit": "ceeb12c9cc2212cc3be308171e8d1c4f64fd7f8a",
+          "files": [
+            "gazelle/buf/kinds.go"
+          ]
+        },
+        "kinds": {
+          "buf_breaking_test": {
+            "match_any": false,
+            "match_attrs": [
+              "targets"
+            ],
+            "non_empty": [
+              "targets"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "against",
+              "exclude_imports",
+              "limit_to_input_files"
+            ],
+            "resolve": [
+              "targets"
+            ]
+          },
+          "buf_dependencies": {
+            "match_any": false,
+            "match_attrs": [
+              "name"
+            ],
+            "non_empty": [
+              "modules"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "modules"
+            ],
+            "resolve": []
+          },
+          "buf_lint_test": {
+            "match_any": false,
+            "match_attrs": [
+              "targets"
+            ],
+            "non_empty": [
+              "targets"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "config"
+            ],
+            "resolve": []
+          }
+        }
+      },
+      "bzl": {
+        "binary_language": "starlark",
+        "source": {
+          "repo": "https://github.com/aspect-build/aspect-gazelle",
+          "version": "prebuilt-v0.0.29",
+          "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+          "files": [
+            "runner/vendored/bzl/gazelle.go"
+          ]
+        },
+        "kinds": {
+          "bzl_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": []
+          }
+        }
+      },
+      "cc": {
+        "binary_language": "cc",
+        "source": {
+          "repo": "https://github.com/EngFlow/gazelle_cc",
+          "version": "0.6.0",
+          "commit": "50dbcbcfd9199c19a50522695c568b9380caabe5",
+          "files": [
+            "language/cc/lang.go"
+          ]
+        },
+        "kinds": {
+          "cc_binary": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_grpc_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "grpc_only",
+              "proto_only",
+              "srcs",
+              "well_known_protos"
+            ],
+            "resolve": [
+              "deps",
+              "srcs"
+            ]
+          },
+          "cc_import": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "hdrs",
+              "implementation_deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "hdrs",
+              "implementation_deps",
+              "include_prefix",
+              "srcs",
+              "strip_include_prefix"
+            ],
+            "resolve": [
+              "deps",
+              "implementation_deps"
+            ]
+          },
+          "cc_proto_library": {
+            "match_any": false,
+            "match_attrs": [
+              "deps"
+            ],
+            "non_empty": [
+              "deps"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_shared_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_static_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_test": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "go": {
+        "binary_language": "go",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+          "version": "0.54.0",
+          "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
+          "files": [
+            "language/go/kinds.go"
+          ]
+        },
+        "kinds": {
+          "go_binary": {
+            "match_any": true,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [
+              "embed"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "embedsrcs",
+              "gc_goopts",
+              "gc_linkopts",
+              "pgoprofile",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_library": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [
+              "embed"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "embedsrcs",
+              "gc_goopts",
+              "importmap",
+              "importpath",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_proto_library": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "deps",
+              "embed",
+              "proto",
+              "protos",
+              "srcs"
+            ],
+            "substitute": [
+              "proto",
+              "protos"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "compilers",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "importmap",
+              "importpath",
+              "proto",
+              "protos",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_repository": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "importpath"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "build_tags",
+              "commit",
+              "importpath",
+              "remote",
+              "replace",
+              "sha256",
+              "strip_prefix",
+              "sum",
+              "tag",
+              "type",
+              "urls",
+              "vcs",
+              "version"
+            ],
+            "resolve": []
+          },
+          "go_test": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "embedsrcs",
+              "gc_goopts",
+              "gc_linkopts",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_tool_library": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [
+              "embed"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "importmap",
+              "importpath",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "js": {
+        "binary_language": "js",
+        "source": {
+          "repo": "https://github.com/aspect-build/aspect-gazelle",
+          "version": "prebuilt-v0.0.29",
+          "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+          "files": [
+            "language/js/kinds.go"
+          ]
+        },
+        "kinds": {
+          "js_binary": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "entry_point"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": [
+              "data"
+            ]
+          },
+          "js_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "js_run_binary": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "tool"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": [
+              "srcs",
+              "tool"
+            ]
+          },
+          "npm_link_all_packages": {
+            "match_any": true,
+            "match_attrs": [],
+            "non_empty": [],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": []
+          },
+          "npm_package": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "srcs"
+            ]
+          },
+          "ts_config": {
+            "match_any": false,
+            "match_attrs": [
+              "src"
+            ],
+            "non_empty": [
+              "src"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "ts_project": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "srcs"
+            ],
+            "substitute": [
+              "tsconfig"
+            ],
+            "mergeable": [
+              "allow_js",
+              "assets",
+              "composite",
+              "declaration",
+              "declaration_dir",
+              "declaration_map",
+              "emit_declaration_only",
+              "incremental",
+              "isolated_typecheck",
+              "out_dir",
+              "preserve_jsx",
+              "resolve_json_module",
+              "root_dir",
+              "source_map",
+              "srcs",
+              "ts_build_info_file",
+              "tsconfig"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "ts_proto_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "proto"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": [
+              "deps",
+              "proto"
+            ]
+          }
+        }
+      },
+      "kotlin": {
+        "binary_language": "kotlin",
+        "source": {
+          "repo": "https://github.com/aspect-build/aspect-gazelle",
+          "version": "prebuilt-v0.0.29",
+          "commit": "c554c647597c5a31f20a934de4a1344a2954bde8",
+          "files": [
+            "language/kotlin/language.go"
+          ]
+        },
+        "kinds": {
+          "kt_jvm_binary": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "main_class",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": []
+          },
+          "kt_jvm_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "proto": {
+        "binary_language": "proto",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+          "version": "0.54.0",
+          "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
+          "files": [
+            "language/proto/kinds.go"
+          ]
+        },
+        "kinds": {
+          "proto_library": {
+            "match_any": false,
+            "match_attrs": [
+              "srcs"
+            ],
+            "non_empty": [
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "import_prefix",
+              "srcs",
+              "strip_import_prefix"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "python": {
+        "binary_language": "python",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/rules_python",
+          "version": "2.2.0",
+          "commit": "be0ae538b68e1a393c529ef80ddcc5129aa240d8",
+          "files": [
+            "gazelle/python/kinds.go"
+          ]
+        },
+        "kinds": {
+          "py_binary": {
+            "match_any": false,
+            "match_attrs": [
+              "srcs"
+            ],
+            "non_empty": [
+              "deps",
+              "imports",
+              "main",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "imports",
+              "srcs"
+            ],
+            "resolve": [
+              "deps",
+              "pyi_deps",
+              "pyi_srcs"
+            ]
+          },
+          "py_library": {
+            "match_any": false,
+            "match_attrs": [
+              "srcs"
+            ],
+            "non_empty": [
+              "deps",
+              "imports",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "deps",
+              "pyi_deps",
+              "pyi_srcs"
+            ]
+          },
+          "py_proto_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "py_test": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "imports",
+              "main",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "deps",
+              "pyi_deps",
+              "pyi_srcs"
+            ]
+          }
+        }
+      },
+      "visibility": {
+        "binary_language": "visibility_extension",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+          "version": "0.54.0",
+          "commit": "ed9d0f2d159457270694ce66803ef471b5ac3be3",
+          "files": [
+            "language/bazel/visibility/lang.go"
+          ]
+        },
+        "kinds": {
+          "package": {
+            "match_any": true,
+            "match_attrs": [],
+            "non_empty": [],
+            "substitute": [],
+            "mergeable": [
+              "default_visibility",
+              "features"
+            ],
+            "resolve": []
+          }
+        }
+      }
+    },
+    "gazelle": {
+      "bzl": {
+        "binary_language": "starlark",
+        "source": {
+          "repo": "https://github.com/bazelbuild/bazel-skylib",
+          "version": "1.9.2",
+          "commit": "3de43ed45e1c7923d53c4db56ca3de3e46601580",
+          "files": [
+            "gazelle/bzl/gazelle.go"
+          ]
+        },
+        "kinds": {
+          "bzl_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": []
+          }
+        }
+      },
+      "cc": {
+        "binary_language": "cc",
+        "source": {
+          "repo": "https://github.com/EngFlow/gazelle_cc",
+          "version": "0.6.0",
+          "commit": "50dbcbcfd9199c19a50522695c568b9380caabe5",
+          "files": [
+            "language/cc/lang.go"
+          ]
+        },
+        "kinds": {
+          "cc_binary": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_grpc_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "grpc_only",
+              "proto_only",
+              "srcs",
+              "well_known_protos"
+            ],
+            "resolve": [
+              "deps",
+              "srcs"
+            ]
+          },
+          "cc_import": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "hdrs",
+              "implementation_deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "hdrs",
+              "implementation_deps",
+              "include_prefix",
+              "srcs",
+              "strip_include_prefix"
+            ],
+            "resolve": [
+              "deps",
+              "implementation_deps"
+            ]
+          },
+          "cc_proto_library": {
+            "match_any": false,
+            "match_attrs": [
+              "deps"
+            ],
+            "non_empty": [
+              "deps"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_shared_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_static_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "cc_test": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "deps",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "go": {
+        "binary_language": "go",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+          "version": "2.0.0-beta.2",
+          "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+          "files": [
+            "language/go/kinds.go"
+          ]
+        },
+        "kinds": {
+          "go_binary": {
+            "match_any": true,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [
+              "embed"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "embedsrcs",
+              "gc_goopts",
+              "gc_linkopts",
+              "pgoprofile",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_library": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [
+              "embed"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "embedsrcs",
+              "gc_goopts",
+              "importmap",
+              "importpath",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_proto_library": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "deps",
+              "embed",
+              "proto",
+              "protos",
+              "srcs"
+            ],
+            "substitute": [
+              "proto",
+              "protos"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "compilers",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "importmap",
+              "importpath",
+              "proto",
+              "protos",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_repository": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "importpath"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "build_tags",
+              "commit",
+              "importpath",
+              "remote",
+              "replace",
+              "sha256",
+              "strip_prefix",
+              "sum",
+              "tag",
+              "type",
+              "urls",
+              "vcs",
+              "version"
+            ],
+            "resolve": []
+          },
+          "go_test": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "embedsrcs",
+              "gc_goopts",
+              "gc_linkopts",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "go_tool_library": {
+            "match_any": false,
+            "match_attrs": [
+              "importpath"
+            ],
+            "non_empty": [
+              "deps",
+              "embed",
+              "srcs"
+            ],
+            "substitute": [
+              "embed"
+            ],
+            "mergeable": [
+              "cgo",
+              "clinkopts",
+              "copts",
+              "cppopts",
+              "cxxopts",
+              "embed",
+              "importmap",
+              "importpath",
+              "srcs"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "proto": {
+        "binary_language": "proto",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+          "version": "2.0.0-beta.2",
+          "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+          "files": [
+            "language/proto/kinds.go"
+          ]
+        },
+        "kinds": {
+          "proto_library": {
+            "match_any": false,
+            "match_attrs": [
+              "srcs"
+            ],
+            "non_empty": [
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "import_prefix",
+              "srcs",
+              "strip_import_prefix"
+            ],
+            "resolve": [
+              "deps"
+            ]
+          }
+        }
+      },
+      "python": {
+        "binary_language": "py",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/rules_python",
+          "version": "2.5.1",
+          "commit": "4dc287f010f39efa223d93cbd2262753d1e00343",
+          "files": [
+            "gazelle/python/kinds.go"
+          ]
+        },
+        "kinds": {
+          "py_binary": {
+            "match_any": false,
+            "match_attrs": [
+              "srcs"
+            ],
+            "non_empty": [
+              "deps",
+              "main",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "imports",
+              "srcs"
+            ],
+            "resolve": [
+              "deps",
+              "pyi_deps",
+              "pyi_srcs"
+            ]
+          },
+          "py_library": {
+            "match_any": false,
+            "match_attrs": [
+              "srcs"
+            ],
+            "non_empty": [
+              "deps",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "deps",
+              "pyi_deps",
+              "pyi_srcs"
+            ]
+          },
+          "py_proto_library": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps"
+            ],
+            "substitute": [],
+            "mergeable": [],
+            "resolve": [
+              "deps"
+            ]
+          },
+          "py_test": {
+            "match_any": false,
+            "match_attrs": [],
+            "non_empty": [
+              "deps",
+              "main",
+              "srcs"
+            ],
+            "substitute": [],
+            "mergeable": [
+              "srcs"
+            ],
+            "resolve": [
+              "deps",
+              "pyi_deps",
+              "pyi_srcs"
+            ]
+          }
+        }
+      },
+      "visibility": {
+        "binary_language": "defaults",
+        "source": {
+          "repo": "https://github.com/bazel-contrib/bazel-gazelle",
+          "version": "2.0.0-beta.2",
+          "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+          "files": [
+            "language/defaults/lang.go"
+          ]
+        },
+        "kinds": {
+          "package": {
+            "match_any": true,
+            "match_attrs": [],
+            "non_empty": [],
+            "substitute": [],
+            "mergeable": [
+              "default_visibility",
+              "features"
+            ],
+            "resolve": []
+          }
+        }
+      }
+    }
+  },
+  "skipped": {
+    "aspect_gazelle": {
+      "orion": "its kinds come from the extensions it loads at run time, not from its Go source"
+    }
+  }
+}
