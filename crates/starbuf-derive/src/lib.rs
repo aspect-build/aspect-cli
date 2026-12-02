@@ -2688,11 +2688,10 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     let ctor_freezes = methods.iter().map(|m| {
         let on_ident = Ident::new(&format!("on_{}", m.method), m.method.span());
         let frozen_ident = Ident::new(&format!("frozen_{}", m.method), m.method.span());
-        let param = on_ident.to_string();
+        let what = format!("{ctor_ident}: `{on_ident}`");
         quote! {
-            let #frozen_ident = ::axl_runtime::engine::grpc::frozen_handler(
-                stringify!(#ctor_ident),
-                #param,
+            let #frozen_ident = ::axl_runtime::engine::frozen_handler::require_frozen_handler(
+                #what,
                 #on_ident,
             )?;
         }
@@ -2765,7 +2764,7 @@ fn try_service_server(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
 
         // Starlark constructor exposed to .axl as `<Name>Service`. Takes
         // one named callable per RPC, each already frozen (see
-        // `axl_runtime::engine::grpc::frozen_handler`), and returns a
+        // `axl_runtime::engine::frozen_handler`), and returns a
         // `GrpcService` wrapping the dispatch struct.
         #[::starlark::starlark_module]
         pub fn #module_ident(globals: &mut ::starlark::environment::GlobalsBuilder) {

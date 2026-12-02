@@ -1,7 +1,8 @@
 //! Tests for the gRPC server surface exposed to `.axl`: construction and
 //! lifecycle smoke tests, end-to-end dispatch round-trips (unary,
 //! server-streaming, client-streaming) through real tonic clients, and the
-//! rule that a service handler is a top-level function of a loaded file.
+//! rule that a service handler is a top-level function of a file that has
+//! finished loading.
 //!
 //! A `crate::axl_eval!` snippet's own module is never frozen, so handlers
 //! live in a dependency module the snippet loads (see [`eval_with_handlers`]).
@@ -36,13 +37,13 @@ t = task(implementation = _impl, args = {{}})
 }
 
 /// Asserts that `result` is the refusal of a handler that is not a
-/// top-level function of a loaded file.
+/// top-level function of a file that has finished loading.
 fn assert_handler_refused(result: anyhow::Result<Option<u8>>) {
     let err = result.expect_err("the handler must be refused");
     let msg = format!("{err:?}");
     assert!(
         msg.contains(
-            "CapabilitiesService: `on_get_capabilities` must be a function defined at the top level"
+            "CapabilitiesService: `on_get_capabilities` must be a function defined at the top level of a .axl file that has finished loading"
         ),
         "unexpected error: {msg}"
     );
@@ -944,4 +945,68 @@ v2.CapabilitiesService(on_get_capabilities = fs[0])
         let code = format!("load(\"@bazel//proto/remote/execution/v2.axl\", \"v2\")\n{snippet}");
         assert_handler_refused(crate::axl_eval!(code.as_str()).map(|_| None));
     }
+}
+
+#[test]
+fn grpc_refuses_partial_made_in_task() {
+    let result = run_as_task(
+        r#"
+def _answer(n, req = None, rpc = None):
+    return n
+"#,
+        r#"    v2.CapabilitiesService(on_get_capabilities = partial(_answer, 42))
+    return 0"#,
+    );
+    assert_handler_refused(result);
+}
+
+#[test]
+fn grpc_refuses_a_handler_that_is_not_callable() {
+    let err = run_as_task(
+        "",
+        "    v2.CapabilitiesService(on_get_capabilities = None)\n    return 0",
+    )
+    .expect_err("None must be refused");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains(
+            "CapabilitiesService: `on_get_capabilities` must be a function, got a value of type `NoneType`"
+        ),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn grpc_service_built_where_its_handler_has_finished_loading() {
+    // Where the service is built does not matter once the handler's file has
+    // finished loading: the top level of a task file with a loaded def, and
+    // `config` with a def of the config file itself.
+    let exit = crate::test::eval(
+        r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+load("@h//handlers.axl", "on_get_capabilities")
+
+v2.CapabilitiesService(on_get_capabilities = on_get_capabilities)
+
+def _impl(ctx):
+    return 0
+
+t = task(implementation = _impl, args = {})
+"#,
+    )
+    .with_module("h", &[("handlers.axl", CAPABILITIES_HANDLER)])
+    .with_config(
+        r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+def _own_handler(req, rpc):
+    return None
+
+def config(ctx):
+    v2.CapabilitiesService(on_get_capabilities = _own_handler)
+"#,
+    )
+    .run_task(0)
+    .expect("run_task");
+    assert_eq!(exit, Some(0));
 }
