@@ -161,11 +161,32 @@ def _missing_reason(index) -> str:
     return ""
 
 def builds_kept_text(builds_kept: int | None) -> str:
-    """Why a build's files went: a task keeps those of only its newest
+    """Why a run's older builds were dropped: a task keeps only its newest
     `builds_kept` builds (`std.history.builds_kept()`), unsaid where None."""
     if builds_kept == None:
-        return "a task keeps the files of only its newest builds"
-    return "a task keeps the files of its newest %d builds" % builds_kept
+        return "a task keeps only its newest builds"
+    return "a task keeps its newest %d builds" % builds_kept
+
+def dropped_text(dropped: dict, builds_kept: int | None = None) -> str:
+    """What a run's dropped builds (its record's `dropped`) were, after
+    their numbers: `dropped (14 builds, 3 failed): a task keeps its newest
+    10 builds` (`builds_kept_text`)."""
+    builds, failed = dropped.get("builds") or 0, dropped.get("failed") or 0
+    return "dropped (%d build%s%s): %s" % (builds, "" if builds == 1 else "s", ", %d failed" % failed if failed else "", builds_kept_text(builds_kept))
+
+def dropped_span(dropped: dict) -> str:
+    """The numbers of a run's dropped builds: `1-14`, or `3` for one."""
+    first, last = dropped.get("first") or 0, dropped.get("last") or 0
+    return str(first) if first == last else "%d-%d" % (first, last)
+
+def build_number(build: dict, n: int) -> int:
+    """The number of `build`, the `n`th (from 0) its record lists: its own
+    `number`, which counts the builds dropped before it."""
+    return build.get("number") or n + 1
+
+def _label(text: str, width: int) -> str:
+    """`text` padded to `width` columns, a space after it at least."""
+    return text + " " * max(1, width - len(text))
 
 def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None) -> list:
     """One run, whole, from its row (`history_query.row`) and its builds'
@@ -179,11 +200,10 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     not kept by the setting; with one, the one reason its counts of what
     it could not keep give (`not_kept`): not on this machine to copy (a
     remote cache's), or a copy that failed; else only that it was not
-    kept. A build whose files the task removed, keeping only its newest
-    `builds_kept` (its record's `files_removed`), says when and why
-    (`builds_kept_text`), and, of a failure whose logs were kept, that they
-    went with them, naming none; a failed test with none says only that it
-    was not kept, the index that told why gone with them."""
+    kept. Each build is shown by its number (`build_number`), the builds
+    the task dropped, keeping only its newest `builds_kept` (its record's
+    `dropped`), as one line before them (`dropped_text`); the builds' text
+    lines up after the widest number."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
@@ -208,7 +228,13 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
             counts["tests_failed"],
         ))
     dir = r["dir"]
-    for n, build in enumerate(record.get("bazel", [])):
+    builds = record.get("bazel", []) or []
+    width = max([10] + [len("Bazel %d" % build_number(b, n)) + 1 for n, b in enumerate(builds)])
+    indent = " " * width
+    dropped = r["dropped"]
+    if dropped:
+        lines.append(_label("Bazel " + dropped_span(dropped), width) + dropped_text(dropped, builds_kept))
+    for n, build in enumerate(builds):
         head = " ".join([build.get("command", "")] + build.get("patterns", []))
         code = build.get("exit_code")
         if code != None:
@@ -221,14 +247,11 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
             head += " · " + r["outcome"]
         else:
             head += " · not waited for"
-        lines.append("Bazel %d   %s" % (n + 1, head))
-        removed = build.get("files_removed")
-        if removed:
-            lines.append("          files removed %s: %s" % (when(removed, offset), builds_kept_text(builds_kept)))
+        lines.append(_label("Bazel %d" % build_number(build, n), width) + head)
         summary = build.get("summary")
         if not summary:
             continue
-        lines.append("          targets %d built, %d failed, %d skipped · tests %d passed, %d failed" % (
+        lines.append(indent + "targets %d built, %d failed, %d skipped · tests %d passed, %d failed" % (
             summary.get("targets_built", 0),
             summary.get("targets_failed", 0),
             summary.get("targets_skipped", 0),
@@ -240,22 +263,19 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         # Why a failed test's log is missing, once a build: its index read
         # only where a listed failure needs it.
         missing = None
-        if indexed != None and not removed and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
+        if indexed != None and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
             missing = _missing_reason(indexed(build))
         for f in failures[:_MAX_FAILURES_SHOWN]:
             mark = "~" if _flaky(f) else "✗"
-            lines.append("          %s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
+            lines.append(indent + "%s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
             logs = f.get("logs", [])
-            if logs and removed:
-                lines.append("              %s%s removed with this build's files" % ("test log" if f.get("kind") == "test" else "log", "s" if len(logs) > 1 else ""))
-                continue
             for log in logs:
-                lines.append("              %s/%s" % (dir, log))
+                lines.append(indent + "    %s/%s" % (dir, log))
             if f.get("kind") == "test" and not logs:
-                lines.append("              test log not kept in the history" + ((" (%s)" % missing) if missing else ""))
+                lines.append(indent + "    test log not kept in the history" + ((" (%s)" % missing) if missing else ""))
         more = len(failures) - _MAX_FAILURES_SHOWN + summary.get("failures_not_listed", 0)
         if more > 0:
-            lines.append("          … %d more" % more)
+            lines.append(indent + "… %d more" % more)
     if r["evicted"]:
         lines.append("Files     removed %s; only this record is kept" % when_ms(r["evicted_ms"], offset, record["evicted"]))
     else:

@@ -2,7 +2,8 @@
 //! settled batch of workspace changes, each run concluded from its own
 //! results, until Ctrl-C ends the session with the last run's result. An
 //! edit to an rc file the session read warns that it takes a restart, and
-//! CI refuses a session. `gazelle --watch` and `run --watch` share the
+//! CI refuses a session. A long session's history record keeps only its
+//! newest builds. `gazelle --watch` and `run --watch` share the
 //! Ctrl-C-as-Bazel-starts endings and the CI refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
@@ -319,6 +320,43 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
             "{verb}: as the session ends, after the last run:\n{stderr}"
         );
     }
+}
+
+/// A long session's record keeps only its newest builds, the older ones
+/// summed up as dropped, and their folders go, however many runs it makes.
+#[test]
+fn a_long_sessions_record_keeps_its_newest_builds() {
+    const RUNS: usize = 25;
+    let mut session = Session::start("build", "success");
+    session.wait_for_runs(1);
+    for n in 2..=RUNS {
+        session.edit(&n.to_string());
+        session.wait_for_runs(n);
+    }
+    let history = session.state().join("history");
+    let (status, stderr, runs) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(runs.len(), RUNS, "{stderr}");
+    let entries: Vec<PathBuf> = std::fs::read_dir(&history)
+        .expect("the history")
+        .filter_map(|f| std::fs::read_dir(f.ok()?.path()).ok())
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|e| e.join("task.json").is_file())
+        .collect();
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(entries[0].join("task.json")).expect("task.json"))
+            .expect("a record");
+    let kept = record["bazel"].as_array().expect("builds").len();
+    let dropped = record["dropped"]["builds"].as_u64().unwrap_or(0) as usize;
+    assert!(kept <= 11, "{kept} builds kept:\n{record:#}");
+    assert_eq!(kept + dropped, RUNS, "{record:#}");
+    assert_eq!(record["bazel"][kept - 1]["number"], RUNS, "{record:#}");
+    let folders = std::fs::read_dir(entries[0].join("bazel"))
+        .expect("bazel")
+        .count();
+    assert!(folders <= 11, "{folders} build folders left");
 }
 
 /// A run concludes from its own results: the one after a failed run reads

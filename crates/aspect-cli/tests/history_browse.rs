@@ -7,8 +7,8 @@
 //! workspace it runs in, or the directory's folder outside one, `--workspace`
 //! takes a directory in a workspace however it is spelled, `--workspace=all`
 //! reads every one, an empty list says why, and `show` finds a run in any,
-//! or names the runs a start of IDs is ambiguous between, and lists a build
-//! whose files the task removed, saying when.
+//! or names the runs a start of IDs is ambiguous between, and lists a long
+//! task's dropped builds as one line, the rest by their numbers, lined up.
 
 mod common;
 
@@ -565,17 +565,28 @@ fn show_takes_a_cut_index_as_saying_nothing() {
     );
 }
 
-/// A build whose files the task removed, keeping only its newest builds',
-/// is still shown, saying when; `--output=json` keeps its record's note
-/// and its server's pid.
+/// A long task's dropped builds are shown as one line before the rest,
+/// which go by their own numbers past 10, their text lined up after them;
+/// `--output=json` carries the dropped builds' summary and each build's
+/// number and server pid.
 #[test]
-fn show_lists_a_build_whose_files_were_removed() {
+fn show_lists_a_long_tasks_dropped_builds_as_one() {
     let entry = "20261106T000000000Z-00000000-0000-0000-0000-00000000000a";
     let id = "00000000-0000-0000-0000-00000000000a";
     let seed = |h: &std::path::Path| {
-        std::fs::create_dir_all(h.join(entry).join("bazel/2")).expect("entry");
+        std::fs::create_dir_all(h.join(entry).join("bazel/15")).expect("entry");
+        let build = |n: u32, exit: i32, summary: &str| {
+            format!(
+                r#"{{"number": {n}, "command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/{n}", "started": "2026-11-06T00:00:0{}.000Z", "ended": "2026-11-06T00:00:0{}.000Z", "exit_code": {exit}, "server_pid": 4242{summary}}}"#,
+                n - 9,
+                n - 8
+            )
+        };
+        let failed = r#", "summary": {"invocation_id": "a", "targets_configured": 1, "targets_built": 0, "targets_failed": 1, "targets_skipped": 0, "tests_passed": 0, "tests_flaky": 0, "tests_failed": 0, "failures": [{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/14/actions/a.stderr"]}], "failures_not_listed": 0}"#;
         let record = format!(
-            r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "{id}", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "--watch", "//..."], "argv_redacted": true, "cwd": "/w", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:09.000Z", "duration_ms": 9000, "exit_code": 0, "bazel": [{{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/1", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:01.000Z", "exit_code": 1, "server_pid": 4242, "summary": {{"invocation_id": "a", "targets_configured": 1, "targets_built": 0, "targets_failed": 1, "targets_skipped": 0, "tests_passed": 0, "tests_flaky": 0, "tests_failed": 0, "failures": [{{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/1/actions/a.stderr"]}}], "failures_not_listed": 0}}, "files_removed": "2026-11-06T00:00:05.000Z"}}, {{"command": "build", "patterns": ["//..."], "flags": [], "folder": "bazel/2", "started": "2026-11-06T00:00:05.000Z", "ended": "2026-11-06T00:00:06.000Z", "exit_code": 0}}]}}"#
+            r#"{{"schema": 1, "status": "ended", "cli_version": "", "task": {{"id": "{id}", "name": "build", "kind": "build"}}, "pid": 1, "argv": ["aspect", "build", "--watch", "//..."], "argv_redacted": true, "cwd": "/w", "started": "2026-11-06T00:00:00.000Z", "ended": "2026-11-06T00:00:09.000Z", "duration_ms": 9000, "exit_code": 0, "bazel": [{}, {}], "dropped": {{"builds": 13, "first": 1, "last": 13, "started": "2026-11-06T00:00:00.000Z", "failed": 2, "targets_built": 7, "targets_failed": 0, "tests_passed": 0, "tests_failed": 0}}}}"#,
+            build(14, 1, failed),
+            build(15, 0, "")
         );
         std::fs::write(h.join(entry).join("task.json"), record).expect("task.json");
     };
@@ -583,42 +594,32 @@ fn show_lists_a_build_whose_files_were_removed() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    let first = lines
-        .iter()
-        .position(|l| l.starts_with("Bazel 1   build //... · exit 1"))
-        .unwrap_or_else(|| panic!("{stdout}"));
     assert!(
-        lines[first + 1].starts_with("          files removed 2026-11-0")
-            && lines[first + 1].ends_with(": a task keeps the files of its newest 10 builds"),
+        stdout.contains(
+            "\nBazel 1-13 dropped (13 builds, 2 failed): a task keeps its newest 10 builds\n\
+             Bazel 14  build //... · exit 1\n          \
+             targets 0 built, 1 failed, 0 skipped · tests 0 passed, 0 failed\n          \
+             ✗ //a:b  Genrule\n              /"
+        ),
         "{stdout}"
     );
     assert!(
-        stdout.contains("✗ //a:b  Genrule\n              log removed with this build's files\n")
-            && !stdout.contains("bazel/1/"),
+        stdout.contains("\nBazel 15  build //... · exit 0\n"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("\nBazel 2   build //... · exit 0"),
+        stdout.contains("\nBuilds    15 · targets 7 built, 1 failed"),
         "{stdout}"
     );
-    assert!(stdout.contains("Files     /"), "{stdout}");
 
     let (output, _dir) = run_with(&["show", id, "--output=json"], seed);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let shown: serde_json::Value = serde_json::from_str(&stdout).expect("json");
-    assert_eq!(
-        shown["bazel"][0]["files_removed"],
-        "2026-11-06T00:00:05.000Z"
-    );
-    assert_eq!(shown["bazel"][0]["exit_code"], 1);
+    assert_eq!(shown["dropped"]["builds"], 13, "{stdout}");
+    assert_eq!(shown["dropped"]["failed"], 2, "{stdout}");
+    assert_eq!(shown["bazel"][0]["number"], 14, "{stdout}");
     assert_eq!(shown["bazel"][0]["server_pid"], 4242, "{stdout}");
-    assert_eq!(
-        shown["bazel"][0]["summary"]["failures"][0]["logs"][0], "bazel/1/actions/a.stderr",
-        "a removed log's path kept beside `files_removed`"
-    );
     assert!(shown["bazel"][0].get("build_events").is_none(), "{stdout}");
-    assert!(shown["bazel"][1].get("files_removed").is_none(), "{stdout}");
 }
 
 #[test]

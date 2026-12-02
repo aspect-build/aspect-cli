@@ -442,14 +442,16 @@ def _top(state: dict, cols: int, rows: int) -> list:
         return out
 
     # The builds that ended, a row each, the newest last, the older
-    # counted; not the one whose panes are open.
+    # counted with those the run dropped; not the one whose panes are open.
     open_panes = _panes_shown(state)
     folded = list(state.get("builds", []))
     if open_panes and not state.get("building") and folded:
         folded = folded[:-1]
-    if len(folded) > _MAX_FOLDED:
-        out.append(_c("muted") + _fit(_counts(" +%d earlier", (len(folded) - _MAX_FOLDED + 1)), cols) + _RESET)
-        folded = folded[len(folded) - _MAX_FOLDED + 1:]
+    dropped = state.get("builds_dropped", 0)
+    if len(folded) > _MAX_FOLDED or dropped:
+        keep = min(len(folded), _MAX_FOLDED - 1)
+        out.append(_c("muted") + _fit(_counts(" +%d earlier", len(folded) - keep + dropped), cols) + _RESET)
+        folded = folded[len(folded) - keep:]
     state["folded_at"] = len(out)
     for b in folded:
         out.append(build_row(b, cols))

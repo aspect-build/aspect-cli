@@ -1,6 +1,6 @@
 """The Dashboard's state: a Bazel attempt's (`attempt_state`), a build's
 start and end in the task's screen (`new_build`, `end_build`), each ended
-build folded to a row (`fold_build`), its build events (`take_event`, which
+build folded to a row (`fold_build`, the newest only), its build events (`take_event`, which
 starts a build's over when Bazel restarts it in place), and the whole
 state before the task starts (`new_state`).
 
@@ -124,9 +124,16 @@ def end_build(state: dict, now_ms: int) -> None:
     fold_build(state, now_ms)
     state["building"] = False
 
+# The most folded builds a run keeps where the task's context does not say
+# (`builds_kept`), as the history keeps a task's.
+_BUILDS_KEPT = 10
+
 def fold_build(state: dict, now_ms: int) -> None:
     """Keep the build that just ended as a folded row (`build_row`) and what
-    its tabs show, for `<`/`>` to pick it again."""
+    its tabs show, for `<`/`>` to pick it again: the newest `builds_kept`
+    (`use_context`'s) of them, as the history keeps a task's, so a long
+    `--watch` session holds no more; the older ones dropped are counted
+    (`builds_dropped`), the build picked staying picked while it is kept."""
     failed, blocked = _failure_counts(state)
     started = state.get("inv", {}).get("build_started")
     split = _action_split(dict(state, building = False))
@@ -140,6 +147,13 @@ def fold_build(state: dict, now_ms: int) -> None:
         ms = max(0, now_ms - state.get("build_start_ms", now_ms)),
         snapshot = dict({k: state.get(k) for k in _BUILD_KEYS}, building = False, blocked_cache = None, entries_cache = None, own_cache = None, ties_cache = None, excerpts = {}),
     ))
+    builds = state["builds"]
+    over = len(builds) - max(1, state.get("builds_kept") or _BUILDS_KEPT)
+    if over > 0:
+        state["builds"] = builds[over:]
+        state["builds_dropped"] = state.get("builds_dropped", 0) + over
+        if state.get("picked_build") != None:
+            state["picked_build"] = max(0, state["picked_build"] - over)
 
 # What a folded build keeps for its tabs.
 _BUILD_KEYS = ["counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]

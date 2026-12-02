@@ -347,13 +347,16 @@ def _shown_record(state: dict) -> dict | None:
 
 def crumbs(state: dict) -> list:
     """The shown tab's views as crumbs, its root first: what the tab bar
-    names it by."""
+    names it by, with the picked build's number out of the run's on the
+    tabs showing one build, those the run dropped counted in
+    (`builds_dropped`)."""
     out = [_crumb(state, v) for v, _ in state.get("views", [])]
     if state["view"] != None:
         out.append(_crumb(state, state["view"]))
     builds = len(state.get("builds", [])) + (1 if state.get("building") else 0)
+    dropped = state.get("builds_dropped", 0)
     if state.get("tab") in _PICKED_TABS and builds > 1 and state["view"] == None:
-        out.append("%d of %d" % (picked_build(state) + 1, builds))
+        out.append("%d of %d" % (dropped + picked_build(state) + 1, dropped + builds))
     return out
 
 # The tabs that show one build, picked with `<`/`>`.
