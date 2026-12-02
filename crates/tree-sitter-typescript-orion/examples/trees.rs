@@ -21,14 +21,27 @@ fn main() {
     let mut out = stdout.lock();
     for path in std::io::stdin().lock().lines() {
         let path = path.unwrap();
-        let Ok(src) = std::fs::read(&path) else { continue };
-        let parser = if path.ends_with(".tsx") { &mut tsx } else { &mut ts };
+        let Ok(src) = std::fs::read(&path) else {
+            continue;
+        };
+        let parser = if path.ends_with(".tsx") {
+            &mut tsx
+        } else {
+            &mut ts
+        };
         let tree = parser.parse(&src, None).unwrap();
         let mut c = tree.walk();
         let (mut count, mut h, mut nodes) = (0usize, DefaultHasher::new(), String::new());
         loop {
             let n = c.node();
-            let node = (n.kind(), c.field_name(), n.is_named(), n.is_missing(), n.start_byte(), n.end_byte());
+            let node = (
+                n.kind(),
+                c.field_name(),
+                n.is_named(),
+                n.is_missing(),
+                n.start_byte(),
+                n.end_byte(),
+            );
             node.hash(&mut h);
             if full {
                 nodes.push_str(&format!("\n  {node:?}"));
@@ -46,6 +59,12 @@ fn main() {
                 break;
             }
         }
-        writeln!(out, "{path}\t{count}\t{}\t{:016x}{nodes}", tree.root_node().has_error(), h.finish()).unwrap();
+        writeln!(
+            out,
+            "{path}\t{count}\t{}\t{:016x}{nodes}",
+            tree.root_node().has_error(),
+            h.finish()
+        )
+        .unwrap();
     }
 }

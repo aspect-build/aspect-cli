@@ -33,7 +33,9 @@ pub type FileResult = Vec<Option<Outcome>>;
 /// Runs `jobs` on `threads` threads (inline for one) through `cache`.
 pub fn extract(cache: &Cache, jobs: &[FileJob], threads: usize) -> Vec<FileResult> {
     let next = AtomicUsize::new(0);
-    let slots: Vec<std::sync::OnceLock<FileResult>> = (0..jobs.len()).map(|_| std::sync::OnceLock::new()).collect();
+    let slots: Vec<std::sync::OnceLock<FileResult>> = (0..jobs.len())
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
     let work = || {
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
@@ -66,9 +68,9 @@ struct Content<'a> {
 impl Content<'_> {
     fn get(&mut self) -> Result<&[u8], String> {
         let path = &self.job.path;
-        let read = self
-            .bytes
-            .get_or_insert_with(|| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display())));
+        let read = self.bytes.get_or_insert_with(|| {
+            std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+        });
         match read {
             Ok(b) => Ok(b),
             Err(e) => Err(e.clone()),
@@ -77,7 +79,11 @@ impl Content<'_> {
 }
 
 fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
-    let applies: Vec<bool> = job.extractions.iter().map(|e| e.applies_to(&job.rel)).collect();
+    let applies: Vec<bool> = job
+        .extractions
+        .iter()
+        .map(|e| e.applies_to(&job.rel))
+        .collect();
     if !applies.contains(&true) {
         return vec![None; job.extractions.len()];
     }
@@ -85,7 +91,10 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
     let hash = match content_hash(cache, &mut content) {
         Ok(h) => h,
         Err(err) => {
-            return applies.iter().map(|&a| a.then(|| Outcome::Error(err.clone()))).collect();
+            return applies
+                .iter()
+                .map(|&a| a.then(|| Outcome::Error(err.clone())))
+                .collect();
         }
     };
     let mut out: FileResult = Vec::with_capacity(applies.len());
@@ -175,10 +184,19 @@ mod tests {
         let settled = std::time::SystemTime::now() - 30 * crate::cache::RACY_WINDOW;
         (0..n)
             .map(|i| {
-                let name = if i % 2 == 0 { format!("f{i}.proto") } else { format!("f{i}.txt") };
+                let name = if i % 2 == 0 {
+                    format!("f{i}.proto")
+                } else {
+                    format!("f{i}.txt")
+                };
                 let path = dir.join(&name);
                 std::fs::write(&path, format!("package p{};\n", i % 5)).unwrap();
-                std::fs::File::options().write(true).open(&path).unwrap().set_modified(settled).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(settled)
+                    .unwrap();
                 FileJob {
                     path,
                     rel: name,
@@ -194,16 +212,29 @@ mod tests {
         let jobs = jobs(dir.path(), 200);
         let serial = extract(&Cache::in_memory(), &jobs, 1);
         assert_eq!(serial[1][0], None);
-        let Some(Outcome::Value(v)) = &serial[0][0] else { panic!("{:?}", serial[0]) };
+        let Some(Outcome::Value(v)) = &serial[0][0] else {
+            panic!("{:?}", serial[0])
+        };
         assert_eq!(v.get("package").unwrap().as_str(), Some("p0"));
         for threads in [2, 8] {
             let cache = Cache::in_memory();
             assert_eq!(extract(&cache, &jobs, threads), serial);
             let cold = cache.take_counts();
             assert_eq!(cold.hits + cold.misses, 300);
-            assert_eq!(cache.len(), 10, "five contents, raw, and proto on the .proto ones");
+            assert_eq!(
+                cache.len(),
+                10,
+                "five contents, raw, and proto on the .proto ones"
+            );
             assert_eq!(extract(&cache, &jobs, threads), serial);
-            assert_eq!(cache.take_counts(), Counts { hits: 300, misses: 0, stat_hits: 200 });
+            assert_eq!(
+                cache.take_counts(),
+                Counts {
+                    hits: 300,
+                    misses: 0,
+                    stat_hits: 200
+                }
+            );
         }
     }
 
@@ -227,7 +258,12 @@ mod tests {
         let path = dir.path().join("a.txt");
         std::fs::write(&path, "x").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let job = FileJob {
             path: path.clone(),
             rel: "a.txt".into(),
@@ -236,10 +272,16 @@ mod tests {
         let cache = Cache::in_memory();
         extract(&cache, std::slice::from_ref(&job), 1);
         let out = extract(&cache, std::slice::from_ref(&job), 1);
-        assert_eq!(out[0][0], Some(Outcome::Value(Arc::new(Value::String("x".into())))));
+        assert_eq!(
+            out[0][0],
+            Some(Outcome::Value(Arc::new(Value::String("x".into()))))
+        );
         assert_eq!(cache.take_counts().stat_hits, 1);
         std::fs::write(&path, "yy").unwrap();
         let out = extract(&cache, &[job], 1);
-        assert_eq!(out[0][0], Some(Outcome::Value(Arc::new(Value::String("yy".into())))));
+        assert_eq!(
+            out[0][0],
+            Some(Outcome::Value(Arc::new(Value::String("yy".into()))))
+        );
     }
 }

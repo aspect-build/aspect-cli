@@ -21,9 +21,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bazel_starlark::{IntoProfile, Profile};
 #[cfg(test)]
 use bazel_starlark::Buildtools;
+use bazel_starlark::{IntoProfile, Profile};
 use orion_axl::{AttrValue, ExprValue, RuleView};
 
 use crate::directive::Directive;
@@ -132,7 +132,11 @@ impl Loader {
             return Ok(());
         }
         let file = File::load_macro(&f, &m.def_name, &self.profile).map_err(|e| {
-            format!("failed to load {} in repoRoot {}: {e}", f.display(), self.root.display())
+            format!(
+                "failed to load {} in repoRoot {}: {e}",
+                f.display(),
+                self.root.display()
+            )
         })?;
         let mut loads: BTreeMap<String, &Load> = BTreeMap::new();
         for load in &file.loads {
@@ -183,7 +187,12 @@ fn view(r: &Rule) -> RuleView {
 }
 
 fn prefix_dir(r: &RuleView) -> String {
-    match r.attrs.iter().find(|(k, _)| k == "prefix_dir").map(|(_, v)| v) {
+    match r
+        .attrs
+        .iter()
+        .find(|(k, _)| k == "prefix_dir")
+        .map(|(_, v)| v)
+    {
         Some(AttrValue::String(s)) => s.clone(),
         Some(AttrValue::Expr(e)) => crate::rule::string_value(e.expr()).unwrap_or_default(),
         _ => String::new(),
@@ -213,7 +222,9 @@ fn parse_repository_directive(value: &str) -> Result<RuleView, String> {
         }
         match view.attrs.iter_mut().find(|(key, _)| key == k) {
             Some(slot) => slot.1 = AttrValue::String(v.to_owned()),
-            None => view.attrs.push((k.to_owned(), AttrValue::String(v.to_owned()))),
+            None => view
+                .attrs
+                .push((k.to_owned(), AttrValue::String(v.to_owned()))),
         }
     }
     if view.name.is_empty() {
@@ -253,14 +264,22 @@ mod tests {
         assert_eq!(attr(&repos[0], "importpath"), "example.com/a2");
         assert_eq!(repos[1].kind, "http_archive");
         assert_eq!(attr(&repos[2], "build_naming_convention"), "import");
-        assert!(load(&dir.path().join("missing"), Buildtools::default()).unwrap().is_empty());
+        assert!(
+            load(&dir.path().join("missing"), Buildtools::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn duplicates_follow_gazelle() {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("WORKSPACE");
-        std::fs::write(&ws, "go_repository(name = \"a\")\ngo_repository(name = \"a\")\n").unwrap();
+        std::fs::write(
+            &ws,
+            "go_repository(name = \"a\")\ngo_repository(name = \"a\")\n",
+        )
+        .unwrap();
         assert!(load(&ws, Buildtools::default()).is_err());
         std::fs::write(
             &ws,
@@ -298,7 +317,11 @@ mod tests {
         )
         .unwrap();
         let names = |ws: &Path| -> Vec<String> {
-            load(ws, Buildtools::default()).unwrap().iter().map(|r| r.name.clone()).collect()
+            load(ws, Buildtools::default())
+                .unwrap()
+                .iter()
+                .map(|r| r.name.clone())
+                .collect()
         };
         assert_eq!(names(&ws), vec!["a", "b", "d", "c"]);
 
@@ -308,10 +331,21 @@ mod tests {
         std::fs::write(&ws, "# gazelle:repository_macro deps.bzl%other\n").unwrap();
         assert_eq!(names(&ws), vec!["top"]);
 
-        std::fs::write(&ws, "go_repository(name = \"b\")\n# gazelle:repository_macro deps.bzl%go_deps\n").unwrap();
-        assert_eq!(load(&ws, Buildtools::default()).unwrap_err(), "found duplicate repo \"b\"");
+        std::fs::write(
+            &ws,
+            "go_repository(name = \"b\")\n# gazelle:repository_macro deps.bzl%go_deps\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load(&ws, Buildtools::default()).unwrap_err(),
+            "found duplicate repo \"b\""
+        );
 
         std::fs::write(&ws, "# gazelle:repository_macro missing.bzl%go_deps\n").unwrap();
-        assert!(load(&ws, Buildtools::default()).unwrap_err().starts_with("failed to load "));
+        assert!(
+            load(&ws, Buildtools::default())
+                .unwrap_err()
+                .starts_with("failed to load ")
+        );
     }
 }

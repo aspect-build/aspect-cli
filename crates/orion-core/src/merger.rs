@@ -66,7 +66,15 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
             if file.rules[i].should_keep() {
                 continue;
             }
-            merge_rules(empty, &mut file.rules[i], &merge_attrs(&info), SelectMerge::Platforms, &filename, args.opts, log);
+            merge_rules(
+                empty,
+                &mut file.rules[i],
+                &merge_attrs(&info),
+                SelectMerge::Platforms,
+                &filename,
+                args.opts,
+                log,
+            );
             if file.rules[i].is_empty(&info) {
                 file.rules[i].delete();
             }
@@ -130,10 +138,13 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<String>) {
 fn substitute_rule(r: &mut Rule, subs: &BTreeMap<String, String>, info: &KindInfo) {
     for attr in &info.substitute {
         let Some(expr) = r.attr(attr) else { continue };
-        let mapped = map_expr_strings(expr, &|s| match subs.get(s.strip_prefix(':').unwrap_or(s)) {
-            Some(rename) => format!(":{rename}"),
-            None => s.to_owned(),
-        });
+        let mapped = map_expr_strings(
+            expr,
+            &|s| match subs.get(s.strip_prefix(':').unwrap_or(s)) {
+                Some(rename) => format!(":{rename}"),
+                None => s.to_owned(),
+            },
+        );
         match mapped {
             Some(e) => r.set_attr(attr, e),
             None => r.del_attr(attr),
@@ -153,8 +164,11 @@ pub fn find_match(
 ) -> Result<Option<usize>, String> {
     let xname = x.name();
     let xkind = x.kind();
-    let is_kind = |y: &Rule| y.kind() == xkind || aliased.get(y.kind()).map(String::as_str) == Some(xkind);
-    let name_matches: Vec<usize> = (0..rules.len()).filter(|&i| rules[i].name() == xname).collect();
+    let is_kind =
+        |y: &Rule| y.kind() == xkind || aliased.get(y.kind()).map(String::as_str) == Some(xkind);
+    let name_matches: Vec<usize> = (0..rules.len())
+        .filter(|&i| rules[i].name() == xname)
+        .collect();
     let kind_matches: Vec<usize> = (0..rules.len()).filter(|&i| is_kind(&rules[i])).collect();
     let fail = |msg: String| if want_error { Err(msg) } else { Ok(None) };
 
@@ -311,7 +325,9 @@ impl LoadFixer {
                     _ => return true,
                 }
                 for id in idents {
-                    let Some(file) = self.symbols.get(id) else { continue };
+                    let Some(file) = self.symbols.get(id) else {
+                        continue;
+                    };
                     if other_loaded.contains(id) {
                         continue;
                     }
@@ -390,7 +406,10 @@ mod tests {
     fn generated(kind: &str, name: &str, srcs: &[&str]) -> GenRule {
         let mut r = Rule::new(kind, name);
         r.set_attr("srcs", Expr::string_list(srcs.iter().copied()));
-        GenRule { rule: r, inserted: None }
+        GenRule {
+            rule: r,
+            inserted: None,
+        }
     }
 
     #[test]
@@ -434,7 +453,10 @@ mod tests {
             "could not merge x(a): a rule of the same name has kind y"
         );
         let aliased = BTreeMap::from([("y".to_owned(), "x".to_owned())]);
-        assert_eq!(find_match(&f.rules, &clash, &info, true, &aliased), Ok(Some(1)));
+        assert_eq!(
+            find_match(&f.rules, &clash, &info, true, &aliased),
+            Ok(Some(1))
+        );
     }
 
     #[test]

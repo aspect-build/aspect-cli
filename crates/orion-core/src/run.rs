@@ -55,15 +55,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use orion_axl::values::{ImportSpec, SourceMatcher, Symbol};
 use orion_axl::{
-    AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue, Extracted, FileEdit, Files,
-    Finder, FixRequest, Found, GenerateRequest, Hook, Host, HostRef, LanguageSpec, LifecycleRequest, LoadView,
-    Message, Pipeline, RuleRequest, RuleView, Worker, with_worker,
+    AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExistingEdit, ExprValue,
+    Extracted, FileEdit, Files, Finder, FixRequest, Found, GenerateRequest, Hook, Host, HostRef,
+    LanguageSpec, LifecycleRequest, LoadView, Message, Pipeline, RuleRequest, RuleView, Worker,
+    with_worker,
 };
 use orion_extract::{Cache, FileJob, Outcome};
 
 use crate::config::{
-    self, Config, Index, LangConfig, MappedKind, Mode, Options, Recursive, ResolveConfig, configure_core,
-    typed_values,
+    self, Config, Index, LangConfig, MappedKind, Mode, Options, Recursive, ResolveConfig,
+    configure_core, typed_values,
 };
 use crate::diff;
 use crate::directive::{Directive, Prefix};
@@ -136,34 +137,36 @@ impl Event {
 /// errors with their severity, each after the absolute path of the file or
 /// directory it is about (`""` is the repository root).
 fn said(root: &Path, lang: Option<&str>, messages: Vec<Message>) -> Vec<Event> {
-    messages.into_iter().map(|m| match m {
-        Message::Print(t) => Event::Print(t),
-        Message::Report {
-            severity,
-            message,
-            path,
-        } => {
-            let text = match path {
-                Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
-                Some(p) => format!("{}: {message}", root.join(p).display()),
-                None => message,
-            };
-            match severity {
-                orion_axl::Severity::Info => Event::Log(text),
-                orion_axl::Severity::Warning => Event::Error {
-                    severity: Severity::Warning,
-                    lang: lang.map(str::to_owned),
-                    text,
-                },
-                orion_axl::Severity::Error => Event::Error {
-                    severity: Severity::Error,
-                    lang: lang.map(str::to_owned),
-                    text,
-                },
+    messages
+        .into_iter()
+        .map(|m| match m {
+            Message::Print(t) => Event::Print(t),
+            Message::Report {
+                severity,
+                message,
+                path,
+            } => {
+                let text = match path {
+                    Some(p) if p.is_empty() => format!("{}: {message}", root.display()),
+                    Some(p) => format!("{}: {message}", root.join(p).display()),
+                    None => message,
+                };
+                match severity {
+                    orion_axl::Severity::Info => Event::Log(text),
+                    orion_axl::Severity::Warning => Event::Error {
+                        severity: Severity::Warning,
+                        lang: lang.map(str::to_owned),
+                        text,
+                    },
+                    orion_axl::Severity::Error => Event::Error {
+                        severity: Severity::Error,
+                        lang: lang.map(str::to_owned),
+                        text,
+                    },
+                }
             }
-        }
-    })
-    .collect()
+        })
+        .collect()
 }
 
 /// The events of a callback that failed: what it said, then the failure.
@@ -201,7 +204,11 @@ impl Reporter {
                 self.stderr.push('\n');
             }
             Event::Fail => self.failed = true,
-            Event::Error { severity, lang, text } => {
+            Event::Error {
+                severity,
+                lang,
+                text,
+            } => {
                 if severity == Severity::Critical || (severity == Severity::Error && self.strict) {
                     self.failed = true;
                 }
@@ -260,7 +267,10 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
 /// out, into an empty BUILD file: each rule's private
 /// [`GAZELLE_IMPORTS_KEY`] as an attribute, loads fixed, formatted. Returns
 /// the renderings by directory (`""` for the root) and the run's output.
-pub fn generate_rules(specs: &[LanguageSpec], options: &Options) -> (BTreeMap<String, Vec<u8>>, Output) {
+pub fn generate_rules(
+    specs: &[LanguageSpec],
+    options: &Options,
+) -> (BTreeMap<String, Vec<u8>>, Output) {
     let session = match Session::new(specs, options, true) {
         Ok(s) => s,
         Err((mut rep, message)) => {
@@ -291,7 +301,14 @@ pub fn generate_rules(specs: &[LanguageSpec], options: &Options) -> (BTreeMap<St
                     state.rep.report(Event::error(e));
                 }
             }
-            render_generated(&session.run, &session.root_config, session.threads, &mut state, &ids, &mut rendered);
+            render_generated(
+                &session.run,
+                &session.root_config,
+                session.threads,
+                &mut state,
+                &ids,
+                &mut rendered,
+            );
         }
     }
     (rendered, state.rep.output())
@@ -320,7 +337,10 @@ impl KindState<'_> {
         if let Some(m) = self.mapped.iter().find(|m| m.kind_name == kind) {
             kind = m.from_kind.clone();
         }
-        let lang = r.private.lang.or_else(|| langs.builtins.get(&kind).copied())?;
+        let lang = r
+            .private
+            .lang
+            .or_else(|| langs.builtins.get(&kind).copied())?;
         Some((lang, (kind != r.kind()).then_some(kind)))
     }
 }
@@ -345,7 +365,10 @@ fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
         kept: r
             .attr_keys()
             .into_iter()
-            .filter(|k| r.attr_assign(k).is_some_and(|a| crate::rule::should_keep(&a.comments)))
+            .filter(|k| {
+                r.attr_assign(k)
+                    .is_some_and(|a| crate::rule::should_keep(&a.comments))
+            })
             .collect(),
     })
 }
@@ -379,11 +402,20 @@ fn apply_fix(f: &mut File, edits: Vec<FileEdit>) -> Result<(), String> {
     if edits.is_empty() {
         return Ok(());
     }
-    let missing = |what: &str, pos: usize| format!("fix edited {what} {pos}, which the file does not have");
+    let missing =
+        |what: &str, pos: usize| format!("fix edited {what} {pos}, which the file does not have");
     for edit in edits {
         match edit {
-            FileEdit::DeleteRule(i) => f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?.delete(),
-            FileEdit::SetKind(i, kind) => f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?.set_kind(&kind),
+            FileEdit::DeleteRule(i) => f
+                .rules
+                .get_mut(i)
+                .ok_or_else(|| missing("rule", i))?
+                .delete(),
+            FileEdit::SetKind(i, kind) => f
+                .rules
+                .get_mut(i)
+                .ok_or_else(|| missing("rule", i))?
+                .set_kind(&kind),
             FileEdit::SetAttr(i, key, value) => {
                 let r = f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?;
                 match expr_from_value(&value) {
@@ -391,11 +423,31 @@ fn apply_fix(f: &mut File, edits: Vec<FileEdit>) -> Result<(), String> {
                     None => r.del_attr(&key),
                 }
             }
-            FileEdit::DelAttr(i, key) => f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?.del_attr(&key),
-            FileEdit::DeleteLoad(i) => f.loads.get_mut(i).ok_or_else(|| missing("load", i))?.delete(),
-            FileEdit::AddSymbol(i, s) => f.loads.get_mut(i).ok_or_else(|| missing("load", i))?.add(&s),
-            FileEdit::RemoveSymbol(i, s) => f.loads.get_mut(i).ok_or_else(|| missing("load", i))?.remove(&s),
-            FileEdit::InsertLoad { name, symbols, index } => {
+            FileEdit::DelAttr(i, key) => f
+                .rules
+                .get_mut(i)
+                .ok_or_else(|| missing("rule", i))?
+                .del_attr(&key),
+            FileEdit::DeleteLoad(i) => f
+                .loads
+                .get_mut(i)
+                .ok_or_else(|| missing("load", i))?
+                .delete(),
+            FileEdit::AddSymbol(i, s) => f
+                .loads
+                .get_mut(i)
+                .ok_or_else(|| missing("load", i))?
+                .add(&s),
+            FileEdit::RemoveSymbol(i, s) => f
+                .loads
+                .get_mut(i)
+                .ok_or_else(|| missing("load", i))?
+                .remove(&s),
+            FileEdit::InsertLoad {
+                name,
+                symbols,
+                index,
+            } => {
                 let mut l = Load::new(&name);
                 for s in &symbols {
                     l.add(s);
@@ -412,7 +464,11 @@ fn apply_fix(f: &mut File, edits: Vec<FileEdit>) -> Result<(), String> {
 /// directory's file order. The directory's BUILD file, any of
 /// `build_file_names`, is no source of any group. A glob group claims a file
 /// that matches one of its patterns and none of its excludes.
-fn sources(spec: &LanguageSpec, files: &[String], build_file_names: &[String]) -> Vec<(String, Vec<String>)> {
+fn sources(
+    spec: &LanguageSpec,
+    files: &[String],
+    build_file_names: &[String],
+) -> Vec<(String, Vec<String>)> {
     spec.sources
         .iter()
         .map(|(group, m)| {
@@ -421,7 +477,9 @@ fn sources(spec: &LanguageSpec, files: &[String], build_file_names: &[String]) -
                 .iter()
                 .filter(|f| !build_file_names.contains(f))
                 .filter(|f| match m {
-                    SourceMatcher::Extensions(exts) => exts.iter().any(|e| base(f).ends_with(e.as_str())),
+                    SourceMatcher::Extensions(exts) => {
+                        exts.iter().any(|e| base(f).ends_with(e.as_str()))
+                    }
                     SourceMatcher::Files(names) => names.contains(&base(f)),
                     SourceMatcher::Globs { patterns, exclude } => {
                         glob::matches_any(patterns, f) && !glob::matches_any(exclude, f)
@@ -527,10 +585,18 @@ struct RepoFiles {
 impl RepoFiles {
     /// `ctx.extract(key, path)` for language `li`: the extraction runs on any
     /// file, whatever its filter.
-    fn extract(&self, li: usize, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+    fn extract(
+        &self,
+        li: usize,
+        key: &str,
+        path: &str,
+    ) -> Result<Option<Arc<orion_extract::Value>>, String> {
         let Some((_, compiled)) = self.extract[li].iter().find(|(k, _)| k == key) else {
             let keys: Vec<&str> = self.extract[li].iter().map(|(k, _)| k.as_str()).collect();
-            return Err(format!("ctx.extract: no extraction {key:?} is declared (declared: {})", keys.join(", ")));
+            return Err(format!(
+                "ctx.extract: no extraction {key:?} is declared (declared: {})",
+                keys.join(", ")
+            ));
         };
         let clean = walk::clean(path);
         if clean == ".." || clean.starts_with("../") || clean.starts_with('/') {
@@ -570,13 +636,15 @@ impl RepoFiles {
             subdirs: info.subdirs.clone(),
             generated: info.gen_files.clone(),
         })
-
     }
 
     /// `rel` under the root, refusing absolute paths and `..`.
     fn path(&self, rel: &str) -> Result<PathBuf, String> {
         let p = Path::new(rel);
-        if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if p.is_absolute()
+            || p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(format!("{rel:?} is not a path inside the repository"));
         }
         Ok(self.root.join(p))
@@ -587,7 +655,12 @@ impl RepoFiles {
         let path = self.path(rel)?;
         let entries = match std::fs::read_dir(&path) {
             Ok(e) => e,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 return Ok(None);
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -614,7 +687,9 @@ impl RepoFiles {
             return Ok(None);
         }
         let pkg = walk::parent(rel);
-        Ok(File::load(&path, pkg, &self.profile).ok().map(|f| build_file_view(&f, &self.root)))
+        Ok(File::load(&path, pkg, &self.profile)
+            .ok()
+            .map(|f| build_file_view(&f, &self.root)))
     }
 }
 
@@ -673,7 +748,12 @@ impl Host for GenerateHost {
         self.names.get(module).cloned().unwrap_or_default()
     }
 
-    fn match_rule(&self, kind: &str, name: &str, attrs: &[(String, AttrValue)]) -> Result<Option<usize>, String> {
+    fn match_rule(
+        &self,
+        kind: &str,
+        name: &str,
+        attrs: &[(String, AttrValue)],
+    ) -> Result<Option<usize>, String> {
         let info = self
             .kinds
             .iter()
@@ -699,7 +779,10 @@ impl Host for GenerateHost {
     }
 
     fn map_kind(&self, kind: &str) -> Result<String, String> {
-        Ok(self.kind_map.get(kind).map_or_else(|| kind.to_owned(), |m| m.kind_name.clone()))
+        Ok(self
+            .kind_map
+            .get(kind)
+            .map_or_else(|| kind.to_owned(), |m| m.kind_name.clone()))
     }
 
     fn alias_kind(&self, kind: &str) -> Result<Option<String>, String> {
@@ -708,7 +791,6 @@ impl Host for GenerateHost {
 
     fn dir(&self, rel: &str) -> Result<Option<Files>, String> {
         Ok(self.files.dir(rel))
-
     }
 
     fn list_dir(&self, rel: &str) -> Result<Option<orion_axl::DirListing>, String> {
@@ -738,7 +820,10 @@ impl Host for RuleHost {
     }
 
     fn override_label(&self, lang: &str, imp: &str) -> Result<Option<String>, String> {
-        Ok(self.resolve.find(lang, imp, &self.lang).map(|l| l.to_string()))
+        Ok(self
+            .resolve
+            .find(lang, imp, &self.lang)
+            .map(|l| l.to_string()))
     }
 
     fn find(&self, lang: &str, imp: &str) -> Result<Vec<Found>, String> {
@@ -821,7 +906,11 @@ fn extract_sources(
             if !v.config.lang_enabled(&lang.spec.name) {
                 continue;
             }
-            let groups = sources(&lang.spec, &v.regular_files, &v.config.valid_build_file_names);
+            let groups = sources(
+                &lang.spec,
+                &v.regular_files,
+                &v.config.valid_build_file_names,
+            );
             if !lang.extract.is_empty() {
                 let mut seen = BTreeSet::new();
                 for path in groups.iter().flat_map(|(_, ps)| ps) {
@@ -842,10 +931,12 @@ fn extract_sources(
                         .iter()
                         .map(|(_, c)| {
                             let have = &mut jobs[j].extractions;
-                            have.iter().position(|e| e.key() == c.key()).unwrap_or_else(|| {
-                                have.push(c.clone());
-                                have.len() - 1
-                            })
+                            have.iter()
+                                .position(|e| e.key() == c.key())
+                                .unwrap_or_else(|| {
+                                    have.push(c.clone());
+                                    have.len() - 1
+                                })
                         })
                         .collect();
                     wants.push((vi, li, path.clone(), j, positions));
@@ -931,7 +1022,11 @@ struct Session {
 impl Session {
     /// Sets a run up, or returns why it cannot run with what was reported
     /// so far.
-    fn new(specs: &[LanguageSpec], options: &Options, render: bool) -> Result<Session, (Reporter, String)> {
+    fn new(
+        specs: &[LanguageSpec],
+        options: &Options,
+        render: bool,
+    ) -> Result<Session, (Reporter, String)> {
         let mut rep = Reporter::new(options);
         macro_rules! check {
             ($e:expr) => {
@@ -941,7 +1036,10 @@ impl Session {
                 }
             };
         }
-        let work_dir = check!(canonical(&options.work_dir, &options.work_dir.to_string_lossy()));
+        let work_dir = check!(canonical(
+            &options.work_dir,
+            &options.work_dir.to_string_lossy()
+        ));
         let root_arg = match &options.repo_root {
             Some(r) => work_dir.join(r),
             None => check!(config::find_repo_root(&work_dir).ok_or(
@@ -949,8 +1047,12 @@ impl Session {
             )),
         };
         let root = check!(canonical(&root_arg, &root_arg.to_string_lossy()));
-        let repo_name = check!(config::repo_name(&root).map_err(|e| format!("failed to extract repository name: {e}")));
-        let apparent = check!(config::apparent_names(&root).map_err(|e| format!("failed to parse MODULE.bazel: {e}")));
+        let repo_name = check!(
+            config::repo_name(&root).map_err(|e| format!("failed to extract repository name: {e}"))
+        );
+        let apparent = check!(
+            config::apparent_names(&root).map_err(|e| format!("failed to parse MODULE.bazel: {e}"))
+        );
 
         if options.patch.is_some() && options.mode != Mode::Diff {
             let mode = match options.mode {
@@ -969,7 +1071,10 @@ impl Session {
         for arg in &dirs {
             let dir = check!(canonical(&work_dir.join(arg), arg));
             let Ok(rel) = dir.strip_prefix(&root) else {
-                return Err((rep, format!("{arg}: not a subdirectory of repo root {}", root.display())));
+                return Err((
+                    rep,
+                    format!("{arg}: not a subdirectory of repo root {}", root.display()),
+                ));
             };
             rels.push(rel.to_string_lossy().replace('\\', "/"));
         }
@@ -987,7 +1092,15 @@ impl Session {
             (false, false) => WalkMode::UpdateDirs,
         };
 
-        let langs = check!(Languages::new(specs, &orion_extract::Context { starlark: options.profile.features }).map_err(|e| e.to_string()));
+        let langs = check!(
+            Languages::new(
+                specs,
+                &orion_extract::Context {
+                    starlark: options.profile.features
+                }
+            )
+            .map_err(|e| e.to_string())
+        );
         let mut setup_log = Vec::new();
         let root_walk = Arc::new(WalkConfig::root(
             &root,
@@ -1042,7 +1155,10 @@ impl Session {
         };
         let known = langs.known_directives();
         let cache = DirCache::new(&root, root_walk, &options.profile);
-        let extract_cache = options.extract_cache.clone().unwrap_or_else(|| Arc::new(Cache::in_memory()));
+        let extract_cache = options
+            .extract_cache
+            .clone()
+            .unwrap_or_else(|| Arc::new(Cache::in_memory()));
         let files = Arc::new(RepoFiles {
             root: root.clone(),
             cache: extract_cache.clone(),
@@ -1111,7 +1227,13 @@ impl Session {
 
     /// The core's configuration of directory `rel`: its parent's, plus its
     /// own core directives, with errors for directives no reader knows.
-    fn configure_core(&self, parent: &Config, rel: &str, f: Option<&File>, wc: &Arc<WalkConfig>) -> Result<(Config, Vec<String>), String> {
+    fn configure_core(
+        &self,
+        parent: &Config,
+        rel: &str,
+        f: Option<&File>,
+        wc: &Arc<WalkConfig>,
+    ) -> Result<(Config, Vec<String>), String> {
         let mut c = parent.clone();
         c.walk = wc.clone();
         c.valid_build_file_names = wc.valid_build_file_names.clone();
@@ -1243,7 +1365,10 @@ impl Pipeline for Session {
 
     fn configure(&self, dirs: &[usize]) -> Result<(), String> {
         let mut st = self.state();
-        let wanted: BTreeSet<&str> = dirs.iter().map(|&i| st.dirs[i].visit.rel.as_str()).collect();
+        let wanted: BTreeSet<&str> = dirs
+            .iter()
+            .map(|&i| st.dirs[i].visit.rel.as_str())
+            .collect();
         let batch: Vec<String> = st
             .configured
             .iter()
@@ -1251,7 +1376,11 @@ impl Pipeline for Session {
             .cloned()
             .collect();
         let configured: BTreeSet<&str> = st.configured.iter().map(String::as_str).collect();
-        let in_batch: BTreeMap<&str, usize> = batch.iter().enumerate().map(|(i, r)| (r.as_str(), i)).collect();
+        let in_batch: BTreeMap<&str, usize> = batch
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.as_str(), i))
+            .collect();
         fn nearest<'s>(configured: &BTreeSet<&'s str>, rel: &str) -> Option<&'s str> {
             let mut r = rel;
             while !r.is_empty() {
@@ -1273,7 +1402,12 @@ impl Pipeline for Session {
                 None => Parent::Root,
                 Some(p) => match in_batch.get(p) {
                     Some(&i) => Parent::Batch(i),
-                    None => Parent::Done(st.lang_of.get(p).cloned().unwrap_or_else(|| self.root_lang.clone())),
+                    None => Parent::Done(
+                        st.lang_of
+                            .get(p)
+                            .cloned()
+                            .unwrap_or_else(|| self.root_lang.clone()),
+                    ),
                 },
             })
             .collect();
@@ -1291,14 +1425,26 @@ impl Pipeline for Session {
         }
         drop(st);
         type LangOut = (Vec<Arc<LangConfig>>, Vec<Event>, Vec<String>);
-        let outs: Vec<LangOut> = pool::run(batch.len(), &deps, self.threads, &|i, done: &[OnceLock<LangOut>], worker: &mut Worker| {
-            let parent: &[Arc<LangConfig>] = match &parents[i] {
-                Parent::Root => &self.root_lang,
-                Parent::Done(p) => p,
-                Parent::Batch(p) => &done[*p].get().expect("a parent is configured first").0,
-            };
-            configure_languages(&self.run, &batch[i], files[i].file.as_ref(), &files[i].walk.valid_build_file_names, parent, worker)
-        });
+        let outs: Vec<LangOut> = pool::run(
+            batch.len(),
+            &deps,
+            self.threads,
+            &|i, done: &[OnceLock<LangOut>], worker: &mut Worker| {
+                let parent: &[Arc<LangConfig>] = match &parents[i] {
+                    Parent::Root => &self.root_lang,
+                    Parent::Done(p) => p,
+                    Parent::Batch(p) => &done[*p].get().expect("a parent is configured first").0,
+                };
+                configure_languages(
+                    &self.run,
+                    &batch[i],
+                    files[i].file.as_ref(),
+                    &files[i].walk.valid_build_file_names,
+                    parent,
+                    worker,
+                )
+            },
+        );
         let mut st = self.state();
         for (rel, (configs, events, errs)) in batch.iter().zip(outs) {
             st.lang_of.insert(rel.clone(), configs);
@@ -1331,17 +1477,26 @@ impl Pipeline for Session {
             st.dirs[i].events.extend(e);
         }
         if let Err(e) = self.extract_cache.save() {
-            st.rep.report(Event::Log(format!("saving the extraction cache: {e}")));
+            st.rep
+                .report(Event::Log(format!("saving the extraction cache: {e}")));
         }
         Ok(())
     }
 
     fn generate(&self, dirs: &[usize]) -> Result<Vec<String>, String> {
         let mut st = self.state();
-        let ids: Vec<usize> = dirs.iter().copied().filter(|&i| st.dirs[i].visit.update).collect();
+        let ids: Vec<usize> = dirs
+            .iter()
+            .copied()
+            .filter(|&i| st.dirs[i].visit.update)
+            .collect();
         let all = std::mem::take(&mut st.dirs);
         drop(st);
-        let pos: BTreeMap<&str, usize> = ids.iter().enumerate().map(|(k, &i)| (all[i].visit.rel.as_str(), k)).collect();
+        let pos: BTreeMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| (all[i].visit.rel.as_str(), k))
+            .collect();
         let mut deps = vec![Vec::new(); ids.len()];
         for (k, &i) in ids.iter().enumerate() {
             let mut r = all[i].visit.rel.as_str();
@@ -1354,14 +1509,25 @@ impl Pipeline for Session {
             }
         }
         let n_langs = self.run.langs.langs.len();
-        let outs: Vec<GenOut> = pool::run(ids.len(), &deps, self.threads, &|k, done: &[OnceLock<GenOut>], worker: &mut Worker| {
-            let d = &all[ids[k]];
-            let children = deps[k].iter().map(|&j| done[j].get().expect("a child generates first").pending.as_slice());
-            let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
-            let mut out = generate_dir(&self.run, &d.visit, &d.srcs, &contributions, worker);
-            out.pending.extend(up);
-            out
-        });
+        let outs: Vec<GenOut> = pool::run(
+            ids.len(),
+            &deps,
+            self.threads,
+            &|k, done: &[OnceLock<GenOut>], worker: &mut Worker| {
+                let d = &all[ids[k]];
+                let children = deps[k].iter().map(|&j| {
+                    done[j]
+                        .get()
+                        .expect("a child generates first")
+                        .pending
+                        .as_slice()
+                });
+                let (contributions, up) = gather_contributions(&d.visit.rel, n_langs, children);
+                let mut out = generate_dir(&self.run, &d.visit, &d.srcs, &contributions, worker);
+                out.pending.extend(up);
+                out
+            },
+        );
         let mut st = self.state();
         st.dirs = all;
         let mut requested = Vec::new();
@@ -1385,15 +1551,31 @@ impl Pipeline for Session {
 
     fn merge(&self, dirs: &[usize]) -> Result<(), String> {
         let mut st = self.state();
-        let ids: Vec<usize> = dirs.iter().copied().filter(|&i| st.dirs[i].generated.is_some()).collect();
-        let slots: Vec<Mutex<Option<Generated>>> = ids.iter().map(|&i| Mutex::new(st.dirs[i].generated.take())).collect();
+        let ids: Vec<usize> = dirs
+            .iter()
+            .copied()
+            .filter(|&i| st.dirs[i].generated.is_some())
+            .collect();
+        let slots: Vec<Mutex<Option<Generated>>> = ids
+            .iter()
+            .map(|&i| Mutex::new(st.dirs[i].generated.take()))
+            .collect();
         let all = std::mem::take(&mut st.dirs);
         drop(st);
         let no_deps = vec![Vec::new(); ids.len()];
-        let outs: Vec<(Visited, Vec<Event>)> = pool::run(ids.len(), &no_deps, self.threads, &|k, _: &[OnceLock<(Visited, Vec<Event>)>], _: &mut Worker| {
-            let g = slots[k].lock().unwrap().take().expect("each directory merges once");
-            merge_dir(&self.run, &all[ids[k]].visit, g)
-        });
+        let outs: Vec<(Visited, Vec<Event>)> = pool::run(
+            ids.len(),
+            &no_deps,
+            self.threads,
+            &|k, _: &[OnceLock<(Visited, Vec<Event>)>], _: &mut Worker| {
+                let g = slots[k]
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("each directory merges once");
+                merge_dir(&self.run, &all[ids[k]].visit, g)
+            },
+        );
         let mut st = self.state();
         st.dirs = all;
         for (&i, (visited, events)) in ids.iter().zip(outs) {
@@ -1411,9 +1593,14 @@ impl Pipeline for Session {
         let all = std::mem::take(&mut st.dirs);
         drop(st);
         let no_deps = vec![Vec::new(); dirs.len()];
-        let outs: Vec<(Vec<Record>, Vec<Event>)> = pool::run(dirs.len(), &no_deps, self.threads, &|k, _: &[OnceLock<(Vec<Record>, Vec<Event>)>], worker: &mut Worker| {
-            index_dir(&self.run, &all[dirs[k]], worker)
-        });
+        let outs: Vec<(Vec<Record>, Vec<Event>)> = pool::run(
+            dirs.len(),
+            &no_deps,
+            self.threads,
+            &|k, _: &[OnceLock<(Vec<Record>, Vec<Event>)>], worker: &mut Worker| {
+                index_dir(&self.run, &all[dirs[k]], worker)
+            },
+        );
         let mut st = self.state();
         st.dirs = all;
         for (&i, (records, events)) in dirs.iter().zip(outs) {
@@ -1465,14 +1652,30 @@ impl Pipeline for Session {
                 ix
             }
         };
-        let ids: Vec<usize> = dirs.iter().copied().filter(|&i| st.dirs[i].visited.is_some()).collect();
-        let slots: Vec<Mutex<Option<Visited>>> = ids.iter().map(|&i| Mutex::new(st.dirs[i].visited.take())).collect();
+        let ids: Vec<usize> = dirs
+            .iter()
+            .copied()
+            .filter(|&i| st.dirs[i].visited.is_some())
+            .collect();
+        let slots: Vec<Mutex<Option<Visited>>> = ids
+            .iter()
+            .map(|&i| Mutex::new(st.dirs[i].visited.take()))
+            .collect();
         drop(st);
         let no_deps = vec![Vec::new(); ids.len()];
-        let outs: Vec<(Visited, Vec<Event>)> = pool::run(ids.len(), &no_deps, self.threads, &|k, _: &[OnceLock<(Visited, Vec<Event>)>], worker: &mut Worker| {
-            let v = slots[k].lock().unwrap().take().expect("each directory resolves once");
-            resolve_dir(&self.run, &index, v, worker)
-        });
+        let outs: Vec<(Visited, Vec<Event>)> = pool::run(
+            ids.len(),
+            &no_deps,
+            self.threads,
+            &|k, _: &[OnceLock<(Visited, Vec<Event>)>], worker: &mut Worker| {
+                let v = slots[k]
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("each directory resolves once");
+                resolve_dir(&self.run, &index, v, worker)
+            },
+        );
         let mut st = self.state();
         for (&i, (v, events)) in ids.iter().zip(outs) {
             for e in events {
@@ -1493,20 +1696,29 @@ impl Pipeline for Session {
         let fixer = LoadFixer::new(&loads);
         let st = &mut *st;
         for &i in dirs {
-            let Some(v) = st.dirs[i].visited.as_mut() else { continue };
+            let Some(v) = st.dirs[i].visited.as_mut() else {
+                continue;
+            };
             if v.mapped_kinds.is_empty() {
                 fixer.fix(&mut v.file);
             } else {
                 LoadFixer::new(&apply_kind_mappings(&v.mapped_kinds, &loads)).fix(&mut v.file);
             }
-            if let Err(e) = emit(&self.options, &self.run.root, &mut v.file, &mut st.rep, &mut st.patch) {
+            if let Err(e) = emit(
+                &self.options,
+                &self.run.root,
+                &mut v.file,
+                &mut st.rep,
+                &mut st.patch,
+            ) {
                 st.rep.report(Event::error(e));
             }
         }
         if let Some(p) = &self.options.patch
             && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())
         {
-            st.rep.report(Event::error(format!("open {}: {e}", p.display())));
+            st.rep
+                .report(Event::error(format!("open {}: {e}", p.display())));
         }
         Ok(())
     }
@@ -1522,7 +1734,10 @@ impl Pipeline for Session {
 
     fn build_file(&self, dir: usize) -> Result<Option<Arc<BuildFileView>>, String> {
         let st = self.state();
-        let d = st.dirs.get(dir).ok_or_else(|| format!("no directory {dir}"))?;
+        let d = st
+            .dirs
+            .get(dir)
+            .ok_or_else(|| format!("no directory {dir}"))?;
         let file = match (&d.visited, &d.generated) {
             (Some(v), _) => Some(&v.file),
             (None, Some(g)) => g.file.as_ref(),
@@ -1554,8 +1769,16 @@ fn render_generated(
     ids: &[usize],
     rendered: &mut BTreeMap<String, Vec<u8>>,
 ) {
-    let updated: Vec<usize> = ids.iter().copied().filter(|&i| st.dirs[i].visit.update).collect();
-    let pos: BTreeMap<&str, usize> = updated.iter().enumerate().map(|(k, &i)| (st.dirs[i].visit.rel.as_str(), k)).collect();
+    let updated: Vec<usize> = ids
+        .iter()
+        .copied()
+        .filter(|&i| st.dirs[i].visit.update)
+        .collect();
+    let pos: BTreeMap<&str, usize> = updated
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| (st.dirs[i].visit.rel.as_str(), k))
+        .collect();
     let mut deps = vec![Vec::new(); updated.len()];
     for (k, &i) in updated.iter().enumerate() {
         let mut r = st.dirs[i].visit.rel.as_str();
@@ -1571,28 +1794,47 @@ fn render_generated(
     let n_langs = run.langs.langs.len();
     let dirs = &st.dirs;
     type Out = (Vec<Event>, Option<Vec<u8>>, Vec<Pending>);
-    let outs: Vec<Out> = pool::run(updated.len(), &deps, threads, &|k, done: &[OnceLock<Out>], worker: &mut Worker| {
-        let d = &dirs[updated[k]];
-        let children = deps[k].iter().map(|&j| done[j].get().expect("a child generates first").2.as_slice());
-        let (contributions, mut up) = gather_contributions(&d.visit.rel, n_langs, children);
-        let mut events = Vec::new();
-        let out = generate_langs(run, &d.visit, d.visit.file.as_ref(), &d.srcs, &contributions, worker, &mut events);
-        up.extend(out.pending);
-        if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
-            return (events, None, up);
-        }
-        let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
-        f.profile = run.profile.clone();
-        for mut r in out.rules {
-            let imports = r.private.data.iter().find(|(key, _)| key == GAZELLE_IMPORTS_KEY);
-            if let Some(e) = imports.and_then(|(_, value)| expr_from_value(value)) {
-                r.set_attr(GAZELLE_IMPORTS_KEY, e);
+    let outs: Vec<Out> = pool::run(
+        updated.len(),
+        &deps,
+        threads,
+        &|k, done: &[OnceLock<Out>], worker: &mut Worker| {
+            let d = &dirs[updated[k]];
+            let children = deps[k]
+                .iter()
+                .map(|&j| done[j].get().expect("a child generates first").2.as_slice());
+            let (contributions, mut up) = gather_contributions(&d.visit.rel, n_langs, children);
+            let mut events = Vec::new();
+            let out = generate_langs(
+                run,
+                &d.visit,
+                d.visit.file.as_ref(),
+                &d.srcs,
+                &contributions,
+                worker,
+                &mut events,
+            );
+            up.extend(out.pending);
+            if !d.visit.regular_files.iter().any(|f| f == "BUILD.want") {
+                return (events, None, up);
             }
-            f.insert_rule(r);
-        }
-        fixer.fix(&mut f);
-        (events, Some(f.format()), up)
-    });
+            let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
+            f.profile = run.profile.clone();
+            for mut r in out.rules {
+                let imports = r
+                    .private
+                    .data
+                    .iter()
+                    .find(|(key, _)| key == GAZELLE_IMPORTS_KEY);
+                if let Some(e) = imports.and_then(|(_, value)| expr_from_value(value)) {
+                    r.set_attr(GAZELLE_IMPORTS_KEY, e);
+                }
+                f.insert_rule(r);
+            }
+            fixer.fix(&mut f);
+            (events, Some(f.format()), up)
+        },
+    );
     for &i in ids {
         for e in std::mem::take(&mut st.dirs[i].events) {
             st.rep.report(e);
@@ -1659,7 +1901,11 @@ fn configure_languages(
             }
         };
         let cfg = LangConfig { values, data };
-        out.push(if cfg == *parent[li] { parent[li].clone() } else { Arc::new(cfg) });
+        out.push(if cfg == *parent[li] {
+            parent[li].clone()
+        } else {
+            Arc::new(cfg)
+        });
     }
     (out, events, errs)
 }
@@ -1667,7 +1913,13 @@ fn configure_languages(
 /// Runs each enabled language's `fix` on `file`, in run order, each seeing
 /// the edits of the languages before it. Failures and what the callbacks
 /// said go to `events`.
-fn fix_langs(run: &Run, v: &Visit<Config>, file: &mut File, worker: &mut Worker, events: &mut Vec<Event>) {
+fn fix_langs(
+    run: &Run,
+    v: &Visit<Config>,
+    file: &mut File,
+    worker: &mut Worker,
+    events: &mut Vec<Event>,
+) {
     let c = &v.config;
     for (li, lang) in run.langs.langs.iter().enumerate() {
         if !c.lang_enabled(&lang.spec.name) || lang.spec.callback(Hook::Fix).is_none() {
@@ -1822,7 +2074,11 @@ fn generate_langs(
                     r.private.kind = langs.kind_of(li, &kind);
                     out.empty.push(r);
                 }
-                out.provided.extend(o.files.into_iter().map(|(name, symbols)| (li, name, symbols)));
+                out.provided.extend(
+                    o.files
+                        .into_iter()
+                        .map(|(name, symbols)| (li, name, symbols)),
+                );
                 out.edits.extend(o.edits);
                 for (target, key, value) in o.contributed {
                     out.pending.push(Pending {
@@ -1886,7 +2142,15 @@ fn generate_dir(
         provided,
         edits,
         pending,
-    } = generate_langs(run, v, file.as_ref(), srcs, contributions, worker, &mut out.events);
+    } = generate_langs(
+        run,
+        v,
+        file.as_ref(),
+        srcs,
+        contributions,
+        worker,
+        &mut out.events,
+    );
     out.index_dirs = index_dirs;
     out.pending = pending;
     if c.index_libraries {
@@ -1926,17 +2190,18 @@ fn generate_dir(
     let mut mapped_kinds = Vec::new();
     let mut mapped_kind_info: BTreeMap<String, Arc<KindInfo>> = BTreeMap::new();
     {
-        let mut record = |kind: &str, mapped_kinds: &mut Vec<MappedKind>| -> Result<Option<String>, String> {
-            let Some(repl) = lookup_map_kind(&c.kind_map, kind)? else {
-                return Ok(None);
+        let mut record =
+            |kind: &str, mapped_kinds: &mut Vec<MappedKind>| -> Result<Option<String>, String> {
+                let Some(repl) = lookup_map_kind(&c.kind_map, kind)? else {
+                    return Ok(None);
+                };
+                mapped_kind_info.insert(
+                    repl.kind_name.clone(),
+                    langs.kinds.get(kind).cloned().unwrap_or_default(),
+                );
+                mapped_kinds.push(repl.clone());
+                Ok(Some(repl.kind_name))
             };
-            mapped_kind_info.insert(
-                repl.kind_name.clone(),
-                langs.kinds.get(kind).cloned().unwrap_or_default(),
-            );
-            mapped_kinds.push(repl.clone());
-            Ok(Some(repl.kind_name))
-        };
         let existing = file.iter_mut().flat_map(|f| f.rules.iter_mut());
         for r in rules_gen.iter_mut().chain(existing) {
             match record(r.kind(), &mut mapped_kinds) {
@@ -1944,7 +2209,11 @@ fn generate_dir(
                 Ok(Some(name)) => r.set_kind(&name),
                 Ok(None) => {}
             }
-            let first = r.args().first().and_then(|a| a.as_ident()).map(str::to_owned);
+            let first = r
+                .args()
+                .first()
+                .and_then(|a| a.as_ident())
+                .map(str::to_owned);
             if let Some(ident) = first
                 && langs.kinds.contains_key(&ident)
             {
@@ -1969,7 +2238,10 @@ fn generate_dir(
     let mut state_mapped: Vec<MappedKind> = c.kind_map.values().cloned().collect();
     state_mapped.extend(mapped_kinds.iter().cloned());
     let (aliased, errs) = resolve_alias_map(&c.alias_map, &c.kind_map);
-    out.walk_errors.extend(errs.into_iter().map(|e| format!("looking up mapped kind: {e}")));
+    out.walk_errors.extend(
+        errs.into_iter()
+            .map(|e| format!("looking up mapped kind: {e}")),
+    );
     out.generated = Some(Generated {
         rules_gen,
         empty,
@@ -1987,7 +2259,14 @@ fn generate_dir(
 fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>) {
     let c = &v.config;
     let mut events = Vec::new();
-    let mut rules_gen: Vec<GenRule> = g.rules_gen.into_iter().map(|rule| GenRule { rule, inserted: None }).collect();
+    let mut rules_gen: Vec<GenRule> = g
+        .rules_gen
+        .into_iter()
+        .map(|rule| GenRule {
+            rule,
+            inserted: None,
+        })
+        .collect();
     let file = match g.file {
         None => {
             let path = run.root.join(&v.rel).join(c.default_build_file_name());
@@ -2088,7 +2367,17 @@ fn index_dir(run: &Run, d: &Dir, worker: &mut Worker) -> (Vec<Record>, Vec<Event
         )
     };
     for r in &file.rules {
-        index_rule(run, c, &v.rel, &files, r, &state, worker, &mut records, &mut events);
+        index_rule(
+            run,
+            c,
+            &v.rel,
+            &files,
+            r,
+            &state,
+            worker,
+            &mut records,
+            &mut events,
+        );
     }
     (records, events)
 }
@@ -2110,10 +2399,14 @@ fn index_rule(
     records: &mut Vec<Record>,
     events: &mut Vec<Event>,
 ) {
-    let Some((li, inverse)) = state.resolver(&run.langs, r) else { return };
+    let Some((li, inverse)) = state.resolver(&run.langs, r) else {
+        return;
+    };
     let kind = inverse.as_deref().unwrap_or(r.kind());
     let li = match run.langs.builtins.get(kind) {
-        Some(&owner) if r.private.provides.is_empty() && run.langs.kind_of(li, kind).is_none() => owner,
+        Some(&owner) if r.private.provides.is_empty() && run.langs.kind_of(li, kind).is_none() => {
+            owner
+        }
         _ => li,
     };
     let lang = &run.langs.langs[li];
@@ -2158,15 +2451,16 @@ fn index_rule(
             }
             Ok(o) => {
                 events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
-                let Some(ix) = o.indexed.filter(|ix| ix.importable) else { return };
+                let Some(ix) = o.indexed.filter(|ix| ix.importable) else {
+                    return;
+                };
                 let mut embeds = Vec::new();
                 for e in &ix.embeds {
                     match Label::parse(e) {
                         Ok(l) => embeds.push(l.abs(&label.repo, &label.pkg)),
-                        Err(err) => events.push(Event::error(format!(
-                            "language {}: {err}",
-                            lang.spec.name
-                        ))),
+                        Err(err) => {
+                            events.push(Event::error(format!("language {}: {err}", lang.spec.name)))
+                        }
                     }
                 }
                 (ix.imports, embeds)
@@ -2204,7 +2498,12 @@ fn finders(langs: &Languages, c: &Config) -> Arc<Vec<Finder>> {
 /// attributes into its file. A rule is resolved by its language's `resolve`
 /// callback, or, when it holds placeholders and its language has none, by
 /// the AXL library's default chain.
-fn resolve_dir(run: &Run, index: &Arc<RuleIndex>, mut v: Visited, worker: &mut Worker) -> (Visited, Vec<Event>) {
+fn resolve_dir(
+    run: &Run,
+    index: &Arc<RuleIndex>,
+    mut v: Visited,
+    worker: &mut Worker,
+) -> (Visited, Vec<Event>) {
     let mut events = Vec::new();
     let c = v.config.clone();
     let state = KindState {
@@ -2214,10 +2513,15 @@ fn resolve_dir(run: &Run, index: &Arc<RuleIndex>, mut v: Visited, worker: &mut W
     let finders = finders(&run.langs, &c);
     for g in &mut v.rules_gen {
         let target: &mut Rule = match g.inserted {
-            Some(id) => v.file.rule_mut(id).expect("an inserted rule is in its file"),
+            Some(id) => v
+                .file
+                .rule_mut(id)
+                .expect("an inserted rule is in its file"),
             None => &mut g.rule,
         };
-        let Some((li, inverse)) = state.resolver(&run.langs, target) else { continue };
+        let Some((li, inverse)) = state.resolver(&run.langs, target) else {
+            continue;
+        };
         let lang = &run.langs.langs[li];
         if lang.spec.callback(Hook::Resolve).is_none() && target.private.pending.is_empty() {
             continue;
@@ -2299,7 +2603,8 @@ fn emit(
     let old = f.content.clone().unwrap_or_default();
     match options.mode {
         Mode::Print => {
-            rep.stdout.extend_from_slice(format!(">>> {}\n", f.path.display()).as_bytes());
+            rep.stdout
+                .extend_from_slice(format!(">>> {}\n", f.path.display()).as_bytes());
             rep.stdout.extend_from_slice(&content);
         }
         Mode::Fix => {
@@ -2307,12 +2612,15 @@ fn emit(
                 return Ok(());
             }
             if let Some(parent) = f.path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
-            std::fs::write(&f.path, &content).map_err(|e| format!("open {}: {e}", f.path.display()))?;
+            std::fs::write(&f.path, &content)
+                .map_err(|e| format!("open {}: {e}", f.path.display()))?;
             f.content = Some(content);
             if options.print0 {
-                rep.stdout.extend_from_slice(f.path.to_string_lossy().as_bytes());
+                rep.stdout
+                    .extend_from_slice(f.path.to_string_lossy().as_bytes());
                 rep.stdout.push(0);
             }
         }
@@ -2326,7 +2634,11 @@ fn emit(
                 .unwrap_or(&f.path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let from = if f.path.exists() { rel.as_str() } else { "/dev/null" };
+            let from = if f.path.exists() {
+                rel.as_str()
+            } else {
+                "/dev/null"
+            };
             let a = if old.is_empty() {
                 Vec::new()
             } else {

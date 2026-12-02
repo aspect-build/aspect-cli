@@ -48,7 +48,10 @@ impl Run for Jsonc {
             Ok(v) => (to_value(&v), String::new()),
             Err(e) => (Value::None, e.to_string()),
         };
-        Ok(Value::record([("value", value), ("error", Value::String(error))]))
+        Ok(Value::record([
+            ("value", value),
+            ("error", Value::String(error)),
+        ]))
     }
 }
 
@@ -134,10 +137,14 @@ fn to_value(v: &serde_json::Value) -> Value {
     match v {
         serde_json::Value::Null => Value::None,
         serde_json::Value::Bool(b) => Value::Bool(*b),
-        serde_json::Value::Number(n) => n.as_i64().map_or_else(|| Value::String(n.to_string()), Value::Int),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map_or_else(|| Value::String(n.to_string()), Value::Int),
         serde_json::Value::String(s) => Value::String(s.clone()),
         serde_json::Value::Array(items) => Value::List(items.iter().map(to_value).collect()),
-        serde_json::Value::Object(m) => Value::Map(m.iter().map(|(k, v)| (k.clone(), to_value(v))).collect()),
+        serde_json::Value::Object(m) => {
+            Value::Map(m.iter().map(|(k, v)| (k.clone(), to_value(v))).collect())
+        }
     }
 }
 
@@ -151,10 +158,15 @@ mod tests {
 
     #[test]
     fn comments_and_trailing_commas_are_dropped() {
-        let v = parse("// c\n{ /* x */ \"a\": [1, 2,], \"//\": \"x\", \"//\": \"y\", \"b\": {\"c\": true, // t\n},\n}");
+        let v = parse(
+            "// c\n{ /* x */ \"a\": [1, 2,], \"//\": \"x\", \"//\": \"y\", \"b\": {\"c\": true, // t\n},\n}",
+        );
         assert_eq!(v.get("error"), Some(&Value::String(String::new())));
         let doc = v.get("value").unwrap();
-        assert_eq!(doc.get("a"), Some(&Value::List(vec![Value::Int(1), Value::Int(2)])));
+        assert_eq!(
+            doc.get("a"),
+            Some(&Value::List(vec![Value::Int(1), Value::Int(2)]))
+        );
         assert_eq!(doc.get("//"), Some(&Value::String("y".into())));
         assert_eq!(doc.get("b").unwrap().get("c"), Some(&Value::Bool(true)));
     }
@@ -169,6 +181,9 @@ mod tests {
     #[test]
     fn strings_keep_comment_markers_and_spaces() {
         let v = parse("{\"a\": \"x // y /* z */\"}");
-        assert_eq!(v.get("value").unwrap().get("a"), Some(&Value::String("x // y /* z */".into())));
+        assert_eq!(
+            v.get("value").unwrap().get("a"),
+            Some(&Value::String("x // y /* z */".into()))
+        );
     }
 }

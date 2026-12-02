@@ -80,7 +80,10 @@ impl FileInfo {
                     self.options
                         .iter()
                         .map(|(k, v)| {
-                            Value::record([("key", Value::String(k.clone())), ("value", Value::String(v.clone()))])
+                            Value::record([
+                                ("key", Value::String(k.clone())),
+                                ("value", Value::String(v.clone())),
+                            ])
                         })
                         .collect(),
                 ),
@@ -109,12 +112,22 @@ fn proto_re() -> &'static Regex {
         let full_ident = format!(r"{ident}(?:\.{ident})*");
         let import = format!(r"\bimport{s}*(?:public|weak)?{s}*(?P<import>{str_lit}){s}*;");
         let package = format!(r"\bpackage{s}*(?P<package>{full_ident}){s}*;");
-        let option = format!(r"\boption{s}*(?P<optkey>{full_ident}){s}*={s}*(?P<optval>{str_lit}){s}*;");
+        let option =
+            format!(r"\boption{s}*(?P<optkey>{full_ident}){s}*={s}*(?P<optval>{str_lit}){s}*;");
         let service = format!(r"(?P<service>service{s}+{ident}{s}*\{{)");
         let message = format!(r"(?P<message>message{s}+{ident}{s}*\{{)");
         let enm = format!(r"(?P<enum>enum{s}+{ident}{s}*\{{)");
         let comment = r"//[^\n]*";
-        let src = [import, package, option, service, message, enm, comment.to_owned()].join("|");
+        let src = [
+            import,
+            package,
+            option,
+            service,
+            message,
+            enm,
+            comment.to_owned(),
+        ]
+        .join("|");
         Regex::new(&format!("(?-u){src}")).expect("the proto regular expression compiles")
     })
 }
@@ -132,7 +145,8 @@ pub fn file_info(content: &[u8]) -> Result<FileInfo, String> {
             }
         } else if let Some(k) = text("optkey") {
             let v = unquote_proto_string(text("optval").expect("an option has a value"))?;
-            info.options.push((String::from_utf8_lossy(k).into_owned(), v));
+            info.options
+                .push((String::from_utf8_lossy(k).into_owned(), v));
         } else if let Some(m) = text("service") {
             info.has_services = true;
             info.services.extend(object_name(m));
@@ -323,16 +337,26 @@ mod tests {
             info("import '\"\"\\\".proto\"';\nimport \"'.proto\";").imports,
             strs(&["\"\"\".proto\"", "'.proto"])
         );
-        assert_eq!(info("import '\\n\\012\\x0a.proto';").imports, strs(&["\n\n\n.proto"]));
+        assert_eq!(
+            info("import '\\n\\012\\x0a.proto';").imports,
+            strs(&["\n\n\n.proto"])
+        );
         assert_eq!(
             info("import \"first.proto\";\nimport \"second.proto\";").imports,
             strs(&["first.proto", "second.proto"])
         );
         assert_eq!(
             info("option go_package = \"github.com/example/project;projectpb\";").options,
-            vec![("go_package".to_owned(), "github.com/example/project;projectpb".to_owned())]
+            vec![(
+                "go_package".to_owned(),
+                "github.com/example/project;projectpb".to_owned()
+            )]
         );
-        for src in ["service ChatService {}", "service      ChatService   {}", "service      ChatService{}"] {
+        for src in [
+            "service ChatService {}",
+            "service      ChatService   {}",
+            "service      ChatService{}",
+        ] {
             let i = info(src);
             assert!(i.has_services);
             assert_eq!(i.services, strs(&["ChatService"]));
@@ -344,19 +368,32 @@ mod tests {
         let i = info(
             "service ServiceA { string service = 1; }\n\n\t\t\tservice    ServiceB    { string service = 1; }\n\n\t\t\tservice ServiceC{ string service = 1; }\n\n\t\t\tserviceServiceD { string service = 1; }\n\n\t\t\tservice message { string service = 1; }\n\n\t\t\tservice enum { string service = 1; }\n",
         );
-        assert_eq!(i.services, strs(&["ServiceA", "ServiceB", "ServiceC", "message", "enum"]));
+        assert_eq!(
+            i.services,
+            strs(&["ServiceA", "ServiceB", "ServiceC", "message", "enum"])
+        );
         let i = info(
             "message MessageA { string message = 1; }\nmessage    MessageB    { }\nmessage MessageC{ }\nmessageMessageD { }\nmessage service { }\nmessage enum { }\n",
         );
-        assert_eq!(i.messages, strs(&["MessageA", "MessageB", "MessageC", "service", "enum"]));
+        assert_eq!(
+            i.messages,
+            strs(&["MessageA", "MessageB", "MessageC", "service", "enum"])
+        );
         assert!(i.services.is_empty());
-        let i = info("enum EnumA {\n A = 1;\n}\nenum    EnumB    {}\nenum EnumC{}\nenumEnumD {}\nenum service {}\nenum message {}\n");
-        assert_eq!(i.enums, strs(&["EnumA", "EnumB", "EnumC", "service", "message"]));
+        let i = info(
+            "enum EnumA {\n A = 1;\n}\nenum    EnumB    {}\nenum EnumC{}\nenumEnumD {}\nenum service {}\nenum message {}\n",
+        );
+        assert_eq!(
+            i.enums,
+            strs(&["EnumA", "EnumB", "EnumC", "service", "message"])
+        );
     }
 
     #[test]
     fn comments_hide_statements_and_the_first_package_wins() {
-        let i = info("// import \"hidden.proto\";\npackage a; package b;\nimport public \"x.proto\";\n/* import \"block.proto\"; */\n");
+        let i = info(
+            "// import \"hidden.proto\";\npackage a; package b;\nimport public \"x.proto\";\n/* import \"block.proto\"; */\n",
+        );
         assert_eq!(i.package, "a");
         assert_eq!(i.imports, strs(&["block.proto", "x.proto"]));
     }
@@ -377,9 +414,14 @@ mod tests {
     fn the_result_is_a_versioned_record() {
         let v = ProtoFile.run(&Source::new(b"syntax = \"proto3\";\npackage p;\noption go_package = \"x\";\nimport \"b.proto\";\nimport \"a.proto\";\nservice S {}\n")).unwrap();
         assert_eq!(v.get("package").unwrap().as_str(), Some("p"));
-        assert_eq!(v.get("imports"), Some(&Value::strings(["a.proto", "b.proto"])));
+        assert_eq!(
+            v.get("imports"),
+            Some(&Value::strings(["a.proto", "b.proto"]))
+        );
         assert_eq!(v.get("has_services"), Some(&Value::Bool(true)));
-        let Some(Value::List(opts)) = v.get("options") else { panic!() };
+        let Some(Value::List(opts)) = v.get("options") else {
+            panic!()
+        };
         assert_eq!(opts[0].get("key").unwrap().as_str(), Some("go_package"));
         assert_eq!(ProtoFile.version(), 1);
     }

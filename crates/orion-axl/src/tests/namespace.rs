@@ -46,24 +46,39 @@ fn a_full_language_round_trips_into_its_spec() {
     assert_eq!(
         spec.directives,
         vec![
-            ("go_prefix".into(), DirectiveSpec { ty: DirectiveType::String { default: None }, gazelle_prefix: true }),
+            (
+                "go_prefix".into(),
+                DirectiveSpec {
+                    ty: DirectiveType::String { default: None },
+                    gazelle_prefix: true
+                }
+            ),
             (
                 "go_search".into(),
-                DirectiveSpec { ty: DirectiveType::List {
-                    args: Some(2),
-                    repeated: true
-                }, gazelle_prefix: false }
+                DirectiveSpec {
+                    ty: DirectiveType::List {
+                        args: Some(2),
+                        repeated: true
+                    },
+                    gazelle_prefix: false
+                }
             ),
             (
                 "go_naming_convention".into(),
-                DirectiveSpec { ty: DirectiveType::Enum {
-                    values: vec!["import".into(), "go_default_library".into()],
-                    default: Some("import".into()),
-                }, gazelle_prefix: false }
+                DirectiveSpec {
+                    ty: DirectiveType::Enum {
+                        values: vec!["import".into(), "go_default_library".into()],
+                        default: Some("import".into()),
+                    },
+                    gazelle_prefix: false
+                }
             ),
             (
                 "go_generate_proto".into(),
-                DirectiveSpec { ty: DirectiveType::Bool { default: true }, gazelle_prefix: false }
+                DirectiveSpec {
+                    ty: DirectiveType::Bool { default: true },
+                    gazelle_prefix: false
+                }
             ),
         ]
     );

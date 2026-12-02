@@ -234,11 +234,21 @@ mod tests {
     #[test]
     fn a_root_module_is_config_and_a_nested_one_an_input() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "MODULE.aspect", "use_orion_language(\"x.axl\", \"x\")\n");
+        write(
+            dir.path(),
+            "MODULE.aspect",
+            "use_orion_language(\"x.axl\", \"x\")\n",
+        );
         write(dir.path(), "sub/MODULE.aspect", "");
         let f = Fixture::load(dir.path()).unwrap();
-        assert_eq!(f.module.as_deref(), Some("use_orion_language(\"x.axl\", \"x\")\n"));
-        assert_eq!(f.inputs.keys().collect::<Vec<_>>(), vec!["sub/MODULE.aspect"]);
+        assert_eq!(
+            f.module.as_deref(),
+            Some("use_orion_language(\"x.axl\", \"x\")\n")
+        );
+        assert_eq!(
+            f.inputs.keys().collect::<Vec<_>>(),
+            vec!["sub/MODULE.aspect"]
+        );
     }
 
     #[test]

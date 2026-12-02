@@ -40,7 +40,11 @@ impl Host for FsHost {
 
 fn load(kwargs: &str, preamble: &str) -> crate::LanguageSpec {
     let fx = Fixture::new(&[("lang.axl", &language_file(preamble, kwargs))]);
-    fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec
+    fx.load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec
 }
 
 #[test]
@@ -60,12 +64,18 @@ def _generate(ctx):
 "#,
     );
     let out = generate(&spec, &GenerateRequest::default()).unwrap();
-    let select = AttrValue::Select(vec![("//c:a".into(), strs(&["x"])), ("//conditions:default".into(), strs(&[]))]);
+    let select = AttrValue::Select(vec![
+        ("//c:a".into(), strs(&["x"])),
+        ("//conditions:default".into(), strs(&[])),
+    ]);
     let t = &out.targets[0];
     assert_eq!(t.attrs[0], ("one".into(), select.clone()));
     assert_eq!(
         t.attrs[1],
-        ("both".into(), AttrValue::Concat(vec![strs(&["g"]), select.clone(), select.clone()]))
+        (
+            "both".into(),
+            AttrValue::Concat(vec![strs(&["g"]), select.clone(), select.clone()])
+        )
     );
     assert_eq!(
         t.attrs[2],
@@ -78,7 +88,10 @@ def _generate(ctx):
         )
     );
     assert_eq!(t.private, vec![("sel".into(), select)]);
-    assert_eq!((out.targets[1].kind.as_str(), out.targets[2].kind.as_str()), ("alias", "filegroup"));
+    assert_eq!(
+        (out.targets[1].kind.as_str(), out.targets[2].kind.as_str()),
+        ("alias", "filegroup")
+    );
 }
 
 #[test]
@@ -106,7 +119,10 @@ def _generate(ctx):
         },
     )
     .unwrap();
-    assert_eq!(out.targets[0].attrs[0], ("got".into(), strs(&["a/b/c=False"])));
+    assert_eq!(
+        out.targets[0].attrs[0],
+        ("got".into(), strs(&["a/b/c=False"]))
+    );
     assert_eq!(
         out.contributed,
         vec![
@@ -114,8 +130,19 @@ def _generate(ctx):
             ("a".into(), "pkg".into(), AttrValue::Bool(true)),
         ]
     );
-    let err = generate(&spec, &GenerateRequest { rel: "".into(), ..Default::default() }).unwrap_err();
-    assert!(err.message.contains("is not a directory above"), "{}", err.message);
+    let err = generate(
+        &spec,
+        &GenerateRequest {
+            rel: "".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("is not a directory above"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]

@@ -49,10 +49,16 @@ impl Run for YamlDocument {
     fn run(&self, source: &Source) -> Result<Value, String> {
         let text = String::from_utf8_lossy(source.content());
         let (value, error) = match documents(&text, false) {
-            Ok(docs) => (docs.into_iter().next().unwrap_or(Value::None), String::new()),
+            Ok(docs) => (
+                docs.into_iter().next().unwrap_or(Value::None),
+                String::new(),
+            ),
             Err(e) => (Value::None, e),
         };
-        Ok(Value::record([("value", value), ("error", Value::String(error))]))
+        Ok(Value::record([
+            ("value", value),
+            ("error", Value::String(error)),
+        ]))
     }
 }
 
@@ -60,7 +66,9 @@ impl Run for YamlDocument {
 /// document when `all`, else the first. The YAML reading `pnpm_lock` shares.
 pub(crate) fn documents(text: &str, all: bool) -> Result<Vec<Value>, String> {
     let mut b = Builder::default();
-    Parser::new(text.chars()).load(&mut b, all).map_err(|e| e.to_string())?;
+    Parser::new(text.chars())
+        .load(&mut b, all)
+        .map_err(|e| e.to_string())?;
     Ok(b.docs)
 }
 
@@ -113,7 +121,11 @@ impl EventReceiver for Builder {
     fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Scalar(text, style, anchor, _) => {
-                let v = if is_null(&text, style) { Value::None } else { Value::String(text.clone()) };
+                let v = if is_null(&text, style) {
+                    Value::None
+                } else {
+                    Value::String(text.clone())
+                };
                 self.place(v, anchor, Some(text));
             }
             Event::Alias(id) => {
@@ -130,7 +142,9 @@ impl EventReceiver for Builder {
             Event::MappingStart(anchor) => self.stack.push(Open::Map(anchor, Vec::new(), None)),
             Event::SequenceEnd | Event::MappingEnd => match self.stack.pop() {
                 Some(Open::Seq(anchor, items)) => self.place(Value::List(items), anchor, None),
-                Some(Open::Map(anchor, entries, _)) => self.place(Value::Map(entries), anchor, None),
+                Some(Open::Map(anchor, entries, _)) => {
+                    self.place(Value::Map(entries), anchor, None)
+                }
                 None => {}
             },
             _ => {}
@@ -143,22 +157,35 @@ mod tests {
     use super::*;
 
     fn run(src: &str) -> Value {
-        YamlDocument.compile(&[]).unwrap().run(&Source::new(src.as_bytes())).unwrap()
+        YamlDocument
+            .compile(&[])
+            .unwrap()
+            .run(&Source::new(src.as_bytes()))
+            .unwrap()
     }
 
     #[test]
     fn scalars_keep_their_text() {
-        let v = run("manifest:\n  modules_mapping:\n    yaml: PyYAML\n    v: 1.10\n    on: yes\n  pip_repository:\n    name: pip\n  empty:\n  list: [a, ~, 'null']\n");
+        let v = run(
+            "manifest:\n  modules_mapping:\n    yaml: PyYAML\n    v: 1.10\n    on: yes\n  pip_repository:\n    name: pip\n  empty:\n  list: [a, ~, 'null']\n",
+        );
         let doc = v.get("value").unwrap().get("manifest").unwrap();
         let mapping = doc.get("modules_mapping").unwrap();
         assert_eq!(mapping.get("yaml"), Some(&Value::String("PyYAML".into())));
         assert_eq!(mapping.get("v"), Some(&Value::String("1.10".into())));
         assert_eq!(mapping.get("on"), Some(&Value::String("yes".into())));
-        assert_eq!(doc.get("pip_repository").unwrap().get("name"), Some(&Value::String("pip".into())));
+        assert_eq!(
+            doc.get("pip_repository").unwrap().get("name"),
+            Some(&Value::String("pip".into()))
+        );
         assert_eq!(doc.get("empty"), Some(&Value::None));
         assert_eq!(
             doc.get("list"),
-            Some(&Value::List(vec![Value::String("a".into()), Value::None, Value::String("null".into())]))
+            Some(&Value::List(vec![
+                Value::String("a".into()),
+                Value::None,
+                Value::String("null".into())
+            ]))
         );
         assert_eq!(v.get("error"), Some(&Value::String(String::new())));
     }

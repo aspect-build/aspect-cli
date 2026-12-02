@@ -54,7 +54,13 @@ impl<'a> Matcher<'a> {
         Matcher { a, b, b2j }
     }
 
-    fn find_longest_match(&self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
+    fn find_longest_match(
+        &self,
+        alo: usize,
+        ahi: usize,
+        blo: usize,
+        bhi: usize,
+    ) -> (usize, usize, usize) {
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
         let mut j2len: BTreeMap<usize, usize> = BTreeMap::new();
         for i in alo..ahi {
@@ -67,7 +73,12 @@ impl<'a> Matcher<'a> {
                     if j >= bhi {
                         break;
                     }
-                    let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
+                    let k = j
+                        .checked_sub(1)
+                        .and_then(|p| j2len.get(&p))
+                        .copied()
+                        .unwrap_or(0)
+                        + 1;
                     newj2len.insert(j, k);
                     if k > bestsize {
                         besti = i + 1 - k;
@@ -83,7 +94,10 @@ impl<'a> Matcher<'a> {
             bestj -= 1;
             bestsize += 1;
         }
-        while besti + bestsize < ahi && bestj + bestsize < bhi && self.a[besti + bestsize] == self.b[bestj + bestsize] {
+        while besti + bestsize < ahi
+            && bestj + bestsize < bhi
+            && self.a[besti + bestsize] == self.b[bestj + bestsize]
+        {
             bestsize += 1;
         }
         (besti, bestj, bestsize)
@@ -139,12 +153,24 @@ impl<'a> Matcher<'a> {
                 None
             };
             if let Some(tag) = tag {
-                out.push(OpCode { tag, i1: i, i2: ai, j1: j, j2: bj });
+                out.push(OpCode {
+                    tag,
+                    i1: i,
+                    i2: ai,
+                    j1: j,
+                    j2: bj,
+                });
             }
             i = ai + size;
             j = bj + size;
             if size > 0 {
-                out.push(OpCode { tag: Tag::Equal, i1: ai, i2: i, j1: bj, j2: j });
+                out.push(OpCode {
+                    tag: Tag::Equal,
+                    i1: ai,
+                    i2: i,
+                    j1: bj,
+                    j2: j,
+                });
             }
         }
         out
@@ -153,7 +179,13 @@ impl<'a> Matcher<'a> {
     fn grouped_opcodes(&self, n: usize) -> Vec<Vec<OpCode>> {
         let mut codes = self.opcodes();
         if codes.is_empty() {
-            codes.push(OpCode { tag: Tag::Equal, i1: 0, i2: 1, j1: 0, j2: 1 });
+            codes.push(OpCode {
+                tag: Tag::Equal,
+                i1: 0,
+                i2: 1,
+                j1: 0,
+                j2: 1,
+            });
         }
         if codes[0].tag == Tag::Equal {
             let c = &mut codes[0];
@@ -216,7 +248,11 @@ pub fn unified_diff(
 ) -> String {
     let m = Matcher::new(a, b);
     let mut out = String::new();
-    let date = if date.is_empty() { String::new() } else { format!("\t{date}") };
+    let date = if date.is_empty() {
+        String::new()
+    } else {
+        format!("\t{date}")
+    };
     for (gi, group) in m.grouped_opcodes(context).into_iter().enumerate() {
         if gi == 0 {
             out.push_str(&format!("--- {from_file}{date}\n+++ {to_file}{date}\n"));

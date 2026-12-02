@@ -62,15 +62,17 @@ use starlark::values::none::NoneOr;
 use starlark::values::structs::AllocStruct;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{
-    Heap, NoSerialize, OwnedFrozenValue, ProvidesStaticType, StarlarkValue, Trace, UnpackValue, Value, ValueLike,
-    starlark_value,
+    Heap, NoSerialize, OwnedFrozenValue, ProvidesStaticType, StarlarkValue, Trace, UnpackValue,
+    Value, ValueLike, starlark_value,
 };
 
 use crate::host::HostRef;
 use crate::language::{Hook, LanguageSpec};
 use crate::report::{Log, Message};
 use crate::values::{Import, Symbol};
-use crate::view::{BuildFile, BuildFileView, ExprValue, Rule, RuleView, alloc_extracted, alloc_value};
+use crate::view::{
+    BuildFile, BuildFileView, ExprValue, Rule, RuleView, alloc_extracted, alloc_value,
+};
 
 /// A source file's extraction results, by the language's extract keys, in
 /// declaration order: `None` where the filter or prefilter left the file out
@@ -154,7 +156,10 @@ pub enum AttrValue {
     /// Lists and selects joined with `+`.
     Concat(Vec<AttrValue>),
     /// `glob(patterns, exclude = exclude)`, from `orion.Glob`.
-    Glob { patterns: Vec<String>, exclude: Vec<String> },
+    Glob {
+        patterns: Vec<String>,
+        exclude: Vec<String>,
+    },
 }
 
 impl AttrValue {
@@ -163,7 +168,9 @@ impl AttrValue {
         match self {
             AttrValue::Import(_) => true,
             AttrValue::List(items) => items.iter().any(AttrValue::has_import),
-            AttrValue::Dict(entries) | AttrValue::Select(entries) => entries.iter().any(|(_, v)| v.has_import()),
+            AttrValue::Dict(entries) | AttrValue::Select(entries) => {
+                entries.iter().any(|(_, v)| v.has_import())
+            }
             AttrValue::Concat(parts) => parts.iter().any(AttrValue::has_import),
             _ => false,
         }
@@ -422,13 +429,13 @@ pub(crate) fn alloc_files<'v>(heap: Heap<'v>, files: &Files) -> Value<'v> {
 
 /// The entries of `ctx.data` after a call, converted to plain values.
 pub(crate) fn dict_entries(value: Value) -> anyhow::Result<Vec<(String, AttrValue)>> {
-    let dict = DictRef::from_value(value)
-        .ok_or_else(|| anyhow::anyhow!("ctx.data must stay a dict"))?;
+    let dict =
+        DictRef::from_value(value).ok_or_else(|| anyhow::anyhow!("ctx.data must stay a dict"))?;
     dict.iter()
         .map(|(k, v)| {
-            let key = k
-                .unpack_str()
-                .ok_or_else(|| anyhow::anyhow!("ctx.data keys must be strings, got `{}`", k.get_type()))?;
+            let key = k.unpack_str().ok_or_else(|| {
+                anyhow::anyhow!("ctx.data keys must be strings, got `{}`", k.get_type())
+            })?;
             let value = attr_value(v).map_err(|e| anyhow::anyhow!("ctx.data[{key:?}]: {e}"))?;
             Ok((key.to_owned(), value))
         })
@@ -440,7 +447,13 @@ fn alloc_sources<'v>(
     language: &LanguageSpec,
     request: &GenerateRequest,
 ) -> Value<'v> {
-    let none: Arc<Extracted> = Arc::new(language.extract.iter().map(|(k, _)| (k.clone(), None)).collect());
+    let none: Arc<Extracted> = Arc::new(
+        language
+            .extract
+            .iter()
+            .map(|(k, _)| (k.clone(), None))
+            .collect(),
+    );
     let groups = language.sources.iter().map(|(group, _)| {
         let paths = request
             .sources
@@ -453,7 +466,11 @@ fn alloc_sources<'v>(
                 .iter()
                 .map(|path| Source {
                     path: path.clone(),
-                    extracted: request.extracted.get(path).cloned().unwrap_or_else(|| none.clone()),
+                    extracted: request
+                        .extracted
+                        .get(path)
+                        .cloned()
+                        .unwrap_or_else(|| none.clone()),
                 })
                 .collect::<Vec<_>>(),
         );
@@ -533,7 +550,8 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
     }
 
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("orion_generate_context", generate_context_methods);
+        static RES: MethodsStatic =
+            MethodsStatic::new("orion_generate_context", generate_context_methods);
         Some(RES.methods())
     }
 }
@@ -542,7 +560,10 @@ impl<'v> StarlarkValue<'v> for GenerateContext<'v> {
 fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
     /// it does not depend on it.
-    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+    fn apparent_name<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] module: &str,
+    ) -> anyhow::Result<String> {
         Ok(GenerateContext::of(this).host.0.apparent_name(module))
     }
 
@@ -559,14 +580,28 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
 
     /// Whether the walk found the regular file `path`, relative to the
     /// repository root.
-    fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
-        GenerateContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
+    fn has_file<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] path: &str,
+    ) -> anyhow::Result<bool> {
+        GenerateContext::of(this)
+            .host
+            .0
+            .has_file(path)
+            .map_err(anyhow::Error::msg)
     }
 
     /// The kind an `alias_kind` directive in effect in the directory
     /// declares `kind` a wrapper of, or None.
-    fn alias_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<NoneOr<String>> {
-        let found = GenerateContext::of(this).host.0.alias_kind(kind).map_err(anyhow::Error::msg)?;
+    fn alias_kind<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] kind: &str,
+    ) -> anyhow::Result<NoneOr<String>> {
+        let found = GenerateContext::of(this)
+            .host
+            .0
+            .alias_kind(kind)
+            .map_err(anyhow::Error::msg)?;
         Ok(NoneOr::from_option(found))
     }
 
@@ -575,8 +610,16 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// not: a struct with `regular`, `subdirs` and `generated`, as
     /// `ctx.files` has, or None for a directory the walk leaves out or that
     /// does not exist.
-    fn dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
-        let found = GenerateContext::of(this).host.0.dir(rel).map_err(anyhow::Error::msg)?;
+    fn dir<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] rel: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let found = GenerateContext::of(this)
+            .host
+            .0
+            .dir(rel)
+            .map_err(anyhow::Error::msg)?;
         Ok(match found {
             Some(files) => alloc_files(heap, &files),
             None => Value::new_none(),
@@ -588,20 +631,35 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
     /// struct with `files` (entries that are not directories, symbolic links
     /// included) and `dirs`, each sorted; None when there is no such
     /// directory.
-    fn list_dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    fn list_dir<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] rel: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
         crate::fs::list_dir(&GenerateContext::of(this).host, rel, heap)
     }
 
     /// The kind a `map_kind` directive in effect in the directory maps
     /// `kind` to, or `kind` itself.
-    fn map_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<String> {
-        GenerateContext::of(this).host.0.map_kind(kind).map_err(anyhow::Error::msg)
+    fn map_kind<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] kind: &str,
+    ) -> anyhow::Result<String> {
+        GenerateContext::of(this)
+            .host
+            .0
+            .map_kind(kind)
+            .map_err(anyhow::Error::msg)
     }
 
     /// The BUILD file at `path`, relative to the repository root, as an
     /// `orion.BuildFile`, or None when there is no such file or it does not
     /// parse.
-    fn read_build_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    fn read_build_file<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] path: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
         crate::fs::read_build_file(&GenerateContext::of(this).host, path, heap)
     }
 
@@ -620,24 +678,29 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
         let above = if ancestor_rel.is_empty() {
             !rel.is_empty()
         } else {
-            rel.strip_prefix(ancestor_rel).is_some_and(|r| r.starts_with('/'))
+            rel.strip_prefix(ancestor_rel)
+                .is_some_and(|r| r.starts_with('/'))
         };
         if !above {
             anyhow::bail!("ctx.contribute: {ancestor_rel:?} is not a directory above {rel:?}");
         }
         let value = attr_value(value).map_err(|e| anyhow::anyhow!("ctx.contribute: {e}"))?;
-        this.emitted
-            .lock()
-            .unwrap()
-            .contributed
-            .push((ancestor_rel.to_owned(), key.to_owned(), value));
+        this.emitted.lock().unwrap().contributed.push((
+            ancestor_rel.to_owned(),
+            key.to_owned(),
+            value,
+        ));
         Ok(starlark::values::none::NoneType)
     }
 
     /// What directories below this one contributed under `key`: a list of
     /// structs with `rel` (the contributing directory) and `value`, ordered
     /// by `rel`, then by when each was contributed.
-    fn contributions<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    fn contributions<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
         let this = GenerateContext::of(this);
         Ok(heap.alloc(
             this.contributions
@@ -672,9 +735,15 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
             .into_iter()
             .map(|(k, v)| Ok((k, attr_value(v)?)))
             .collect::<anyhow::Result<_>>()?;
-        let found = this.host.0.match_rule(kind, name, &attrs).map_err(anyhow::Error::msg)?;
+        let found = this
+            .host
+            .0
+            .match_rule(kind, name, &attrs)
+            .map_err(anyhow::Error::msg)?;
         Ok(match (found, &this.view) {
-            (Some(i), Some(view)) if i < view.rules.len() => heap.alloc(Rule::read_only(view.rules[i].clone())),
+            (Some(i), Some(view)) if i < view.rules.len() => {
+                heap.alloc(Rule::read_only(view.rules[i].clone()))
+            }
             _ => Value::new_none(),
         })
     }
@@ -742,7 +811,8 @@ impl<'v> StarlarkValue<'v> for Source {
             "extracted" => Some(heap.alloc(AllocStruct(self.extracted.iter().map(|(k, v)| {
                 (
                     k.as_str(),
-                    v.as_ref().map_or(Value::new_none(), |v| alloc_extracted(heap, v)),
+                    v.as_ref()
+                        .map_or(Value::new_none(), |v| alloc_extracted(heap, v)),
                 )
             })))),
             _ => None,
@@ -844,7 +914,15 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
         this.check_kind(kind)?;
-        if !name.is_empty() && this.emitted.lock().unwrap().targets.iter().any(|t| t.name == name) {
+        if !name.is_empty()
+            && this
+                .emitted
+                .lock()
+                .unwrap()
+                .targets
+                .iter()
+                .any(|t| t.name == name)
+        {
             anyhow::bail!("rule `{name}` is emitted twice");
         }
         let convert = |what: &str, entries: Vec<(String, Value<'v>)>| {
@@ -887,11 +965,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             anyhow::bail!("ctx.targets.provide: the file name is empty");
         }
         let this = Targets::of(this);
-        this.emitted
-            .lock()
-            .unwrap()
-            .files
-            .push((name.to_owned(), provides.items.into_iter().cloned().collect()));
+        this.emitted.lock().unwrap().files.push((
+            name.to_owned(),
+            provides.items.into_iter().cloned().collect(),
+        ));
         Ok(starlark::values::none::NoneType)
     }
 

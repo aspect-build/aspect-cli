@@ -49,7 +49,9 @@ pub fn merge_rules(
         if src.has_attr(&key) || !is_mergeable(&key) {
             continue;
         }
-        let assign = dst.attr_assign_mut(&key).expect("a listed key is an attribute");
+        let assign = dst
+            .attr_assign_mut(&key)
+            .expect("a listed key is an attribute");
         if should_keep(&assign.comments) {
             continue;
         }
@@ -257,7 +259,9 @@ fn extract_platform_strings(expr: &Expr) -> Result<PlatformStrings, ()> {
                 };
                 let mut which = None;
                 for kv in &arg.list {
-                    let Expr::KeyValue(kv) = kv else { return Err(()) };
+                    let Expr::KeyValue(kv) = kv else {
+                        return Err(());
+                    };
                     let Some(k) = string_value(&kv.key) else {
                         return Err(());
                     };
@@ -322,8 +326,14 @@ fn any_select(e: &Expr) -> Option<AnySelect> {
     fn add(e: &Expr, out: &mut AnySelect) -> Option<()> {
         match e {
             Expr::List(l) if out.generic.is_none() => out.generic = Some((**l).clone()),
-            Expr::Call(c) if out.select.is_none() && c.x.as_ident() == Some("select") && c.list.len() == 1 => {
-                let Expr::Dict(d) = &c.list[0] else { return None };
+            Expr::Call(c)
+                if out.select.is_none()
+                    && c.x.as_ident() == Some("select")
+                    && c.list.len() == 1 =>
+            {
+                let Expr::Dict(d) = &c.list[0] else {
+                    return None;
+                };
                 out.select = Some((**d).clone());
             }
             Expr::Binary(b) if b.op == "+" => {
@@ -344,8 +354,12 @@ fn any_select(e: &Expr) -> Option<AnySelect> {
 /// the existing value as it is when it has another shape or its select
 /// cannot merge, and `None` when nothing is left.
 fn merge_any_select(src: &Expr, dst: &Expr, opts: MergeOptions) -> Option<Expr> {
-    let Some(s) = any_select(src) else { return Some(dst.clone()) };
-    let Some(d) = any_select(dst) else { return Some(dst.clone()) };
+    let Some(s) = any_select(src) else {
+        return Some(dst.clone());
+    };
+    let Some(d) = any_select(dst) else {
+        return Some(dst.clone());
+    };
     let Ok(select) = merge_dict(s.select.as_ref(), d.select.as_ref(), opts) else {
         return Some(dst.clone());
     };
@@ -505,7 +519,9 @@ fn merge_dict(
 }
 
 fn dict_entry(e: &Expr) -> Result<(String, ListExpr), ()> {
-    let Expr::KeyValue(kv) = e else { return Err(()) };
+    let Expr::KeyValue(kv) = e else {
+        return Err(());
+    };
     let k = string_value(&kv.key).ok_or(())?;
     let Expr::List(v) = &kv.value else {
         return Err(());
@@ -578,7 +594,11 @@ pub fn map_expr_strings(e: &Expr, f: &dyn Fn(&str) -> String) -> Option<Expr> {
             Some(Expr::String(Box::new(out)))
         }
         Expr::List(l) => {
-            let list: Vec<Expr> = l.list.iter().filter_map(|e| map_expr_strings(e, f)).collect();
+            let list: Vec<Expr> = l
+                .list
+                .iter()
+                .filter_map(|e| map_expr_strings(e, f))
+                .collect();
             if list.is_empty() && !l.list.is_empty() {
                 return None;
             }
@@ -662,7 +682,15 @@ mod tests {
         let mut f = File::from_data(Path::new("BUILD"), "", old_src.as_bytes().to_vec()).unwrap();
         let mergeable: Vec<String> = mergeable.iter().map(|s| s.to_string()).collect();
         let mut log = Vec::new();
-        merge_rules(&src, &mut f.rules[0], &mergeable, selects, "BUILD", opts, &mut log);
+        merge_rules(
+            &src,
+            &mut f.rules[0],
+            &mergeable,
+            selects,
+            "BUILD",
+            opts,
+            &mut log,
+        );
         (String::from_utf8(f.format()).unwrap(), log)
     }
 
@@ -670,15 +698,33 @@ mod tests {
     fn any_selects_merge_on_constraints_of_every_kind() {
         let old = "x(\n    name = \"n\",\n    deps = [\"//:old\"] + select({\n        \"//p:linux_x86\": [\n            \"//:l\",\n            \"//:k\",  # keep\n        ],\n        \"//conditions:default\": [],\n    }),\n)\n";
         let generated = "x(name = \"n\", deps = [\"//:new\"] + select({\"//p:linux_x86\": [\"//:l2\"], \"@platforms//os:windows\": [\"//:w\"], \"//conditions:default\": []}))";
-        let (got, log) = merged_with(generated, old, &["deps"], SelectMerge::Any, MergeOptions::default());
+        let (got, log) = merged_with(
+            generated,
+            old,
+            &["deps"],
+            SelectMerge::Any,
+            MergeOptions::default(),
+        );
         assert!(log.is_empty(), "{log:?}");
         assert_eq!(
             got,
             "x(\n    name = \"n\",\n    deps = [\n        \"//:new\",\n    ] + select({\n        \"//p:linux_x86\": [\n            \"//:k\",  # keep\n            \"//:l2\",\n        ],\n        \"@platforms//os:windows\": [\"//:w\"],\n        \"//conditions:default\": [],\n    }),\n)\n"
         );
-        let (_, log) = merged_with(generated, old, &["deps"], SelectMerge::Platforms, MergeOptions::default());
+        let (_, log) = merged_with(
+            generated,
+            old,
+            &["deps"],
+            SelectMerge::Platforms,
+            MergeOptions::default(),
+        );
         assert_eq!(log.len(), 1, "{log:?}");
-        let (got, log) = merged_with(generated, "x(name = \"n\", deps = DEPS)\n", &["deps"], SelectMerge::Any, MergeOptions::default());
+        let (got, log) = merged_with(
+            generated,
+            "x(name = \"n\", deps = DEPS)\n",
+            &["deps"],
+            SelectMerge::Any,
+            MergeOptions::default(),
+        );
         assert!(log.is_empty() && got.contains("deps = DEPS"), "{got}");
     }
 
@@ -714,7 +760,12 @@ mod tests {
     fn a_kept_scalar_survives_and_a_noop_keep_can_be_dropped() {
         let old = "x(\n    name = \"n\",\n    importpath = \"a\",  # keep\n)\n";
         assert_eq!(
-            merged("x(name = \"n\", importpath = \"b\")", old, &["importpath"], MergeOptions::default()),
+            merged(
+                "x(name = \"n\", importpath = \"b\")",
+                old,
+                &["importpath"],
+                MergeOptions::default()
+            ),
             old
         );
         assert_eq!(
@@ -747,7 +798,14 @@ mod tests {
     #[test]
     fn substitution_maps_strings_and_drops_empties() {
         let e = Expr::string_list([":a", ":b"]);
-        let out = map_expr_strings(&e, &|s| if s == ":a" { ":c".into() } else { String::new() }).unwrap();
+        let out = map_expr_strings(&e, &|s| {
+            if s == ":a" {
+                ":c".into()
+            } else {
+                String::new()
+            }
+        })
+        .unwrap();
         let Expr::List(l) = out else { unreachable!() };
         assert_eq!(l.list.len(), 1);
         assert_eq!(string_value(&l.list[0]).unwrap(), ":c");

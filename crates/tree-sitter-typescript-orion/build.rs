@@ -17,7 +17,9 @@ fn apply(original: &str, patch: &str) -> Result<String, String> {
     let mut next = 0usize;
     let mut patch_lines = patch.split_inclusive('\n').peekable();
     while let Some(line) = patch_lines.next() {
-        let Some(header) = line.strip_prefix("@@ -") else { continue };
+        let Some(header) = line.strip_prefix("@@ -") else {
+            continue;
+        };
         let start: usize = header
             .split([',', ' '])
             .next()
@@ -44,7 +46,10 @@ fn apply(original: &str, patch: &str) -> Result<String, String> {
                 continue;
             }
             if lines.get(next).copied() != Some(text) {
-                return Err(format!("hunk at line {start} does not match line {}", next + 1));
+                return Err(format!(
+                    "hunk at line {start} does not match line {}",
+                    next + 1
+                ));
             }
             if tag == ' ' {
                 out.push_str(text);
@@ -58,18 +63,31 @@ fn apply(original: &str, patch: &str) -> Result<String, String> {
 
 fn generate(manifest: &Path, out: &Path, dialect: &str, patched: bool) -> PathBuf {
     let src = manifest.join("upstream").join(dialect).join("src");
-    let mut grammar = fs::read_to_string(src.join("grammar.json")).expect("the upstream grammar.json is vendored");
+    let mut grammar = fs::read_to_string(src.join("grammar.json"))
+        .expect("the upstream grammar.json is vendored");
     if patched {
-        let patch = fs::read_to_string(manifest.join("patches").join(format!("{dialect}-grammar.json.diff")))
-            .expect("the grammar.json patch exists");
-        grammar = apply(&grammar, &patch).unwrap_or_else(|e| panic!("patches/{dialect}-grammar.json.diff: {e}"));
+        let patch = fs::read_to_string(
+            manifest
+                .join("patches")
+                .join(format!("{dialect}-grammar.json.diff")),
+        )
+        .expect("the grammar.json patch exists");
+        grammar = apply(&grammar, &patch)
+            .unwrap_or_else(|e| panic!("patches/{dialect}-grammar.json.diff: {e}"));
     }
     let dir = out.join(dialect);
     fs::create_dir_all(dir.join("src")).unwrap();
     let grammar_path = dir.join("src").join("grammar.json");
     fs::write(&grammar_path, grammar).unwrap();
-    tree_sitter_generate::generate_parser_in_directory(&dir, None, Some(grammar_path.to_str().unwrap()), 14, None, None)
-        .unwrap_or_else(|e| panic!("generating the {dialect} parser: {e}"));
+    tree_sitter_generate::generate_parser_in_directory(
+        &dir,
+        None,
+        Some(grammar_path.to_str().unwrap()),
+        14,
+        None,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("generating the {dialect} parser: {e}"));
     dir.join("src")
 }
 
@@ -87,7 +105,13 @@ fn main() {
         let generated = generate(&manifest, &out, dialect, patched);
         cc.include(&generated);
         cc.file(generated.join("parser.c"));
-        cc.file(manifest.join("upstream").join(dialect).join("src").join("scanner.c"));
+        cc.file(
+            manifest
+                .join("upstream")
+                .join(dialect)
+                .join("src")
+                .join("scanner.c"),
+        );
     }
     cc.compile("tree-sitter-typescript-orion");
 }

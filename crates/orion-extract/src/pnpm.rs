@@ -63,15 +63,29 @@ impl Run for PnpmLock {
         };
         let projects = projects
             .into_iter()
-            .map(|(p, deps)| (p, Value::Map(deps.into_iter().map(|(k, v)| (k, Value::String(v))).collect())))
+            .map(|(p, deps)| {
+                (
+                    p,
+                    Value::Map(
+                        deps.into_iter()
+                            .map(|(k, v)| (k, Value::String(v)))
+                            .collect(),
+                    ),
+                )
+            })
             .collect();
-        Ok(Value::record([("projects", Value::Map(projects)), ("error", Value::String(error))]))
+        Ok(Value::record([
+            ("projects", Value::Map(projects)),
+            ("error", Value::String(error)),
+        ]))
     }
 }
 
 fn version_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*lockfileVersion: '?(\d+\.\d+)'?").expect("the version pattern compiles"))
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*lockfileVersion: '?(\d+\.\d+)'?").expect("the version pattern compiles")
+    })
 }
 
 /// The lockfile's projects, or why it cannot be read.
@@ -133,7 +147,12 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
 /// A project's four dependency maps merged, later ones winning.
 fn dependencies(project: &Value, v5: bool) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
-    for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+    for key in [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ] {
         for (name, dep) in entries(field(project, key))? {
             let version = if v5 {
                 scalar(dep)?
@@ -154,11 +173,15 @@ fn add_document(out: &mut Projects, doc: &Value, v5: bool) -> Result<(), String>
     entries(doc)?;
     let importers = field(doc, "importers");
     if matches!(importers, Value::None) {
-        out.entry(".".to_owned()).or_default().extend(dependencies(doc, v5)?);
+        out.entry(".".to_owned())
+            .or_default()
+            .extend(dependencies(doc, v5)?);
         return Ok(());
     }
     for (project, deps) in entries(importers)? {
-        out.entry(project.clone()).or_default().extend(dependencies(deps, v5)?);
+        out.entry(project.clone())
+            .or_default()
+            .extend(dependencies(deps, v5)?);
     }
     Ok(())
 }
@@ -184,8 +207,16 @@ mod tests {
 
     #[test]
     fn bad_lockfiles_are_errors() {
-        assert!(parse("lockfileVersion: '7.0'\n").unwrap_err().contains("unsupported version"));
-        assert!(parse("hello: world\n").unwrap_err().contains("failed to find lockfile version"));
+        assert!(
+            parse("lockfileVersion: '7.0'\n")
+                .unwrap_err()
+                .contains("unsupported version")
+        );
+        assert!(
+            parse("hello: world\n")
+                .unwrap_err()
+                .contains("failed to find lockfile version")
+        );
         assert!(parse("").unwrap().is_empty());
     }
 }

@@ -104,7 +104,10 @@ pub fn parse_file_lines(content: &str) -> Result<Vec<Directive>, String> {
             None => key_value(line, Prefix::Gazelle),
         };
         let Some(d) = directive else { continue };
-        if PREFIXES.iter().any(|p| p.as_str().trim_end_matches(':') == d.key) {
+        if PREFIXES
+            .iter()
+            .any(|p| p.as_str().trim_end_matches(':') == d.key)
+        {
             return Err(format!(
                 "invalid directive: {line:?}: directive must use format '# gazelle:key value' or 'key value'"
             ));
@@ -135,12 +138,21 @@ mod tests {
 
     #[test]
     fn reads_both_prefixes_like_gazelle() {
-        assert_eq!(parse_comment("# gazelle:prefix example.com/x"), d("prefix", "example.com/x"));
+        assert_eq!(
+            parse_comment("# gazelle:prefix example.com/x"),
+            d("prefix", "example.com/x")
+        );
         assert_eq!(parse_comment("#gazelle:ignore"), d("ignore", ""));
         assert_eq!(parse_comment("# gazelle:ignore    "), d("ignore", ""));
-        assert_eq!(parse_comment("# aspect:js_files  **/*.ts  "), a("js_files", "**/*.ts"));
+        assert_eq!(
+            parse_comment("# aspect:js_files  **/*.ts  "),
+            a("js_files", "**/*.ts")
+        );
         assert_eq!(parse_comment("# orion:x y"), None);
-        assert_eq!(parse_comment("# gazelle:map-kind a b"), d("map", "-kind a b"));
+        assert_eq!(
+            parse_comment("# gazelle:map-kind a b"),
+            d("map", "-kind a b")
+        );
         assert_eq!(parse_comment("# gazelle: x"), None);
         assert_eq!(parse_comment("# a comment"), None);
         assert_eq!(parse_comment("gazelle:x y"), None);
@@ -148,10 +160,15 @@ mod tests {
 
     #[test]
     fn directive_files_take_bare_and_prefixed_lines() {
-        let got = parse_file_lines("exclude a\n# gazelle:follow b\n# aspect:x c\n\n# note\n").unwrap();
+        let got =
+            parse_file_lines("exclude a\n# gazelle:follow b\n# aspect:x c\n\n# note\n").unwrap();
         assert_eq!(
             got,
-            vec![d("exclude", "a").unwrap(), d("follow", "b").unwrap(), a("x", "c").unwrap()]
+            vec![
+                d("exclude", "a").unwrap(),
+                d("follow", "b").unwrap(),
+                a("x", "c").unwrap()
+            ]
         );
         assert!(parse_file_lines("gazelle x\n").is_err());
     }

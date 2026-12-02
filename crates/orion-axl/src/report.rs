@@ -83,7 +83,12 @@ impl PrintHandler for Log {
 
 /// `ctx.report` on any ctx: checks the severity and appends the message to
 /// the log of the worker running the call.
-pub(crate) fn report(eval: &Evaluator, severity: &str, message: &str, path: Option<String>) -> anyhow::Result<()> {
+pub(crate) fn report(
+    eval: &Evaluator,
+    severity: &str,
+    message: &str,
+    path: Option<String>,
+) -> anyhow::Result<()> {
     let severity = Severity::parse(severity)?;
     let log = eval
         .extra

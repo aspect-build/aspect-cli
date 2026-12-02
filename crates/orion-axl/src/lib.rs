@@ -43,20 +43,20 @@ pub mod stdlib;
 pub mod values;
 pub mod view;
 
-pub use generate::{
-    AttrValue, CallbackError, Contribution, ExistingEdit, Extracted, Files, GenerateOutput, GenerateRequest, Target, Worker,
-    generate, with_worker,
-};
 pub use driver::{DirInfo, Driver, Pipeline};
+pub use generate::{
+    AttrValue, CallbackError, Contribution, ExistingEdit, Extracted, Files, GenerateOutput,
+    GenerateRequest, Target, Worker, generate, with_worker,
+};
 pub use hooks::{
-    ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput, LifecycleOutput,
-    LifecycleRequest, ResolveOutput, RuleRequest,
+    ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput,
+    LifecycleOutput, LifecycleRequest, ResolveOutput, RuleRequest,
 };
 pub use host::{DirListing, Found, Host, HostRef, NoHost};
-pub use report::{Message, Severity};
-pub use view::{BuildFileView, ExprValue, FileEdit, LoadView, RuleView};
 pub use language::{Callback, Hook, LanguageSpec};
 pub use loader::{ExtensionRef, Extensions, LoadedLanguage, load};
+pub use report::{Message, Severity};
+pub use view::{BuildFileView, ExprValue, FileEdit, LoadView, RuleView};
 
 #[cfg(test)]
 mod tests;

@@ -94,8 +94,14 @@ impl ParseResult {
     fn to_value(&self) -> Value {
         Value::record([
             ("imports", Value::strings(self.imports.iter().cloned())),
-            ("jsx_imports", Value::strings(self.jsx_imports.iter().cloned())),
-            ("url_imports", Value::strings(self.url_imports.iter().cloned())),
+            (
+                "jsx_imports",
+                Value::strings(self.jsx_imports.iter().cloned()),
+            ),
+            (
+                "url_imports",
+                Value::strings(self.url_imports.iter().cloned()),
+            ),
             ("modules", Value::strings(self.modules.iter().cloned())),
             ("errors", Value::strings(self.errors.iter().cloned())),
         ])
@@ -216,14 +222,16 @@ impl<'a> Visit<'a> for ParseResult {
 fn triple_slash_lib(comment_text: &str) -> Option<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r#"^///\s*<reference\s+(?:path|types)\s*=\s*"([^"]+)""#).expect("the reference pattern compiles")
+        Regex::new(r#"^///\s*<reference\s+(?:path|types)\s*=\s*"([^"]+)""#)
+            .expect("the reference pattern compiles")
     });
     re.captures(comment_text).map(|caps| caps[1].to_string())
 }
 
 /// The oxc source type of a file at `path`.
 fn source_type(path: &str) -> SourceType {
-    SourceType::from_path(path).unwrap_or_else(|_| SourceType::default().with_typescript(true).with_jsx(true))
+    SourceType::from_path(path)
+        .unwrap_or_else(|_| SourceType::default().with_typescript(true).with_jsx(true))
 }
 
 fn extract_imports(path: &str, source: &str) -> ParseResult {
@@ -253,7 +261,11 @@ fn extract_imports(path: &str, source: &str) -> ParseResult {
         }
     }
 
-    result.errors = ret.diagnostics.errors().map(|d| d.message.to_string()).collect();
+    result.errors = ret
+        .diagnostics
+        .errors()
+        .map(|d| d.message.to_string())
+        .collect();
     result
 }
 
@@ -275,10 +287,16 @@ mod tests {
 
     #[test]
     fn import_forms() {
-        assert_eq!(imports("a.ts", "import x from 'date-fns';"), vec!["date-fns"]);
+        assert_eq!(
+            imports("a.ts", "import x from 'date-fns';"),
+            vec!["date-fns"]
+        );
         assert_eq!(imports("a.ts", "const x = require('foo');"), vec!["foo"]);
         assert_eq!(imports("a.ts", "const x = import('foo');"), vec!["foo"]);
-        assert_eq!(imports("a.ts", "import a = require(\"date-fns\");"), vec!["date-fns"]);
+        assert_eq!(
+            imports("a.ts", "import a = require(\"date-fns\");"),
+            vec!["date-fns"]
+        );
         assert_eq!(imports("a.ts", "export {x} from 'foo';"), vec!["foo"]);
         assert_eq!(imports("a.ts", "export * from 'bar';"), vec!["bar"]);
         let src = "namespace N {\n  import a = require(\"date-fns\");\n  export const x = a;\n}\n";
@@ -296,7 +314,13 @@ mod tests {
         "#;
         assert_eq!(
             imports("a.ts", src),
-            vec!["jquery", "@aspect-test/a", "@aspect-test/c", "@aspect-test/f", "@aspect-test/g"]
+            vec![
+                "jquery",
+                "@aspect-test/a",
+                "@aspect-test/c",
+                "@aspect-test/f",
+                "@aspect-test/g"
+            ]
         );
     }
 
@@ -322,7 +346,11 @@ mod tests {
         let e = extract_imports("a.tsx", src);
         assert!(e.imports.is_empty());
         assert!(!e.errors.is_empty());
-        assert!(extract_imports("a.ts", "import x from 'foo';").errors.is_empty());
+        assert!(
+            extract_imports("a.ts", "import x from 'foo';")
+                .errors
+                .is_empty()
+        );
     }
 
     #[test]

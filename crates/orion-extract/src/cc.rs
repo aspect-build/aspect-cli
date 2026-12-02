@@ -69,7 +69,6 @@ impl Kind for CPreprocess {
     fn compile(&self, _args: &[String]) -> Result<Arc<dyn Run>, String> {
         Ok(Arc::new(CPreprocess))
     }
-
 }
 
 impl Run for CPreprocess {
@@ -143,7 +142,10 @@ impl Ty {
     }
 
     fn ends_branch(self) -> bool {
-        matches!(self, Ty::Elif | Ty::Elifdef | Ty::Elifndef | Ty::Else | Ty::Endif)
+        matches!(
+            self,
+            Ty::Elif | Ty::Elifdef | Ty::Elifndef | Ty::Else | Ty::Endif
+        )
     }
 
     /// gazelle_cc's `TokenType.String`, for messages.
@@ -304,7 +306,11 @@ fn char_len(b: &[u8]) -> usize {
         0xF0..=0xF4 => 4,
         _ => return 1,
     };
-    if b.len() >= w && std::str::from_utf8(&b[..w]).is_ok() { w } else { 1 }
+    if b.len() >= w && std::str::from_utf8(&b[..w]).is_ok() {
+        w
+    } else {
+        1
+    }
 }
 
 fn rune_count(mut b: &[u8]) -> usize {
@@ -352,7 +358,9 @@ impl<'a> Lexer<'a> {
             _ => false,
         };
         if !cached {
-            self.next_integer = integer().find(rest).map(|m| (self.pos + m.start(), m.len()));
+            self.next_integer = integer()
+                .find(rest)
+                .map(|m| (self.pos + m.start(), m.len()));
             self.searched = Some(self.pos);
         }
         self.next_integer.map(|(_, len)| len)
@@ -365,7 +373,12 @@ impl<'a> Lexer<'a> {
         let found = |re: &Regex| re.find(rest).map(|m| m.len());
         let (ty, len) = match rest[0] {
             b'\n' => (Ty::Newline, 1),
-            b' ' | b'\t' | 0x0B | 0x0C | b'\r' => (Ty::Whitespace, rest.iter().position(|b| !is_space(*b)).unwrap_or(rest.len())),
+            b' ' | b'\t' | 0x0B | 0x0C | b'\r' => (
+                Ty::Whitespace,
+                rest.iter()
+                    .position(|b| !is_space(*b))
+                    .unwrap_or(rest.len()),
+            ),
             b'\\' => (Ty::ContinueLine, found(continue_line()).unwrap_or(0)),
             b'"' => (Ty::String, found(string_literal()).unwrap_or(0)),
             b'L' | b'u' | b'U' | b'R' => {
@@ -377,16 +390,23 @@ impl<'a> Lexer<'a> {
                     (Ty::Identifier, found(identifier()).unwrap_or(0))
                 }
             }
-            b'/' if rest.starts_with(b"//") => {
-                (Ty::Comment, rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()))
-            }
+            b'/' if rest.starts_with(b"//") => (
+                Ty::Comment,
+                rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()),
+            ),
             b'/' if rest.starts_with(b"/*") => match rest.windows(2).position(|w| w == b"*/") {
                 Some(end) => (Ty::Comment, end + 2),
                 None => (Ty::Unassigned, 0),
             },
             b'#' => {
-                let begin = 1 + rest[1..].iter().position(|b| !is_space(*b)).unwrap_or(rest.len() - 1);
-                match DIRECTIVES.iter().find(|(k, _)| rest[begin..].starts_with(k.as_bytes())) {
+                let begin = 1 + rest[1..]
+                    .iter()
+                    .position(|b| !is_space(*b))
+                    .unwrap_or(rest.len() - 1);
+                match DIRECTIVES
+                    .iter()
+                    .find(|(k, _)| rest[begin..].starts_with(k.as_bytes()))
+                {
                     Some((k, ty)) => (*ty, begin + k.len()),
                     None => (Ty::Unassigned, 0),
                 }
@@ -441,7 +461,9 @@ impl<'a> Lexer<'a> {
         end.push(b')');
         end.extend_from_slice(&caps[1]);
         end.push(b'"');
-        let i = rest[begin..].windows(end.len()).position(|w| w == end.as_slice())?;
+        let i = rest[begin..]
+            .windows(end.len())
+            .position(|w| w == end.as_slice())?;
         Some(begin + i + end.len())
     }
 
@@ -504,13 +526,22 @@ impl Expr {
         match self {
             Expr::Defined(n) => Value::record([op("defined"), ("name", Value::String(n.clone()))]),
             Expr::Not(x) => Value::record([op("not"), ("x", x.to_value())]),
-            Expr::And(l, r) => Value::record([op("and"), ("left", l.to_value()), ("right", r.to_value())]),
-            Expr::Or(l, r) => Value::record([op("or"), ("left", l.to_value()), ("right", r.to_value())]),
-            Expr::Compare(l, o, r) => Value::record([op(o), ("left", l.to_value()), ("right", r.to_value())]),
+            Expr::And(l, r) => {
+                Value::record([op("and"), ("left", l.to_value()), ("right", r.to_value())])
+            }
+            Expr::Or(l, r) => {
+                Value::record([op("or"), ("left", l.to_value()), ("right", r.to_value())])
+            }
+            Expr::Compare(l, o, r) => {
+                Value::record([op(o), ("left", l.to_value()), ("right", r.to_value())])
+            }
             Expr::Apply(n, args) => Value::record([
                 op("apply"),
                 ("name", Value::String(n.clone())),
-                ("args", Value::List(args.iter().map(Expr::to_value).collect())),
+                (
+                    "args",
+                    Value::List(args.iter().map(Expr::to_value).collect()),
+                ),
             ]),
             Expr::Ident(n) => Value::record([op("ident"), ("name", Value::String(n.clone()))]),
             Expr::Int(v) => Value::record([op("int"), ("value", Value::Int(*v))]),
@@ -538,7 +569,11 @@ impl Include {
 #[derive(Debug, Clone)]
 enum Directive {
     Include(Include),
-    Define { name: String, args: Vec<String>, body: Vec<String> },
+    Define {
+        name: String,
+        args: Vec<String>,
+        body: Vec<String>,
+    },
     Undef(String),
     If(Vec<Branch>),
 }
@@ -565,10 +600,14 @@ impl Directive {
                 ("body", Value::strings(body.iter().cloned())),
                 (
                     "value",
-                    body.first().and_then(|b| parse_int(b)).map_or(Value::None, Value::Int),
+                    body.first()
+                        .and_then(|b| parse_int(b))
+                        .map_or(Value::None, Value::Int),
                 ),
             ]),
-            Directive::Undef(name) => Value::record([kind("undef"), ("name", Value::String(name.clone()))]),
+            Directive::Undef(name) => {
+                Value::record([kind("undef"), ("name", Value::String(name.clone()))])
+            }
             Directive::If(branches) => Value::record([
                 kind("if"),
                 (
@@ -579,8 +618,16 @@ impl Directive {
                             .map(|b| {
                                 Value::record([
                                     ("kind", Value::String(b.kind.to_owned())),
-                                    ("condition", b.condition.as_ref().map_or(Value::None, Expr::to_value)),
-                                    ("body", Value::List(b.body.iter().map(Directive::to_value).collect())),
+                                    (
+                                        "condition",
+                                        b.condition.as_ref().map_or(Value::None, Expr::to_value),
+                                    ),
+                                    (
+                                        "body",
+                                        Value::List(
+                                            b.body.iter().map(Directive::to_value).collect(),
+                                        ),
+                                    ),
                                 ])
                             })
                             .collect(),
@@ -606,14 +653,22 @@ fn parse_int(s: &str) -> Option<i64> {
     };
     let (digits, negative) = match digits.strip_prefix('-') {
         Some(d) if radix == 10 => (d, true),
-        _ => (digits.strip_prefix('+').filter(|_| radix == 10).unwrap_or(digits), false),
+        _ => (
+            digits
+                .strip_prefix('+')
+                .filter(|_| radix == 10)
+                .unwrap_or(digits),
+            false,
+        ),
     };
     if digits.is_empty() || digits.starts_with(['+', '-']) {
         return None;
     }
     let v = i64::from_str_radix(digits, radix).ok()?;
     let v = if negative { -v } else { v };
-    (i32::MIN as i64..=i32::MAX as i64).contains(&v).then_some(v)
+    (i32::MIN as i64..=i32::MAX as i64)
+        .contains(&v)
+        .then_some(v)
 }
 
 /// What the parse found.
@@ -719,7 +774,12 @@ impl Parser {
 
     fn expect(&mut self, ty: Ty) -> Res<Token> {
         if self.peek() != ty {
-            return Err(format!("{}: expected {}, got {}", self.location(), ty.describe(), self.peek().describe()));
+            return Err(format!(
+                "{}: expected {}, got {}",
+                self.location(),
+                ty.describe(),
+                self.peek().describe()
+            ));
         }
         Ok(self.advance())
     }
@@ -757,7 +817,12 @@ impl Parser {
     fn try_main(&mut self) -> bool {
         self.advance();
         self.drop_newlines();
-        let is_main = |t: &Token| matches!(t.text.as_str(), "main" | "wmain" | "_tmain" | "WinMain" | "wWinMain" | "_tWinMain");
+        let is_main = |t: &Token| {
+            matches!(
+                t.text.as_str(),
+                "main" | "wmain" | "_tmain" | "WinMain" | "wWinMain" | "_tWinMain"
+            )
+        };
         if self.left() < 2 || !is_main(&self.tokens[self.next]) {
             return false;
         }
@@ -792,7 +857,11 @@ impl Parser {
                     self.skip_if_block();
                     return Err(format!("{}: unpaired `#if`: {}", t.pos, t.ty.describe()));
                 }
-                Err(format!("{}: expected directive, got {}", t.pos, t.ty.describe()))
+                Err(format!(
+                    "{}: expected directive, got {}",
+                    t.pos,
+                    t.ty.describe()
+                ))
             }
         }
     }
@@ -872,7 +941,10 @@ impl Parser {
             .position(|t| t.ty == Ty::Newline)
             .map(|i| self.next + i);
         let stop = end.unwrap_or(self.tokens.len());
-        let out = self.tokens[self.next..stop].iter().map(|t| t.text.clone()).collect();
+        let out = self.tokens[self.next..stop]
+            .iter()
+            .map(|t| t.text.clone())
+            .collect();
         self.next = end.map_or(self.tokens.len(), |e| e + 1);
         out
     }
@@ -921,7 +993,12 @@ impl Parser {
             Ty::Ifdef | Ty::Elifdef => Expr::Defined(self.ident()?),
             Ty::Ifndef | Ty::Elifndef => Expr::Not(Box::new(Expr::Defined(self.ident()?))),
             Ty::If | Ty::Elif => self.condition()?,
-            other => return Err(format!("unsupported branch directive: {}", other.describe())),
+            other => {
+                return Err(format!(
+                    "unsupported branch directive: {}",
+                    other.describe()
+                ));
+            }
         };
         let body = self.directives_until(Ty::ends_branch);
         Ok(Branch {
@@ -948,7 +1025,10 @@ impl Parser {
         let tail = self.until_newline();
         let expr = expr?;
         if !tail.is_empty() {
-            return Err(format!("{end}: unexpected token(s) in expression: {}", tail.join(" ")));
+            return Err(format!(
+                "{end}: unexpected token(s) in expression: {}",
+                tail.join(" ")
+            ));
         }
         Ok(expr)
     }
@@ -993,7 +1073,9 @@ impl Parser {
         };
         loop {
             let ty = self.peek();
-            let Some(p) = Self::precedence(ty) else { return Ok(result) };
+            let Some(p) = Self::precedence(ty) else {
+                return Ok(result);
+            };
             if p < min {
                 return Ok(result);
             }
@@ -1032,7 +1114,10 @@ impl Parser {
                 Expr::Apply(..) => "parser.Apply",
                 Expr::Ident(_) => unreachable!(),
             };
-            return Err(format!("{}: expected identifier for apply operator, got {ty}", open.pos));
+            return Err(format!(
+                "{}: expected identifier for apply operator, got {ty}",
+                open.pos
+            ));
         };
         let mut args = Vec::new();
         loop {
@@ -1083,11 +1168,17 @@ mod tests {
     use super::*;
 
     fn run(src: &str) -> Value {
-        CPreprocess.compile(&[]).unwrap().run(&Source::new(src.as_bytes())).unwrap()
+        CPreprocess
+            .compile(&[])
+            .unwrap()
+            .run(&Source::new(src.as_bytes()))
+            .unwrap()
     }
 
     fn includes(v: &Value) -> Vec<(String, bool, i64)> {
-        let Some(Value::List(items)) = v.get("includes") else { panic!("{v:?}") };
+        let Some(Value::List(items)) = v.get("includes") else {
+            panic!("{v:?}")
+        };
         items
             .iter()
             .map(|i| {
@@ -1104,8 +1195,13 @@ mod tests {
     }
 
     fn errors(v: &Value) -> Vec<String> {
-        let Some(Value::List(items)) = v.get("errors") else { panic!("{v:?}") };
-        items.iter().map(|e| e.as_str().unwrap().to_owned()).collect()
+        let Some(Value::List(items)) = v.get("errors") else {
+            panic!("{v:?}")
+        };
+        items
+            .iter()
+            .map(|e| e.as_str().unwrap().to_owned())
+            .collect()
     }
 
     #[test]
@@ -1125,13 +1221,20 @@ mod tests {
             ]
         );
         assert!(errors(&v).is_empty());
-        let Some(Value::List(ds)) = v.get("directives") else { panic!() };
+        let Some(Value::List(ds)) = v.get("directives") else {
+            panic!()
+        };
         assert_eq!(ds.len(), 3);
-        let Some(Value::List(branches)) = ds[2].get("branches") else { panic!() };
+        let Some(Value::List(branches)) = ds[2].get("branches") else {
+            panic!()
+        };
         assert_eq!(branches.len(), 3);
         let cond = branches[1].get("condition").unwrap();
         assert_eq!(cond.get("op").unwrap().as_str(), Some("and"));
-        assert_eq!(cond.get("right").unwrap().get("op").unwrap().as_str(), Some(">="));
+        assert_eq!(
+            cond.get("right").unwrap().get("op").unwrap().as_str(),
+            Some(">=")
+        );
         assert_eq!(branches[2].get("condition"), Some(&Value::None));
     }
 
@@ -1149,17 +1252,24 @@ mod tests {
     #[test]
     fn defines_carry_their_first_body_token_as_a_value() {
         let v = run("#define A 0x10\n#define B(x, y) x\n#define C\n#define D (1)\n#undef A\n");
-        let Some(Value::List(ds)) = v.get("directives") else { panic!() };
+        let Some(Value::List(ds)) = v.get("directives") else {
+            panic!()
+        };
         assert_eq!(ds[0].get("value"), Some(&Value::Int(16)));
         assert_eq!(ds[1].get("args"), Some(&Value::strings(["x", "y"])));
         assert_eq!(ds[2].get("body"), Some(&Value::List(vec![])));
         assert_eq!(ds[3].get("kind").unwrap().as_str(), Some("undef"));
-        assert_eq!(errors(&v), vec!["4:12: unexpected integer literal while parsing macro argument list of \"D\""]);
+        assert_eq!(
+            errors(&v),
+            vec!["4:12: unexpected integer literal while parsing macro argument list of \"D\""]
+        );
     }
 
     #[test]
     fn unparsable_blocks_skip_to_the_next_endif() {
-        let v = run("#if __has_include(\"a.h\")\n#include <a.h>\n#endif\n#include <b.h>\n#endif\n#include <c.h>\n");
+        let v = run(
+            "#if __has_include(\"a.h\")\n#include <a.h>\n#endif\n#include <b.h>\n#endif\n#include <c.h>\n",
+        );
         assert_eq!(includes(&v), vec![("b.h".into(), true, 4)]);
         assert_eq!(
             errors(&v),
@@ -1169,13 +1279,18 @@ mod tests {
             ]
         );
         let v = run("#if X > 1L\n#include <a.h>\n#endif\n");
-        assert_eq!(errors(&v), vec!["1:10: unexpected token(s) in expression: L"]);
+        assert_eq!(
+            errors(&v),
+            vec!["1:10: unexpected token(s) in expression: L"]
+        );
     }
 
     #[test]
     fn other_characters_take_the_length_of_the_next_integer() {
         let v = run("#define A -128\n#define B *x 7\n");
-        let Some(Value::List(ds)) = v.get("directives") else { panic!() };
+        let Some(Value::List(ds)) = v.get("directives") else {
+            panic!()
+        };
         assert_eq!(ds[0].get("body"), Some(&Value::strings(["-12", "8"])));
         assert_eq!(ds[0].get("value"), Some(&Value::Int(-12)));
         assert_eq!(ds[1].get("body"), Some(&Value::strings(["*", "x", "7"])));

@@ -75,7 +75,9 @@ impl IgnoreFilter {
         }
         match repo_ignore_directories(root, log) {
             Ok(globs) => f.dir_globs = globs,
-            Err(e) => log.push(format!("error loading REPO.bazel ignore_directories(): {e}")),
+            Err(e) => log.push(format!(
+                "error loading REPO.bazel ignore_directories(): {e}"
+            )),
         }
         f
     }
@@ -224,7 +226,12 @@ impl WalkConfig {
     /// This configuration updated by the walk directives of `f`, the BUILD
     /// file of `rel`. Messages go to `log`; an unknown generation mode is
     /// fatal.
-    fn child(&self, rel: &str, f: Option<&File>, log: &mut Vec<String>) -> Result<WalkConfig, String> {
+    fn child(
+        &self,
+        rel: &str,
+        f: Option<&File>,
+        log: &mut Vec<String>,
+    ) -> Result<WalkConfig, String> {
         let mut wc = self.clone();
         wc.ignore = false;
         let Some(f) = f else { return Ok(wc) };
@@ -318,7 +325,11 @@ pub struct DirCache {
 impl DirCache {
     /// A cache for the repository at `root`, parsing BUILD files with
     /// `profile`.
-    pub fn new(root: &Path, root_walk: Arc<WalkConfig>, profile: impl bazel_starlark::IntoProfile) -> DirCache {
+    pub fn new(
+        root: &Path,
+        root_walk: Arc<WalkConfig>,
+        profile: impl bazel_starlark::IntoProfile,
+    ) -> DirCache {
         DirCache {
             root: root.to_path_buf(),
             profile: profile.into_profile(),
@@ -369,7 +380,11 @@ impl DirCache {
 
     /// The directory `rel` and the errors listing it hit; its parent must have
     /// been listed. `log` gets messages; an unknown generation mode is fatal.
-    pub fn get(&self, rel: &str, log: &mut Vec<String>) -> Result<(Arc<DirInfo>, Vec<String>), String> {
+    pub fn get(
+        &self,
+        rel: &str,
+        log: &mut Vec<String>,
+    ) -> Result<(Arc<DirInfo>, Vec<String>), String> {
         let parent_walk = {
             let entries = self.entries.lock().unwrap();
             if let Some((info, errs)) = entries.get(rel) {
@@ -416,7 +431,10 @@ impl DirCache {
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let listing: Vec<(String, bool)> = entries.iter().map(|(n, t)| (n.clone(), t.is_dir())).collect();
+        let listing: Vec<(String, bool)> = entries
+            .iter()
+            .map(|(n, t)| (n.clone(), t.is_dir()))
+            .collect();
         let mut file = None;
         if let Some(path) = match_build_file(&dir, &parent_walk.valid_build_file_names, &listing) {
             match File::load(&path, rel, &self.profile) {
@@ -503,7 +521,13 @@ fn expand_directive_files(f: &mut File, root: &Path) -> Result<(), String> {
         }
         let path = pkg_dir.join(&d.value);
         let loaded = std::fs::read_to_string(&path)
-            .map_err(|e| format!("reading directive file: open {}: {}", path.display(), go_io_error(&e)))
+            .map_err(|e| {
+                format!(
+                    "reading directive file: open {}: {}",
+                    path.display(),
+                    go_io_error(&e)
+                )
+            })
             .and_then(|t| directive::parse_file_lines(&t));
         match loaded {
             Err(e) => errs.push(format!("{}: {e}", f.path.display())),
@@ -523,7 +547,11 @@ fn expand_directive_files(f: &mut File, root: &Path) -> Result<(), String> {
         }
     }
     f.directives = expanded;
-    if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("\n"))
+    }
 }
 
 /// Which directories a walk visits and updates; see the module docs.
@@ -629,7 +657,12 @@ impl<C: Clone> Walker<C> {
 
     /// Walks the repository from its root in `mode`. Fails only on a fatal
     /// error.
-    pub fn walk(&mut self, root_config: &C, mode: WalkMode, configure: &mut Configure<'_, C>) -> Result<WalkResult<C>, String> {
+    pub fn walk(
+        &mut self,
+        root_config: &C,
+        mode: WalkMode,
+        configure: &mut Configure<'_, C>,
+    ) -> Result<WalkResult<C>, String> {
         self.visit(mode, root_config, "", false, configure)?;
         Ok(self.result())
     }
@@ -640,11 +673,19 @@ impl<C: Clone> Walker<C> {
     /// indexing does. A directory its parent's walk configuration excludes,
     /// or whose listing fails, ends its chain. A rel asked for before, or one
     /// outside the repository, is skipped. Fails only on a fatal error.
-    pub fn visit_rels(&mut self, rels: &[String], configure: &mut Configure<'_, C>) -> Result<WalkResult<C>, String> {
+    pub fn visit_rels(
+        &mut self,
+        rels: &[String],
+        configure: &mut Configure<'_, C>,
+    ) -> Result<WalkResult<C>, String> {
         for rel in rels {
             let rel = clean(rel);
             let rel = if rel == "." { String::new() } else { rel };
-            if rel == ".." || rel.starts_with("../") || rel.starts_with('/') || !self.rels_seen.insert(rel.clone()) {
+            if rel == ".."
+                || rel.starts_with("../")
+                || rel.starts_with('/')
+                || !self.rels_seen.insert(rel.clone())
+            {
                 continue;
             }
             let mut prefixes = vec![String::new()];
@@ -694,7 +735,11 @@ impl<C: Clone> Walker<C> {
     }
 
     fn should_update(&self, mode: WalkMode, rel: &str, update_parent: bool) -> bool {
-        if matches!(mode, WalkMode::VisitAllUpdateSubdirs | WalkMode::UpdateSubdirs) && update_parent {
+        if matches!(
+            mode,
+            WalkMode::VisitAllUpdateSubdirs | WalkMode::UpdateSubdirs
+        ) && update_parent
+        {
             return true;
         }
         self.should_update_rel.get(rel).copied().unwrap_or(false)
@@ -770,7 +815,9 @@ impl<C: Clone> Walker<C> {
     /// to its parent's package, and of its own such subdirectories, with
     /// paths from `prefix`.
     fn collect(&self, rel: &str, prefix: &str, files: &mut Vec<String>, subdirs: &mut Vec<String>) {
-        let Some((_, contained, rf, sd)) = self.visits.get(rel) else { return };
+        let Some((_, contained, rf, sd)) = self.visits.get(rel) else {
+            return;
+        };
         if !*contained {
             return;
         }
@@ -799,9 +846,15 @@ mod tests {
     fn run(dir: &Path, rels: &[&str], mode: WalkMode) -> WalkResult<String> {
         let mut log = Vec::new();
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
-        let cache = DirCache::new(dir, Arc::new(WalkConfig::root(dir, &[], &names, &mut log)), bazel_starlark::Buildtools::default());
+        let cache = DirCache::new(
+            dir,
+            Arc::new(WalkConfig::root(dir, &[], &names, &mut log)),
+            bazel_starlark::Buildtools::default(),
+        );
         let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
-        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| Ok((rel.to_owned(), Vec::new()));
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
+            Ok((rel.to_owned(), Vec::new()))
+        };
         walk(cache, &String::new(), &rels, mode, &mut configure).unwrap()
     }
 
@@ -813,19 +866,38 @@ mod tests {
     fn post_order_and_modes() {
         let dir = tree(&[("WORKSPACE", ""), ("a/b/f", ""), ("a/c/f", ""), ("d/f", "")]);
         let all = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
-        let v = |s: &[(&str, bool)]| s.iter().map(|(a, b)| (a.to_string(), *b)).collect::<Vec<_>>();
+        let v = |s: &[(&str, bool)]| {
+            s.iter()
+                .map(|(a, b)| (a.to_string(), *b))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             visited(&all),
-            v(&[("a/b", true), ("a/c", true), ("a", true), ("d", true), ("", true)])
+            v(&[
+                ("a/b", true),
+                ("a/c", true),
+                ("a", true),
+                ("d", true),
+                ("", true)
+            ])
         );
         let dirs = run(dir.path(), &["a"], WalkMode::UpdateDirs);
         assert_eq!(visited(&dirs), v(&[("a", true), ("", false)]));
         let sub = run(dir.path(), &["a"], WalkMode::UpdateSubdirs);
-        assert_eq!(visited(&sub), v(&[("a/b", true), ("a/c", true), ("a", true), ("", false)]));
+        assert_eq!(
+            visited(&sub),
+            v(&[("a/b", true), ("a/c", true), ("a", true), ("", false)])
+        );
         let visit_all = run(dir.path(), &["a"], WalkMode::VisitAllUpdateDirs);
         assert_eq!(
             visited(&visit_all),
-            v(&[("a/b", false), ("a/c", false), ("a", true), ("d", false), ("", false)])
+            v(&[
+                ("a/b", false),
+                ("a/c", false),
+                ("a", true),
+                ("d", false),
+                ("", false)
+            ])
         );
     }
 
@@ -835,7 +907,10 @@ mod tests {
             ("WORKSPACE", ""),
             (".bazelignore", "skip\n"),
             ("REPO.bazel", "ignore_directories([\"**/gen\"])\n"),
-            ("BUILD.bazel", "# gazelle:exclude x.txt\n# gazelle:generation_mode update_only\n"),
+            (
+                "BUILD.bazel",
+                "# gazelle:exclude x.txt\n# gazelle:generation_mode update_only\n",
+            ),
             ("x.txt", ""),
             ("y.txt", ""),
             ("skip/f", ""),
@@ -848,17 +923,36 @@ mod tests {
         ]);
         let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
         let root = r.visits.iter().find(|v| v.rel.is_empty()).unwrap();
-        assert_eq!(root.regular_files, vec![".bazelignore", "BUILD.bazel", "REPO.bazel", "WORKSPACE", "y.txt", "a/f", "a/b/g"]);
+        assert_eq!(
+            root.regular_files,
+            vec![
+                ".bazelignore",
+                "BUILD.bazel",
+                "REPO.bazel",
+                "WORKSPACE",
+                "y.txt",
+                "a/f",
+                "a/b/g"
+            ]
+        );
         assert_eq!(root.subdirs, vec!["a", "c", "a/b"]);
-        assert_eq!(visited(&r), vec![("c".to_owned(), true), (String::new(), true)]);
+        assert_eq!(
+            visited(&r),
+            vec![("c".to_owned(), true), (String::new(), true)]
+        );
     }
 
     #[test]
     fn ignore_directive_logs_arguments_and_stops_updates() {
-        let dir = tree(&[("WORKSPACE", ""), ("i/BUILD.bazel", "# gazelle:ignore *.go\n")]);
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("i/BUILD.bazel", "# gazelle:ignore *.go\n"),
+        ]);
         let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
         assert_eq!(visited(&r)[0], ("i".to_owned(), false));
-        assert!(r.visits[0].log[0].contains("Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"));
+        assert!(r.visits[0].log[0].contains(
+            "Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"
+        ));
     }
 
     #[test]
@@ -871,19 +965,39 @@ mod tests {
             ("skip/e/f", ""),
         ]);
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
-        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), bazel_starlark::Buildtools::default());
-        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| Ok((rel.to_owned(), Vec::new()));
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())),
+            bazel_starlark::Buildtools::default(),
+        );
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
+            Ok((rel.to_owned(), Vec::new()))
+        };
         let mut w = Walker::new(cache, &["a".to_owned()]);
-        let main = w.walk(&String::new(), WalkMode::UpdateDirs, &mut configure).unwrap();
-        assert_eq!(visited(&main), vec![("a".to_owned(), true), (String::new(), false)]);
+        let main = w
+            .walk(&String::new(), WalkMode::UpdateDirs, &mut configure)
+            .unwrap();
+        assert_eq!(
+            visited(&main),
+            vec![("a".to_owned(), true), (String::new(), false)]
+        );
         let rels = ["b/c/d/", "skip/e", "nope/x", "a", "./b/c/d"].map(str::to_owned);
         let lazy = w.visit_rels(&rels, &mut configure).unwrap();
         assert_eq!(
             visited(&lazy),
-            vec![("b".to_owned(), false), ("b/c".to_owned(), false), ("b/c/d".to_owned(), false)]
+            vec![
+                ("b".to_owned(), false),
+                ("b/c".to_owned(), false),
+                ("b/c/d".to_owned(), false)
+            ]
         );
         assert_eq!(lazy.configured, vec!["b", "b/c", "b/c/d"]);
-        assert!(w.visit_rels(&["b/c".to_owned()], &mut configure).unwrap().visits.is_empty());
+        assert!(
+            w.visit_rels(&["b/c".to_owned()], &mut configure)
+                .unwrap()
+                .visits
+                .is_empty()
+        );
     }
 
     #[test]
@@ -895,14 +1009,24 @@ mod tests {
             ("skip/g", ""),
         ]);
         let names = vec!["BUILD.bazel".to_owned()];
-        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), bazel_starlark::Buildtools::default());
+        let cache = DirCache::new(
+            dir.path(),
+            Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())),
+            bazel_starlark::Buildtools::default(),
+        );
         let shared = cache.clone();
         assert!(shared.has_file("a/b/f.yaml"));
         assert!(shared.has_file("./a//b/f.yaml"));
         assert!(!shared.has_file("a/b"));
-        assert!(!shared.has_file("skip/g"), "an excluded directory hides its files");
+        assert!(
+            !shared.has_file("skip/g"),
+            "an excluded directory hides its files"
+        );
         assert!(!shared.has_file("../x"));
-        assert!(cache.get("a/b", &mut Vec::new()).is_ok(), "the clones share listings");
+        assert!(
+            cache.get("a/b", &mut Vec::new()).is_ok(),
+            "the clones share listings"
+        );
     }
 
     #[test]

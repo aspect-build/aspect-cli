@@ -82,9 +82,9 @@ impl Recursive {
             "auto" => Recursive::Auto,
             "true" => Recursive::True,
             "false" => Recursive::False,
-            _ => anyhow::bail!(
-                "invalid value for -r={s}; valid values are 'auto', 'true', 'false'"
-            ),
+            _ => {
+                anyhow::bail!("invalid value for -r={s}; valid values are 'auto', 'true', 'false'")
+            }
         })
     }
 }
@@ -165,7 +165,9 @@ impl Default for Options {
             remove_noop_keep_comments: false,
             log_prefix: "orion: ".to_owned(),
             jobs: 0,
-            profile: bazel_starlark::IntoProfile::into_profile(bazel_starlark::Buildtools::default()),
+            profile: bazel_starlark::IntoProfile::into_profile(
+                bazel_starlark::Buildtools::default(),
+            ),
             flag_directives: Vec::new(),
             repo_config: None,
             extract_cache: None,
@@ -281,7 +283,13 @@ impl Config {
 }
 
 /// The directives the core itself reads, besides the walk's.
-pub const CORE_DIRECTIVES: &[&str] = &["map_kind", "alias_kind", "lang", "resolve", "resolve_regexp"];
+pub const CORE_DIRECTIVES: &[&str] = &[
+    "map_kind",
+    "alias_kind",
+    "lang",
+    "resolve",
+    "resolve_regexp",
+];
 
 /// Applies the core's directives of a directory to `c`, as Gazelle's
 /// `CommonConfigurer` and `resolve.Configurer`. Returns the errors.
@@ -467,7 +475,9 @@ pub fn typed_values(
                         value = AttrValue::List(items);
                     }
                 }
-                DirectiveType::Enum { values: allowed, .. } => {
+                DirectiveType::Enum {
+                    values: allowed, ..
+                } => {
                     if allowed.contains(&d.value) {
                         value = AttrValue::String(d.value.clone());
                     } else {
@@ -480,10 +490,7 @@ pub fn typed_values(
                 }
                 DirectiveType::Bool { .. } => match parse_bool(&d.value) {
                     Some(b) => value = AttrValue::Bool(b),
-                    None => errs.push(format!(
-                        "gazelle:{name}: {:?} is not a boolean",
-                        d.value
-                    )),
+                    None => errs.push(format!("gazelle:{name}: {:?} is not a boolean", d.value)),
                 },
             }
         }
@@ -537,7 +544,9 @@ pub fn workspace_file(root: &Path) -> PathBuf {
 }
 
 /// The calls of a parsed Starlark file with their kind and `name`.
-fn calls(f: &starlark_cst::File) -> impl Iterator<Item = (&str, Option<String>, &starlark_cst::CallExpr)> {
+fn calls(
+    f: &starlark_cst::File,
+) -> impl Iterator<Item = (&str, Option<String>, &starlark_cst::CallExpr)> {
     f.stmts.iter().filter_map(|s| {
         let c = s.as_call()?;
         let kind = c.x.as_ident()?;
@@ -595,7 +604,12 @@ pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
         let f = match parse_starlark(&path)? {
             Some(f) => f,
             None if rel == Path::new("MODULE.bazel") => return Ok(BTreeMap::new()),
-            None => return Err(format!("open {}: no such file or directory", path.display())),
+            None => {
+                return Err(format!(
+                    "open {}: no such file or directory",
+                    path.display()
+                ));
+            }
         };
         for (kind, name, call) in calls(&f) {
             if name.is_none() {
@@ -603,9 +617,8 @@ pub fn apparent_names(root: &Path) -> Result<BTreeMap<String, String>, String> {
                     && call.list.len() == 1
                     && let Some(l) = crate::rule::string_value(&call.list[0])
                 {
-                    let l = Label::parse(&l).map_err(|e| {
-                        format!("failed to parse include label {l:?}: {e}")
-                    })?;
+                    let l = Label::parse(&l)
+                        .map_err(|e| format!("failed to parse include label {l:?}: {e}"))?;
                     queue.insert(0, Path::new(&l.pkg).join(&l.name));
                 }
                 continue;
@@ -643,11 +656,52 @@ mod tests {
     #[test]
     fn typed_values_follow_each_schema() {
         let specs = vec![
-            ("s".to_owned(), DirectiveSpec { ty: DirectiveType::String { default: Some("x".into()) }, gazelle_prefix: false }),
-            ("l".to_owned(), DirectiveSpec { ty: DirectiveType::List { args: None, repeated: false }, gazelle_prefix: false }),
-            ("r".to_owned(), DirectiveSpec { ty: DirectiveType::List { args: Some(2), repeated: true }, gazelle_prefix: false }),
-            ("e".to_owned(), DirectiveSpec { ty: DirectiveType::Enum { values: vec!["a".into(), "b".into()], default: None }, gazelle_prefix: false }),
-            ("b".to_owned(), DirectiveSpec { ty: DirectiveType::Bool { default: true }, gazelle_prefix: false }),
+            (
+                "s".to_owned(),
+                DirectiveSpec {
+                    ty: DirectiveType::String {
+                        default: Some("x".into()),
+                    },
+                    gazelle_prefix: false,
+                },
+            ),
+            (
+                "l".to_owned(),
+                DirectiveSpec {
+                    ty: DirectiveType::List {
+                        args: None,
+                        repeated: false,
+                    },
+                    gazelle_prefix: false,
+                },
+            ),
+            (
+                "r".to_owned(),
+                DirectiveSpec {
+                    ty: DirectiveType::List {
+                        args: Some(2),
+                        repeated: true,
+                    },
+                    gazelle_prefix: false,
+                },
+            ),
+            (
+                "e".to_owned(),
+                DirectiveSpec {
+                    ty: DirectiveType::Enum {
+                        values: vec!["a".into(), "b".into()],
+                        default: None,
+                    },
+                    gazelle_prefix: false,
+                },
+            ),
+            (
+                "b".to_owned(),
+                DirectiveSpec {
+                    ty: DirectiveType::Bool { default: true },
+                    gazelle_prefix: false,
+                },
+            ),
         ];
         let (root, errs) = typed_values(&specs, &[], &[]);
         assert!(errs.is_empty());
@@ -656,14 +710,25 @@ mod tests {
         let (vals, errs) = typed_values(
             &specs,
             &root,
-            &[d("s", "y"), d("l", "p q"), d("r", "a b"), d("r", "c d"), d("r", "e"), d("e", "z"), d("b", "false")],
+            &[
+                d("s", "y"),
+                d("l", "p q"),
+                d("r", "a b"),
+                d("r", "c d"),
+                d("r", "e"),
+                d("e", "z"),
+                d("b", "false"),
+            ],
         );
         let s = |v: &str| AttrValue::String(v.into());
         assert_eq!(vals[0].1, s("y"));
         assert_eq!(vals[1].1, AttrValue::List(vec![s("p"), s("q")]));
         assert_eq!(
             vals[2].1,
-            AttrValue::List(vec![AttrValue::List(vec![s("a"), s("b")]), AttrValue::List(vec![s("c"), s("d")])])
+            AttrValue::List(vec![
+                AttrValue::List(vec![s("a"), s("b")]),
+                AttrValue::List(vec![s("c"), s("d")])
+            ])
         );
         assert_eq!(vals[3].1, AttrValue::None);
         assert_eq!(vals[4].1, AttrValue::Bool(false));
@@ -689,10 +754,27 @@ mod tests {
         assert_eq!(c.kind_map["go_library"].kind_name, "my_library");
         assert_eq!(c.alias_map["my_macro"], "go_library");
         assert_eq!(c.langs, vec!["go", "proto"]);
-        assert_eq!(c.resolve.find("go", "example.com/x", "go").unwrap().to_string(), "//pkg:x");
-        assert_eq!(c.resolve.find("go", "example.com/y/z", "go").unwrap().to_string(), "//third_party/y/z");
+        assert_eq!(
+            c.resolve
+                .find("go", "example.com/x", "go")
+                .unwrap()
+                .to_string(),
+            "//pkg:x"
+        );
+        assert_eq!(
+            c.resolve
+                .find("go", "example.com/y/z", "go")
+                .unwrap()
+                .to_string(),
+            "//third_party/y/z"
+        );
         let errs = configure_core(&mut c, "", &[d("map_kind", "a b")]);
-        assert_eq!(errs, vec!["expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]"]);
+        assert_eq!(
+            errs,
+            vec![
+                "expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]"
+            ]
+        );
     }
 
     pub(crate) fn root_config_for_tests(root: &Path) -> Config {
@@ -708,7 +790,12 @@ mod tests {
             alias_map: BTreeMap::new(),
             langs: Vec::new(),
             apparent_names: Arc::default(),
-            walk: Arc::new(WalkConfig::root(root, &[], &["BUILD.bazel".into()], &mut Vec::new())),
+            walk: Arc::new(WalkConfig::root(
+                root,
+                &[],
+                &["BUILD.bazel".into()],
+                &mut Vec::new(),
+            )),
             resolve: Arc::default(),
             lang: Vec::new(),
         }

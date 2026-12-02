@@ -58,19 +58,71 @@ impl Grammar {
 
 /// Every grammar, by id.
 pub const GRAMMARS: &[Grammar] = &[
-    Grammar { id: "c", version: "0.24.2", language: || tree_sitter_c::LANGUAGE.into() },
-    Grammar { id: "cpp", version: "0.23.4", language: || tree_sitter_cpp::LANGUAGE.into() },
-    Grammar { id: "go", version: "0.25.0", language: || tree_sitter_go::LANGUAGE.into() },
-    Grammar { id: "hcl", version: "1.2.0", language: || tree_sitter_hcl::LANGUAGE.into() },
-    Grammar { id: "java", version: "0.23.5", language: || tree_sitter_java::LANGUAGE.into() },
-    Grammar { id: "javascript", version: "0.25.0", language: || tree_sitter_javascript::LANGUAGE.into() },
-    Grammar { id: "json", version: "0.24.8", language: || tree_sitter_json::LANGUAGE.into() },
-    Grammar { id: "kotlin", version: "fwcd-6b97885", language: tree_sitter_kotlin::language },
-    Grammar { id: "python", version: "0.25.0", language: || tree_sitter_python::LANGUAGE.into() },
-    Grammar { id: "rust", version: "0.24.2", language: || tree_sitter_rust::LANGUAGE.into() },
-    Grammar { id: "starlark", version: "1.3.0", language: || tree_sitter_starlark::LANGUAGE.into() },
-    Grammar { id: "tsx", version: "0.23.2+orion.1", language: || tree_sitter_typescript_orion::LANGUAGE_TSX.into() },
-    Grammar { id: "typescript", version: "0.23.2+orion.1", language: || tree_sitter_typescript_orion::LANGUAGE_TYPESCRIPT.into() },
+    Grammar {
+        id: "c",
+        version: "0.24.2",
+        language: || tree_sitter_c::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "cpp",
+        version: "0.23.4",
+        language: || tree_sitter_cpp::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "go",
+        version: "0.25.0",
+        language: || tree_sitter_go::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "hcl",
+        version: "1.2.0",
+        language: || tree_sitter_hcl::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "java",
+        version: "0.23.5",
+        language: || tree_sitter_java::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "javascript",
+        version: "0.25.0",
+        language: || tree_sitter_javascript::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "json",
+        version: "0.24.8",
+        language: || tree_sitter_json::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "kotlin",
+        version: "fwcd-6b97885",
+        language: tree_sitter_kotlin::language,
+    },
+    Grammar {
+        id: "python",
+        version: "0.25.0",
+        language: || tree_sitter_python::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "rust",
+        version: "0.24.2",
+        language: || tree_sitter_rust::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "starlark",
+        version: "1.3.0",
+        language: || tree_sitter_starlark::LANGUAGE.into(),
+    },
+    Grammar {
+        id: "tsx",
+        version: "0.23.2+orion.1",
+        language: || tree_sitter_typescript_orion::LANGUAGE_TSX.into(),
+    },
+    Grammar {
+        id: "typescript",
+        version: "0.23.2+orion.1",
+        language: || tree_sitter_typescript_orion::LANGUAGE_TYPESCRIPT.into(),
+    },
 ];
 
 /// The grammar named `id`.
@@ -165,9 +217,17 @@ mod tests {
         assert_eq!(samples.len(), GRAMMARS.len());
         for (id, src) in samples {
             let t = require(id).unwrap().parse(src.as_bytes()).unwrap();
-            assert!(!t.root_node().has_error(), "{id}: {}", t.root_node().to_sexp());
+            assert!(
+                !t.root_node().has_error(),
+                "{id}: {}",
+                t.root_node().to_sexp()
+            );
         }
-        assert!(require("cobol").unwrap_err().contains("available: c, cpp, go"));
+        assert!(
+            require("cobol")
+                .unwrap_err()
+                .contains("available: c, cpp, go")
+        );
     }
 
     #[test]

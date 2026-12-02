@@ -71,7 +71,10 @@ impl Stat {
         let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
         let (secs, nanos) = match mtime.duration_since(UNIX_EPOCH) {
             Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
-            Err(e) => (-(e.duration().as_secs() as i64), e.duration().subsec_nanos()),
+            Err(e) => (
+                -(e.duration().as_secs() as i64),
+                e.duration().subsec_nanos(),
+            ),
         };
         #[cfg(unix)]
         let ino = std::os::unix::fs::MetadataExt::ino(meta);
@@ -195,8 +198,12 @@ impl Cache {
             dir: Some(dir.to_path_buf()),
             ..Cache::default()
         };
-        let Ok(bytes) = std::fs::read(dir.join(FILE_NAME)) else { return cache };
-        let Ok(disk) = bincode::deserialize::<DiskCache>(&bytes) else { return cache };
+        let Ok(bytes) = std::fs::read(dir.join(FILE_NAME)) else {
+            return cache;
+        };
+        let Ok(disk) = bincode::deserialize::<DiskCache>(&bytes) else {
+            return cache;
+        };
         if disk.format != FORMAT {
             return cache;
         }
@@ -213,7 +220,12 @@ impl Cache {
             cache.results.shard(&key).write().unwrap().insert(key, slot);
         }
         for (path, stat, hash) in disk.stats {
-            cache.stats.shard(&path).write().unwrap().insert(path, (stat, hash));
+            cache
+                .stats
+                .shard(&path)
+                .write()
+                .unwrap()
+                .insert(path, (stat, hash));
         }
         cache
     }
@@ -240,7 +252,10 @@ impl Cache {
         if shard.read().unwrap().get(path) == Some(&(stat, hash)) {
             return;
         }
-        shard.write().unwrap().insert(path.to_path_buf(), (stat, hash));
+        shard
+            .write()
+            .unwrap()
+            .insert(path.to_path_buf(), (stat, hash));
         self.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -374,11 +389,24 @@ mod tests {
         c.record_stat(&dir.path().join("gone"), stat, [8; 32]);
         c.save().unwrap();
         let again = Cache::open(dir.path());
-        assert_eq!(again.get(&[1; 32]), Some(Outcome::Value(Arc::new(Value::Int(7)))));
+        assert_eq!(
+            again.get(&[1; 32]),
+            Some(Outcome::Value(Arc::new(Value::Int(7))))
+        );
         assert_eq!(again.get(&[2; 32]), Some(Outcome::Skipped));
-        assert_eq!(again.content_hash(&dir.path().join("kept"), &stat), Some([9; 32]));
+        assert_eq!(
+            again.content_hash(&dir.path().join("kept"), &stat),
+            Some([9; 32])
+        );
         assert_eq!(again.content_hash(&dir.path().join("gone"), &stat), None);
-        assert_eq!(again.take_counts(), Counts { hits: 2, misses: 0, stat_hits: 1 });
+        assert_eq!(
+            again.take_counts(),
+            Counts {
+                hits: 2,
+                misses: 0,
+                stat_hits: 1
+            }
+        );
     }
 
     #[test]
@@ -402,7 +430,10 @@ mod tests {
             ino: 4,
         };
         c.record_stat(Path::new("/a"), stat, [1; 32]);
-        assert_eq!(c.content_hash(Path::new("/a"), &Stat { len: 2, ..stat }), None);
+        assert_eq!(
+            c.content_hash(Path::new("/a"), &Stat { len: 2, ..stat }),
+            None
+        );
         c.forget_stat(Path::new("/a"));
         assert_eq!(c.content_hash(Path::new("/a"), &stat), None);
     }

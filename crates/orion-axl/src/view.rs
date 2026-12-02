@@ -77,7 +77,11 @@ starlark_simple_value!(ExprValue);
 /// The strings of a list expression; other elements are skipped.
 fn list_strings(e: &Expr) -> Vec<String> {
     match e {
-        Expr::List(l) => l.list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect(),
+        Expr::List(l) => l
+            .list
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -89,7 +93,9 @@ impl ExprValue {
     /// excludes, until a keyword argument; `include` and `exclude` lists
     /// set them by keyword.
     pub fn glob(&self) -> Option<(Vec<String>, Vec<String>)> {
-        let Expr::Call(call) = &*self.0 else { return None };
+        let Expr::Call(call) = &*self.0 else {
+            return None;
+        };
         if call.x.as_ident() != Some("glob") {
             return None;
         }
@@ -132,7 +138,9 @@ impl<'v> StarlarkValue<'v> for ExprValue {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "source" => Some(heap.alloc(self.source())),
-            "literal" => Some(literal(&self.0).map_or(Value::new_none(), |v| alloc_value(heap, &v))),
+            "literal" => {
+                Some(literal(&self.0).map_or(Value::new_none(), |v| alloc_value(heap, &v)))
+            }
             "glob" => Some(match self.glob() {
                 None => Value::new_none(),
                 Some((patterns, excludes)) => heap.alloc(AllocStruct([
@@ -152,7 +160,9 @@ impl<'v> StarlarkValue<'v> for ExprValue {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["source", "literal", "glob", "concat"].map(str::to_owned).to_vec()
+        ["source", "literal", "glob", "concat"]
+            .map(str::to_owned)
+            .to_vec()
     }
 }
 
@@ -281,7 +291,9 @@ impl<'v> StarlarkValue<'v> for BuildFile {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["path", "rules", "stmt_count", "loads"].map(str::to_owned).to_vec()
+        ["path", "rules", "stmt_count", "loads"]
+            .map(str::to_owned)
+            .to_vec()
     }
 
     fn get_methods() -> Option<&'static Methods> {
@@ -301,9 +313,11 @@ impl BuildFile {
 /// The edits of a value that `fix` may change, or the error for one it may
 /// not.
 fn fix_edits<'a>(edits: &'a Option<FileEdits>, what: &str) -> anyhow::Result<&'a FileEdits> {
-    edits
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("{what} is read-only; only the BUILD file a fix callback gets can be changed"))
+    edits.as_ref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{what} is read-only; only the BUILD file a fix callback gets can be changed"
+        )
+    })
 }
 
 #[starlark_module]
@@ -354,7 +368,15 @@ impl<'v> StarlarkValue<'v> for Load {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
             "name" => Some(heap.alloc(self.view.name.as_str())),
-            "symbols" => Some(heap.alloc(self.view.symbols.iter().map(String::as_str).collect::<Vec<_>>())),
+            "symbols" => Some(
+                heap.alloc(
+                    self.view
+                        .symbols
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             "index" => Some(heap.alloc(self.view.index as i64)),
             _ => None,
         }
@@ -389,12 +411,18 @@ fn load_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Load `symbol` too. Only in `fix`.
-    fn add<'v>(this: Value<'v>, #[starlark(require = pos)] symbol: &str) -> anyhow::Result<NoneType> {
+    fn add<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] symbol: &str,
+    ) -> anyhow::Result<NoneType> {
         Load::edit(this, |pos| FileEdit::AddSymbol(pos, symbol.to_owned()))
     }
 
     /// Stop loading `symbol`. Only in `fix`.
-    fn remove<'v>(this: Value<'v>, #[starlark(require = pos)] symbol: &str) -> anyhow::Result<NoneType> {
+    fn remove<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] symbol: &str,
+    ) -> anyhow::Result<NoneType> {
         Load::edit(this, |pos| FileEdit::RemoveSymbol(pos, symbol.to_owned()))
     }
 }
@@ -518,17 +546,25 @@ fn rule_methods(registry: &mut MethodsBuilder) {
 
     /// Whether the assignment of attribute `key` is marked `# keep`, before
     /// it or at the end of its line.
-    fn attr_keep<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str) -> anyhow::Result<bool> {
+    fn attr_keep<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+    ) -> anyhow::Result<bool> {
         Ok(Rule::of(this).view.kept.iter().any(|k| k == key))
     }
 
     /// The strings of attribute `key`'s list that are marked `# keep`, in
     /// order; empty when the attribute is not a list expression.
-    fn kept_items<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str) -> anyhow::Result<Vec<String>> {
+    fn kept_items<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+    ) -> anyhow::Result<Vec<String>> {
         let Some(AttrValue::Expr(e)) = Rule::of(this).view.get(key) else {
             return Ok(Vec::new());
         };
-        let Expr::List(l) = e.expr() else { return Ok(Vec::new()) };
+        let Expr::List(l) = e.expr() else {
+            return Ok(Vec::new());
+        };
         Ok(l.list
             .iter()
             .filter(|x| {
@@ -565,8 +601,7 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] value: Value<'v>,
     ) -> anyhow::Result<NoneType> {
         let this = Rule::of(this);
-        let value =
-            attr_value(value).map_err(|e| anyhow::anyhow!("attribute `{key}`: {e}"))?;
+        let value = attr_value(value).map_err(|e| anyhow::anyhow!("attribute `{key}`: {e}"))?;
         match &this.edit {
             RuleEdit::Resolve(edits) => {
                 edits.lock().unwrap().push((key.to_owned(), value));
@@ -581,12 +616,18 @@ fn rule_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Delete attribute `key`. Only in `fix`.
-    fn del_attr<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str) -> anyhow::Result<NoneType> {
+    fn del_attr<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+    ) -> anyhow::Result<NoneType> {
         Rule::of(this).fix_edit(|pos| FileEdit::DelAttr(pos, key.to_owned()))
     }
 
     /// Change the rule's kind. Only in `fix`.
-    fn set_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<NoneType> {
+    fn set_kind<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] kind: &str,
+    ) -> anyhow::Result<NoneType> {
         if kind.is_empty() {
             anyhow::bail!("set_kind: the kind is empty");
         }
@@ -629,7 +670,9 @@ pub fn alloc_value<'v>(heap: Heap<'v>, value: &AttrValue) -> Value<'v> {
                 .collect::<Vec<_>>(),
         )),
         AttrValue::Import(i) => heap.alloc(i.clone()),
-        AttrValue::Select(_) | AttrValue::Concat(_) => heap.alloc(crate::select::SelectValue(value.clone())),
+        AttrValue::Select(_) | AttrValue::Concat(_) => {
+            heap.alloc(crate::select::SelectValue(value.clone()))
+        }
         AttrValue::Glob { .. } => heap.alloc(crate::select::GlobValue(value.clone())),
         AttrValue::Expr(e) => match literal(e.expr()) {
             Some(plain) => alloc_value(heap, &plain),
@@ -646,9 +689,16 @@ pub fn alloc_extracted<'v>(heap: Heap<'v>, value: &orion_extract::Value) -> Valu
         V::Bool(b) => Value::new_bool(*b),
         V::Int(i) => heap.alloc(*i),
         V::String(s) => heap.alloc(s.as_str()),
-        V::List(items) => heap.alloc(items.iter().map(|v| alloc_extracted(heap, v)).collect::<Vec<_>>()),
+        V::List(items) => heap.alloc(
+            items
+                .iter()
+                .map(|v| alloc_extracted(heap, v))
+                .collect::<Vec<_>>(),
+        ),
         V::Record(fields) => heap.alloc(AllocStruct(
-            fields.iter().map(|(k, v)| (k.as_str(), alloc_extracted(heap, v))),
+            fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), alloc_extracted(heap, v))),
         )),
         V::Map(entries) => heap.alloc(AllocDict(
             entries
@@ -672,8 +722,18 @@ pub fn literal(expr: &Expr) -> Option<AttrValue> {
             "None" => Some(AttrValue::None),
             _ => None,
         },
-        Expr::List(l) => l.list.iter().map(literal).collect::<Option<_>>().map(AttrValue::List),
-        Expr::Tuple(t) => t.list.iter().map(literal).collect::<Option<_>>().map(AttrValue::List),
+        Expr::List(l) => l
+            .list
+            .iter()
+            .map(literal)
+            .collect::<Option<_>>()
+            .map(AttrValue::List),
+        Expr::Tuple(t) => t
+            .list
+            .iter()
+            .map(literal)
+            .collect::<Option<_>>()
+            .map(AttrValue::List),
         Expr::Dict(d) => d
             .list
             .iter()
@@ -696,7 +756,9 @@ mod tests {
 
     fn glob(src: &str) -> Option<(Vec<String>, Vec<String>)> {
         let file = starlark_cst::parse("BUILD", &format!("x = {src}\n")).unwrap();
-        let Expr::Assign(a) = &file.stmts[0] else { panic!() };
+        let Expr::Assign(a) = &file.stmts[0] else {
+            panic!()
+        };
         ExprValue::new(a.rhs.clone()).glob()
     }
 
@@ -706,11 +768,26 @@ mod tests {
 
     #[test]
     fn globs_read_as_gazelle_parses_them() {
-        assert_eq!(glob(r#"glob(["a/**"], ["a/b"])"#), Some((strs(&["a/**"]), strs(&["a/b"]))));
-        assert_eq!(glob(r#"glob(["a"], exclude = ["b"])"#), Some((strs(&["a"]), strs(&["b"]))));
-        assert_eq!(glob(r#"glob(include = ["a"], exclude = ["b"])"#), Some((strs(&["a"]), strs(&["b"]))));
-        assert_eq!(glob(r#"glob(["a"], ["b"], ["c"])"#), Some((strs(&["a"]), strs(&["b"]))));
-        assert_eq!(glob(r#"glob(allow_empty = True, ["a"])"#), Some((vec![], vec![])));
+        assert_eq!(
+            glob(r#"glob(["a/**"], ["a/b"])"#),
+            Some((strs(&["a/**"]), strs(&["a/b"])))
+        );
+        assert_eq!(
+            glob(r#"glob(["a"], exclude = ["b"])"#),
+            Some((strs(&["a"]), strs(&["b"])))
+        );
+        assert_eq!(
+            glob(r#"glob(include = ["a"], exclude = ["b"])"#),
+            Some((strs(&["a"]), strs(&["b"])))
+        );
+        assert_eq!(
+            glob(r#"glob(["a"], ["b"], ["c"])"#),
+            Some((strs(&["a"]), strs(&["b"])))
+        );
+        assert_eq!(
+            glob(r#"glob(allow_empty = True, ["a"])"#),
+            Some((vec![], vec![]))
+        );
         assert_eq!(glob(r#"select({})"#), None);
     }
 }

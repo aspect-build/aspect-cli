@@ -59,7 +59,12 @@ pub trait Host: Send + Sync {
     /// The index in the directory's BUILD file rules of the rule a generated
     /// rule of `kind` named `name` with `attrs` would merge into, or `None`
     /// when it would merge into none or the match is ambiguous.
-    fn match_rule(&self, _kind: &str, _name: &str, _attrs: &[(String, AttrValue)]) -> Result<Option<usize>, String> {
+    fn match_rule(
+        &self,
+        _kind: &str,
+        _name: &str,
+        _attrs: &[(String, AttrValue)],
+    ) -> Result<Option<usize>, String> {
         Err("ctx.match is available only in generate".to_owned())
     }
 
@@ -73,7 +78,12 @@ pub trait Host: Send + Sync {
 
     /// The indexed rules language `provider` indexed that provide `imp` of
     /// `lang`, as [`Host::find`] answers for the calling language.
-    fn find_provided(&self, _lang: &str, _imp: &str, _provider: &str) -> Result<Vec<Found>, String> {
+    fn find_provided(
+        &self,
+        _lang: &str,
+        _imp: &str,
+        _provider: &str,
+    ) -> Result<Vec<Found>, String> {
         Err("ctx.find is available only in resolve".to_owned())
     }
 
@@ -109,7 +119,11 @@ pub trait Host: Send + Sync {
     /// `path`, relative to the repository root, through the extraction
     /// cache, whatever its filter: `None` when the file does not exist or
     /// the prefilter leaves it out.
-    fn extract(&self, _key: &str, _path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
+    fn extract(
+        &self,
+        _key: &str,
+        _path: &str,
+    ) -> Result<Option<Arc<orion_extract::Value>>, String> {
         Err("ctx.extract is not available in this run".to_owned())
     }
 

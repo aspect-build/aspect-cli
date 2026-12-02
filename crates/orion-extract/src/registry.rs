@@ -105,7 +105,9 @@ pub struct Compiled {
 
 impl std::fmt::Debug for Compiled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Compiled").field("spec", &self.spec).finish()
+        f.debug_struct("Compiled")
+            .field("spec", &self.spec)
+            .finish()
     }
 }
 
@@ -113,7 +115,9 @@ impl Compiled {
     /// Whether the extraction runs on a file at `path`, relative to its
     /// package.
     pub fn applies_to(&self, path: &str) -> bool {
-        let Some(filter) = &self.spec.filter else { return true };
+        let Some(filter) = &self.spec.filter else {
+            return true;
+        };
         if filter.contains('/') {
             glob::matches(filter, path)
         } else {
@@ -233,7 +237,10 @@ impl Registry {
         if let Some(f) = &spec.filter
             && glob::validate(f).is_err()
         {
-            return Err(format!("orion.extract.{}: filter {f:?} is not a valid glob", spec.kind));
+            return Err(format!(
+                "orion.extract.{}: filter {f:?} is not a valid glob",
+                spec.kind
+            ));
         }
         let run = kind
             .compile_in(&spec.args, ctx)
@@ -336,6 +343,9 @@ mod tests {
         s.prefilter = Some("needle".into());
         let c = Registry::builtin().compile(&s).unwrap();
         assert_eq!(c.run(&Source::new(b"hay")).unwrap(), None);
-        assert_eq!(c.run(&Source::new(b"a needle")).unwrap(), Some(Value::String("a needle".into())));
+        assert_eq!(
+            c.run(&Source::new(b"a needle")).unwrap(),
+            Some(Value::String("a needle".into()))
+        );
     }
 }

@@ -22,12 +22,27 @@ struct TestHost;
 
 impl Host for TestHost {
     fn apparent_name(&self, module: &str) -> String {
-        if module == "rules_go" { "io_bazel_rules_go".into() } else { String::new() }
+        if module == "rules_go" {
+            "io_bazel_rules_go".into()
+        } else {
+            String::new()
+        }
     }
 
-    fn match_rule(&self, kind: &str, name: &str, attrs: &[(String, AttrValue)]) -> Result<Option<usize>, String> {
-        let srcs = attrs.iter().find(|(k, _)| k == "srcs").map(|(_, v)| v.clone());
-        Ok((kind == "lib" && (name == "old" || srcs == Some(AttrValue::List(vec![s("a.x")])))).then_some(0))
+    fn match_rule(
+        &self,
+        kind: &str,
+        name: &str,
+        attrs: &[(String, AttrValue)],
+    ) -> Result<Option<usize>, String> {
+        let srcs = attrs
+            .iter()
+            .find(|(k, _)| k == "srcs")
+            .map(|(_, v)| v.clone());
+        Ok(
+            (kind == "lib" && (name == "old" || srcs == Some(AttrValue::List(vec![s("a.x")]))))
+                .then_some(0),
+        )
     }
 
     fn override_label(&self, lang: &str, imp: &str) -> Result<Option<String>, String> {
@@ -86,18 +101,26 @@ const KWARGS: &str = r#"api = 0,
 
 fn spec() -> crate::LanguageSpec {
     let fx = Fixture::new(&[("lang.axl", &language_file(LANG, KWARGS))]);
-    fx.load("lang.axl", &["lang"]).unwrap().languages[0].spec.clone()
+    fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone()
 }
 
 fn info(package: &str) -> Arc<orion_extract::Value> {
-    Arc::new(orion_extract::Value::record([("package", orion_extract::Value::String(package.into()))]))
+    Arc::new(orion_extract::Value::record([(
+        "package",
+        orion_extract::Value::String(package.into()),
+    )]))
 }
 
 #[test]
 fn generate_reads_extraction_other_rules_and_the_host() {
     let spec = spec();
     let mut extracted = BTreeMap::new();
-    extracted.insert("a.x".to_owned(), Arc::new(vec![("info".to_owned(), Some(info("p.q")))]));
+    extracted.insert(
+        "a.x".to_owned(),
+        Arc::new(vec![("info".to_owned(), Some(info("p.q")))]),
+    );
     let other = Arc::new(RuleView {
         kind: "proto_library".into(),
         name: "p_proto".into(),
@@ -130,7 +153,10 @@ fn generate_reads_extraction_other_rules_and_the_host() {
         vec![
             ("pkgs".into(), AttrValue::List(vec![s("p.q"), s("-")])),
             ("matched".into(), s("old")),
-            ("others".into(), AttrValue::List(vec![s("proto_library:p_proto:theirs")])),
+            (
+                "others".into(),
+                AttrValue::List(vec![s("proto_library:p_proto:theirs")])
+            ),
         ]
     );
     assert_eq!(
@@ -139,7 +165,10 @@ fn generate_reads_extraction_other_rules_and_the_host() {
             ("tag".into(), s("mine")),
             (
                 "nested".into(),
-                AttrValue::Dict(vec![("a".into(), AttrValue::List(vec![AttrValue::Int(1), AttrValue::Bool(true)]))])
+                AttrValue::Dict(vec![(
+                    "a".into(),
+                    AttrValue::List(vec![AttrValue::Int(1), AttrValue::Bool(true)])
+                )])
             ),
         ]
     );
@@ -195,7 +224,13 @@ fn configure_and_resolve_read_the_host() {
             out.attrs,
             vec![(
                 "deps".into(),
-                AttrValue::List(vec![s("//over:ride"), s(":dep"), s("True"), s("mine"), s("//pkg:new")])
+                AttrValue::List(vec![
+                    s("//over:ride"),
+                    s(":dep"),
+                    s("True"),
+                    s("mine"),
+                    s("//pkg:new")
+                ])
             )]
         );
     });
@@ -214,7 +249,12 @@ fn host_methods_outside_their_callbacks_fail() {
         )
         .unwrap_err()
     });
-    assert!(err.message.contains("ctx.find is available only in resolve"), "{}", err.message);
+    assert!(
+        err.message
+            .contains("ctx.find is available only in resolve"),
+        "{}",
+        err.message
+    );
 }
 
 /// A host for the file, kind-map and provider surfaces.
@@ -223,7 +263,10 @@ struct FilesHost;
 impl Host for FilesHost {
     fn extract(&self, key: &str, path: &str) -> Result<Option<Arc<orion_extract::Value>>, String> {
         Ok((path == "a/tsconfig.json").then(|| {
-            Arc::new(orion_extract::Value::record([("key", orion_extract::Value::String(key.into()))]))
+            Arc::new(orion_extract::Value::record([(
+                "key",
+                orion_extract::Value::String(key.into()),
+            )]))
         }))
     }
 
@@ -232,7 +275,11 @@ impl Host for FilesHost {
     }
 
     fn map_kind(&self, kind: &str) -> Result<String, String> {
-        Ok(if kind == "lib" { "my_lib".into() } else { kind.into() })
+        Ok(if kind == "lib" {
+            "my_lib".into()
+        } else {
+            kind.into()
+        })
     }
 
     fn find_provided(&self, _lang: &str, imp: &str, provider: &str) -> Result<Vec<Found>, String> {
@@ -274,15 +321,21 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
     extract = {"cfg": orion.extract.jsonc(filter = "*.json")},
     generate = _generate, resolve = _resolve"#;
     let fx = Fixture::new(&[("lang.axl", &language_file(FILES_LANG, kwargs))]);
-    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0].spec.clone();
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone();
     let file = starlark_cst::parse(
         "BUILD",
         "lib(\n    name = \"old\",\n    srcs = [\"a.x\"] + glob([\"**/*.x\"], exclude = [\"b.x\"]),\n    # keep\n    deps = [\n        \"k\",  # keep\n        \"d\",\n    ],\n)\n",
     )
     .unwrap();
-    let starlark_cst::Expr::Call(call) = &file.stmts[0] else { panic!() };
+    let starlark_cst::Expr::Call(call) = &file.stmts[0] else {
+        panic!()
+    };
     let attr = |i: usize| {
-        let starlark_cst::Expr::Assign(a) = &call.list[i] else { panic!() };
+        let starlark_cst::Expr::Assign(a) = &call.list[i] else {
+            panic!()
+        };
         AttrValue::Expr(crate::view::ExprValue::new(a.rhs.clone()))
     };
     let old = Arc::new(RuleView {
@@ -320,7 +373,16 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
             ("match".into(), l(&["True", "False"])),
         ]
     );
-    assert_eq!(out.files, vec![("a.x".to_owned(), vec![crate::values::Symbol { lang: "lang_files".into(), imp: "a".into() }])]);
+    assert_eq!(
+        out.files,
+        vec![(
+            "a.x".to_owned(),
+            vec![crate::values::Symbol {
+                lang: "lang_files".into(),
+                imp: "a".into()
+            }]
+        )]
+    );
     assert_eq!(
         out.edits,
         vec![crate::ExistingEdit {
@@ -345,7 +407,10 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         )
         .unwrap()
     });
-    assert_eq!(out.attrs, vec![("deps".into(), l(&["//proto:p.proto", "a.x"]))]);
+    assert_eq!(
+        out.attrs,
+        vec![("deps".into(), l(&["//proto:p.proto", "a.x"]))]
+    );
 }
 
 #[test]
@@ -361,7 +426,12 @@ fn only_configure_may_write_ctx_data() {
             kwargs,
         );
         let fx = Fixture::new(&[("lang.axl", &src)]);
-        let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
         let data = vec![("k".to_owned(), s("v"))];
         let err = if callback == "_generate" {
             generate(
@@ -385,7 +455,15 @@ fn only_configure_may_write_ctx_data() {
             })
             .unwrap_err()
         };
-        assert!(!err.message.contains("inherited data is readable"), "{callback}: {}", err.message);
-        assert!(err.message.contains("ctx.data[\"k\"] = \"w\""), "{callback}: {}", err.message);
+        assert!(
+            !err.message.contains("inherited data is readable"),
+            "{callback}: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("ctx.data[\"k\"] = \"w\""),
+            "{callback}: {}",
+            err.message
+        );
     }
 }

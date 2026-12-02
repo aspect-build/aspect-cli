@@ -33,7 +33,11 @@ fn parts(value: AttrValue) -> Vec<AttrValue> {
     }
 }
 
-fn concat<'v>(lhs: Value<'v>, rhs: Value<'v>, heap: Heap<'v>) -> Option<starlark::Result<Value<'v>>> {
+fn concat<'v>(
+    lhs: Value<'v>,
+    rhs: Value<'v>,
+    heap: Heap<'v>,
+) -> Option<starlark::Result<Value<'v>>> {
     let side = |v: Value<'v>| -> Option<AttrValue> {
         if let Some(s) = v.downcast_ref::<SelectValue>() {
             return Some(s.0.clone());

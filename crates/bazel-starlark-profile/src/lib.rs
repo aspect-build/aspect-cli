@@ -198,7 +198,12 @@ impl Loader {
 
 impl FileLoader for Loader {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
-        let from = self.stack.borrow().last().cloned().expect("a file is loading");
+        let from = self
+            .stack
+            .borrow()
+            .last()
+            .cloned()
+            .expect("a file is loading");
         let source = from.resolve(path).map_err(starlark::Error::new_other)?;
         self.eval(&source).map_err(starlark::Error::new_other)
     }
@@ -236,9 +241,11 @@ pub fn builtin(name: &str) -> anyhow::Result<ProfileSpec> {
 
 /// The name of the default builtin profile, `DEFAULT` of `default.axl`.
 pub fn builtin_default() -> anyhow::Result<String> {
-    Loader::new().get(&Source::Builtin(DEFAULT_FILE.to_owned()), DEFAULT_SYMBOL, |v, heap| {
-        string(attr(v, "name", heap)?)
-    })
+    Loader::new().get(
+        &Source::Builtin(DEFAULT_FILE.to_owned()),
+        DEFAULT_SYMBOL,
+        |v, heap| string(attr(v, "name", heap)?),
+    )
 }
 
 /// The profile `symbol` of the profile file at `path`, which may load the

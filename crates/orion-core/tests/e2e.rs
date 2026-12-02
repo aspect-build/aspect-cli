@@ -75,7 +75,11 @@ fn read_tree(root: &Path) -> BTreeMap<String, String> {
             if p.is_dir() {
                 stack.push(p);
             } else {
-                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.insert(rel, std::fs::read_to_string(&p).unwrap_or_default());
             }
         }
@@ -98,7 +102,11 @@ fn options(root: &Path) -> Options {
 /// inputs that must not change. The run may create no other file.
 fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
     let testdata = orion_dir().join("extensions").join(ext).join("testdata");
-    let mut cases: Vec<_> = std::fs::read_dir(&testdata).unwrap().flatten().map(|e| e.path()).collect();
+    let mut cases: Vec<_> = std::fs::read_dir(&testdata)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     cases.sort();
     assert!(!cases.is_empty());
     for case in cases {
@@ -122,7 +130,11 @@ fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
             assert_eq!(got.get(path), Some(content), "{}: {path}", case.display());
         }
         let extra: Vec<&String> = got.keys().filter(|p| !want.contains_key(*p)).collect();
-        assert!(extra.is_empty(), "{}: unexpected files {extra:?}", case.display());
+        assert!(
+            extra.is_empty(),
+            "{}: unexpected files {extra:?}",
+            case.display()
+        );
     }
 }
 
@@ -270,12 +282,20 @@ lang = orion.language(
     let root = tmp.path().canonicalize().unwrap().join("myrepo");
     write_tree(
         &root,
-        &[("WORKSPACE", ""), ("BUILD.bazel", ""), ("a.txt", ""), ("b.gen", "")],
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("a.txt", ""),
+            ("b.gen", ""),
+        ],
     );
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     let build = std::fs::read_to_string(root.join("BUILD.bazel")).unwrap();
-    assert!(build.contains("srcs = [\n        \"WORKSPACE\",\n        \"a.txt\",\n    ]"), "{build}");
+    assert!(
+        build.contains("srcs = [\n        \"WORKSPACE\",\n        \"a.txt\",\n    ]"),
+        "{build}"
+    );
 }
 
 fn filegroup() -> Vec<LanguageSpec> {
@@ -287,26 +307,52 @@ fn diff_mode_prints_and_exits_1_and_print_mode_prints_everything() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(&root, &[("WORKSPACE", ""), ("a/x.txt", "")]);
-    let out = run(&filegroup(), &Options { mode: Mode::Diff, ..options(&root) });
+    let out = run(
+        &filegroup(),
+        &Options {
+            mode: Mode::Diff,
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.starts_with("--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ a/BUILD.bazel"), "{stdout}");
+    assert!(
+        stdout.starts_with("--- /dev/null\t1970-01-01 00:00:00.000000001 +0000\n+++ a/BUILD.bazel"),
+        "{stdout}"
+    );
     assert!(stdout.contains("\n+++ BUILD.bazel\t"), "{stdout}");
     assert!(!root.join("BUILD.bazel").exists());
 
-    let out = run(&filegroup(), &Options { mode: Mode::Print, ..options(&root) });
+    let out = run(
+        &filegroup(),
+        &Options {
+            mode: Mode::Print,
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 0);
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains(&format!(">>> {}\n", root.join("a/BUILD.bazel").display())), "{stdout}");
-
+    assert!(
+        stdout.contains(&format!(">>> {}\n", root.join("a/BUILD.bazel").display())),
+        "{stdout}"
+    );
 }
 
 #[test]
 fn only_the_given_directories_update_unless_recursive() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    write_tree(&root, &[("WORKSPACE", ""), ("a/x", ""), ("a/b/y", ""), ("c/z", "")]);
-    let out = run(&filegroup(), &Options { dirs: vec!["a".into()], ..options(&root) });
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("a/x", ""), ("a/b/y", ""), ("c/z", "")],
+    );
+    let out = run(
+        &filegroup(),
+        &Options {
+            dirs: vec!["a".into()],
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert!(root.join("a/BUILD.bazel").exists());
     assert!(!root.join("a/b/BUILD.bazel").exists());
@@ -332,13 +378,28 @@ fn errors_fail_only_under_strict_and_a_failed_run_writes_nothing() {
     let root = tmp.path().canonicalize().unwrap();
     write_tree(
         &root,
-        &[("WORKSPACE", ""), ("BUILD.bazel", "# gazelle:no_such_directive x\n"), ("a/x", "")],
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:no_such_directive x\n"),
+            ("a/x", ""),
+        ],
     );
     let out = run(&filegroup(), &options(&root));
     assert_eq!(out.exit_code, 0);
-    assert!(out.stderr.contains("unknown directive: gazelle:no_such_directive"), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("unknown directive: gazelle:no_such_directive"),
+        "{}",
+        out.stderr
+    );
     std::fs::remove_file(root.join("a/BUILD.bazel")).unwrap();
-    let out = run(&filegroup(), &Options { strict: true, ..options(&root) });
+    let out = run(
+        &filegroup(),
+        &Options {
+            strict: true,
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 1);
     assert!(!root.join("a/BUILD.bazel").exists());
 }
@@ -404,8 +465,14 @@ fn imports_resolve_through_the_index_and_overrides() {
     write_tree(
         &root,
         &[
-            ("MODULE.bazel", "bazel_dep(name = \"rules_lang\", version = \"1\", repo_name = \"my_rules\")\n"),
-            ("BUILD.bazel", "# gazelle:resolve lang ext //third_party:ext\n"),
+            (
+                "MODULE.bazel",
+                "bazel_dep(name = \"rules_lang\", version = \"1\", repo_name = \"my_rules\")\n",
+            ),
+            (
+                "BUILD.bazel",
+                "# gazelle:resolve lang ext //third_party:ext\n",
+            ),
             ("a/a.src", ""),
             ("b/b.src", ""),
             ("b/use_a.src", ""),
@@ -413,7 +480,13 @@ fn imports_resolve_through_the_index_and_overrides() {
             ("b/use_missing.src", ""),
         ],
     );
-    let out = run(&specs, &Options { index: Index::All, ..options(&root) });
+    let out = run(
+        &specs,
+        &Options {
+            index: Index::All,
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert_eq!(
         std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap(),
@@ -434,8 +507,19 @@ lib(
 )
 "#
     );
-    let again = run(&specs, &Options { mode: Mode::Diff, index: Index::All, ..options(&root) });
-    assert_eq!((again.exit_code, again.stdout.len()), (0, 0), "a fixed tree has no diff");
+    let again = run(
+        &specs,
+        &Options {
+            mode: Mode::Diff,
+            index: Index::All,
+            ..options(&root)
+        },
+    );
+    assert_eq!(
+        (again.exit_code, again.stdout.len()),
+        (0, 0),
+        "a fixed tree has no diff"
+    );
 }
 
 #[test]
@@ -447,9 +531,15 @@ fn map_kind_renames_rules_and_loads_the_replacement() {
         &root,
         &[
             ("WORKSPACE", ""),
-            ("BUILD.bazel", "# gazelle:map_kind lib my_lib //tools:lib.bzl\n"),
+            (
+                "BUILD.bazel",
+                "# gazelle:map_kind lib my_lib //tools:lib.bzl\n",
+            ),
             ("a/a.src", ""),
-            ("w/BUILD.bazel", "# gazelle:alias_kind wrapped_lib lib\n\nwrapped_lib(\n    name = \"w\",\n    srcs = [\"gone.src\"],\n)\n"),
+            (
+                "w/BUILD.bazel",
+                "# gazelle:alias_kind wrapped_lib lib\n\nwrapped_lib(\n    name = \"w\",\n    srcs = [\"gone.src\"],\n)\n",
+            ),
             ("w/w.src", ""),
         ],
     );
@@ -534,15 +624,24 @@ lang = orion.language(
         &root,
         &[
             ("WORKSPACE", ""),
-            ("a/BUILD.bazel", "# aspect:orion_only a\n# gazelle:shared g\n# aspect:shared s\n"),
-            ("b/BUILD.bazel", "# gazelle:orion_only b\n# orion:shared o\n"),
+            (
+                "a/BUILD.bazel",
+                "# aspect:orion_only a\n# gazelle:shared g\n# aspect:shared s\n",
+            ),
+            (
+                "b/BUILD.bazel",
+                "# gazelle:orion_only b\n# orion:shared o\n",
+            ),
         ],
     );
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     let a = std::fs::read_to_string(root.join("a/BUILD.bazel")).unwrap();
     assert!(a.contains("orion_only = \"a\""), "{a}");
-    assert!(a.contains("shared = \"s\""), "the later of both prefixes wins: {a}");
+    assert!(
+        a.contains("shared = \"s\""),
+        "the later of both prefixes wins: {a}"
+    );
     let b = std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap();
     assert!(b.contains("orion_only = \"unset\""), "{b}");
     assert!(
@@ -550,7 +649,13 @@ lang = orion.language(
         "{}",
         out.stderr
     );
-    let strict = run(&specs, &Options { strict: true, ..options(&root) });
+    let strict = run(
+        &specs,
+        &Options {
+            strict: true,
+            ..options(&root)
+        },
+    );
     assert_eq!(strict.exit_code, 1);
 }
 
@@ -610,7 +715,14 @@ fn extraction_results_and_private_data_reach_later_callbacks_through_the_cache()
     let (_dir, specs) = two_languages();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    write_tree(&root, &[("WORKSPACE", ""), ("p/a.src", "tag: hello\n"), ("p/b.src", "untagged\n")]);
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("p/a.src", "tag: hello\n"),
+            ("p/b.src", "untagged\n"),
+        ],
+    );
     let cache_dir = tempfile::tempdir().unwrap();
     let cache = std::sync::Arc::new(orion_extract::Cache::open(cache_dir.path()));
     let opts = Options {
@@ -646,10 +758,27 @@ second(
 "#
     );
     assert_eq!(cache.take_counts().misses, 2);
-    assert!(cache_dir.path().join(orion_extract::cache::FILE_NAME).is_file());
+    assert!(
+        cache_dir
+            .path()
+            .join(orion_extract::cache::FILE_NAME)
+            .is_file()
+    );
     let reopened = std::sync::Arc::new(orion_extract::Cache::open(cache_dir.path()));
-    let again = run(&specs, &Options { extract_cache: Some(reopened.clone()), mode: Mode::Diff, ..options(&root) });
-    assert_eq!((again.exit_code, again.stdout.len()), (0, 0), "{}", again.stderr);
+    let again = run(
+        &specs,
+        &Options {
+            extract_cache: Some(reopened.clone()),
+            mode: Mode::Diff,
+            ..options(&root)
+        },
+    );
+    assert_eq!(
+        (again.exit_code, again.stdout.len()),
+        (0, 0),
+        "{}",
+        again.stderr
+    );
     assert_eq!(reopened.take_counts().hits, 2);
 }
 
@@ -677,7 +806,10 @@ lang = orion.language(
     );
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    write_tree(&root, &[("WORKSPACE", ""), ("p/a.py", "import os\nimport a.b\n")]);
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("p/a.py", "import os\nimport a.b\n")],
+    );
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert_eq!(
@@ -753,7 +885,10 @@ lang = orion.language(
 #[test]
 fn lazy_indexing_visits_the_directories_languages_ask_for() {
     let (_dir, specs) = inline_language(LAZY);
-    for (index, deps) in [(Index::Lazy, "    deps = [\"//third/a\"],\n"), (Index::None, "")] {
+    for (index, deps) in [
+        (Index::Lazy, "    deps = [\"//third/a\"],\n"),
+        (Index::None, ""),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         write_tree(
@@ -762,7 +897,10 @@ fn lazy_indexing_visits_the_directories_languages_ask_for() {
                 ("WORKSPACE", ""),
                 ("b/use_a.src", ""),
                 ("third/a/a.src", ""),
-                ("third/a/BUILD.bazel", "lib(name = \"a\", srcs = [\"a.src\"])\n"),
+                (
+                    "third/a/BUILD.bazel",
+                    "lib(name = \"a\", srcs = [\"a.src\"])\n",
+                ),
             ],
         );
         let options = Options {
@@ -775,7 +913,9 @@ fn lazy_indexing_visits_the_directories_languages_ask_for() {
         assert_eq!(out.exit_code, 0, "{}", out.stderr);
         assert_eq!(
             std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap(),
-            format!("load(\"@rules_lang//:defs.bzl\", \"lib\")\n\nlib(\n    name = \"b\",\n    srcs = [\"use_a.src\"],\n{deps})\n"),
+            format!(
+                "load(\"@rules_lang//:defs.bzl\", \"lib\")\n\nlib(\n    name = \"b\",\n    srcs = [\"use_a.src\"],\n{deps})\n"
+            ),
             "{index:?}"
         );
     }
@@ -819,10 +959,24 @@ fn reports_use_gazelle_formats_and_only_errors_fail_under_strict() {
     assert_eq!(out.stderr, want);
     assert!(root.join("p/BUILD.bazel").exists());
     std::fs::remove_file(root.join("p/BUILD.bazel")).unwrap();
-    let strict = run(&specs, &Options { strict: true, ..options(&root) });
+    let strict = run(
+        &specs,
+        &Options {
+            strict: true,
+            ..options(&root)
+        },
+    );
     assert_eq!(strict.exit_code, 1, "{}", strict.stderr);
-    assert!(!root.join("p/BUILD.bazel").exists(), "a failed run writes nothing");
-    assert_eq!(strict.stderr.matches("lifecycle").count(), 2, "on_finish does not run: {}", strict.stderr);
+    assert!(
+        !root.join("p/BUILD.bazel").exists(),
+        "a failed run writes nothing"
+    );
+    assert_eq!(
+        strict.stderr.matches("lifecycle").count(),
+        2,
+        "on_finish does not run: {}",
+        strict.stderr
+    );
 }
 
 const FIXER: &str = r#"load("@orion//orion.axl", "orion")
@@ -867,7 +1021,13 @@ fn fix_edits_the_build_file_before_languages_generate() {
             ),
         ],
     );
-    let out = run(&specs, &Options { fix: true, ..options(&root) });
+    let out = run(
+        &specs,
+        &Options {
+            fix: true,
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("generate sees lib\n"), "{}", out.stderr);
     assert_eq!(
@@ -907,22 +1067,47 @@ fn a_driver_of_its_own_composes_the_stages_and_adds_its_own() {
     let (_dir, specs) = inline_language(REPORTER);
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    write_tree(&root, &[("WORKSPACE", ""), ("p/x.src", ""), ("tools/driver.axl", REPORT_DRIVER)]);
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("p/x.src", ""),
+            ("tools/driver.axl", REPORT_DRIVER),
+        ],
+    );
     let driver = |symbol: &str| Driver::File {
         root: root.join("tools"),
         file: PathBuf::from("driver.axl"),
         symbol: symbol.into(),
     };
-    let out = run(&specs, &Options { driver: driver("run"), ..options(&root) });
+    let out = run(
+        &specs,
+        &Options {
+            driver: driver("run"),
+            ..options(&root)
+        },
+    );
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert!(
-        out.stderr.ends_with("lifecycle\norion: 1 rules in 3 directories, updated: p,tools,\nlifecycle\n"),
+        out.stderr.ends_with(
+            "lifecycle\norion: 1 rules in 3 directories, updated: p,tools,\nlifecycle\n"
+        ),
         "{}",
         out.stderr
     );
     assert!(root.join("p/BUILD.bazel").exists());
-    let broken = run(&specs, &Options { driver: driver("broken"), ..options(&root) });
+    let broken = run(
+        &specs,
+        &Options {
+            driver: driver("broken"),
+            ..options(&root)
+        },
+    );
     assert_eq!(broken.exit_code, 1);
-    assert!(broken.stderr.contains("orion: the driver failed: "), "{}", broken.stderr);
+    assert!(
+        broken.stderr.contains("orion: the driver failed: "),
+        "{}",
+        broken.stderr
+    );
     assert!(broken.stderr.contains("nope"), "{}", broken.stderr);
 }

@@ -89,7 +89,8 @@ impl Languages {
     pub fn new(specs: &[LanguageSpec], ctx: &orion_extract::Context) -> anyhow::Result<Languages> {
         let mut out = Languages::default();
         for g in ["alias", "filegroup"] {
-            out.kinds.insert(g.to_owned(), Arc::new(generic_kind(g).unwrap()));
+            out.kinds
+                .insert(g.to_owned(), Arc::new(generic_kind(g).unwrap()));
         }
         for (i, spec) in specs.iter().enumerate() {
             let mut kinds = Vec::new();
@@ -105,7 +106,9 @@ impl Languages {
                 .map(|(key, e)| {
                     let compiled = Registry::builtin()
                         .compile_in(&e.spec, ctx)
-                        .map_err(|err| anyhow::anyhow!("language `{}`: extract `{key}`: {err}", spec.name))?;
+                        .map_err(|err| {
+                            anyhow::anyhow!("language `{}`: extract `{key}`: {err}", spec.name)
+                        })?;
                     Ok((key.clone(), Arc::new(compiled)))
                 })
                 .collect::<anyhow::Result<_>>()?;
@@ -121,7 +124,11 @@ impl Languages {
 
     /// The kind info language `lang` declares for `kind`.
     pub fn kind_of(&self, lang: usize, kind: &str) -> Option<Arc<KindInfo>> {
-        self.langs[lang].kinds.iter().find(|k| k.name == kind).cloned()
+        self.langs[lang]
+            .kinds
+            .iter()
+            .find(|k| k.name == kind)
+            .cloned()
     }
 
     /// The loads the run's kinds need, as Gazelle's `AddKindToLoadList`
@@ -130,7 +137,9 @@ impl Languages {
         let mut loads = generic_loads();
         for lang in &self.langs {
             for (kind, spec) in lang.kinds.iter().zip(&lang.spec.kinds) {
-                let Some(from) = &kind.loaded_from else { continue };
+                let Some(from) = &kind.loaded_from else {
+                    continue;
+                };
                 if kind.name.is_empty() {
                     continue;
                 }
@@ -144,7 +153,9 @@ impl Languages {
                     from.repo = apparent;
                 } else if let Some(repo) = &spec.workspace_repo {
                     from.repo = repo.clone();
-                } else if let Some((_, legacy)) = LEGACY_REPO_NAMES.iter().find(|(m, _)| *m == from.repo) {
+                } else if let Some((_, legacy)) =
+                    LEGACY_REPO_NAMES.iter().find(|(m, _)| *m == from.repo)
+                {
                     from.repo = (*legacy).to_owned();
                 }
                 let name = from.to_string();
@@ -186,11 +197,9 @@ impl Languages {
     /// Whether language `lang` reads directive `d`: it declares it, under
     /// `# aspect:`, or under `# gazelle:` when it allows that.
     pub fn reads(&self, lang: usize, d: &Directive) -> bool {
-        self.langs[lang]
-            .spec
-            .directives
-            .iter()
-            .any(|(name, spec)| *name == d.key && (d.prefix == Prefix::Aspect || spec.gazelle_prefix))
+        self.langs[lang].spec.directives.iter().any(|(name, spec)| {
+            *name == d.key && (d.prefix == Prefix::Aspect || spec.gazelle_prefix)
+        })
     }
 }
 
@@ -294,10 +303,16 @@ mod tests {
 
     #[test]
     fn map_kind_follows_chains_and_reports_loops() {
-        let m = BTreeMap::from([("a".to_owned(), mk("a", "b")), ("b".to_owned(), mk("b", "c"))]);
+        let m = BTreeMap::from([
+            ("a".to_owned(), mk("a", "b")),
+            ("b".to_owned(), mk("b", "c")),
+        ]);
         assert_eq!(lookup_map_kind(&m, "a").unwrap().unwrap().kind_name, "c");
         assert_eq!(lookup_map_kind(&m, "z").unwrap(), None);
-        let looped = BTreeMap::from([("a".to_owned(), mk("a", "b")), ("b".to_owned(), mk("b", "a"))]);
+        let looped = BTreeMap::from([
+            ("a".to_owned(), mk("a", "b")),
+            ("b".to_owned(), mk("b", "a")),
+        ]);
         assert_eq!(
             lookup_map_kind(&looped, "a").unwrap_err(),
             "found loop of map_kind replacements: a -> b -> a -> b"

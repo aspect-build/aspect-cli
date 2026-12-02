@@ -65,7 +65,8 @@ use starlark::values::{
 };
 
 use crate::generate::{
-    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_frozen_dict, alloc_files, alloc_struct, attr_value, dict_entries,
+    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_files, alloc_frozen_dict,
+    alloc_struct, attr_value, dict_entries,
 };
 use crate::host::HostRef;
 use crate::language::{Callback, Hook, LanguageSpec};
@@ -152,7 +153,9 @@ pub struct Finder {
 
 impl PartialEq for Finder {
     fn eq(&self, other: &Self) -> bool {
-        self.language.name == other.language.name && self.config == other.config && self.data == other.data
+        self.language.name == other.language.name
+            && self.config == other.config
+            && self.data == other.data
     }
 }
 
@@ -254,12 +257,13 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
             "index",
             "repo_root",
         ]
-            .map(str::to_owned)
-            .to_vec()
+        .map(str::to_owned)
+        .to_vec()
     }
 
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("orion_configure_context", configure_context_methods);
+        static RES: MethodsStatic =
+            MethodsStatic::new("orion_configure_context", configure_context_methods);
         Some(RES.methods())
     }
 }
@@ -268,7 +272,10 @@ impl<'v> StarlarkValue<'v> for ConfigureContext<'v> {
 fn configure_context_methods(registry: &mut MethodsBuilder) {
     /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
     /// it does not depend on it.
-    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+    fn apparent_name<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] module: &str,
+    ) -> anyhow::Result<String> {
         let this = this
             .downcast_ref::<ConfigureContext>()
             .expect("orion.ConfigureContext methods are called on one");
@@ -291,7 +298,10 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
 
     /// Whether the walk found the regular file `path`, relative to the
     /// repository root.
-    fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
+    fn has_file<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] path: &str,
+    ) -> anyhow::Result<bool> {
         let this = this
             .downcast_ref::<ConfigureContext>()
             .expect("orion.ConfigureContext methods are called on one");
@@ -314,14 +324,22 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     /// system has it, without the walk's exclusions: a struct with `files`
     /// (entries that are not directories, symbolic links included) and
     /// `dirs`, each sorted; None when there is no such directory.
-    fn list_dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    fn list_dir<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] rel: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
         crate::fs::list_dir(&ConfigureContext::of(this).host, rel, heap)
     }
 
     /// The BUILD file at `path`, relative to the repository root, as an
     /// `orion.BuildFile`, or None when there is no such file or it does not
     /// parse.
-    fn read_build_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+    fn read_build_file<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] path: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
         crate::fs::read_build_file(&ConfigureContext::of(this).host, path, heap)
     }
 }
@@ -377,7 +395,10 @@ impl<'v> StarlarkValue<'v> for FixContext<'v> {
 fn fix_context_methods(registry: &mut MethodsBuilder) {
     /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
     /// it does not depend on it.
-    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+    fn apparent_name<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] module: &str,
+    ) -> anyhow::Result<String> {
         let this = this
             .downcast_ref::<FixContext>()
             .expect("orion.FixContext methods are called on one");
@@ -421,7 +442,8 @@ impl<'v> StarlarkValue<'v> for LifecycleContext<'v> {
     }
 
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("orion_lifecycle_context", lifecycle_context_methods);
+        static RES: MethodsStatic =
+            MethodsStatic::new("orion_lifecycle_context", lifecycle_context_methods);
         Some(RES.methods())
     }
 }
@@ -430,7 +452,10 @@ impl<'v> StarlarkValue<'v> for LifecycleContext<'v> {
 fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
     /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
     /// it does not depend on it.
-    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+    fn apparent_name<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] module: &str,
+    ) -> anyhow::Result<String> {
         let this = this
             .downcast_ref::<LifecycleContext>()
             .expect("orion.LifecycleContext methods are called on one");
@@ -511,7 +536,10 @@ impl<'v> RuleContext<'v> {
 fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
     /// it does not depend on it.
-    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+    fn apparent_name<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] module: &str,
+    ) -> anyhow::Result<String> {
         Ok(RuleContext::of(this).host.0.apparent_name(module))
     }
 
@@ -523,7 +551,11 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] lang: &str,
         #[starlark(require = pos)] imp: &str,
     ) -> anyhow::Result<NoneOr<String>> {
-        let found = RuleContext::of(this).host.0.override_label(lang, imp).map_err(anyhow::Error::msg)?;
+        let found = RuleContext::of(this)
+            .host
+            .0
+            .override_label(lang, imp)
+            .map_err(anyhow::Error::msg)?;
         Ok(NoneOr::from_option(found))
     }
 
@@ -586,8 +618,14 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 imp: imp.to_owned(),
             });
             let result = eval
-                .eval_function(callback.on(heap), &[ctx, heap.alloc(this.lang.as_str()), spec], &[])
-                .map_err(|e| anyhow::anyhow!("language `{}`: find failed: {e}", finder.language.name))?;
+                .eval_function(
+                    callback.on(heap),
+                    &[ctx, heap.alloc(this.lang.as_str()), spec],
+                    &[],
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("language `{}`: find failed: {e}", finder.language.name)
+                })?;
             if result.is_none() {
                 continue;
             }
@@ -607,7 +645,11 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                     )
                 })?;
                 let mut found = found.clone();
-                found.self_import = this.host.0.is_self(&found.label).map_err(anyhow::Error::msg)?
+                found.self_import = this
+                    .host
+                    .0
+                    .is_self(&found.label)
+                    .map_err(anyhow::Error::msg)?
                     || found
                         .embeds
                         .iter()
@@ -623,14 +665,28 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Whether `label` names the rule being resolved.
-    fn is_self<'v>(this: Value<'v>, #[starlark(require = pos)] label: &str) -> anyhow::Result<bool> {
-        RuleContext::of(this).host.0.is_self(label).map_err(anyhow::Error::msg)
+    fn is_self<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] label: &str,
+    ) -> anyhow::Result<bool> {
+        RuleContext::of(this)
+            .host
+            .0
+            .is_self(label)
+            .map_err(anyhow::Error::msg)
     }
 
     /// `label` as written in the rule's package: relative to its repository
     /// and, within the package, just `:name`.
-    fn relative<'v>(this: Value<'v>, #[starlark(require = pos)] label: &str) -> anyhow::Result<String> {
-        RuleContext::of(this).host.0.relative(label).map_err(anyhow::Error::msg)
+    fn relative<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] label: &str,
+    ) -> anyhow::Result<String> {
+        RuleContext::of(this)
+            .host
+            .0
+            .relative(label)
+            .map_err(anyhow::Error::msg)
     }
 
     /// The result of the language's extraction `key` on the file `path`,
@@ -646,8 +702,15 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// Whether the walk found the regular file `path`, relative to the
     /// repository root.
-    fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
-        RuleContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
+    fn has_file<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] path: &str,
+    ) -> anyhow::Result<bool> {
+        RuleContext::of(this)
+            .host
+            .0
+            .has_file(path)
+            .map_err(anyhow::Error::msg)
     }
 
     /// The files of directory `rel`, relative to the repository root, as
@@ -655,8 +718,16 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     /// and `generated`, or None for a directory the walk leaves out or that
     /// does not exist. gazelle_cc expands a `glob()` in `hdrs` over the
     /// package's subdirectories this way.
-    fn dir<'v>(this: Value<'v>, #[starlark(require = pos)] rel: &str, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
-        let found = RuleContext::of(this).host.0.dir(rel).map_err(anyhow::Error::msg)?;
+    fn dir<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] rel: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let found = RuleContext::of(this)
+            .host
+            .0
+            .dir(rel)
+            .map_err(anyhow::Error::msg)?;
         Ok(match found {
             Some(files) => alloc_files(heap, &files),
             None => Value::new_none(),
@@ -679,7 +750,11 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 /// `ctx.language`: the language's name and the resolution steps it
 /// supplies, each a function or None.
 fn alloc_language<'v>(heap: Heap<'v>, language: &LanguageSpec) -> Value<'v> {
-    let hook = |h: Hook| language.callback(h).map_or(Value::new_none(), |c| c.on(heap));
+    let hook = |h: Hook| {
+        language
+            .callback(h)
+            .map_or(Value::new_none(), |c| c.on(heap))
+    };
     heap.alloc(AllocStruct([
         ("name", heap.alloc(language.name.as_str())),
         ("skip", hook(Hook::Skip)),
@@ -764,7 +839,13 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                     .map(|r| Rule::read_only(r.clone()))
                     .collect::<Vec<_>>(),
             ),
-            build_file_names: heap.alloc(request.build_file_names.iter().map(String::as_str).collect::<Vec<_>>()),
+            build_file_names: heap.alloc(
+                request
+                    .build_file_names
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ),
             index: heap.alloc(request.index.as_str()),
             repo_root: heap.alloc(request.repo_root.as_str()),
             host: request.host.clone(),
@@ -774,7 +855,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             Ok(v) if !v.is_none() => Err(self.error(
                 language,
                 Hook::Configure,
-                format!("configure returned `{}`; write ctx.data and return None", v.get_type()),
+                format!(
+                    "configure returned `{}`; write ctx.data and return None",
+                    v.get_type()
+                ),
             )),
             Ok(_) => match dict_entries(data) {
                 Ok(data) => Ok(ConfigureOutput {
@@ -788,7 +872,11 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
 
     /// Call `language`'s `fix` callback. A language without one changes
     /// nothing.
-    pub fn fix(&mut self, language: &LanguageSpec, request: &FixRequest) -> Result<FixOutput, CallbackError> {
+    pub fn fix(
+        &mut self,
+        language: &LanguageSpec,
+        request: &FixRequest,
+    ) -> Result<FixOutput, CallbackError> {
         let Some(callback) = language.callback(Hook::Fix) else {
             return Ok(FixOutput::default());
         };
@@ -810,7 +898,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             Ok(v) if !v.is_none() => Err(self.error(
                 language,
                 Hook::Fix,
-                format!("fix returned `{}`; edit ctx.build_file and return None", v.get_type()),
+                format!(
+                    "fix returned `{}`; edit ctx.build_file and return None",
+                    v.get_type()
+                ),
             )),
             Ok(_) => Ok(FixOutput {
                 edits: std::mem::take(&mut *edits.lock().unwrap()),
@@ -827,7 +918,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         hook: Hook,
         request: &LifecycleRequest,
     ) -> Result<LifecycleOutput, CallbackError> {
-        assert!(matches!(hook, Hook::OnStart | Hook::OnResolve | Hook::OnFinish));
+        assert!(matches!(
+            hook,
+            Hook::OnStart | Hook::OnResolve | Hook::OnFinish
+        ));
         let Some(callback) = language.callback(hook) else {
             return Ok(LifecycleOutput::default());
         };
@@ -862,7 +956,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let heap = self.eval.heap();
         let ctx = rule_context(heap, request, language);
         let rule = heap.alloc(Rule::read_only(request.rule.clone()));
-        match self.eval.eval_function(callback.on(heap), &[ctx, rule], &[]) {
+        match self
+            .eval
+            .eval_function(callback.on(heap), &[ctx, rule], &[])
+        {
             Err(e) => Err(self.error(language, Hook::Imports, e.to_string())),
             Ok(v) if v.is_none() => Ok(ImportsOutput {
                 indexed: None,
@@ -876,7 +973,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
                 None => Err(self.error(
                     language,
                     Hook::Imports,
-                    format!("imports returned `{}`; return an orion.Indexed or None", v.get_type()),
+                    format!(
+                        "imports returned `{}`; return an orion.Indexed or None",
+                        v.get_type()
+                    ),
                 )),
             },
         }
@@ -899,7 +999,10 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             view: request.rule.clone(),
             edit: RuleEdit::Resolve(edits.clone()),
         });
-        match self.eval.eval_function(callback.on(heap), &[ctx, rule], &[]) {
+        match self
+            .eval
+            .eval_function(callback.on(heap), &[ctx, rule], &[])
+        {
             Err(e) => return Err(self.error(language, Hook::Resolve, e.to_string())),
             Ok(v) if !v.is_none() => {
                 return Err(self.error(
@@ -920,7 +1023,11 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             }
             let resolved = self
                 .eval
-                .eval_function(resolve_value.on(heap), &[ctx, alloc_value(heap, value)], &[])
+                .eval_function(
+                    resolve_value.on(heap),
+                    &[ctx, alloc_value(heap, value)],
+                    &[],
+                )
                 .map_err(|e| e.to_string())
                 .and_then(|v| attr_value(v).map_err(|e| format!("attribute `{key}`: {e}")));
             match resolved {

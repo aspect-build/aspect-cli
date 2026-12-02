@@ -215,7 +215,9 @@ pub fn name_priority(name: &str) -> i64 {
 }
 
 fn attr_order(a: &str, b: &str) -> std::cmp::Ordering {
-    name_priority(a).cmp(&name_priority(b)).then_with(|| a.cmp(b))
+    name_priority(a)
+        .cmp(&name_priority(b))
+        .then_with(|| a.cmp(b))
 }
 
 /// The expression for a kind name: an identifier, or a chain of dotted names.
@@ -331,7 +333,8 @@ pub fn expr_from_value(value: &AttrValue) -> Option<Expr> {
             expr
         }
         AttrValue::Glob { patterns, exclude } => {
-            let strings = |v: &[String]| Expr::list(v.iter().map(|s| Expr::string(s.as_str())).collect());
+            let strings =
+                |v: &[String]| Expr::list(v.iter().map(|s| Expr::string(s.as_str())).collect());
             let mut args = vec![strings(patterns)];
             if !exclude.is_empty() {
                 args.push(Expr::Assign(Box::new(AssignExpr {
@@ -388,7 +391,11 @@ fn compare_string_value(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
             let sep_a = *x == b'.' || *x == b':';
             let sep_b = *y == b'.' || *y == b':';
             if sep_a != sep_b {
-                return if sep_a { Ordering::Less } else { Ordering::Greater };
+                return if sep_a {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
             }
             if !sep_a {
                 return x.cmp(y);
@@ -489,7 +496,12 @@ impl Rule {
                 }
             }
         }
-        let comments = call.comments.before.iter().map(|c| c.token.clone()).collect();
+        let comments = call
+            .comments
+            .before
+            .iter()
+            .map(|c| c.token.clone())
+            .collect();
         Some(Rule {
             id,
             st: StmtState {
@@ -676,10 +688,7 @@ impl Rule {
             .iter()
             .filter_map(|a| match a {
                 Arg::Positional(i) => self.args.get(*i).cloned(),
-                Arg::Keyword(k) => self
-                    .attrs
-                    .get(k)
-                    .map(|a| Expr::Assign(Box::new(a.clone()))),
+                Arg::Keyword(k) => self.attrs.get(k).map(|a| Expr::Assign(Box::new(a.clone()))),
                 Arg::Shadowed(e) => Some(e.clone()),
             })
             .collect();
@@ -737,7 +746,12 @@ impl Load {
             id,
             st: StmtState {
                 index,
-                comments: stmt.comments.before.iter().map(|c| c.token.clone()).collect(),
+                comments: stmt
+                    .comments
+                    .before
+                    .iter()
+                    .map(|c| c.token.clone())
+                    .collect(),
                 ..StmtState::default()
             },
             stmt,
@@ -777,7 +791,8 @@ impl Load {
     pub fn add(&mut self, sym: &str) {
         if !self.symbols.contains_key(sym) {
             let symbol = LoadSymbol::new(sym.as_bytes());
-            self.symbols.insert(sym.to_owned(), (symbol.clone(), symbol));
+            self.symbols
+                .insert(sym.to_owned(), (symbol.clone(), symbol));
             self.st.updated = true;
         }
     }
@@ -943,11 +958,19 @@ impl File {
     /// at the top level of the function's body with the directives in that
     /// body. Without such a function, the file's top-level rules and no
     /// directives. Two rules with one name are an error, as in a BUILD file.
-    pub fn load_macro(path: &Path, def_name: &str, profile: impl IntoProfile) -> Result<MacroFile, LoadError> {
+    pub fn load_macro(
+        path: &Path,
+        def_name: &str,
+        profile: impl IntoProfile,
+    ) -> Result<MacroFile, LoadError> {
         let data = std::fs::read(path).map_err(LoadError::Io)?;
         let text = std::str::from_utf8(&data).map_err(|_| LoadError::NotUtf8(path.to_owned()))?;
-        let parsed = starlark_cst::parse_with(&path.to_string_lossy(), text, profile.into_profile().features)
-            .map_err(LoadError::Parse)?;
+        let parsed = starlark_cst::parse_with(
+            &path.to_string_lossy(),
+            text,
+            profile.into_profile().features,
+        )
+        .map_err(LoadError::Parse)?;
         let def = parsed.stmts.iter().rev().find_map(|s| match s {
             Expr::Def(d) if d.name == def_name => Some((**d).clone()),
             _ => None,
@@ -1205,7 +1228,11 @@ fn is_dotted_name(x: &Expr) -> bool {
 
 /// The path of the first of `names` that is a file in `dir`, given its
 /// entries, as Gazelle's `MatchBuildFile`.
-pub fn match_build_file(dir: &Path, names: &[String], entries: &[(String, bool)]) -> Option<PathBuf> {
+pub fn match_build_file(
+    dir: &Path,
+    names: &[String],
+    entries: &[(String, bool)],
+) -> Option<PathBuf> {
     names.iter().find_map(|name| {
         entries
             .iter()
@@ -1228,7 +1255,9 @@ mod tests {
 
     #[test]
     fn selects_concatenations_and_globs_print_as_gazelle_prints_them() {
-        let strs = |v: &[&str]| AttrValue::List(v.iter().map(|x| AttrValue::String((*x).into())).collect());
+        let strs = |v: &[&str]| {
+            AttrValue::List(v.iter().map(|x| AttrValue::String((*x).into())).collect())
+        };
         let select = AttrValue::Select(vec![
             ("//conditions:default".into(), strs(&[])),
             ("@r//go/platform:linux".into(), strs(&["l.go"])),
@@ -1236,7 +1265,10 @@ mod tests {
         ]);
         let mut f = File::empty(PathBuf::from("BUILD.bazel"), "");
         let mut r = Rule::new("go_library", "x");
-        r.set_attr("srcs", expr_from_value(&AttrValue::Concat(vec![strs(&["a.go"]), select])).unwrap());
+        r.set_attr(
+            "srcs",
+            expr_from_value(&AttrValue::Concat(vec![strs(&["a.go"]), select])).unwrap(),
+        );
         let glob = AttrValue::Glob {
             patterns: vec!["t/**".into()],
             exclude: Vec::new(),
@@ -1287,17 +1319,29 @@ mod tests {
         let mut f = load("a(name = \"1\")\nb(name = \"2\")\nc(name = \"3\")\n");
         f.rules[1].delete();
         let mut r = Rule::new("package", "");
-        r.set_attr("default_visibility", Expr::string_list(["//visibility:public"]));
+        r.set_attr(
+            "default_visibility",
+            Expr::string_list(["//visibility:public"]),
+        );
         f.insert_rule_at(r, 1);
         f.insert_rule(Rule::new("d", "4"));
         assert_eq!(
             fmt(&mut f),
             "a(name = \"1\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nc(name = \"3\")\n\nd(name = \"4\")\n"
         );
-        let indices: Vec<_> = f.rules.iter().map(|r| (r.kind().to_owned(), r.index())).collect();
+        let indices: Vec<_> = f
+            .rules
+            .iter()
+            .map(|r| (r.kind().to_owned(), r.index()))
+            .collect();
         assert_eq!(
             indices,
-            vec![("a".into(), 0), ("c".into(), 2), ("package".into(), 1), ("d".into(), 3)]
+            vec![
+                ("a".into(), 0),
+                ("c".into(), 2),
+                ("package".into(), 1),
+                ("d".into(), 3)
+            ]
         );
     }
 
@@ -1316,15 +1360,22 @@ mod tests {
 
     #[test]
     fn keep_comments() {
-        let f = load("x(\n    name = \"n\",  # keep\n    srcs = [\"a\"],  # keep: reason\n) # keep\n");
+        let f =
+            load("x(\n    name = \"n\",  # keep\n    srcs = [\"a\"],  # keep: reason\n) # keep\n");
         assert!(f.rules[0].should_keep());
-        assert!(should_keep(&f.rules[0].attr_assign("srcs").unwrap().comments));
+        assert!(should_keep(
+            &f.rules[0].attr_assign("srcs").unwrap().comments
+        ));
     }
 
     #[test]
     fn duplicate_names_are_an_error() {
-        let err = File::from_data(Path::new("B"), "", b"a(name = \"x\")\nb(name = \"x\")\n".to_vec())
-            .unwrap_err();
+        let err = File::from_data(
+            Path::new("B"),
+            "",
+            b"a(name = \"x\")\nb(name = \"x\")\n".to_vec(),
+        )
+        .unwrap_err();
         assert_eq!(err.to_string(), "B: multiple rules have the name \"x\"");
     }
 

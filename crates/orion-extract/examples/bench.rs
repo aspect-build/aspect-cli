@@ -19,10 +19,16 @@ use std::time::Instant;
 use orion_extract::{Cache, FileJob, Registry, Spec};
 
 fn files(dir: &Path, rel: &str, out: &mut Vec<(PathBuf, String)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let rel = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
         let path = e.path();
         if path.is_dir() {
             files(&path, &rel, out);
@@ -60,9 +66,17 @@ fn main() {
             extractions: extractions.clone(),
         })
         .collect();
-    let bytes: u64 = jobs.iter().filter_map(|j| std::fs::metadata(&j.path).ok()).map(|m| m.len()).sum();
+    let bytes: u64 = jobs
+        .iter()
+        .filter_map(|j| std::fs::metadata(&j.path).ok())
+        .map(|m| m.len())
+        .sum();
     let parallel = std::thread::available_parallelism().map_or(4, |n| n.get());
-    println!("{} files, {} KiB, {parallel} threads available", jobs.len(), bytes / 1024);
+    println!(
+        "{} files, {} KiB, {parallel} threads available",
+        jobs.len(),
+        bytes / 1024
+    );
     for threads in [1, 4, parallel] {
         let dir = tempfile::tempdir().unwrap();
         let pass = |name: &str, cache: &Cache| {
@@ -92,7 +106,10 @@ fn main() {
             saved.as_secs_f64() * 1000.0,
             opened.as_secs_f64() * 1000.0,
             disk.len(),
-            std::fs::metadata(dir.path().join(orion_extract::cache::FILE_NAME)).unwrap().len() / 1024
+            std::fs::metadata(dir.path().join(orion_extract::cache::FILE_NAME))
+                .unwrap()
+                .len()
+                / 1024
         );
         pass("warm disk", &disk);
         pass("warm memory", &disk);

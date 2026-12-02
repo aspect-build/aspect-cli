@@ -20,7 +20,9 @@ use crate::view::{BuildFileView, FileEdit, LoadView, RuleView};
 /// run.
 fn eval(src: &str) -> anyhow::Result<()> {
     let fx = Fixture::new(&[("check.axl", src)]);
-    Loader::new().eval(&fx.root(), &fx.root().join("check.axl")).map(|_| ())
+    Loader::new()
+        .eval(&fx.root(), &fx.root().join("check.axl"))
+        .map(|_| ())
 }
 
 #[test]
@@ -72,8 +74,14 @@ check(naming.rule_name(["--"], "_proto"), "root_proto")
 
 #[test]
 fn library_files_load_only_the_library() {
-    let err = format!("{:#}", eval(r#"load("@orion//nope.axl", "x")"#).unwrap_err());
-    assert!(err.contains("may load only @orion//orion.axl, Orion's library"), "{err}");
+    let err = format!(
+        "{:#}",
+        eval(r#"load("@orion//nope.axl", "x")"#).unwrap_err()
+    );
+    assert!(
+        err.contains("may load only @orion//orion.axl, Orion's library"),
+        "{err}"
+    );
 }
 
 const REPORTING: &str = r#"
@@ -86,8 +94,16 @@ def _generate(ctx):
 
 #[test]
 fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
-    let fx = Fixture::new(&[("lang.axl", &language_file(REPORTING, "api = 0, generate = _generate"))]);
-    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
+    let fx = Fixture::new(&[(
+        "lang.axl",
+        &language_file(REPORTING, "api = 0, generate = _generate"),
+    )]);
+    let spec = fx
+        .load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec;
     let out = generate(&spec, &GenerateRequest::default()).unwrap();
     assert_eq!(
         out.messages,
@@ -107,10 +123,21 @@ fn reports_keep_their_place_among_prints_and_index_dirs_come_back() {
 #[test]
 fn an_unknown_severity_and_an_absolute_index_dir_fail() {
     for body in [r#"ctx.report("fatal", "x")"#, r#"ctx.index_dirs(["/abs"])"#] {
-        let src = language_file(&format!("def _generate(ctx):\n    {body}\n"), "api = 0, generate = _generate");
+        let src = language_file(
+            &format!("def _generate(ctx):\n    {body}\n"),
+            "api = 0, generate = _generate",
+        );
         let fx = Fixture::new(&[("lang.axl", &src)]);
-        let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
-        assert!(generate(&spec, &GenerateRequest::default()).is_err(), "{body}");
+        let spec = fx
+            .load("lang.axl", &["lang"])
+            .unwrap()
+            .languages
+            .remove(0)
+            .spec;
+        assert!(
+            generate(&spec, &GenerateRequest::default()).is_err(),
+            "{body}"
+        );
     }
 }
 
@@ -136,14 +163,11 @@ def _on_start(ctx):
 "#;
 
 fn fixing_spec(fx: &Fixture) -> crate::LanguageSpec {
-    fx.load(
-        "lang.axl",
-        &["lang"],
-    )
-    .unwrap()
-    .languages
-    .remove(0)
-    .spec
+    fx.load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec
 }
 
 #[test]
@@ -198,7 +222,11 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
                 },
                 FileEdit::DeleteRule(0),
                 FileEdit::SetKind(1, s("renamed")),
-                FileEdit::SetAttr(1, s("tags"), AttrValue::List(vec![AttrValue::String(s("fixed"))])),
+                FileEdit::SetAttr(
+                    1,
+                    s("tags"),
+                    AttrValue::List(vec![AttrValue::String(s("fixed"))])
+                ),
                 FileEdit::DelAttr(1, s("old")),
             ]
         );
@@ -221,7 +249,12 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
             )
             .unwrap();
         assert_eq!(started.messages, vec![Message::Print(s("start True"))]);
-        assert!(w.lifecycle(&spec, Hook::OnFinish, &LifecycleRequest::default()).unwrap().messages.is_empty());
+        assert!(
+            w.lifecycle(&spec, Hook::OnFinish, &LifecycleRequest::default())
+                .unwrap()
+                .messages
+                .is_empty()
+        );
     });
 }
 
@@ -244,7 +277,11 @@ def _generate(ctx):
         ..Default::default()
     };
     let err = generate(&spec, &request).unwrap_err();
-    assert!(err.message.contains("the load is read-only"), "{}", err.message);
+    assert!(
+        err.message.contains("the load is read-only"),
+        "{}",
+        err.message
+    );
 }
 
 /// A host whose index knows `indexed` and `mine` (the rule itself).
@@ -380,7 +417,12 @@ def _resolve(ctx, rule):
         "api = 0, resolve = _resolve",
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
-    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
+    let spec = fx
+        .load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec;
     let request = RuleRequest {
         rel: "me".into(),
         label: "//me:me".into(),
@@ -389,7 +431,13 @@ def _resolve(ctx, rule):
     };
     let out = with_worker(|w| w.resolve(&spec, &request)).unwrap();
     let s = |v: &str| AttrValue::String(v.into());
-    assert_eq!(out.attrs, vec![("deps".into(), AttrValue::List(vec![s("//ix:a"), s("//kept")]))]);
+    assert_eq!(
+        out.attrs,
+        vec![(
+            "deps".into(),
+            AttrValue::List(vec![s("//ix:a"), s("//kept")])
+        )]
+    );
     assert_eq!(
         out.messages,
         vec![Message::Report {
@@ -447,7 +495,12 @@ def _resolve(ctx, rule):
         "api = 0, resolve = _resolve",
     );
     let fx = Fixture::new(&[("lang.axl", &src)]);
-    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages.remove(0).spec;
+    let spec = fx
+        .load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec;
     let request = RuleRequest {
         rel: "a/b".into(),
         label: "//a/b:me".into(),
@@ -467,7 +520,10 @@ fn ancestor_imports_resolve_to_the_nearest_candidate() {
     let s = |v: &str| AttrValue::String(v.into());
     assert_eq!(
         out.attrs,
-        vec![("deps".into(), AttrValue::List(vec![s("//a:cfg")])), ("one".into(), s("//x:one"))]
+        vec![
+            ("deps".into(), AttrValue::List(vec![s("//a:cfg")])),
+            ("one".into(), s("//x:one"))
+        ]
     );
 }
 
@@ -480,7 +536,10 @@ fn ambiguous_imports_are_reported_at_the_severity_asked_for() {
     .unwrap();
     assert_eq!(
         out.attrs,
-        vec![("deps".into(), AttrValue::List(vec![])), ("one".into(), AttrValue::None)]
+        vec![
+            ("deps".into(), AttrValue::List(vec![])),
+            ("one".into(), AttrValue::None)
+        ]
     );
     let messages: Vec<&str> = out
         .messages
@@ -501,14 +560,27 @@ fn ambiguous_imports_are_reported_at_the_severity_asked_for() {
 
 #[test]
 fn critical_imports_fail_the_callback() {
-    let err = resolve_in_a_b(r#"{"deps": [orion.Import("lang", "gone")]}"#, r#"unresolved = "critical""#).unwrap_err();
+    let err = resolve_in_a_b(
+        r#"{"deps": [orion.Import("lang", "gone")]}"#,
+        r#"unresolved = "critical""#,
+    )
+    .unwrap_err();
     assert!(
-        err.message.contains("no rule provides import \"gone\" of language lang"),
+        err.message
+            .contains("no rule provides import \"gone\" of language lang"),
         "{}",
         err.message
     );
-    let err = resolve_in_a_b(r#"{"deps": [orion.Import("lang", "two")]}"#, r#"ambiguous = "critical""#).unwrap_err();
-    assert!(err.message.contains("resolves to several rules"), "{}", err.message);
+    let err = resolve_in_a_b(
+        r#"{"deps": [orion.Import("lang", "two")]}"#,
+        r#"ambiguous = "critical""#,
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("resolves to several rules"),
+        "{}",
+        err.message
+    );
     let optional = resolve_in_a_b(
         r#"{"deps": [orion.Import("lang", "gone", optional = True)]}"#,
         r#"unresolved = "critical""#,

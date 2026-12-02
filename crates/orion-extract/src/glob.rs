@@ -74,7 +74,9 @@ fn match_segments(pat: &[&str], names: &[&str]) -> bool {
         None => names.is_empty(),
         Some((&"**", rest)) => (0..=names.len()).any(|i| match_segments(rest, &names[i..])),
         Some((seg, rest)) => match names.split_first() {
-            Some((name, names)) => match_segment(seg.as_bytes(), name.as_bytes()) && match_segments(rest, names),
+            Some((name, names)) => {
+                match_segment(seg.as_bytes(), name.as_bytes()) && match_segments(rest, names)
+            }
             None => false,
         },
     }

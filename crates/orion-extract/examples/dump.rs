@@ -16,7 +16,9 @@ use std::path::Path;
 use orion_extract::{Registry, Spec, Value};
 
 fn files(dir: &Path, rel: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = format!("{rel}/{name}");
@@ -65,7 +67,10 @@ fn main() {
         if !compiled.applies_to(&rel) {
             continue;
         }
-        let line = match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|c| compiled.run_at(&rel, &c)) {
+        let line = match std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|c| compiled.run_at(&rel, &c))
+        {
             Ok(Some(v)) => serde_json::json!({"path": rel, "result": json(&v)}),
             Ok(None) => continue,
             Err(e) => serde_json::json!({"path": rel, "error": e}),

@@ -231,6 +231,9 @@ mod tests {
         assert_eq!(l.rel("", "a/b").to_string(), ":x");
         assert_eq!(l.rel("", "c").to_string(), "//a/b:x");
         assert_eq!(l.rel("other", "a/b").to_string(), "//a/b:x");
-        assert_eq!(Label::new("", "", "same_kind_1.bzl").to_string(), "//:same_kind_1.bzl");
+        assert_eq!(
+            Label::new("", "", "same_kind_1.bzl").to_string(),
+            "//:same_kind_1.bzl"
+        );
     }
 }

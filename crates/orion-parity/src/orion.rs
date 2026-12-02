@@ -38,9 +38,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use bazel_starlark::{Buildtools, IntoProfile};
 use orion_axl::{ExtensionRef, LanguageSpec};
 use orion_core::{Index, Mode, Options, Recursive};
-use bazel_starlark::{Buildtools, IntoProfile};
 
 use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput, EngineOutput};
@@ -98,10 +98,8 @@ enum Arity {
 
 /// Flags of reference languages Orion has no extension for yet; the engine
 /// drops them with their values.
-const FOREIGN_FLAGS: &[(&str, Arity)] = &[
-    ("custom-load", Arity::Value),
-    ("gitignore", Arity::Bool),
-];
+const FOREIGN_FLAGS: &[(&str, Arity)] =
+    &[("custom-load", Arity::Value), ("gitignore", Arity::Bool)];
 
 /// Flags of reference languages that set the root value of a directive, for
 /// the languages that declare it: the flag, how it takes its value, the
@@ -112,16 +110,51 @@ const FOREIGN_FLAGS: &[(&str, Arity)] = &[
 const LANGUAGE_FLAGS: &[(&str, Arity, &str, Option<&str>)] = &[
     ("proto", Arity::Value, "proto", None),
     ("proto_group", Arity::Value, "proto_group", None),
-    ("proto_import_prefix", Arity::Value, "proto_import_prefix", None),
+    (
+        "proto_import_prefix",
+        Arity::Value,
+        "proto_import_prefix",
+        None,
+    ),
     ("build_tags", Arity::Value, "build_tags", None),
     ("go_prefix", Arity::Value, "go_prefix", None),
     ("external", Arity::Value, "external", None),
-    ("go_naming_convention", Arity::Value, "go_naming_convention", None),
-    ("go_naming_convention_external", Arity::Value, "go_naming_convention_external", None),
-    ("go_proto_compiler", Arity::Value, "go_proto_compilers", Some(",")),
-    ("go_grpc_compiler", Arity::Value, "go_grpc_compilers", Some(",")),
-    ("go_repository_mode", Arity::Bool, "go_repository_mode", None),
-    ("go_repository_module_mode", Arity::Bool, "go_repository_module_mode", None),
+    (
+        "go_naming_convention",
+        Arity::Value,
+        "go_naming_convention",
+        None,
+    ),
+    (
+        "go_naming_convention_external",
+        Arity::Value,
+        "go_naming_convention_external",
+        None,
+    ),
+    (
+        "go_proto_compiler",
+        Arity::Value,
+        "go_proto_compilers",
+        Some(","),
+    ),
+    (
+        "go_grpc_compiler",
+        Arity::Value,
+        "go_grpc_compilers",
+        Some(","),
+    ),
+    (
+        "go_repository_mode",
+        Arity::Bool,
+        "go_repository_mode",
+        None,
+    ),
+    (
+        "go_repository_module_mode",
+        Arity::Bool,
+        "go_repository_module_mode",
+        None,
+    ),
 ];
 
 /// Flags of the core: Gazelle's `fix`/`update` flags.
@@ -178,9 +211,19 @@ impl OrionEngine {
     /// declares. Languages of `names` alone are loaded once; a case's own
     /// module is loaded with them on every run, so a language it declares
     /// under a name another one has fails the case.
-    fn languages(&self, names: &[String], module: Option<&CaseModule>) -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
+    fn languages(
+        &self,
+        names: &[String],
+        module: Option<&CaseModule>,
+    ) -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
         let load = |refs: &[ExtensionRef]| -> anyhow::Result<Arc<Vec<LanguageSpec>>> {
-            Ok(Arc::new(orion_axl::load(refs)?.languages.into_iter().map(|l| l.spec).collect()))
+            Ok(Arc::new(
+                orion_axl::load(refs)?
+                    .languages
+                    .into_iter()
+                    .map(|l| l.spec)
+                    .collect(),
+            ))
         };
         if let Some(module) = module {
             let mut refs = self.refs(names);
@@ -221,8 +264,14 @@ fn case_module(input: &EngineInput<'_>) -> anyhow::Result<Option<CaseModule>> {
     let Some(text) = input.module else {
         return Ok(None);
     };
-    let dir = input.root.join(input.env.get("ORION_EXTENSIONS_DIR").map_or(".", String::as_str));
-    let parsed = bazel_starlark::parse("MODULE.aspect", text).map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
+    let dir = input.root.join(
+        input
+            .env
+            .get("ORION_EXTENSIONS_DIR")
+            .map_or(".", String::as_str),
+    );
+    let parsed = bazel_starlark::parse("MODULE.aspect", text)
+        .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
     let mut refs = Vec::new();
     for call in parsed.file.calls() {
         if call.function_name().as_deref() != Some("use_orion_language") {
@@ -231,13 +280,15 @@ fn case_module(input: &EngineInput<'_>) -> anyhow::Result<Option<CaseModule>> {
         let args: Vec<String> = call
             .positional()
             .map(|e| {
-                e.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| anyhow::anyhow!("MODULE.aspect: use_orion_language takes string arguments"))
+                e.as_str().map(str::to_owned).ok_or_else(|| {
+                    anyhow::anyhow!("MODULE.aspect: use_orion_language takes string arguments")
+                })
             })
             .collect::<anyhow::Result<_>>()?;
         let Some((file, symbols)) = args.split_first().filter(|(_, s)| !s.is_empty()) else {
-            anyhow::bail!("MODULE.aspect: use_orion_language names a file and at least one language");
+            anyhow::bail!(
+                "MODULE.aspect: use_orion_language names a file and at least one language"
+            );
         };
         refs.push(ExtensionRef {
             module: "root".to_owned(),
@@ -352,12 +403,17 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
                 o.flag_directives.push(("bzlmod".to_owned(), value));
             }
             _ => {
-                if let Some((_, arity, directive, join)) = LANGUAGE_FLAGS.iter().find(|f| f.0 == name) {
+                if let Some((_, arity, directive, join)) =
+                    LANGUAGE_FLAGS.iter().find(|f| f.0 == name)
+                {
                     if *arity == Arity::Bool {
                         boolean()?;
                     }
                     let existing = join.and_then(|sep| {
-                        o.flag_directives.iter_mut().find(|(d, _)| d == directive).map(|e| (e, sep))
+                        o.flag_directives
+                            .iter_mut()
+                            .find(|(d, _)| d == directive)
+                            .map(|e| (e, sep))
                     });
                     match existing {
                         Some((e, sep)) => {
@@ -402,7 +458,9 @@ impl Engine for OrionEngine {
         let enabled = names.clone();
         if input.reference == "gazelle-v2" && input.reference_skew.is_none() {
             for (name, ..) in LANGUAGES {
-                if crate::reference::gazelle_language(name).is_some() && !names.iter().any(|n| n == name) {
+                if crate::reference::gazelle_language(name).is_some()
+                    && !names.iter().any(|n| n == name)
+                {
                     names.push((*name).to_owned());
                 }
             }
@@ -431,7 +489,9 @@ impl Engine for OrionEngine {
                     .map(|l| {
                         loaded
                             .iter()
-                            .find(|(n, _)| crate::reference::gazelle_language(n) == Some(l.as_str()))
+                            .find(|(n, _)| {
+                                crate::reference::gazelle_language(n) == Some(l.as_str())
+                            })
                             .map_or_else(|| l.clone(), |(_, spec)| (*spec).to_owned())
                     })
                     .collect()
@@ -508,15 +568,29 @@ mod tests {
         assert_eq!(o.build_file_names, vec!["BUILD", "BUILD.bazel"]);
         assert_eq!(o.index, Index::Lazy);
         assert_eq!(o.recursive, Recursive::Auto);
-        let o = opts("gazelle-v2", &["-proto", "package", "-proto_import_prefix=/bar", "d"]).unwrap();
+        let o = opts(
+            "gazelle-v2",
+            &["-proto", "package", "-proto_import_prefix=/bar", "d"],
+        )
+        .unwrap();
         assert_eq!(
             o.flag_directives,
-            vec![("proto".into(), "package".into()), ("proto_import_prefix".into(), "/bar".into())]
+            vec![
+                ("proto".into(), "package".into()),
+                ("proto_import_prefix".into(), "/bar".into())
+            ]
         );
         assert_eq!(o.dirs, vec!["d"]);
         let o = opts(
             "gazelle-v2",
-            &["-go_proto_compiler", "//a", "-go_proto_compiler=//b", "-bzlmod", "-repo_config=c", "-go_repository_mode"],
+            &[
+                "-go_proto_compiler",
+                "//a",
+                "-go_proto_compiler=//b",
+                "-bzlmod",
+                "-repo_config=c",
+                "-go_repository_mode",
+            ],
         )
         .unwrap();
         assert_eq!(

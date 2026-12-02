@@ -136,7 +136,10 @@ pub enum SourceMatcher {
     /// Files whose path relative to the directory matches one of `patterns`
     /// and none of `exclude`.
     #[display("orion.match.globs(...)")]
-    Globs { patterns: Vec<String>, exclude: Vec<String> },
+    Globs {
+        patterns: Vec<String>,
+        exclude: Vec<String>,
+    },
 }
 
 starlark_simple_value!(SourceMatcher);
@@ -331,6 +334,10 @@ impl<'v> StarlarkValue<'v> for FindResult {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["label".to_owned(), "embeds".to_owned(), "self_import".to_owned()]
+        vec![
+            "label".to_owned(),
+            "embeds".to_owned(),
+            "self_import".to_owned(),
+        ]
     }
 }

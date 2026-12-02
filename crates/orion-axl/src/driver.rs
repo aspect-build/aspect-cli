@@ -164,7 +164,9 @@ impl<'v> StarlarkValue<'v> for Dir {
 /// The pipeline behind `this`, after handing it what the driver said so far,
 /// so the driver's output keeps its place among the stages'.
 fn pipeline<'v>(this: Value<'v>, eval: &Evaluator) -> Arc<dyn Pipeline> {
-    let run = this.downcast_ref::<Run>().expect("orion.Run methods are called on one");
+    let run = this
+        .downcast_ref::<Run>()
+        .expect("orion.Run methods are called on one");
     if let Some(log) = eval.extra.and_then(|e| e.downcast_ref::<Log>()) {
         let said = log.take();
         if !said.is_empty() {
@@ -197,7 +199,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// BUILD file and apply the core's directives. Returns the directories,
     /// children before their parents.
     fn walk<'v>(this: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Vec<Dir>> {
-        Ok(dirs(pipeline(this, eval).walk().map_err(anyhow::Error::msg)?))
+        Ok(dirs(
+            pipeline(this, eval).walk().map_err(anyhow::Error::msg)?,
+        ))
     }
 
     /// Apply each language's directives and `configure` callback in `dirs`,
@@ -229,7 +233,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] dirs: UnpackList<&'v Dir>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<String>> {
-        pipeline(this, eval).generate(&ids(&dirs)).map_err(anyhow::Error::msg)
+        pipeline(this, eval)
+            .generate(&ids(&dirs))
+            .map_err(anyhow::Error::msg)
     }
 
     /// Merge the generated rules of `dirs` into their BUILD files, before
@@ -263,11 +269,18 @@ fn run_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] rels: UnpackList<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<Dir>> {
-        Ok(dirs(pipeline(this, eval).visit(&rels.items).map_err(anyhow::Error::msg)?))
+        Ok(dirs(
+            pipeline(this, eval)
+                .visit(&rels.items)
+                .map_err(anyhow::Error::msg)?,
+        ))
     }
 
     /// Call every language's `on_resolve`.
-    fn on_resolve<'v>(this: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<NoneType> {
+    fn on_resolve<'v>(
+        this: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
         done(pipeline(this, eval).on_resolve())
     }
 
@@ -292,7 +305,10 @@ fn run_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Call every language's `on_finish`.
-    fn on_finish<'v>(this: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<NoneType> {
+    fn on_finish<'v>(
+        this: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
         done(pipeline(this, eval).on_finish())
     }
 
@@ -303,7 +319,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] dir: &'v Dir,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let view = pipeline(this, eval).build_file(dir.info.id).map_err(anyhow::Error::msg)?;
+        let view = pipeline(this, eval)
+            .build_file(dir.info.id)
+            .map_err(anyhow::Error::msg)?;
         let heap = eval.heap();
         Ok(match view {
             Some(view) => heap.alloc(BuildFile { view, edits: None }),
@@ -331,7 +349,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
 /// go on, a `fail()`, or a driver that does not load.
 pub fn run(pipeline: Arc<dyn Pipeline>, driver: &Driver) -> Result<(), String> {
     let function = match driver {
-        Driver::Default => crate::stdlib::export("driver.axl", "fix_update", None).map_err(|e| format!("{e:#}"))?,
+        Driver::Default => {
+            crate::stdlib::export("driver.axl", "fix_update", None).map_err(|e| format!("{e:#}"))?
+        }
         Driver::File { root, file, symbol } => {
             let loader = Loader::new();
             let module = crate::loader::confine(root, file)
@@ -358,7 +378,10 @@ pub fn run(pipeline: Arc<dyn Pipeline>, driver: &Driver) -> Result<(), String> {
         let f = heap.access_owned_frozen_value(&function);
         match eval.eval_function(f, &[run], &[]) {
             Err(e) => Err(e.to_string()),
-            Ok(v) if !v.is_none() => Err(format!("the driver returned `{}`; return None", v.get_type())),
+            Ok(v) if !v.is_none() => Err(format!(
+                "the driver returned `{}`; return None",
+                v.get_type()
+            )),
             Ok(_) => Ok(()),
         }
     });

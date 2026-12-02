@@ -359,7 +359,10 @@ fn frozen_module_state_and_invalid_emissions_are_refused() {
     for (rel, want) in [
         ("append", "mmutable"),
         ("set", "mmutable"),
-        ("kind", "kind `other_kind` is declared by no language of the run"),
+        (
+            "kind",
+            "kind `other_kind` is declared by no language of the run",
+        ),
         ("twice", "rule `a` is emitted twice"),
         ("struct", "a `struct` cannot be an attribute value"),
         ("key", "dict keys must be strings"),

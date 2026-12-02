@@ -196,7 +196,6 @@ impl FileInfo {
     }
 }
 
-
 /// Reads the file as Gazelle's `goFileInfo` (when `go_source`) and
 /// `otherFileInfo` read it.
 pub fn file_info(source: &Source, go_source: bool) -> Result<FileInfo, String> {
@@ -245,7 +244,11 @@ pub fn file_info(source: &Source, go_source: bool) -> Result<FileInfo, String> {
     if imports_embed || info.package == "main" {
         if let Some(e) = first_error(root) {
             let p = e.start_position();
-            info.errors.push(format!("error reading go file: {}:{}: syntax error", p.row + 1, p.column + 1));
+            info.errors.push(format!(
+                "error reading go file: {}:{}: syntax error",
+                p.row + 1,
+                p.column + 1
+            ));
             return Ok(info);
         }
         let mut cursor = root.walk();
@@ -259,12 +262,16 @@ pub fn file_info(source: &Source, go_source: bool) -> Result<FileInfo, String> {
             }
         }
         for c in comments(root, content) {
-            let Some(rest) = c.text.strip_prefix("//go:embed") else { continue };
+            let Some(rest) = c.text.strip_prefix("//go:embed") else {
+                continue;
+            };
             let skipped = rest.len() - rest.trim_start_matches([' ', '\t']).len();
             let (line, column) = (c.line, c.column + skipped);
             match parse_go_embed(trim_space(rest), line, column) {
                 Ok(embeds) => info.embeds.extend(embeds),
-                Err(e) => info.errors.push(format!("{line}:{column}: parsing //go:embed directive: {e}")),
+                Err(e) => info.errors.push(format!(
+                    "{line}:{column}: parsing //go:embed directive: {e}"
+                )),
             }
         }
     }
@@ -307,7 +314,9 @@ fn comment(node: Node, content: &[u8]) -> Comment {
     } else if bytes.contains(&b'\r') {
         let mut kept = Vec::with_capacity(bytes.len());
         for (j, &b) in bytes.iter().enumerate() {
-            if b != b'\r' || (kept.len() > 2 && kept.last() == Some(&b'*') && bytes.get(j + 1) == Some(&b'/')) {
+            if b != b'\r'
+                || (kept.len() > 2 && kept.last() == Some(&b'*') && bytes.get(j + 1) == Some(&b'/'))
+            {
                 kept.push(b);
             }
         }
@@ -343,7 +352,11 @@ fn comments(root: Node, content: &[u8]) -> Vec<Comment> {
 /// the line of the token before are its line comment, the rest group by
 /// consecutive lines, and the last group is the lead comment when it ends on
 /// the line before.
-fn lead_comment(between: &[Comment], prev_line: Option<usize>, line: usize) -> Option<Vec<Comment>> {
+fn lead_comment(
+    between: &[Comment],
+    prev_line: Option<usize>,
+    line: usize,
+) -> Option<Vec<Comment>> {
     let mut i = 0;
     if let Some(prev) = prev_line
         && between.first().is_some_and(|c| c.line == prev)
@@ -396,10 +409,18 @@ impl Walker<'_> {
             self.comments.push(comment(node, self.content));
             return None;
         }
-        let lead = lead_comment(&self.comments, self.prev_line, node.start_position().row + 1);
+        let lead = lead_comment(
+            &self.comments,
+            self.prev_line,
+            node.start_position().row + 1,
+        );
         self.comments.clear();
         let terminator = matches!(node.kind(), "\n" | ";");
-        let row = if terminator { node.start_position().row } else { node.end_position().row };
+        let row = if terminator {
+            node.start_position().row
+        } else {
+            node.end_position().row
+        };
         self.prev_line = Some(row + 1);
         Some(lead)
     }
@@ -446,7 +467,10 @@ fn read_header(root: Node, content: &[u8]) -> Result<Header, String> {
                 return Err(at(n, "expected 'package'"));
             }
             let mut c = n.walk();
-            let name = n.named_children(&mut c).next().map(|i| text(i, content).into_owned());
+            let name = n
+                .named_children(&mut c)
+                .next()
+                .map(|i| text(i, content).into_owned());
             package = Some(name.ok_or_else(|| at(n, "expected package name"))?);
             w.token(n);
             continue;
@@ -514,7 +538,11 @@ fn stops_imports_badly(error: Node) -> bool {
     first.kind() == "import" || first.is_error() || first.is_missing()
 }
 
-fn import_spec(spec: Node, doc: Option<Vec<Comment>>, content: &[u8]) -> Result<ImportSpec, String> {
+fn import_spec(
+    spec: Node,
+    doc: Option<Vec<Comment>>,
+    content: &[u8],
+) -> Result<ImportSpec, String> {
     let lit = spec
         .child_by_field_name("path")
         .ok_or_else(|| "missing import path".to_owned())?;
@@ -875,12 +903,19 @@ mod tests {
         assert!(i.errors.is_empty(), "{:?}", i.errors);
         let i = info("package a\n\nvar _ = [ ... ]byte(\"x\")\n");
         assert_eq!(i.package, "a");
-        for bad in ["package a\nimport \"x\"\nimport (\n", "package a\nimport \"x\" \"y\"\n", "import \"x\"\npackage a\n", "package a\nimport \"\\q\"\n"] {
+        for bad in [
+            "package a\nimport \"x\"\nimport (\n",
+            "package a\nimport \"x\" \"y\"\n",
+            "import \"x\"\npackage a\n",
+            "package a\nimport \"\\q\"\n",
+        ] {
             let i = info(bad);
             assert_eq!(i.package, "", "{bad:?}");
             assert_eq!(i.errors.len(), 1, "{bad:?}");
         }
-        let i = info("package main\n\nimport _ \"embed\"\n\n//go:embed a\nvar x string\n\nfunc main() {\n");
+        let i = info(
+            "package main\n\nimport _ \"embed\"\n\n//go:embed a\nvar x string\n\nfunc main() {\n",
+        );
         assert_eq!(i.package, "main");
         assert!(i.embeds.is_empty() && !i.main);
         assert_eq!(i.errors.len(), 1);
@@ -940,7 +975,10 @@ mod tests {
     #[test]
     fn the_result_is_a_versioned_record() {
         let v = GoFile
-            .run(&Source::at("p.go", b"//go:build linux\n\npackage p\n\nimport \"x/y\"\n"))
+            .run(&Source::at(
+                "p.go",
+                b"//go:build linux\n\npackage p\n\nimport \"x/y\"\n",
+            ))
             .unwrap();
         assert_eq!(v.get("package").unwrap().as_str(), Some("p"));
         assert_eq!(v.get("imports"), Some(&Value::strings(["x/y"])));

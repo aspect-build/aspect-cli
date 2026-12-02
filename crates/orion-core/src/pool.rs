@@ -29,7 +29,12 @@ pub type Job<'f, R> =
 
 /// Runs `n` jobs on `threads` threads (inline for one), job `i` after every
 /// job in `deps[i]`. Returns the results in job order.
-pub fn run<R: Send + Sync>(n: usize, deps: &[Vec<usize>], threads: usize, job: &Job<'_, R>) -> Vec<R> {
+pub fn run<R: Send + Sync>(
+    n: usize,
+    deps: &[Vec<usize>],
+    threads: usize,
+    job: &Job<'_, R>,
+) -> Vec<R> {
     let results: Vec<OnceLock<R>> = (0..n).map(|_| OnceLock::new()).collect();
     let mut dependents = vec![Vec::new(); n];
     let mut waiting = vec![0; n];
@@ -111,16 +116,32 @@ mod tests {
     #[test]
     fn dependencies_finish_first_and_results_keep_job_order() {
         let n = 500;
-        let deps: Vec<Vec<usize>> = (0..n).map(|i| if i % 10 == 9 { (i - 9..i).collect() } else { Vec::new() }).collect();
+        let deps: Vec<Vec<usize>> = (0..n)
+            .map(|i| {
+                if i % 10 == 9 {
+                    (i - 9..i).collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
         let clock = AtomicUsize::new(0);
         for threads in [1, 2, 8] {
-            let out = run(n, &deps, threads, &|i, results: &[OnceLock<(usize, usize)>], _w| {
-                for &d in &deps[i] {
-                    assert!(results[d].get().is_some(), "{d} before {i}");
-                }
-                (i, clock.fetch_add(1, Ordering::SeqCst))
-            });
-            assert_eq!(out.iter().map(|r| r.0).collect::<Vec<_>>(), (0..n).collect::<Vec<_>>());
+            let out = run(
+                n,
+                &deps,
+                threads,
+                &|i, results: &[OnceLock<(usize, usize)>], _w| {
+                    for &d in &deps[i] {
+                        assert!(results[d].get().is_some(), "{d} before {i}");
+                    }
+                    (i, clock.fetch_add(1, Ordering::SeqCst))
+                },
+            );
+            assert_eq!(
+                out.iter().map(|r| r.0).collect::<Vec<_>>(),
+                (0..n).collect::<Vec<_>>()
+            );
             for i in (9..n).step_by(10) {
                 for d in &deps[i] {
                     assert!(out[*d].1 < out[i].1);

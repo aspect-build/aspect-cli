@@ -67,14 +67,21 @@ mod tests {
         for language in [super::LANGUAGE_TYPESCRIPT, super::LANGUAGE_TSX] {
             let language = Language::new(language);
             for src in VALID {
-                assert!(!has_error(language.clone(), src), "{:?}: {src}", language.name());
+                assert!(
+                    !has_error(language.clone(), src),
+                    "{:?}: {src}",
+                    language.name()
+                );
             }
             assert!(has_error(language.clone(), "x<typeof import('b')>("));
             let mut p = Parser::new();
             p.set_language(&language).unwrap();
             let multi_line = "await vi.importActual<\n  typeof import('./a')\n>('./a')";
             let sexp = p.parse(multi_line, None).unwrap().root_node().to_sexp();
-            assert!(sexp.contains("type_arguments") && !sexp.contains("binary_expression"), "{sexp}");
+            assert!(
+                sexp.contains("type_arguments") && !sexp.contains("binary_expression"),
+                "{sexp}"
+            );
             assert!(has_error(language, "export type * as from 'f'"));
         }
     }

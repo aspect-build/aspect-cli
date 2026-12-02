@@ -101,7 +101,9 @@ impl RuleIndex {
         let embeds = self.records[i].embeds.clone();
         self.embeds.insert(label.clone(), embeds.clone());
         for e in embeds {
-            let Some(&j) = self.by_label.get(&e) else { continue };
+            let Some(&j) = self.by_label.get(&e) else {
+                continue;
+            };
             self.collect_embeds(j, done);
             if self.records[j].lang == self.records[i].lang {
                 self.embedded.insert(e.clone());

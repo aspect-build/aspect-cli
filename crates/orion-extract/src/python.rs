@@ -122,7 +122,9 @@ impl Parser<'_> {
             if cond.kind() != "comparison_operator" || !Self::kind_is(cond.child(1), "==") {
                 continue;
             }
-            let (Some(mut a), Some(mut b)) = (cond.child(0), cond.child(2)) else { continue };
+            let (Some(mut a), Some(mut b)) = (cond.child(0), cond.child(2)) else {
+                continue;
+            };
             if b.kind() == "identifier" {
                 std::mem::swap(&mut a, &mut b);
             }
@@ -202,7 +204,9 @@ impl Parser<'_> {
             return true;
         }
         if cond.kind() == "attribute" && cond.child_count() >= 3 {
-            let (Some(object), Some(attr)) = (cond.child(0), cond.child(2)) else { return false };
+            let (Some(object), Some(attr)) = (cond.child(0), cond.child(2)) else {
+                return false;
+            };
             return object.kind() == "identifier"
                 && self.text(object) == "typing"
                 && attr.kind() == "identifier"
@@ -238,11 +242,17 @@ mod tests {
     use super::*;
 
     fn run(src: &str) -> Value {
-        PythonModule.compile(&[]).unwrap().run(&Source::new(src.as_bytes())).unwrap()
+        PythonModule
+            .compile(&[])
+            .unwrap()
+            .run(&Source::new(src.as_bytes()))
+            .unwrap()
     }
 
     fn modules(v: &Value) -> Vec<(String, i64, String, bool)> {
-        let Some(Value::List(ms)) = v.get("modules") else { panic!("{v:?}") };
+        let Some(Value::List(ms)) = v.get("modules") else {
+            panic!("{v:?}")
+        };
         ms.iter()
             .map(|m| {
                 (

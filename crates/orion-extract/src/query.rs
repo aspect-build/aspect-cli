@@ -107,25 +107,41 @@ mod tests {
 
     #[test]
     fn regex_returns_each_match_with_its_groups() {
-        let run = RegexKind.compile(&["^// ex: (?P<word>\\w+)( !)?$".to_owned()]).unwrap();
-        let got = run.run(&Source::new(b"// ex: one !\nx\n// ex: two\n\xff")).unwrap();
+        let run = RegexKind
+            .compile(&["^// ex: (?P<word>\\w+)( !)?$".to_owned()])
+            .unwrap();
+        let got = run
+            .run(&Source::new(b"// ex: one !\nx\n// ex: two\n\xff"))
+            .unwrap();
         let Value::List(ms) = got else { panic!() };
         assert_eq!(ms.len(), 2);
         assert_eq!(ms[0].get("text").unwrap().as_str(), Some("// ex: one !"));
         assert_eq!(
             ms[0].get("groups"),
-            Some(&Value::List(vec![Value::String("one".into()), Value::String(" !".into())]))
+            Some(&Value::List(vec![
+                Value::String("one".into()),
+                Value::String(" !".into())
+            ]))
         );
-        assert_eq!(ms[1].get("groups"), Some(&Value::List(vec![Value::String("two".into()), Value::None])));
+        assert_eq!(
+            ms[1].get("groups"),
+            Some(&Value::List(vec![Value::String("two".into()), Value::None]))
+        );
         assert_eq!(
             ms[1].get("named"),
-            Some(&Value::Map(vec![("word".into(), Value::String("two".into()))]))
+            Some(&Value::Map(vec![(
+                "word".into(),
+                Value::String("two".into())
+            )]))
         );
     }
 
     #[test]
     fn raw_decodes_lossily() {
         let run = RawKind.compile(&[]).unwrap();
-        assert_eq!(run.run(&Source::new(b"a\xffb")).unwrap(), Value::String("a\u{fffd}b".into()));
+        assert_eq!(
+            run.run(&Source::new(b"a\xffb")).unwrap(),
+            Value::String("a\u{fffd}b".into())
+        );
     }
 }

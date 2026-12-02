@@ -113,11 +113,18 @@ mod tests {
         );
         let Value::List(ms) = got else { panic!() };
         assert_eq!(ms.len(), 2);
-        let Some(Value::Map(caps)) = ms[1].get("captures") else { panic!() };
-        let Value::List(nodes) = &caps[0].1 else { panic!() };
+        let Some(Value::Map(caps)) = ms[1].get("captures") else {
+            panic!()
+        };
+        let Value::List(nodes) = &caps[0].1 else {
+            panic!()
+        };
         assert_eq!(caps[0].0, "path");
         assert_eq!(nodes[0].get("text").unwrap().as_str(), Some("\"os\""));
-        assert_eq!(nodes[0].get("kind").unwrap().as_str(), Some("interpreted_string_literal"));
+        assert_eq!(
+            nodes[0].get("kind").unwrap().as_str(),
+            Some("interpreted_string_literal")
+        );
         assert_eq!(nodes[0].get("line"), Some(&Value::Int(5)));
         assert_eq!(nodes[0].get("column"), Some(&Value::Int(4)));
     }
@@ -136,21 +143,32 @@ mod tests {
     #[test]
     fn typescript_queries_see_the_patched_constructs() {
         let texts = |grammar: &str, src: &str| -> Vec<String> {
-            let Value::List(ms) = run(grammar, r#"[(export_statement source: (string) @s) (call_expression function: (import) arguments: (arguments (string) @s))]"#, src)
-            else {
+            let Value::List(ms) = run(
+                grammar,
+                r#"[(export_statement source: (string) @s) (call_expression function: (import) arguments: (arguments (string) @s))]"#,
+                src,
+            ) else {
                 panic!()
             };
             ms.iter()
                 .map(|m| {
-                    let Some(Value::Map(caps)) = m.get("captures") else { panic!() };
-                    let Value::List(nodes) = &caps[0].1 else { panic!() };
+                    let Some(Value::Map(caps)) = m.get("captures") else {
+                        panic!()
+                    };
+                    let Value::List(nodes) = &caps[0].1 else {
+                        panic!()
+                    };
                     nodes[0].get("text").unwrap().as_str().unwrap().to_owned()
                 })
                 .collect()
         };
         for grammar in ["typescript", "tsx"] {
             let src = "export type * from 'a'\nexport type * as B from 'b'\nx<typeof import('c')>()\nx<import('d').T>()\n";
-            assert_eq!(texts(grammar, src), vec!["'a'", "'b'", "'c'", "'d'"], "{grammar}");
+            assert_eq!(
+                texts(grammar, src),
+                vec!["'a'", "'b'", "'c'", "'d'"],
+                "{grammar}"
+            );
         }
     }
 
@@ -164,8 +182,12 @@ mod tests {
     #[test]
     fn extractions_of_a_file_share_its_parse() {
         let source = Source::new(b"package a\nimport \"x\"\n");
-        let a = AstKind.compile(&["go".into(), "(package_clause) @p".into()]).unwrap();
-        let b = AstKind.compile(&["go".into(), "(import_spec) @i".into()]).unwrap();
+        let a = AstKind
+            .compile(&["go".into(), "(package_clause) @p".into()])
+            .unwrap();
+        let b = AstKind
+            .compile(&["go".into(), "(import_spec) @i".into()])
+            .unwrap();
         a.run(&source).unwrap();
         b.run(&source).unwrap();
         assert_eq!(source.parses(), 1);

@@ -57,7 +57,11 @@ impl Kind for StarlarkLoads {
     }
 
     fn context_key(&self, ctx: &Context) -> String {
-        let names: Vec<&str> = ctx.starlark.iter().map(starlark_cst::Feature::name).collect();
+        let names: Vec<&str> = ctx
+            .starlark
+            .iter()
+            .map(starlark_cst::Feature::name)
+            .collect();
         names.join(",")
     }
 }
@@ -85,7 +89,10 @@ fn load(stmt: &Expr) -> Option<Value> {
     let Expr::Load(l) = stmt else { return None };
     Some(Value::record([
         ("module", Value::String(lossy(&l.module.value))),
-        ("symbols", Value::strings(l.from.iter().map(|s| lossy(&s.name)))),
+        (
+            "symbols",
+            Value::strings(l.from.iter().map(|s| lossy(&s.name))),
+        ),
         ("names", Value::strings(l.to.iter().map(|s| lossy(&s.name)))),
     ]))
 }
@@ -95,11 +102,15 @@ mod tests {
     use super::*;
 
     fn run(src: &str) -> Value {
-        StarlarkLoads::default().run(&Source::new(src.as_bytes())).unwrap()
+        StarlarkLoads::default()
+            .run(&Source::new(src.as_bytes()))
+            .unwrap()
     }
 
     fn modules(v: &Value) -> Vec<String> {
-        let Some(Value::List(loads)) = v.get("loads") else { panic!("{v:?}") };
+        let Some(Value::List(loads)) = v.get("loads") else {
+            panic!("{v:?}")
+        };
         loads
             .iter()
             .map(|l| l.get("module").and_then(Value::as_str).unwrap().to_owned())
@@ -117,7 +128,9 @@ mod tests {
             "load(\"@r//:c.bzl\", \"c\")\n",
         ));
         assert_eq!(modules(&v), vec!["//b:b.bzl", ":a.bzl", "@r//:c.bzl"]);
-        let Some(Value::List(loads)) = v.get("loads") else { unreachable!() };
+        let Some(Value::List(loads)) = v.get("loads") else {
+            unreachable!()
+        };
         assert_eq!(loads[0].get("symbols"), Some(&Value::strings(["x", "z"])));
         assert_eq!(loads[0].get("names"), Some(&Value::strings(["x", "y"])));
         assert_eq!(v.get("error"), Some(&Value::String(String::new())));
@@ -125,7 +138,9 @@ mod tests {
 
     #[test]
     fn keeps_repeated_modules_and_decodes_escapes() {
-        let v = run("load(\"//:a.bzl\", \"a\")\nload(\"//:a.bzl\", \"b\")\nload(\"//:\\x62.bzl\", \"c\")\n");
+        let v = run(
+            "load(\"//:a.bzl\", \"a\")\nload(\"//:a.bzl\", \"b\")\nload(\"//:\\x62.bzl\", \"c\")\n",
+        );
         assert_eq!(modules(&v), vec!["//:a.bzl", "//:a.bzl", "//:b.bzl"]);
     }
 

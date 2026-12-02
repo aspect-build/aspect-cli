@@ -15,24 +15,24 @@
 
 use starlark::environment::GlobalsBuilder;
 use starlark::starlark_module;
+use starlark::values::Value;
 use starlark::values::dict::UnpackDictEntries;
 use starlark::values::list::UnpackList;
 use starlark::values::list_or_tuple::UnpackListOrTuple;
 use starlark::values::none::NoneOr;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::typing::StarlarkCallable;
-use starlark::values::Value;
 
 use crate::driver::{Dir, Run};
 use crate::generate::{AttrValue, GenerateContext, Source, Targets, attr_value};
-use crate::select::{GlobValue, SelectValue};
 use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
-use crate::view::{BuildFile, ExprValue, Load, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
+use crate::select::{GlobValue, SelectValue};
 use crate::values::{
     DirectiveSpec, DirectiveType, ExtractSpec, FindResult, Import, ImportSpec, Indexed, KindSpec,
     SelectMerge, SourceMatcher, Symbol,
 };
+use crate::view::{BuildFile, ExprValue, Load, Rule};
 
 /// Add the `orion` namespace to `globals`.
 pub fn register(globals: &mut GlobalsBuilder) {
@@ -223,7 +223,9 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] src: NoneOr<String>,
     ) -> anyhow::Result<Import> {
         if multiple && ancestor {
-            anyhow::bail!("orion.Import({lang:?}, {imp:?}): multiple and ancestor exclude each other");
+            anyhow::bail!(
+                "orion.Import({lang:?}, {imp:?}): multiple and ancestor exclude each other"
+            );
         }
         Ok(Import {
             lang,
@@ -297,7 +299,12 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         let entries = branches
             .entries
             .into_iter()
-            .map(|(k, v)| Ok((k.clone(), attr_value(v).map_err(|e| anyhow::anyhow!("orion.Select: key {k:?}: {e}"))?)))
+            .map(|(k, v)| {
+                Ok((
+                    k.clone(),
+                    attr_value(v).map_err(|e| anyhow::anyhow!("orion.Select: key {k:?}: {e}"))?,
+                ))
+            })
             .collect::<anyhow::Result<Vec<_>>>()?;
         Ok(SelectValue(AttrValue::Select(entries)))
     }
@@ -330,7 +337,8 @@ fn glob_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = pos)] pattern: &str,
         #[starlark(require = pos)] path: &str,
     ) -> anyhow::Result<bool> {
-        Ok(orion_extract::glob::validate(pattern).is_ok() && orion_extract::glob::matches(pattern, path))
+        Ok(orion_extract::glob::validate(pattern).is_ok()
+            && orion_extract::glob::matches(pattern, path))
     }
 
     /// Whether `pattern` is well formed.
@@ -395,7 +403,10 @@ fn directive_members(builder: &mut GlobalsBuilder) {
                 anyhow::bail!("orion.directive.enum: default {d:?} is not one of {values:?}");
             }
         }
-        Ok(spec(DirectiveType::Enum { values, default }, gazelle_prefix))
+        Ok(spec(
+            DirectiveType::Enum { values, default },
+            gazelle_prefix,
+        ))
     }
 
     /// A directive taking `true` or `false`.
@@ -439,8 +450,9 @@ fn match_members(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<SourceMatcher> {
         let patterns = non_empty_args("orion.match.globs", patterns)?;
         for p in patterns.iter().chain(&exclude.items) {
-            orion_extract::glob::validate(p)
-                .map_err(|e| anyhow::anyhow!("orion.match.globs: {p:?} is not a valid glob: {e}"))?;
+            orion_extract::glob::validate(p).map_err(|e| {
+                anyhow::anyhow!("orion.match.globs: {p:?} is not a valid glob: {e}")
+            })?;
         }
         Ok(SourceMatcher::Globs {
             patterns,
