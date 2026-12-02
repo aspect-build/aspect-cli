@@ -64,8 +64,10 @@ plus a publish.
 ```
 crates/starlark-cst/      lossless Starlark parser, concrete syntax tree, printer;
                           no Bazel knowledge
-crates/bazel-starlark/    Bazel file types, rewrite pass, tables, labels, format();
-                          byte-identical to buildtools' build.Format
+crates/bazel-starlark/    Bazel file types, rewrite pass, labels, formatting profiles,
+                          format(); byte-identical to buildtools' build.Format
+crates/bazel-starlark-profile/  evaluates AXL formatting profiles into
+                          bazel-starlark's Profile; generates its builtin copies
 crates/orion-extract/     extraction engine: tree-sitter, oxc, regex, json/yaml/toml,
                           native extractors (go, c preprocessor, js), content cache
 crates/orion-core/        walk, config, directives, scheduler, index, resolve, merge,
@@ -78,6 +80,7 @@ orion/extensions/<lang>/  one AXL module per language: MODULE.aspect, *.axl, tes
 orion/parity/             harness, corpus manifest, imported fixtures, baselines,
                           reference toolchain, loop driver and agent briefs
 crates/aspect-cli/src/builtins/aspect/orion.axl   the `aspect orion` task
+crates/aspect-cli/src/builtins/aspect/starlark_format/   the formatting profiles
 ```
 
 Why separate crates:
@@ -85,7 +88,8 @@ Why separate crates:
 - `axl-runtime` already dominates compile time, and tree-sitter grammars and oxc are
   heavy.
 - `starlark-cst`, `bazel-starlark` and `orion-core` have no starlark-rust dependency, so they test fast and
-  in isolation.
+  in isolation. `bazel-starlark-profile` is the one formatter crate that evaluates
+  AXL.
 
 ## The `aspect orion` task
 
@@ -149,6 +153,10 @@ AXL holds policy:
 - **Shared language helpers** (label construction, import-path mapping, naming
   conventions), as an AXL standard library under `@orion//`, not Rust builtins:
   `@orion//paths.axl`, `@orion//labels.axl` and `@orion//naming.axl`.
+- **Formatting policy**, as AXL formatting profiles (see
+  [`starlark-cst` and `bazel-starlark`](#starlark-cst-and-bazel-starlark)): Rust keeps
+  the formatter's mechanism, and the `aspect orion` task passes the profile it formats
+  with.
 
 ### Pipeline
 
@@ -291,8 +299,8 @@ Starlark without losing comments or layout.
   comments.
 - Printer with two layout styles, the two that buildtools' printer has: a declarative
   style (one list element per line, as in BUILD files) and the default style (as in
-  `.bzl` files). The caller picks the style and may supply a rule for blank lines
-  between adjacent statements.
+  `.bzl` files). The caller picks the style and may supply print rules for blank lines
+  between adjacent statements and for calls printed as written.
 - No file names, tables, labels or rewrites.
 - Later users outside Orion: a native AXL formatter (`.axl` files in the default style,
   replacing buildifier for AXL) and in-process formatting in `axl-lsp`. buildtools'
@@ -300,13 +308,10 @@ Starlark without losing comments or layout.
 
 **`bazel-starlark`: Bazel's dialect.**
 
-- File types from file names (BUILD, WORKSPACE, `MODULE.bazel`, REPO, VENDOR, `.bzl`,
-  other), each mapped to a layout style, plus the `MODULE.bazel` blank-line rule that
-  groups `bazel_dep` calls.
-- The rewrite pass and the `tables` data: label normalisation, call argument order,
-  sortable lists, `load` placement and sorting, `use_repo` sorting.
-- Labels.
-- `format(file)`: rewrite, then print, byte-identical to `build.Format`.
+- File types (BUILD, WORKSPACE, `MODULE.bazel`, REPO, VENDOR, `.bzl`, other), the
+  rewrite pass, labels, and the `MODULE.bazel` statement groupings.
+- `format(file)`: rewrite, then print, byte-identical to `build.Format` at the
+  profile's buildtools commit.
 
 The references link buildtools' `build` and `tables` packages as a library and call
 `build.Format`; none of them runs the buildifier binary, so its lint fixes (`warn`) and
@@ -315,21 +320,95 @@ The references link buildtools' `build` and `tables` packages as a library and c
 (rules, attributes, loads, `# keep`, attribute ordering on sync), the counterpart of
 Gazelle's `rule` package, lives in `orion-core` on top of `bazel-starlark`.
 
+**Mechanism and policy.** Rust holds the mechanism: the lexer, the parser, comment
+attachment, the printer's layout, and each rewrite and statement grouping as a tree
+algorithm. Everything `build.Format` keeps as data is policy, in a profile. Keeping up
+with buildifier should mostly mean generating a new profile.
+
+- **Mechanism features.** Every behaviour that some synced buildtools commit has and
+  another lacks is a named feature, selected independently: `starlark_cst::Feature`
+  for the lexer, parser, walk and printer (`type_annotations`, `ellipsis_values`,
+  `cast_isinstance`, `walk_type_annotations`, `def_header_comments`,
+  `block_trailing_comments`, `clamp_negative_padding`, `header_suffix_comments`,
+  `final_param_comments`, `flush_comments_before_dedent`) and
+  `bazel_starlark::profile::Feature` for the rewrite pass (`bzl_visibility_sort`).
+  Grammar features select generated parser tables: each synced commit whose
+  `build/parse.y` differs from the earlier ones' has its own `tables_<commit>.rs`, and
+  a combination of grammar features no commit has does not load. No features is
+  buildtools 2eb4fccefb52.
+- **Profiles.** A profile names its features and holds, as data: the file-name to
+  file-type rules (first match wins, on the lowercased base name), each file type's
+  layout, the rewrites in order with the file types each runs on, the statement
+  groupings each file type keeps together, the calls each file type prints on one line
+  exactly when the source did, and buildtools' `tables` values (`IsLabelArg`,
+  `LabelDenylist`, `IsSortableListArg`, `SortableDenylist`, `SortableAllowlist`,
+  `NamePriority`, `StripLabelLeadingSlashes`, `ShortenAbsoluteLabelsToRelative`,
+  `IsModuleOverride`). The schema is the AXL `Profile` and `Tables` records in
+  `@aspect//starlark_format/profile.axl`, documented there; `derive(base, name, ...)`
+  adapts a profile, for example declaring a macro's attributes sortable or label-typed,
+  or replacing a field.
+- **Where profiles live.** The formatter is not Orion's, so its profiles are a builtin
+  AXL module, `@aspect//starlark_format/`, in the CLI's builtins
+  (`crates/aspect-cli/src/builtins/aspect/starlark_format/`): one generated file per
+  synced commit, the hand-written `axl` profile, `default.axl` and the index
+  `profiles.axl`, which exports them as `profiles` with `DEFAULT`, `derive` and the
+  schema. They are the one source of truth.
+  `bazel-starlark-profile` evaluates them with starlark-rust and converts a profile
+  value into `bazel_starlark::Profile`, checked and frozen once, so formatting a file
+  costs no AXL. It also generates `bazel-starlark`'s compiled-in copies
+  (`profiles_generated.rs`) from the same files, and its tests fail when they drift;
+  that is how `bazel-starlark` stays free of starlark-rust and how the `Buildtools`
+  values keep naming their profiles.
+
+**Who gets which profile.**
+
+| User | Profile |
+| --- | --- |
+| `aspect orion` and other user-facing BUILD formatting | `DEFAULT`: the latest synced buildifier release, `buildifier_v10_2_0` |
+| Orion parity cases | the reference's pinned commit: `buildtools_2eb4fccefb52` for Gazelle v2, `buildtools_eaa4d125b423` for aspect-gazelle |
+| The native AXL formatter | `axl`: `DEFAULT`'s generic Starlark formatting, every file the `default` type, no BUILD-file rewrites |
+| Rust callers that name no profile | `buildtools_2eb4fccefb52`, the functions without `_with` |
+
+**Syncing a buildtools commit.** `crates/starlark-cst/tools/sync.py <commit or tag>`
+(see `crates/starlark-cst/tools/README.md`):
+
+1. records the commit in the ledger `crates/starlark-cst/tools/buildtools.json`, which
+   also reviews every upstream commit that touches `build/` or `tables/`: the features
+   it added, the profile fields it changed, or why it changes nothing `build.Format`
+   does;
+2. lists the upstream commits since the last synced one that the ledger does not
+   review, with the files they touch;
+3. regenerates the parser tables when the grammar changed;
+4. builds the `build.Format` oracle at the commit and reads its facts: the `tables`
+   values from the linked package, and the policy `build` keeps in code (the rewrite
+   registrations, `getFileType`, `formattingMode`, `compactStmt` and the compact calls)
+   with `go/ast`, checking the file-type rules against `build.Parse`. A table or
+   grouping no profile field covers is listed as uncovered;
+5. writes the profile and regenerates the compiled-in copies;
+6. settles every formatter set at the commit, a new manifest column, and imports its
+   `build/testdata`;
+7. runs the corpus test with the new profile and writes its failures in the agent
+   loop's groups format (area: formatter).
+
+An upstream commit that adds mechanism needs a new feature, ported in Rust and named
+in the ledger, before the profile can enable it. buildifier v10.2.0 (82285db8e1af)
+changed mechanism only: `ellipsis_values`, `cast_isinstance`,
+`header_suffix_comments`, `final_param_comments` and
+`flush_comments_before_dedent`; its policy is eaa4d125's.
+
 **Oracle.**
 
-- Tier 1 is buildtools' own `build/testdata` pairs, at each of the two commits below.
+- Tier 1 is buildtools' own `build/testdata` pairs at each synced commit.
 - For every BUILD and `.bzl` file in the corpus, `format(parse(x))` must equal
-  `build.Format` of `x`, settled once with a small Go program linking the buildtools
-  commit each reference vendors. Buildifier with lint off is equivalent at the same
-  commit, but the pin is the reference's vendored commit, not a buildifier release.
+  `build.Format` of `x`, settled once with a small Go program linking each synced
+  buildtools commit. Buildifier with lint off is equivalent at the same commit.
 - The references vendor two buildtools commits: `2eb4fcc` (the Gazelle v2 build) and
   `eaa4d125` (aspect-gazelle). They format differently in a few places: REPO, VENDOR
   and `*.build.bazel` files get BUILD layout only at `eaa4d125`, which also adds newer
   syntax (annotated assignments, `type` aliases, generic `def`), moves comments after
   one-line blocks and in multi-line `def` headers, and sorts `visibility([...])` in
-  `.bzl` files. `starlark-cst` and `bazel-starlark` take the buildtools behaviour as an
-  option (`Buildtools`, default `2eb4fcc`), and each case uses its reference's. The
-  parity sets run every case at both commits.
+  `.bzl` files. Each case uses its reference's profile, and the parity sets run every
+  case with every synced commit's profile.
 - Real files are mostly formatted already, so seeded mutants of them (layout changes
   and changes the rewrite pass reverts) exercise the rewrite pass and the printer's
   decisions. Both full sets regenerate from pinned sources
@@ -1000,8 +1079,8 @@ The harness writes the same `# gazelle:repository` directives from the `go.mod` 
 - a v2 `gazelle_binary` (Go, proto, visibility, bazel-skylib bzl, rules_python,
   gazelle_cc);
 - the aspect-gazelle prebuilt (JS, Kotlin, orion);
-- a `build.Format` program at each reference's vendored buildtools commit, for the
-  `bazel-starlark` oracle.
+- a `build.Format` program at each synced buildtools commit (each reference's vendored
+  one among them), for the `bazel-starlark` oracle.
 
 These are the only reference builds. Repos in the corpus never build their own
 generator. Versions are pinned in one table. Re-pinning re-settles the expected output of every
