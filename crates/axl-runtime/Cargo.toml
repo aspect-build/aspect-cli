@@ -92,6 +92,10 @@ ssri = "9.2.0"
 base64 = "0.22.1"
 include_dir = { version = "0.7", features = ["glob"] }
 tar = "0.4.44"
+# The `.tar.xz` and `.zip` readers behind `std.archive.extract`, both pure Rust
+# so the static musl build needs no C library.
+lzma-rs = "0.3.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 tonic = "0.14.2"
 tracing = "0.1.41"
 uuid = { version = "1.18.1", features = ["v4"] }
