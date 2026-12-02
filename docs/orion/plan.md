@@ -124,6 +124,25 @@ Rules:
 
 ## Rust core
 
+### Where Rust ends and AXL begins
+
+Rust holds what runs per file, per byte or per import, what must match Gazelle byte for
+byte with no reason for users to change it, and all concurrency and caching: the walk,
+directive parsing and config inheritance, extraction and its cache, index storage and
+lookup, merge, `# keep`, `map_kind`, load fixing, and parsing, formatting and editing.
+
+AXL holds policy:
+
+- **Languages**, as extensions.
+- **The pipeline driver.** Rust exposes each stage below as a primitive (walk,
+  configure, extract, generate, merge, index, resolve, emit), each parallel inside.
+  The `aspect orion` task composes them in AXL, so the whole flow reads in one file
+  and users can add stages, such as post-processing or custom reports, without Rust.
+- **The default resolution chain**, as an AXL library under `@orion//`. Languages call
+  it and override any step.
+- **Shared language helpers** (label construction, import-path mapping, naming
+  conventions), as an AXL standard library under `@orion//`, not Rust builtins.
+
 ### Pipeline
 
 1. **Discover.**
@@ -196,7 +215,8 @@ Gazelle's `KindInfo` semantics, reimplemented:
 2. offline index files, in an Orion format of our own;
 3. `find` hooks.
 
-**Default resolution chain** for an import placeholder:
+**Default resolution chain** for an import placeholder, implemented in AXL in
+`@orion//` over Rust's index lookup; each step is a function a language may replace:
 
 1. the language's `skip` predicate (e.g. Go's standard library);
 2. `resolve` and `resolve_regexp` overrides;
@@ -206,7 +226,8 @@ Gazelle's `KindInfo` semantics, reimplemented:
 6. the language's `fallback`;
 7. unresolved: an error, warning or nothing, per the language's validation setting.
 
-A language that needs full control supplies `resolve`.
+A language that needs full control supplies `resolve`, and can still call the library's
+steps it wants to keep.
 
 ### `starlark-cst` and `bazel-starlark`
 
