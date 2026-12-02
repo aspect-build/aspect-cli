@@ -17,10 +17,13 @@
 //! `symbols`.
 //!
 //! Views are shared through [`Arc`]s, so building a ctx copies no rule data.
-//! The one editable view is the rule a `resolve` callback gets, whose
-//! `set_attr` calls are collected for the core. [`alloc_extracted`] turns an
-//! extraction result into Starlark: a record into a struct, a map into a
-//! dict.
+//! Two views are editable, and their edits are collected for the core to
+//! apply: the rule a `resolve` callback gets (`set_attr`), and the BUILD file
+//! a `fix` callback gets, whose rules (`delete`, `set_kind`, `set_attr`,
+//! `del_attr`) and loads (`orion.Load`: `delete`, `add`, `remove`) can change
+//! and which can take new loads (`add_load`); see [`FileEdit`].
+//! [`alloc_extracted`] turns an extraction result into Starlark: a record into
+//! a struct, a map into a dict.
 
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +33,7 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::dict::AllocDict;
+use starlark::values::list::UnpackList;
 use starlark::values::none::NoneType;
 use starlark::values::structs::AllocStruct;
 use starlark::values::{
@@ -161,9 +165,35 @@ impl RuleView {
 pub struct LoadView {
     /// The file loaded, as written, such as `@rules_go//go:def.bzl`.
     pub name: String,
-    /// The symbols it binds, in order.
+    /// The symbols it binds, sorted.
     pub symbols: Vec<String>,
+    /// The load's statement index in its file.
+    pub index: usize,
 }
+
+/// An edit a `fix` callback made to its directory's BUILD file, in call
+/// order. A rule or load is named by its position in the view's `rules` or
+/// `loads`. The core applies the edits as Gazelle's `rule.File` would: a
+/// deleted statement goes and an inserted load goes before the statement at
+/// its index when the file is synced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileEdit {
+    DeleteRule(usize),
+    SetKind(usize, String),
+    SetAttr(usize, String, AttrValue),
+    DelAttr(usize, String),
+    DeleteLoad(usize),
+    AddSymbol(usize, String),
+    RemoveSymbol(usize, String),
+    InsertLoad {
+        name: String,
+        symbols: Vec<String>,
+        index: usize,
+    },
+}
+
+/// The edits of one `fix` call, shared by its file, rules and loads.
+pub(crate) type FileEdits = Arc<Mutex<Vec<FileEdit>>>;
 
 /// A directory's BUILD file as a callback sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -179,10 +209,16 @@ pub struct BuildFileView {
     pub loads: Vec<LoadView>,
 }
 
-/// `ctx.build_file`.
+/// `ctx.build_file`: read-only, except in `fix`.
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
-#[display("orion.BuildFile({:?})", self.0.path)]
-pub struct BuildFile(#[allocative(skip)] pub Arc<BuildFileView>);
+#[display("orion.BuildFile({:?})", self.view.path)]
+pub struct BuildFile {
+    #[allocative(skip)]
+    pub(crate) view: Arc<BuildFileView>,
+    /// Present only on the file a `fix` callback gets.
+    #[allocative(skip)]
+    pub(crate) edits: Option<FileEdits>,
+}
 
 starlark_simple_value!(BuildFile);
 
@@ -190,33 +226,34 @@ starlark_simple_value!(BuildFile);
 impl<'v> StarlarkValue<'v> for BuildFile {
     fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attr {
-            "path" => Some(heap.alloc(self.0.path.as_str())),
-            "stmt_count" => Some(heap.alloc(self.0.stmt_count as i64)),
+            "path" => Some(heap.alloc(self.view.path.as_str())),
+            "stmt_count" => Some(heap.alloc(self.view.stmt_count as i64)),
             "loads" => Some(
                 heap.alloc(
-                    self.0
+                    self.view
                         .loads
                         .iter()
-                        .map(|l| {
-                            heap.alloc(AllocStruct([
-                                ("name", heap.alloc(l.name.as_str())),
-                                (
-                                    "symbols",
-                                    heap.alloc(l.symbols.iter().map(String::as_str).collect::<Vec<_>>()),
-                                ),
-                            ]))
+                        .enumerate()
+                        .map(|(pos, l)| Load {
+                            view: l.clone(),
+                            pos,
+                            edits: self.edits.clone(),
                         })
                         .collect::<Vec<_>>(),
                 ),
             ),
             "rules" => Some(
                 heap.alloc(
-                    self.0
+                    self.view
                         .rules
                         .iter()
-                        .map(|r| Rule {
+                        .enumerate()
+                        .map(|(pos, r)| Rule {
                             view: r.clone(),
-                            edits: None,
+                            edit: match &self.edits {
+                                Some(e) => RuleEdit::Fix(e.clone(), pos),
+                                None => RuleEdit::None,
+                            },
                         })
                         .collect::<Vec<_>>(),
                 ),
@@ -228,10 +265,137 @@ impl<'v> StarlarkValue<'v> for BuildFile {
     fn dir_attr(&self) -> Vec<String> {
         ["path", "rules", "stmt_count", "loads"].map(str::to_owned).to_vec()
     }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_build_file", build_file_methods);
+        Some(RES.methods())
+    }
+}
+
+impl BuildFile {
+    fn of<'v>(value: Value<'v>) -> &'v BuildFile {
+        value
+            .downcast_ref::<BuildFile>()
+            .expect("orion.BuildFile methods are called on an orion.BuildFile")
+    }
+}
+
+/// The edits of a value that `fix` may change, or the error for one it may
+/// not.
+fn fix_edits<'a>(edits: &'a Option<FileEdits>, what: &str) -> anyhow::Result<&'a FileEdits> {
+    edits
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("{what} is read-only; only the BUILD file a fix callback gets can be changed"))
+}
+
+#[starlark_module]
+fn build_file_methods(registry: &mut MethodsBuilder) {
+    /// Insert `load(name, *symbols)` before statement `index` (a statement
+    /// index, such as a rule's or a load's `index`; `stmt_count` appends).
+    /// Only in `fix`.
+    fn add_load<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] name: &str,
+        #[starlark(require = pos)] symbols: UnpackList<String>,
+        #[starlark(require = named)] index: i32,
+    ) -> anyhow::Result<NoneType> {
+        let this = BuildFile::of(this);
+        let edits = fix_edits(&this.edits, "the BUILD file")?;
+        if index < 0 {
+            anyhow::bail!("add_load: index must not be negative, got {index}");
+        }
+        if symbols.items.is_empty() {
+            anyhow::bail!("add_load({name:?}): load at least one symbol");
+        }
+        edits.lock().unwrap().push(FileEdit::InsertLoad {
+            name: name.to_owned(),
+            symbols: symbols.items,
+            index: index as usize,
+        });
+        Ok(NoneType)
+    }
+}
+
+/// `orion.Load`: a `load` statement of `ctx.build_file`.
+#[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.Load({:?})", view.name)]
+pub struct Load {
+    #[allocative(skip)]
+    view: LoadView,
+    /// Its position in the file's `loads`.
+    pos: usize,
+    /// Present only on the loads of the file a `fix` callback gets.
+    #[allocative(skip)]
+    edits: Option<FileEdits>,
+}
+
+starlark_simple_value!(Load);
+
+#[starlark_value(type = "orion.Load")]
+impl<'v> StarlarkValue<'v> for Load {
+    fn get_attr(&self, attr: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "name" => Some(heap.alloc(self.view.name.as_str())),
+            "symbols" => Some(heap.alloc(self.view.symbols.iter().map(String::as_str).collect::<Vec<_>>())),
+            "index" => Some(heap.alloc(self.view.index as i64)),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        ["name", "symbols", "index"].map(str::to_owned).to_vec()
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_load", load_methods);
+        Some(RES.methods())
+    }
+}
+
+impl Load {
+    fn edit(value: Value, f: impl FnOnce(usize) -> FileEdit) -> anyhow::Result<NoneType> {
+        let this = value
+            .downcast_ref::<Load>()
+            .expect("orion.Load methods are called on an orion.Load");
+        let edits = fix_edits(&this.edits, "the load")?;
+        edits.lock().unwrap().push(f(this.pos));
+        Ok(NoneType)
+    }
+}
+
+#[starlark_module]
+fn load_methods(registry: &mut MethodsBuilder) {
+    /// Delete the load. Only in `fix`.
+    fn delete<'v>(this: Value<'v>) -> anyhow::Result<NoneType> {
+        Load::edit(this, FileEdit::DeleteLoad)
+    }
+
+    /// Load `symbol` too. Only in `fix`.
+    fn add<'v>(this: Value<'v>, #[starlark(require = pos)] symbol: &str) -> anyhow::Result<NoneType> {
+        Load::edit(this, |pos| FileEdit::AddSymbol(pos, symbol.to_owned()))
+    }
+
+    /// Stop loading `symbol`. Only in `fix`.
+    fn remove<'v>(this: Value<'v>, #[starlark(require = pos)] symbol: &str) -> anyhow::Result<NoneType> {
+        Load::edit(this, |pos| FileEdit::RemoveSymbol(pos, symbol.to_owned()))
+    }
 }
 
 /// Attribute values a `resolve` callback set, in call order.
 pub(crate) type Edits = Arc<Mutex<Vec<(String, AttrValue)>>>;
+
+/// How an `orion.Rule` may change.
+#[derive(Debug, Clone)]
+pub(crate) enum RuleEdit {
+    /// It may not.
+    None,
+    /// The rule a `resolve` callback gets: `set_attr` sets resolve
+    /// attributes.
+    Resolve(Edits),
+    /// A rule of the BUILD file a `fix` callback gets, by its position in
+    /// the file's `rules`.
+    Fix(FileEdits, usize),
+}
 
 /// `orion.Rule`: a rule of `ctx.build_file`, or the rule an `imports` or
 /// `resolve` callback gets.
@@ -240,9 +404,30 @@ pub(crate) type Edits = Arc<Mutex<Vec<(String, AttrValue)>>>;
 pub struct Rule {
     #[allocative(skip)]
     pub(crate) view: Arc<RuleView>,
-    /// Present only on the rule a `resolve` callback gets.
     #[allocative(skip)]
-    pub(crate) edits: Option<Edits>,
+    pub(crate) edit: RuleEdit,
+}
+
+impl Rule {
+    /// A rule no callback may change.
+    pub(crate) fn read_only(view: Arc<RuleView>) -> Rule {
+        Rule {
+            view,
+            edit: RuleEdit::None,
+        }
+    }
+
+    /// Record a `fix` edit of the rule, or refuse outside `fix`.
+    fn fix_edit(&self, f: impl FnOnce(usize) -> FileEdit) -> anyhow::Result<NoneType> {
+        let RuleEdit::Fix(edits, pos) = &self.edit else {
+            anyhow::bail!(
+                "rule `{}` is read-only here; only the rules of the BUILD file a fix callback gets can be changed this way",
+                self.view.name
+            );
+        };
+        edits.lock().unwrap().push(f(*pos));
+        Ok(NoneType)
+    }
 }
 
 starlark_simple_value!(Rule);
@@ -353,23 +538,46 @@ fn rule_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Set attribute `key` of the rule a `resolve` callback resolves.
+    /// Set attribute `key`: a resolve attribute of the rule a `resolve`
+    /// callback resolves (None or `[]` removes it), or an attribute of a rule
+    /// of the BUILD file a `fix` callback gets.
     fn set_attr<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] key: &str,
         #[starlark(require = pos)] value: Value<'v>,
     ) -> anyhow::Result<NoneType> {
         let this = Rule::of(this);
-        let Some(edits) = &this.edits else {
-            anyhow::bail!(
-                "rule `{}` is read-only; only the rule a resolve callback gets can be changed",
-                this.view.name
-            );
-        };
         let value =
             attr_value(value).map_err(|e| anyhow::anyhow!("attribute `{key}`: {e}"))?;
-        edits.lock().unwrap().push((key.to_owned(), value));
-        Ok(NoneType)
+        match &this.edit {
+            RuleEdit::Resolve(edits) => {
+                edits.lock().unwrap().push((key.to_owned(), value));
+                Ok(NoneType)
+            }
+            RuleEdit::Fix(..) => this.fix_edit(|pos| FileEdit::SetAttr(pos, key.to_owned(), value)),
+            RuleEdit::None => anyhow::bail!(
+                "rule `{}` is read-only; only the rule a resolve callback gets and the rules of the BUILD file a fix callback gets can be changed",
+                this.view.name
+            ),
+        }
+    }
+
+    /// Delete attribute `key`. Only in `fix`.
+    fn del_attr<'v>(this: Value<'v>, #[starlark(require = pos)] key: &str) -> anyhow::Result<NoneType> {
+        Rule::of(this).fix_edit(|pos| FileEdit::DelAttr(pos, key.to_owned()))
+    }
+
+    /// Change the rule's kind. Only in `fix`.
+    fn set_kind<'v>(this: Value<'v>, #[starlark(require = pos)] kind: &str) -> anyhow::Result<NoneType> {
+        if kind.is_empty() {
+            anyhow::bail!("set_kind: the kind is empty");
+        }
+        Rule::of(this).fix_edit(|pos| FileEdit::SetKind(pos, kind.to_owned()))
+    }
+
+    /// Delete the rule. Only in `fix`.
+    fn delete<'v>(this: Value<'v>) -> anyhow::Result<NoneType> {
+        Rule::of(this).fix_edit(FileEdit::DeleteRule)
     }
 }
 

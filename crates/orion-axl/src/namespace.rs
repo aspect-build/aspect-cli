@@ -1,10 +1,13 @@
 //! The `orion` namespace an extension loads with
 //! `load("@orion//orion.axl", "orion")`: the language and kind constructors,
-//! directive schemas, source matchers, extractor records, `orion.glob`, the placeholder and
-//! index record types, `orion.has`, and the callback ctx and view types for
-//! annotations (`orion.ConfigureContext`, `orion.GenerateContext`,
-//! `orion.RuleContext`, `orion.Source`, `orion.Targets`, `orion.BuildFile`,
-//! `orion.Rule`, `orion.Expr`).
+//! directive schemas, source matchers, extractor records, `orion.glob`, the
+//! placeholder and index record types, `orion.has`, and the callback ctx, view
+//! and driver types for annotations (`orion.ConfigureContext`,
+//! `orion.GenerateContext`, `orion.FixContext`, `orion.RuleContext`,
+//! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
+//! `orion.BuildFile`, `orion.Rule`, `orion.Load`, `orion.Expr`, `orion.Run`,
+//! `orion.Dir`). The record constructors (`orion.Import`, `orion.ImportSpec`,
+//! `orion.FindResult`, ...) are types too.
 //!
 //! Every constructor validates its arguments, so a mistake fails at the
 //! extension's own line when its module loads rather than later in a run.
@@ -18,9 +21,10 @@ use starlark::values::none::NoneOr;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::typing::StarlarkCallable;
 
+use crate::driver::{Dir, Run};
 use crate::generate::{GenerateContext, Source, Targets};
-use crate::hooks::{ConfigureContext, RuleContext};
-use crate::view::{BuildFile, ExprValue, Rule};
+use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
+use crate::view::{BuildFile, ExprValue, Load, Rule};
 use crate::language::{Hook, Language, LanguageData, new_language};
 use crate::values::{
     DirectiveSpec, DirectiveType, ExtractSpec, FindResult, Import, ImportSpec, Indexed, KindSpec,
@@ -59,12 +63,21 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     const Targets: StarlarkValueAsType<Targets> = StarlarkValueAsType::new();
     const ConfigureContext: StarlarkValueAsType<ConfigureContext> = StarlarkValueAsType::new();
     const RuleContext: StarlarkValueAsType<RuleContext> = StarlarkValueAsType::new();
+    const FixContext: StarlarkValueAsType<FixContext> = StarlarkValueAsType::new();
+    const LifecycleContext: StarlarkValueAsType<LifecycleContext> = StarlarkValueAsType::new();
     const BuildFile: StarlarkValueAsType<BuildFile> = StarlarkValueAsType::new();
     const Rule: StarlarkValueAsType<Rule> = StarlarkValueAsType::new();
+    const Load: StarlarkValueAsType<Load> = StarlarkValueAsType::new();
     const Expr: StarlarkValueAsType<ExprValue> = StarlarkValueAsType::new();
+    const Run: StarlarkValueAsType<Run> = StarlarkValueAsType::new();
+    const Dir: StarlarkValueAsType<Dir> = StarlarkValueAsType::new();
 
     /// Declare a language extension. `api` is the extension API version the
-    /// extension is written against; every callback is optional.
+    /// extension is written against; every callback is optional:
+    /// `configure(ctx)`, `fix(ctx)`, `generate(ctx)`, `imports(ctx, rule)`,
+    /// `resolve(ctx, rule)`, `skip(ctx, imp)`, `find(ctx, lang, imp)`,
+    /// `fallback(ctx, imp)`, `on_start(ctx)`, `on_resolve(ctx)` and
+    /// `on_finish(ctx)`.
     fn language<'v>(
         #[starlark(require = named)] name: String,
         #[starlark(require = named)] api: i32,
@@ -168,6 +181,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
 
     /// A placeholder for the labels that provide `imp` in language `lang`.
     #[allow(non_snake_case)]
+    #[starlark(as_type = Import)]
     fn Import(
         #[starlark(require = pos)] lang: String,
         #[starlark(require = pos)] imp: String,
@@ -188,6 +202,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
 
     /// Something a generated rule provides to the index.
     #[allow(non_snake_case)]
+    #[starlark(as_type = Symbol)]
     fn Symbol(
         #[starlark(require = pos)] lang: String,
         #[starlark(require = pos)] imp: String,
@@ -197,6 +212,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
 
     /// An import of `imp` in language `lang`, as an index key.
     #[allow(non_snake_case)]
+    #[starlark(as_type = ImportSpec)]
     fn ImportSpec(
         #[starlark(require = pos)] lang: String,
         #[starlark(require = pos)] imp: String,
@@ -206,6 +222,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
 
     /// What an `imports` callback reports for an existing rule.
     #[allow(non_snake_case)]
+    #[starlark(as_type = Indexed)]
     fn Indexed<'v>(
         #[starlark(require = named, default = UnpackList::default())] imports: UnpackList<
             &'v ImportSpec,
@@ -220,8 +237,10 @@ fn orion_members(builder: &mut GlobalsBuilder) {
         })
     }
 
-    /// One provider a `find` callback reports.
+    /// One provider a `find` callback reports: the rule's `label`, absolute,
+    /// and the labels of the rules it embeds.
     #[allow(non_snake_case)]
+    #[starlark(as_type = FindResult)]
     fn FindResult(
         #[starlark(require = pos)] label: String,
         #[starlark(require = named, default = UnpackList::default())] embeds: UnpackList<String>,

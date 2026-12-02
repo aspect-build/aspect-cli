@@ -15,10 +15,11 @@
 //!   ends, since Starlark collects garbage only between module-level
 //!   statements, never during a function call. Give a worker a bounded batch
 //!   of calls (a few hundred directories), not a whole run.
-//! - `print()` is captured per call and returned with the result, so output
-//!   never interleaves between threads and the core can order it.
+//! - `print()` and `ctx.report` are captured per call, in order, and returned
+//!   with the result (see [`crate::report`]), so output never interleaves
+//!   between threads and the core can order it.
 //! - A `fail()`, or any other error, becomes a [`CallbackError`] carrying the
-//!   Starlark traceback and what the call printed; the worker stays usable.
+//!   Starlark traceback and what the call said; the worker stays usable.
 //!
 //! Workers exist because an [`Evaluator`] is costly to create: it allocates a
 //! 1 MB scratch stack, and that allocation serialises threads, so with an
@@ -36,10 +37,11 @@
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `orion.Rule`s with
 //! their private data), `ctx.targets` (`add`, `empty`, `provide` and
-//! `edit_existing`), and
-//! the `ctx.apparent_name`, `ctx.match`, `ctx.map_kind`, `ctx.extract` and
-//! `ctx.has_file` methods (see [`crate::host`]). The
-//! other callbacks are in [`crate::hooks`].
+//! `edit_existing`), and the methods `ctx.apparent_name`, `ctx.match`,
+//! `ctx.map_kind`, `ctx.extract` and `ctx.has_file` (see [`crate::host`]),
+//! `ctx.index_dirs(rels)` (directories whose rules resolution needs indexed,
+//! visited when indexing is lazy) and `ctx.report`. The other callbacks are
+//! in [`crate::hooks`].
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -62,7 +64,7 @@ use starlark::values::{
 
 use crate::host::HostRef;
 use crate::language::{Hook, LanguageSpec};
-use crate::loader::Prints;
+use crate::report::{Log, Message};
 use crate::values::{Import, Symbol};
 use crate::view::{BuildFile, BuildFileView, ExprValue, Rule, RuleView, alloc_extracted, alloc_value};
 
@@ -180,8 +182,11 @@ pub struct GenerateOutput {
     pub edits: Vec<ExistingEdit>,
     /// `(kind, name)` of each rule `ctx.targets.empty` marked for deletion.
     pub empty: Vec<(String, String)>,
-    /// What the callback printed, in order.
-    pub prints: Vec<String>,
+    /// The directories `ctx.index_dirs` asked to index, relative to the
+    /// repository root, in call order.
+    pub index_dirs: Vec<String>,
+    /// What the callback printed and reported, in order.
+    pub messages: Vec<Message>,
 }
 
 /// A callback failed: it raised an error, or emitted something invalid.
@@ -192,28 +197,26 @@ pub struct CallbackError {
     pub hook: Hook,
     /// The error, with the Starlark traceback when there is one.
     pub message: String,
-    /// What the callback printed before it failed, in order.
-    pub prints: Vec<String>,
+    /// What the callback printed and reported before it failed, in order.
+    pub messages: Vec<Message>,
 }
 
 /// Runs callbacks on the current thread; see the module docs for the calling
 /// convention. Made by [`with_worker`].
 pub struct Worker<'v, 'a, 'e> {
     pub(crate) eval: Evaluator<'v, 'a, 'e>,
-    pub(crate) prints: &'a Prints,
+    pub(crate) log: &'a Log,
 }
 
 /// Run `f` with a worker on the current thread. Everything its calls
 /// allocated is freed when `f` returns, and not before.
 pub fn with_worker<R>(f: impl for<'v, 'a, 'e> FnOnce(&mut Worker<'v, 'a, 'e>) -> R) -> R {
-    let prints = Prints::default();
+    let log = Log::default();
     Module::with_temp_heap(|module| {
         let mut eval = Evaluator::new(&module);
-        eval.set_print_handler(&prints);
-        f(&mut Worker {
-            eval,
-            prints: &prints,
-        })
+        eval.set_print_handler(&log);
+        eval.extra = Some(&log);
+        f(&mut Worker { eval, log: &log })
     })
 }
 
@@ -240,11 +243,11 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         language: &LanguageSpec,
         request: &GenerateRequest,
     ) -> Result<GenerateOutput, CallbackError> {
-        let fail = |message: String, prints: Vec<String>| CallbackError {
+        let fail = |message: String, messages: Vec<Message>| CallbackError {
             language: language.name.clone(),
             hook: Hook::Generate,
             message,
-            prints,
+            messages,
         };
         let Some(callback) = language.callback(Hook::Generate) else {
             return Ok(GenerateOutput::default());
@@ -267,10 +270,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             heap.alloc(
                 views
                     .iter()
-                    .map(|v| Rule {
-                        view: v.clone(),
-                        edits: None,
-                    })
+                    .map(|v| Rule::read_only(v.clone()))
                     .collect::<Vec<_>>(),
             )
         };
@@ -285,31 +285,39 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             other_gen: rules(&request.other_gen),
             other_empty: rules(&request.other_empty),
             targets,
+            emitted: emitted.clone(),
             host: request.host.clone(),
             view: request.build_file.clone(),
         });
         let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
-        let prints = self.prints.take();
+        let messages = self.log.take();
         match result {
-            Err(e) => return Err(fail(e.to_string(), prints)),
+            Err(e) => return Err(fail(e.to_string(), messages)),
             Ok(v) if !v.is_none() => {
                 return Err(fail(
                     format!(
                         "generate returned `{}`; emit rules with ctx.targets.add and return None",
                         v.get_type()
                     ),
-                    prints,
+                    messages,
                 ));
             }
             Ok(_) => {}
         }
-        let Emitted { targets, empty, files, edits } = std::mem::take(&mut *emitted.lock().unwrap());
+        let Emitted {
+            targets,
+            empty,
+            files,
+            edits,
+            index_dirs,
+        } = std::mem::take(&mut *emitted.lock().unwrap());
         Ok(GenerateOutput {
             targets,
             files,
             edits,
             empty,
-            prints,
+            index_dirs,
+            messages,
         })
     }
 }
@@ -339,7 +347,10 @@ pub(crate) fn alloc_build_file<'v>(
     build_file: &Option<Arc<BuildFileView>>,
 ) -> Value<'v> {
     match build_file {
-        Some(view) => heap.alloc(BuildFile(view.clone())),
+        Some(view) => heap.alloc(BuildFile {
+            view: view.clone(),
+            edits: None,
+        }),
         None => Value::new_none(),
     }
 }
@@ -409,6 +420,10 @@ pub struct GenerateContext<'v> {
     other_gen: Value<'v>,
     other_empty: Value<'v>,
     targets: Value<'v>,
+    /// Shared with `ctx.targets`; `ctx.index_dirs` adds to it.
+    #[trace(static)]
+    #[allocative(skip)]
+    emitted: Arc<Mutex<Emitted>>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
@@ -511,12 +526,44 @@ fn generate_context_methods(registry: &mut MethodsBuilder) {
             .collect::<anyhow::Result<_>>()?;
         let found = this.host.0.match_rule(kind, name, &attrs).map_err(anyhow::Error::msg)?;
         Ok(match (found, &this.view) {
-            (Some(i), Some(view)) if i < view.rules.len() => heap.alloc(Rule {
-                view: view.rules[i].clone(),
-                edits: None,
-            }),
+            (Some(i), Some(view)) if i < view.rules.len() => heap.alloc(Rule::read_only(view.rules[i].clone())),
             _ => Value::new_none(),
         })
+    }
+
+    /// Ask for the directories `rels` (relative to the repository root,
+    /// `""` for the root) to be indexed before resolution, as Gazelle's
+    /// `GenerateResult.RelsToIndex`. When indexing is lazy, the run visits
+    /// each directory that was not visited, with its parents, and indexes its
+    /// rules; its subdirectories are not visited. A directory that does not
+    /// exist is skipped.
+    fn index_dirs<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] rels: UnpackList<String>,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        let this = GenerateContext::of(this);
+        for rel in &rels.items {
+            if rel.starts_with('/') {
+                anyhow::bail!("ctx.index_dirs: {rel:?} must be relative to the repository root");
+            }
+        }
+        this.emitted.lock().unwrap().index_dirs.extend(rels.items);
+        Ok(starlark::values::none::NoneType)
+    }
+
+    /// Report `message` with `severity`: "info" (a logged line), "warning"
+    /// (never fails the run) or "error" (fails it under `--strict`). `path`,
+    /// relative to the repository root, names the file the message is
+    /// about. A critical error is `fail()`.
+    fn report<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] severity: &str,
+        #[starlark(require = pos)] message: &str,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        crate::report::report(eval, severity, message, path.into_option())?;
+        Ok(starlark::values::none::NoneType)
     }
 }
 
@@ -573,13 +620,14 @@ pub struct Targets {
     emitted: Arc<Mutex<Emitted>>,
 }
 
-/// What `ctx.targets` collected during one call.
+/// What `ctx.targets` and `ctx.index_dirs` collected during one call.
 #[derive(Debug, Default)]
 struct Emitted {
     targets: Vec<Target>,
     empty: Vec<(String, String)>,
     files: Vec<(String, Vec<Symbol>)>,
     edits: Vec<ExistingEdit>,
+    index_dirs: Vec<String>,
 }
 
 #[starlark_value(type = "orion.Targets")]

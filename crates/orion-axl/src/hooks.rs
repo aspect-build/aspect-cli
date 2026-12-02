@@ -1,5 +1,5 @@
-//! The `configure`, `imports` and `resolve` callbacks, called on a [`Worker`]
-//! with the calling convention of [`crate::generate`].
+//! Every callback but `generate`, called on a [`Worker`] with the calling
+//! convention of [`crate::generate`].
 //!
 //! - `configure(ctx)` runs once per directory, parents first. It reads
 //!   `ctx.rel`, `ctx.config`, `ctx.directives` (this directory's directives
@@ -8,39 +8,61 @@
 //!   allowed), and writes `ctx.data`, which starts as the parent directory's.
 //!   What `ctx.data` holds when the callback returns is what the directory's
 //!   other callbacks and its subdirectories see.
+//! - `fix(ctx)` runs in each updated directory with a BUILD file, before any
+//!   language generates there. `ctx.build_file` is editable (see
+//!   [`crate::view::FileEdit`]); `ctx.should_fix` says whether destructive
+//!   fixes are allowed. It also reads `ctx.rel`, `ctx.config` and `ctx.data`.
 //! - `imports(ctx, rule)` reports how other rules may import `rule`, a rule of
 //!   one of the language's kinds, with an `orion.Indexed`, or None when it
 //!   cannot be imported.
 //! - `resolve(ctx, rule)` sets the resolve attributes of a generated rule with
 //!   `rule.set_attr(key, value)`. `rule` holds the attributes `generate`
-//!   gave it, `orion.Import` placeholders included, and its private data.
+//!   gave it, `orion.Import` placeholders included, and its private data. A
+//!   language without one gets `resolution.resolve_rule` of
+//!   `@orion//resolve.axl`, and placeholders left in what a `resolve` sets are
+//!   replaced by that library's `resolve_value`.
+//! - `skip(ctx, imp)`, `fallback(ctx, imp)` and `find(ctx, lang, imp)` are
+//!   steps of the resolution chain, called from AXL (`ctx.language.skip`,
+//!   `ctx.language.fallback`, `ctx.finders`), never by the core directly.
+//!   `find` gets the language asking and an `orion.ImportSpec`, and returns
+//!   `orion.FindResult`s.
+//! - `on_start(ctx)`, `on_resolve(ctx)` and `on_finish(ctx)` run once per
+//!   run: before the walk, before resolution, and after the files are
+//!   written. Their ctx has `ctx.config`, the language's root directive
+//!   values.
 //!
-//! The `imports` and `resolve` ctx has `ctx.rel`, `ctx.config`, `ctx.data`,
-//! `ctx.label` (the rule's label) and `ctx.files` (the regular files of its
-//! package), and the methods `ctx.override`,
-//! `ctx.relative` and, in `resolve`, `ctx.find`; every ctx has
-//! `ctx.apparent_name`, `ctx.extract` and `ctx.has_file`. The methods ask
-//! the core (see [`crate::host`]).
+//! The `imports`, `resolve` and `find` ctx is an `orion.RuleContext`:
+//! `ctx.rel`, `ctx.config`, `ctx.data`, `ctx.label` (the rule's label),
+//! `ctx.files` (the regular files of its package) and `ctx.language` (the
+//! language's `name` and its `skip` and `fallback` callbacks, or None), with
+//! the primitives of resolution as methods: `ctx.override`, `ctx.find`
+//! (optionally of another `provider` language), `ctx.finders`, `ctx.is_self`
+//! and `ctx.relative`. Every ctx has `ctx.apparent_name` and `ctx.report`;
+//! the `configure`, `generate` and rule ctx have `ctx.extract` and
+//! `ctx.has_file`. The methods ask the core (see [`crate::host`]).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use allocative::Allocative;
 use derive_more::Display;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
+use starlark::eval::Evaluator;
 use starlark::starlark_module;
-use starlark::values::none::NoneOr;
+use starlark::values::list::ListRef;
+use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::structs::AllocStruct;
 use starlark::values::{
     Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, Value, ValueLike, starlark_value,
 };
 
 use crate::generate::{
-    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_struct, dict_entries,
+    AttrValue, CallbackError, Worker, alloc_build_file, alloc_dict, alloc_struct, attr_value, dict_entries,
 };
 use crate::host::HostRef;
-use crate::language::{Hook, LanguageSpec};
-use crate::values::{FindResult, Indexed};
-use crate::view::{BuildFileView, Rule, RuleView};
+use crate::language::{Callback, Hook, LanguageSpec};
+use crate::report::Message;
+use crate::values::{FindResult, ImportSpec, Indexed};
+use crate::view::{BuildFile, BuildFileView, FileEdit, Rule, RuleEdit, RuleView, alloc_value};
 
 /// The input of one `configure` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -58,12 +80,63 @@ pub struct ConfigureRequest {
     pub host: HostRef,
 }
 
-/// What a `configure` call left in `ctx.data`, and what it printed.
+/// What a `configure` call left in `ctx.data`, and what it said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigureOutput {
     pub data: Vec<(String, AttrValue)>,
-    pub prints: Vec<String>,
+    pub messages: Vec<Message>,
 }
+
+/// The input of one `fix` call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FixRequest {
+    pub rel: String,
+    pub config: Vec<(String, AttrValue)>,
+    pub data: Vec<(String, AttrValue)>,
+    /// The directory's BUILD file, which the callback may edit.
+    pub build_file: Arc<BuildFileView>,
+    pub should_fix: bool,
+    pub host: HostRef,
+}
+
+/// The edits a `fix` call made, in call order, and what it said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FixOutput {
+    pub edits: Vec<FileEdit>,
+    pub messages: Vec<Message>,
+}
+
+/// The input of an `on_start`, `on_resolve` or `on_finish` call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LifecycleRequest {
+    /// The language's directive values at the repository root, before the
+    /// root's own directives apply.
+    pub config: Vec<(String, AttrValue)>,
+    pub host: HostRef,
+}
+
+/// What a lifecycle call said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LifecycleOutput {
+    pub messages: Vec<Message>,
+}
+
+/// A language whose `find` callback `ctx.finders` calls, with its
+/// configuration in the directory of the rule being resolved.
+#[derive(Debug, Clone)]
+pub struct Finder {
+    pub language: LanguageSpec,
+    pub config: Vec<(String, AttrValue)>,
+    pub data: Vec<(String, AttrValue)>,
+}
+
+impl PartialEq for Finder {
+    fn eq(&self, other: &Self) -> bool {
+        self.language.name == other.language.name && self.config == other.config && self.data == other.data
+    }
+}
+
+impl Eq for Finder {}
 
 /// The input of one `imports` or `resolve` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,6 +151,9 @@ pub struct RuleRequest {
     /// The regular files of the rule's package, `ctx.files`, each relative
     /// to it, those of subdirectories in the package included.
     pub files: Arc<Vec<String>>,
+    /// The languages enabled in the directory that have a `find` callback,
+    /// in run order; what `ctx.finders` asks. Shared by a directory's rules.
+    pub finders: Arc<Vec<Finder>>,
     pub host: HostRef,
 }
 
@@ -86,14 +162,26 @@ pub struct RuleRequest {
 pub struct ImportsOutput {
     /// None when the rule cannot be imported.
     pub indexed: Option<Indexed>,
-    pub prints: Vec<String>,
+    pub messages: Vec<Message>,
 }
 
-/// The attributes a `resolve` call set, in call order.
+/// The attributes a `resolve` call set, in call order, placeholders
+/// resolved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolveOutput {
     pub attrs: Vec<(String, AttrValue)>,
-    pub prints: Vec<String>,
+    pub messages: Vec<Message>,
+}
+
+/// `ctx.report` on any ctx; see [`crate::report`].
+fn report_method<'v>(
+    eval: &mut Evaluator<'v, '_, '_>,
+    severity: &str,
+    message: &str,
+    path: NoneOr<String>,
+) -> anyhow::Result<NoneType> {
+    crate::report::report(eval, severity, message, path.into_option())?;
+    Ok(NoneType)
 }
 
 /// The `ctx` of a `configure` call.
@@ -170,9 +258,138 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
             .expect("orion.ConfigureContext methods are called on one");
         this.host.0.has_file(path).map_err(anyhow::Error::msg)
     }
+
+    /// Report `message` with `severity` ("info", "warning" or "error"), about
+    /// the file at `path` (relative to the repository root) when given.
+    fn report<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] severity: &str,
+        #[starlark(require = pos)] message: &str,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        report_method(eval, severity, message, path)
+    }
 }
 
-/// The `ctx` of an `imports` or `resolve` call.
+/// The `ctx` of a `fix` call.
+#[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.FixContext")]
+pub struct FixContext<'v> {
+    rel: Value<'v>,
+    config: Value<'v>,
+    data: Value<'v>,
+    build_file: Value<'v>,
+    should_fix: bool,
+    #[trace(static)]
+    #[allocative(skip)]
+    host: HostRef,
+}
+
+#[starlark_value(type = "orion.FixContext")]
+impl<'v> StarlarkValue<'v> for FixContext<'v> {
+    fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "rel" => Some(self.rel),
+            "config" => Some(self.config),
+            "data" => Some(self.data),
+            "build_file" => Some(self.build_file),
+            "should_fix" => Some(Value::new_bool(self.should_fix)),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        ["rel", "config", "data", "build_file", "should_fix"]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_fix_context", fix_context_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn fix_context_methods(registry: &mut MethodsBuilder) {
+    /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
+    /// it does not depend on it.
+    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+        let this = this
+            .downcast_ref::<FixContext>()
+            .expect("orion.FixContext methods are called on one");
+        Ok(this.host.0.apparent_name(module))
+    }
+
+    /// Report `message` with `severity` ("info", "warning" or "error"), about
+    /// the file at `path` (relative to the repository root) when given.
+    fn report<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] severity: &str,
+        #[starlark(require = pos)] message: &str,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        report_method(eval, severity, message, path)
+    }
+}
+
+/// The `ctx` of an `on_start`, `on_resolve` or `on_finish` call.
+#[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("orion.LifecycleContext")]
+pub struct LifecycleContext<'v> {
+    config: Value<'v>,
+    #[trace(static)]
+    #[allocative(skip)]
+    host: HostRef,
+}
+
+#[starlark_value(type = "orion.LifecycleContext")]
+impl<'v> StarlarkValue<'v> for LifecycleContext<'v> {
+    fn get_attr(&self, attr: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+        match attr {
+            "config" => Some(self.config),
+            _ => None,
+        }
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["config".to_owned()]
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic = MethodsStatic::new("orion_lifecycle_context", lifecycle_context_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn lifecycle_context_methods(registry: &mut MethodsBuilder) {
+    /// The apparent name `MODULE.bazel` gives module `module`, or `""` when
+    /// it does not depend on it.
+    fn apparent_name<'v>(this: Value<'v>, #[starlark(require = pos)] module: &str) -> anyhow::Result<String> {
+        let this = this
+            .downcast_ref::<LifecycleContext>()
+            .expect("orion.LifecycleContext methods are called on one");
+        Ok(this.host.0.apparent_name(module))
+    }
+
+    /// Report `message` with `severity` ("info", "warning" or "error"), about
+    /// the file at `path` (relative to the repository root) when given.
+    fn report<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] severity: &str,
+        #[starlark(require = pos)] message: &str,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        report_method(eval, severity, message, path)
+    }
+}
+
+/// The `ctx` of an `imports`, `resolve` or `find` call, and of the `skip`
+/// and `fallback` callbacks the resolution chain calls with it.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("orion.RuleContext")]
 pub struct RuleContext<'v> {
@@ -181,6 +398,14 @@ pub struct RuleContext<'v> {
     data: Value<'v>,
     label: Value<'v>,
     files: Value<'v>,
+    language: Value<'v>,
+    /// The name of the language the call is for.
+    #[trace(static)]
+    #[allocative(skip)]
+    lang: String,
+    #[trace(static)]
+    #[allocative(skip)]
+    finders: Arc<Vec<Finder>>,
     #[trace(static)]
     #[allocative(skip)]
     host: HostRef,
@@ -195,12 +420,15 @@ impl<'v> StarlarkValue<'v> for RuleContext<'v> {
             "data" => Some(self.data),
             "label" => Some(self.label),
             "files" => Some(self.files),
+            "language" => Some(self.language),
             _ => None,
         }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["rel", "config", "data", "label", "files"].map(str::to_owned).to_vec()
+        ["rel", "config", "data", "label", "files", "language"]
+            .map(str::to_owned)
+            .to_vec()
     }
 
     fn get_methods() -> Option<&'static Methods> {
@@ -239,8 +467,8 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// The indexed rules of this language, or of language `provider`, that
     /// provide import `imp` of language `lang`, as `orion.FindResult`s with
-    /// absolute labels, in index order. A result whose `self_import` is True is the rule being
-    /// resolved, or one embedding it.
+    /// absolute labels, in index order. A result whose `self_import` is True
+    /// is the rule being resolved, or one embedding it.
     fn find<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
@@ -261,6 +489,80 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
                 self_import: f.self_import,
             })
             .collect())
+    }
+
+    /// What the `find` callbacks of the languages enabled in this directory
+    /// report for import `imp` of language `lang`, in run order, each called
+    /// as `find(ctx, <this language>, orion.ImportSpec(lang, imp))` with its
+    /// own configuration. `self_import` is set as `ctx.find` sets it.
+    fn finders<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] lang: &str,
+        #[starlark(require = pos)] imp: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Vec<FindResult>> {
+        let this = RuleContext::of(this);
+        let heap = eval.heap();
+        let mut out = Vec::new();
+        for finder in this.finders.iter() {
+            let Some(callback) = finder.language.callback(Hook::Find) else {
+                continue;
+            };
+            let ctx = heap.alloc_complex_no_freeze(RuleContext {
+                rel: this.rel,
+                config: alloc_struct(heap, &finder.config),
+                data: alloc_dict(heap, &finder.data),
+                label: this.label,
+                files: this.files,
+                language: alloc_language(heap, &finder.language),
+                lang: finder.language.name.clone(),
+                finders: Arc::default(),
+                host: this.host.clone(),
+            });
+            let spec = heap.alloc(ImportSpec {
+                lang: lang.to_owned(),
+                imp: imp.to_owned(),
+            });
+            let result = eval
+                .eval_function(callback.on(heap), &[ctx, heap.alloc(this.lang.as_str()), spec], &[])
+                .map_err(|e| anyhow::anyhow!("language `{}`: find failed: {e}", finder.language.name))?;
+            if result.is_none() {
+                continue;
+            }
+            let items = ListRef::from_value(result).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "language `{}`: find returned `{}`; return a list of orion.FindResult",
+                    finder.language.name,
+                    result.get_type()
+                )
+            })?;
+            for item in items.iter() {
+                let found = item.downcast_ref::<FindResult>().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "language `{}`: find returned a `{}` in its list; return orion.FindResult values",
+                        finder.language.name,
+                        item.get_type()
+                    )
+                })?;
+                let mut found = found.clone();
+                found.self_import = this.host.0.is_self(&found.label).map_err(anyhow::Error::msg)?
+                    || found
+                        .embeds
+                        .iter()
+                        .map(|e| this.host.0.is_self(e))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(anyhow::Error::msg)?
+                        .into_iter()
+                        .any(|b| b);
+                out.push(found);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether `label` names the rule being resolved.
+    fn is_self<'v>(this: Value<'v>, #[starlark(require = pos)] label: &str) -> anyhow::Result<bool> {
+        RuleContext::of(this).host.0.is_self(label).map_err(anyhow::Error::msg)
     }
 
     /// `label` as written in the rule's package: relative to its repository
@@ -285,9 +587,67 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
     fn has_file<'v>(this: Value<'v>, #[starlark(require = pos)] path: &str) -> anyhow::Result<bool> {
         RuleContext::of(this).host.0.has_file(path).map_err(anyhow::Error::msg)
     }
+
+    /// Report `message` with `severity` ("info", "warning" or "error"), about
+    /// the file at `path` (relative to the repository root) when given.
+    fn report<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] severity: &str,
+        #[starlark(require = pos)] message: &str,
+        #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        report_method(eval, severity, message, path)
+    }
+}
+
+/// `ctx.language`: the language's name and the resolution steps it
+/// supplies, each a function or None.
+fn alloc_language<'v>(heap: Heap<'v>, language: &LanguageSpec) -> Value<'v> {
+    let hook = |h: Hook| language.callback(h).map_or(Value::new_none(), |c| c.on(heap));
+    heap.alloc(AllocStruct([
+        ("name", heap.alloc(language.name.as_str())),
+        ("skip", hook(Hook::Skip)),
+        ("fallback", hook(Hook::Fallback)),
+    ]))
+}
+
+fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest, language: &LanguageSpec) -> Value<'v> {
+    heap.alloc_complex_no_freeze(RuleContext {
+        rel: heap.alloc(request.rel.as_str()),
+        config: alloc_struct(heap, &request.config),
+        data: alloc_dict(heap, &request.data),
+        label: heap.alloc(request.label.as_str()),
+        files: heap.alloc(request.files.iter().map(String::as_str).collect::<Vec<_>>()),
+        language: alloc_language(heap, language),
+        lang: language.name.clone(),
+        finders: request.finders.clone(),
+        host: request.host.clone(),
+    })
+}
+
+/// The default `resolve` and the placeholder pass after a language's own,
+/// from `@orion//resolve.axl`.
+fn library_resolve() -> &'static (Callback, Callback) {
+    static CALLBACKS: OnceLock<(Callback, Callback)> = OnceLock::new();
+    CALLBACKS.get_or_init(|| {
+        (
+            crate::stdlib::callback("resolve.axl", "resolution", "resolve_rule"),
+            crate::stdlib::callback("resolve.axl", "resolution", "resolve_value"),
+        )
+    })
 }
 
 impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
+    fn error(&self, language: &LanguageSpec, hook: Hook, message: String) -> CallbackError {
+        CallbackError {
+            language: language.name.clone(),
+            hook,
+            message,
+            messages: self.log.take(),
+        }
+    }
+
     /// Call `language`'s `configure` callback. A language without one passes
     /// the parent's data on unchanged.
     pub fn configure(
@@ -298,7 +658,7 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let Some(callback) = language.callback(Hook::Configure) else {
             return Ok(ConfigureOutput {
                 data: request.data.clone(),
-                prints: Vec::new(),
+                messages: Vec::new(),
             });
         };
         let heap = self.eval.heap();
@@ -324,27 +684,83 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             should_fix: request.should_fix,
             host: request.host.clone(),
         });
-        let result = self.eval.eval_function(callback.on(heap), &[ctx], &[]);
-        let prints = self.prints.take();
-        let fail = |message: String, prints: Vec<String>| CallbackError {
-            language: language.name.clone(),
-            hook: Hook::Configure,
-            message,
-            prints,
-        };
-        match result {
-            Err(e) => Err(fail(e.to_string(), prints)),
-            Ok(v) if !v.is_none() => Err(fail(
-                format!(
-                    "configure returned `{}`; write ctx.data and return None",
-                    v.get_type()
-                ),
-                prints,
+        match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
+            Err(e) => Err(self.error(language, Hook::Configure, e.to_string())),
+            Ok(v) if !v.is_none() => Err(self.error(
+                language,
+                Hook::Configure,
+                format!("configure returned `{}`; write ctx.data and return None", v.get_type()),
             )),
             Ok(_) => match dict_entries(data) {
-                Ok(data) => Ok(ConfigureOutput { data, prints }),
-                Err(e) => Err(fail(e.to_string(), prints)),
+                Ok(data) => Ok(ConfigureOutput {
+                    data,
+                    messages: self.log.take(),
+                }),
+                Err(e) => Err(self.error(language, Hook::Configure, e.to_string())),
             },
+        }
+    }
+
+    /// Call `language`'s `fix` callback. A language without one changes
+    /// nothing.
+    pub fn fix(&mut self, language: &LanguageSpec, request: &FixRequest) -> Result<FixOutput, CallbackError> {
+        let Some(callback) = language.callback(Hook::Fix) else {
+            return Ok(FixOutput::default());
+        };
+        let heap = self.eval.heap();
+        let edits = Arc::new(Mutex::new(Vec::new()));
+        let ctx = heap.alloc_complex_no_freeze(FixContext {
+            rel: heap.alloc(request.rel.as_str()),
+            config: alloc_struct(heap, &request.config),
+            data: alloc_dict(heap, &request.data),
+            build_file: heap.alloc(BuildFile {
+                view: request.build_file.clone(),
+                edits: Some(edits.clone()),
+            }),
+            should_fix: request.should_fix,
+            host: request.host.clone(),
+        });
+        match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
+            Err(e) => Err(self.error(language, Hook::Fix, e.to_string())),
+            Ok(v) if !v.is_none() => Err(self.error(
+                language,
+                Hook::Fix,
+                format!("fix returned `{}`; edit ctx.build_file and return None", v.get_type()),
+            )),
+            Ok(_) => Ok(FixOutput {
+                edits: std::mem::take(&mut *edits.lock().unwrap()),
+                messages: self.log.take(),
+            }),
+        }
+    }
+
+    /// Call `language`'s `hook`, one of `on_start`, `on_resolve` and
+    /// `on_finish`. A language without it does nothing.
+    pub fn lifecycle(
+        &mut self,
+        language: &LanguageSpec,
+        hook: Hook,
+        request: &LifecycleRequest,
+    ) -> Result<LifecycleOutput, CallbackError> {
+        assert!(matches!(hook, Hook::OnStart | Hook::OnResolve | Hook::OnFinish));
+        let Some(callback) = language.callback(hook) else {
+            return Ok(LifecycleOutput::default());
+        };
+        let heap = self.eval.heap();
+        let ctx = heap.alloc_complex_no_freeze(LifecycleContext {
+            config: alloc_struct(heap, &request.config),
+            host: request.host.clone(),
+        });
+        match self.eval.eval_function(callback.on(heap), &[ctx], &[]) {
+            Err(e) => Err(self.error(language, hook, e.to_string())),
+            Ok(v) if !v.is_none() => Err(self.error(
+                language,
+                hook,
+                format!("{hook} returned `{}`; return None", v.get_type()),
+            )),
+            Ok(_) => Ok(LifecycleOutput {
+                messages: self.log.take(),
+            }),
         }
     }
 
@@ -359,90 +775,77 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
             return Ok(ImportsOutput::default());
         };
         let heap = self.eval.heap();
-        let ctx = rule_context(heap, request);
-        let rule = heap.alloc(Rule {
-            view: request.rule.clone(),
-            edits: None,
-        });
-        let result = self.eval.eval_function(callback.on(heap), &[ctx, rule], &[]);
-        let prints = self.prints.take();
-        let fail = |message: String, prints: Vec<String>| CallbackError {
-            language: language.name.clone(),
-            hook: Hook::Imports,
-            message,
-            prints,
-        };
-        match result {
-            Err(e) => Err(fail(e.to_string(), prints)),
+        let ctx = rule_context(heap, request, language);
+        let rule = heap.alloc(Rule::read_only(request.rule.clone()));
+        match self.eval.eval_function(callback.on(heap), &[ctx, rule], &[]) {
+            Err(e) => Err(self.error(language, Hook::Imports, e.to_string())),
             Ok(v) if v.is_none() => Ok(ImportsOutput {
                 indexed: None,
-                prints,
+                messages: self.log.take(),
             }),
             Ok(v) => match v.downcast_ref::<Indexed>() {
                 Some(indexed) => Ok(ImportsOutput {
                     indexed: Some(indexed.clone()),
-                    prints,
+                    messages: self.log.take(),
                 }),
-                None => Err(fail(
-                    format!(
-                        "imports returned `{}`; return an orion.Indexed or None",
-                        v.get_type()
-                    ),
-                    prints,
+                None => Err(self.error(
+                    language,
+                    Hook::Imports,
+                    format!("imports returned `{}`; return an orion.Indexed or None", v.get_type()),
                 )),
             },
         }
     }
 
-    /// Call `language`'s `resolve` callback. A language without one sets
-    /// nothing.
+    /// Call `language`'s `resolve` callback, or the library's
+    /// `resolution.resolve_rule` for a language without one; then replace the
+    /// placeholders left in what it set with `resolution.resolve_value`.
     pub fn resolve(
         &mut self,
         language: &LanguageSpec,
         request: &RuleRequest,
     ) -> Result<ResolveOutput, CallbackError> {
-        let Some(callback) = language.callback(Hook::Resolve) else {
-            return Ok(ResolveOutput::default());
-        };
+        let (resolve_rule, resolve_value) = library_resolve();
+        let callback = language.callback(Hook::Resolve).unwrap_or(resolve_rule);
         let heap = self.eval.heap();
-        let ctx = rule_context(heap, request);
+        let ctx = rule_context(heap, request, language);
         let edits = Arc::new(Mutex::new(Vec::new()));
         let rule = heap.alloc(Rule {
             view: request.rule.clone(),
-            edits: Some(edits.clone()),
+            edit: RuleEdit::Resolve(edits.clone()),
         });
-        let result = self.eval.eval_function(callback.on(heap), &[ctx, rule], &[]);
-        let prints = self.prints.take();
-        let fail = |message: String, prints: Vec<String>| CallbackError {
-            language: language.name.clone(),
-            hook: Hook::Resolve,
-            message,
-            prints,
-        };
-        match result {
-            Err(e) => Err(fail(e.to_string(), prints)),
-            Ok(v) if !v.is_none() => Err(fail(
-                format!(
-                    "resolve returned `{}`; set attributes with rule.set_attr and return None",
-                    v.get_type()
-                ),
-                prints,
-            )),
-            Ok(_) => Ok(ResolveOutput {
-                attrs: std::mem::take(&mut *edits.lock().unwrap()),
-                prints,
-            }),
+        match self.eval.eval_function(callback.on(heap), &[ctx, rule], &[]) {
+            Err(e) => return Err(self.error(language, Hook::Resolve, e.to_string())),
+            Ok(v) if !v.is_none() => {
+                return Err(self.error(
+                    language,
+                    Hook::Resolve,
+                    format!(
+                        "resolve returned `{}`; set attributes with rule.set_attr and return None",
+                        v.get_type()
+                    ),
+                ));
+            }
+            Ok(_) => {}
         }
+        let mut attrs = std::mem::take(&mut *edits.lock().unwrap());
+        for (key, value) in &mut attrs {
+            if !value.has_import() {
+                continue;
+            }
+            let resolved = self
+                .eval
+                .eval_function(resolve_value.on(heap), &[ctx, alloc_value(heap, value)], &[])
+                .map_err(|e| e.to_string())
+                .and_then(|v| attr_value(v).map_err(|e| format!("attribute `{key}`: {e}")));
+            match resolved {
+                Ok(v) => *value = v,
+                Err(e) => return Err(self.error(language, Hook::Resolve, e)),
+            }
+        }
+        Ok(ResolveOutput {
+            attrs,
+            messages: self.log.take(),
+        })
     }
-}
-
-fn rule_context<'v>(heap: Heap<'v>, request: &RuleRequest) -> Value<'v> {
-    heap.alloc_complex_no_freeze(RuleContext {
-        rel: heap.alloc(request.rel.as_str()),
-        config: alloc_struct(heap, &request.config),
-        data: alloc_dict(heap, &request.data),
-        label: heap.alloc(request.label.as_str()),
-        files: heap.alloc(request.files.iter().map(String::as_str).collect::<Vec<_>>()),
-        host: request.host.clone(),
-    })
 }

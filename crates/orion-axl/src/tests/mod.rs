@@ -6,6 +6,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod context;
 mod example;
+mod library;
 mod namespace;
 mod parallel;
 

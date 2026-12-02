@@ -24,6 +24,11 @@
 //! Under `generation_mode update_only`, a directory without a BUILD file
 //! belongs to its parent's package: it gets no visit, and its files and
 //! subdirectories are listed in the parent's, with their paths.
+//!
+//! A [`Walker`] keeps what it visited, so after the walk it can visit the
+//! directories lazy indexing asks for ([`Walker::visit_rels`]), as Gazelle
+//! v2's walk visits `RelsToVisit`: each with the unvisited directories above
+//! it, configured from its parent and only indexed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -522,11 +527,16 @@ pub struct WalkResult<C> {
 pub type Configure<'a, C> =
     dyn FnMut(&C, &str, Option<&File>, &Arc<WalkConfig>) -> Result<(C, Vec<String>), String> + 'a;
 
-struct Walker<'a, 'c, C> {
-    cache: &'a mut DirCache,
+/// The walk of one run: the directory cache and what was visited, which
+/// [`Walker::walk`] fills and [`Walker::visit_rels`] extends.
+pub struct Walker<C> {
+    cache: DirCache,
     should_update_rel: BTreeMap<String, bool>,
-    configure: &'a mut Configure<'c, C>,
+    /// Each visited directory: its configuration, whether it belongs to its
+    /// parent's package, its files and its subdirectories.
     visits: BTreeMap<String, (C, bool, Vec<String>, Vec<String>)>,
+    /// The directories lazy indexing asked for so far.
+    rels_seen: BTreeSet<String>,
     configured: Vec<String>,
     out: Vec<Visit<C>>,
     errors: Vec<String>,
@@ -536,41 +546,103 @@ struct Walker<'a, 'c, C> {
 /// Walks the repository from its root in `mode`, updating `rels` (relative
 /// paths, empty for the root). Fails only on a fatal error.
 pub fn walk<C: Clone>(
-    cache: &mut DirCache,
+    cache: DirCache,
     root_config: &C,
     rels: &[String],
     mode: WalkMode,
     configure: &mut Configure<'_, C>,
 ) -> Result<WalkResult<C>, String> {
-    let mut should_update_rel = BTreeMap::new();
-    for rel in rels {
-        let mut prefix = String::new();
-        for part in rel.split('/').filter(|p| !p.is_empty()) {
-            should_update_rel.entry(prefix.clone()).or_insert(false);
-            prefix = join(&prefix, part);
-        }
-        should_update_rel.insert(prefix, true);
-    }
-    let mut w = Walker {
-        cache,
-        should_update_rel,
-        configure,
-        visits: BTreeMap::new(),
-        configured: Vec::new(),
-        out: Vec::new(),
-        errors: Vec::new(),
-        log: Vec::new(),
-    };
-    w.visit(mode, root_config, "", false)?;
-    Ok(WalkResult {
-        visits: w.out,
-        errors: w.errors,
-        log: w.log,
-        configured: w.configured,
-    })
+    Walker::new(cache, rels).walk(root_config, mode, configure)
 }
 
-impl<C: Clone> Walker<'_, '_, C> {
+impl<C: Clone> Walker<C> {
+    /// A walker over `cache` that updates `rels` (relative paths, empty for
+    /// the root).
+    pub fn new(cache: DirCache, rels: &[String]) -> Walker<C> {
+        let mut should_update_rel = BTreeMap::new();
+        for rel in rels {
+            let mut prefix = String::new();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                should_update_rel.entry(prefix.clone()).or_insert(false);
+                prefix = join(&prefix, part);
+            }
+            should_update_rel.insert(prefix, true);
+        }
+        Walker {
+            cache,
+            should_update_rel,
+            visits: BTreeMap::new(),
+            rels_seen: BTreeSet::new(),
+            configured: Vec::new(),
+            out: Vec::new(),
+            errors: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// The directory cache.
+    pub fn cache(&mut self) -> &mut DirCache {
+        &mut self.cache
+    }
+
+    /// Walks the repository from its root in `mode`. Fails only on a fatal
+    /// error.
+    pub fn walk(&mut self, root_config: &C, mode: WalkMode, configure: &mut Configure<'_, C>) -> Result<WalkResult<C>, String> {
+        self.visit(mode, root_config, "", false, configure)?;
+        Ok(self.result())
+    }
+
+    /// Visits each of `rels` (relative paths, cleaned here; `""` and `.` are
+    /// the root) not visited yet, each after the unvisited directories above
+    /// it, configured from its parent and only indexed, as Gazelle v2's lazy
+    /// indexing does. A directory its parent's walk configuration excludes,
+    /// or whose listing fails, ends its chain. A rel asked for before is
+    /// skipped. Fails only on a fatal error.
+    pub fn visit_rels(&mut self, rels: &[String], configure: &mut Configure<'_, C>) -> Result<WalkResult<C>, String> {
+        for rel in rels {
+            let rel = clean(rel);
+            let rel = if rel == "." { String::new() } else { rel };
+            if !self.rels_seen.insert(rel.clone()) {
+                continue;
+            }
+            let mut prefixes = vec![String::new()];
+            let mut prefix = String::new();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                prefix = join(&prefix, part);
+                prefixes.push(prefix.clone());
+            }
+            for r in prefixes {
+                if self.visits.contains_key(&r) {
+                    continue;
+                }
+                let parent_rel = parent(&r);
+                let Some(parent_config) = self.visits.get(parent_rel).map(|v| v.0.clone()) else {
+                    break;
+                };
+                let parent_walk = self.cache.get(parent_rel, &mut self.log)?.0.walk.clone();
+                if parent_walk.is_excluded_dir(&r) {
+                    break;
+                }
+                let (_, errs) = self.cache.get(&r, &mut self.log)?;
+                if !errs.is_empty() {
+                    break;
+                }
+                self.visit(WalkMode::UpdateDirs, &parent_config, &r, false, configure)?;
+            }
+        }
+        Ok(self.result())
+    }
+
+    /// What was visited since the last result.
+    fn result(&mut self) -> WalkResult<C> {
+        WalkResult {
+            visits: std::mem::take(&mut self.out),
+            errors: std::mem::take(&mut self.errors),
+            log: std::mem::take(&mut self.log),
+            configured: std::mem::take(&mut self.configured),
+        }
+    }
+
     fn should_visit(&self, mode: WalkMode, rel: &str, update_parent: bool) -> bool {
         match mode {
             WalkMode::VisitAllUpdateSubdirs | WalkMode::VisitAllUpdateDirs => true,
@@ -587,7 +659,14 @@ impl<C: Clone> Walker<'_, '_, C> {
     }
 
     /// Visits `rel`, which inherits configuration `parent`.
-    fn visit(&mut self, mode: WalkMode, parent: &C, rel: &str, update_parent: bool) -> Result<(), String> {
+    fn visit(
+        &mut self,
+        mode: WalkMode,
+        parent: &C,
+        rel: &str,
+        update_parent: bool,
+        configure: &mut Configure<'_, C>,
+    ) -> Result<(), String> {
         let (info, errs) = self.cache.get(rel, &mut self.log)?;
         let has_build_file_error = !errs.is_empty();
         if has_build_file_error {
@@ -599,7 +678,7 @@ impl<C: Clone> Walker<'_, '_, C> {
         }
         let contained_by_parent = info.file.is_none() && wc.update_only;
         let config = if !contained_by_parent && !self.visits.contains_key(rel) {
-            let (c, errs) = (self.configure)(parent, rel, info.file.as_ref(), &wc)?;
+            let (c, errs) = configure(parent, rel, info.file.as_ref(), &wc)?;
             if !errs.is_empty() {
                 self.errors.push(errs.join("\n"));
             }
@@ -621,7 +700,7 @@ impl<C: Clone> Walker<'_, '_, C> {
         for sub in &info.subdirs {
             let sub_rel = join(rel, sub);
             if self.should_visit(mode, &sub_rel, should_update) {
-                self.visit(mode, &config, &sub_rel, should_update)?;
+                self.visit(mode, &config, &sub_rel, should_update, configure)?;
             }
         }
         if contained_by_parent {
@@ -678,10 +757,10 @@ mod tests {
     fn run(dir: &Path, rels: &[&str], mode: WalkMode) -> WalkResult<String> {
         let mut log = Vec::new();
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
-        let mut cache = DirCache::new(dir, Arc::new(WalkConfig::root(dir, &[], &names, &mut log)), Default::default());
+        let cache = DirCache::new(dir, Arc::new(WalkConfig::root(dir, &[], &names, &mut log)), Default::default());
         let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| Ok((rel.to_owned(), Vec::new()));
-        walk(&mut cache, &String::new(), &rels, mode, &mut configure).unwrap()
+        walk(cache, &String::new(), &rels, mode, &mut configure).unwrap()
     }
 
     fn visited(r: &WalkResult<String>) -> Vec<(String, bool)> {
@@ -738,6 +817,31 @@ mod tests {
         let r = run(dir.path(), &[""], WalkMode::UpdateSubdirs);
         assert_eq!(visited(&r)[0], ("i".to_owned(), false));
         assert!(r.visits[0].log[0].contains("Did you mean to use gazelle:exclude instead? in //i '# gazelle:ignore *.go'"));
+    }
+
+    #[test]
+    fn lazy_visits_follow_parents_and_stop_at_excluded_or_missing_dirs() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# gazelle:exclude skip\n"),
+            ("a/f", ""),
+            ("b/c/d/f", ""),
+            ("skip/e/f", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
+        let cache = DirCache::new(dir.path(), Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())), Default::default());
+        let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| Ok((rel.to_owned(), Vec::new()));
+        let mut w = Walker::new(cache, &["a".to_owned()]);
+        let main = w.walk(&String::new(), WalkMode::UpdateDirs, &mut configure).unwrap();
+        assert_eq!(visited(&main), vec![("a".to_owned(), true), (String::new(), false)]);
+        let rels = ["b/c/d/", "skip/e", "nope/x", "a", "./b/c/d"].map(str::to_owned);
+        let lazy = w.visit_rels(&rels, &mut configure).unwrap();
+        assert_eq!(
+            visited(&lazy),
+            vec![("b".to_owned(), false), ("b/c".to_owned(), false), ("b/c/d".to_owned(), false)]
+        );
+        assert_eq!(lazy.configured, vec!["b", "b/c", "b/c/d"]);
+        assert!(w.visit_rels(&["b/c".to_owned()], &mut configure).unwrap().visits.is_empty());
     }
 
     #[test]

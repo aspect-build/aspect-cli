@@ -663,6 +663,11 @@ impl Load {
         &self.name
     }
 
+    /// The load's statement index in its file.
+    pub fn index(&self) -> usize {
+        self.st.index
+    }
+
     /// The names the load binds, sorted.
     pub fn symbols(&self) -> Vec<String> {
         self.symbols.keys().cloned().collect()

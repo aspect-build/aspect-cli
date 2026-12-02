@@ -1,7 +1,9 @@
 //! The pipeline end to end, with real AXL languages: the visibility, bzl and
-//! proto extensions' testdata cases, an AST query over a shared grammar, the output modes and their exit codes, errors
-//! and their severities, `map_kind` and `alias_kind`, resolution through the
-//! index, and a parallel run giving exactly what a serial run gives.
+//! proto extensions' testdata cases, an AST query over a shared grammar, the
+//! output modes and their exit codes, errors and their severities,
+//! `ctx.report`, `fix`, the lifecycle callbacks, `map_kind` and `alias_kind`,
+//! resolution through the index, lazy indexing, drivers of their own, and a
+//! parallel run giving exactly what a serial run gives.
 //!
 //! Each test builds its own repository in a temporary directory and passes
 //! the repository root explicitly, so nothing on the machine answers.
@@ -9,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use orion_axl::{ExtensionRef, LanguageSpec};
+use orion_axl::{Driver, ExtensionRef, LanguageSpec};
 use orion_core::{Index, Mode, Options, Output, Recursive, run};
 
 fn orion_dir() -> PathBuf {
@@ -583,4 +585,208 @@ second(
 "#
     );
     assert!(!root.join("p/BUILD.bazel").exists(), "nothing is written");
+}
+
+const LAZY: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    srcs = [s.path for s in ctx.sources.src]
+    if not srcs:
+        return
+    deps = []
+    for s in srcs:
+        if s.startswith("use_"):
+            dep = s.removeprefix("use_").removesuffix(".src")
+            deps.append(orion.Import("lang", dep))
+            ctx.index_dirs(["third/" + dep])
+    ctx.targets.add("lib", ctx.rel.split("/")[-1], attrs = {"srcs": srcs, "deps": deps})
+
+def _imports(ctx, rule):
+    return orion.Indexed(imports = [orion.ImportSpec("lang", rule.name)])
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", loaded_from = "@rules_lang//:defs.bzl", mergeable = ["srcs"], resolve = ["deps"])],
+    sources = {"src": orion.match.extensions(".src")},
+    generate = _generate,
+    imports = _imports,
+)
+"#;
+
+#[test]
+fn lazy_indexing_visits_the_directories_languages_ask_for() {
+    let (_dir, specs) = inline_language(LAZY);
+    for (index, deps) in [(Index::Lazy, "    deps = [\"//third/a\"],\n"), (Index::None, "")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[
+                ("WORKSPACE", ""),
+                ("b/use_a.src", ""),
+                ("third/a/a.src", ""),
+                ("third/a/BUILD.bazel", "lib(name = \"a\", srcs = [\"a.src\"])\n"),
+            ],
+        );
+        let options = Options {
+            index,
+            recursive: Recursive::False,
+            dirs: vec!["b".into()],
+            ..options(&root)
+        };
+        let out = run(&specs, &options);
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        assert_eq!(
+            std::fs::read_to_string(root.join("b/BUILD.bazel")).unwrap(),
+            format!("load(\"@rules_lang//:defs.bzl\", \"lib\")\n\nlib(\n    name = \"b\",\n    srcs = [\"use_a.src\"],\n{deps})\n"),
+            "{index:?}"
+        );
+    }
+}
+
+const REPORTER: &str = r#"load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    if ctx.rel == "p":
+        ctx.report("info", "note", path = "p/x.src")
+        ctx.report("warning", "careful")
+        ctx.report("error", "broken")
+        ctx.targets.add("lib", "p")
+
+def _on(ctx):
+    print("lifecycle")
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib")],
+    generate = _generate,
+    on_start = _on,
+    on_resolve = _on,
+    on_finish = _on,
+)
+"#;
+
+#[test]
+fn reports_use_gazelle_formats_and_only_errors_fail_under_strict() {
+    let (_dir, specs) = inline_language(REPORTER);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("p/x.src", "")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let want = format!(
+        "lifecycle\norion: {}/p/x.src: note\norion: : warning: langcareful\norion: : langbroken\nlifecycle\nlifecycle\n",
+        root.display()
+    );
+    assert_eq!(out.stderr, want);
+    assert!(root.join("p/BUILD.bazel").exists());
+    std::fs::remove_file(root.join("p/BUILD.bazel")).unwrap();
+    let strict = run(&specs, &Options { strict: true, ..options(&root) });
+    assert_eq!(strict.exit_code, 1, "{}", strict.stderr);
+    assert!(!root.join("p/BUILD.bazel").exists(), "a failed run writes nothing");
+    assert_eq!(strict.stderr.matches("lifecycle").count(), 2, "on_finish does not run: {}", strict.stderr);
+}
+
+const FIXER: &str = r#"load("@orion//orion.axl", "orion")
+
+def _fix(ctx):
+    for l in ctx.build_file.loads:
+        if l.name == "@old//:defs.bzl":
+            l.delete()
+            ctx.build_file.add_load("@rules_lang//:defs.bzl", ["lib"], index = l.index)
+    for r in ctx.build_file.rules:
+        if r.kind == "old_lib" and ctx.should_fix:
+            r.set_kind("lib")
+
+def _generate(ctx):
+    if ctx.build_file:
+        print("generate sees " + ",".join([r.kind for r in ctx.build_file.rules]))
+    ctx.targets.add("lib", "p", attrs = {"srcs": [s.path for s in ctx.sources.src]})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "lib", loaded_from = "@rules_lang//:defs.bzl", mergeable = ["srcs"])],
+    sources = {"src": orion.match.extensions(".src")},
+    fix = _fix,
+    generate = _generate,
+)
+"#;
+
+#[test]
+fn fix_edits_the_build_file_before_languages_generate() {
+    let (_dir, specs) = inline_language(FIXER);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("p/p.src", ""),
+            (
+                "p/BUILD.bazel",
+                "load(\"@old//:defs.bzl\", \"old_lib\")\n\nold_lib(\n    name = \"p\",\n    custom = \"kept\",\n)\n",
+            ),
+        ],
+    );
+    let out = run(&specs, &Options { fix: true, ..options(&root) });
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("generate sees lib\n"), "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(root.join("p/BUILD.bazel")).unwrap(),
+        "load(\"@rules_lang//:defs.bzl\", \"lib\")\n\nlib(\n    name = \"p\",\n    srcs = [\"p.src\"],\n    custom = \"kept\",\n)\n"
+    );
+}
+
+const REPORT_DRIVER: &str = r#"load("@orion//orion.axl", "orion")
+
+def run(r: orion.Run) -> None:
+    r.on_start()
+    dirs = r.walk()
+    r.configure(dirs)
+    r.extract(dirs)
+    r.generate(dirs)
+    r.merge(dirs)
+    r.index(dirs)
+    r.on_resolve()
+    r.resolve(dirs)
+    rules = 0
+    for d in dirs:
+        f = r.build_file(d)
+        if f != None:
+            rules += len(f.rules)
+    r.report("info", "%d rules in %d directories, updated: %s" % (rules, len(dirs), ",".join([d.rel for d in dirs if d.update])))
+    r.emit(dirs)
+    r.on_finish()
+
+def broken(r: orion.Run) -> None:
+    r.walk()
+    fail("nope")
+"#;
+
+#[test]
+fn a_driver_of_its_own_composes_the_stages_and_adds_its_own() {
+    let (_dir, specs) = inline_language(REPORTER);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("p/x.src", ""), ("tools/driver.axl", REPORT_DRIVER)]);
+    let driver = |symbol: &str| Driver::File {
+        root: root.join("tools"),
+        file: PathBuf::from("driver.axl"),
+        symbol: symbol.into(),
+    };
+    let out = run(&specs, &Options { driver: driver("run"), ..options(&root) });
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.ends_with("lifecycle\norion: 1 rules in 3 directories, updated: p,tools,\nlifecycle\n"),
+        "{}",
+        out.stderr
+    );
+    assert!(root.join("p/BUILD.bazel").exists());
+    let broken = run(&specs, &Options { driver: driver("broken"), ..options(&root) });
+    assert_eq!(broken.exit_code, 1);
+    assert!(broken.stderr.contains("orion: the driver failed: "), "{}", broken.stderr);
+    assert!(broken.stderr.contains("nope"), "{}", broken.stderr);
 }

@@ -158,6 +158,7 @@ fn configure_and_resolve_read_the_host() {
                         loads: vec![LoadView {
                             name: "@x//:a.bzl".into(),
                             symbols: vec!["a".into(), "b".into()],
+                            index: 0,
                         }],
                         ..Default::default()
                     })),

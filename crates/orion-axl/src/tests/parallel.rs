@@ -198,7 +198,7 @@ fn parallel_generate_matches_a_serial_run() {
         4,
         "the boom directories fail"
     );
-    assert!(serial.iter().flatten().all(|o| o.prints.len() == 1));
+    assert!(serial.iter().flatten().all(|o| o.messages.len() == 1));
     for round in 0..3 {
         for threads in [2, 3, 4, 8, 16] {
             let parallel = run(&spec, &requests, threads);
@@ -261,7 +261,7 @@ fn callbacks_use_axl_value_types_and_the_standard_library() {
     )
     .unwrap();
     let s = |v: &str| AttrValue::String(v.into());
-    assert_eq!(out.prints, vec!["a/b 2"]);
+    assert_eq!(out.messages, vec![crate::Message::Print("a/b 2".into())]);
     assert_eq!(out.targets.len(), 2);
     let lib = &out.targets[0];
     assert_eq!((lib.kind.as_str(), lib.name.as_str()), ("x_library", "a_b"));

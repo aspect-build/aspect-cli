@@ -3,6 +3,8 @@ load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
 rust_library(
     name = "orion-axl",
     srcs = glob(["src/**/*.rs"]),
+    # The @orion// library is compiled in.
+    compile_data = glob(["axl/*.axl"]),
     visibility = [
         "//crates/axl-runtime:__pkg__",
         "//crates/orion-core:__pkg__",

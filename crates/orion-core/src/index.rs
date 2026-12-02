@@ -1,5 +1,4 @@
-//! The rule index and import resolution: Gazelle's `resolve.RuleIndex` and
-//! the default resolution chain for `orion.Import` placeholders.
+//! The rule index: Gazelle's `resolve.RuleIndex`, its storage and lookup.
 //!
 //! Rules enter the index as [`Record`]s: a generated rule with what it
 //! `provides`, or a rule its language's `imports` callback describes. Once
@@ -8,17 +7,13 @@
 //! that provide it; an embedded rule is reachable only through the rule that
 //! embeds it.
 //!
-//! The default chain resolves a placeholder with the directory's `resolve`
-//! and `resolve_regexp` overrides first, then the index, dropping
-//! self-imports. Offline index files, `find` and `fallback` callbacks and the
-//! language's `skip` predicate are part of the plan's chain but not of this
-//! one yet: an import none of the steps resolves is left out.
+//! Resolution policy is not here: the default chain is AXL, `resolution` of
+//! `@orion//resolve.axl`, and reaches the index through `ctx.find`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use orion_axl::values::ImportSpec;
 
-use crate::config::ResolveConfig;
 use crate::label::Label;
 
 /// A rule in the index.
@@ -134,36 +129,6 @@ impl RuleIndex {
     }
 }
 
-/// The labels import `imp` of language `imp_lang` resolves to from rule
-/// `from` of language `lang`, written relative to `from`'s package: an
-/// override, else the index's rules other than `from` itself. All of them
-/// when `multiple`, else the first.
-pub fn resolve_import(
-    index: &RuleIndex,
-    overrides: &ResolveConfig,
-    imp_lang: &str,
-    imp: &str,
-    lang: &str,
-    from: &Label,
-    multiple: bool,
-) -> Vec<String> {
-    let rel = |l: &Label| l.rel(&from.repo, &from.pkg).to_string();
-    if let Some(l) = overrides.find(imp_lang, imp, lang) {
-        return if from.same(&l) { Vec::new() } else { vec![rel(&l)] };
-    }
-    let spec = ImportSpec {
-        lang: imp_lang.to_owned(),
-        imp: imp.to_owned(),
-    };
-    let found: Vec<FindResult> = index
-        .find(&spec, lang)
-        .into_iter()
-        .filter(|r| !r.is_self_import(from))
-        .collect();
-    let n = if multiple { found.len() } else { found.len().min(1) };
-    found[..n].iter().map(|r| rel(&r.label)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,11 +162,9 @@ mod tests {
         let found = ix.find(&spec("x", "inner"), "x");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].label.to_string(), "//a:lib");
-        let from = Label::new("", "c", "c");
-        let none = ResolveConfig::default();
-        assert_eq!(resolve_import(&ix, &none, "x", "b", "x", &from, false), vec!["//b"]);
+        assert_eq!(ix.find(&spec("x", "b"), "x")[0].label.to_string(), "//b");
         let inside = Label::new("", "a", "inner");
-        assert!(resolve_import(&ix, &none, "x", "a", "x", &inside, false).is_empty());
+        assert!(ix.find(&spec("x", "a"), "x")[0].is_self_import(&inside));
         assert!(ix.find(&spec("x", "b"), "y").is_empty());
     }
 }

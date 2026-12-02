@@ -1,0 +1,114 @@
+"""The default resolution chain for `orion.Import` placeholders, one function per step over the core's index primitives. A language without a `resolve` callback gets `resolution.resolve_rule`; one with its own calls the steps it keeps, in its own order, with its own steps between them.
+
+Each step takes the `resolve` ctx and the placeholder and returns absolute labels, `[]` when the step resolves the import to nothing (the rule itself provides it), or None when the step does not know the import and the chain goes on."""
+
+load("@orion//orion.axl", "orion")
+load("@orion//paths.axl", "paths")
+
+def _skip(ctx: orion.RuleContext, imp: orion.Import) -> bool:
+    """Step 1: whether the language's `skip` callback says the import needs no label, as Go's standard library does."""
+    skip = ctx.language.skip
+    return skip != None and bool(skip(ctx, imp))
+
+def _override(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
+    """Step 2: the label a `resolve` or `resolve_regexp` directive gives the import."""
+    label = ctx.override(imp.lang, imp.imp)
+    if label == None:
+        return None
+    return [] if ctx.is_self(label) else [label]
+
+def _providers(found: list[orion.FindResult]) -> list[str] | None:
+    if not found:
+        return None
+    return [f.label for f in found if not f.self_import]
+
+def _index(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
+    """Step 3: the indexed rules of the language that provide the import, in index order, less the rule itself and rules embedding it."""
+    return _providers(ctx.find(imp.lang, imp.imp))
+
+def _offline(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
+    """Step 4: offline index files. Orion reads none yet, so this step never knows an import."""
+    return None
+
+def _finders(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
+    """Step 5: what the `find` callbacks of the languages enabled here report, in run order, less the rule itself."""
+    return _providers(ctx.finders(imp.lang, imp.imp))
+
+def _fallback(ctx: orion.RuleContext, imp: orion.Import) -> list[str] | None:
+    """Step 6: the language's `fallback` callback, which returns a label, a list of labels or None."""
+    fallback = ctx.language.fallback
+    if fallback == None:
+        return None
+    result = fallback(ctx, imp)
+    if result == None:
+        return None
+    if type(result) == "string":
+        return [result]
+    return list(result)
+
+def _unresolved(ctx: orion.RuleContext, imp: orion.Import, severity: str = "ignore") -> None:
+    """Step 7: reports an import nothing resolved, as `severity` ("ignore", "info", "warning" or "error"); an optional import is never reported."""
+    if imp.optional or severity == "ignore":
+        return
+    path = paths.join(ctx.rel, imp.src) if imp.src else None
+    ctx.report(severity, "%s: no rule provides import %r of language %s" % (ctx.label, imp.imp, imp.lang), path = path)
+
+_STEPS = [_override, _index, _offline, _finders, _fallback]
+
+def _resolve_import(ctx: orion.RuleContext, imp: orion.Import, unresolved: str = "ignore") -> list[str]:
+    """The labels the chain resolves `imp` to, written as in the rule's package: the first step that knows the import decides, and gives every label when `imp.multiple`, else at most its first."""
+    if _skip(ctx, imp):
+        return []
+    for step in _STEPS:
+        labels = step(ctx, imp)
+        if labels != None:
+            labels = labels if imp.multiple else labels[:1]
+            return [ctx.relative(l) for l in labels]
+    _unresolved(ctx, imp, unresolved)
+    return []
+
+def _has_import(value) -> bool:
+    if type(value) == "orion.Import":
+        return True
+    if type(value) in ["list", "tuple"]:
+        return any([_has_import(v) for v in value])
+    if type(value) == "dict":
+        return any([_has_import(v) for v in value.values()])
+    return False
+
+def _resolve_value(ctx: orion.RuleContext, value, unresolved: str = "ignore"):
+    """`value` with each placeholder replaced: inside a list by all its labels, elsewhere by the first, or None."""
+    if type(value) == "orion.Import":
+        labels = _resolve_import(ctx, value, unresolved)
+        return labels[0] if labels else None
+    if type(value) in ["list", "tuple"]:
+        out = []
+        for item in value:
+            if type(item) == "orion.Import":
+                out.extend(_resolve_import(ctx, item, unresolved))
+            else:
+                out.append(_resolve_value(ctx, item, unresolved))
+        return out
+    if type(value) == "dict":
+        return {k: _resolve_value(ctx, v, unresolved) for k, v in value.items()}
+    return value
+
+def _resolve_rule(ctx: orion.RuleContext, rule: orion.Rule, unresolved: str = "ignore") -> None:
+    """The default `resolve`: sets each attribute that holds a placeholder to its resolved value, which removes it when nothing is left."""
+    for key in rule.attrs:
+        value = rule.attr(key)
+        if _has_import(value):
+            rule.set_attr(key, _resolve_value(ctx, value, unresolved))
+
+resolution = namespace(
+    skip = _skip,
+    override = _override,
+    index = _index,
+    offline = _offline,
+    finders = _finders,
+    fallback = _fallback,
+    unresolved = _unresolved,
+    resolve_import = _resolve_import,
+    resolve_value = _resolve_value,
+    resolve_rule = _resolve_rule,
+)

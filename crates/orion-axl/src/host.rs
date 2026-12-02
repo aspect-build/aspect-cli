@@ -8,12 +8,16 @@
 //! | --- | --- | --- |
 //! | `ctx.apparent_name(module)` | all | the apparent name `MODULE.bazel` gives a module, or `""` |
 //! | `ctx.match(kind, name, attrs)` | `generate` | the rule of `ctx.build_file` a generated rule would merge into |
-//! | `ctx.override(lang, imp)` | `imports`, `resolve` | the label a `resolve` or `resolve_regexp` directive gives an import |
-//! | `ctx.find(lang, imp, provider = None)` | `resolve` | the indexed rules of the calling language, or of `provider`, that provide an import |
+//! | `ctx.override(lang, imp)` | `imports`, `resolve`, `find` | the label a `resolve` or `resolve_regexp` directive gives an import |
+//! | `ctx.find(lang, imp, provider = None)` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import |
+//! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
 //! | `ctx.map_kind(kind)` | `generate` | the kind a `map_kind` directive in effect maps a kind to |
-//! | `ctx.relative(label)` | `imports`, `resolve` | a label as written in the rule's package |
+//! | `ctx.relative(label)` | `imports`, `resolve`, `find` | a label as written in the rule's package |
 //! | `ctx.extract(key, path)` | all | the result of the language's extraction `key` on a repository file |
 //! | `ctx.has_file(path)` | all | whether the walk found a regular file |
+//!
+//! `ctx.finders` calls other languages' `find` callbacks itself (see
+//! [`crate::hooks`]) and asks the host only `is_self` of what they return.
 //!
 //! A method a host does not answer fails the callback with a message naming
 //! the callbacks that may call it.
@@ -68,6 +72,12 @@ pub trait Host: Send + Sync {
 
     fn relative(&self, _label: &str) -> Result<String, String> {
         Err("ctx.relative is available only in imports and resolve".to_owned())
+    }
+
+    /// Whether `label` names the rule being indexed or resolved, however
+    /// briefly it is written.
+    fn is_self(&self, _label: &str) -> Result<bool, String> {
+        Err("ctx.is_self is available only in imports and resolve".to_owned())
     }
 
     /// The result of the calling language's extraction `key` on the file

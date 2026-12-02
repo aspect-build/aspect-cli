@@ -137,6 +137,9 @@ pub struct Options {
     /// A cache passed to several runs serves them all, and one opened on a
     /// directory is saved there when a run that changed it ends.
     pub extract_cache: Option<Arc<orion_extract::Cache>>,
+    /// The AXL function that composes the run's stages; by default
+    /// `fix_update` of `@orion//driver.axl`.
+    pub driver: orion_axl::Driver,
 }
 
 impl Default for Options {
@@ -161,6 +164,7 @@ impl Default for Options {
             buildtools: starlark_cst::Buildtools::default(),
             flag_directives: Vec::new(),
             extract_cache: None,
+            driver: orion_axl::Driver::Default,
         }
     }
 }

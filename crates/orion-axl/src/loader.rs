@@ -7,6 +7,8 @@
 //! `std`, no tasks or traits. Its loads resolve to:
 //!
 //! - `@orion//orion.axl`, a module whose one export is the `orion` namespace;
+//! - the other `@orion//` files, Orion's AXL standard library
+//!   ([`crate::stdlib`]);
 //! - `./x.axl` and `../x.axl`, against the loading file;
 //! - `x/y.axl`, against the root of the extension's own module.
 //!
@@ -18,13 +20,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
-use starlark::PrintHandler;
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
 use starlark::eval::{Evaluator, FileLoader};
 use starlark::syntax::{AstModule, Dialect, DialectTypes};
 
 use crate::language::LanguageSpec;
+use crate::report::{Log, printed};
 
 /// The load path of the module that exports the `orion` namespace.
 pub const ORION_MODULE: &str = "@orion//orion.axl";
@@ -94,12 +97,18 @@ pub fn globals() -> Globals {
     .build()
 }
 
-/// The module `@orion//orion.axl` resolves to.
-fn orion_module() -> anyhow::Result<FrozenModule> {
-    let globals = GlobalsBuilder::new()
-        .with(crate::namespace::register)
-        .build();
-    FrozenModule::from_globals(&globals).map_err(|e| anyhow::anyhow!("{e:?}"))
+/// The module `@orion//orion.axl` resolves to, built once per process.
+pub(crate) fn orion_module() -> anyhow::Result<FrozenModule> {
+    static MODULE: OnceLock<Result<FrozenModule, String>> = OnceLock::new();
+    MODULE
+        .get_or_init(|| {
+            let globals = GlobalsBuilder::new()
+                .with(crate::namespace::register)
+                .build();
+            FrozenModule::from_globals(&globals).map_err(|e| format!("{e:?}"))
+        })
+        .clone()
+        .map_err(anyhow::Error::msg)
 }
 
 /// Evaluate every file `refs` names and return the languages they export, in
@@ -107,14 +116,7 @@ fn orion_module() -> anyhow::Result<FrozenModule> {
 /// file that does not load, an exported name that is missing or is not an
 /// `orion.language(...)`, and two languages with one name.
 pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
-    let loader = Loader {
-        dialect: dialect(),
-        globals: globals(),
-        orion: orion_module()?,
-        modules: RefCell::new(HashMap::new()),
-        stack: RefCell::new(Vec::new()),
-        prints: Prints::default(),
-    };
+    let loader = Loader::new();
     let mut languages: Vec<LoadedLanguage> = Vec::new();
     let mut names = BTreeSet::new();
     for r in refs {
@@ -148,41 +150,49 @@ pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
     }
     Ok(Extensions {
         languages,
-        prints: loader.prints.0.into_inner(),
+        prints: loader.prints(),
     })
 }
 
-/// Collects what `print()` writes, in order.
-#[derive(Default)]
-pub(crate) struct Prints(pub(crate) RefCell<Vec<String>>);
-
-impl Prints {
-    /// What was printed since the last take.
-    pub(crate) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.borrow_mut())
-    }
-}
-
-impl PrintHandler for Prints {
-    fn println(&self, text: &str) -> starlark::Result<()> {
-        self.0.borrow_mut().push(text.to_owned());
-        Ok(())
-    }
-}
-
-struct Loader {
+/// Evaluates the files of extension modules, each once.
+pub(crate) struct Loader {
     dialect: Dialect,
     globals: Globals,
-    orion: FrozenModule,
     /// Every file evaluated so far, by absolute path.
     modules: RefCell<HashMap<PathBuf, FrozenModule>>,
     /// The module root and path of each file being evaluated, innermost last.
     stack: RefCell<Vec<(PathBuf, PathBuf)>>,
-    prints: Prints,
+    prints: Log,
+}
+
+/// Where a load path leads.
+enum Target {
+    /// `@orion//orion.axl`.
+    Orion,
+    /// A file of the standard library, by index.
+    Library(usize),
+    /// A file of an extension module: its root and the file.
+    File(PathBuf, PathBuf),
 }
 
 impl Loader {
-    fn eval(&self, root: &Path, path: &Path) -> anyhow::Result<FrozenModule> {
+    pub(crate) fn new() -> Loader {
+        Loader {
+            dialect: dialect(),
+            globals: globals(),
+            modules: RefCell::new(HashMap::new()),
+            stack: RefCell::new(Vec::new()),
+            prints: Log::default(),
+        }
+    }
+
+    /// What the module-level code of the files evaluated so far printed.
+    pub(crate) fn prints(&self) -> Vec<String> {
+        printed(&self.prints.take())
+    }
+
+    /// The frozen module of `path`, a file of the module rooted at `root`.
+    pub(crate) fn eval(&self, root: &Path, path: &Path) -> anyhow::Result<FrozenModule> {
         if let Some(module) = self.modules.borrow().get(path) {
             return Ok(module.clone());
         }
@@ -220,14 +230,17 @@ impl Loader {
         Ok(module)
     }
 
-    fn resolve(&self, load: &str) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+    fn resolve(&self, load: &str) -> anyhow::Result<Target> {
         if load == ORION_MODULE {
-            return Ok(None);
+            return Ok(Target::Orion);
+        }
+        if let Some(i) = crate::stdlib::find(load) {
+            return Ok(Target::Library(i));
         }
         if load.starts_with('@') {
             anyhow::bail!(
-                "an Orion extension may load only {ORION_MODULE} and files of its own module, \
-                 not {load:?}"
+                "an Orion extension may load only {ORION_MODULE}, Orion's library under @orion// \
+                 and files of its own module, not {load:?}"
             );
         }
         if !load.ends_with(".axl") {
@@ -246,21 +259,23 @@ impl Loader {
         } else {
             PathBuf::from(load)
         };
-        Ok(Some((root.clone(), confine(root, &rel)?)))
+        Ok(Target::File(root.clone(), confine(root, &rel)?))
     }
 }
 
 impl FileLoader for Loader {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
-        match self.resolve(path).map_err(starlark::Error::new_other)? {
-            None => Ok(self.orion.clone()),
-            Some((root, file)) => self.eval(&root, &file).map_err(starlark::Error::new_other),
-        }
+        let module = match self.resolve(path).map_err(starlark::Error::new_other)? {
+            Target::Orion => orion_module(),
+            Target::Library(i) => crate::stdlib::module(i),
+            Target::File(root, file) => self.eval(&root, &file),
+        };
+        module.map_err(starlark::Error::new_other)
     }
 }
 
 /// `rel` joined onto `root`, refusing a path that leaves `root` or is absolute.
-fn confine(root: &Path, rel: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn confine(root: &Path, rel: &Path) -> anyhow::Result<PathBuf> {
     let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
     for component in rel.components() {
         match component {

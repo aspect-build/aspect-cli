@@ -11,22 +11,31 @@
 //!   into [`LanguageSpec`]s.
 //! - [`generate`] calls a `generate` callback on a per-thread [`Worker`], with
 //!   a ctx built from Rust input, and returns what it emitted as Rust values;
-//!   [`hooks`] does the same for `configure`, `imports` and `resolve`.
-//! - [`view`] holds the read-only views of BUILD files and rules callbacks
-//!   get, and the conversion between plain values and Starlark values.
+//!   [`hooks`] does the same for every other callback.
+//! - [`view`] holds the views of BUILD files and rules callbacks get, the
+//!   edits `fix` and `resolve` make, and the conversion between plain values
+//!   and Starlark values.
+//! - [`report`] collects what callbacks print and report.
 //! - [`host`] is how a callback asks the core questions about the whole run.
+//! - [`stdlib`] is Orion's AXL standard library under `@orion//`: path,
+//!   label and naming helpers, the default resolution chain and the driver.
+//! - [`driver`] runs a driver, the AXL function that composes the core's
+//!   stages ([`driver::Pipeline`]) into a run.
 //! - [`api`] holds the extension API version and the `api` check.
 //!
 //! This crate depends on starlark-rust, starlark-cst and orion-extract only,
 //! so it builds and tests without the task runtime.
 
 pub mod api;
+pub mod driver;
 pub mod generate;
 pub mod hooks;
 pub mod host;
 pub mod language;
 pub mod loader;
 pub mod namespace;
+pub mod report;
+pub mod stdlib;
 pub mod values;
 pub mod view;
 
@@ -34,9 +43,14 @@ pub use generate::{
     AttrValue, CallbackError, ExistingEdit, Extracted, Files, GenerateOutput, GenerateRequest, Target, Worker,
     generate, with_worker,
 };
-pub use hooks::{ConfigureOutput, ConfigureRequest, ImportsOutput, ResolveOutput, RuleRequest};
+pub use driver::{DirInfo, Driver, Pipeline};
+pub use hooks::{
+    ConfigureOutput, ConfigureRequest, Finder, FixOutput, FixRequest, ImportsOutput, LifecycleOutput,
+    LifecycleRequest, ResolveOutput, RuleRequest,
+};
 pub use host::{Found, Host, HostRef, NoHost};
-pub use view::{BuildFileView, ExprValue, LoadView, RuleView};
+pub use report::{Message, Severity};
+pub use view::{BuildFileView, ExprValue, FileEdit, LoadView, RuleView};
 pub use language::{Callback, Hook, LanguageSpec};
 pub use loader::{ExtensionRef, Extensions, LoadedLanguage, load};
 
