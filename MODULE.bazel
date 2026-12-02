@@ -81,13 +81,13 @@ crate.annotation(
     patch_args = ["-p1"],
     patches = ["//patches:starlark+0.14.2.patch"],
 )
+
 # The parser generator the build script of //crates/tree-sitter-typescript-orion
 # runs, optimized in every compilation mode: it generates both grammars.
 crate.annotation(
     crate = "tree-sitter-generate",
     rustc_flags = ["-Copt-level=3"],
 )
-
 crate.annotation(
     crate = "witx",
     patch_args = ["-p1"],
