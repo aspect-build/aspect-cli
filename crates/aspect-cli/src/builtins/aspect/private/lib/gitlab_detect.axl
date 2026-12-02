@@ -139,9 +139,9 @@ def detect_gitlab_mr_base_sha(std):
     GitLab sets this variable to the merge-base from which the source
     branch diverged from the target — the authoritative diff base for
     the MR. Lets `detect_changed_files` skip `git merge-base HEAD
-    origin/<base>` resolution entirely on MR builds (which is how the
-    default `GIT_DEPTH=20` GitLab clone, missing `origin/<base>`,
-    used to slide into `--scope=all`).
+    origin/<base>` resolution entirely on MR builds, so the default
+    `GIT_DEPTH=20` GitLab clone, missing `origin/<base>`, still gets a
+    change set.
 
     Pipeline event-type interaction: on `merged_result` / `merge_train`
     pipelines HEAD is a synthesized merge commit containing

@@ -1315,8 +1315,10 @@ lint = task(
                 "window (broader; rendered details list these but per-line " +
                 "surfaces can't show them). 'hard': fails on any error and " +
                 "on linter-process failure. 'soft': surfaces diagnostics " +
-                "without ever failing. `--linter-strategy` overrides " +
-                "this per linter."
+                "without ever failing. 'hold-the-line' and " +
+                "'hold-the-file' need the changed files: when they can't " +
+                "be determined, the task fails before the build. " +
+                "`--linter-strategy` overrides this per linter."
             ),
         ),
         "linter_strategies": args.string_list(

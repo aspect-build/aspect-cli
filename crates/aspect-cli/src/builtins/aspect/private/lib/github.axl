@@ -1594,7 +1594,8 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
 
     On total failure returns `{files: None, unscoped: True, source: <reason>}`
     rather than raising; each caller decides what that means (format fails,
-    lint shows every finding, gazelle updates the whole repository).
+    lint fails unless every strategy in effect keeps every finding, gazelle
+    updates the whole repository).
 
     Returns:
       {
@@ -1666,7 +1667,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
         return local
 
     # (6) PR Files API — only when steps 1-5 failed AND a PR context is
-    # detectable; otherwise degrade to `--scope=all`.
+    # detectable.
     pr, _ = detect_github_pr(ctx.std)
     if pr:
         auth_reason = {}
@@ -1768,7 +1769,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 result.get("error", "unknown"),
             ))
 
-    # (6) Unscoped degradation — every path exhausted.
+    # Every path exhausted: no change set.
     return {
         "files": None,
         "skipped": [],
@@ -1800,7 +1801,7 @@ def changed_files_listing_lines(detect_result: dict, color: bool) -> list:
 
     Handles both `detect_changed_files` shapes (line_level=True dicts with
     counts; False bare filenames, no brackets). When `unscoped`, only the
-    source line (the caller emits the degraded-mode WARNING).
+    source line (the caller says what it does without a change set).
 
     Paths print `unlinked`: the list can run to hundreds of rows of data to
     read, and a link on every row (its URL written beside it in
