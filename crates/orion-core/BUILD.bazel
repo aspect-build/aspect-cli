@@ -23,6 +23,7 @@ rust_test(
     compile_data = [
         "//orion/extensions/bzl:files",
         "//orion/extensions/proto:files",
+        "//orion/extensions/python:files",
         "//orion/extensions/visibility:files",
         "//orion/parity/languages:files",
     ],

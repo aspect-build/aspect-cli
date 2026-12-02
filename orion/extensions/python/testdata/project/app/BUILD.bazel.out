@@ -1,0 +1,23 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+# gazelle:python_generation_mode project
+
+py_library(
+    name = "app",
+    srcs = [
+        "__init__.py",
+        "sub/x.py",
+    ],
+    pyi_deps = ["@pip//types_pyyaml"],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//lib",
+        "@pip//pyyaml",
+    ],
+)
+
+py_test(
+    name = "app_test",
+    srcs = ["sub/x_test.py"],
+    deps = [":app"],
+)
