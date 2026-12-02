@@ -230,6 +230,21 @@ impl<'v> values::StarlarkValue<'v> for Filesystem {
 
 starlark_simple_value!(Filesystem);
 
+/// Set `path`'s modification time to now, for `fs.touch`. It is opened
+/// non-blocking, or a FIFO would wait for a writer.
+fn touch(path: &str) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options
+        .open(path)?
+        .set_modified(std::time::SystemTime::now())
+}
+
 /// `result` with its I/O error raised as `std.io.Error`.
 fn io<T>(result: std::io::Result<T>) -> anyhow::Result<T> {
     result.map_err(|err| IoError::from(err).into())
@@ -826,8 +841,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] path: values::StringValue,
     ) -> anyhow::Result<NoneType> {
-        let file = io(fs::File::open(path.as_str()))?;
-        io(file.set_modified(std::time::SystemTime::now()))?;
+        io(touch(path.as_str()))?;
         Ok(NoneType)
     }
 
@@ -1444,6 +1458,37 @@ Test = task(implementation = _impl)
         .run_task(0)
         .expect("run_task");
         assert_eq!(exit, Some(0));
+    }
+
+    /// `touch` marks a FIFO used without waiting for a writer to open it.
+    #[cfg(unix)]
+    #[test]
+    fn touch_does_not_wait_on_a_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits(0o644).unwrap()).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        let then = nix::sys::time::TimeVal::from(libc::timeval {
+            tv_sec: old.duration_since(UNIX_EPOCH).unwrap().as_secs() as libc::time_t,
+            tv_usec: 0,
+        });
+        nix::sys::stat::utimes(&fifo, &then, &then).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let path = fifo.to_str().unwrap().to_string();
+        std::thread::spawn(move || done.send(touch(&path)).unwrap());
+        let touched = result.recv_timeout(Duration::from_secs(10));
+        if touched.is_err() {
+            // Let the stuck open return, so the thread ends.
+            fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        }
+        touched
+            .expect("touch waited for a writer")
+            .expect("touch failed");
+        let modified = fs::metadata(&fifo).unwrap().modified().unwrap();
+        assert!(
+            modified > old + Duration::from_secs(24 * 3600),
+            "not touched"
+        );
     }
 
     /// `dev` and `ino` name one file under each of its names (a hard link),
