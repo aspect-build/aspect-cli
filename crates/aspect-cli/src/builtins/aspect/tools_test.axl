@@ -45,6 +45,19 @@ def _test_parse_reads_each_kind(ctx):
     _eq("sha256 lower-cased", ruff.sha256, "a" * 64)
     _eq("platforms", [(b.os, b.cpu) for b in lock["shfmt"]], [("linux", "x86_64"), ("macos", "arm64")])
     _eq("a plain file has no file", lock["shfmt"][0].file, None)
+    _eq("no type, the URL says", ruff.format, None)
+
+def _test_parse_reads_an_archive_type(ctx):
+    """An archive's `type` is its format; a plain file has none."""
+    typed = _bin(kind = "archive", url = "https://e/download", file = "t")
+    typed["type"] = "tar.gz"
+    plain = _bin()
+    plain["type"] = "zip"
+    lock = testonly_parse({"a": {"binaries": [typed]}, "f": {"binaries": [plain]}}, "x.json")
+    _eq("archive type", lock["a"][0].format, "tar.gz")
+    _eq("a plain file ignores it", lock["f"][0].format, None)
+    typed["type"] = 3
+    _refused("type not a string", {"a": {"binaries": [typed]}}, "not a string")
 
 def _test_parse_refuses_a_malformed_lock(ctx):
     _refused("not an object", [], "not a lockfile object")
@@ -183,6 +196,7 @@ def _test_a_cached_tool_needs_no_download(ctx):
 
 _UNIT_TESTS = [
     _test_parse_reads_each_kind,
+    _test_parse_reads_an_archive_type,
     _test_parse_refuses_a_malformed_lock,
     _test_a_repo_pin_replaces_the_whole_tool,
     _test_host_names_follow_multitool,

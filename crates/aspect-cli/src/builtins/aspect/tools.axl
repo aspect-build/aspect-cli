@@ -2,7 +2,9 @@
 
 Pins are rules_multitool lockfile entries: per tool, a `binaries` list with one
 entry per platform, `{"kind": "file" | "archive", "url", "sha256", "os", "cpu"}`
-plus, for an archive, `"file"`, the executable's path inside it. The CLI ships
+plus, for an archive, `"file"`, the executable's path inside it, and optionally
+`"type"`, its format (`"tar.gz"`, `"zip"`, ...) when the URL's name does not
+end in one. The CLI ships
 pins (`private/lib/tools_lock.axl`); a repository's `.aspect/tools.lock.json`,
 in the same format, replaces them tool by tool.
 
@@ -17,7 +19,8 @@ ctx.std.process.command(t.path("shellcheck")).args(["--version"]).spawn().wait()
 its sha256, unpacks an archive, and moves the result into
 `<aspect_cache_dir>/tools/<sha256>/` in one rename, so a run that is
 interrupted, or that races another, never leaves a half-made entry; the loser
-of a race uses the winner's. A plain file is saved as the tool's name. Each
+of a race uses the winner's. An entry that lacks its executable is damaged and
+is made again. A plain file is saved as the tool's name. Each
 run that uses an entry touches it, and `aspect gc` removes entries unused for
 its `--download-cache-max-idle-days`. `digest(name)` is the pinned sha256, for
 a cache key, and downloads nothing.
@@ -36,6 +39,9 @@ _Binary = record(
     cpu = field(str),
     # The executable's path inside an archive; None for a plain file.
     file = field(str | None, default = None),
+    # An archive's format, the lockfile's `type`, for `std.archive.extract`;
+    # None to read it from the URL.
+    format = field(str | None, default = None),
 )
 
 # A tool that cannot be resolved: not pinned, no binary for the host, a bad
@@ -73,6 +79,9 @@ def _binary(b, where: str) -> _Binary:
             fail(ToolError("%s: archive %s names no file" % (where, b["url"])))
         if file.startswith("/") or ".." in file.split("/"):
             fail(ToolError("%s: file %r is not a path inside the archive" % (where, file)))
+    format = b.get("type") if b["kind"] == "archive" else None
+    if format != None and type(format) != "string":
+        fail(ToolError("%s: archive %s has a type %r that is not a string" % (where, b["url"], format)))
     return _Binary(
         kind = _BinaryKind(b["kind"]),
         url = b["url"],
@@ -80,6 +89,7 @@ def _binary(b, where: str) -> _Binary:
         os = b["os"],
         cpu = b["cpu"],
         file = file if b["kind"] == "archive" else None,
+        format = format,
     )
 
 def _parse(lock, source: str) -> dict:
@@ -159,7 +169,7 @@ def _fill(ctx: TaskContext, staging: str, name: str, binary: _Binary) -> str:
     if err:
         fail(ToolError("could not download %s from %s: %s" % (name, binary.url, err.message), cause = err))
     if binary.kind == _BinaryKind("archive"):
-        err, _ = catch(ctx.std.archive.extract, archive = download, output = entry, types = [std.io.Error])
+        err, _ = catch(ctx.std.archive.extract, archive = download, output = entry, format = binary.format, types = [std.io.Error])
         if err:
             fail(ToolError("could not unpack %s from %s: %s" % (name, binary.url, err.message), cause = err))
         err, meta = catch(ctx.std.fs.metadata, exe, types = [std.io.Error])
@@ -169,14 +179,31 @@ def _fill(ctx: TaskContext, staging: str, name: str, binary: _Binary) -> str:
             ctx.std.fs.set_permissions(exe, 0o755)
     return exe[len(entry) + 1:]
 
+def _place(ctx: TaskContext, staging: str, entry: str, exe: str, rel: str, binary: _Binary):
+    """Rename the entry `_fill` built in `staging` to `entry`, whose
+    executable is `exe` (`rel` inside it); None, or the `std.io.Error`.
+
+    A rename that fails because another run put the entry there first uses
+    theirs. When theirs lacks `exe`, a plain file's (one pinned under another
+    tool's name) gets the file alone moved in, and an archive's, which holds
+    every file of the archive, is damaged and is replaced whole."""
+    built = staging + "/entry"
+    taken, _ = catch(ctx.std.fs.rename, built, entry, types = [std.io.Error])
+    if not taken or ctx.std.fs.exists(exe):
+        return None
+    if binary.kind == _BinaryKind("file"):
+        err, _ = catch(ctx.std.fs.rename, built + "/" + rel, exe, types = [std.io.Error])
+        return err
+    catch(ctx.std.fs.rename, entry, staging + "/damaged", types = [std.io.Error])
+    err, _ = catch(ctx.std.fs.rename, built, entry, types = [std.io.Error])
+    return err
+
 def _install(ctx: TaskContext, cache_dir: str, name: str, binary: _Binary) -> str:
     """The executable of tool `name`'s `binary`, from its cache entry under
     `cache_dir`, made first when missing; the entry is touched for `aspect gc`.
 
-    The entry is built in a staging folder beside it and renamed into place.
-    A rename that fails because another run put the entry there first uses
-    theirs; when their entry lacks this executable (a plain file pinned under
-    another tool's name), the file alone is moved in."""
+    The entry is built in a staging folder beside it and renamed into place
+    (`_place`)."""
     entry = _entry_dir(cache_dir, binary.sha256)
     exe = _executable(entry, name, binary)
     if not ctx.std.fs.exists(exe):
@@ -185,9 +212,9 @@ def _install(ctx: TaskContext, cache_dir: str, name: str, binary: _Binary) -> st
         staging = ctx.std.fs.mkdtemp(prefix = ".tmp-", parent = root)
         err, rel = catch(_fill, ctx, staging, name, binary)
         if not err:
-            taken, _ = catch(ctx.std.fs.rename, staging + "/entry", entry, types = [std.io.Error])
-            if taken and not ctx.std.fs.exists(exe):
-                err, _ = catch(ctx.std.fs.rename, staging + "/entry/" + rel, exe, types = [std.io.Error])
+            err = _place(ctx, staging, entry, exe, rel, binary)
+            if err:
+                err = ToolError("could not cache %s in %s: %s" % (name, entry, err.message), cause = err)
         catch(ctx.std.fs.remove_dir_all, staging, types = [std.io.Error])
         if err:
             fail(err)

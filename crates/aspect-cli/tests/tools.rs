@@ -1,7 +1,10 @@
 //! `@aspect//tools.axl` against a real CLI and a local HTTP server: a tool
 //! pinned in the repository's `.aspect/tools.lock.json` is downloaded,
 //! checked, unpacked and run; a second run is served from the cache without a
-//! request; a wrong sha256 fails, naming the tool, and leaves nothing cached.
+//! request; a wrong sha256 fails, naming the tool, and leaves nothing cached;
+//! an archive's lockfile `type` stands in for a URL without an extension; a
+//! cache entry missing its executable is made again; and runs racing on an
+//! empty cache all succeed and leave one entry per tool.
 
 mod common;
 
@@ -259,4 +262,101 @@ fn a_wrong_sha256_fails_and_caches_nothing() {
         vec![archive_sha],
         "only the good tool is cached, and no staging is left"
     );
+}
+
+/// An archive served under a name with no extension unpacks by the lockfile's
+/// `type`.
+#[test]
+fn an_archive_type_stands_in_for_the_url_extension() {
+    let archive = archive();
+    let (archive_sha, plain_sha) = (sha256(&archive), sha256(PLAIN));
+    let (base, _seen) = serve(vec![("/download", archive), ("/plain", PLAIN.to_vec())]);
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&lockfile(&base, &archive_sha, &plain_sha)).unwrap();
+    let binary = &mut lock["mytool"]["binaries"][0];
+    binary["url"] = format!("{base}/download").into();
+    binary["type"] = "tar.gz".into();
+    let ws = Workspace::new(&lock.to_string());
+
+    let out = ws.run();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "archived ok hi\nplain ok hi\n"
+    );
+}
+
+/// An archive's entry that lost its executable (a removal cut short) is
+/// downloaded and replaced whole, not left failing every run.
+#[test]
+fn a_damaged_cache_entry_is_made_again() {
+    let archive = archive();
+    let (archive_sha, plain_sha) = (sha256(&archive), sha256(PLAIN));
+    let (base, seen) = serve(vec![
+        ("/mytool-1.0.tar.gz", archive),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    let ws = Workspace::new(&lockfile(&base, &archive_sha, &plain_sha));
+    let first = ws.run();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    let entry = ws.cache().join("tools").join(&archive_sha);
+    std::fs::remove_dir_all(entry.join("mytool-1.0/bin")).unwrap();
+    std::fs::write(entry.join("mytool-1.0/partial"), "").unwrap();
+    let second = ws.run();
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&second.stdout),
+        "archived ok hi\nplain ok hi\n"
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        3,
+        "the archive alone is fetched again"
+    );
+    assert!(
+        !entry.join("mytool-1.0/partial").exists(),
+        "the damaged entry was kept"
+    );
+    assert_eq!(
+        entries(&ws.cache().join("tools")).len(),
+        2,
+        "no staging is left"
+    );
+}
+
+/// Runs racing to fill an empty cache all succeed, and leave one entry per
+/// sha256 and no staging folder, whichever rename wins.
+#[test]
+fn racing_runs_share_one_entry() {
+    let archive = archive();
+    let (archive_sha, plain_sha) = (sha256(&archive), sha256(PLAIN));
+    let (base, _seen) = serve(vec![
+        ("/mytool-1.0.tar.gz", archive),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    let ws = Workspace::new(&lockfile(&base, &archive_sha, &plain_sha));
+    let outputs: Vec<Output> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4).map(|_| scope.spawn(|| ws.run())).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for out in &outputs {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "archived ok hi\nplain ok hi\n",
+            "{stderr}"
+        );
+    }
+    let mut want = vec![archive_sha, plain_sha];
+    want.sort();
+    assert_eq!(entries(&ws.cache().join("tools")), want);
 }
