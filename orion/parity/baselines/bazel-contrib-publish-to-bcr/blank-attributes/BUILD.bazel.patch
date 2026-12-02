@@ -1,0 +1,13 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -16,9 +16,7 @@
+ 
+ ts_project(
+     name = "root",
+-    srcs = [
+-        "jest.setup.ts",
+-    ],
++    srcs = ["jest.setup.ts"],
+     allow_js = True,
+     source_map = True,
+     tsconfig = ":tsconfig",

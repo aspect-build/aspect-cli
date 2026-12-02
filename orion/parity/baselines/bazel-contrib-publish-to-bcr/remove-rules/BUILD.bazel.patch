@@ -1,0 +1,61 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -12,33 +12,6 @@
+     visibility = ["//:__subpackages__"],
+ )
+ 
+-npm_link_all_packages(name = "node_modules")
+-
+-ts_project(
+-    name = "root",
+-    srcs = [
+-        "jest.setup.ts",
+-    ],
+-    allow_js = True,
+-    source_map = True,
+-    tsconfig = ":tsconfig",
+-    visibility = ["//src:__subpackages__"],
+-    deps = [
+-        ":node_modules/@jest/globals",
+-        ":node_modules/jest-extended",
+-        "//:node_modules/@types/jest",  # keep
+-    ],
+-)
+-
+-ts_config(
+-    name = "tsconfig",
+-    src = "tsconfig.json",
+-    visibility = [
+-        "//e2e:__subpackages__",
+-        "//src:__subpackages__",
+-    ],
+-)
+-
+ js_library(
+     name = "package_json",
+     srcs = ["package.json"],
+@@ -99,4 +72,24 @@
+         "//:node_modules/globals",
+         "//:node_modules/typescript-eslint",
+     ],
++)
++
++npm_link_all_packages(name = "node_modules")
++
++ts_project(
++    name = "root",
++    srcs = ["jest.setup.ts"],
++    allow_js = True,
++    source_map = True,
++    tsconfig = ":tsconfig",
++    deps = [
++        ":node_modules/@jest/globals",
++        ":node_modules/jest-extended",
++    ],
++)
++
++ts_config(
++    name = "tsconfig",
++    src = "tsconfig.json",
++    visibility = [":__subpackages__"],
+ )

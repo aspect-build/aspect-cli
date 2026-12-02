@@ -1,0 +1,15 @@
+--- a/src/infrastructure/xzdec/BUILD.bazel
++++ b/src/infrastructure/xzdec/BUILD.bazel
+@@ -35,12 +35,7 @@
+     name = "xzdec",
+     srcs = ["xzdec.ts"],
+     allow_js = True,
+-    data = [":xzdec_wasm_gz"],
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//src:__pkg__",
+-        "//src/domain:__subpackages__",
+-    ],
+     deps = ["//:node_modules/@types/node"],
+ )
