@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
-use super::credential_store::CredentialStore;
+use super::credential_store::{CredentialStore, NeedsApproval};
 use crate::eval::TaskExit;
 
 /// A deployment the CLI can authenticate against: the built-in Aspect
@@ -1899,12 +1899,23 @@ fn load_profile_credentials(profile: &str) -> anyhow::Result<ProfileCredentials>
     Ok(load_all_credentials()?.remove(profile).unwrap_or_default())
 }
 
-/// Read one deployment's credential from `profile`.
+/// Read one deployment's credential from `profile`. A Keychain that needs a
+/// dialog no one can answer ([`NeedsApproval`]) reads as none, with a warning
+/// once per process: a read for a task's endpoints or Bazel's credential helper
+/// goes on logged out rather than failing the task. Writes still fail on it.
 fn load_credential(profile: &str, deployment: &str) -> anyhow::Result<Option<CredentialsEntry>> {
-    Ok(load_all_credentials()?
-        .get(profile)
-        .and_then(|p| p.get(deployment))
-        .cloned())
+    let all = match load_all_credentials() {
+        Ok(all) => all,
+        Err(e) if e.downcast_ref::<NeedsApproval>().is_some() => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"))
+            });
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(all.get(profile).and_then(|p| p.get(deployment)).cloned())
 }
 
 /// Put `entry` at `(profile, deployment)`, leaving every other profile and every
@@ -2760,9 +2771,15 @@ fn build_authorize_url(
     url
 }
 
-fn is_remote_session(get: impl Fn(&str) -> Option<String>) -> bool {
+/// Whether the CLI runs in an SSH session: one of SSH's variables is set to a
+/// non-empty value, where `get` reads one.
+pub(crate) fn ssh_session(get: impl Fn(&str) -> Option<String>) -> bool {
     let set = |key: &str| get(key).is_some_and(|value| !value.is_empty());
-    if !(set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY")) {
+    set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY")
+}
+
+fn is_remote_session(get: impl Fn(&str) -> Option<String>) -> bool {
+    if !ssh_session(&get) {
         return false;
     }
     let forwarded_display = get("DISPLAY").is_some_and(|display| {

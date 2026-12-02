@@ -23,8 +23,9 @@ pub fn on_recognized_ci() -> bool {
 }
 
 /// Pure core of [`on_recognized_ci`], parameterized over the env lookup so it
-/// can be tested without mutating the process-global environment.
-fn is_ci_from(present: impl Fn(&str) -> bool) -> bool {
+/// can be tested without mutating the process-global environment, and asked
+/// over another lookup (the credential store's).
+pub(crate) fn is_ci_from(present: impl Fn(&str) -> bool) -> bool {
     CI_MARKERS.iter().any(|var| present(var))
 }
 

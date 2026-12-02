@@ -210,12 +210,10 @@ fn parse_stored_map<T: DeserializeOwned>(raw: &str) -> HashMap<String, T> {
 
 fn keyring_load_all<T: DeserializeOwned>() -> anyhow::Result<HashMap<String, T>> {
     let entry = keyring_entry()?;
-    match entry.get_password() {
+    match keychain_access(|| entry.get_password()) {
         Ok(raw) => Ok(parse_stored_map(&raw)),
         Err(keyring::Error::NoEntry) => Ok(HashMap::new()),
-        Err(e) => Err(anyhow::anyhow!(
-            "failed to read credentials from keyring: {e}"
-        )),
+        Err(e) => Err(access_error("failed to read credentials from keyring", e)),
     }
 }
 
@@ -224,18 +222,130 @@ fn keyring_save_all<T: Serialize>(map: &HashMap<String, T>) -> anyhow::Result<()
     if map.is_empty() {
         // `logout --all`: remove the entry entirely (a NoEntry on next load is
         // simply "no credentials").
-        return match entry.delete_credential() {
+        return match keychain_access(|| entry.delete_credential()) {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(anyhow::anyhow!(
-                "failed to clear credentials from keyring: {e}"
-            )),
+            Err(e) => Err(access_error("failed to clear credentials from keyring", e)),
         };
     }
     let json = serde_json::to_string(map)
         .map_err(|e| anyhow::anyhow!("failed to serialize credentials: {e}"))?;
-    entry
-        .set_password(&json)
-        .map_err(|e| anyhow::anyhow!("failed to write credentials to keyring: {e}"))
+    keychain_access(|| entry.set_password(&json))
+        .map_err(|e| access_error("failed to write credentials to keyring", e))
+}
+
+/// Why no one can answer a macOS Keychain dialog, or `None` when someone may:
+/// a CI job, an SSH session (the dialog opens on the Mac's own screen, not the
+/// remote user's), or a coding agent running the CLI. `var` reads one
+/// environment variable.
+fn unattended_from(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    if crate::ci::is_ci_from(|name| var(name).is_some()) {
+        Some("a CI job")
+    } else if super::auth::ssh_session(&var) {
+        Some("an SSH session")
+    } else if crate::agent::detected(|name| var(name).map(Into::into)) {
+        Some("a coding agent")
+    } else {
+        None
+    }
+}
+
+/// [`unattended_from`] over the process environment.
+fn unattended() -> Option<&'static str> {
+    unattended_from(|name| std::env::var(name).ok())
+}
+
+/// A Keychain access that needed a dialog answered (access for this binary,
+/// which macOS asks for again after every rebuild of a development build, or
+/// the keychain unlocked) where no one can answer one ([`unattended`]).
+#[derive(Debug)]
+pub(crate) struct NeedsApproval {
+    /// What runs the CLI, from [`unattended`].
+    why: &'static str,
+}
+
+impl std::fmt::Display for NeedsApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the macOS Keychain asks before handing Aspect's credentials to this binary, \
+             and no one can answer its dialog in {}: run an aspect command once in a \
+             terminal on this Mac and choose Always Allow, or set {CREDENTIALS_FILE_ENV} \
+             to keep credentials in a file",
+            self.why
+        )
+    }
+}
+
+impl std::error::Error for NeedsApproval {}
+
+/// A failed keyring access as an error: [`NeedsApproval`] where macOS would
+/// have needed a dialog no one can answer, else `what` and the access's own.
+fn access_error(what: &str, e: keyring::Error) -> anyhow::Error {
+    match unattended().filter(|_| interaction_refused(&e)) {
+        Some(why) => NeedsApproval { why }.into(),
+        None => anyhow::anyhow!("{what}: {e}"),
+    }
+}
+
+/// How long a Keychain access waits on a dialog before the CLI says so.
+#[cfg(target_os = "macos")]
+const DIALOG_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Run one Keychain access. Where no one can answer a dialog ([`unattended`]),
+/// macOS is told to show none, so an access one would gate fails at once
+/// ([`interaction_refused`]) instead of waiting on a window nobody sees.
+/// Elsewhere the dialog shows as before, and an access still waiting after
+/// [`DIALOG_NOTICE_AFTER`] says what it waits on.
+#[cfg(target_os = "macos")]
+fn keychain_access<T>(access: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
+    use security_framework::os::macos::keychain::SecKeychain;
+    if unattended().is_some() {
+        // Restores interaction as it drops. Should turning it off fail, the
+        // access runs as it always has.
+        let _no_dialog = SecKeychain::disable_user_interaction().ok();
+        return access();
+    }
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    let notice = std::thread::spawn(move || {
+        if waiting.recv_timeout(DIALOG_NOTICE_AFTER)
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            crate::diag::info(&format!(
+                "waiting for the macOS Keychain to let this binary read Aspect's credentials: \
+                 answer its dialog, or set {CREDENTIALS_FILE_ENV} to keep credentials in a file"
+            ));
+        }
+    });
+    let result = access();
+    drop(done);
+    let _ = notice.join();
+    result
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_access<T>(access: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
+    access()
+}
+
+/// Whether `e` is how macOS refuses an access that needed a dialog while
+/// [`keychain_access`] had turned dialogs off: `errSecInteractionNotAllowed`
+/// for a locked keychain, `errSecAuthFailed` for an item whose access list
+/// does not name this binary (seen on macOS 26). Only asked where the CLI
+/// turned dialogs off ([`access_error`]), so an authentication failure
+/// elsewhere reports as before.
+#[cfg(target_os = "macos")]
+fn interaction_refused(e: &keyring::Error) -> bool {
+    const ERR_SEC_AUTH_FAILED: i32 = -25293;
+    const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+    matches!(e, keyring::Error::PlatformFailure(inner)
+    if inner.downcast_ref::<security_framework::base::Error>().is_some_and(|e| {
+        matches!(e.code(), ERR_SEC_AUTH_FAILED | ERR_SEC_INTERACTION_NOT_ALLOWED)
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn interaction_refused(_: &keyring::Error) -> bool {
+    false
 }
 
 fn file_load_all<T: DeserializeOwned>(path: &Path) -> anyhow::Result<HashMap<String, T>> {
@@ -401,5 +511,71 @@ mod tests {
         assert!(
             matches!(store, CredentialStore::File(p) if p == PathBuf::from("/tmp/aspect-forced.json"))
         );
+    }
+
+    /// The environment `vars` describes, for [`unattended_from`].
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn ci_ssh_and_coding_agents_leave_no_one_to_answer_a_dialog() {
+        assert_eq!(unattended_from(env(&[])), None);
+        assert_eq!(unattended_from(env(&[("CI", "")])), Some("a CI job"));
+        assert_eq!(
+            unattended_from(env(&[("BUILDKITE", "true")])),
+            Some("a CI job")
+        );
+        assert_eq!(
+            unattended_from(env(&[("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22")])),
+            Some("an SSH session")
+        );
+        // A forwarded X display does not show a macOS dialog.
+        assert_eq!(
+            unattended_from(env(&[
+                ("SSH_TTY", "/dev/ttys001"),
+                ("DISPLAY", "localhost:10.0")
+            ])),
+            Some("an SSH session")
+        );
+        assert_eq!(unattended_from(env(&[("SSH_TTY", "")])), None);
+        assert_eq!(
+            unattended_from(env(&[("CLAUDECODE", "1")])),
+            Some("a coding agent")
+        );
+        assert_eq!(unattended_from(env(&[("CLAUDECODE", "")])), None);
+        assert_eq!(
+            unattended_from(env(&[("CI", "true"), ("CLAUDECODE", "1")])),
+            Some("a CI job")
+        );
+    }
+
+    #[test]
+    fn needs_approval_says_who_cannot_answer_and_how_to_go_on() {
+        let msg = NeedsApproval {
+            why: "an SSH session",
+        }
+        .to_string();
+        assert!(msg.contains("in an SSH session"), "{msg}");
+        assert!(msg.contains("Always Allow"), "{msg}");
+        assert!(msg.contains(CREDENTIALS_FILE_ENV), "{msg}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_refused_dialog_reads_as_interaction_refused() {
+        let failure = |code| {
+            keyring::Error::PlatformFailure(Box::new(security_framework::base::Error::from_code(
+                code,
+            )))
+        };
+        assert!(interaction_refused(&failure(-25308)));
+        assert!(interaction_refused(&failure(-25293)));
+        assert!(!interaction_refused(&failure(-25307)));
+        assert!(!interaction_refused(&keyring::Error::NoEntry));
     }
 }
