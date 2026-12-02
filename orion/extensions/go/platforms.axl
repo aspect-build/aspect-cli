@@ -1,0 +1,273 @@
+"""The GOOS/GOARCH platforms Gazelle generates selects for, and its builder of platform-specific string sets (`rule/platform.go`, `language/go/package.go`)."""
+
+load("@orion//orion.axl", "orion")
+
+KNOWN_PLATFORMS = [
+    ("aix", "ppc64"),
+    ("android", "386"),
+    ("android", "amd64"),
+    ("android", "arm"),
+    ("android", "arm64"),
+    ("darwin", "386"),
+    ("darwin", "amd64"),
+    ("darwin", "arm"),
+    ("darwin", "arm64"),
+    ("dragonfly", "amd64"),
+    ("freebsd", "386"),
+    ("freebsd", "amd64"),
+    ("freebsd", "arm"),
+    ("freebsd", "arm64"),
+    ("illumos", "amd64"),
+    ("ios", "amd64"),
+    ("ios", "arm64"),
+    ("js", "wasm"),
+    ("linux", "386"),
+    ("linux", "amd64"),
+    ("linux", "arm"),
+    ("linux", "arm64"),
+    ("linux", "mips"),
+    ("linux", "mips64"),
+    ("linux", "mips64le"),
+    ("linux", "mipsle"),
+    ("linux", "ppc64"),
+    ("linux", "ppc64le"),
+    ("linux", "riscv64"),
+    ("linux", "s390x"),
+    ("netbsd", "386"),
+    ("netbsd", "amd64"),
+    ("netbsd", "arm"),
+    ("netbsd", "arm64"),
+    ("openbsd", "386"),
+    ("openbsd", "amd64"),
+    ("openbsd", "arm"),
+    ("openbsd", "arm64"),
+    ("osx", "386"),
+    ("osx", "amd64"),
+    ("osx", "arm"),
+    ("osx", "arm64"),
+    ("qnx", "386"),
+    ("qnx", "amd64"),
+    ("qnx", "arm"),
+    ("qnx", "arm64"),
+    ("plan9", "386"),
+    ("plan9", "amd64"),
+    ("plan9", "arm"),
+    ("solaris", "amd64"),
+    ("windows", "386"),
+    ("windows", "amd64"),
+    ("windows", "arm"),
+    ("windows", "arm64"),
+]
+
+OS_ALIASES = {
+    "android": ["linux"],
+    "ios": ["darwin"],
+}
+
+UNIX_OS = {
+    "aix": True,
+    "android": True,
+    "darwin": True,
+    "dragonfly": True,
+    "freebsd": True,
+    "hurd": True,
+    "illumos": True,
+    "ios": True,
+    "linux": True,
+    "netbsd": True,
+    "openbsd": True,
+    "solaris": True,
+}
+
+def _os_archs() -> dict[str, list[str]]:
+    out = {}
+    for os, arch in KNOWN_PLATFORMS:
+        out.setdefault(os, []).append(arch)
+    return out
+
+def _arch_oss() -> dict[str, list[str]]:
+    out = {}
+    for os, arch in KNOWN_PLATFORMS:
+        out.setdefault(arch, []).append(os)
+    return out
+
+KNOWN_OS_ARCHS = _os_archs()
+KNOWN_ARCH_OSS = _arch_oss()
+KNOWN_OSS = sorted(KNOWN_OS_ARCHS.keys())
+KNOWN_ARCHS = sorted(KNOWN_ARCH_OSS.keys())
+
+def _is_known_os(s: str) -> bool:
+    return s in KNOWN_OS_ARCHS
+
+def _is_known_arch(s: str) -> bool:
+    return s in KNOWN_ARCH_OSS
+
+def _matches_os(os: str, value: str) -> bool:
+    """Gazelle's `matchesOS`: `value` is `os`, an alias of it, or `unix` for a Unix one."""
+    if os == value:
+        return True
+    if value == "unix":
+        return UNIX_OS.get(os, False)
+    return value in OS_ALIASES.get(os, [])
+
+def _new_builder() -> dict[str, typing.Any]:
+    """An empty `platformStringsBuilder`: each string with its set (`generic`, `os`, `arch` or `platform`) and constraints."""
+    return {}
+
+def _add_generic(sb: dict[str, typing.Any], s: str) -> None:
+    sb[s] = {"set": "generic", "c": {}}
+
+def _convert_to_platforms(si: dict[str, typing.Any]) -> None:
+    if si["set"] == "os":
+        c = {}
+        for os in si["c"]:
+            for arch in KNOWN_OS_ARCHS.get(os, []):
+                c[os + "_" + arch] = True
+        si["set"] = "platform"
+        si["c"] = c
+    elif si["set"] == "arch":
+        c = {}
+        for arch in si["c"]:
+            for os in KNOWN_ARCH_OSS.get(arch, []):
+                c[os + "_" + arch] = True
+        si["set"] = "platform"
+        si["c"] = c
+
+def _add_os(sb: dict[str, typing.Any], s: str, oss: list[str]) -> None:
+    si = sb.get(s)
+    if si == None:
+        si = {"set": "os", "c": {}}
+    if si["set"] == "generic":
+        return
+    if si["set"] == "os":
+        for os in oss:
+            si["c"][os] = True
+    else:
+        _convert_to_platforms(si)
+        for os in oss:
+            for arch in KNOWN_OS_ARCHS.get(os, []):
+                si["c"][os + "_" + arch] = True
+    sb[s] = si
+
+def _add_arch(sb: dict[str, typing.Any], s: str, archs: list[str]) -> None:
+    si = sb.get(s)
+    if si == None:
+        si = {"set": "arch", "c": {}}
+    if si["set"] == "generic":
+        return
+    if si["set"] == "arch":
+        for arch in archs:
+            si["c"][arch] = True
+    else:
+        _convert_to_platforms(si)
+        for arch in archs:
+            for os in KNOWN_ARCH_OSS.get(arch, []):
+                si["c"][os + "_" + arch] = True
+    sb[s] = si
+
+def _add_platform(sb: dict[str, typing.Any], s: str, platforms: list[str]) -> None:
+    si = sb.get(s)
+    if si == None:
+        si = {"set": "platform", "c": {}}
+    if si["set"] == "generic":
+        return
+    _convert_to_platforms(si)
+    for p in platforms:
+        si["c"][p] = True
+    sb[s] = si
+
+def _add(sb: dict[str, typing.Any], how: typing.Any, strings: list[str]) -> None:
+    """Adds `strings` under `how`, what `getPlatformStringsAddFunction` decided: None to drop them, `("generic",)`, or a set and its OSs, architectures or `os_arch` platforms."""
+    if how == None:
+        return
+    for s in strings:
+        if how[0] == "generic":
+            _add_generic(sb, s)
+        elif how[0] == "os":
+            _add_os(sb, s, how[1])
+        elif how[0] == "arch":
+            _add_arch(sb, s, how[1])
+        else:
+            _add_platform(sb, s, how[1])
+
+def _build(sb: dict[str, typing.Any], prefix: str) -> dict[str, typing.Any]:
+    """The builder's `PlatformStrings`: `generic` sorted, and `os`, `arch` and `platform`, each a dict from constraint label (`prefix` and the OS, architecture or `os_arch`) to sorted strings."""
+    ps = {"generic": [], "os": {}, "arch": {}, "platform": {}}
+    for s, si in sb.items():
+        if si["set"] == "generic":
+            ps["generic"].append(s)
+        else:
+            m = ps[si["set"]]
+            for k in si["c"]:
+                m.setdefault(prefix + k, []).append(s)
+    ps["generic"] = sorted(ps["generic"])
+    for key in ["os", "arch", "platform"]:
+        ps[key] = {k: sorted(v) for k, v in ps[key].items()}
+    return ps
+
+def _flat_builder(sb: dict[str, typing.Any]) -> list[str]:
+    return sorted(sb.keys())
+
+def _is_empty(ps: dict[str, typing.Any]) -> bool:
+    return not ps["generic"] and not ps["os"] and not ps["arch"] and not ps["platform"]
+
+def _flat(ps: dict[str, typing.Any]) -> list[str]:
+    """`PlatformStrings.Flat`: every string, sorted, once."""
+    seen = {}
+    for s in ps["generic"]:
+        seen[s] = True
+    for key in ["os", "arch", "platform"]:
+        for v in ps[key].values():
+            for s in v:
+                seen[s] = True
+    return sorted(seen.keys())
+
+def _map_slice(ps: dict[str, typing.Any], f: typing.Callable) -> dict[str, typing.Any]:
+    """`PlatformStrings.MapSlice`: `f` applied to each list, empty results dropped from the dicts."""
+    out = {"generic": f(ps["generic"]), "os": {}, "arch": {}, "platform": {}}
+    for key in ["os", "arch", "platform"]:
+        for k, v in ps[key].items():
+            r = f(v)
+            if r:
+                out[key][k] = r
+    return out
+
+def _map(ps: dict[str, typing.Any], f: typing.Callable) -> dict[str, typing.Any]:
+    """`PlatformStrings.Map`: `f` applied to each string, empty results dropped."""
+    return _map_slice(ps, lambda ss: [r for r in [f(s) for s in ss] if r != ""])
+
+def _to_attr(ps: dict[str, typing.Any]) -> typing.Any:
+    """`PlatformStrings.BzlExpr`: the generic list, then a select per non-empty dict with a `//conditions:default` of `[]`, joined with `+`."""
+    pieces = []
+    if ps["generic"]:
+        pieces.append(ps["generic"])
+    for key in ["os", "arch", "platform"]:
+        if ps[key]:
+            branches = dict(ps[key])
+            branches["//conditions:default"] = []
+            pieces.append(orion.Select(branches))
+    if not pieces:
+        return []
+    expr = pieces[0]
+    for p in pieces[1:]:
+        expr = expr + p
+    return expr
+
+platforms = namespace(
+    KNOWN_OSS = KNOWN_OSS,
+    KNOWN_ARCHS = KNOWN_ARCHS,
+    KNOWN_PLATFORMS = KNOWN_PLATFORMS,
+    is_known_os = _is_known_os,
+    is_known_arch = _is_known_arch,
+    matches_os = _matches_os,
+    new_builder = _new_builder,
+    add_generic = _add_generic,
+    add = _add,
+    build = _build,
+    flat_builder = _flat_builder,
+    is_empty = _is_empty,
+    flat = _flat,
+    map = _map,
+    map_slice = _map_slice,
+    to_attr = _to_attr,
+)

@@ -524,7 +524,12 @@ go = orion.language(
 - Reads: `ctx.rel`, `ctx.config` (typed directive values, inherited),
   `ctx.directives` (this directory's directives the language declares, each with
   `.key` and `.value`, in file order), `ctx.build_file` (read-only, or `None`),
-  `ctx.should_fix` (whether destructive fixes are allowed).
+  `ctx.should_fix` (whether destructive fixes are allowed), `ctx.repos` (the
+  repository rules of the repository configuration: Gazelle's `-repo_config` file, else
+  the WORKSPACE file, with its `# gazelle:repository` directives, as `orion.Rule`s;
+  `repository_macro` directives are not followed), `ctx.build_file_names` (the names
+  a BUILD file may have in the directory, the first naming new ones), `ctx.index`
+  (`all`, `lazy` or `none`) and `ctx.repo_root` (the root's absolute path).
 - Writes: `ctx.data[...]`, which starts as the parent directory's. What it holds when
   the callback returns is what the directory's other callbacks and its subdirectories
   see.
@@ -559,6 +564,13 @@ go = orion.language(
   `path`, relative to the repository root (`""` for the root), names the file or
   directory it is about; the message is printed after that path made absolute, as
   Gazelle prints a file's path. What a callback prints and reports keeps its order.
+- In `configure` and `generate`, `ctx.list_dir(rel)` (a directory's `files` and
+  `dirs`, sorted, a symbolic link counting as a file, or `None`) and
+  `ctx.read_build_file(path)` (a BUILD file as an `orion.BuildFile`, or `None`) read
+  the file system as it is, without the walk's exclusions, for references that read
+  it that way. Unlike `ctx.dir`, they see what `exclude` leaves out: Gazelle's Go
+  language embeds an excluded directory's files that `//go:embed` patterns match,
+  and detects the naming convention from the BUILD files below the root.
 
 **Helpers.** `orion.glob.matches(pattern, path)` and `orion.glob.valid(pattern)` match
 doublestar globs as Gazelle does. An `orion.Expr` has `.source`, `.literal` (its plain
@@ -594,14 +606,22 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     with `regular`, `subdirs` and `generated` like `ctx.files`, or `None` for a
     directory the walk leaves out or that does not exist. Its files' extraction
     results come through `ctx.extract`. rules_python's `project` generation mode
-    walks the subdirectories of a package with it;
-  - `ctx.contributions(key)`.
+    walks the subdirectories of a package with it, and Go reads whether `testdata`
+    is empty;
+  - `ctx.contributions(key)`: what the language's `generate` contributed under `key`
+    in directories below, as structs with `rel` (the contributing directory) and
+    `value`, ordered by `rel`, then by call.
 - Emits:
   - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {})`.
     - `name` may be empty, for a rule without one, such as `package`.
+    - `kind` is one of the language's kinds, or a generic kind of the core (`alias`,
+      `filegroup`), which Gazelle's languages emit without declaring.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
-      `orion.Expr` values and `orion.Import(...)` placeholders. `None` leaves the
-      attribute out.
+      `orion.Expr` values, `orion.Import(...)` placeholders, `orion.Select(branches)`
+      (a `select`; `+` concatenates it with lists and other selects, written as
+      Gazelle writes its platform-specific values: keys sorted, `//conditions:default`
+      last, a leading list one entry per line) and `orion.Glob(patterns, exclude = [])`.
+      `None` leaves the attribute out.
     - `insert_at` places a rule that matches no existing rule before that statement of
       the BUILD file instead of at its end.
     - `private` is the rule's private data.
@@ -620,7 +640,10 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
     (`--index=lazy` or `all`), each one not visited is visited with its parents and
     indexed; its subdirectories are not. Proto's `proto_search` asks this way, and JS
     for its imports, as aspect-gazelle's `RelsToIndex`.
-  - `ctx.contribute(ancestor_rel, key, value)`.
+  - `ctx.contribute(ancestor_rel, key, value)`: a value for directory `ancestor_rel`,
+    above this one, whose `generate` reads it with `ctx.contributions(key)`; Go
+    records its packages this way, for `testdata` and `//go:embed` in the directories
+    above.
 
 **`fix(ctx)`**
 
@@ -715,8 +738,8 @@ generator's name and meaning: the directive is then read under `# gazelle:` as w
 `# aspect:`. Without it the directive is Orion-only, and `# gazelle:` spelling it is an
 error that points at `# aspect:`. The core's and the walk's directives are all Gazelle's.
 
-**Not implemented yet** in API version 0: `ctx.contributions`,
-`ctx.contribute`, offline index files (`resolution.offline` knows nothing yet), and
+**Not implemented yet** in API version 0: offline index files (`resolution.offline`
+knows nothing yet), and
 the `ancestor` flag of `orion.Import`, which no step reads. Nor does a `resolve`
 ctx say whether indexing is on, so the bzl extension cannot take skylib's
 `-index=false` path, which guesses each loaded file's label instead of finding it in
@@ -724,7 +747,10 @@ the index. Extensions have no
 command-line flags of their own; the parity harness turns a reference language's
 flags that set a directive's root value, such as Gazelle's `-proto`, into that root
 value (`Options::flag_directives`), which `ctx.config` sees but `ctx.directives` does
-not.
+not. Go's flags that no Gazelle directive matches (`-go_prefix`, `-external`,
+`-go_repository_mode`, `-go_repository_module_mode`, and the core's `-bzlmod`) set
+Orion-only directives of the same name, and its repeatable `-go_proto_compiler` and
+`-go_grpc_compiler` join into `go_proto_compilers` and `go_grpc_compilers`.
 
 **`find(ctx, lang, imp)`**
 

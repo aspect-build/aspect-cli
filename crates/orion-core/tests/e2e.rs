@@ -1,5 +1,5 @@
 //! The pipeline end to end, with real AXL languages: the visibility, bzl,
-//! proto and python extensions' testdata cases, what `generate` learns of its
+//! proto, python and Go extensions' testdata cases, what `generate` learns of its
 //! directory's name, other directories and `alias_kind`, an AST query over a
 //! shared grammar, the output modes and their exit codes, errors and their
 //! severities, `ctx.report`, `fix`, the lifecycle callbacks, `map_kind` and
@@ -129,6 +129,12 @@ fn run_testdata(ext: &str, specs: &[LanguageSpec]) {
 fn visibility_testdata() {
     let specs = repo_languages(&[("extensions/visibility", "visibility.axl", "visibility")]);
     run_testdata("visibility", &specs);
+}
+
+#[test]
+fn go_testdata() {
+    let specs = repo_languages(&[("extensions/go", "go.axl", "go")]);
+    run_testdata("go", &specs);
 }
 
 #[test]

@@ -1,0 +1,447 @@
+"""The Go language's configuration of each directory, a port of Gazelle's `language/go/config.go`: what `configure` derives into `ctx.data`."""
+
+load("@orion//orion.axl", "orion")
+load("./fileinfo.axl", "fileinfo")
+load("./paths.axl", "paths")
+
+PROTO_MODES = ["default", "disable", "disable_global", "legacy", "package", "file"]
+
+NAMING_CONVENTIONS = ["go_default_library", "import", "import_alias"]
+
+DEFAULT_LIB_NAME = "go_default_library"
+
+def _new_config(ctx: orion.ConfigureContext) -> dict[str, typing.Any]:
+    """Gazelle's `newGoConfig` and the root's flags and repositories."""
+    c = ctx.config
+    nc_flag = c.go_naming_convention if _no_directive(ctx, "go_naming_convention") else None
+    nc_external_flag = c.go_naming_convention_external if _no_directive(ctx, "go_naming_convention_external") else None
+    gc = {
+        "rules_go": ctx.apparent_name("rules_go") or "io_bazel_rules_go",
+        "prefix": c.go_prefix or "",
+        "prefix_rel": "",
+        "prefix_set": c.go_prefix != None,
+        "importmap_prefix": "",
+        "importmap_prefix_rel": "",
+        "dep_mode": {"static": "static", "vendored": "vendored"}.get(c.external or "external", "external"),
+        "generate_proto": True,
+        "nc": "",
+        "nc_external": "",
+        "proto_compilers": None,
+        "grpc_compilers": None,
+        "repository_mode": c.go_repository_mode,
+        "module_mode": c.go_repository_module_mode,
+        "visibility": [],
+        "test_mode": "default",
+        "search": [],
+        "gc_goopts": [],
+        "gc_linkopts": [],
+        "copts": [],
+        "cppopts": [],
+        "cxxopts": [],
+        "clinkopts": [],
+        "index": ctx.index,
+        "bzlmod": c.bzlmod,
+        "root_name": paths.base(ctx.repo_root),
+        "root_parent_name": paths.base(paths.dir(ctx.repo_root)),
+        "proto_mode": c.proto or "default",
+        "proto_mode_explicit": False,
+    }
+    for key, value in [("nc", nc_flag), ("nc_external", nc_external_flag)]:
+        if value != None and value != "":
+            if value in NAMING_CONVENTIONS:
+                gc[key] = value
+            else:
+                print("unknown naming convention %r" % value)
+    for key, flag in [("proto_compilers", "go_proto_compilers"), ("grpc_compilers", "go_grpc_compilers")]:
+        value = getattr(c, flag)
+        if value != None and _no_directive(ctx, flag):
+            gc[key] = _split_value(value) if value != "" else None
+    _add_repos(ctx, gc)
+    gc["old_rules_go"] = _rules_go_before_0_23(ctx)
+    return gc
+
+_RULES_GO_RELEASE = "github.com/bazelbuild/rules_go/releases/download/v"
+
+def _rules_go_before_0_23(ctx: orion.ConfigureContext) -> bool:
+    """Whether the repository configuration's `io_bazel_rules_go` archive is a release before 0.23, which Gazelle's `findRulesGoVersion` reads from its URLs and which lacks some platforms."""
+    for r in ctx.repos:
+        if r.kind != "http_archive" or r.name != "io_bazel_rules_go":
+            continue
+        urls = r.attr("urls")
+        for u in (urls if type(urls) == "list" else []):
+            if type(u) != "string":
+                continue
+            i = u.find(_RULES_GO_RELEASE)
+            for _ in range(len(u)):
+                if i < 0:
+                    break
+                rest = u[i + len(_RULES_GO_RELEASE):]
+                n = 0
+                for c in rest.elems():
+                    if c.isdigit() or c == ".":
+                        n += 1
+                    else:
+                        break
+                if n > 0 and rest[n:].startswith("/"):
+                    return _version_before([int(p) if p.isdigit() else 0 for p in rest[:n].split(".")], [0, 23, 0])
+                i = u.find(_RULES_GO_RELEASE, i + 1)
+        return False
+    return False
+
+def _version_before(v: list[int], w: list[int]) -> bool:
+    """Gazelle's `version.Version.Compare(v, w) < 0`."""
+    for a, b in zip(v, w):
+        if a != b:
+            return a < b
+    return len(v) < len(w)
+
+def _no_directive(ctx: orion.ConfigureContext, key: str) -> bool:
+    for d in ctx.directives:
+        if d.key == key:
+            return False
+    return True
+
+def _attr_string(rule: orion.Rule, key: str) -> str:
+    v = rule.attr(key)
+    return v if type(v) == "string" else ""
+
+def _add_repos(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) -> None:
+    """What Gazelle derives from the repository configuration: each Go repository's naming convention (`Configure`), the repositories under the `-go_prefix` module (`CheckFlags`), the known import path roots the external resolver starts from (`NewRemoteCache`), and every repository's `importpath` (for internal visibility)."""
+    repo_nc = {}
+    submodules = []
+    known = []
+    importpaths = []
+    for r in ctx.repos:
+        importpath = _attr_string(r, "importpath")
+        importpaths.append([r.name, importpath])
+        if r.kind != "go_repository":
+            continue
+        name = ctx.apparent_name(_attr_string(r, "module_name")) or r.name
+        attr = _attr_string(r, "build_naming_convention")
+        if attr == "":
+            repo_nc[name] = "import_alias"
+        elif attr in NAMING_CONVENTIONS:
+            repo_nc[name] = attr
+        else:
+            print("in go_repository named %r: unknown naming convention %r" % (name, attr))
+        if importpath.startswith(gc["prefix"] + "/"):
+            submodules.append([r.name, importpath])
+        known.append({"prefix": importpath, "name": name, "prefix_dir": _attr_string(r, "prefix_dir")})
+    gc["repo_nc"] = repo_nc
+    gc["submodules"] = submodules
+    gc["repo_importpaths"] = importpaths
+    roots = _known_roots(known)
+    gc["known_mods"] = dict(roots)
+    go_mod = _read_go_mod(ctx)
+    requires = _go_mod_requires(go_mod) if go_mod != None else []
+    for path in requires:
+        if path not in roots:
+            roots[path] = {"prefix": path, "name": repo_name(path), "prefix_dir": ""}
+    gc["go_mod_requires"] = requires
+    gc["known_roots"] = roots
+
+def _known_roots(known: list[dict[str, str]]) -> dict[str, dict[str, str]]:
+    """`NewRemoteCache`'s root cache: each known repository by import path prefix, and by that prefix without a semantic import version suffix when no other known prefix covers it."""
+    roots = {}
+    for k in known:
+        roots[k["prefix"]] = k
+    for k in known:
+        new_path = fileinfo.path_without_semver(k["prefix"])
+        if new_path == "":
+            continue
+        found = False
+        prefix = new_path
+        for _ in range(len(new_path) + 1):
+            if prefix == "." or prefix == "/":
+                break
+            if prefix in roots:
+                found = True
+                break
+            prefix = paths.dir(prefix)
+        if not found:
+            roots[new_path] = roots[k["prefix"]]
+    return roots
+
+def repo_name(import_path: str) -> str:
+    """`label.ImportPathToBazelRepoName`."""
+    import_path = import_path.lower()
+    components = import_path.split("/")
+    labels = components[0].split(".")
+    name = ".".join(list(reversed(labels)) + components[1:])
+    out = []
+    for c in name.elems():
+        out.append(c if c.isalnum() or c == "_" else "\x00")
+    collapsed = []
+    for c in out:
+        if c == "\x00":
+            if not collapsed or collapsed[-1] != "_":
+                collapsed.append("_")
+        else:
+            collapsed.append(c)
+    return "".join(collapsed)
+
+def _go_mod_requires(content: str) -> list[str]:
+    """The module paths a `go.mod` file requires, in order."""
+    out = []
+    in_block = False
+    for line in content.split("\n"):
+        line = line.split("//")[0].strip()
+        if in_block:
+            if line.startswith(")"):
+                in_block = False
+            elif line:
+                out.append(line.split()[0].strip("\"`"))
+            continue
+        if line.startswith("require"):
+            rest = line[len("require"):].strip()
+            if rest.startswith("("):
+                in_block = True
+            elif rest:
+                out.append(rest.split()[0].strip("\"`"))
+    return out
+
+def _split_value(value: str) -> list[str]:
+    """Gazelle's `splitValue`: comma-separated values, each trimmed."""
+    return [p.strip() for p in value.split(",")]
+
+def _append_compiler_flags(flags: list[str] | None, value: str) -> list[str] | None:
+    """Gazelle's `appendCompilerFlags`: an empty value resets the flags."""
+    if value == "":
+        return []
+    fields = fileinfo.split_quoted(value)
+    if fields == None:
+        print("unclosed quote or unfinished escaping in %r" % value)
+        return flags
+    return list(flags or []) + fields
+
+def _check_prefix(prefix: str) -> bool:
+    return not prefix.startswith("/") and not paths.is_local_import(prefix)
+
+def _infer_proto_mode(ctx: orion.ConfigureContext, mode: str, explicit: bool) -> str:
+    """Gazelle's proto `inferProtoMode`, which the Go language reads through the proto configuration."""
+    if mode != "default" or explicit:
+        return mode
+    if paths.base(ctx.rel) == "vendor":
+        return "disable"
+    if ctx.build_file == None:
+        return mode
+    rules_go = ctx.apparent_name("rules_go") or "io_bazel_rules_go"
+    proto_def = "@%s//proto:def.bzl" % rules_go
+    go_proto_library = "@%s//proto:go_proto_library.bzl" % rules_go
+    inferred = "default"
+    for l in ctx.build_file.loads:
+        if l.name == proto_def:
+            break
+        if l.name == go_proto_library:
+            inferred = "legacy"
+            break
+        if "go_proto_library" in l.symbols:
+            inferred = "disable"
+            break
+    if inferred == "default" or (ctx.should_fix and inferred == "legacy"):
+        return mode
+    return inferred
+
+def infer_import_path(gc: dict[str, typing.Any], rel: str) -> str:
+    """Gazelle's `InferImportPath`."""
+    if rel == gc["prefix_rel"]:
+        return gc["prefix"]
+    return paths.join(gc["prefix"], rel.removeprefix(gc["prefix_rel"] + "/"))
+
+def is_go_library(kind: str) -> bool:
+    return kind == "go_library" or kind == "go_proto_library"
+
+def _detect_in_file(f: orion.BuildFile) -> str:
+    for r in f.rules:
+        if r.kind != "alias" and r.name == DEFAULT_LIB_NAME:
+            return "go_default_library"
+        if is_go_library(r.kind) and r.name == paths.base(_attr_string(r, "importpath")):
+            return "import"
+    return ""
+
+def _detect_naming_convention(ctx: orion.ConfigureContext) -> str:
+    """Gazelle's `detectNamingConvention`: the root BUILD file's convention, else the one the BUILD files of the root's subdirectories agree on, else `import`."""
+    if ctx.index == "none":
+        return "import"
+    if ctx.build_file != None:
+        nc = _detect_in_file(ctx.build_file)
+        if nc != "":
+            return nc
+    listing = ctx.list_dir("")
+    if listing == None:
+        return "import"
+    nc = ""
+    for d in listing.dirs:
+        f = None
+        for name in ctx.build_file_names:
+            g = ctx.read_build_file(d + "/" + name)
+            if g != None:
+                f = g
+        if f == None:
+            continue
+        dir_nc = _detect_in_file(f)
+        if dir_nc == "":
+            continue
+        if nc != "" and dir_nc != nc:
+            return "import"
+        nc = dir_nc
+    return nc or "import"
+
+def _go_mod_module(content: str) -> str | None:
+    """The module path of a `go.mod` file, as `modfile.ParseLax` reads its `module` directive, or None without one."""
+    for line in content.split("\n"):
+        line = line.split("//")[0].strip()
+        if not line.startswith("module"):
+            continue
+        rest = line[len("module"):]
+        if rest and rest[0] not in " \t\"`(":
+            continue
+        rest = rest.strip()
+        if rest.startswith("(") :
+            rest = rest[1:].strip().removesuffix(")").strip()
+        if len(rest) >= 2 and rest[0] in "\"`" and rest[-1] == rest[0]:
+            rest = rest[1:-1]
+        return rest
+    return None
+
+def _read_go_mod(ctx: orion.ConfigureContext) -> str | None:
+    """The directory's `go.mod`, through the language's `go_mod` extraction, or None."""
+    return ctx.extract("go_mod", paths.join(ctx.rel, "go.mod"))
+
+def configure(ctx: orion.ConfigureContext) -> None:
+    """Gazelle's Go `Configure`: the directory's Go configuration in `ctx.data`, from its parent's and its directives."""
+    gc = ctx.data
+    if "prefix" not in gc:
+        for k, v in _new_config(ctx).items():
+            gc[k] = v
+    rel = ctx.rel
+    gc["build_file_names"] = list(ctx.build_file_names)
+    go_mod = None
+    if not gc["module_mode"]:
+        go_mod = _read_go_mod(ctx)
+        if go_mod != None:
+            gc["module_mode"] = True
+    if paths.base(rel) == "vendor":
+        gc["importmap_prefix"] = infer_import_path(gc, rel)
+        gc["importmap_prefix_rel"] = rel
+        gc["prefix"] = ""
+        gc["prefix_rel"] = rel
+
+    mode = gc["proto_mode"]
+    explicit = gc["proto_mode_explicit"]
+    for d in ctx.directives:
+        if d.key == "proto" and d.value in PROTO_MODES:
+            mode = d.value
+            explicit = True
+    gc["proto_mode"] = _infer_proto_mode(ctx, mode, explicit)
+    gc["proto_mode_explicit"] = explicit
+
+    if ctx.build_file != None:
+        _apply_directives(ctx, gc)
+        if not gc["prefix_set"]:
+            for r in ctx.build_file.rules:
+                if r.kind == "gazelle":
+                    prefix = _attr_string(r, "prefix")
+                    if prefix != "":
+                        _set_prefix(gc, rel, prefix)
+        if not gc["prefix_set"]:
+            content = go_mod if go_mod != None else _read_go_mod(ctx)
+            if content != None:
+                module = _go_mod_module(content)
+                if module == None:
+                    print("parsing %s: no module directive" % paths.join(rel, "go.mod"))
+                else:
+                    _set_prefix(gc, rel, module)
+    if gc["nc"] == "":
+        gc["nc"] = _detect_naming_convention(ctx)
+
+def _set_prefix(gc: dict[str, typing.Any], rel: str, prefix: str) -> None:
+    if not _check_prefix(prefix):
+        print("invalid prefix: %r" % prefix)
+        return
+    gc["prefix"] = prefix
+    gc["prefix_set"] = True
+    gc["prefix_rel"] = rel
+    gc["search"] = list(gc["search"]) + [[rel, prefix]]
+
+def _apply_directives(ctx: orion.ConfigureContext, gc: dict[str, typing.Any]) -> None:
+    """The directory's Go directives, in file order, as Gazelle's `Configure` applies them."""
+    rel = ctx.rel
+    for d in ctx.directives:
+        k = d.key
+        v = d.value
+        if k == "build_tags":
+            for t in (v.split(",") if v != "" else []):
+                if t.startswith("!"):
+                    print("build tags can't be negated: %s" % t)
+                    break
+        elif k in ["go_gc_goopts", "go_gc_linkopts", "go_copts", "go_cppopts", "go_cxxopts", "go_clinkopts"]:
+            key = k.removeprefix("go_")
+            gc[key] = _append_compiler_flags(gc[key], v)
+        elif k == "go_generate_proto":
+            b = {"1": True, "t": True, "T": True, "TRUE": True, "true": True, "True": True, "0": False, "f": False, "F": False, "FALSE": False, "false": False, "False": False}.get(v)
+            if b == None:
+                print("parsing go_generate_proto: strconv.ParseBool: parsing %r: invalid syntax" % v)
+            else:
+                gc["generate_proto"] = b
+        elif k == "go_naming_convention" or k == "go_naming_convention_external":
+            key = "nc" if k == "go_naming_convention" else "nc_external"
+            if v == "":
+                gc[key] = ""
+            elif v in NAMING_CONVENTIONS:
+                gc[key] = v
+            else:
+                print("unknown naming convention %r" % v)
+        elif k == "go_grpc_compilers" or k == "go_proto_compilers":
+            key = "grpc_compilers" if k == "go_grpc_compilers" else "proto_compilers"
+            gc[key] = None if v == "" else _split_value(v)
+        elif k == "go_search":
+            if v == "":
+                gc["search"] = []
+                continue
+            args = fileinfo.split_quoted(v)
+            if args == None:
+                print("unclosed quote or unfinished escaping in %r" % v)
+                continue
+            if len(args) == 0 or len(args) > 2:
+                print("# gazelle:go_search: got %d arguments, expected 1 or 2, a relative directory path and a go prefix" % len(args))
+                continue
+            search_rel = paths.join(rel, args[0])
+            if search_rel == ".":
+                search_rel = ""
+            gc["search"] = list(gc["search"]) + [[search_rel, args[1] if len(args) > 1 else ""]]
+        elif k == "go_test":
+            if v in ["default", "file"]:
+                gc["test_mode"] = v
+            else:
+                print("unrecognized go_test mode: %r" % v)
+        elif k == "go_visibility":
+            gc["visibility"] = list(gc["visibility"]) + [v.strip()]
+        elif k == "importmap_prefix":
+            gc["importmap_prefix"] = v
+            gc["importmap_prefix_rel"] = rel
+        elif k == "prefix":
+            _set_prefix(gc, rel, v)
+
+def generic_tags(ctx: typing.Any) -> dict[str, bool]:
+    """Gazelle's `genericTags`: `gc` and every `build_tags` value in effect, up to a negated tag in each."""
+    tags = {"gc": True}
+    for line in ctx.config.build_tags:
+        value = " ".join(line)
+        if value == "":
+            continue
+        for t in value.split(","):
+            if t.startswith("!"):
+                break
+            tags[t] = True
+    return tags
+
+config = namespace(
+    PROTO_MODES = PROTO_MODES,
+    configure = configure,
+    infer_import_path = infer_import_path,
+    is_go_library = is_go_library,
+    generic_tags = generic_tags,
+    attr_string = _attr_string,
+    repo_name = repo_name,
+)

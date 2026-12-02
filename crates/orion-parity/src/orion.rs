@@ -12,10 +12,11 @@
 //! leading `fix` or `update` subcommand, then flags (`-name`, `--name`,
 //! `-name=value` or `-name value`, booleans needing `=` for a value) up to
 //! the first argument that is not one, then directories. Flags of the core
-//! map to options; a language's flag that sets the root value of its
-//! directive of the same name (`-proto`) becomes a flag directive; flags of
-//! reference languages Orion does not have yet are dropped with their
-//! values; any other flag fails the case as Gazelle fails it.
+//! map to options; a language's flag that sets the root value of a
+//! directive (`-proto`, `-go_prefix`; see [`LANGUAGE_FLAGS`]) becomes a flag
+//! directive, and `-bzlmod` also does; flags of reference languages Orion
+//! does not have yet are dropped with their values; any other flag fails
+//! the case as Gazelle fails it.
 //!
 //! A `generated_rules` case runs [`orion_core::run::generate_rules`], which
 //! renders each `BUILD.want` directory's generated rules alone, as
@@ -44,6 +45,7 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
         "visibility",
     ),
     ("proto", "extensions/proto", "proto.axl", "proto"),
+    ("go", "extensions/go", "go.axl", "go"),
     ("js", "extensions/js", "js.axl", "js"),
     ("bzl", "extensions/bzl", "bzl.axl", "bzl"),
     ("python", "extensions/python", "python.axl", "python"),
@@ -85,21 +87,30 @@ enum Arity {
 /// Flags of reference languages Orion has no extension for yet; the engine
 /// drops them with their values.
 const FOREIGN_FLAGS: &[(&str, Arity)] = &[
-    ("go_prefix", Arity::Value),
-    ("external", Arity::Value),
-    ("go_naming_convention", Arity::Value),
-    ("go_naming_convention_external", Arity::Value),
-    ("go_grpc_compiler", Arity::Value),
-    ("go_proto_compiler", Arity::Value),
-    ("go_repository_mode", Arity::Bool),
-    ("go_repository_module_mode", Arity::Bool),
     ("custom-load", Arity::Value),
     ("gitignore", Arity::Bool),
 ];
 
-/// Flags of reference languages that set the root value of the directive of
-/// the same name, for the languages that declare it.
-const LANGUAGE_FLAGS: &[&str] = &["proto", "proto_group", "proto_import_prefix"];
+/// Flags of reference languages that set the root value of a directive, for
+/// the languages that declare it: the flag, how it takes its value, the
+/// directive, and for a flag that may repeat, what joins its values into
+/// the directive's one value. Most set the directive of the same name; Go's
+/// `-go_proto_compiler` and `-go_grpc_compiler` repeat into the
+/// comma-separated `go_proto_compilers` and `go_grpc_compilers`.
+const LANGUAGE_FLAGS: &[(&str, Arity, &str, Option<&str>)] = &[
+    ("proto", Arity::Value, "proto", None),
+    ("proto_group", Arity::Value, "proto_group", None),
+    ("proto_import_prefix", Arity::Value, "proto_import_prefix", None),
+    ("build_tags", Arity::Value, "build_tags", None),
+    ("go_prefix", Arity::Value, "go_prefix", None),
+    ("external", Arity::Value, "external", None),
+    ("go_naming_convention", Arity::Value, "go_naming_convention", None),
+    ("go_naming_convention_external", Arity::Value, "go_naming_convention_external", None),
+    ("go_proto_compiler", Arity::Value, "go_proto_compilers", Some(",")),
+    ("go_grpc_compiler", Arity::Value, "go_grpc_compilers", Some(",")),
+    ("go_repository_mode", Arity::Bool, "go_repository_mode", None),
+    ("go_repository_module_mode", Arity::Bool, "go_repository_module_mode", None),
+];
 
 /// Flags of the core: Gazelle's `fix`/`update` flags.
 const CORE_FLAGS: &[(&str, Arity)] = &[
@@ -222,7 +233,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             .chain(FOREIGN_FLAGS)
             .find(|(n, _)| *n == name)
             .map(|(_, a)| *a)
-            .or_else(|| LANGUAGE_FLAGS.contains(&name).then_some(Arity::Value))
+            .or_else(|| LANGUAGE_FLAGS.iter().find(|f| f.0 == name).map(|f| f.1))
             .ok_or_else(|| ArgError(format!("flag provided but not defined: -{name}")))?;
         let value = match (arity, inline) {
             (_, Some(v)) => v,
@@ -264,8 +275,28 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             "remove_noop_keep_comments" => o.remove_noop_keep_comments = boolean()?,
             "exclude" => o.excludes.push(value),
             "build_file_name" => o.build_file_names = value.split(',').map(str::to_owned).collect(),
-            _ if LANGUAGE_FLAGS.contains(&name) => o.flag_directives.push((name.to_owned(), value)),
-            _ => {}
+            "repo_config" => o.repo_config = Some(input.root.join(&value)),
+            "bzlmod" => {
+                boolean()?;
+                o.flag_directives.push(("bzlmod".to_owned(), value));
+            }
+            _ => {
+                if let Some((_, arity, directive, join)) = LANGUAGE_FLAGS.iter().find(|f| f.0 == name) {
+                    if *arity == Arity::Bool {
+                        boolean()?;
+                    }
+                    let existing = join.and_then(|sep| {
+                        o.flag_directives.iter_mut().find(|(d, _)| d == directive).map(|e| (e, sep))
+                    });
+                    match existing {
+                        Some((e, sep)) => {
+                            e.1.push_str(sep);
+                            e.1.push_str(&value);
+                        }
+                        None => o.flag_directives.push(((*directive).to_owned(), value)),
+                    }
+                }
+            }
         }
     }
     o.dirs = args[i..].to_vec();
@@ -376,6 +407,20 @@ mod tests {
             vec![("proto".into(), "package".into()), ("proto_import_prefix".into(), "/bar".into())]
         );
         assert_eq!(o.dirs, vec!["d"]);
+        let o = opts(
+            "gazelle-v2",
+            &["-go_proto_compiler", "//a", "-go_proto_compiler=//b", "-bzlmod", "-repo_config=c", "-go_repository_mode"],
+        )
+        .unwrap();
+        assert_eq!(
+            o.flag_directives,
+            vec![
+                ("go_proto_compilers".into(), "//a,//b".into()),
+                ("bzlmod".into(), "true".into()),
+                ("go_repository_mode".into(), "true".into()),
+            ]
+        );
+        assert_eq!(o.repo_config, Some(PathBuf::from("/ws/c")));
     }
 
     #[test]

@@ -1,0 +1,953 @@
+"""The Go language's rule generation, a port of Gazelle's `language/go/generate.go`, `package.go` and `embed.go`."""
+
+load("@orion//orion.axl", "orion")
+load("./config.axl", "config")
+load("./fileinfo.axl", "fileinfo")
+load("./paths.axl", "paths")
+load("./platforms.axl", "platforms")
+
+DEFAULT_LIB_NAME = "go_default_library"
+DEFAULT_TEST_NAME = "go_default_test"
+LEGACY_PROTO_FILEGROUP = "go_default_library_protos"
+GO_PROTO_SUFFIX = "_go_proto"
+
+# The private data keys of generated rules: the imports as Gazelle renders
+# them, and as a platform string set for resolution.
+IMPORTS_KEY = "_gazelle_imports"
+GO_IMPORTS_KEY = "_go_imports"
+
+# The contribution key of a directory that is a Go package: it has a BUILD
+# file or the Go language generated rules there (Gazelle's `goPkgRels`).
+PKG_KEY = "go_package"
+
+# What separates options of one `#cgo` line.
+_OPT_SEPARATOR = "\x1d"
+
+def _target() -> dict[str, typing.Any]:
+    """A `goTarget`: platform string sets of sources, embedded files, imports and cgo options."""
+    return {
+        "sources": {},
+        "embed_srcs": {},
+        "imports": {},
+        "cppopts": {},
+        "copts": {},
+        "cxxopts": {},
+        "clinkopts": {},
+        "cgo": False,
+        "has_internal_test": False,
+        "pgoprofile": "",
+    }
+
+def _package(name: str, rel: str, has_testdata: bool) -> dict[str, typing.Any]:
+    return {
+        "name": name,
+        "rel": rel,
+        "library": _target(),
+        "binary": _target(),
+        "tests": [],
+        "proto": _proto_target("", {}, {}, False),
+        "has_testdata": has_testdata,
+        "has_main": False,
+        "import_path": "",
+    }
+
+def _proto_target(name: str, sources: dict[str, typing.Any], imports: dict[str, typing.Any], has_services: bool) -> dict[str, typing.Any]:
+    return {"name": name, "sources": sources, "imports": imports, "has_services": has_services}
+
+def _has_go(sb: dict[str, typing.Any]) -> bool:
+    for s in sb:
+        if s.endswith(".go"):
+            return True
+    return False
+
+def _first_go_file(pkg: dict[str, typing.Any]) -> bool:
+    for t in [pkg["library"], pkg["binary"]] + pkg["tests"]:
+        if _has_go(t["sources"]):
+            return True
+    return False
+
+def _is_buildable(pkg: dict[str, typing.Any]) -> bool:
+    return _first_go_file(pkg) or len(pkg["proto"]["sources"]) > 0
+
+def _have_cgo(pkg: dict[str, typing.Any]) -> bool:
+    for t in [pkg["library"], pkg["binary"]] + pkg["tests"]:
+        if t["cgo"]:
+            return True
+    return False
+
+def _is_command(pkg: dict[str, typing.Any]) -> bool:
+    return pkg["name"] == "main" and pkg["has_main"]
+
+def _srcdir_opt(opt: str, srcdir: str) -> str | None:
+    """Gazelle's `expandSrcDir` of an option the extractor already checked: `${SRCDIR}` replaced, or None when `srcdir` is unsafe there."""
+    if "${SRCDIR}" not in opt:
+        return opt
+    if not fileinfo.safe_srcdir(srcdir):
+        return None
+    return opt.replace("${SRCDIR}", srcdir)
+
+def _target_add_file(g: struct, t: dict[str, typing.Any], info: dict[str, typing.Any], er: typing.Any) -> None:
+    """Gazelle's `goTarget.addFile`."""
+    t["cgo"] = t["cgo"] or info["cgo"]
+    how = fileinfo.how_to_add(g.tags, info["name_info"], info["constraint"], info["constraint_tags"], old_rules_go = g.gc["old_rules_go"])
+    platforms.add(t["sources"], how, [info["name_info"]["name"]])
+    platforms.add(t["imports"], how, info["imports"])
+    if er != None:
+        for embed in info["embeds"]:
+            srcs = _resolve_embed(er, embed)
+            if type(srcs) == "string":
+                print("%s:%d:%d: pattern %s: %s" % (paths.join(g.rel, info["name_info"]["name"]), embed.line, embed.column, embed.pattern, srcs))
+                continue
+            platforms.add(t["embed_srcs"], how, srcs)
+    for f in info["cgo_flags"]:
+        opt_how = how
+        if f.constraint_tags:
+            opt_how = fileinfo.how_to_add(g.tags, info["name_info"], info["constraint"], info["constraint_tags"], f.constraint, f.constraint_tags, g.gc["old_rules_go"])
+        key = {"CPPFLAGS": "cppopts", "CFLAGS": "copts", "CXXFLAGS": "cxxopts", "LDFLAGS": "clinkopts"}[f.verb]
+        platforms.add(t[key], opt_how, [_OPT_SEPARATOR.join(f.opts)])
+
+def _add_file(g: struct, pkg: dict[str, typing.Any], info: dict[str, typing.Any], er: typing.Any, cgo: bool) -> None:
+    """Gazelle's `goPackage.addFile`: a buildable file joins the library, a test, the binary's profile or the legacy proto filegroup."""
+    kind = info["name_info"]["kind"]
+    if kind == "unknown" or (not cgo and (kind == "c" or kind == "cs")):
+        return
+    if kind == "proto":
+        if g.proto_mode == "legacy":
+            platforms.add_generic(pkg["proto"]["sources"], info["name_info"]["name"])
+        return
+    if kind == "pgo":
+        if info["name_info"]["name"] == "default.pgo":
+            pkg["binary"]["pgoprofile"] = info["name_info"]["name"]
+        return
+    if info["name_info"]["is_test"]:
+        if g.gc["test_mode"] == "file" or not pkg["tests"]:
+            pkg["tests"].append(_target())
+        test = pkg["tests"][-1]
+        _target_add_file(g, test, info, er)
+        if not info["external_test"]:
+            test["has_internal_test"] = True
+        return
+    pkg["has_main"] = pkg["has_main"] or info["main"]
+    _target_add_file(g, pkg["library"], info, er)
+
+def _go_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.Any]:
+    """Gazelle's `goFileInfo` of a `.go` file, from its name and its `go_file` result."""
+    ni = fileinfo.name_info(name)
+    info = {
+        "name_info": ni,
+        "package": "",
+        "external_test": False,
+        "imports": [],
+        "cgo": False,
+        "cgo_flags": [],
+        "constraint": None,
+        "constraint_tags": [],
+        "embeds": [],
+        "main": False,
+    }
+    if extracted == None:
+        return info
+    path = paths.join(g.rel, name)
+    for e in extracted.errors:
+        print("%s: %s" % (path, e))
+    package = extracted.package
+    if ni["is_test"] and package.endswith("_test"):
+        package = package[:-len("_test")]
+        info["external_test"] = True
+    info["package"] = package
+    info["imports"] = extracted.imports
+    info["cgo"] = extracted.cgo
+    if extracted.cgo and ni["is_test"]:
+        print("%s: warning: use of cgo in test not supported" % path)
+    flags = []
+    for f in extracted.cgo_flags:
+        opts = [_srcdir_opt(o, g.srcdir) for o in f.opts]
+        if None in opts:
+            print("%s: malformed #cgo argument" % path)
+            break
+        flags.append(struct(verb = f.verb, opts = opts, constraint = f.constraint, constraint_tags = f.constraint_tags))
+    info["cgo_flags"] = flags
+    info["constraint"] = extracted.constraint
+    info["constraint_tags"] = extracted.constraint_tags
+    info["embeds"] = extracted.embeds
+    info["main"] = extracted.main
+    return info
+
+def _other_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.Any]:
+    """Gazelle's `otherFileInfo`: a non-Go file's name and the constraint of its leading comments."""
+    ni = fileinfo.name_info(name)
+    info = {
+        "name_info": ni,
+        "package": "",
+        "external_test": False,
+        "imports": [],
+        "cgo": False,
+        "cgo_flags": [],
+        "constraint": None,
+        "constraint_tags": [],
+        "embeds": [],
+        "main": False,
+    }
+    if ni["kind"] == "unknown" or extracted == None:
+        return info
+    if extracted.header_error != None:
+        print("%s: error reading file: %s" % (paths.join(g.rel, name), extracted.header_error))
+        return info
+    info["constraint"] = extracted.header_constraint
+    info["constraint_tags"] = extracted.header_constraint_tags
+    return info
+
+def _name_only_info(name: str) -> dict[str, typing.Any]:
+    return {
+        "name_info": fileinfo.name_info(name),
+        "package": "",
+        "external_test": False,
+        "imports": [],
+        "cgo": False,
+        "cgo_flags": [],
+        "constraint": None,
+        "constraint_tags": [],
+        "embeds": [],
+        "main": False,
+    }
+
+def _is_bad_embed_name(name: str) -> bool:
+    """Go's `isBadEmbedName`: names `module.CheckFilePath` refuses, and version control directories."""
+    if name in ["", ".bzr", ".hg", ".git", ".svn"]:
+        return True
+    if name.startswith("/") or name.endswith("/") or "//" in name:
+        return True
+    for elem in name.split("/"):
+        if elem == "" or elem.count(".") == len(elem) or elem.endswith("."):
+            return True
+        for c in elem.elems():
+            if ord(c) < 128:
+                if not (c.isalnum() or c in "!#$%&()+,-.=@[]^_{}~ "):
+                    return True
+            elif not c.isalpha():
+                return True
+        short = elem.split(".")[0].upper()
+        if short in ["CON", "PRN", "AUX", "NUL"] or (len(short) == 4 and short[:3] in ["COM", "LPT"] and short[3] in "123456789"):
+            return True
+    return False
+
+def _embed_resolver(ctx: orion.GenerateContext, g: struct) -> dict[str, typing.Any]:
+    """Gazelle's `newEmbedResolver`: the files `//go:embed` patterns may match, in a tree rooted at the package: its files and generated files, and the files of subdirectories down to those that hold another package."""
+    root = {"path": "", "entries": []}
+    index = {"": root}
+
+    def add(rel, is_dir):
+        if rel in index:
+            return index[rel]
+        dirs = []
+        d = paths.dir(rel)
+        for _ in range(len(rel) + 1):
+            if d == "." or d in index:
+                break
+            dirs.append(d)
+            d = paths.dir(d)
+        for p in reversed(dirs):
+            node = {"path": p, "entries": []}
+            parent = index[paths.dir(p)] if paths.dir(p) != "." else root
+            parent["entries"].append(node)
+            index[p] = node
+        parent = index[paths.dir(rel)] if paths.dir(rel) != "." else root
+        node = {"path": rel, "entries": [] if is_dir else None}
+        parent["entries"].append(node)
+        index[rel] = node
+        return node
+
+    for f in ctx.files.regular + ctx.files.generated:
+        if not _is_bad_embed_name(f):
+            add(f, False)
+    packages = {}
+    for c in ctx.contributions(PKG_KEY):
+        if c.value:
+            packages[c.rel] = True
+    for sub in ctx.files.subdirs:
+        stack = [sub]
+        for _ in range(1000000):
+            if not stack:
+                break
+            file_rel = stack.pop()
+            if _is_bad_embed_name(paths.base(file_rel)):
+                continue
+            if paths.join(g.rel, file_rel) in packages:
+                continue
+            listing = ctx.list_dir(paths.join(g.rel, file_rel))
+            if listing == None:
+                continue
+            if [n for n in listing.files if n in g.build_file_names]:
+                continue
+            add(file_rel, True)
+            for name in listing.files:
+                if not _is_bad_embed_name(name):
+                    add(file_rel + "/" + name, False)
+            for name in reversed(listing.dirs):
+                stack.append(file_rel + "/" + name)
+    return root
+
+def _is_hidden(path: str) -> bool:
+    base = paths.base(path)
+    return base.startswith(".") or base.startswith("_")
+
+def _valid_embed_pattern(pattern: str) -> bool:
+    """Go's `validEmbedPattern`."""
+    if pattern == ".":
+        return False
+    for elem in pattern.split("/"):
+        if elem == "" or elem == "." or elem == "..":
+            return False
+    return True
+
+def _resolve_embed(er: dict[str, typing.Any], embed: typing.Any) -> list[str] | str:
+    """Gazelle's `embedResolver.resolve`: the files a pattern embeds, or why it embeds none."""
+    glob = embed.pattern
+    all = glob.startswith("all:")
+    if all:
+        glob = glob[len("all:"):]
+    _, bad = paths.match(glob, "")
+    if bad or not _valid_embed_pattern(glob):
+        return "invalid pattern syntax"
+    out = []
+    stack = [(e, False) for e in reversed(er["entries"])]
+    for _ in range(10000000):
+        if not stack:
+            break
+        f, add = stack.pop()
+        match, _ = paths.match(glob, f["path"])
+        add = match or (add and (not _is_hidden(f["path"]) or all))
+        if f["entries"] == None:
+            if add:
+                out.append(f["path"])
+            continue
+        for e in reversed(f["entries"]):
+            stack.append((e, add))
+    if not out:
+        return "matched no files"
+    return out
+
+def _lib_name_from_import_path(dir: str) -> str:
+    """Gazelle's `libNameFromImportPath`: the import path's last element, before a major version suffix, dots made underscores."""
+    i = max(dir.rfind("/"), dir.rfind("\\"))
+    if i < 0:
+        return dir
+    name = dir[i + 1:]
+    if len(name) >= 2 and name[0] == "v" and name[1:].isdigit():
+        d = dir[:i]
+        i = max(d.rfind("/"), d.rfind("\\"))
+        if i >= 0:
+            name = d[i + 1:]
+    return name.replace(".", "_")
+
+def lib_name_by_convention(nc: str, imp: str, pkg_name: str) -> str:
+    """Gazelle's `libNameByConvention`."""
+    if nc == "go_default_library":
+        return DEFAULT_LIB_NAME
+    name = _lib_name_from_import_path(imp)
+    is_command = pkg_name == "main"
+    if name == "":
+        name = "lib" if is_command else pkg_name
+    elif is_command:
+        name += "_lib"
+    return name
+
+def _test_name_by_convention(nc: str, imp: str) -> str:
+    if nc == "go_default_library":
+        return DEFAULT_TEST_NAME
+    lib = _lib_name_from_import_path(imp)
+    if lib == "":
+        lib = "lib"
+    return lib + "_test"
+
+def _test_name_from_single_source(src: str) -> str:
+    i = src.rfind(".")
+    if i >= 0:
+        src = src[:i]
+    lib = _lib_name_from_import_path(src)
+    if lib == "":
+        return ""
+    if lib.endswith("_test"):
+        return lib
+    return lib + "_test"
+
+def _go_proto_package_name(pkg: dict[str, typing.Any]) -> str:
+    """Gazelle's `goProtoPackageName`."""
+    value = pkg["options"].get("go_package")
+    if value != None:
+        if value.rfind("/") == -1:
+            return value
+        i = value.rfind(";")
+        if i != -1:
+            return value[i + 1:]
+        return paths.base(value)
+    return pkg["name"].replace(".", "_")
+
+def _go_proto_import_path(gc: dict[str, typing.Any], pkg: dict[str, typing.Any], rel: str) -> str:
+    """Gazelle's `goProtoImportPath`."""
+    value = pkg["options"].get("go_package")
+    if value != None:
+        if value.rfind("/") == -1:
+            return config.infer_import_path(gc, rel)
+        i = value.rfind(";")
+        if i != -1:
+            return value[:i]
+        return value
+    return config.infer_import_path(gc, rel)
+
+def _proto_target_from_package(rel: str, name: str, pkg: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    """Gazelle's `protoTargetFromProtoPackage`."""
+    sources = {}
+    for f in pkg["files"]:
+        platforms.add_generic(sources, paths.join(rel, f))
+    imports = {}
+    for imp in pkg["imports"]:
+        platforms.add_generic(imports, imp)
+    return _proto_target(name, sources, imports, pkg["has_services"])
+
+def _proto_rule_name(names: list[str]) -> str:
+    """Gazelle's proto `RuleName`."""
+    for name in names:
+        i = name.rfind(";")
+        if i != -1:
+            name = name[i + 1:]
+        i = max(name.rfind("/"), name.rfind("\\"), name.rfind("."))
+        if i != -1:
+            name = name[i + 1:]
+        base = "".join([c if (c.isalnum() and ord(c) < 128) or c == "_" else "_" for c in name.elems()]).strip("_")
+        if base != "":
+            return base + "_proto"
+    return "root_proto"
+
+def _escape_option(opt: str) -> str:
+    """Gazelle's `escapeOption`."""
+    out = []
+    chars = list(opt.elems())
+    i = 0
+    for _ in range(len(chars)):
+        if i >= len(chars):
+            break
+        c = chars[i]
+        if c == "$" and i + 1 < len(chars) and chars[i + 1] == "(":
+            out.append("$(")
+            i += 2
+            continue
+        out.append({"\\": "\\\\", "'": "\\'", "\"": "\\\"", " ": "\\ ", "\t": "\\\t", "\n": "\\\n", "\r": "\\\r", "$": "$$"}.get(c, c))
+        i += 1
+    return "".join(out)
+
+def _options(ps: dict[str, typing.Any], rel: str) -> dict[str, typing.Any]:
+    """Gazelle's `generator.options`: package-relative paths in cgo options made repository-relative, and each option escaped."""
+
+    def fix_path(opt):
+        if opt.startswith("/"):
+            return opt
+        return paths.clean(paths.join(rel, opt))
+
+    def fix_groups(groups):
+        fixed = []
+        for group in groups:
+            out = []
+            is_path = False
+            for opt in group.split(_OPT_SEPARATOR):
+                if is_path:
+                    opt = fix_path(opt)
+                    is_path = False
+                else:
+                    done = False
+                    for short in ["-I", "-L", "-F"]:
+                        if opt.startswith(short) and len(opt) > len(short):
+                            opt = short + fix_path(opt[len(short):])
+                            done = True
+                            break
+                    if not done and opt in ["-I", "-L", "-F", "-iquote", "-isystem"]:
+                        is_path = True
+                out.append(_escape_option(opt))
+            fixed.append(" ".join(out))
+        return fixed
+
+    return platforms.map_slice(ps, fix_groups)
+
+def _common_visibility(g: struct, import_path: str) -> list[str]:
+    """Gazelle's `commonVisibility`: public, or for an `internal` package, its parent's subpackages and the repositories and submodules sharing its root."""
+    rel_index = paths.last_index(g.rel, "internal")
+    import_index = paths.last_index(import_path, "internal")
+    visibility = list(g.gc["visibility"])
+    if rel_index >= 0:
+        parent = g.rel[:rel_index].removesuffix("/")
+        visibility.append("//%s:__subpackages__" % parent)
+    elif import_index >= 0:
+        visibility.append("//:__subpackages__")
+        for name, imp in g.gc["repo_importpaths"]:
+            if paths.has_prefix(imp, import_path[:import_index]):
+                visibility.append("@%s//:__subpackages__" % name)
+    else:
+        return ["//visibility:public"]
+    if import_index >= 0:
+        internal_root = import_path[:import_index].removesuffix("/")
+        for name, module in g.gc["submodules"]:
+            if module.startswith(internal_root):
+                visibility.append("@%s//:__subpackages__" % name)
+    return visibility
+
+def _set_import_attrs(g: struct, attrs: dict[str, typing.Any], import_path: str) -> None:
+    """Gazelle's `setImportAttrs`: `importpath`, `importpath_aliases` and `importmap`."""
+    gc = g.gc
+    attrs["importpath"] = import_path
+    if gc["repository_mode"] and gc["module_mode"] and paths.has_prefix(import_path, gc["prefix"]) and gc["prefix_rel"] == "":
+        mmc = fileinfo.path_without_semver(import_path)
+        if mmc != "":
+            attrs["importpath_aliases"] = [mmc]
+    if gc["importmap_prefix"] != "":
+        from_prefix_rel = paths.trim_prefix(g.rel, gc["importmap_prefix_rel"])
+        import_map = paths.join(gc["importmap_prefix"], from_prefix_rel)
+        if import_map != import_path:
+            attrs["importmap"] = import_map
+
+def _set_common_attrs(g: struct, kind: str, attrs: dict[str, typing.Any], visibility: list[str], t: dict[str, typing.Any], embeds: list[str]) -> dict[str, typing.Any]:
+    """Gazelle's `setCommonAttrs`; returns the target's imports as a platform string set."""
+    gc = g.gc
+    links_binary = kind == "go_binary" or kind == "go_test"
+    opts = {}
+    for key in ["copts", "cppopts", "cxxopts", "clinkopts"]:
+        opts[key] = dict(t[key])
+        if t["cgo"]:
+            for opt in gc[key]:
+                platforms.add_generic(opts[key], opt)
+    if t["sources"]:
+        attrs["srcs"] = platforms.flat_builder(t["sources"])
+    if t["embed_srcs"]:
+        attrs["embedsrcs"] = platforms.to_attr(platforms.build(t["embed_srcs"], g.constraint_prefix))
+    if t["cgo"]:
+        attrs["cgo"] = True
+    if t["pgoprofile"] != "":
+        attrs["pgoprofile"] = t["pgoprofile"]
+    for key in ["clinkopts", "cppopts", "copts", "cxxopts"]:
+        if opts[key]:
+            attrs[key] = platforms.to_attr(_options(platforms.build(opts[key], g.constraint_prefix), g.rel))
+    if gc["gc_goopts"] and t["sources"]:
+        attrs["gc_goopts"] = gc["gc_goopts"]
+    if links_binary and gc["gc_linkopts"]:
+        attrs["gc_linkopts"] = gc["gc_linkopts"]
+    if g.set_visibility and visibility:
+        attrs["visibility"] = visibility
+    if embeds:
+        attrs["embed"] = [":" + e for e in embeds]
+    return platforms.build(t["imports"], g.constraint_prefix)
+
+def _rule(kind: str, name: str, attrs: dict[str, typing.Any] = {}, imports: typing.Any = None) -> struct:
+    return struct(kind = kind, name = name, attrs = attrs, imports = imports)
+
+def _generate_proto(g: struct, mode: str, targets: list[dict[str, typing.Any]], import_path: str) -> tuple:
+    """Gazelle's `generateProto`: the `go_proto_library` (or legacy `filegroup`) of proto targets, and the name the library embeds."""
+    if mode in ["disable", "disable_global"]:
+        return "", []
+    proto_name = targets[0]["name"] if len(targets) == 1 else ""
+    if proto_name == "":
+        if import_path == "":
+            import_path = config.infer_import_path(g.gc, g.rel)
+        proto_name = _proto_rule_name([import_path])
+    go_proto_name = proto_name.removesuffix("_proto") + GO_PROTO_SUFFIX
+    visibility = _common_visibility(g, import_path)
+    if mode == "legacy":
+        if not targets[0]["sources"]:
+            return "", [_rule("filegroup", LEGACY_PROTO_FILEGROUP)]
+        attrs = {"srcs": platforms.flat_builder(targets[0]["sources"])}
+        if g.set_visibility:
+            attrs["visibility"] = visibility
+        return "", [_rule("filegroup", LEGACY_PROTO_FILEGROUP, attrs)]
+    if not [t for t in targets if t["sources"]]:
+        return "", [_rule("filegroup", LEGACY_PROTO_FILEGROUP), _rule("go_proto_library", go_proto_name)]
+    attrs = {}
+    if len(targets) == 1:
+        attrs["proto"] = ":" + proto_name
+    else:
+        attrs["protos"] = [":" + t["name"] for t in targets]
+    _set_import_attrs(g, attrs, import_path)
+    if [t for t in targets if t["has_services"]]:
+        attrs["compilers"] = g.gc["grpc_compilers"] if g.gc["grpc_compilers"] != None else [
+            "@%s//proto:go_proto" % g.gc["rules_go"],
+            "@%s//proto:go_grpc_v2" % g.gc["rules_go"],
+        ]
+    elif g.gc["proto_compilers"] != None:
+        attrs["compilers"] = g.gc["proto_compilers"]
+    if g.set_visibility:
+        attrs["visibility"] = visibility
+    if len(targets) == 1:
+        imports = platforms.build(targets[0]["imports"], g.constraint_prefix)
+    else:
+        sources = {}
+        for t in targets:
+            for s in t["sources"]:
+                sources[s] = True
+        combined = {}
+        for t in targets:
+            for s in platforms.build(t["imports"], g.constraint_prefix)["generic"]:
+                if s not in sources:
+                    platforms.add_generic(combined, s)
+        imports = platforms.build(combined, g.constraint_prefix)
+    return go_proto_name, [_rule("go_proto_library", go_proto_name, attrs, imports)]
+
+def _generate_lib(g: struct, pkg: dict[str, typing.Any], embeds: list[str]) -> struct:
+    name = lib_name_by_convention(g.gc["nc"], pkg["import_path"], pkg["name"])
+    if not _has_go(pkg["library"]["sources"]) and not embeds:
+        return _rule("go_library", name)
+    if _is_command(pkg):
+        visibility = g.gc["visibility"] or ["//visibility:private"]
+    else:
+        visibility = _common_visibility(g, pkg["import_path"])
+    attrs = {}
+    imports = _set_common_attrs(g, "go_library", attrs, visibility, pkg["library"], embeds)
+    _set_import_attrs(g, attrs, pkg["import_path"])
+    return _rule("go_library", name, attrs, imports)
+
+def _generate_bin(g: struct, pkg: dict[str, typing.Any], library: str) -> struct:
+    name = paths.rel_base_name(g.rel, g.gc["prefix"], g.gc["root_name"])
+    if not _is_command(pkg) or (not pkg["binary"]["sources"] and library == ""):
+        return _rule("go_binary", name)
+    attrs = {}
+    imports = _set_common_attrs(g, "go_binary", attrs, _common_visibility(g, pkg["import_path"]), pkg["binary"], [library])
+    return _rule("go_binary", name, attrs, imports)
+
+def _generate_tests(g: struct, pkg: dict[str, typing.Any], library: str) -> list[struct]:
+    nc = g.gc["nc"]
+    tests = pkg["tests"]
+    if not tests and g.gc["test_mode"] == "default":
+        tests = [_target()]
+    out = []
+    for i, t in enumerate(tests):
+        name = _test_name_by_convention(nc, pkg["import_path"])
+        if g.gc["test_mode"] == "file" and _has_go(t["sources"]):
+            srcs = platforms.flat_builder(t["sources"])
+            if len(srcs) == 1:
+                name = _test_name_from_single_source(srcs[0])
+        has_go = _has_go(t["sources"])
+        if not has_go:
+            if i == 0:
+                out.append(_rule("go_test", name))
+            continue
+        embeds = [library] if t["has_internal_test"] and library != "" else []
+        attrs = {}
+        imports = _set_common_attrs(g, "go_test", attrs, [], t, embeds)
+        if pkg["has_testdata"]:
+            attrs["data"] = orion.Glob(["testdata/**"])
+        out.append(_rule("go_test", name, attrs, imports))
+    return out
+
+def _maybe_generate_alias(g: struct, pkg: dict[str, typing.Any], lib_name: str) -> struct | None:
+    if _is_command(pkg) or lib_name == "":
+        return None
+    if g.gc["nc"] == "go_default_library":
+        return None
+    attrs = {"visibility": _common_visibility(g, pkg["import_path"])}
+    if g.gc["nc"] == "import_alias":
+        attrs["actual"] = ":" + lib_name
+    return _rule("alias", DEFAULT_LIB_NAME, attrs)
+
+_EXTRA_LIBS = [
+    "github.com/golang/protobuf/descriptor",
+    "github.com/golang/protobuf/jsonpb",
+    "github.com/golang/protobuf/protoc-gen-go/generator",
+    "github.com/golang/protobuf/ptypes",
+]
+
+def _maybe_generate_extra_lib(g: struct, pkg: dict[str, typing.Any]) -> struct | None:
+    if g.gc["prefix"] != "github.com/golang/protobuf" or g.gc["prefix_rel"] != "":
+        return None
+    if pkg["import_path"] not in _EXTRA_LIBS:
+        return None
+    return _rule("alias", "go_default_library_gen", {"actual": ":go_default_library", "visibility": ["//visibility:public"]})
+
+def _maybe_publish_tool_lib(r: struct, pkg: dict[str, typing.Any]) -> None:
+    if pkg["import_path"] in ["golang.org/x/tools/go/analysis/internal/facts", "golang.org/x/tools/internal/facts"]:
+        r.attrs["visibility"] = ["//visibility:public"]
+
+_NON_EMPTY = {
+    "go_binary": ["deps", "embed", "srcs"],
+    "go_library": ["deps", "embed", "srcs"],
+    "go_test": ["deps", "embed", "srcs"],
+    "go_proto_library": ["deps", "embed", "proto", "protos", "srcs"],
+    "alias": ["actual"],
+    "filegroup": ["srcs"],
+}
+
+def _is_empty(r: struct) -> bool:
+    for a in _NON_EMPTY[r.kind]:
+        if a in r.attrs:
+            return False
+    return True
+
+def _attr_strings(rule: orion.Rule, key: str) -> list[str]:
+    value = rule.attr(key)
+    if type(value) != "list":
+        return []
+    return [v for v in value if type(v) == "string"]
+
+def _should_set_visibility(ctx: orion.GenerateContext) -> bool:
+    """Gazelle's `shouldSetVisibility`: not when the file or a rule generated before sets a default visibility."""
+    rules = list(ctx.build_file.rules if ctx.build_file != None else []) + list(ctx.other_gen)
+    for r in rules:
+        if r.kind == "package" and r.attr("default_visibility") != None:
+            return False
+    return True
+
+def _proto_mode(gc: dict[str, typing.Any]) -> str:
+    """Gazelle's `getProtoMode`."""
+    if not gc["generate_proto"]:
+        return "disable"
+    return gc["proto_mode"]
+
+def _contribute_package(ctx: orion.GenerateContext) -> None:
+    """Records that this directory is a Go package for every directory above it."""
+    rel = ctx.rel
+    for _ in range(len(rel) + 1):
+        if rel == "":
+            break
+        rel = paths.dir(rel)
+        if rel == ".":
+            rel = ""
+        ctx.contribute(rel, PKG_KEY, True)
+
+def _has_testdata(ctx: orion.GenerateContext) -> bool:
+    """Whether `testdata` is data for the tests: a non-empty subdirectory holding no Go package."""
+    if "testdata" not in ctx.files.subdirs:
+        return False
+    testdata = paths.join(ctx.rel, "testdata")
+    for c in ctx.contributions(PKG_KEY):
+        if c.rel == testdata or c.rel.startswith(testdata + "/"):
+            return False
+    listing = ctx.dir(testdata)
+    return listing != None and (len(listing.regular) > 0 or len(listing.subdirs) > 0 or len(listing.generated) > 0)
+
+def generate(ctx: orion.GenerateContext) -> None:
+    """Gazelle's Go `Generate`."""
+    gc = ctx.data
+    if "prefix" not in gc:
+        return
+    mode = _proto_mode(gc)
+    go_proto_rules = {}
+    proto_rule_names = []
+    proto_packages = {}
+    proto_files = {}
+    for r in ctx.other_gen:
+        if r.kind == "go_proto_library":
+            p = r.attr("proto")
+            if type(p) == "string" and p != "":
+                go_proto_rules[p] = True
+            for p in _attr_strings(r, "protos"):
+                go_proto_rules[p] = True
+        if r.kind != "proto_library":
+            continue
+        pkg = r.private("_package")
+        proto_packages[r.name] = pkg
+        for name in pkg["files"]:
+            proto_files[name] = True
+        proto_rule_names.append(r.name)
+    proto_rule_names = sorted(proto_rule_names)
+    empty_proto_rule_names = [r.name for r in ctx.other_empty if r.kind == "proto_library"]
+
+    def keep(f):
+        for suffix in [".pb.go", "_grpc.pb.go"]:
+            if f.endswith(suffix) and f.removesuffix(suffix) + ".proto" in proto_files:
+                return False
+        return True
+
+    regular = list(ctx.files.regular)
+    generated = list(ctx.files.generated)
+    if mode not in ["disable", "disable_global", "legacy"]:
+        regular = [f for f in regular if keep(f)]
+        generated = [f for f in generated if keep(f)]
+
+    srcdir = ctx.rel
+    if gc["repository_mode"]:
+        if gc["root_parent_name"] == "external":
+            srcdir = paths.join("external", gc["root_name"], srcdir)
+        else:
+            srcdir = paths.join("..", gc["root_name"], srcdir)
+    g = struct(
+        gc = gc,
+        rel = ctx.rel,
+        tags = config.generic_tags(ctx),
+        proto_mode = mode,
+        srcdir = srcdir or ".",
+        constraint_prefix = "@%s//go/platform:" % gc["rules_go"],
+        set_visibility = _should_set_visibility(ctx),
+        build_file_names = gc["build_file_names"],
+    )
+
+    extracted = {}
+    for src in ctx.sources.go:
+        extracted[src.path] = src.extracted.info
+    has_testdata = _has_testdata(ctx)
+    go_infos = []
+    er = None
+    for name in regular:
+        if not name.endswith(".go"):
+            continue
+        info = _go_info(g, name, extracted.get(name))
+        go_infos.append(info)
+        if info["embeds"] and er == None:
+            er = _embed_resolver(ctx, g)
+
+    packages = {}
+    unknown = []
+    for info in go_infos:
+        if info["package"] == "":
+            unknown.append(info)
+            continue
+        if info["package"] == "documentation":
+            continue
+        if info["package"] not in packages:
+            packages[info["package"]] = _package(info["package"], ctx.rel, has_testdata)
+        _add_file(g, packages[info["package"]], info, er, False)
+
+    pkg = None
+    proto_name = ""
+    buildable = {n: p for n, p in packages.items() if _is_buildable(p)}
+    if len(buildable) == 0:
+        if len(proto_packages) == 1:
+            name = list(proto_packages.keys())[0]
+            ppkg = proto_packages[name]
+            if ":" + name in go_proto_rules:
+                pkg = _empty_package(ctx, gc)
+            else:
+                pkg = _package(_go_proto_package_name(ppkg), ctx.rel, False)
+                pkg["import_path"] = _go_proto_import_path(gc, ppkg, ctx.rel)
+                pkg["proto"] = _proto_target_from_package(ctx.rel, name, ppkg)
+                proto_name = name
+        else:
+            pkg = _empty_package(ctx, gc)
+    elif len(buildable) == 1:
+        pkg = list(buildable.values())[0]
+    else:
+        pkg = buildable.get(paths.base(ctx.rel) if ctx.rel != "" else gc["root_name"])
+        if pkg == None:
+            print("%s: found packages %s in %s" % (ctx.rel or ".", " and ".join(sorted(buildable.keys())), ctx.rel or "."))
+
+    if pkg != None:
+        if pkg["import_path"] == "":
+            if not gc["prefix_set"]:
+                if _first_go_file(pkg):
+                    print("%s: go prefix is not set, so importpath can't be determined for rules. Set a prefix with a '# gazelle:prefix' comment or with -go_prefix on the command line" % (ctx.rel or "."))
+            else:
+                pkg["import_path"] = config.infer_import_path(gc, ctx.rel)
+        for name in proto_rule_names:
+            ppkg = proto_packages[name]
+            if pkg["import_path"] == _go_proto_import_path(gc, ppkg, ctx.rel):
+                proto_name = name
+                pkg["proto"] = _proto_target_from_package(ctx.rel, name, ppkg)
+                break
+
+    rules = []
+    proto_embeds = []
+    if mode == "file":
+        by_import_path = {}
+        for name in proto_rule_names:
+            if ":" + name in go_proto_rules:
+                continue
+            ppkg = proto_packages[name]
+            ip = _go_proto_import_path(gc, ppkg, ctx.rel)
+            by_import_path.setdefault(ip, []).append(_proto_target_from_package(ctx.rel, name, ppkg))
+        for ip in sorted(by_import_path.keys()):
+            embed, rs = _generate_proto(g, mode, by_import_path[ip], ip)
+            if embed != "" and rs and rs[0].kind == "go_proto_library" and rs[0].attrs.get("importpath") == (pkg["import_path"] if pkg != None else None):
+                proto_embeds.append(embed)
+            rules.extend(rs)
+    else:
+        for name in proto_rule_names:
+            if ":" + name in go_proto_rules:
+                continue
+            ppkg = proto_packages[name]
+            if name == proto_name:
+                embed, rs = _generate_proto(g, mode, [pkg["proto"]], pkg["import_path"])
+                if embed != "" and rs and rs[0].kind == "go_proto_library" and rs[0].attrs.get("importpath") == pkg["import_path"]:
+                    proto_embeds.append(embed)
+            else:
+                _, rs = _generate_proto(g, mode, [_proto_target_from_package(ctx.rel, name, ppkg)], _go_proto_import_path(gc, ppkg, ctx.rel))
+            rules.extend(rs)
+
+    empty = []
+    for name in empty_proto_rule_names:
+        empty.append(_rule("go_proto_library", name.removesuffix("_proto") + GO_PROTO_SUFFIX))
+    if pkg != None and mode in ["package", "file"] and not _first_go_file(pkg):
+        proto_embeds = []
+
+    if pkg != None:
+        cgo = _have_cgo(pkg)
+        for info in unknown:
+            _add_file(g, pkg, info, er, cgo)
+        for name in regular:
+            if name.endswith(".go"):
+                continue
+            _add_file(g, pkg, _other_info(g, name, extracted.get(name)), er, cgo)
+        regular_set = {f: True for f in regular}
+        consumed = {}
+        for r in ctx.other_gen:
+            for f in _attr_strings(r, "srcs"):
+                consumed[f] = True
+            src = r.attr("src")
+            if type(src) == "string" and src != "":
+                consumed[src] = True
+        for f in generated:
+            if f in regular_set or f in consumed:
+                continue
+            _add_file(g, pkg, _name_only_info(f), er, cgo)
+
+        gen_go_proto = [r.name for r in rules if r.kind == "go_proto_library"]
+        if proto_name == "":
+            _, rs = _generate_proto(g, mode, [pkg["proto"]], pkg["import_path"])
+            found = False
+            for r in rs:
+                if r.kind == "go_proto_library" and r.name in gen_go_proto:
+                    found = True
+                    break
+            if not found:
+                rules.extend(rs)
+        lib = _generate_lib(g, pkg, proto_embeds)
+        lib_name = "" if _is_empty(lib) else lib.name
+        rules.append(lib)
+        _maybe_publish_tool_lib(lib, pkg)
+        extra = _maybe_generate_extra_lib(g, pkg)
+        if extra != None:
+            rules.append(extra)
+        alias = _maybe_generate_alias(g, pkg, lib_name)
+        if alias != None:
+            _maybe_publish_tool_lib(alias, pkg)
+            rules.append(alias)
+        rules.append(_generate_bin(g, pkg, lib_name))
+        rules.extend(_generate_tests(g, pkg, lib_name))
+
+    gen_count = 0
+    for r in rules:
+        if _is_empty(r):
+            empty.append(r)
+            continue
+        gen_count += 1
+        private = {}
+        if r.imports != None:
+            private[IMPORTS_KEY] = platforms.to_attr(r.imports)
+            private[GO_IMPORTS_KEY] = r.imports
+        ctx.targets.add(r.kind, r.name, attrs = r.attrs, private = private)
+    for r in empty:
+        ctx.targets.empty(r.kind, r.name)
+    if ctx.build_file != None or gen_count > 0:
+        _contribute_package(ctx)
+
+def _empty_package(ctx: orion.GenerateContext, gc: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    """Gazelle's `emptyPackage`: a package of no files, named `main` when the BUILD file has a `go_binary`, or a rule of the kind `map_kind` maps it to."""
+    name = paths.base(ctx.rel) if ctx.rel != "" else gc["root_name"]
+    if ctx.build_file != None:
+        binary = ctx.map_kind("go_binary")
+        for r in ctx.build_file.rules:
+            if r.kind == "go_binary" or r.kind == binary:
+                name = "main"
+                break
+    return _package(name, ctx.rel, False)
+
+generate_lib = namespace(
+    generate = generate,
+    lib_name_by_convention = lib_name_by_convention,
+    IMPORTS_KEY = IMPORTS_KEY,
+    GO_IMPORTS_KEY = GO_IMPORTS_KEY,
+    GO_PROTO_SUFFIX = GO_PROTO_SUFFIX,
+)

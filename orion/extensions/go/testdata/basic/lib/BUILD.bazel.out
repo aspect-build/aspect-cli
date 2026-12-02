@@ -1,0 +1,43 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lib",
+    srcs = [
+        "c.c",
+        "cgo.go",
+        "lib.go",
+        "lib_linux.go",
+    ],
+    cgo = True,
+    clinkopts = select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "-lm",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "-lm",
+        ],
+        "//conditions:default": [],
+    }),
+    copts = ["-Ilib/inc"],
+    embedsrcs = ["data/x.txt"],
+    importpath = "example.com/m/lib",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//util",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix:go_default_library",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix:go_default_library",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "lib_test",
+    srcs = ["lib_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":lib"],
+)

@@ -22,6 +22,7 @@ rust_test(
     # The end-to-end tests load the extensions they run.
     compile_data = [
         "//orion/extensions/bzl:files",
+        "//orion/extensions/go:files",
         "//orion/extensions/proto:files",
         "//orion/extensions/python:files",
         "//orion/extensions/visibility:files",
