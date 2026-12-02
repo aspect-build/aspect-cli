@@ -1028,7 +1028,7 @@ mod tests {
             ..Default::default()
         };
         let mut removed = build(1);
-        removed.remove_files(std::time::SystemTime::UNIX_EPOCH);
+        removed.note_files_removed(std::time::SystemTime::UNIX_EPOCH);
         let record = TaskRecord {
             bazel: vec![removed, build(2)],
             ..Default::default()

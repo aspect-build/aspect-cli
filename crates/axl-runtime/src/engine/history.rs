@@ -1976,7 +1976,7 @@ fn build_number(folder: &str) -> Option<u32> {
 /// invocation on the same server proved it over ([`reached_bazel`]: one
 /// after it in the record, started after it had ended, reached Bazel's
 /// command start). Its record notes the removal first
-/// ([`BazelRecord::remove_files`]), then `noted` is called, so a reader
+/// ([`BazelRecord::note_files_removed`]), then `noted` is called, so a reader
 /// never takes a folder going for one kept; a note that cannot be written
 /// (a full disk) is taken back and its folders kept this time. A removal
 /// not yet due (a client still going, no proof yet) is caught up with by a
@@ -2052,15 +2052,17 @@ fn trim_builds(file: &RecordFile, newest: u32, builds: usize, noted: impl FnOnce
         .map(|(i, _)| i)
         .collect();
     if !due.is_empty() {
-        let at = task_record::timestamp(SystemTime::now());
-        let noting = |r: &mut TaskRecord, note: Option<&String>| {
+        let at = SystemTime::now();
+        let noting = |r: &mut TaskRecord, at: Option<SystemTime>| {
             for &i in &due {
-                if let Some(b) = r.bazel.get_mut(i) {
-                    b.files_removed = note.cloned();
+                match (r.bazel.get_mut(i), at) {
+                    (Some(b), Some(at)) => b.note_files_removed(at),
+                    (Some(b), None) => b.files_removed = None,
+                    (None, _) => {}
                 }
             }
         };
-        if let Err(e) = file.try_update(|r| noting(r, Some(&at)), |r| noting(r, None)) {
+        if let Err(e) = file.try_update(|r| noting(r, Some(at)), |r| noting(r, None)) {
             tracing::debug!("not removing builds' folders, unnoted: {e}");
             due.clear();
         }
@@ -2751,8 +2753,13 @@ mod tests {
     #[test]
     fn a_build_whose_note_cannot_be_written_keeps_its_files() {
         use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return;
+        /// Makes `0` writable again when dropped, a panic included, so the
+        /// temp dir can be removed.
+        struct Writable<'a>(&'a Path);
+        impl Drop for Writable<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+            }
         }
         let root = tempfile::tempdir().unwrap();
         let mut h = history(root.path(), 1 << 30, 10);
@@ -2761,12 +2768,18 @@ mod tests {
         ended_build(&h);
         ended_build(&h);
         let entry = h.entry().unwrap();
-        let mode = |m: u32| fs::set_permissions(&entry, fs::Permissions::from_mode(m)).unwrap();
-        mode(0o555);
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = Writable(&entry);
+        // Whoever can write it anyway (root, CAP_DAC_OVERRIDE) can't test this.
+        let probe = entry.join("probe");
+        if fs::File::create(&probe).is_ok() {
+            let _ = fs::remove_file(&probe);
+            return;
+        }
         next(&h);
         let kept = kept_and_noted(&h);
         let on_disk = task_record::read(&entry.join(task_record::FILE_NAME)).unwrap();
-        mode(0o755);
+        drop(writable);
         assert_eq!(kept, (vec![true, true], vec![false, false]));
         assert!(on_disk.bazel.iter().all(|b| b.files_removed.is_none()));
         next(&h);
@@ -2890,7 +2903,7 @@ mod tests {
         *h.trimming.lock().unwrap() = Some(Trim {
             handle: std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
-                file.update(|r| r.bazel[0].remove_files(SystemTime::now()));
+                file.update(|r| r.bazel[0].note_files_removed(SystemTime::now()));
                 drop(noted);
                 let _ = held.recv_timeout(Duration::from_secs(10));
             }),

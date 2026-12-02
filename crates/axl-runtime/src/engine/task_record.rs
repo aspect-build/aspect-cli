@@ -10,7 +10,7 @@
 //! alone (`0600`). A Bazel invocation whose folder the task removed, to keep
 //! only its newest ones' files, stays listed, with when (`files_removed`);
 //! its logs' paths stay, naming files that are gone
-//! ([`BazelRecord::remove_files`]).
+//! ([`BazelRecord::note_files_removed`]).
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -186,7 +186,7 @@ pub struct BazelRecord {
 impl BazelRecord {
     /// Note its files removed at `at`, its logs' paths kept (see
     /// [`files_removed`](Self::files_removed)).
-    pub fn remove_files(&mut self, at: SystemTime) {
+    pub fn note_files_removed(&mut self, at: SystemTime) {
         self.files_removed = Some(timestamp(at));
     }
 
@@ -532,17 +532,20 @@ impl RecordFile {
     }
 
     /// Change the record and write it, or, if it cannot be written, take
-    /// the change back out of the record kept (`undo`) and say why. A
-    /// change written meanwhile by another (an [`update`](Self::update)
-    /// from another thread) can have carried it to disk all the same.
+    /// the change back out of the record kept (`undo`) and say why. The
+    /// change, its write and its undoing hold the entry's lock and the
+    /// record throughout, so no other write carries it to disk meanwhile.
     pub fn try_update(
         &self,
         f: impl FnOnce(&mut TaskRecord),
         undo: impl FnOnce(&mut TaskRecord),
     ) -> io::Result<()> {
-        f(&mut self.record.lock().unwrap());
-        self.save()
-            .inspect_err(|_| undo(&mut self.record.lock().unwrap()))
+        with_entry_lock(self.dir(), || {
+            let mut record = self.record.lock().unwrap();
+            f(&mut record);
+            self.save_locked(&mut record)
+                .inspect_err(|_| undo(&mut record))
+        })
     }
 
     /// A copy of the record as it stands.
@@ -594,34 +597,44 @@ impl RecordFile {
     /// on) is scrubbed of the secrets, its log paths kept only for files
     /// still there.
     fn save(&self) -> io::Result<()> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        with_entry_lock(dir, || {
-            let mut record = self.record.lock().unwrap();
-            if record.evicted.is_none()
-                && let Some(evicted) = read(&self.path).and_then(|on_disk| on_disk.evicted)
-            {
-                record.evict(SystemTime::now());
-                record.evicted = Some(evicted);
-            }
-            if record.evicted.is_some() {
-                let text = scrub(
-                    &[record.error.clone(), record.conclusion.clone()],
-                    &self.secrets,
-                );
-                (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
-                // Only the paths the eviction took the files of: a build
-                // after it has logs of its own.
-                for b in &mut record.bazel {
-                    if let Some(s) = b.summary.as_mut() {
-                        for f in &mut s.failures {
-                            f.logs.retain(|log| dir.join(log).exists());
-                        }
+        with_entry_lock(self.dir(), || {
+            self.save_locked(&mut self.record.lock().unwrap())
+        })
+    }
+
+    /// The entry folder `task.json` is in.
+    fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// [`save`](Self::save)'s write of `record`, the entry's lock already
+    /// held.
+    fn save_locked(&self, record: &mut TaskRecord) -> io::Result<()> {
+        let dir = self.dir();
+        if record.evicted.is_none()
+            && let Some(evicted) = read(&self.path).and_then(|on_disk| on_disk.evicted)
+        {
+            record.evict(SystemTime::now());
+            record.evicted = Some(evicted);
+        }
+        if record.evicted.is_some() {
+            let text = scrub(
+                &[record.error.clone(), record.conclusion.clone()],
+                &self.secrets,
+            );
+            (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
+            // Only the paths the eviction took the files of: a build
+            // after it has logs of its own.
+            for b in &mut record.bazel {
+                if let Some(s) = b.summary.as_mut() {
+                    for f in &mut s.failures {
+                        f.logs.retain(|log| dir.join(log).exists());
                     }
                 }
             }
-            let text = serde_json::to_vec_pretty(&*record)?;
-            write_private(&self.path, &text)
-        })
+        }
+        let text = serde_json::to_vec_pretty(&*record)?;
+        write_private(&self.path, &text)
     }
 }
 
