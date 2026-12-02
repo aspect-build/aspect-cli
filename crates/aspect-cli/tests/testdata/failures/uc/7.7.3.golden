@@ -15,7 +15,6 @@ exit 1
 ── Other errors from Bazel ──
 ERROR: le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 0 built, 3 failed, 6 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //mt:gone  loading · p1/BUILD.bazel:3:8
   │ no such target '//mt:gone': target 'gone' not declared in package 'mt' defined by mt/BUILD.bazel

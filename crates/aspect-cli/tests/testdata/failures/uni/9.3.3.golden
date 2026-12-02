@@ -12,7 +12,6 @@ exit 1
   │ тест сломан
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/darwin_arm64-fastbuild/testlogs/uni/тест/test.log
 1 built, 2 failed · 0 tests passed, 1 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //uni:привет  Genrule · exit 3 · uni/BUILD.bazel:2:8
   │ ошибка: всё сломалось ✗ 中文

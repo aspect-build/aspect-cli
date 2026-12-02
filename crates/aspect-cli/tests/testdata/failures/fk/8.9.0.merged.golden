@@ -24,7 +24,6 @@ exit 1
 
 ✗ //fk:cr  Genrule · exit 6 · fk/BUILD.bazel:9:8
 1 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.merged.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //fk:loc1  Genrule · exit 1 · fk/BUILD.bazel:7:8
   │ same

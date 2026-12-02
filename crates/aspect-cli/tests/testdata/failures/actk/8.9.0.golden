@@ -18,7 +18,6 @@ exit 1
   │ worker says: wk broke on bazel-out/darwin_arm64-fastbuild/bin/actk/wk.out
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-5
 0 built, 5 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //actk:loc  Genrule · exit 7 · actk/BUILD.bazel:3:8
   │ local action broke

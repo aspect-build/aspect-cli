@@ -12,7 +12,6 @@ exit 3
   │ shard 1
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/darwin_arm64-fastbuild/testlogs/t/shard/shard_2_of_3/test.log
 5 built, 0 failed · 1 test passed, 3 failed, 1 flaky · Bazel's raw log: ${FIXTURE}/9.3.3.noall.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //t:rpt  test · run 1 of 3 · failed 1 of 1 attempt
   │ rpt run failed

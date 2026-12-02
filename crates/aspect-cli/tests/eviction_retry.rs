@@ -117,6 +117,13 @@ fn an_eviction_is_retried_as_an_invocation_of_its_own() {
     );
     assert!(stderr.contains("build_end=0"), "{stderr}");
     assert_eq!(
+        stderr
+            .matches("INFO: Full logs and results: aspect history show ")
+            .count(),
+        1,
+        "where the whole run is kept, once for both attempts:\n{stderr}"
+    );
+    assert_eq!(
         bazel_folders(&dir.path().join("history")).len(),
         2,
         "a history folder per attempt"

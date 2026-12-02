@@ -20,7 +20,6 @@ exit 1
   │ error: AAA broke in a.dat
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-5
 0 built, 3 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //xt:b  Proc · exit 4 · xt/BUILD.bazel:3:5
   │ proc 1.0 starting

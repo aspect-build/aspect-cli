@@ -17,7 +17,6 @@ exit 1
   │ error: BBB mismatch in b
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-5
 0 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //xn:c  Check · exit 5 · xn/BUILD.bazel:4:4
   │ error: CCC alone

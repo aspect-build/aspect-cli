@@ -350,7 +350,8 @@ def _test_interrupted(ctx):
     _eq("interrupted: no failure counted", (failures.failure_counts(state), failures.target_counts(state)[1]), ((0, 0), 0))
     got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)
     _eq("interrupted: a mark, no rule nor ✗", ([l for l in got if "Bazel" in l and "raw log" not in l], [l for l in got if "Failures" in l or "✗" in l]), (["■ Bazel was interrupted (exit 8)"], []))
-    _eq("interrupted: the counts say so", got[-2].startswith("interrupted · "), True)
+    _eq("interrupted: the counts say so", got[-1].startswith("interrupted · "), True)
+    _eq("no history pointer: the Console feature says it once, as the task ends", [l for l in got if "history show" in l], [])
 
     # A Ctrl+C that ended in the server being killed: `BuildFinished` says
     # `INTERRUPTED` and 8, Bazel's client exits 1. The mark says the code

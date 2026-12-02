@@ -26,7 +26,6 @@ exit 1
 
 ✗ //pair:same  Gen · exit 2 · pair/BUILD.bazel:5:5
 0 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //pair:same  Gen · exit 3 · pair/BUILD.bazel:5:5
   │ identical text

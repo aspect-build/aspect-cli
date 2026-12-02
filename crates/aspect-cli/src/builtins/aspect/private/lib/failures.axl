@@ -600,11 +600,12 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
 
     Past `max_entries` entries (`_SUMMARY_MAX` when None), and as many of
     Bazel's other errors, `… and N more failures · aspect history show
-    <id>`; then the counts, Bazel's raw log (`log_path`, unless not
+    <id>`; then the counts and Bazel's raw log (`log_path`, unless not
     `log_named`: `build.output_log_kept` false, a temp log removed when the
-    task ends), and where the rest is. A `task_id` of `""`, a run the
-    history keeps no entry of (`ctx.std.history.entry()`), names no
-    `aspect history show`. Every line goes through `linked`
+    task ends). A `task_id` of `""`, a run the history keeps no entry of
+    (`ctx.std.history.entry()`), names no `aspect history show`. Where the
+    whole run is kept is said once, as the task ends, by the Console
+    feature, not after each build. Every line goes through `linked`
     (`ctx.std.io.linked`) when given, so its paths are links as the CLI's
     own lines on that terminal are. The `mono` theme (`NO_COLOR` too) draws
     `x` and `|` for `✗` and `│`."""
@@ -697,8 +698,6 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
     raw = (" · Bazel's raw log: " + log_path) if log_path and log_named else ""
     out.append(summary_counts(state) + raw)
-    if task_id:
-        out.append("All of it: aspect history show %s" % task_id)
     return [linked(l) for l in out] if linked else out
 
 failures = namespace(

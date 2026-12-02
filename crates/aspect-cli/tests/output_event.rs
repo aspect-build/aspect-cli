@@ -345,9 +345,15 @@ fn the_console_feature_makes_the_build_console_easier_to_read() {
         .lines()
         .find(|l| l.contains(" · Bazel's raw log: "))
         .unwrap_or_else(|| panic!("no summary:\n{stderr}"));
+    let pointer = "INFO: Full logs and results: aspect history show ";
+    assert_eq!(
+        stderr.matches(pointer).count(),
+        1,
+        "where the whole run is kept, once:\n{stderr}"
+    );
     assert!(
-        stderr.contains(&format!("{summary}\nAll of it: aspect history show ")),
-        "where the rest is, after it:\n{stderr}"
+        stderr.find(pointer) > stderr.find(summary),
+        "after the summary:\n{stderr}"
     );
     assert!(
         stderr
