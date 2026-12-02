@@ -16,7 +16,9 @@ and a path the index holds as a symlink or submodule that is now a regular
 file. A file that is gone by the time it is hashed is left out. Equal content
 always gives an equal `oid`, whether the file is committed, staged, modified
 or untracked, which makes it a content key a cache can share across all of
-those states.
+those states. It also makes `git_files.changed_paths(before, after)`, which
+compares two listings by oid, see a rewrite of any listed file, untracked
+ones included.
 
 Both sources give the oid of git's normalized content, after the clean filters
 and end-of-line conversion `.gitattributes` selects, not of the bytes on disk:
@@ -214,8 +216,16 @@ def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | Non
     known.update(hashed)
     return [File(path = p, oid = known[p]) for p in sorted(known.keys())]
 
+def _changed_paths(before: list[File], after: list[File]) -> list[str]:
+    """The paths in both listings whose `oid` differs, sorted: the files whose
+    content changed between two `index` calls. A path in only one listing
+    (created or removed in between) is left out."""
+    old = {f.path: f.oid for f in before}
+    return sorted([f.path for f in after if f.path in old and old[f.path] != f.oid])
+
 git_files = namespace(
     File = File,
     GENERATED_ATTRIBUTES = GENERATED_ATTRIBUTES,
+    changed_paths = _changed_paths,
     index = _index,
 )

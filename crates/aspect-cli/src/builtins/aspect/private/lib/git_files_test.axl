@@ -315,6 +315,39 @@ def _test_index_races(ctx):
     ctx.std.fs.remove_dir_all(tmp)
     _restore_env(ctx, saved_env)
 
+def _test_changed_paths(_ctx):
+    f = git_files.File
+    _eq(
+        "only paths in both listings with a new oid",
+        git_files.changed_paths(
+            [f(path = "same", oid = "a"), f(path = "edited", oid = "b"), f(path = "removed", oid = "c")],
+            [f(path = "same", oid = "a"), f(path = "edited", oid = "d"), f(path = "created", oid = "e")],
+        ),
+        ["edited"],
+    )
+    _eq("empty listings", git_files.changed_paths([], []), [])
+
+def _test_changed_paths_sees_untracked_rewrites(ctx):
+    """A rewrite between two `index` calls shows up for an untracked file as
+    well as a tracked one: the case a `git stash create` snapshot, which
+    holds tracked files only, misses."""
+    saved_env = _set_env(ctx, _GIT_ENV)
+    tmp, root = _scratch_repo(ctx)
+    for name in ["tracked.bzl", "untracked.bzl", "kept.bzl"]:
+        ctx.std.fs.write(root + "/" + name, "before\n")
+    _git(ctx, root, ["add", "--", "tracked.bzl", "kept.bzl"])
+
+    before = git_files.index(ctx, root, root)
+    for name in ["tracked.bzl", "untracked.bzl"]:
+        ctx.std.fs.write(root + "/" + name, "after\n")
+    after = git_files.index(ctx, root, root)
+    if before == None or after == None:
+        fail("git_files.index returned None")
+    _eq("rewritten files", git_files.changed_paths(before, after), ["tracked.bzl", "untracked.bzl"])
+
+    ctx.std.fs.remove_dir_all(tmp)
+    _restore_env(ctx, saved_env)
+
 _UNIT_TESTS = [
     _test_chunk_args_empty,
     _test_chunk_args_fits_in_one,
@@ -327,6 +360,8 @@ _UNIT_TESTS = [
     _test_plan_index,
     _test_index,
     _test_index_races,
+    _test_changed_paths,
+    _test_changed_paths_sees_untracked_rewrites,
 ]
 
 def _test_impl(ctx):

@@ -19,6 +19,10 @@ Usage:
 A file list (positional files, `--scope=changed` or `--scope=git`) is passed
 to the formatter in batches that stay under the OS argument-length limit, one
 invocation per batch.
+
+The verdict diffs the work tree against a pre-format snapshot of the tracked
+files. Under `--scope=git` a rewritten untracked file counts too, found by
+comparing the listing's git object ids before and after the formatter ran.
 """
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
@@ -105,6 +109,18 @@ def _normalize_files_for_formatter(ctx, files):
         ctx.std.env.git_root_dir(),
         files,
     )
+
+def _rewritten_since(ctx, listed):
+    """The git-root-relative paths whose content changed since `listed`, the
+    `--scope=git` listing taken before the formatter ran; [] for other scopes.
+
+    The pre-format `git stash create` snapshot holds tracked files only, so
+    this is what sees the formatter rewrite an untracked file. Such a file
+    counts as affected but has no hunks in the uploaded patch."""
+    if not listed:
+        return []
+    after = git_files.index(ctx, ctx.std.env.git_root_dir(), ctx.std.env.current_dir())
+    return git_files.changed_paths(listed, after or [])
 
 def _filter_by_patterns(ctx, files, include_patterns, exclude_patterns):
     """`files` kept by `--include-pattern` (any match), then dropped by
@@ -452,6 +468,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     explicit_files = list(ctx.args.files)
 
     format_args = []
+    listed = None
     if explicit_files:
         print("Formatting %d file%s from positional arguments." % (
             len(explicit_files),
@@ -586,7 +603,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         phase = phases.Phase(name = "diff", description = "Detect formatter-induced changes", emoji = "📋"),
     )
     formatter_diff = _diff_against(ctx, pre_snap)
-    if not formatter_diff:
+    rewritten = _rewritten_since(ctx, listed)
+    if not formatter_diff and not rewritten:
         # CLI verdict is descriptive past-tense ("N files were modified"),
         # distinct from the prescriptive CI status pane phrasing.
         scope_text = " in scope" if format_args and not explicit_files else ""
@@ -597,6 +615,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # don't undo changes (still in the tree), just stop unexpected files failing.
     name_out, _, _ = _git_diff_capture(ctx, "--name-only", pre_snap if pre_snap else "HEAD")
     affected_raw = [f for f in name_out.strip().split("\n") if f]
+    in_diff = {f: True for f in affected_raw}
+    affected_raw += [f for f in rewritten if f not in in_diff]
     affected = affected_raw
     if include_patterns and not explicit_files:
         affected = [f for f in affected if match_any(include_patterns, f)]
@@ -640,12 +660,14 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
         # Upload as a CI artifact; URL surfaced in data for the renderer.
         # artifacts.upload handles CI detection/naming/transport, "" no-op off-CI.
-        data["format"]["patch_url"] = artifacts.upload(
-            ctx,
-            kind = "format_diff",
-            name = "format.patch",
-            content = upload_diff,
-        )
+        # Empty when the formatter rewrote only untracked files.
+        if upload_diff:
+            data["format"]["patch_url"] = artifacts.upload(
+                ctx,
+                kind = "format_diff",
+                name = "format.patch",
+                content = upload_diff,
+            )
 
     # Verdict from --severity (resolved at entry).
     data["applied"] = True

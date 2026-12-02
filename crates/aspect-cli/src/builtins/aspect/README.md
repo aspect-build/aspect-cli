@@ -13,7 +13,7 @@ Every command is a task you can program, except the built-in commands (`describe
 | [build](#build) | `bazel build`            | `aspect build [-- //... -//experimental/...]`               | `bazel_results`      |
 | [test](#test)   | `bazel test`             | `aspect test [-- //... -//experimental/...]`                | `bazel_results`      |
 | [lint](#lint)   | `bazel build` + lint aspects | `aspect lint --aspect=//tools/lint:linters.bzl%shellcheck`  | `lint_results`       |
-| [format](#format) | `bazel run` of a `format_multirun` | `aspect format [--scope=changed\|all]`                       | `format_results`     |
+| [format](#format) | `bazel run` of a `format_multirun` | `aspect format [--scope=changed\|git\|all]`                  | `format_results`     |
 | [gazelle](#gazelle) | `bazel run` of a `gazelle()` / `aspect_gazelle()` target | `aspect gazelle [--check]`                                   | `gazelle_results`    |
 | [run](run.axl)  | `bazel build` + run the binary | `aspect run //pkg:bin [-- args]`                            | `bazel_results`      |
 | [delivery](#delivery) | Multi-phase delivery flow | `aspect delivery //pkg/foo:release //pkg/bar:release`        | `delivery_results`   |
@@ -136,11 +136,12 @@ Renderer: `lint_results`. Body has by-severity counts, by-tool counts, per-sever
 
 ## format
 
-[`format.axl`](format.axl) · build a formatter target, run it on the changed file list, diff before-and-after.
+[`format.axl`](format.axl) · build a formatter target, run it on the changed files (or every file git knows about), diff before-and-after.
 
 ```sh
 aspect format                                                        # changed scope (default)
-aspect format --scope=all                                            # whole tree
+aspect format --scope=git                                            # every file git tracks or doesn't ignore
+aspect format --scope=all                                            # formatter walks the tree itself
 aspect format --formatter-target=@buildifier_prebuilt//buildifier    # buildifier-only
 aspect format --include-pattern='**/*.bzl'                           # only bzl files
 aspect format --exclude-pattern='vendor/**'                          # skip vendor
@@ -148,7 +149,7 @@ aspect format --severity=warn                                        # warn but 
 aspect format --upload-format-diff                                   # upload `format.patch`
 ```
 
-Verdict comes from a `git diff` between the pre-format and post-format working tree (after applying `--include-pattern` and `--exclude-pattern`). Non-empty diff + `--severity=fail` → exit 1; `--severity=warn` → exit 0 with status=warning; `--severity=info` → exit 0 with status=passed. The formatter binary's own non-zero exit fails the task regardless of `--severity`.
+Verdict comes from a `git diff` between the pre-format and post-format working tree (after applying `--include-pattern` and `--exclude-pattern`). Under `--scope=git` an untracked file the formatter rewrote counts too, found by comparing git object ids; it has no hunks in `format.patch`. Non-empty diff + `--severity=fail` → exit 1; `--severity=warn` → exit 0 with status=warning; `--severity=info` → exit 0 with status=passed. The formatter binary's own non-zero exit fails the task regardless of `--severity`.
 
 Renderer: `format_results`. The check-run / annotation summary shows the formatter-target label in the title (e.g. `Format //tools/format · 3 files need formatting`); the body lists affected files with a `aspect format` repro command and (when `--upload-format-diff`) a download link to the captured patch.
 
