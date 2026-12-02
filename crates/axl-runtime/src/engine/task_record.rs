@@ -7,7 +7,9 @@
 //! again as each Bazel invocation ends, and once more when the task ends,
 //! each time whole, through a temp file renamed over it, so a reader never
 //! sees half of one. Like everything in the entry it is readable by its user
-//! alone (`0600`).
+//! alone (`0600`). A Bazel invocation whose folder the task removed, to keep
+//! only its newest ones' files, stays listed, with when (`evicted`) and its
+//! logs' paths dropped ([`BazelRecord::evict`]).
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -163,6 +165,28 @@ pub struct BazelRecord {
     /// What its build event stream said, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
+    /// When its folder was removed, RFC 3339: the task keeps only its newest
+    /// Bazel invocations' files (see `history::trim_builds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evicted: Option<String>,
+}
+
+impl BazelRecord {
+    /// Forget its files, removed at `at`: the logs' paths dropped, the time
+    /// noted.
+    pub fn evict(&mut self, at: SystemTime) {
+        self.drop_logs();
+        self.evicted = Some(timestamp(at));
+    }
+
+    /// Drop its failures' logs' paths, whose files are gone.
+    fn drop_logs(&mut self) {
+        if let Some(s) = self.summary.as_mut() {
+            for f in &mut s.failures {
+                f.logs.clear();
+            }
+        }
+    }
 }
 
 impl TaskRecord {
@@ -172,11 +196,7 @@ impl TaskRecord {
     pub fn evict(&mut self, at: SystemTime) {
         self.redact();
         for b in &mut self.bazel {
-            if let Some(s) = b.summary.as_mut() {
-                for f in &mut s.failures {
-                    f.logs.clear();
-                }
-            }
+            b.drop_logs();
         }
         self.evicted = Some(timestamp(at));
     }

@@ -1068,6 +1068,15 @@ def _size_text(n: int) -> str:
 # trimming it (`add_lines`), with the line naming the older ones.
 _REPLAY_LINES = _MAX_LOG - _MAX_LOG // 10 - 1
 
+def _removed_builds_line(record: dict, show: str) -> str:
+    """The line saying how many of `record`'s builds had their files
+    removed (their `evicted`), for `show` to list; "" for none."""
+    builds = record.get("bazel", [])
+    removed = len([b for b in builds if b.get("evicted")])
+    if not removed:
+        return ""
+    return "Files of %d of this run's %d builds removed; the task keeps only its newest builds' · %s" % (removed, len(builds), show)
+
 def past_run(state: dict, record: dict) -> dict:
     """The run of a history `record` (`ctx.std.history`), read back as the
     dashboard showed it: each Bazel invocation that kept its build events
@@ -1079,7 +1088,9 @@ def past_run(state: dict, record: dict) -> dict:
     the newest `_REPLAY_LINES`, a line first naming what older output was
     left out; `replayed`), or, kept but unreadable (a mode-000 file, a
     folder), why in its place, the rest of the run shown as ever. A run that
-    started no build has a line of its record first; one whose files a prune
+    started no build has a line of its record first, and one some of whose
+    builds' files the task removed, keeping only its newest builds', a line
+    counting those (`_removed_builds_line`); one whose files a prune
     removed, or that went since the list was read, shows its record in words
     (`show_lines`, as `aspect history show` does). Ended, its time from its
     start to its last build's end (else its duration), its results pages
@@ -1111,6 +1122,9 @@ def past_run(state: dict, record: dict) -> dict:
             return
         if not r["builds"]:
             _add_lines(s, [" · ".join([p for p in [command_parts(r)[0], r["outcome_text"], r["took"], show] if p])], cli = True)
+        removed = _removed_builds_line(record, show)
+        if removed:
+            _add_lines(s, [removed], cli = True)
         for build, events in builds:
             _replay_build(s, record, build, events)
         if unreadable:

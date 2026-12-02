@@ -26,7 +26,9 @@ whole, found by its ID, or the start of one, in any workspace (a start
 several IDs share is refused, naming them): its command line, where it ran
 (the directory, and the git branch and commit), each Bazel invocation with
 its counts and its failures, each with the logs the history kept for it,
-and the folder holding the run's files, or when a prune removed them.
+or when its files were removed (a task keeps only its newest builds'
+files), and the folder holding the run's files, or when a prune removed
+them.
 `--output=json` prints the records as `task.json` has them, redacted, times
 in UTC, for a script. Both print only that: no header or verdict line
 around it.

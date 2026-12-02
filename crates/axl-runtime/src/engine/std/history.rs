@@ -17,11 +17,12 @@
 //! A record is handed out as a dict, its command line redacted, with keys of
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
 //! word ([`outcome_of`]); each build's `build_events`, the stream its folder
-//! kept, for `bazel.build_events.read`; and, for a run whose record says
-//! `running`, `status` set to `abandoned` once its process is no longer
-//! running (gone, or silent for a week), as after a crash. Records of a newer
-//! schema are skipped by `list`; `get` gives one as only its folder, the
-//! version that wrote it and `newer`.
+//! kept, for `bazel.build_events.read` (none for a build whose files the
+//! task removed, its record's `evicted` saying when); and, for a run whose
+//! record says `running`, `status` set to `abandoned` once its process is no
+//! longer running (gone, or silent for a week), as after a crash. Records of
+//! a newer schema are skipped by `list`; `get` gives one as only its folder,
+//! the version that wrote it and `newer`.
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -990,6 +991,36 @@ mod tests {
         };
         let shown = super::shown(&entry, &record, false);
         assert!(shown["bazel"][0].get("build_events").is_none(), "{shown}");
+    }
+
+    /// A build whose files the task removed is handed out still, with its
+    /// exit code, its folder's name and when its files went, and no stream.
+    #[test]
+    fn a_build_whose_files_went_is_still_shown() {
+        let root = tempfile::tempdir().unwrap();
+        let entry = root.path().join("entry");
+        let stream = bazel::bes::binary_file::FILE_NAME;
+        std::fs::create_dir_all(entry.join("bazel/2")).unwrap();
+        std::fs::write(entry.join("bazel/2").join(stream), b"").unwrap();
+        let build = |n: u32| crate::engine::task_record::BazelRecord {
+            folder: Some(format!("bazel/{n}")),
+            exit_code: Some(n as i32),
+            ..Default::default()
+        };
+        let mut removed = build(1);
+        removed.evict(std::time::SystemTime::UNIX_EPOCH);
+        let record = TaskRecord {
+            bazel: vec![removed, build(2)],
+            ..Default::default()
+        };
+        let shown = super::shown(&entry, &record, false);
+        let first = &shown["bazel"][0];
+        assert_eq!(first["evicted"], "1970-01-01T00:00:00.000Z", "{shown}");
+        assert_eq!(first["exit_code"], 1, "{shown}");
+        assert_eq!(first["folder"], "bazel/1", "{shown}");
+        assert!(first.get("build_events").is_none(), "{shown}");
+        assert!(shown["bazel"][1].get("evicted").is_none(), "{shown}");
+        assert!(shown["bazel"][1].get("build_events").is_some(), "{shown}");
     }
 
     /// A build folder, or its stream, that is a symbolic link inside the

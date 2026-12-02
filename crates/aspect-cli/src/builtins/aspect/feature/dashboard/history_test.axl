@@ -845,6 +845,14 @@ def _test_files(ctx):
     ]))
     _eq("an earlier build that ended cut short says so in a run still going", [b["outcome"] for b in earlier["builds"]], ["event stream ended early", "in progress"])
     _eq("a run pruned before the list says when", evicted["log"][0].startswith("This run's files were removed (pruned "), True)
+    trimmed = past_run(files, _record("tttt0001", dir = tmp, bazel = [
+        {"command": "build", "exit_code": 0, "folder": "bazel/1", "evicted": "2026-11-21T15:40:00.000Z"},
+        {"command": "build", "exit_code": 0, "build_events": tmp + "/bazel/1/build_events.binpb"},
+    ]))
+    _eq("a build whose files the task removed is counted, the rest replayed", (
+        [l for l in trimmed["log"] if l.startswith("Files of ")],
+        len(trimmed["builds"]),
+    ), (["Files of 1 of this run's 2 builds removed; the task keeps only its newest builds' · aspect history show tttt0001"], 1))
     ctx.std.fs.remove_dir_all(tmp)
     pruned = past_run(files, _record("gggg0000", dir = tmp))
     _eq("a run whose files went since the list says so", pruned["log"][0], "This run's files were removed since the list was read · aspect history show gggg0000")

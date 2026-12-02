@@ -172,7 +172,9 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
     not kept by the setting; with one, the one reason its counts of what
     it could not keep give (`not_kept`): not on this machine to copy (a
     remote cache's), or a copy that failed; else only that it was not
-    kept."""
+    kept. A build whose files the task removed, keeping only its newest
+    builds' (its record's `evicted`), says when, and that its failures'
+    logs went with them."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
@@ -211,6 +213,9 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
         else:
             head += " · not waited for"
         lines.append("Bazel %d   %s" % (n + 1, head))
+        evicted = build.get("evicted")
+        if evicted:
+            lines.append("          files removed %s; the task keeps only its newest builds'" % when(evicted, offset))
         summary = build.get("summary")
         if not summary:
             continue
@@ -226,7 +231,9 @@ def show_lines(record, offset: int | None = None, indexed = None) -> list:
         # Why a failed test's log is missing, once a build: its index read
         # only where a listed failure needs it.
         missing = None
-        if indexed != None and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
+        if evicted:
+            missing = "this build's files were removed"
+        elif indexed != None and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
             missing = _missing_reason(indexed(build))
         for f in failures[:_MAX_FAILURES_SHOWN]:
             mark = "~" if _flaky(f) else "✗"
