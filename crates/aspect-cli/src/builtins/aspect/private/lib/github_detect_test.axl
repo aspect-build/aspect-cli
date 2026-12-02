@@ -1668,16 +1668,16 @@ def _test_resolve_merge_base_integration(ctx):
     ctx.std.fs.remove_dir_all(repo)
 
     # (8) Git config that rewrites porcelain `git diff` output. Run from
-    # `sub/` against the working tree (one committed change, one uncommitted,
-    # one deleted file ordered after both), the diff must still report
-    # git-root-relative paths and the real added lines.
+    # `sub/` against the working tree (one committed change, one uncommitted
+    # with two edits a line apart, one deleted file ordered after both), the
+    # diff must still report git-root-relative paths and the real added lines.
     repo, _ = _init_repo(ctx)
-    _commit_file(ctx, repo, "top.txt", "x\n", "top")
+    _commit_file(ctx, repo, "top.txt", "x\nm\n", "top")
     _commit_file(ctx, repo, "zdel.txt", "gone\n", "zdel")
     ctx.std.fs.create_dir_all(repo + "/sub")
     base = _commit_file(ctx, repo, "sub/f.txt", "a\n", "sub")
     _commit_file(ctx, repo, "sub/f.txt", "a\nb\n", "sub change")
-    ctx.std.fs.write(repo + "/top.txt", "x\ny\nz\n")
+    ctx.std.fs.write(repo + "/top.txt", "x\ny\nm\nz\n")
     _git_ok(ctx, repo, ["rm", "-q", "zdel.txt"])
     write_output_rewriting_diff_config(ctx, repo)
 
@@ -1687,7 +1687,7 @@ def _test_resolve_merge_base_integration(ctx):
     _eq(
         "rewriting-config (line-level) — changed files and added lines",
         sorted([(e["file"], e["lines"]) for e in line_result["files"]]),
-        [("sub/f.txt", [1]), ("top.txt", [1, 2])],
+        [("sub/f.txt", [1]), ("top.txt", [1, 3])],
     )
     name_result = local_git_diff_for_test(ctx, False, base, repo + "/sub")
     if name_result == None:

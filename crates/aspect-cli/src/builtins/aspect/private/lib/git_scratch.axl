@@ -28,6 +28,7 @@ OUTPUT_REWRITING_DIFF_CONFIG = [
     ("diff.noprefix", "true"),
     ("diff.mnemonicPrefix", "true"),
     ("diff.relative", "true"),
+    ("diff.interHunkContext", "5"),
     ("diff.scratch.textconv", "true"),
 ]
 

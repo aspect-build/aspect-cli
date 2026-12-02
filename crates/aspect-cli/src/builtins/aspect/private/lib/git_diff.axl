@@ -9,6 +9,9 @@ Porcelain `git diff` honors config that rewrites its output:
   - `diff.relative` limits the diff to the cwd and makes paths relative to it.
   - `core.quotePath`, on by default, writes each non-ASCII byte of a path as
     an octal escape.
+  - `diff.interHunkContext` joins hunks up to that many lines apart into
+    one, whose header counts the unchanged lines between them, even under
+    `--unified=0`.
   - `diff.renames` changes which lines a new path's hunks add. `copies`
     diffs a new file that copies a changed one against that source, so a
     partial copy adds only the lines that differ and a whole copy has no
@@ -38,6 +41,7 @@ _DIFF_FLAGS = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
+    "--inter-hunk-context=0",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ]
