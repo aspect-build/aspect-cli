@@ -633,13 +633,14 @@ Within each language: tier 1, then tier 2, then tier 3, then the held-out cases.
 
 ## CI on the branch
 
-`ci.yaml` and the Buildkite pipeline gate on the head branch:
+Orion runs on GitHub Actions only. `ci.yaml` and the Buildkite pipeline, which dogfoods
+Workflows runners, skip the `orion` head branch:
 
 - **On `orion`:** the existing jobs are skipped and an `orion` job runs:
   - unit tests of the Orion crates;
   - all of tier 1;
   - the extension test suites.
-- **Nightly**, on both Buildkite (a schedule targeting the branch) and GitHub Actions:
+- **Nightly**, on GitHub Actions:
   - tiers 2 and 3, including the large repos;
   - the full formatter sets, so the minimised committed sets can't drift unnoticed;
   - the held-out cases;
