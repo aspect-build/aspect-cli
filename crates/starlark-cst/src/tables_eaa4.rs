@@ -2,7 +2,7 @@
 //! eaa4d125b423, as goyacc generated them in `build/parse.y.go` at that commit. The
 //! grammar adds type syntax to the one in `tables.rs`: annotated assignments,
 //! `type` aliases, generic `def`s, type applications and `...`. Regenerate them
-//! from `parse.y.go` rather than editing them by hand.
+//! with `tools/gentables.sh` rather than editing them by hand.
 
 pub(crate) const EXCA: [i16; 18] = [
     -1, 1, 1, -1, -2, 0, -1, 86, 6, 64, -2, 137, -1, 185, 20, 134, -2, 135,
@@ -159,7 +159,5 @@ pub(crate) const TOK2: [i8; 39] = [
 ];
 
 pub(crate) const LAST: i32 = 1125;
-
 pub(crate) const PRIVATE: i32 = 57344;
-
 pub(crate) const FLAG: i32 = -1000;

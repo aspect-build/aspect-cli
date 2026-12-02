@@ -11,4 +11,5 @@ starlark-cst is a Rust port of the `build` package of buildtools:
 The lexer, parser actions, comment assignment, printer and string quoting follow
 build/lex.go, build/parse.y, build/syntax.go, build/print.go, build/quote.go and
 build/walk.go at both commits. src/tables.rs and src/tables_eaa4.rs hold the LALR
-tables goyacc generated from build/parse.y into build/parse.y.go at each commit.
+tables goyacc generated from build/parse.y into build/parse.y.go at each commit;
+tools/gentables.sh regenerates them.

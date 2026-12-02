@@ -1,8 +1,8 @@
 //! LALR(1) tables of buildtools' Starlark grammar (`build/parse.y`) at buildtools
 //! 2eb4fccefb52, as goyacc generated them in `build/parse.y.go` at that commit. The
 //! driver in `parse.rs` interprets them exactly as goyacc's generated parser
-//! does, so conflicts resolve the same way. Regenerate them from `parse.y.go`
-//! rather than editing them by hand.
+//! does, so conflicts resolve the same way. Regenerate them with
+//! `tools/gentables.sh` rather than editing them by hand.
 
 pub(crate) const EXCA: [i16; 18] = [
     -1, 1, 1, -1, -2, 0, -1, 79, 6, 55, -2, 128, -1, 169, 20, 125, -2, 126,
