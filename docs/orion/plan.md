@@ -344,11 +344,23 @@ with its directory.
 - File-watch invalidation arrives with watch mode; until then the stat table and the
   content hash decide.
 
-**Grammars.**
+**Grammars: one per language, shared.**
 
-- Tree-sitter grammars are pinned per API version.
-- A grammar upgrade that changes node types needs a new API version.
-- For the launch languages, prefer native extractors over raw queries.
+- orion-extract holds a registry of tree-sitter grammars (Go, Python, Kotlin, Java,
+  TypeScript, TSX, JavaScript, C, C++, Rust, Starlark, JSON, HCL and more). Every
+  consumer parses through it: built-in language extractors, AXL AST queries in
+  built-in extensions, and AXL AST queries in users' extensions. A file is parsed at
+  most once per grammar per run, and the tree is shared by every extractor that reads it.
+- Native extractors (`go_file`, `js_module`, `python_module`, `c_preprocess`, ...) are
+  Rust code over the shared tree, used where per-node logic is heavy or must match a
+  reference exactly. They never bring a second parser for a language that has a
+  grammar.
+- An exception needs evidence that the shared grammar cannot reproduce the reference,
+  and is recorded here. Current exceptions: proto's `proto_file` ports Gazelle's regex
+  scanner, quirks included; Starlark `load` extraction uses `starlark-cst`, the
+  formatter's own lossless parser.
+- Grammars are pinned per API version. A grammar upgrade that changes node types needs
+  a new API version.
 
 ## AXL extension API, version 0
 
