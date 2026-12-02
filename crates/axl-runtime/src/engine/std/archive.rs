@@ -6,8 +6,10 @@
 //! must land inside the output folder: an absolute name, a `..` in a name, a
 //! hard link to a name like that or to a symbolic link, or a symbolic link
 //! whose target leaves the folder fails the whole extraction, and a folder an
-//! earlier entry made cannot be used to write outside it. Permission bits are
-//! kept (setuid and the like dropped), so an executable stays executable.
+//! earlier entry made cannot be used to write outside it. A file's permission
+//! bits are kept (setuid and the like dropped), so an executable stays
+//! executable; a folder gets the default permissions, so a read-only one in
+//! the archive can still be filled, and later removed.
 //!
 //! Input a decoder or the tar reader rejects is `invalid_data`, whatever kind
 //! the library gave it (`invalid_input`, `unexpected_eof`, `other`), so
@@ -63,8 +65,8 @@ fn archive_methods(registry: &mut MethodsBuilder) {
     /// after a name (`a/..`) fails the extraction with `kind`
     /// `"invalid_data"`, and the entries before it
     /// stay unpacked, so unpack into a fresh folder and drop it on failure.
-    /// Permission bits are kept, setuid, setgid and sticky aside, so an
-    /// executable stays executable.
+    /// A file's permission bits are kept, setuid, setgid and sticky aside, so
+    /// an executable stays executable; a folder gets the default permissions.
     ///
     /// Raises `std.io.Error`: `"invalid_input"` for a format it cannot tell
     /// or does not know, `"invalid_data"` for a corrupt or unsafe archive,
@@ -203,10 +205,11 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
             | EntryType::XHeader
             | EntryType::GNULongName
             | EntryType::GNULongLink => continue,
-            EntryType::Regular
-            | EntryType::Continuous
-            | EntryType::GNUSparse
-            | EntryType::Directory => {}
+            EntryType::Directory => {
+                make_dir(root, &enclosed(&name).map_err(at)?).map_err(at)?;
+                continue;
+            }
+            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => {}
             EntryType::Symlink | EntryType::Link => {
                 let target = entry
                     .link_name()
@@ -244,13 +247,7 @@ fn extract_zip(file: fs::File, root: &Path) -> io::Result<()> {
         let rel = enclosed(&name).map_err(at)?;
         let dest = root.join(&rel);
         if entry.is_dir() {
-            if rel.as_os_str().is_empty() {
-                // `./`, the output folder itself.
-                continue;
-            }
-            make_parent(root, &dest).map_err(at)?;
-            fs::create_dir_all(&dest).map_err(at)?;
-            inside(root, &dest).map_err(at)?;
+            make_dir(root, &rel).map_err(at)?;
             continue;
         }
         make_parent(root, &dest).map_err(at)?;
@@ -358,6 +355,19 @@ fn hard_link_target_inside(root: &Path, target: &Path) -> io::Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// Make the folder `rel` (relative to `root`; empty for `root` itself) with
+/// the default permissions, and refuse it when an earlier entry's link took
+/// it outside `root`.
+fn make_dir(root: &Path, rel: &Path) -> io::Result<()> {
+    if rel.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let dest = root.join(rel);
+    make_parent(root, &dest)?;
+    fs::create_dir_all(&dest)?;
+    inside(root, &dest)
 }
 
 /// Make `dest`'s folder, and refuse it when an earlier entry's link took it
@@ -781,6 +791,32 @@ mod tests {
             let err = result.expect_err(label);
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{label}: {err}");
         }
+    }
+
+    /// A read-only folder entry ahead of its files (a tree packed from a
+    /// read-only checkout) still unpacks, and leaves a folder that can be
+    /// removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_entry_still_unpacks() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_size(0);
+        header.set_mode(0o555);
+        tar.append_data(&mut header, "bin/", io::empty()).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(1);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, "bin/tool", &b"x"[..]).unwrap();
+        let (dir, result) = unpack("t.tar", &tar.into_inner().unwrap());
+        result.unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("out/bin/tool")).unwrap(),
+            "x"
+        );
+        fs::remove_dir_all(dir.path().join("out")).unwrap();
     }
 
     /// The AXL surface: `ctx.std.archive.extract` unpacks by name, takes
