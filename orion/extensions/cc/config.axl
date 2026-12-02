@@ -1,0 +1,412 @@
+"""The C/C++ language's per-directory configuration and directives, a port of gazelle_cc's `language/cc/config.go` (Apache 2.0).
+
+A directory's configuration is a dict in `ctx.data["cc"]`, its parent's with
+the directives of the directory's BUILD file applied in file order. Every
+directive is read as a string and interpreted here, with gazelle_cc's
+quirks; what gazelle_cc logs is reported as `info`, its `log.Print` line.
+The `proto` directive is read too, for the proto mode gazelle_cc reads
+through the proto language's configuration.
+"""
+
+load("@orion//orion.axl", "orion")
+load("@orion//labels.axl", "labels")
+load("@orion//paths.axl", "paths")
+load("./platforms.axl", "ARCH_ALIASES", "KNOWN_ARCH", "KNOWN_OS", "KNOWN_PLATFORM_MACROS", "OS_ALIASES")
+
+DIRECTIVE_NAMES = [
+    "cc_group",
+    "cc_group_unit_cycles",
+    "cc_group_subdirectory_src",
+    "cc_group_subdirectory_include",
+    "cc_group_subdirectory_test",
+    "cc_indexfile",
+    "cc_ambiguous_deps",
+    "cc_use_builtin_bzlmod_index",
+    "cc_search",
+    "cc_generate",
+    "cc_generate_proto",
+    "cc_unresolved_deps",
+    "cc_parsing_errors",
+    "cc_platform",
+    "cc_include_prefix",
+    "cc_strip_include_prefix",
+]
+
+PROTO_MODES = ["default", "disable", "disable_global", "legacy", "package", "file"]
+
+DIRECTIVES = {name: orion.directive.string(gazelle_prefix = True) for name in DIRECTIVE_NAMES}
+DIRECTIVES["proto"] = orion.directive.enum(PROTO_MODES, gazelle_prefix = True)
+
+GROUPING_MODES = ["directory", "unit", "subdirectory"]
+CYCLE_MODES = ["merge", "warn"]
+REPORTING_MODES = ["ignore", "warn", "error"]
+AMBIGUOUS_MODES = ["ignore", "warn", "try_first", "force_first"]
+
+def _root(ctx: orion.ConfigureContext) -> dict[str, typing.Any]:
+    """`newCcConfig`: the repository root's configuration."""
+    return {
+        "group": "directory",
+        "unit_cycles": "merge",
+        "use_builtin_index": True,
+        "unresolved_deps": "warn",
+        "parsing_errors": "ignore",
+        "indexes": [],
+        "ambiguous_deps": "try_first",
+        "search": [["", ""]],
+        "generate": True,
+        "generate_proto": True,
+        "platforms": {},
+        "include_prefix": "",
+        "strip_include_prefix": "",
+        "subdirectory_src": None,
+        "subdirectory_include": None,
+        "subdirectory_test": None,
+        "proto_mode": ctx.config.proto or "default",
+        "proto_mode_explicit": False,
+    }
+
+def _go_list(values: list[str]) -> str:
+    """A list as Go's `%v` prints it."""
+    return "[" + " ".join(values) + "]"
+
+def _choice(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], field: str, options: list[str], key: str, value: str) -> None:
+    """`selectDirectiveChoice`."""
+    if value in options:
+        cfg[field] = value
+    else:
+        ctx.report("info", "Invalid value for directive %s, expected one of %s, got: %s" % (key, _go_list(options), value))
+
+def parse_bool(value: str) -> bool | None:
+    """Go's `strconv.ParseBool`: None for a value it refuses."""
+    if value in ["1", "t", "T", "TRUE", "true", "True"]:
+        return True
+    if value in ["0", "f", "F", "FALSE", "false", "False"]:
+        return False
+    return None
+
+def _bool(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], field: str, key: str, value: str) -> None:
+    """`parseBoolDirective`."""
+    v = parse_bool(value)
+    if v == None:
+        ctx.report("info", 'gazelle_cc: parsing %s: strconv.ParseBool: parsing "%s": invalid syntax' % (key, value))
+    else:
+        cfg[field] = v
+
+def _patterns(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], field: str, key: str, value: str) -> None:
+    """`parsePatternListDirective`: a glob appended to the list, or the list cleared by an empty value."""
+    if value == "":
+        cfg[field] = None
+        return
+    if not orion.glob.valid(value):
+        ctx.report("info", "gazelle_cc: %s: invalid glob pattern: %r" % (key, value))
+        return
+    if "/" in value or "**" in value:
+        ctx.report("info", "gazelle_cc: %s: glob pattern may not match nested subdirectories with / or **: %r" % (key, value))
+        return
+    cfg[field] = list(cfg[field] or []) + [value]
+
+def split_quoted(s: str) -> tuple:
+    """gazelle_cc's `splitQuoted` (Go's `go/build.splitQuoted`): the arguments, and the error for an unclosed quote or a trailing backslash."""
+    args = []
+    arg = ""
+    escaped = False
+    quoted = False
+    quote = ""
+    for c in s.elems():
+        if escaped:
+            escaped = False
+        elif c == "\\":
+            escaped = True
+            continue
+        elif quote != "":
+            if c == quote:
+                quote = ""
+                continue
+        elif c == '"' or c == "'":
+            quoted = True
+            quote = c
+            continue
+        elif c in [" ", "\t", "\n", "\r", "\v", "\f"]:
+            if quoted or arg != "":
+                quoted = False
+                args.append(arg)
+                arg = ""
+            continue
+        arg += c
+    if quoted or arg != "":
+        args.append(arg)
+    if quote != "":
+        return args, "unclosed quote"
+    if escaped:
+        return args, "unfinished escaping"
+    return args, None
+
+def _search(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], value: str) -> None:
+    """A `cc_search` directive: an include prefix to strip and one to add, or a reset to the repository root."""
+    if value == "":
+        cfg["search"] = [["", ""]]
+        return
+    args, err = split_quoted(value)
+    if err != None:
+        ctx.report("info", err)
+        return
+    if len(args) == 0 or len(args) > 2:
+        ctx.report("info", "# gazelle:cc_search got %d arguments, expected up to 2, an include prefix to strip, and an include prefix to add" % len(args))
+        return
+    strip = args[0]
+    if strip != "":
+        if paths.clean(strip) != strip:
+            ctx.report("info", "# gazelle:cc_search: strip_include_prefix path %r is not clean" % strip)
+            return
+        if strip.startswith("/"):
+            ctx.report("info", "# gazelle:cc_search: strip_include_prefix path %r must be relative" % strip)
+            return
+    prefix = args[1] if len(args) > 1 else ""
+    if prefix != "":
+        if paths.clean(prefix) != prefix:
+            ctx.report("info", "# gazelle:cc_search: include_prefix path %r is not clean" % prefix)
+            return
+        if prefix.startswith("/"):
+            ctx.report("info", "# gazelle:cc_search: include_prefix path %r must be relative" % prefix)
+            return
+    cfg["search"] = list(cfg["search"]) + [[strip, prefix]]
+
+def _is_ident(name: str) -> bool:
+    if name == "" or not (name[0].isalpha() or name[0] == "_"):
+        return False
+    for c in name.elems():
+        if not (c.isalnum() or c == "_") or ord(c) > 127:
+            return False
+    return True
+
+def _parse_int(s: str) -> int | None:
+    """Go's `strconv.ParseInt(s, 0, 32)`."""
+    body = s
+    negative = False
+    if body.startswith("-") or body.startswith("+"):
+        negative = body.startswith("-")
+        body = body[1:]
+    base = 10
+    digits = body
+    lower = body.lower()
+    if lower.startswith("0x"):
+        base, digits = 16, body[2:]
+    elif lower.startswith("0b"):
+        base, digits = 2, body[2:]
+    elif lower.startswith("0o"):
+        base, digits = 8, body[2:]
+    elif len(body) > 1 and body.startswith("0"):
+        base, digits = 8, body[1:]
+    digits = digits.replace("_", "") if base != 10 else digits
+    if digits == "":
+        return None
+    valid = "0123456789abcdef"[:base]
+    for c in digits.lower().elems():
+        if c not in valid:
+            return None
+    v = int(digits, base)
+    if negative:
+        v = -v
+    if v < -2147483648 or v > 2147483647:
+        return None
+    return v
+
+def _parse_macros(definitions: list[str]) -> tuple:
+    """gazelle_cc's `ParseMacros`: `NAME` (worth 1) and `NAME=VALUE` definitions, and an error for each one it refuses."""
+    out = {}
+    errors = []
+    for d in definitions:
+        name, _, value = d.partition("=")
+        if not _is_ident(name):
+            errors.append("failed to parse: %s: invalid macro name %r" % (d, name))
+            continue
+        if value == "":
+            out[name] = 1
+            continue
+        v = _parse_int(value)
+        if v == None:
+            errors.append('failed to parse: %s: failed to parse macro value %s: strconv.ParseInt: parsing "%s": invalid syntax' % (d, d, value))
+            continue
+        out[name] = v
+    return out, errors
+
+def _platform(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], key: str, value: str) -> None:
+    """A `cc_platform` directive: an OS, an architecture, the constraint label selecting it and macros it defines, or a reset."""
+    if value == "":
+        cfg["platforms"] = {}
+        return
+    args = value.split()
+    if len(args) < 3:
+        ctx.report("info", "gazelle_cc: invalid %s input: '%s', requires <os> <arch> <constraint> [macro=value...]" % (key, value))
+        return
+    for arg in args[:2]:
+        if '"' in arg or "'" in arg:
+            ctx.report("info", "gazelle_cc: invalid %s input for platform identifier '%s': OS and Arch identifiers should not be quoted" % (key, value))
+    os = OS_ALIASES.get(args[0], args[0])
+    arch = ARCH_ALIASES.get(args[1], args[1])
+    if os not in KNOWN_OS:
+        ctx.report("info", "gazelle_cc: invalid %s input for platform identifier '%s %s': unknown OS %s, expected one of known values %s or an alias map[macos:osx]" % (key, args[0], args[1], os, _go_list(KNOWN_OS)))
+        return
+    if arch not in KNOWN_ARCH:
+        ctx.report("info", "gazelle_cc: invalid %s input for platform identifier '%s %s': unknown architecture %s, expected one of known values %s or an alias map[amd64:x86_64 arm:aarch32 arm64:aarch64]" % (key, args[0], args[1], arch, _go_list(KNOWN_ARCH)))
+        return
+    constraint = labels.parse(args[2])
+    if constraint == None:
+        ctx.report("info", "gazelle_cc: invalid %s input for constraint label '%s': label parse error: label %r is invalid" % (key, args[1], args[2]))
+        return
+    macros, errors = _parse_macros(args[3:])
+    if errors:
+        ctx.report("info", "gazelle_cc: invalid %s input for platform macro definition '%s': %s" % (key, value, "\n".join(errors)))
+    platforms = dict(cfg["platforms"])
+    platforms[os + "/" + arch] = {"constraint": labels.format(constraint), "macros": macros}
+    cfg["platforms"] = platforms
+
+def _indexfile(ctx: orion.ConfigureContext, cfg: dict[str, typing.Any], key: str, value: str) -> None:
+    """A `cc_indexfile` directive: a JSON index of headers to labels, relative to the repository root, appended; an empty value clears the list."""
+    if value == "":
+        cfg["indexes"] = []
+        return
+    if value.startswith("/"):
+        ctx.report("info", "gazelle_cc: absolute paths for %s directive are not allowed, %s would be ignored" % (key, value))
+        return
+    path = paths.clean(value)
+    result = ctx.extract("indexfile", path)
+    doc = result.value if result != None and not result.error else None
+    if type(doc) != "dict":
+        if result == None:
+            reason = "open %s: no such file or directory" % path
+        else:
+            reason = result.error or "json: cannot unmarshal into Go value of type map[string][]index.labelUnmarshaler"
+        ctx.report("info", "gazelle_cc: failed to load cc dependencies index: %s, it would be ignored. Reason: %s" % (path, reason))
+        return
+    index = {}
+    for header, targets in doc.items():
+        if type(targets) != "list":
+            ctx.report("info", "gazelle_cc: failed to load cc dependencies index: %s, it would be ignored. Reason: invalid index" % path)
+            return
+        found = []
+        for t in targets:
+            l = labels.parse(t) if type(t) == "string" else None
+            if l == None:
+                ctx.report("info", "gazelle_cc: failed to load cc dependencies index: %s, it would be ignored. Reason: invalid label %r" % (path, t))
+                return
+            found.append(labels.format(l))
+        index[header] = found
+    cfg["indexes"] = list(cfg["indexes"]) + [index]
+
+def infer_proto_mode(ctx: orion.ConfigureContext, mode: str, explicit: bool) -> str:
+    """Gazelle's proto `inferProtoMode`, which gazelle_cc reads through the proto configuration."""
+    if mode != "default" or explicit:
+        return mode
+    if paths.base(ctx.rel) == "vendor":
+        return "disable"
+    if ctx.build_file == None:
+        return mode
+    rules_go = ctx.apparent_name("rules_go") or "io_bazel_rules_go"
+    proto_def = "@%s//proto:def.bzl" % rules_go
+    go_proto_library = "@%s//proto:go_proto_library.bzl" % rules_go
+    inferred = "default"
+    for l in ctx.build_file.loads:
+        if l.name == proto_def:
+            break
+        if l.name == go_proto_library:
+            inferred = "legacy"
+            break
+        if "go_proto_library" in l.symbols:
+            inferred = "disable"
+            break
+    if inferred == "default" or (ctx.should_fix and inferred == "legacy"):
+        return mode
+    return inferred
+
+def configure(ctx: orion.ConfigureContext) -> None:
+    """gazelle_cc's `Configure`: the parent's configuration with this directory's directives applied, and the names a BUILD file may have here, which tell packages apart."""
+    cfg = dict(ctx.data.get("cc") or _root(ctx))
+    mode = cfg["proto_mode"]
+    explicit = cfg["proto_mode_explicit"]
+    for d in ctx.directives:
+        key, value = d.key, d.value
+        if key == "proto":
+            mode = value
+            explicit = True
+        elif key == "cc_group":
+            _choice(ctx, cfg, "group", GROUPING_MODES, key, value)
+        elif key == "cc_group_unit_cycles":
+            _choice(ctx, cfg, "unit_cycles", CYCLE_MODES, key, value)
+        elif key == "cc_group_subdirectory_src":
+            _patterns(ctx, cfg, "subdirectory_src", key, value)
+        elif key == "cc_group_subdirectory_include":
+            _patterns(ctx, cfg, "subdirectory_include", key, value)
+        elif key == "cc_group_subdirectory_test":
+            _patterns(ctx, cfg, "subdirectory_test", key, value)
+        elif key == "cc_generate":
+            _bool(ctx, cfg, "generate", key, value)
+        elif key == "cc_generate_proto":
+            _bool(ctx, cfg, "generate_proto", key, value)
+        elif key == "cc_use_builtin_bzlmod_index":
+            _bool(ctx, cfg, "use_builtin_index", key, value)
+        elif key == "cc_indexfile":
+            _indexfile(ctx, cfg, key, value)
+        elif key == "cc_ambiguous_deps":
+            _choice(ctx, cfg, "ambiguous_deps", AMBIGUOUS_MODES, key, value)
+        elif key == "cc_search":
+            _search(ctx, cfg, value)
+        elif key == "cc_unresolved_deps":
+            _choice(ctx, cfg, "unresolved_deps", REPORTING_MODES, key, value)
+        elif key == "cc_parsing_errors":
+            _choice(ctx, cfg, "parsing_errors", REPORTING_MODES, key, value)
+        elif key == "cc_platform":
+            _platform(ctx, cfg, key, value)
+        elif key == "cc_include_prefix":
+            cfg["include_prefix"] = value
+        elif key == "cc_strip_include_prefix":
+            cfg["strip_include_prefix"] = value
+    cfg["proto_mode"] = infer_proto_mode(ctx, mode, explicit)
+    cfg["proto_mode_explicit"] = explicit
+    cfg["build_file_names"] = list(ctx.build_file_names)
+    ctx.data["cc"] = cfg
+
+def platform_envs(cfg: dict[str, typing.Any]) -> dict[str, dict[str, int]]:
+    """`getPlatformEnvironments`: each configured platform's macros, its predefined ones and those its directive adds."""
+    out = {}
+    for p, pc in cfg["platforms"].items():
+        env = dict(KNOWN_PLATFORM_MACROS.get(p, {}))
+        env.update(pc["macros"])
+        out[p] = env
+    return out
+
+def _matches_patterns(name: str, patterns: list[str] | None, default: str) -> bool:
+    """`matchesSubdirectoryPatterns`: whether a directory name matches the patterns, or the default one when none are set."""
+    if name == "" or name == ".":
+        return False
+    if patterns == None:
+        return orion.glob.matches(default, name)
+    for p in patterns:
+        if orion.glob.matches(p, name):
+            return True
+    return False
+
+def matches_include(cfg: dict[str, typing.Any], name: str) -> bool:
+    return _matches_patterns(name, cfg["subdirectory_include"], "include")
+
+def matches_src(cfg: dict[str, typing.Any], name: str) -> bool:
+    return _matches_patterns(name, cfg["subdirectory_src"], "src")
+
+def matches_test(cfg: dict[str, typing.Any], name: str) -> bool:
+    return _matches_patterns(name, cfg["subdirectory_test"], "test")
+
+def should_generate_proto(cfg: dict[str, typing.Any]) -> bool:
+    """`shouldGenerateProtoLibraryRules`: whether proto rules are generated here and gazelle_cc follows them."""
+    return cfg["generate_proto"] and cfg["proto_mode"] not in ["disable", "disable_global", "legacy"]
+
+config = namespace(
+    DIRECTIVES = DIRECTIVES,
+    configure = configure,
+    parse_bool = parse_bool,
+    split_quoted = split_quoted,
+    platform_envs = platform_envs,
+    matches_include = matches_include,
+    matches_src = matches_src,
+    matches_test = matches_test,
+    should_generate_proto = should_generate_proto,
+)

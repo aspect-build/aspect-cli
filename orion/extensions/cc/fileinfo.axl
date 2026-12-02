@@ -1,0 +1,146 @@
+"""What gazelle_cc learns about one C or C++ file: a port of its `language/cc/fileinfo.go` and of the parser's `CollectReachableIncludes` (Apache 2.0).
+
+A file's `c_preprocess` result gives its includes and the `#if` tree; here
+each configured platform's macros decide which includes the platform
+reaches, and the file is classified as a header, a library source, a
+binary source (one with `main`) or a test source.
+"""
+
+load("@orion//paths.axl", "paths")
+load("./config.axl", "config")
+
+SOURCE_EXTENSIONS = [".c", ".cc", ".cpp", ".cxx", ".c++", ".S"]
+HEADER_EXTENSIONS = [".h", ".hh", ".hpp", ".hxx"]
+_CC_EXTENSIONS = [e.lower() for e in SOURCE_EXTENSIONS + HEADER_EXTENSIONS]
+
+LIB_HDR = "lib_hdr"
+LIB_SRC = "lib_src"
+BIN_SRC = "bin_src"
+TEST_SRC = "test_src"
+
+def is_cc_file(name: str) -> bool:
+    """`hasMatchingExtension(name, ccExtensions)`: the extension compared without case."""
+    return paths.ext(name).lower() in _CC_EXTENSIONS
+
+def is_header(name: str) -> bool:
+    """`fileNameIsHeader`: the extension compared with case."""
+    return paths.ext(name) in HEADER_EXTENSIONS
+
+def group_id(name: str) -> str:
+    """`fileNameToGroupId`: the base name without its extension."""
+    base = paths.base(name)
+    return base[:len(base) - len(paths.ext(name))]
+
+def _compare(op: str, l: int, r: int) -> bool:
+    if op == "==":
+        return l == r
+    if op == "!=":
+        return l != r
+    if op == "<":
+        return l < r
+    if op == "<=":
+        return l <= r
+    if op == ">":
+        return l > r
+    return l >= r
+
+def evaluate(e: typing.Any, env: dict[str, int]) -> int:
+    """gazelle_cc's `Expr.Eval`: a condition's value with `env`'s macros, an unknown macro worth 0 and a macro call worth 1."""
+    op = e.op
+    if op == "defined":
+        return 1 if e.name in env else 0
+    if op == "not":
+        return 1 if evaluate(e.x, env) == 0 else 0
+    if op == "and":
+        return 1 if evaluate(e.left, env) != 0 and evaluate(e.right, env) != 0 else 0
+    if op == "or":
+        return 1 if evaluate(e.left, env) != 0 or evaluate(e.right, env) != 0 else 0
+    if op == "apply":
+        return 1
+    if op == "ident":
+        return env.get(e.name, 0)
+    if op == "int":
+        return e.value
+    return 1 if _compare(op, evaluate(e.left, env), evaluate(e.right, env)) else 0
+
+def _reach(directives: list[typing.Any], env: dict[str, int], out: list[str]) -> None:
+    for d in directives:
+        if d.kind == "include":
+            out.append(d.path)
+        elif d.kind == "define":
+            if d.args or not d.body:
+                env[d.name] = 1
+            else:
+                env[d.name] = d.value or 0
+        elif d.kind == "undef":
+            env.pop(d.name, None)
+        elif d.kind == "if":
+            for b in d.branches:
+                if b.condition == None or evaluate(b.condition, env) != 0:
+                    _reach(b.body, env, out)
+                    break
+
+def reachable_includes(info: typing.Any, env: dict[str, int]) -> list[str]:
+    """`CollectReachableIncludes`: the paths of the includes a platform with macros `env` reaches, the file's own `#define`s and `#undef`s applied as they come."""
+    out = []
+    _reach(info.directives, dict(env), out)
+    return out
+
+def _in_test_directory(cfg: dict[str, typing.Any], rel: str, name: str) -> bool:
+    parts = rel.split("/") if rel else []
+    return "test" in parts or "tests" in parts or config.matches_test(cfg, paths.dir(name))
+
+def file_info(cfg: dict[str, typing.Any], envs: dict[str, dict[str, int]], rel: str, name: str, info: typing.Any, subdir_kind: str) -> dict[str, typing.Any]:
+    """`getFileInfo`: the file `name` of directory `rel` (with a subdirectory when it comes from one), classified, with its includes and the platforms that reach each of them. `subdir_kind` is the subdirectory's kind in `subdirectory` grouping (`src`, `include` or `test`), else `""`."""
+    reached = {}
+    for p in sorted(envs.keys()):
+        for path in reachable_includes(info, envs[p]):
+            reached.setdefault(path, []).append(p)
+    source_file = paths.join(rel, name)
+    includes = []
+    for inc in info.includes:
+        used = reached.get(inc.path, [])
+        includes.append({
+            "source_file": source_file,
+            "line": inc.line,
+            "path": paths.clean(inc.path),
+            "system": inc.system,
+            "platform_specific": len(used) != len(envs),
+            "platforms": used,
+        })
+    base = paths.base(name)
+    stem = base[:len(base) - len(paths.ext(base))]
+    is_test = stem.startswith("test") or stem.endswith("test")
+    if subdir_kind != "":
+        if subdir_kind == "include" and is_header(name):
+            kind = LIB_HDR
+        elif is_test or subdir_kind == "test":
+            kind = TEST_SRC
+        elif info.has_main:
+            kind = BIN_SRC
+        else:
+            kind = LIB_SRC
+    elif _in_test_directory(cfg, rel, name):
+        kind = TEST_SRC
+    elif is_header(name):
+        kind = LIB_HDR
+    elif is_test:
+        kind = TEST_SRC
+    elif info.has_main:
+        kind = BIN_SRC
+    else:
+        kind = LIB_SRC
+    return {"name": name, "kind": kind, "has_main": info.has_main, "includes": includes}
+
+fileinfo = namespace(
+    LIB_HDR = LIB_HDR,
+    LIB_SRC = LIB_SRC,
+    BIN_SRC = BIN_SRC,
+    TEST_SRC = TEST_SRC,
+    is_cc_file = is_cc_file,
+    is_header = is_header,
+    group_id = group_id,
+    evaluate = evaluate,
+    reachable_includes = reachable_includes,
+    file_info = file_info,
+)

@@ -1,5 +1,5 @@
 //! The pipeline end to end, with real AXL languages: the visibility, bzl,
-//! proto, python, Go and Kotlin extensions' testdata cases, what `generate`
+//! proto, python, Go, Kotlin and cc extensions' testdata cases, what `generate`
 //! learns of its directory's name, other directories and `alias_kind`, an AST
 //! query over a shared grammar, the output modes and their exit codes, errors
 //! and their severities, `ctx.report`, `fix`, the lifecycle callbacks,
@@ -187,6 +187,12 @@ fn kotlin_fails_on_a_bad_lock_file_or_an_invalid_directive_and_writes_nothing() 
         assert!(out.stderr.contains(want), "{}", out.stderr);
         assert!(!root.join("a/BUILD.bazel").exists());
     }
+}
+
+#[test]
+fn cc_testdata() {
+    let specs = repo_languages(&[("extensions/cc", "cc.axl", "cc")]);
+    run_testdata("cc", &specs);
 }
 
 #[test]

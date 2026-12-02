@@ -1,0 +1,333 @@
+"""The C/C++ language's indexing and resolution: a port of gazelle_cc's `language/cc/imports.go`, `resolve.go` and the import specs of `proto.go` (Apache 2.0).
+
+A library is indexed by each header's path from the repository root, its
+path after `strip_include_prefix` and `include_prefix`, and its path below
+each `includes` directory. An include resolves, in order, through a
+`resolve` directive, the index, the `proto_library` of a `.pb.h` or
+`.grpc.pb.h` header, the `cc_indexfile` indexes and the built-in index of
+Bazel Central Registry modules; quoted includes are first tried relative to
+the including file. What resolves goes to `deps`, or, for a library's
+sources, to `implementation_deps`; an include only some configured platforms
+reach goes to a `select()` on their constraints.
+"""
+
+load("@orion//orion.axl", "orion")
+load("@orion//labels.axl", "labels")
+load("@orion//paths.axl", "paths")
+load("./bzldep_index.axl", "BZLMOD_INDEX")
+load("./generate.axl", "generation")
+load("./groups.axl", "groups")
+
+_DEFAULT_CONDITION = "//conditions:default"
+
+def _go_labels(values: list[str]) -> str:
+    return "[" + " ".join(values) + "]"
+
+def _include_string(inc: dict[str, typing.Any]) -> str:
+    """A `ccInclude` as gazelle_cc prints it."""
+    if inc["system"]:
+        return "'#include <%s>' at %s:%d" % (inc["path"], inc["source_file"], inc["line"])
+    return "'#include \"%s\"' at %s:%d" % (inc["path"], inc["source_file"], inc["line"])
+
+def _clean(p: typing.Any) -> str:
+    return paths.clean(p) if type(p) == "string" and p != "" else ""
+
+def _expand_glob(ctx: orion.RuleContext, expr: typing.Any) -> list[str]:
+    """`expandGlob`: the files of the package and its subdirectories a `glob()` matches, sorted; a subdirectory with a BUILD file is another package."""
+    g = expr.glob
+    if g == None or not g.patterns:
+        return []
+    includes = [p for p in g.patterns if orion.glob.valid(p)]
+    if not includes:
+        return []
+    excludes = [p for p in g.excludes if orion.glob.valid(p)]
+    build_file_names = ctx.data["cc"]["build_file_names"]
+    out = []
+
+    def traverse(rel):
+        d = ctx.dir(rel)
+        if d == None:
+            return
+        if rel != ctx.rel and [f for f in d.regular if f in build_file_names]:
+            return
+        sub = paths.rel(ctx.rel, rel)
+        for f in d.regular:
+            f = paths.join(sub, f) if sub != "." else f
+            if [p for p in includes if orion.glob.matches(p, f)] and not [p for p in excludes if orion.glob.matches(p, f)]:
+                out.append(f)
+        for s in d.subdirs:
+            traverse(paths.join(rel, s))
+
+    traverse(ctx.rel)
+    return sorted(out)
+
+def _hdrs(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
+    """`readListOrGlob` of `hdrs`."""
+    value = rule.attr("hdrs")
+    if type(value) == "list":
+        return [v for v in value if type(v) == "string"]
+    if type(value) == "orion.Expr":
+        return _expand_glob(ctx, value)
+    return []
+
+def _library_imports(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
+    """`generateLibraryImportSpecs`: each header's paths."""
+    include_prefix = _clean(rule.attr("include_prefix"))
+    strip = _clean(rule.attr("strip_include_prefix"))
+    includes = [_clean(i) for i in generation.attr_strings(rule, "includes")]
+    out = []
+    for hdr in _hdrs(ctx, rule):
+        full = paths.join(ctx.rel, hdr)
+        out.append(full)
+        virtual = groups.transform_include_path(ctx.rel, strip, include_prefix, full)
+        if virtual != full:
+            out.append(virtual)
+        for d in includes:
+            relative_to = ctx.rel if d == "." else paths.join(ctx.rel, d)
+            relative_to = relative_to + "/"
+            if full.startswith(relative_to):
+                out.append(full[len(relative_to):])
+    return out
+
+def _bool_attr(rule: orion.Rule, key: str, default: bool) -> bool:
+    value = rule.attr(key)
+    return value if type(value) == "bool" else default
+
+# Each call's `name` string and the strings of its `srcs` list, in a BUILD file.
+BUILD_FILE_QUERY = """
+(call arguments: (argument_list (keyword_argument name: (identifier) @key value: (string) @name)) (#eq? @key "name")) @call
+(call arguments: (argument_list (keyword_argument name: (identifier) @key value: (list (string) @src)) (#eq? @key "srcs"))) @call
+"""
+
+def _unquote(s: str) -> str:
+    for q in ['"""', "'''", '"', "'"]:
+        if len(s) >= 2 * len(q) and s.startswith(q) and s.endswith(q):
+            return s[len(q):-len(q)]
+    return s
+
+def _rule_srcs(ctx: orion.RuleContext, name: str) -> list[str]:
+    """`findRule(buildFile, name).AttrStrings("srcs")`: the `srcs` strings of the first rule named `name` in the package's BUILD file."""
+    build = [f for f in ctx.data["cc"]["build_file_names"] if f in ctx.files]
+    if not build:
+        return []
+    matches = ctx.extract("build", paths.join(ctx.rel, build[0])) or []
+    calls = {}
+    order = []
+    for m in matches:
+        call = m.captures["call"][0]
+        key = (call.line, call.column)
+        if key not in calls:
+            calls[key] = {"name": None, "srcs": []}
+            order.append(key)
+        if "name" in m.captures:
+            calls[key]["name"] = _unquote(m.captures["name"][0].text)
+        else:
+            calls[key]["srcs"].append(_unquote(m.captures["src"][0].text))
+    for key in sorted(order):
+        if calls[key]["name"] == name:
+            return calls[key]["srcs"]
+    return []
+
+def _grpc_imports(ctx: orion.RuleContext, rule: orion.Rule) -> list[str]:
+    """`generateProtoImportSpecsManually`: the headers an existing `cc_grpc_library` generates, from its one source: with `grpc_only`, the `proto_library` of this package it names, else a proto file."""
+    if rule.kind != "cc_grpc_library":
+        return []
+    srcs = generation.attr_strings(rule, "srcs")
+    if len(srcs) != 1:
+        return []
+    if _bool_attr(rule, "grpc_only", False):
+        l = labels.parse(srcs[0])
+        if l == None or not l.relative:
+            return []
+        return [paths.join(ctx.rel, f.removesuffix(".proto") + ".grpc.pb.h") for f in _rule_srcs(ctx, l.name)]
+    base = srcs[0].removesuffix(".proto")
+    out = [paths.join(ctx.rel, base + ".pb.h")]
+    if not _bool_attr(rule, "proto_only", False):
+        out.append(paths.join(ctx.rel, base + ".grpc.pb.h"))
+    return out
+
+def imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
+    """gazelle_cc's `Imports`."""
+    if rule.kind in ["cc_proto_library", "cc_grpc_library"]:
+        headers = rule.private(generation.PROTO_HEADERS_KEY)
+        if headers == None:
+            specs = _grpc_imports(ctx, rule)
+        else:
+            specs = [paths.join(ctx.rel, h) for h in headers]
+    elif rule.kind in ["cc_import", "cc_library", "cc_shared_library", "cc_static_library"]:
+        specs = _library_imports(ctx, rule)
+    else:
+        return None
+    return orion.Indexed(imports = [orion.ImportSpec("cc", s) for s in specs])
+
+def _ambiguous(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], candidates: list[tuple], inc: dict[str, typing.Any]) -> tuple:
+    """`resolveAmbiguousDependency`: the one existing dep among the candidates, the only candidate, or the first under `try_first` (one repository) and `force_first`; as `_resolve_spec` returns it."""
+    existing = rule.private(generation.EXISTING_DEPS_KEY)
+    if existing != None:
+        common = [c for c in candidates if c[1] in existing]
+        keys = {c[1]: c for c in common}
+        if len(keys) == 1:
+            return "resolved", common[0][0], None
+    if len(candidates) == 0:
+        return "unresolved", None, "%s: could not find a library providing header - %s" % (ctx.label, _include_string(inc))
+    if len(candidates) == 1:
+        return "resolved", candidates[0][0], None
+    mode = cfg["ambiguous_deps"]
+    names = _go_labels([c[0] for c in candidates])
+    if mode in ["try_first", "force_first"]:
+        repos = {labels.parse(c[0]).repo: True for c in candidates}
+        if mode == "force_first" or len(repos) == 1:
+            return "ambiguous", candidates[0][0], "%s: multiple libraries provide the same header - %s resolved to %s; using %s" % (ctx.label, _include_string(inc), names, candidates[0][0])
+    if mode in ["try_first", "force_first", "warn"]:
+        return "ambiguous", None, "%s: multiple libraries provide the same header - %s resolved to %s; don't know which one to use" % (ctx.label, _include_string(inc), names)
+    return "resolved", None, None
+
+def _candidate(label: str) -> tuple:
+    """A label that may resolve an include, with the key gazelle_cc compares it by."""
+    l = labels.parse(label)
+    return (label, generation.label_key(l.repo, l.pkg, l.name))
+
+def _resolve_spec(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], imp: str, inc: dict[str, typing.Any]) -> tuple:
+    """`resolveImportSpec`: a status (`resolved`, `ambiguous`, `self`, `missing_module` or `unresolved`), the label and the message to log."""
+    repo_name = rule.private(generation.REPO_NAME_KEY) or ""
+    override = ctx.override("cc", imp)
+    if override != None:
+        return "resolved", override, None
+    found = ctx.find("cc", imp)
+    if found:
+        for f in found:
+            if f.self_import:
+                return "self", None, None
+        return _ambiguous(ctx, rule, cfg, [_candidate(f.label) for f in found], inc)
+    for suffix, rule_suffix in [(".pb.h", "_cc_proto"), (".grpc.pb.h", "_cc_grpc")]:
+        if imp.endswith(suffix):
+            protos = ctx.find("proto", imp.removesuffix(suffix) + ".proto", provider = "proto")
+            if protos:
+                candidates = []
+                for f in protos:
+                    l = labels.parse(f.label)
+                    name = l.name.removesuffix("_proto") + rule_suffix
+                    candidates.append(_candidate(labels.format(labels.Label(repo = l.repo, pkg = l.pkg, name = name))))
+                return _ambiguous(ctx, rule, cfg, candidates, inc)
+    for index in cfg["indexes"]:
+        if imp in index:
+            return _ambiguous(ctx, rule, cfg, [_candidate(l) for l in index[imp]], inc)
+    if cfg["use_builtin_index"]:
+        target = BZLMOD_INDEX.get(imp)
+        l = labels.parse(target) if target != None else None
+        if l != None and l.repo != repo_name:
+            apparent = ctx.apparent_name(l.repo)
+            if apparent != "":
+                return "resolved", labels.format(labels.Label(repo = apparent, pkg = l.pkg, name = l.name)), None
+            return "missing_module", None, "%s: header file found in external library not declared in MODULE.bazel - %s resolved to %s, but 'bazel_dep(name = \"%s\")' is missing" % (ctx.label, _include_string(inc), labels.format(l), l.repo)
+    return "unresolved", None, "%s: could not find a library providing header - %s" % (ctx.label, _include_string(inc))
+
+def _resolve_include(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], inc: dict[str, typing.Any]) -> tuple:
+    """`resolveSingleInclude`: a quoted include first by its path from the including file's directory, then as written."""
+    status = "unresolved"
+    label = None
+    msg = None
+    if not inc["system"]:
+        status, label, msg = _resolve_spec(ctx, rule, cfg, paths.join(paths.dir(inc["source_file"]), inc["path"]), inc)
+    if status == "unresolved":
+        status, label, msg = _resolve_spec(ctx, rule, cfg, inc["path"], inc)
+    return status, label, msg
+
+def _new_builder() -> dict[str, typing.Any]:
+    return {"all": {}, "generic": {}, "constrained": {}}
+
+def _add_generic(b: dict[str, typing.Any], dep: str) -> None:
+    b["all"][dep] = True
+    b["generic"][dep] = True
+
+def _add_constrained(b: dict[str, typing.Any], condition: str, dep: str) -> None:
+    b["all"][dep] = True
+    b["constrained"].setdefault(condition, {})[dep] = True
+
+def _add_resolved(b: dict[str, typing.Any], cfg: dict[str, typing.Any], dep: str, inc: dict[str, typing.Any]) -> None:
+    """`addResolved`: a dep for every platform, for the platforms that reach its include, or for the default condition when none do."""
+    if not inc["platform_specific"]:
+        _add_generic(b, dep)
+    elif not inc["platforms"]:
+        _add_constrained(b, _DEFAULT_CONDITION, dep)
+    else:
+        for p in inc["platforms"]:
+            pc = cfg["platforms"].get(p)
+            if pc != None:
+                _add_constrained(b, pc["constraint"], dep)
+
+def _build(b: dict[str, typing.Any]) -> typing.Any:
+    """`platformDepsBuilder.build`: the deps as a list, a `select()`, or a list plus a `select()`."""
+    generic = dict(b["generic"])
+    constrained = {k: dict(v) for k, v in b["constrained"].items()}
+    if _DEFAULT_CONDITION in constrained and len(constrained) == 1:
+        generic.update(constrained.pop(_DEFAULT_CONDITION))
+    for cond in list(constrained.keys()):
+        deps = {d: True for d in constrained[cond] if d not in generic}
+        if deps:
+            constrained[cond] = deps
+        else:
+            constrained.pop(cond)
+    listed = sorted(generic.keys())
+    if not constrained:
+        return listed or None
+    branches = {cond: sorted(deps.keys()) for cond, deps in constrained.items()}
+    if _DEFAULT_CONDITION not in branches:
+        branches[_DEFAULT_CONDITION] = []
+    selected = orion.Select(branches)
+    return listed + selected if listed else selected
+
+def _resolve_includes(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typing.Any], includes: list[dict[str, typing.Any]], excluded: dict[str, bool], errors: list[str]) -> dict[str, typing.Any]:
+    """`resolveIncludes`: the includes resolved into a builder, less `excluded`."""
+    b = _new_builder()
+    for inc in includes:
+        if inc["path"].startswith("/"):
+            continue
+        status, label, msg = _resolve_include(ctx, rule, cfg, inc)
+        if status == "ambiguous":
+            ctx.report("info", msg)
+        elif status == "missing_module":
+            ctx.report("info", msg)
+            continue
+        elif status == "self":
+            continue
+        elif status == "unresolved":
+            if not inc["system"]:
+                if cfg["unresolved_deps"] == "warn":
+                    ctx.report("info", msg)
+                elif cfg["unresolved_deps"] == "error":
+                    errors.append(msg)
+            continue
+        if label == None:
+            continue
+        dep = ctx.relative(label)
+        if dep not in excluded:
+            _add_resolved(b, cfg, dep, inc)
+    return b
+
+def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
+    """gazelle_cc's `Resolve`: `deps`, and for a library's sources `implementation_deps`."""
+    imps = rule.private(generation.IMPORTS_KEY)
+    if imps == None:
+        return
+    cfg = ctx.data["cc"]
+    errors = []
+    kind = rule.kind
+    private = None
+    if kind == "cc_library":
+        public = _resolve_includes(ctx, rule, cfg, imps["hdr"], {}, errors)
+        private = _resolve_includes(ctx, rule, cfg, imps["src"], public["all"], errors)
+    else:
+        public = _resolve_includes(ctx, rule, cfg, imps["hdr"] + imps["src"], {}, errors)
+        runner = rule.private(generation.TEST_RUNNER_KEY)
+        if kind == "cc_test" and runner != None:
+            _add_generic(public, runner)
+    if errors:
+        ctx.report("info", "Found %d error(s):" % len(errors))
+        for e in errors:
+            ctx.report("info", "  " + e)
+        fail("gazelle_cc found %d error(s)" % len(errors))
+    if public["all"]:
+        rule.set_attr("deps", _build(public))
+    if private != None and private["all"]:
+        rule.set_attr("implementation_deps", _build(private))

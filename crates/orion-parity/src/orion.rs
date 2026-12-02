@@ -50,6 +50,7 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
     ("bzl", "extensions/bzl", "bzl.axl", "bzl"),
     ("python", "extensions/python", "python.axl", "python"),
     ("kotlin", "extensions/kotlin", "kotlin.axl", "kotlin"),
+    ("cc", "extensions/cc", "cc.axl", "cc"),
     (
         "test_filegroup",
         "parity/languages",
