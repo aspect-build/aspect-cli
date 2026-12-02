@@ -3,8 +3,8 @@
 //! Surface:
 //! - `grpc.Server(endpoint = ...)` — builder.
 //! - `srv.add(<service>)` — attach a `Service` value from a proto module.
-//! - `<Name>Service(on_<method> = f)`: `f` must be a top-level function of a
-//!   file that has finished loading; see [`crate::engine::frozen_handler`].
+//! - `<Name>Service(on_<method> = f)`: `f` must come from a file that has
+//!   finished loading; see [`crate::engine::frozen_handler`].
 //! - `srv.serve()` — non-blocking; binds synchronously, returns a `ServerHandle`.
 //! - `h.endpoint` — resolved endpoint string.
 //! - `h.drain_and_quit(timeout = None)` — graceful shutdown.

@@ -43,7 +43,7 @@ fn assert_handler_refused(result: anyhow::Result<Option<u8>>) {
     let msg = format!("{err:?}");
     assert!(
         msg.contains(
-            "CapabilitiesService: `on_get_capabilities` must be a function defined at the top level of a .axl file that has finished loading"
+            "CapabilitiesService: `on_get_capabilities` must come from a .axl file that has finished loading"
         ),
         "unexpected error: {msg}"
     );
@@ -913,14 +913,14 @@ fn grpc_refuses_lambda_capturing_task_state() {
     assert_handler_refused(result);
 }
 
-/// A service built at module scope from that module's own functions is
+/// A file that builds a service from its own functions while it loads is
 /// refused, whatever made the function: a def that passes itself while it
 /// runs, one of two defs made by one `def` statement in a loop, or one of two
 /// lambdas made by one comprehension. Each would otherwise be frozen by a
 /// module other than the one that declares it, before that module froze.
 #[test]
 fn grpc_refuses_early_freeze_of_a_module_scope_handler() {
-    for snippet in [
+    for header in [
         r#"
 def selfref(mk, holder):
     mk(on_get_capabilities = holder[0])
@@ -942,9 +942,39 @@ fs = [lambda req = None, rpc = None: 42 for _ in range(2)]
 v2.CapabilitiesService(on_get_capabilities = fs[0])
 "#,
     ] {
-        let code = format!("load(\"@bazel//proto/remote/execution/v2.axl\", \"v2\")\n{snippet}");
-        assert_handler_refused(crate::axl_eval!(code.as_str()).map(|_| None));
+        assert_handler_refused(run_as_task(header, "    return 0"));
     }
+}
+
+/// Any frozen callable a loaded file binds at its top level is a handler,
+/// including a nested def a top-level call returned and a top-level
+/// `partial`.
+#[test]
+fn grpc_service_takes_a_loaded_nested_def_and_partial() {
+    let result = eval_with_handlers(
+        r#"
+def _make():
+    def on_get_capabilities(req, rpc):
+        return None
+    return on_get_capabilities
+
+def _answer(n, req, rpc):
+    return None
+
+made = _make()
+bound = partial(_answer, 42)
+"#,
+        r#"
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+load("@h//handlers.axl", "bound", "made")
+[
+    type(v2.CapabilitiesService(on_get_capabilities = made)),
+    type(v2.CapabilitiesService(on_get_capabilities = bound)),
+]
+"#,
+    )
+    .unwrap();
+    assert_eq!(result, "[\"grpc.Service\", \"grpc.Service\"]");
 }
 
 #[test]

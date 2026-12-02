@@ -77,11 +77,11 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     ///   Keys are host paths, values are guest paths.
     /// * `inherit_stdio` - Whether to inherit stdin/stdout/stderr from the host (default: true)
     /// * `imports` - Host function imports, organized by module name and function name.
-    ///   **Important:** a host function must be defined at the top level of a `.axl` file
-    ///   that has finished loading: one loaded from another file, or one of the calling
-    ///   file's own when the module is instantiated inside a task or `config`, or a
-    ///   function they call. Only such a function is frozen and can be stored in the WASM
-    ///   runtime.
+    ///   **Important:** a host function must come from a `.axl` file that has finished
+    ///   loading (a value bound at its top level), or be a native global: load it from
+    ///   another file, or instantiate inside a task or `config`. A def, lambda or partial
+    ///   made while a task or `config` runs is refused. Only a frozen function can be
+    ///   stored in the WASM runtime.
     ///
     /// # Returns
     ///
@@ -91,7 +91,7 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     ///
     /// ```starlark
     /// # In host_funcs.axl:
-    /// def get_term_size(ctx, memory) -> tuple[int, int]:
+    /// def get_term_size(ctx: None, memory: wasm.Memory | None) -> tuple[int, int]:
     ///     return (80, 24)
     ///
     /// # In main.axl:
@@ -115,13 +115,14 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     /// # Host Function Signature
     ///
     /// Host functions receive two injected arguments followed by WASM arguments:
-    /// - `ctx` - Task context (currently `None`, reserved for future use)
-    /// - `memory` - WASM memory access (currently `None`, reserved for future use)
+    /// - `ctx` - always `None`, reserved for future use
+    /// - `memory` - the instance's exported `memory` as a `wasm.Memory`, or `None` when
+    ///   the module exports none
     /// - Additional arguments correspond to the WASM function signature
     ///
     /// Return values are converted back to WASM types. Use tuples for multi-value returns.
     fn instantiate<'v>(
-        #[starlark(this)] _this: values::Value<'v>,
+        this: values::Value<'v>,
         #[starlark(require = pos)] path: values::StringValue,
         #[starlark(require = named, default = UnpackList::default())] args: UnpackList<String>,
         #[starlark(require = named, default = UnpackDictEntries::default())] env: UnpackDictEntries<
@@ -135,6 +136,7 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
             'v,
         >,
     ) -> anyhow::Result<instance::Instance> {
+        let _ = this;
         let mut wasi = wasmi_wasi::WasiCtxBuilder::new();
 
         if inherit_stdio {

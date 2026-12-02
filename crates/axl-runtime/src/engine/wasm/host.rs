@@ -13,7 +13,7 @@
 //! 3. The pending call is processed with full access to Memory and Evaluator
 //! 4. WASM execution resumes with the return values via `ResumableCall`
 //!
-//! This design is completely safe - no `unsafe` code is needed because:
+//! This design needs no `unsafe` code because:
 //! - `FrozenValue` is `'static` and `Copy` (its heap is the loader's to keep alive;
 //!   see [`crate::engine::frozen_handler`])
 //! - The trampoline returns ownership to Callable::invoke before calling Starlark

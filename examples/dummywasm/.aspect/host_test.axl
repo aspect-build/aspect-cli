@@ -4,7 +4,7 @@ This demonstrates importing Starlark functions from a separate file
 and using them as WASM host functions.
 """
 
-# Import host functions from a separate file (they must be frozen)
+# Host functions must come from a file that has finished loading.
 load("./host_funcs.axl", "add_numbers", "get_magic_number")
 
 def test_case(tc, cond, msg) -> int:
@@ -64,7 +64,4 @@ def impl(ctx: TaskContext) -> int:
 host_test = task(
     group = ["tests"],
     implementation = impl,
-    args = {
-        "test": args.string(),
-    },
 )
