@@ -138,7 +138,7 @@ def tier2_doc():
     groups = [pgroup("g-t2-go", "go", ["r-held/regenerate", "r-open/remove-rules/pkg/BUILD.bazel"],
                      tiers=(2,), holdout=["r-held/regenerate"])]
     groups[0]["suites"] = ["r-held", "r-open"]
-    tier2 = {"results": results, "groups": groups, "meta": meta, "output_dir": None}
+    tier2 = {"results": results, "groups": groups, "meta": meta, "repos": ["r-open"], "output_dir": None}
     areas = [dict(a, match=list(a["match"])) for a in AREAS]
     areas[2]["match"].append({"tier": 2, "languages_any": ["visibility"]})
     areas[3]["match"].append({"tier": 2, "languages_any": ["go"]})
@@ -153,6 +153,23 @@ def tier2_doc():
 
 
 class Tier2Test(unittest.TestCase):
+    def test_selection_and_recorded_passes(self):
+        repos = {"repos": [
+            {"id": "t", "tags": ["size:tiny"]},
+            {"id": "s", "tags": ["size:small"]},
+            {"id": "h", "tags": ["size:small"], "holdout": True},
+            {"id": "m", "tags": ["size:medium"]},
+        ]}
+        self.assertEqual(looplib.tier2_selected(repos, "pr"), ["s", "t"])
+        self.assertEqual(looplib.tier2_selected(repos, "all"), ["h", "m", "s", "t"])
+        self.assertEqual(looplib.tier2_selected(repos, "none"), [])
+        passing = looplib.base_passing(
+            {"cases": {"go/a": "pass", "go/b": "fail"}}, "x/1\n",
+            {"cases": {"t/noop": "pass", "t/x": "fail", "m/noop": "pass"}}, ["t", "s"],
+        )
+        self.assertEqual(passing, {"go/a", "buildfile/x/1", "t/noop"})
+        self.assertEqual(looplib.base_passing({}, "", {"cases": {"t/noop": "pass"}}), set())
+
     def test_tier_two_cases_rank_in_their_last_language_area(self):
         areas = [dict(a, match=list(a["match"])) for a in AREAS]
         areas[2]["match"].append({"tier": 2, "languages_any": ["visibility"]})
@@ -183,6 +200,8 @@ class Tier2Test(unittest.TestCase):
         self.assertNotIn("fixture", case)
         self.assertTrue(doc["cases"]["r-held/regenerate"]["holdout"])
         self.assertEqual(doc["cases"]["r-open/noop"]["status"], "pass")
+        self.assertEqual(doc["tier2_repos"], ["r-open"])
+        self.assertEqual(sample_doc()["tier2_repos"], [])
 
     def test_pick_sees_tier_two_after_tier_one(self):
         doc = tier2_doc()
@@ -476,8 +495,16 @@ GIT_ENV = {
 GROUPS = {"G": ["s/a", "s/b"]}
 
 
-def fake_doc(statuses, commit=""):
-    cases = {cid: {"source": "parity", "status": s, "holdout": False} for cid, s in statuses.items()}
+TIER2_REPOS = ("r1", "r9")
+
+
+def fake_doc(statuses, commit="", tier2_repos=("r1",)):
+    """A groups document from case statuses; ids of `TIER2_REPOS` are tier 2,
+    and `tier2_repos` the tier-2 repositories it says were scored."""
+    cases = {}
+    for cid, s in statuses.items():
+        tier = 2 if cid.split("/", 1)[0] in TIER2_REPOS else 1
+        cases[cid] = {"source": "parity", "status": s, "tier": tier, "holdout": False}
     groups = []
     for gid, members in GROUPS.items():
         failing = [m for m in members if statuses.get(m) != "pass"]
@@ -485,28 +512,40 @@ def fake_doc(statuses, commit=""):
             groups.append({"id": gid, "source": "parity", "dims": ["suite"], "signature": ["s"], "size": len(failing),
                            "members": failing, "suites": ["s"], "languages": ["go"], "tiers": [1], "holdout": [],
                            "gating": True, "area": "go", "rank": 1})
-    return {"version": 1, "commit": commit, "engine": "fake", "groups": groups, "cases": cases}
+    return {"version": 1, "commit": commit, "engine": "fake", "groups": groups, "cases": cases,
+            "tier2_repos": sorted(tier2_repos)}
 
 
 class FakeChecks:
     """Scores from `status.json` in the checkout; `ci` fails when `ci_fail`
     exists there, and calls `on_ci` (with the call count) first."""
 
-    def __init__(self, on_ci=None):
+    def __init__(self, on_ci=None, tier2_repos=("r1",)):
         self.on_ci = on_ci
         self.ci_calls = 0
         self.settled = []
+        self.tier2_repos = tier2_repos
 
     def _statuses(self, root):
         with open(os.path.join(root, "status.json")) as f:
             return json.load(f)
 
     def score(self, root, commit, out=None):
-        return fake_doc(self._statuses(root), commit)
+        return fake_doc(self._statuses(root), commit, self.tier2_repos)
 
     def update_ratchets(self, root):
-        board = {"cases": {cid: "pass" if s == "pass" else "fail" for cid, s in self._statuses(root).items()}}
+        """Rewrites the tier-1 scoreboard, and the scored tier-2 repositories'
+        cases in the tier-2 one, as `tier2 run --update-scoreboard` does."""
+        statuses = self._statuses(root)
+        score = lambda s: "pass" if s == "pass" else "fail"  # noqa: E731
+        board = {"cases": {c: score(s) for c, s in statuses.items() if c.split("/", 1)[0] not in TIER2_REPOS}}
         looplib.write_json(os.path.join(root, looplib.SCOREBOARD), board)
+        path = os.path.join(root, looplib.TIER2_SCOREBOARD)
+        tier2 = looplib.load_json(path) if os.path.exists(path) else {"cases": {}}
+        for c, s in statuses.items():
+            if c.split("/", 1)[0] in self.tier2_repos:
+                tier2["cases"][c] = score(s)
+        looplib.write_json(path, tier2)
 
     def settle(self, root, case_id, expect_exit_code):
         """Writes `ref` as the case's expected BUILD file, as the reference
@@ -538,6 +577,7 @@ class LandTest(unittest.TestCase):
         seed = self.clone("seed")
         self.write(seed, "status.json", {"s/a": "fail", "s/b": "fail", "s/c": "pass"})
         self.write(seed, looplib.SCOREBOARD, {"cases": {"s/a": "fail", "s/b": "fail", "s/c": "pass"}})
+        self.write(seed, looplib.TIER2_SCOREBOARD, {"cases": {}})
         self.write(seed, looplib.PASSING, "# passing\n")
         self.write(seed, looplib.STATE, looplib.empty_state())
         self.write(seed, "src.txt", "one\ntwo\n")
@@ -674,6 +714,33 @@ class LandTest(unittest.TestCase):
         self.assertEqual(r["status"], "regressed")
         self.assertEqual(r["regressions"], [{"id": "s/c", "status": "fail"}])
         self.assertEqual(self.sh("git", "--git-dir", self.remote, "rev-parse", "orion"), tip)
+        self.assert_clean_on_tip()
+
+    def test_holds_scored_tier_two_repositories_to_their_ratchet(self):
+        self.push_from_elsewhere(
+            looplib.TIER2_SCOREBOARD, {"cases": {"r1/noop": "pass", "r1/x": "fail", "r9/noop": "pass"}}
+        )
+        tip = self.sh("git", "--git-dir", self.remote, "rev-parse", "orion")
+        self.fix_branch({"s/a": "pass", "s/b": "fail", "s/c": "pass", "r1/noop": "fail", "r1/x": "pass"})
+        r = self.lander().land("fix", self.before, ["G"])
+        self.assertEqual(r["status"], "regressed")
+        self.assertEqual(r["regressions"], [{"id": "r1/noop", "status": "fail"}])
+        self.assertEqual(self.sh("git", "--git-dir", self.remote, "rev-parse", "orion"), tip)
+        self.assert_clean_on_tip()
+
+    def test_regenerates_the_tier_two_scoreboard_for_the_scored_repositories(self):
+        self.push_from_elsewhere(
+            looplib.TIER2_SCOREBOARD, {"cases": {"r1/noop": "pass", "r1/x": "fail", "r9/noop": "pass"}}
+        )
+        # r9 is not scored, so its recorded pass neither blocks the land nor changes.
+        self.fix_branch({"s/a": "pass", "s/b": "fail", "s/c": "pass", "r1/noop": "pass", "r1/x": "pass"})
+        r = self.lander().land("fix", self.before, ["G"])
+        self.assertEqual(r["status"], "landed", r)
+        self.assertEqual(
+            json.loads(self.remote_show(looplib.TIER2_SCOREBOARD))["cases"],
+            {"r1/noop": "pass", "r1/x": "pass", "r9/noop": "pass"},
+        )
+        self.assertNotIn("r1/x", json.loads(self.remote_show(looplib.SCOREBOARD))["cases"])
         self.assert_clean_on_tip()
 
     def test_refuses_ci_failures(self):

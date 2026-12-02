@@ -132,10 +132,12 @@ cd <printed path> && cargo patch-crate
    It rebases the branch onto `origin/orion` in the lander checkout (the fix
    branch itself is not moved), refuses on conflicts outside the bookkeeping
    files, on Claude attribution, issue references or em dashes in commit
-   messages, on any case recorded as passing that fails, and on a
+   messages, on any case recorded as passing that fails (a tier-2 case only when
+   its repository is in the `--tier2` selection the score ran), and on a
    hand-authored regression case whose committed expected output differs from
    what `orion-parity settle` writes from the pinned reference; then regenerates
-   `scoreboard.json` and `passing.txt`, runs `orion/ci.sh`, records the attempt
+   `scoreboard.json`, `passing.txt` and the selected repositories' cases in
+   `tier2/scoreboard.json`, runs `orion/ci.sh`, records the attempt
    in `state.json`, commits that, and pushes with `git push origin
    HEAD:refs/heads/orion` after checking `git branch --show-current`. When
    `orion` moved meanwhile it fetches and starts over, up to `--retries` (3).
@@ -173,8 +175,8 @@ Merging `origin/main` into `orion` (daily) is not part of the tick.
 `last_commit`, `size`, `members_digest`, `parked`, `parked_digest` and
 `analysis`. Only `land`, `record` and `park` change it, each as its own commit
 on `orion`. The lander drops a fix branch's edits to it, to
-`orion/parity/scoreboard.json` and to `orion/parity/buildfile/passing.txt`, and
-regenerates them; a fix branch touches the scoreboard only to record a case it
+`orion/parity/scoreboard.json`, to `orion/parity/tier2/scoreboard.json` and to
+`orion/parity/buildfile/passing.txt`, and regenerates them; a fix branch touches the scoreboard only to record a case it
 adds (`orion-parity run --update-scoreboard`), so its own ratchet run passes.
 
 ## Engine

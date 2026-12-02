@@ -9,7 +9,8 @@ The groups document (`score` writes it, `pick`, `brief` and `land` read it):
 
     {"version": 1, "commit": <sha scored>, "engine": <engine>,
      "groups": [<group>...],          # in pick order
-     "cases": {<case id>: <case>...}} # every case that ran
+     "cases": {<case id>: <case>...}, # every case that ran
+     "tier2_repos": [<repo id>...]}   # the tier-2 repositories scored
 
     group: {"id", "source": "parity" | "buildfile", "dims", "signature",
             "size", "members", "suites", "languages", "tiers", "holdout",
@@ -72,9 +73,10 @@ EM_DASH = chr(0x2014)
 # Paths the lander owns: regenerated on every land, so a fix branch's edits to
 # them are dropped and their rebase conflicts resolve to the target's version.
 SCOREBOARD = "orion/parity/scoreboard.json"
+TIER2_SCOREBOARD = "orion/parity/tier2/scoreboard.json"
 PASSING = "orion/parity/buildfile/passing.txt"
 STATE = "orion/parity/loop/state.json"
-BOOKKEEPING = (SCOREBOARD, PASSING, STATE)
+BOOKKEEPING = (SCOREBOARD, TIER2_SCOREBOARD, PASSING, STATE)
 PARKED_DIR = "orion/parity/parked"
 CORPUS = "orion/parity/corpus.json"
 # The hand-authored tier-1 suite, whose expected output `orion-parity settle`
@@ -217,6 +219,20 @@ def case_diffs(output_dir, case_id, mismatches):
     return out
 
 
+def tier2_selected(repos, selection):
+    """The ids of the tier-2 repositories in `repos` (`repos.json`) a
+    selection scores: `pr` is the PR job's (the `size:tiny` and `size:small`
+    repositories that are not held out), `all` every one, `none` none."""
+    out = []
+    for r in (repos or {}).get("repos", []):
+        if selection == "all":
+            out.append(r["id"])
+        elif selection == "pr":
+            if not r.get("holdout") and {"size:tiny", "size:small"} & set(r.get("tags", [])):
+                out.append(r["id"])
+    return sorted(out)
+
+
 def tier2_meta(manifest, repos):
     """Tier and holdout of every tier-2 case, by id, from `tier2/cases.json`
     and `repos.json`, with the recipe a brief shows instead of a fixture."""
@@ -352,7 +368,8 @@ def groups_document(
     """The groups document for one scored commit; see the module docstring.
     `output_dir` is where `run --keep-output` kept the cases' output, if it did.
     `tier2`, when tier 2 ran, is a dict of its `results`, `groups` (`groups
-    --json` of those results), `meta` (`tier2_meta`) and `output_dir`."""
+    --json` of those results), `meta` (`tier2_meta`), `repos` (the selected
+    repository ids) and `output_dir`."""
     cases = parity_cases(parity_results, corpus, output_dir)
     groups = parity_groups(parity_groups_json, PARITY_DIMS, areas)
     if tier2 is not None:
@@ -363,7 +380,14 @@ def groups_document(
         cases.update(bcases)
         groups.extend(bgroups)
     groups.sort(key=sort_key)
-    return {"version": VERSION, "commit": commit, "engine": engine, "groups": groups, "cases": cases}
+    return {
+        "version": VERSION,
+        "commit": commit,
+        "engine": engine,
+        "groups": groups,
+        "cases": cases,
+        "tier2_repos": sorted(tier2["repos"]) if tier2 is not None else [],
+    }
 
 
 def find_group(doc, gid):
@@ -525,10 +549,17 @@ def pick(doc, state, n, window=1, exclude=()):
 # Ratchet and progress, from structured results.
 
 
-def base_passing(scoreboard, passing_txt):
-    """Case ids the target branch records as passing: scoreboard passes and the
-    formatter's `passing.txt` (namespaced)."""
+def base_passing(scoreboard, passing_txt, tier2_scoreboard=None, tier2_repos=()):
+    """Case ids the target branch records as passing: scoreboard passes, the
+    formatter's `passing.txt` (namespaced), and the tier-2 scoreboard's passes
+    of the repositories in `tier2_repos`, the ones a score ran."""
     ids = {cid for cid, s in scoreboard.get("cases", {}).items() if s == "pass"}
+    repos = set(tier2_repos)
+    ids.update(
+        cid
+        for cid, s in (tier2_scoreboard or {}).get("cases", {}).items()
+        if s == "pass" and cid.split("/", 1)[0] in repos
+    )
     for line in passing_txt.splitlines():
         line = line.strip()
         if line and not line.startswith("#"):

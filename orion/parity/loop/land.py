@@ -109,7 +109,14 @@ class Lander:
             raise looplib.LoopError("%s tracks %s; the land branch must have no upstream" % (current, upstream.stdout.strip()))
 
     def commit(self, paths, message):
+        """Commits `paths`, those of them that exist or are tracked, and reports
+        whether there was anything to commit."""
         self.check_branch()
+        paths = [
+            p for p in paths if os.path.exists(os.path.join(self.root, p)) or self.git.ok("ls-files", "--error-unmatch", "--", p)
+        ]
+        if not paths:
+            return False
         self.git.run("add", "--", *paths)
         if self.git.ok("diff", "--cached", "--quiet"):
             return False
@@ -252,7 +259,8 @@ class Lander:
         branch and commit messages with Claude attribution, upstream issue
         references or em dashes. It then restores the bookkeeping files to the
         target's, scores the result, and refuses if a case the target records as
-        passing does not pass, or if a hand-authored case the branch changes has
+        passing does not pass (tier 2's only for the repositories the score
+        ran), or if a hand-authored case the branch changes has
         expected output other than what the pinned reference produces (it
         re-settles each). Otherwise it regenerates the ratchet files, runs
         `orion/ci.sh`, records an attempt for each of `group_ids` in the state,
@@ -288,6 +296,8 @@ class Lander:
                 passing = looplib.base_passing(
                     _json_or(self.git.show(base, looplib.SCOREBOARD), {}),
                     self.git.show(base, looplib.PASSING) or "",
+                    _json_or(self.git.show(base, looplib.TIER2_SCOREBOARD), {}),
+                    after.get("tier2_repos", []),
                 )
                 regressed = looplib.regressions(passing, after)
                 if regressed:
@@ -317,7 +327,7 @@ class Lander:
                 self.write_state(state)
                 self.commit(
                     list(looplib.BOOKKEEPING),
-                    "chore(orion): record parity after %s\n\nScoreboard, formatter ratchet and loop state at %s."
+                    "chore(orion): record parity after %s\n\nScoreboards, formatter ratchet and loop state at %s."
                     % (branch, fix_tip[:12]),
                 )
                 if self.push():

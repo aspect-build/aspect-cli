@@ -224,6 +224,9 @@ class Checks:
                 looplib.load_json(os.path.join(root, "orion/parity/tier2/cases.json")),
                 looplib.load_json(repos_path) if os.path.exists(repos_path) else None,
             ),
+            "repos": looplib.tier2_selected(
+                looplib.load_json(repos_path) if os.path.exists(repos_path) else None, self.tier2
+            ),
             "output_dir": keep,
         }
 
@@ -248,7 +251,9 @@ class Checks:
         return code == 0, log
 
     def update_ratchets(self, root):
-        """Rewrites `scoreboard.json` and `passing.txt` in `root` from fresh runs."""
+        """Rewrites `scoreboard.json`, `passing.txt` and, for the selected tier-2
+        repositories (`tier2`), `tier2/scoreboard.json` in `root` from fresh runs;
+        a tier-2 update leaves the other repositories' cases as they were."""
         log = self._log(root, "update-scoreboard")
         code = run_bounded(PARITY + ["run", "--update-scoreboard"], root, self.score_timeout, log, env=self._env())
         if code != 0:
@@ -259,6 +264,19 @@ class Checks:
         code = run_bounded(FORMATTER_TEST, root, self.score_timeout, log, env=env)
         if code != 0:
             raise looplib.LoopError("ORION_UPDATE_PASSING=1 formatter test failed (exit %d):\n%s" % (code, tail(log)))
+
+        if self.tier2 != "none":
+            log = self._log(root, "update-tier2-scoreboard")
+            code = run_bounded(
+                PARITY + ["--results", os.path.join(root, TIER2_JSON), "tier2", "run", "--update-scoreboard"]
+                + TIER2_SELECTIONS[self.tier2],
+                root,
+                self.score_timeout,
+                log,
+                env=self._env(),
+            )
+            if code != 0:
+                raise looplib.LoopError("tier2 run --update-scoreboard failed (exit %d):\n%s" % (code, tail(log)))
 
 
 if __name__ == "__main__":
