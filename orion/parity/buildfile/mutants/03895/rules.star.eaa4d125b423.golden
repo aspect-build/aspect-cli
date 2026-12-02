@@ -1,0 +1,26 @@
+load("@bazel_features//:features.bzl", "bazel_features")
+load("@gazelle//:go_tools.bzl", "GO_TOOLS")
+load("@package_metadata//providers:package_metadata_info.bzl", "PackageMetadataInfo")
+load("@rules_license//rules:providers.bzl", "PackageInfo")
+load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
+load("@rules_testing//lib:truth.bzl", "subjects")
+
+_package_info_aspect = aspect(
+    implementation = _package_info_aspect_impl,
+    doc = "Forwards metadata annotations on the target via the PackageInfo provider.",
+)
+
+_PackageInfoSubjectFactory: tuple[struct[{"a": typing.Mapping[None, T]}, ...], Callable[[(Any, Any), (Any, typing.Sequence)], tuple[str]]] = struct(
+    type = PackageInfo,
+    name = "PackageInfo",
+    factory = lambda actual, *, meta: subjects.struct(
+        actual,
+        meta = meta,
+        attrs = {
+            "package_name": subjects.str,
+            "package_version": subjects.str,
+            "package_url": subjects.str,
+            "purl": subjects.str,
+        },
+    ),
+)

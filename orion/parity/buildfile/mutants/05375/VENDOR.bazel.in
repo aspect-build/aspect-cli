@@ -1,0 +1,30 @@
+load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+U = SOME[1:2] + SOME[::2] + SOME[-1:]
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
+# gazelle:js_npm_package enabled
+
+genrule(
+    name = "gen_package_json",
+    outs = ["package.json"],
+    cmd = "echo '{}' > $@"
+,
+)
+
+npm_link_all_packages(name = "node_modules")
+
+ts_project(
+name = "generated_package_json_lib",
+    srcs = ["main.ts"],
+)
+
+npm_package(
+    name = "generated_package_json",
+    srcs = [
+        ":generated_package_json_lib",
+        "package.json",
+    ],
+  
+    visibility = ["//:__pkg__"],
+)

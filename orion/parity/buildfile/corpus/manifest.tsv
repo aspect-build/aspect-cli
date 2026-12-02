@@ -1,9 +1,9 @@
 # case	seed	kinds	2eb4fccefb52	eaa4d125b423	82285db8e1af
 # See orion/parity/buildfile/sets.py for the format.
 # Selected by minimise.py from the full set; see sets.py.
+aspect-cli/BUILD.bazel	-	-	unchanged	unchanged	unchanged
 aspect-cli/MODULE.bazel	-	-	unchanged	unchanged	unchanged
 aspect-cli/bazel/patches/BUILD.bazel	-	-	unchanged	unchanged	unchanged
-aspect-cli/bazel/proto/MODULE.bazel	-	-	unchanged	unchanged	unchanged
 aspect-cli/bazel/proto/descriptor.bzl	-	-	unchanged	unchanged	unchanged
 aspect-cli/bazel/release/hashes.bzl	-	-	unchanged	unchanged	unchanged
 aspect-cli/bazel/release/homebrew/brew_artifacts.bzl	-	-	unchanged	unchanged	unchanged
@@ -20,7 +20,7 @@ aspect-cli/examples/deliverable/custom_deliverable.bzl	-	-	unchanged	unchanged	u
 aspect-gazelle/language/js/tests/js_files_non_source/broad/defs.bzl	-	-	unchanged	unchanged	unchanged
 aspect-gazelle/language/js/tests/rules_ordering/existing-reordered/BUILD.in	-	-	golden	golden	golden
 aspect-gazelle/language/js/tests/rules_ordering/new/BUILD.in	-	-	golden	golden	golden
-aspect-gazelle/language/js/tests/simple_globs_keep/list_plus_glob_targets_keep/BUILD.in	-	-	golden	golden	golden
+aspect-gazelle/language/js/tests/simple_globs_keep/partial_keep/BUILD.in	-	-	golden	golden	golden
 aspect-gazelle/language/js/tests/source_no_target_err/BUILD.in	-	-	unchanged	unchanged	unchanged
 aspect-gazelle/language/js/tests/ts_proto_library/proto_now_empty/BUILD.in	-	-	golden	golden	golden
 aspect-gazelle/language/js/tests/tsconfig_attrs_inherited/overrides/removed/BUILD.in	-	-	golden	golden	golden

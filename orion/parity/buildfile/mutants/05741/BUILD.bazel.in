@@ -1,0 +1,28 @@
+load(# c5
+"@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_config")
+F = lambda x, y = 1: x + y
+
+# gazelle:js_ignore_imports ignored
+# gazelle:js_ignore_imports @test/ignored
+
+ts_config(
+    # c191
+        name = "tsconfig",
+    src = "tsconfig.json",
+    visibility = [":__subpackages__"],
+    deps = [  
+    # keep
+    
+    
+
+    # #
+        "//x:" + NAME, "//:node_modules/@types/jquery",
+        "//:node_modules/cypress",
+    
+        "//:node_modules/@types/testing-library__jest-dom",
+        "//:tsconfig",
+    ],
+)
+
+for (a, b) in c:
+    pass
