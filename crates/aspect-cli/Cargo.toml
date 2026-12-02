@@ -61,4 +61,8 @@ backtrace = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
+# tests/tools.rs builds the archive it serves and pins its sha256.
+flate2 = "1.1.2"
+sha2 = "0.10"
+tar = "0.4.44"
 opentelemetry_sdk = { version = "0.33.0", features = ["testing"] }
