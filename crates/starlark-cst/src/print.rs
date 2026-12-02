@@ -1,18 +1,20 @@
 //! The printer, a port of buildtools' `build/print.go`.
 //!
 //! Output depends on the tree and on [`PrintOptions`]: the layout [`Style`], the
-//! [`Buildtools`] commit to print as, and two optional hooks for dialect rules
-//! (which adjacent statements stay together, and which calls print compactly). The
+//! [`Features`] to print with, and optional [`PrintRules`] of a dialect (which
+//! adjacent statements stay together, and which calls print compactly). The
 //! printer adds parentheses where the tree's structure needs them, keeps line
 //! breaks the source made where buildtools keeps them, and places every comment.
 //!
-//! The commits print the same nodes the same way, with two exceptions: eaa4d125
-//! keeps the `)` of a multi-line `def` header on the line of the last parameter
-//! only when no comments come before it (it then prints them and breaks the
-//! line), and prints the end-of-line comments of the header's `:`. Print a tree
-//! with the commit it was parsed with: the nodes that only eaa4d125 parses (type
-//! aliases, type applications, `...`, generic `def`s) print the same either way.
+//! The printing features are [`Feature::ClampNegativePadding`],
+//! [`Feature::DefHeaderComments`] (a `def`'s `)` stays on the line of the last
+//! parameter only when no comments come before it, and its `:` prints its
+//! end-of-line comments), [`Feature::FinalParamComments`] and
+//! [`Feature::FlushCommentsBeforeDedent`]. Print a tree with the features it was
+//! parsed with: the nodes only some grammars parse (type aliases, type
+//! applications, `...`, generic `def`s) print the same with any features.
 
+use crate::features::{Feature, Features};
 use crate::quote::{is_correct_escaping, quote, unquote};
 use crate::syntax::*;
 use crate::trace;
@@ -32,32 +34,34 @@ pub enum Style {
     Default,
 }
 
-/// Decides that two adjacent statements print without a blank line between them.
-pub type KeepTogether<'a> = &'a dyn Fn(&Expr, &Expr) -> bool;
+/// A dialect's rules for the printer.
+pub trait PrintRules {
+    /// Decides that two adjacent statements print without a blank line between
+    /// them. Consulted for adjacent statements that neither have comments between
+    /// them nor are `load` statements, before the style's own spacing rules.
+    fn keep_together(&self, s1: &Expr, s2: &Expr) -> bool;
 
-/// Overrides whether a call prints compactly: `Some(compact)` replaces the call's own
-/// `force_compact`.
-pub type CallCompact<'a> = &'a dyn Fn(&CallExpr) -> Option<bool>;
+    /// Overrides whether a call prints compactly: `Some(compact)` replaces the
+    /// call's own `force_compact`.
+    fn call_compact(&self, call: &CallExpr) -> Option<bool>;
+}
 
 /// How to print a file.
 #[derive(Clone, Copy)]
 pub struct PrintOptions<'a> {
     pub style: Style,
-    /// The buildtools commit whose printer to reproduce.
-    pub buildtools: Buildtools,
-    /// Consulted for adjacent statements that neither have comments between them
-    /// nor are `load` statements, before the style's own spacing rules.
-    pub keep_together: Option<KeepTogether<'a>>,
-    pub call_compact: Option<CallCompact<'a>>,
+    /// The features to print with (a [`Buildtools`] commit converts to its own).
+    pub features: Features,
+    pub rules: Option<&'a dyn PrintRules>,
 }
 
 impl PrintOptions<'_> {
+    /// Printing in `style` as buildtools 2eb4fccefb52, with no dialect rules.
     pub fn new(style: Style) -> PrintOptions<'static> {
         PrintOptions {
             style,
-            buildtools: Buildtools::default(),
-            keep_together: None,
-            call_compact: None,
+            features: Features::NONE,
+            rules: None,
         }
     }
 }
@@ -179,10 +183,11 @@ impl<'a> Printer<'a> {
     }
 
     fn spaces(&mut self, n: i32) {
-        // At 2eb4fcc a negative width pads just the same, as Go's `%*s` does.
-        let n = match self.opts.buildtools {
-            Buildtools::At2eb4fcc => n.unsigned_abs(),
-            Buildtools::AtEaa4d125 => n.max(0) as u32,
+        // Without the feature a negative width pads just the same, as Go's `%*s` does.
+        let n = if self.opts.features.has(Feature::ClampNegativePadding) {
+            n.max(0) as u32
+        } else {
+            n.unsigned_abs()
         };
         for _ in 0..n {
             self.out.push(b' ');
@@ -197,21 +202,28 @@ impl<'a> Printer<'a> {
     /// Ends the line, flushing pending end-of-line comments.
     fn newline(&mut self) {
         self.needs_new_line = false;
-        if !self.comment.is_empty() {
-            self.print("  ");
-            let comments = std::mem::take(&mut self.comment);
-            for (i, com) in comments.iter().enumerate() {
-                if i > 0 {
-                    self.trim();
-                    self.print("\n");
-                    self.spaces(self.margin);
-                }
-                self.print(com.token.trim());
-            }
-        }
+        self.flush_comments();
         self.trim();
         self.print("\n");
         self.spaces(self.margin);
+    }
+
+    /// Prints the pending end-of-line comments: the first at the end of the line,
+    /// any others on lines of their own at the margin.
+    fn flush_comments(&mut self) {
+        if self.comment.is_empty() {
+            return;
+        }
+        self.print("  ");
+        let comments = std::mem::take(&mut self.comment);
+        for (i, com) in comments.iter().enumerate() {
+            if i > 0 {
+                self.trim();
+                self.print("\n");
+                self.spaces(self.margin);
+            }
+            self.print(com.token.trim());
+        }
     }
 
     /// Postpones a newline to the next [`Printer::newline_if_needed`], so blocks that
@@ -304,7 +316,7 @@ impl<'a> Printer<'a> {
             true
         } else if is_load(s1) || is_load(s2) {
             false
-        } else if self.opts.keep_together.is_some_and(|f| f(s1, s2)) {
+        } else if self.opts.rules.is_some_and(|r| r.keep_together(s1, s2)) {
             true
         } else if is_comment_block(s1)
             || is_comment_block(s2)
@@ -478,8 +490,8 @@ impl<'a> Printer<'a> {
             Expr::Call(x) => {
                 let force_compact = self
                     .opts
-                    .call_compact
-                    .and_then(|f| f(x))
+                    .rules
+                    .and_then(|r| r.call_compact(x))
                     .unwrap_or(x.force_compact);
                 add_paren(self, PREC_SUFFIX);
                 self.expr(&x.x, PREC_SUFFIX);
@@ -592,10 +604,8 @@ impl<'a> Printer<'a> {
                 self.print(&x.name);
                 self.optional_type_params(x.type_params.as_ref());
                 let anchor = x.type_params.as_ref().map_or(x.start_pos, |t| t.span().1);
-                let params_end = match self.opts.buildtools {
-                    Buildtools::At2eb4fcc => None,
-                    Buildtools::AtEaa4d125 => x.params_end.as_ref(),
-                };
+                let header_comments = self.opts.features.has(Feature::DefHeaderComments);
+                let params_end = x.params_end.as_ref().filter(|_| header_comments);
                 self.seq(
                     "()",
                     anchor,
@@ -610,7 +620,7 @@ impl<'a> Printer<'a> {
                     self.expr(t, PREC_LOW);
                 }
                 self.print(":");
-                if let (Buildtools::AtEaa4d125, Some(colon)) = (self.opts.buildtools, &x.colon) {
+                if let Some(colon) = x.colon.as_ref().filter(|_| header_comments) {
                     self.comment.extend(colon.comments.suffix.iter().cloned());
                 }
                 self.nested_statements(&x.body);
@@ -792,9 +802,12 @@ impl<'a> Printer<'a> {
         force_compact: bool,
         force_multi_line: bool,
     ) -> bool {
+        let final_param = self.opts.features.has(Feature::FinalParamComments);
         for x in list {
             let c = x.comments();
-            if !c.before.is_empty() || (!c.suffix.is_empty() && mode != SeqMode::Def) {
+            if !c.before.is_empty()
+                || (!c.suffix.is_empty() && (mode != SeqMode::Def || final_param))
+            {
                 return false;
             }
         }
@@ -912,10 +925,17 @@ impl<'a> Printer<'a> {
                     printed_final_comments = true;
                 }
             }
-            self.margin -= indentation;
             // A `def` prints `)` after its last parameter, unless comments came
-            // before it.
-            if mode != SeqMode::Def || printed_final_comments {
+            // before it or, with the feature, are still pending.
+            let close_on_new_line = mode != SeqMode::Def
+                || printed_final_comments
+                || (self.opts.features.has(Feature::FinalParamComments)
+                    && !self.comment.is_empty());
+            if close_on_new_line && self.opts.features.has(Feature::FlushCommentsBeforeDedent) {
+                self.flush_comments();
+            }
+            self.margin -= indentation;
+            if close_on_new_line {
                 self.newline();
             }
         }

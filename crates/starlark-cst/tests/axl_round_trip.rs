@@ -1,12 +1,13 @@
 //! Every `.axl` file in the repository's crates parses, and printing it in the
-//! default style reproduces it byte for byte, at both buildtools commits. The
+//! default style reproduces it byte for byte, with no features (buildtools
+//! 2eb4fccefb52), buildtools eaa4d125b423's and every feature. The
 //! files are kept formatted by buildifier, so this checks that parsing loses
 //! nothing (comments, blank lines, layout) and that AXL syntax such as typed
 //! parameters and `->` return types is covered.
 
 use std::path::{Path, PathBuf};
 
-use starlark_cst::{Buildtools, PrintOptions, Style, parse_with, print_file};
+use starlark_cst::{Buildtools, Feature, Features, PrintOptions, Style, parse_with, print_file};
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
@@ -34,14 +35,19 @@ fn axl_files_round_trip() {
     );
 
     let mut failures = Vec::new();
-    for buildtools in [Buildtools::At2eb4fcc, Buildtools::AtEaa4d125] {
+    let feature_sets = [
+        Features::NONE,
+        Buildtools::AtEaa4d125.features(),
+        Feature::ALL.into_iter().collect(),
+    ];
+    for features in feature_sets {
         let mut opts = PrintOptions::new(Style::Default);
-        opts.buildtools = buildtools;
+        opts.features = features;
         for path in &files {
             let text = std::fs::read_to_string(path).unwrap();
             let name = path.display().to_string();
-            match parse_with(&name, &text, buildtools) {
-                Err(e) => failures.push(format!("{name} ({buildtools:?}): {e}")),
+            match parse_with(&name, &text, features) {
+                Err(e) => failures.push(format!("{name} ({features:?}): {e}")),
                 Ok(f) => {
                     let out = print_file(&f, &opts);
                     if out != text {
@@ -51,7 +57,7 @@ fn axl_files_round_trip() {
                             .position(|(a, b)| a != b)
                             .map_or(0, |i| i + 1);
                         failures.push(format!(
-                            "{name} ({buildtools:?}): output differs at line {line}"
+                            "{name} ({features:?}): output differs at line {line}"
                         ));
                     }
                 }
@@ -59,9 +65,9 @@ fn axl_files_round_trip() {
         }
     }
     eprintln!(
-        "{} of {} .axl files and commits round-trip",
-        2 * files.len() - failures.len(),
-        2 * files.len()
+        "{} of {} .axl files and feature sets round-trip",
+        feature_sets.len() * files.len() - failures.len(),
+        feature_sets.len() * files.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

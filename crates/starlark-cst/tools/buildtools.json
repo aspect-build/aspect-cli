@@ -1,0 +1,199 @@
+{
+  "synced": [
+    {
+      "commit": "2eb4fccefb52eeea5cbae46bd145afc0dc625ad5",
+      "module": "github.com/bazelbuild/buildtools",
+      "version": "v0.0.0-20250930140053-2eb4fccefb52",
+      "goyacc": "v0.24.0",
+      "profile": "buildtools_2eb4fccefb52",
+      "grammar": [],
+      "features": []
+    },
+    {
+      "commit": "eaa4d125b4237660202c4c4624863e0de67a4d44",
+      "module": "github.com/bazelbuild/buildtools",
+      "version": "v0.0.0-20260904073137-eaa4d125b423",
+      "goyacc": "v0.24.0",
+      "profile": "buildtools_eaa4d125b423",
+      "grammar": [
+        "type_annotations"
+      ],
+      "features": [
+        "block_trailing_comments",
+        "bzl_visibility_sort",
+        "clamp_negative_padding",
+        "def_header_comments",
+        "type_annotations",
+        "walk_type_annotations"
+      ]
+    },
+    {
+      "commit": "82285db8e1af42013d863701e44735b1e07bdefe",
+      "tag": "v10.2.0",
+      "module": "github.com/bazel-contrib/buildtools/v10",
+      "version": "v10.2.0",
+      "goyacc": "v0.50.0",
+      "profile": "buildifier_v10_2_0",
+      "grammar": [
+        "type_annotations",
+        "ellipsis_values",
+        "cast_isinstance"
+      ],
+      "features": [
+        "block_trailing_comments",
+        "bzl_visibility_sort",
+        "cast_isinstance",
+        "clamp_negative_padding",
+        "def_header_comments",
+        "ellipsis_values",
+        "final_param_comments",
+        "flush_comments_before_dedent",
+        "header_suffix_comments",
+        "type_annotations",
+        "walk_type_annotations"
+      ]
+    }
+  ],
+  "upstream": [
+    {
+      "commit": "f48b2349353088f0c5c7c76e3d29e00399e63f37",
+      "summary": "type annotations in assignments",
+      "grammar": [
+        "type_annotations"
+      ]
+    },
+    {
+      "commit": "dc2c657ea7a30b0c1fbd00c865d433643bf44a62",
+      "none": "adds the IsMultiLine helper for edit commands; build.Format does not call it",
+      "summary": "comment added to a multi-line attribute"
+    },
+    {
+      "commit": "0d0f1b178881c8cce4cd6db46ca22e920aef5295",
+      "policy": [
+        "file_types"
+      ],
+      "summary": "*.build.bazel files are BUILD files"
+    },
+    {
+      "commit": "c3aa0b7e1fd6316641b881c18a8258e4e005958b",
+      "none": "comments only",
+      "summary": "comments in syntax.go"
+    },
+    {
+      "commit": "eb7356da689578567b6ba8534b900c20781a835d",
+      "none": "a helper build.Format does not call",
+      "summary": "utils.go"
+    },
+    {
+      "commit": "bbf01ec6cb4927421cbba58f56fd5b68c33fa18a",
+      "none": "AllowedSymbolLoadLocations is read by a lint warning, not by build.Format",
+      "summary": "symbol load location warning"
+    },
+    {
+      "commit": "859bfffeef82c78b21d8a506d09389d7a12e6d03",
+      "features": [
+        "bzl_visibility_sort"
+      ],
+      "summary": "sort visibility() lists in .bzl files"
+    },
+    {
+      "commit": "05d2ebe49b0f41aee2d480a72d5bcb0c20e26448",
+      "none": "Bazel build of the parser only",
+      "summary": "protoc mismatch"
+    },
+    {
+      "commit": "05121c1d764057cbdb7f2e0a3d93999ea5787096",
+      "features": [
+        "block_trailing_comments"
+      ],
+      "summary": "comments after compact block statements"
+    },
+    {
+      "commit": "dfb4d78a3fd995154a255cac1c648ce2fea2146e",
+      "policy": [
+        "file_types",
+        "layouts",
+        "rewrites"
+      ],
+      "summary": "REPO.bazel and VENDOR.bazel files"
+    },
+    {
+      "commit": "674b29349bf1d98d19b5a0e611bba704bb67bc0f",
+      "none": "allocation only",
+      "summary": "preallocate the sortStringExprs chunk"
+    },
+    {
+      "commit": "2aaefdfbf05996c3da0daa46b4fc20f1080282d9",
+      "none": "Bazel build of the parser only",
+      "summary": "make-location lint"
+    },
+    {
+      "commit": "6a795a4b8ad707ac8306967ec6695c7f0e1b5304",
+      "features": [
+        "clamp_negative_padding"
+      ],
+      "summary": "spaces printed without printf"
+    },
+    {
+      "commit": "7cca172268c748fd5f96ccd37ce1d0e8951423c7",
+      "none": "skips work whose result is empty; output is the same",
+      "summary": "skip comment assignment without comments"
+    },
+    {
+      "commit": "d2a20dc9d54727597d66fd091cb16711375cac2b",
+      "features": [
+        "walk_type_annotations",
+        "def_header_comments"
+      ],
+      "summary": "complete type annotation support",
+      "grammar": [
+        "type_annotations"
+      ]
+    },
+    {
+      "commit": "047158be8a67a61db7246c01db253e6476970953",
+      "summary": "Buck2 tuple type syntax",
+      "grammar": [
+        "type_annotations"
+      ]
+    },
+    {
+      "commit": "42840eee04cbd3da882aa00134d03d78d824d649",
+      "none": "Go module path only",
+      "summary": "module paths"
+    },
+    {
+      "commit": "9452b00d289e4557880357f12a2016b71aec3c3b",
+      "summary": "ellipsis in value expressions",
+      "grammar": [
+        "ellipsis_values"
+      ]
+    },
+    {
+      "commit": "9f7af7ec6acd5de1bcc8f24b8d7696ecd48ed3f9",
+      "none": "parse.y.go regenerated by a newer goyacc; the tables come from each synced commit",
+      "summary": "deps and go mod tidy"
+    },
+    {
+      "commit": "660070f8469cd8a80536408db98e56facbd91580",
+      "summary": "cast and isinstance keywords",
+      "grammar": [
+        "cast_isinstance"
+      ]
+    },
+    {
+      "commit": "9032bea7b0163c07d6c6fd877960ef9cd8209a4e",
+      "none": "the error message formats the same rune",
+      "summary": "lex.go error message"
+    },
+    {
+      "commit": "d12fe38eb8b1680838af70fe9a797feb9c3f71ba",
+      "features": [
+        "header_suffix_comments",
+        "final_param_comments",
+        "flush_comments_before_dedent"
+      ],
+      "summary": "comments on the final function parameter"
+    }
+  ]
+}

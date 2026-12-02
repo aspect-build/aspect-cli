@@ -5,11 +5,60 @@
 //! codes below. Newlines inside brackets are skipped; at the top level each newline
 //! is a token, and so is a comment alone on its line. Every other comment is kept
 //! aside, as a line comment or an end-of-line (suffix) comment, and attached to the
-//! syntax tree after parsing. At [`Buildtools::AtEaa4d125`], `...` is a token.
+//! syntax tree after parsing. The [`Features`] decide which words are keywords,
+//! whether `...` is a token, and where a comment after `):` goes.
+//!
+//! Token kinds are this module's own: punctuation is its character code, and
+//! named tokens are numbered from [`FIRST_NAMED`] in the order of [`NAMED`],
+//! which the parser translates to each grammar's codes by name.
 
+use crate::features::{Feature, Features};
 use crate::parse::ParseError;
 use crate::quote::unquote;
-use crate::syntax::{Buildtools, Comment, Position};
+use crate::syntax::{Comment, Position};
+
+/// The kind of the first named token, [`AUGM`].
+pub(crate) const FIRST_NAMED: i32 = 57346;
+
+/// The names the grammars give the named token kinds, from [`FIRST_NAMED`] on.
+pub(crate) const NAMED: [&str; 36] = [
+    "_AUGM",
+    "_AND",
+    "_COMMENT",
+    "_EOF",
+    "_EQ",
+    "_FOR",
+    "_GE",
+    "_IDENT",
+    "_INT",
+    "_IF",
+    "_ELSE",
+    "_ELIF",
+    "_IN",
+    "_IS",
+    "_LAMBDA",
+    "_LOAD",
+    "_LE",
+    "_NE",
+    "_STAR_STAR",
+    "_INT_DIV",
+    "_BIT_LSH",
+    "_BIT_RSH",
+    "_ARROW",
+    "_NOT",
+    "_OR",
+    "_STRING",
+    "_DEF",
+    "_RETURN",
+    "_PASS",
+    "_BREAK",
+    "_CONTINUE",
+    "_INDENT",
+    "_UNINDENT",
+    "_ELLIPSIS",
+    "_CAST",
+    "_ISINSTANCE",
+];
 
 pub(crate) const AUGM: i32 = 57346;
 pub(crate) const AND: i32 = 57347;
@@ -44,8 +93,11 @@ pub(crate) const BREAK: i32 = 57375;
 pub(crate) const CONTINUE: i32 = 57376;
 pub(crate) const INDENT: i32 = 57377;
 pub(crate) const UNINDENT: i32 = 57378;
-/// `...`, a token only at buildtools eaa4d125.
+/// `...`, a token with [`Feature::TypeAnnotations`] or [`Feature::EllipsisValues`].
 pub(crate) const ELLIPSIS: i32 = 57379;
+/// The keywords of [`Feature::CastIsInstance`].
+pub(crate) const CAST: i32 = 57380;
+pub(crate) const ISINSTANCE: i32 = 57381;
 
 /// One token and the data the grammar actions read from it.
 #[derive(Clone, Debug, Default)]
@@ -62,7 +114,7 @@ pub(crate) struct Token {
 
 pub(crate) struct Lexer<'a> {
     filename: &'a str,
-    buildtools: Buildtools,
+    features: Features,
     /// The whole input, with a newline appended.
     complete: Vec<u8>,
     /// Byte offset of the remaining input.
@@ -91,8 +143,10 @@ fn is_ident(c: i32) -> bool {
         || c >= 0x80
 }
 
-fn keyword(tok: &str) -> i32 {
+fn keyword(tok: &str, features: Features) -> i32 {
     match tok {
+        "cast" if features.has(Feature::CastIsInstance) => CAST,
+        "isinstance" if features.has(Feature::CastIsInstance) => ISINSTANCE,
         "and" => AND,
         "for" => FOR,
         "if" => IF,
@@ -114,13 +168,13 @@ fn keyword(tok: &str) -> i32 {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(filename: &'a str, data: &str, buildtools: Buildtools) -> Lexer<'a> {
+    pub fn new(filename: &'a str, data: &str, features: Features) -> Lexer<'a> {
         let mut complete = Vec::with_capacity(data.len() + 1);
         complete.extend_from_slice(data.as_bytes());
         complete.push(b'\n');
         Lexer {
             filename,
-            buildtools,
+            features,
             complete,
             rem: 0,
             token_start: 0,
@@ -263,7 +317,7 @@ impl<'a> Lexer<'a> {
                     .filter(|&b| b != b' ')
                     .collect();
                 let is_suffix = !(prefix.is_empty()
-                    || prefix == b"):"
+                    || (prefix == b"):" && !self.features.has(Feature::HeaderSuffixComments))
                     || matches!(prefix.last(), Some(b'[' | b'(' | b'{')));
 
                 self.token_start = self.rem;
@@ -350,7 +404,8 @@ impl<'a> Lexer<'a> {
             return Ok(self.make(c, pos, None));
         }
         if c == b'.' as i32
-            && self.buildtools == Buildtools::AtEaa4d125
+            && (self.features.has(Feature::TypeAnnotations)
+                || self.features.has(Feature::EllipsisValues))
             && self.complete[self.rem..].starts_with(b"...")
         {
             self.rem += 3;
@@ -439,7 +494,7 @@ impl<'a> Lexer<'a> {
         }
         let tok = self.token_text();
         self.last_token = tok.clone();
-        let kind = match keyword(&tok) {
+        let kind = match keyword(&tok, self.features) {
             0 if tok.as_bytes()[0].is_ascii_digit() => INT,
             0 => IDENT,
             k => k,

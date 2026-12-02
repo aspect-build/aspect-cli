@@ -34,15 +34,27 @@ fn styles_differ_in_sequence_layout() {
     );
 }
 
+/// Print rules that keep every pair of statements together and print every
+/// call compactly.
+struct Together;
+
+impl PrintRules for Together {
+    fn keep_together(&self, _: &Expr, _: &Expr) -> bool {
+        true
+    }
+    fn call_compact(&self, _: &CallExpr) -> Option<bool> {
+        Some(true)
+    }
+}
+
 #[test]
-fn keep_together_hook_controls_blank_lines() {
-    let src = "a()\nb()\n";
+fn print_rules_control_blank_lines_and_compact_calls() {
+    let src = "a()\nb(\n    1,\n    2,\n)\n";
     let f = parse("BUILD", src).unwrap();
     let mut opts = PrintOptions::new(Style::Declarative);
-    assert_eq!(print_file(&f, &opts), "a()\n\nb()\n");
-    let together = |_: &Expr, _: &Expr| true;
-    opts.keep_together = Some(&together);
-    assert_eq!(print_file(&f, &opts), "a()\nb()\n");
+    assert_eq!(print_file(&f, &opts), "a()\n\nb(\n    1,\n    2,\n)\n");
+    opts.rules = Some(&Together);
+    assert_eq!(print_file(&f, &opts), "a()\nb(1, 2)\n");
 }
 
 #[test]
@@ -114,10 +126,11 @@ fn edits_calls_lists_and_comments() {
     );
 }
 
-fn print_at(src: &str, style: Style, buildtools: Buildtools) -> String {
+fn print_at(src: &str, style: Style, features: impl Into<Features>) -> String {
+    let features = features.into();
     let mut opts = PrintOptions::new(style);
-    opts.buildtools = buildtools;
-    print_file(&parse_with("test.bzl", src, buildtools).unwrap(), &opts)
+    opts.features = features;
+    print_file(&parse_with("test.bzl", src, features).unwrap(), &opts)
 }
 
 /// buildtools eaa4d125's `TestParseError`, plus the type syntax 2eb4fcc rejects.

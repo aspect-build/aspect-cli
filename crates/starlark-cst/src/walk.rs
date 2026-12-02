@@ -1,14 +1,16 @@
 //! Preorder traversal of the tree, as buildtools' `Walk` and `Edit` do it.
 //!
-//! The children of a node are visited in the order of buildtools' `WalkOnce` at a
-//! [`Buildtools`] commit (2eb4fccefb52 for the functions without `_with`). The
-//! commits differ in type annotations: 2eb4fcc visits neither a [`TypedIdent`]'s
-//! name and type nor a `def`'s type parameters and return type, eaa4d125 visits
-//! them all. The read-only [`walk`] hands each callback the chain of ancestors.
+//! The children of a node are visited in the order of buildtools' `WalkOnce`
+//! with the given [`Features`] (none, buildtools 2eb4fccefb52's, for the
+//! functions without `_with`; a [`Buildtools`] commit converts to its features).
+//! Without [`Feature::WalkTypeAnnotations`] the walk visits neither a
+//! [`TypedIdent`]'s name and type nor a `def`'s type parameters and return type;
+//! with it, it visits them all. The read-only [`walk`] hands each callback the chain of ancestors.
 //! The mutable [`walk_mut`] cannot lend out ancestors while a descendant is
 //! borrowed, so it hands the callback a summary of each ancestor instead, computed
 //! when that ancestor was entered (after its own callback ran).
 
+use crate::features::{Feature, Features};
 use crate::syntax::*;
 
 /// Visits `x` and every node under it in preorder, as buildtools 2eb4fccefb52 does.
@@ -19,13 +21,22 @@ pub fn walk<'a>(
     stack: &mut Vec<&'a Expr>,
     f: &mut dyn FnMut(&'a Expr, &[&'a Expr]) -> bool,
 ) {
-    walk_with(x, Buildtools::default(), stack, f);
+    walk_with(x, Features::NONE, stack, f);
 }
 
-/// Like [`walk`], visiting the nodes the `buildtools` commit visits.
+/// Like [`walk`], visiting the nodes `features` visits.
 pub fn walk_with<'a>(
     x: &'a Expr,
-    buildtools: Buildtools,
+    features: impl Into<Features>,
+    stack: &mut Vec<&'a Expr>,
+    f: &mut dyn FnMut(&'a Expr, &[&'a Expr]) -> bool,
+) {
+    walk_features(x, features.into(), stack, f);
+}
+
+fn walk_features<'a>(
+    x: &'a Expr,
+    features: Features,
     stack: &mut Vec<&'a Expr>,
     f: &mut dyn FnMut(&'a Expr, &[&'a Expr]) -> bool,
 ) {
@@ -33,7 +44,7 @@ pub fn walk_with<'a>(
         return;
     }
     stack.push(x);
-    for_each_child_with(x, buildtools, &mut |c| walk_with(c, buildtools, stack, f));
+    for_each_child_with(x, features, &mut |c| walk_features(c, features, stack, f));
     stack.pop();
 }
 
@@ -41,14 +52,18 @@ pub fn walk_with<'a>(
 /// The parts of a `load` that are not expressions (its module and names) are not
 /// visited.
 pub fn for_each_child<'a>(x: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
-    for_each_child_with(x, Buildtools::default(), f);
+    for_each_child_with(x, Features::NONE, f);
 }
 
-/// Like [`for_each_child`], in the order of the `buildtools` commit. Parts that are
+/// Like [`for_each_child`], in the order `features` gives. Parts that are
 /// not expressions (a `load`'s module and names, a typed identifier's name) are
 /// not visited.
-pub fn for_each_child_with<'a>(x: &'a Expr, buildtools: Buildtools, f: &mut dyn FnMut(&'a Expr)) {
-    let eaa4 = buildtools == Buildtools::AtEaa4d125;
+pub fn for_each_child_with<'a>(
+    x: &'a Expr,
+    features: impl Into<Features>,
+    f: &mut dyn FnMut(&'a Expr),
+) {
+    let annotations = features.into().has(Feature::WalkTypeAnnotations);
     match x {
         Expr::CommentBlock(_)
         | Expr::Ident(_)
@@ -58,7 +73,7 @@ pub fn for_each_child_with<'a>(x: &'a Expr, buildtools: Buildtools, f: &mut dyn 
         | Expr::Ellipsis(_)
         | Expr::Load(_) => {}
         Expr::TypedIdent(t) => {
-            if eaa4 {
+            if annotations {
                 f(&t.type_);
             }
         }
@@ -126,11 +141,11 @@ pub fn for_each_child_with<'a>(x: &'a Expr, buildtools: Buildtools, f: &mut dyn 
             f(&c.else_);
         }
         Expr::Def(d) => {
-            if eaa4 && let Some(p) = &d.type_params {
+            if annotations && let Some(p) = &d.type_params {
                 f(p);
             }
             d.params.iter().for_each(&mut *f);
-            if eaa4 && let Some(t) = &d.type_ {
+            if annotations && let Some(t) = &d.type_ {
                 f(t);
             }
             d.body.iter().for_each(f);
@@ -164,19 +179,20 @@ pub fn walk_stmts_mut<S>(
     summarize: &mut dyn FnMut(&Expr) -> S,
     f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
 ) {
-    walk_stmts_mut_with(stmts, Buildtools::default(), stack, summarize, f);
+    walk_stmts_mut_with(stmts, Features::NONE, stack, summarize, f);
 }
 
-/// Like [`walk_stmts_mut`], visiting the nodes the `buildtools` commit visits.
+/// Like [`walk_stmts_mut`], visiting the nodes `features` visits.
 pub fn walk_stmts_mut_with<S>(
     stmts: &mut [Expr],
-    buildtools: Buildtools,
+    features: impl Into<Features>,
     stack: &mut Vec<S>,
     summarize: &mut dyn FnMut(&Expr) -> S,
     f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
 ) {
+    let features = features.into();
     for s in stmts {
-        walk_mut_with(s, buildtools, stack, summarize, f);
+        walk_mut_features(s, features, stack, summarize, f);
     }
 }
 
@@ -187,13 +203,23 @@ pub fn walk_mut<S>(
     summarize: &mut dyn FnMut(&Expr) -> S,
     f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
 ) {
-    walk_mut_with(x, Buildtools::default(), stack, summarize, f);
+    walk_mut_with(x, Features::NONE, stack, summarize, f);
 }
 
-/// Like [`walk_mut`], visiting the nodes the `buildtools` commit visits.
+/// Like [`walk_mut`], visiting the nodes `features` visits.
 pub fn walk_mut_with<S>(
     x: &mut Expr,
-    buildtools: Buildtools,
+    features: impl Into<Features>,
+    stack: &mut Vec<S>,
+    summarize: &mut dyn FnMut(&Expr) -> S,
+    f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
+) {
+    walk_mut_features(x, features.into(), stack, summarize, f);
+}
+
+fn walk_mut_features<S>(
+    x: &mut Expr,
+    features: Features,
     stack: &mut Vec<S>,
     summarize: &mut dyn FnMut(&Expr) -> S,
     f: &mut dyn FnMut(&mut Expr, &[S]) -> bool,
@@ -202,8 +228,8 @@ pub fn walk_mut_with<S>(
         return;
     }
     stack.push(summarize(x));
-    for_each_child_mut_with(x, buildtools, &mut |c| {
-        walk_mut_with(c, buildtools, stack, summarize, f)
+    for_each_child_mut_with(x, features, &mut |c| {
+        walk_mut_features(c, features, stack, summarize, f)
     });
     stack.pop();
 }
@@ -212,7 +238,7 @@ pub fn walk_mut_with<S>(
 /// including a `load`'s module and names (each presented as an expression; a
 /// replacement of a different kind is ignored).
 pub fn for_each_child_mut(x: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
-    for_each_child_mut_with(x, Buildtools::default(), f);
+    for_each_child_mut_with(x, Features::NONE, f);
 }
 
 /// Presents `i` to `f` as an identifier and keeps what `f` makes of it, if it is
@@ -244,10 +270,14 @@ fn symbol_mut(s: &mut LoadSymbol, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// Like [`for_each_child_mut`], in the order of the `buildtools` commit; a typed
+/// Like [`for_each_child_mut`], in the order `features` gives; a typed
 /// identifier's name is presented as an identifier too.
-pub fn for_each_child_mut_with(x: &mut Expr, buildtools: Buildtools, f: &mut dyn FnMut(&mut Expr)) {
-    let eaa4 = buildtools == Buildtools::AtEaa4d125;
+pub fn for_each_child_mut_with(
+    x: &mut Expr,
+    features: impl Into<Features>,
+    f: &mut dyn FnMut(&mut Expr),
+) {
+    let annotations = features.into().has(Feature::WalkTypeAnnotations);
     match x {
         Expr::CommentBlock(_)
         | Expr::Ident(_)
@@ -256,7 +286,7 @@ pub fn for_each_child_mut_with(x: &mut Expr, buildtools: Buildtools, f: &mut dyn
         | Expr::String(_)
         | Expr::Ellipsis(_) => {}
         Expr::TypedIdent(t) => {
-            if eaa4 {
+            if annotations {
                 ident_mut(&mut t.ident, f);
                 f(&mut t.type_);
             }
@@ -336,11 +366,11 @@ pub fn for_each_child_mut_with(x: &mut Expr, buildtools: Buildtools, f: &mut dyn
             f(&mut c.else_);
         }
         Expr::Def(d) => {
-            if eaa4 && let Some(p) = &mut d.type_params {
+            if annotations && let Some(p) = &mut d.type_params {
                 f(p);
             }
             d.params.iter_mut().for_each(&mut *f);
-            if eaa4 && let Some(t) = &mut d.type_ {
+            if annotations && let Some(t) = &mut d.type_ {
                 f(t);
             }
             d.body.iter_mut().for_each(f);

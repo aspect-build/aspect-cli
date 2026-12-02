@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Lists the rules of a goyacc grammar by number, and maps one grammar's rules
-onto another's.
+"""Lists the rules of goyacc grammars by number, and numbers their actions.
 
-Usage: python3 -I rules.py PARSE_Y [OTHER_PARSE_Y]
+Usage: python3 -I rules.py PARSE_Y [OTHER_PARSE_Y...]
 
 Numbers the rules of buildtools' `build/parse.y` as goyacc does (in order of
-appearance, from 1) and prints `number<TAB>rule`. With a second grammar it
-prints, for each rule of OTHER_PARSE_Y, its number there, the number of the same
-rule in PARSE_Y (or `-`) and the rule: the table `eaa4_action` in
-`src/parse.rs` is read off this listing for the 2eb4fccefb52 and eaa4d125b423
-grammars (rules whose action changed keep their numbers and are told apart in
-`reduce`).
+appearance, from 1). With one grammar it prints `number<TAB>rule`. With a chain
+of grammars, oldest first, it prints for each rule of each grammar
+`grammar<TAB>number<TAB>action<TAB>rule`, where `action` is the number of the
+grammar action in `src/parse.rs` the rule runs (see `action_ids`).
 """
 
 import re
@@ -67,35 +64,71 @@ def tokens(body):
 
 
 def rules(path):
-    """The rules of a grammar file in goyacc's order, as `lhs: rhs` strings."""
+    """The rules of a grammar file in goyacc's order, as (lhs, rhs, action)
+    with the action's code without whitespace, or None for a rule without
+    one."""
     body = open(path).read().split("\n%%\n")[1]
     toks = tokens(body)
-    out, lhs, rhs = [], None, None
+    out, lhs, rhs, action = [], None, None, None
     for k, (kind, text) in enumerate(toks):
         if kind == "sym" and k + 1 < len(toks) and toks[k + 1][0] == ":":
             if rhs is not None:
-                out.append((lhs, rhs))
-            lhs, rhs = text, []
+                out.append((lhs, rhs, action))
+            lhs, rhs, action = text, [], None
         elif kind == "|":
-            out.append((lhs, rhs))
-            rhs = []
+            out.append((lhs, rhs, action))
+            rhs, action = [], None
         elif kind == "sym":
+            if action is not None:
+                raise SystemExit("rules.py: %s has an action before %s" % (lhs, text))
             rhs.append(text)
-    out.append((lhs, rhs))
-    return ["%s: %s" % (l, " ".join(r)) for l, r in out]
+        elif kind == "action":
+            action = re.sub(r"\s+", "", text)
+    out.append((lhs, rhs, action))
+    return out
+
+
+def text(rule):
+    return "%s: %s" % (rule[0], " ".join(rule[1]))
+
+
+def action_ids(paths):
+    """The grammar action each rule of each grammar in `paths` (oldest first)
+    runs, as one list per grammar. A rule runs the action of the same rule in an
+    earlier grammar; else, with the same left side, length and action code as
+    an earlier grammar's rule, that rule's action; else a new action numbered
+    `200 * k + rule` for the k-th grammar (the oldest grammar's rules are their
+    own actions). A rule whose action changed between grammars keeps one
+    number; `src/parse.rs` tells the variants apart by feature."""
+    by_text, by_code, out = {}, {}, []
+    for k, path in enumerate(paths):
+        rs = rules(path)
+        ids = []
+        for i, r in enumerate(rs, 1):
+            code_key = (r[0], len(r[1]), r[2])
+            if text(r) in by_text:
+                ids.append(by_text[text(r)])
+            elif r[2] is not None and code_key in by_code:
+                ids.append(by_code[code_key])
+            else:
+                ids.append(200 * k + i)
+        for r, a in zip(rs, ids):
+            by_text.setdefault(text(r), a)
+            if r[2] is not None:
+                by_code.setdefault((r[0], len(r[1]), r[2]), a)
+        out.append(ids)
+    return out
 
 
 def main():
-    base = rules(sys.argv[1])
-    if len(sys.argv) == 2:
-        for i, r in enumerate(base, 1):
-            print("%d\t%s" % (i, r))
+    paths = sys.argv[1:]
+    if len(paths) == 1:
+        for i, r in enumerate(rules(paths[0]), 1):
+            print("%d\t%s" % (i, text(r)))
         return
-    index = {}
-    for i, r in enumerate(base, 1):
-        index.setdefault(r, i)
-    for i, r in enumerate(rules(sys.argv[2]), 1):
-        print("%d\t%s\t%s" % (i, index.get(r, "-"), r))
+    for k, (path, ids) in enumerate(zip(paths, action_ids(paths))):
+        for i, (r, a) in enumerate(zip(rules(path), ids), 1):
+            print("%d\t%d\t%d\t%s" % (k, i, a, text(r)))
 
 
 if __name__ == "__main__":
