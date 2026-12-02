@@ -26,10 +26,15 @@ whole, found by its ID, or the start of one, in any workspace (a start
 several IDs share is refused, naming them): its command line, where it ran
 (the directory, and the git branch and commit), each Bazel invocation with
 its counts and its failures, each with the logs the history kept for it,
-and the folder holding the run's files, or when a prune removed them.
+or when its files were removed (a task keeps the files of its newest 10
+builds), and the folder holding the run's files, or when a prune removed
+them.
 `--output=json` prints the records as `task.json` has them, redacted, times
-in UTC, for a script. Both print only that: no header or verdict line
-around it.
+in UTC, for a script: a build has the pid of the Bazel server it ran on
+where one was read before it started (`server_pid`), and one whose files
+the task removed has `files_removed` and no `build_events`, its failures'
+`logs` still naming the files that went. Both print only that: no header
+or verdict line around it.
 
 `browse` is the Dashboard's History screen on a full screen of its own
 (`feature/dashboard/history.axl`): the default listing's runs, in this
@@ -141,7 +146,7 @@ def _show_impl(ctx: TaskContext) -> int:
         index = json.try_decode(got[0], None)
         return index if type(index) == "dict" else {}
 
-    for line in show_lines(record, indexed = indexed):
+    for line in show_lines(record, indexed = indexed, builds_kept = ctx.std.history.builds_kept()):
         out.write(line + "\n")
     return 0
 
@@ -231,7 +236,7 @@ history_show = task(
     kind = "show",
     group = ["history"],
     summary = "Show one task run from the history: its command, builds, failures and logs.",
-    description = "Show one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure, and where the run's files are.",
+    description = "Show one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history list` shows it): its command line, redacted, where it ran, each Bazel invocation with its counts and failures, the logs kept for each failure or when that build's files were removed (a task keeps the files of its newest 10 builds), and where the run's files are.",
     implementation = _show_impl,
     keep_history = False,
     args = {

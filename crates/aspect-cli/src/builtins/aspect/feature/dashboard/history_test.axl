@@ -771,6 +771,10 @@ def _test_files(ctx):
     long_run = past_run(files, _record("ffff0000", "failed", dir = tmp))
     _eq("older lines left out, said first", long_run["log"][0], "2,006 older lines: aspect history show ffff0000")
 
+    # Back to a short console: every run read back below replays it, and
+    # replaying the long one would be most of what each costs.
+    ctx.std.fs.write(tmp + "/output.ansi", "▸ Build\n")
+
     # An event stream cut short says so, its failures the record's summary
     # of them; a mistyped actions.json is passed over, not fatal.
     ctx.std.fs.create_dir_all(tmp + "/bazel/1")
@@ -845,6 +849,63 @@ def _test_files(ctx):
     ]))
     _eq("an earlier build that ended cut short says so in a run still going", [b["outcome"] for b in earlier["builds"]], ["event stream ended early", "in progress"])
     _eq("a run pruned before the list says when", evicted["log"][0].startswith("This run's files were removed (pruned "), True)
+
+    # A build noted removed is not replayed, though its folder is still
+    # there (noted, not yet gone), nor one whose stream went between its
+    # check and its opening (the reader still finding it here): counted
+    # removed where its record now says so, else said unread; the other is
+    # replayed.
+    ctx.std.fs.create_dir_all(tmp + "/bazel/2")
+    ctx.std.fs.write(tmp + "/bazel/2/build_events.binpb", "\x05ab")
+    went = tmp + "/bazel/3/build_events.binpb"
+    builds = [
+        {"command": "build", "exit_code": 7, "folder": "bazel/1", "files_removed": "2026-11-21T15:40:00.000Z", "build_events": tmp + "/bazel/1/build_events.binpb"},
+        {"command": "test", "exit_code": 0, "build_events": tmp + "/bazel/2/build_events.binpb"},
+        {"command": "run", "exit_code": 0, "folder": "bazel/3", "build_events": went},
+    ]
+
+    def reading(on_disk):
+        return lambda path, limit: ("", 0) if path == went else (json.encode(on_disk), 0) if path == tmp + "/task.json" else files["read"](path, limit)
+
+    noted = {"bazel": builds[:2] + [dict(builds[2], files_removed = "2026-11-21T15:41:00.000Z")]}
+    trimmed = past_run(dict(files, builds_kept = 10, read = reading(noted)), _record("tttt0001", dir = tmp, bazel = builds))
+    _eq("a build whose files the task removed is counted, the rest replayed", (
+        [l for l in trimmed["log"] if l.startswith("Files of ") or l.startswith("build events of ")],
+        [b["command"] for b in trimmed["builds"]],
+    ), (["Files of 2 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0001"], ["test"]))
+    unread = past_run(dict(files, builds_kept = 10, read = reading({"bazel": builds})), _record("tttt0002", dir = tmp, bazel = builds))
+    said = [l for l in unread["log"] if l.startswith("Files of ") or l.startswith("build events of ")]
+    _eq("one that did not open for another reason says why, not removed", (
+        said[0],
+        said[1].startswith("build events of Bazel 3 could not be read: bazel/3/build_events.binpb: "),
+        said[1].endswith(" · aspect history show tttt0002"),
+        len(said),
+    ), ("Files of 1 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0002", True, True, 2))
+
+    # Both unremoved builds' streams gone, the record read back once.
+    reads = []
+    went_too = tmp + "/bazel/4/build_events.binpb"
+    both_went = [builds[0], dict(builds[1], build_events = went_too), builds[2]]
+    pruned_record = {"evicted": "2026-11-21T15:42:00.000Z", "bazel": both_went}
+
+    def reading_pruned(path, limit):
+        if path == tmp + "/task.json":
+            if limit:
+                reads.append(path)
+            return (json.encode(pruned_record), 0)
+        return ("", 0) if path in (went, went_too) else files["read"](path, limit)
+
+    evicted = past_run(dict(files, builds_kept = 10, read = reading_pruned), _record("tttt0003", dir = tmp, bazel = both_went))
+    said = [l for l in evicted["log"] if l.startswith("Files of ") or l.startswith("build events of ") or l.startswith("This run's")]
+    _eq("one a prune took since it was opened says when, not unread, its record read back once", (
+        said[0],
+        said[1].startswith("This run's files were removed (pruned "),
+        said[1].endswith(") · aspect history show tttt0003"),
+        "?" in said[1],
+        len(said),
+        len(reads),
+        evicted.get("builds", []),
+    ), ("Files of 1 of this run's 3 builds removed: a task keeps the files of its newest 10 builds · aspect history show tttt0003", True, True, False, 2, 1, []))
     ctx.std.fs.remove_dir_all(tmp)
     pruned = past_run(files, _record("gggg0000", dir = tmp))
     _eq("a run whose files went since the list says so", pruned["log"][0], "This run's files were removed since the list was read · aspect history show gggg0000")
@@ -914,9 +975,10 @@ def _test_files(ctx):
     # The reader every dashboard takes from its task's context is that one.
     wired = new_ui()
     std = ctx.std
-    fake_ctx = struct(std = struct(re = std.re, env = std.env, fs = fake, history = struct(root = lambda: root, within = lambda link: "found by the filesystem"), process = std.process, io = std.io, syntax = std.syntax), cancellation = None)
+    fake_ctx = struct(std = struct(re = std.re, env = std.env, fs = fake, history = struct(root = lambda: root, within = lambda link: "found by the filesystem", builds_kept = lambda: 10), process = std.process, io = std.io, syntax = std.syntax), cancellation = None)
     dashboard_state.use_context(wired, fake_ctx)
     _eq("and where a link's file is in it", wired["history_within"]("x"), "found by the filesystem")
+    _eq("and how many builds a task keeps the files of", wired["builds_kept"], 10)
     _eq("from its task's context, the history's reader", (wired["history_root"], [wired["read"](p, 0) for p in links], wired["read"](tmp + "/task.json", 0) != None), (root, [None, None, None], True))
 
 def _test_restart(ctx):

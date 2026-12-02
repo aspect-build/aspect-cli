@@ -50,6 +50,7 @@ trap 'rm -f "$SUITES"' EXIT
 SUITE_SECONDS='
 test-dashboard 158
 test-cache-selection 90
+test-dashboard-history 85
 test-github-features 82
 test-gitlab-features 67
 test-worktree 62

@@ -367,7 +367,8 @@ def use_context(state: dict, ctx) -> None:
     from a task's `ctx`: its `std` modules (`re`, and `ANSI` and `CONTROLS`
     compiled; `read`, `std.fs.try_read_tail` refusing a history file reached
     through a symbolic link (`kept_reader`), the history's folder,
-    `history_root`, and where a link's file is in it, `history_within`;
+    `history_root`, where a link's file is in it, `history_within`, and how
+    many of a task's newest builds keep their files, `builds_kept`;
     `env`, `process`, `io`, `fs`,
     `syntax`), the runner's bb_clientd mount (`bb_root`), the CLI's version
     and the task's `cancellation`."""
@@ -378,6 +379,7 @@ def use_context(state: dict, ctx) -> None:
         read = kept_reader(std.fs, std.history.root()),
         history_root = std.history.root(),
         history_within = std.history.within,
+        builds_kept = std.history.builds_kept(),
         ansi = std.re.compile(_ANSI),
         controls = std.re.compile(_CONTROLS),
         env = std.env,

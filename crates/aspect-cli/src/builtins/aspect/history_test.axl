@@ -143,6 +143,29 @@ def _test_show_lines(_ctx):
     if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)
 
+    # The record keeps a removed build's logs' paths: a log it kept is said
+    # removed, its path not shown; a test's never kept, not kept still.
+    removed = dict(record["bazel"][0], files_removed = "2026-11-21T16:00:00.000Z")
+    removed["summary"] = dict(removed["summary"], failures = removed["summary"]["failures"] + [{"kind": "action", "label": "//a:two", "detail": "Genrule", "logs": ["bazel/1/actions/x.stdout", "bazel/1/actions/x.stderr"]}])
+    trimmed_record = dict(record, bazel = [removed] + record["bazel"][1:])
+    trimmed = "\n".join(show_lines(trimmed_record, 0, indexed = lambda build: fail("read the index of a build whose files went"), builds_kept = 10)) + "\n"
+    for want in [
+        "Bazel 1   build //... · exit 1\n          files removed 2026-11-21 16:00:00 +00:00: a task keeps the files of its newest 10 builds\n          targets 3 built",
+        "✗ //a:b  Genrule\n              log removed with this build's files\n",
+        "~ //t:flaky  attempt 1  flaky, passed on a later attempt\n              test log removed with this build's files\n",
+        "✗ //t:fail  attempt 1\n              test log not kept in the history\n",
+        "✗ //a:two  Genrule\n              logs removed with this build's files\n",
+        "Bazel 2   test · ended by a signal\nBazel 3",
+        "Files     /h/20261121T153939143Z-0123\n",
+    ]:
+        if want not in trimmed:
+            fail("show_lines: a build whose files went, %r missing from:\n%s" % (want, trimmed))
+    if "bazel/1/" in trimmed:
+        fail("show_lines: a removed log's path shown:\n" + trimmed)
+    unnumbered = "\n".join(show_lines(trimmed_record, 0))
+    if "files removed 2026-11-21 16:00:00 +00:00: a task keeps the files of only its newest builds\n" not in unnumbered:
+        fail("show_lines: without builds_kept, why unnumbered:\n" + unnumbered)
+
 def _args(**kw):
     """`aspect history list`'s args, its defaults under `kw`."""
     a = {"all_tasks": False, "kind": "", "builds": False, "outcome": "all", "branch": "", "workspace": "", "limit": 20}

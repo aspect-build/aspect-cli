@@ -4,7 +4,8 @@
 //! answer from), the workspaces it keeps runs of and their git repositories
 //! (`workspaces`), which runs a list shows when nothing else is asked for
 //! (`default_filter`), a run's
-//! kept output read back (`read_output`), and the current run's entry
+//! kept output read back (`read_output`), how many of a task's newest
+//! builds keep their files (`builds_kept`), and the current run's entry
 //! (`entry`, None for a task that keeps no history) and links. `aspect gc`
 //! removes the folders of workspaces since removed (`dead_workspaces`,
 //! `remove_workspace`).
@@ -17,11 +18,13 @@
 //! A record is handed out as a dict, its command line redacted, with keys of
 //! the reader's own: `dir`, the entry's folder; `outcome`, how it ended in a
 //! word ([`outcome_of`]); each build's `build_events`, the stream its folder
-//! kept, for `bazel.build_events.read`; and, for a run whose record says
-//! `running`, `status` set to `abandoned` once its process is no longer
-//! running (gone, or silent for a week), as after a crash. Records of a newer
-//! schema are skipped by `list`; `get` gives one as only its folder, the
-//! version that wrote it and `newer`.
+//! kept, for `bazel.build_events.read` (none for a build whose files the
+//! task removed, its record's `files_removed` saying when, its failures'
+//! `logs` still naming the files that went); and, for a run whose
+//! record says `running`, `status` set to `abandoned` once its process is no
+//! longer running (gone, or silent for a week), as after a crash. Records of
+//! a newer schema are skipped by `list`; `get` gives one as only its folder,
+//! the version that wrote it and `newer`.
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -396,8 +399,9 @@ fn unlinked(dir: &std::path::Path, rel: &str) -> bool {
 /// (`outcome`, from `abandoned`, which the caller reads once per record so
 /// the two agree), a `running` one whose process is gone marked `abandoned`,
 /// and each build's kept stream (`build_events`) where its folder has one; a
-/// build folder that would leave the entry (`within_entry`), or a stream
-/// reached through a symbolic link (`unlinked`), is not looked in.
+/// build folder that would leave the entry (`within_entry`), one the record
+/// notes removed (`files_removed`, noted before it goes), or a stream reached
+/// through a symbolic link (`unlinked`), is not looked in.
 fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_json::Value {
     let mut value = serde_json::to_value(record.redacted()).unwrap_or_default();
     value["dir"] = dir.to_string_lossy().into_owned().into();
@@ -413,6 +417,7 @@ fn shown(dir: &std::path::Path, record: &TaskRecord, abandoned: bool) -> serde_j
             let file = kept
                 .folder
                 .as_ref()
+                .filter(|_| kept.files_removed.is_none())
                 .filter(|f| within_entry(f) && unlinked(dir, &format!("{f}/{stream}")))
                 .map(|f| dir.join(f).join(stream))
                 .filter(|f| f.is_file());
@@ -493,6 +498,17 @@ fn history_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn ALL<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<&'static str> {
         Ok(ALL_WORKSPACES)
+    }
+
+    /// How many of a task's newest Bazel invocations keep their folders
+    /// (`Retention::builds_kept`); an older one's record notes when its files
+    /// went (`files_removed`).
+    fn builds_kept<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<i32> {
+        let builds = RuntimeEnv::from_eval(eval)?.history.retention().builds_kept;
+        Ok(builds.min(i32::MAX as usize) as i32)
     }
 
     /// The folder the history is kept in.
@@ -990,6 +1006,44 @@ mod tests {
         };
         let shown = super::shown(&entry, &record, false);
         assert!(shown["bazel"][0].get("build_events").is_none(), "{shown}");
+    }
+
+    /// A build whose files the task removed is handed out still, with its
+    /// exit code, its folder's name and when its files went, and no stream,
+    /// though its folder is still there (its removal noted first, then cut
+    /// off).
+    #[test]
+    fn a_build_whose_files_went_is_still_shown() {
+        let root = tempfile::tempdir().unwrap();
+        let entry = root.path().join("entry");
+        let stream = bazel::bes::binary_file::FILE_NAME;
+        for n in [1, 2] {
+            let folder = entry.join(format!("bazel/{n}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(stream), b"").unwrap();
+        }
+        let build = |n: u32| crate::engine::task_record::BazelRecord {
+            folder: Some(format!("bazel/{n}")),
+            exit_code: Some(n as i32),
+            ..Default::default()
+        };
+        let mut removed = build(1);
+        removed.note_files_removed(std::time::SystemTime::UNIX_EPOCH);
+        let record = TaskRecord {
+            bazel: vec![removed, build(2)],
+            ..Default::default()
+        };
+        let shown = super::shown(&entry, &record, false);
+        let first = &shown["bazel"][0];
+        assert_eq!(
+            first["files_removed"], "1970-01-01T00:00:00.000Z",
+            "{shown}"
+        );
+        assert_eq!(first["exit_code"], 1, "{shown}");
+        assert_eq!(first["folder"], "bazel/1", "{shown}");
+        assert!(first.get("build_events").is_none(), "{shown}");
+        assert!(shown["bazel"][1].get("files_removed").is_none(), "{shown}");
+        assert!(shown["bazel"][1].get("build_events").is_some(), "{shown}");
     }
 
     /// A build folder, or its stream, that is a symbolic link inside the

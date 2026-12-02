@@ -7,7 +7,10 @@
 //! again as each Bazel invocation ends, and once more when the task ends,
 //! each time whole, through a temp file renamed over it, so a reader never
 //! sees half of one. Like everything in the entry it is readable by its user
-//! alone (`0600`).
+//! alone (`0600`). A Bazel invocation whose folder the task removed, to keep
+//! only its newest ones' files, stays listed, with when (`files_removed`);
+//! its logs' paths stay, naming files that are gone
+//! ([`BazelRecord::note_files_removed`]).
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -163,6 +166,38 @@ pub struct BazelRecord {
     /// What its build event stream said, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
+    /// The pid of the Bazel server it ran on, as read before it started (a
+    /// hint: a server replaced in between leaves the old one's), which says
+    /// which later builds' starts bound its upload (see
+    /// `history::trim_builds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_pid: Option<u32>,
+    /// When its folder was given up, RFC 3339, noted just before it is
+    /// removed: the task keeps only its newest Bazel invocations' folders
+    /// (see `history::trim_builds`). Unlike the run's own
+    /// [`evicted`](TaskRecord::evicted), which drops every log's path, its
+    /// logs' paths stay, naming files that are gone, so a reader can tell a
+    /// log removed from one never kept, and must check this before opening
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_removed: Option<String>,
+}
+
+impl BazelRecord {
+    /// Note its files removed at `at`, its logs' paths kept (see
+    /// [`files_removed`](Self::files_removed)).
+    pub fn note_files_removed(&mut self, at: SystemTime) {
+        self.files_removed = Some(timestamp(at));
+    }
+
+    /// Drop its failures' logs' paths, whose files are gone.
+    fn drop_logs(&mut self) {
+        if let Some(s) = self.summary.as_mut() {
+            for f in &mut s.failures {
+                f.logs.clear();
+            }
+        }
+    }
 }
 
 impl TaskRecord {
@@ -172,11 +207,7 @@ impl TaskRecord {
     pub fn evict(&mut self, at: SystemTime) {
         self.redact();
         for b in &mut self.bazel {
-            if let Some(s) = b.summary.as_mut() {
-                for f in &mut s.failures {
-                    f.logs.clear();
-                }
-            }
+            b.drop_logs();
         }
         self.evicted = Some(timestamp(at));
     }
@@ -500,6 +531,23 @@ impl RecordFile {
         }
     }
 
+    /// Change the record and write it, or, if it cannot be written, take
+    /// the change back out of the record kept (`undo`) and say why. The
+    /// change, its write and its undoing hold the entry's lock and the
+    /// record throughout, so no other write carries it to disk meanwhile.
+    pub fn try_update(
+        &self,
+        f: impl FnOnce(&mut TaskRecord),
+        undo: impl FnOnce(&mut TaskRecord),
+    ) -> io::Result<()> {
+        with_entry_lock(self.dir(), || {
+            let mut record = self.record.lock().unwrap();
+            f(&mut record);
+            self.save_locked(&mut record)
+                .inspect_err(|_| undo(&mut record))
+        })
+    }
+
     /// A copy of the record as it stands.
     pub fn snapshot(&self) -> TaskRecord {
         self.record.lock().unwrap().clone()
@@ -549,34 +597,44 @@ impl RecordFile {
     /// on) is scrubbed of the secrets, its log paths kept only for files
     /// still there.
     fn save(&self) -> io::Result<()> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        with_entry_lock(dir, || {
-            let mut record = self.record.lock().unwrap();
-            if record.evicted.is_none()
-                && let Some(evicted) = read(&self.path).and_then(|on_disk| on_disk.evicted)
-            {
-                record.evict(SystemTime::now());
-                record.evicted = Some(evicted);
-            }
-            if record.evicted.is_some() {
-                let text = scrub(
-                    &[record.error.clone(), record.conclusion.clone()],
-                    &self.secrets,
-                );
-                (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
-                // Only the paths the eviction took the files of: a build
-                // after it has logs of its own.
-                for b in &mut record.bazel {
-                    if let Some(s) = b.summary.as_mut() {
-                        for f in &mut s.failures {
-                            f.logs.retain(|log| dir.join(log).exists());
-                        }
+        with_entry_lock(self.dir(), || {
+            self.save_locked(&mut self.record.lock().unwrap())
+        })
+    }
+
+    /// The entry folder `task.json` is in.
+    fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// [`save`](Self::save)'s write of `record`, the entry's lock already
+    /// held.
+    fn save_locked(&self, record: &mut TaskRecord) -> io::Result<()> {
+        let dir = self.dir();
+        if record.evicted.is_none()
+            && let Some(evicted) = read(&self.path).and_then(|on_disk| on_disk.evicted)
+        {
+            record.evict(SystemTime::now());
+            record.evicted = Some(evicted);
+        }
+        if record.evicted.is_some() {
+            let text = scrub(
+                &[record.error.clone(), record.conclusion.clone()],
+                &self.secrets,
+            );
+            (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
+            // Only the paths the eviction took the files of: a build
+            // after it has logs of its own.
+            for b in &mut record.bazel {
+                if let Some(s) = b.summary.as_mut() {
+                    for f in &mut s.failures {
+                        f.logs.retain(|log| dir.join(log).exists());
                     }
                 }
             }
-            let text = serde_json::to_vec_pretty(&*record)?;
-            write_private(&self.path, &text)
-        })
+        }
+        let text = serde_json::to_vec_pretty(&*record)?;
+        write_private(&self.path, &text)
     }
 }
 

@@ -1790,6 +1790,7 @@ impl Build {
             &recorded_targets,
             &recorded_flags,
             history_dir.as_deref(),
+            Some(pid),
         );
 
         // The client pid ends the streams: the server outlives the invocation
