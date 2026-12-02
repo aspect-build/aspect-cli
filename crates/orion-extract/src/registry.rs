@@ -2,12 +2,12 @@
 //! a stable id and a schema version, and the compiled form of one extraction
 //! an extension asks for.
 //!
-//! A [`Kind`] is either a native extractor (`proto_file`, `js_module`,
-//! `jsonc`, `pnpm_lock`, taking no arguments) or a query kind (`regex`,
+//! A [`Kind`] is either a native extractor (`go_file`, `proto_file`,
+//! `js_module`, `jsonc`, `pnpm_lock`, taking no arguments) or a query kind (`regex`,
 //! `raw`, taking the query text, and `ast`, taking a grammar and a
 //! tree-sitter query). Adding
 //! one is a [`Kind`] implementation and a line in [`Registry::builtin`]: the
-//! engine, the cache and the AXL bindings need no change. Go, C preprocessor,
+//! engine, the cache and the AXL bindings need no change. C preprocessor,
 //! Python and `starlark_loads` extractors plug in that way, over the shared
 //! grammars of [`crate::grammar`], and so do the JSON, YAML and TOML query
 //! kinds; a kind the registry does not
@@ -153,8 +153,8 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The kinds this CLI ships: the `proto_file`, `js_module`, `jsonc` and
-    /// `pnpm_lock` native extractors and the `regex`, `raw` and `ast` query
+    /// The kinds this CLI ships: the `go_file`, `proto_file`, `js_module`,
+    /// `jsonc` and `pnpm_lock` native extractors and the `regex`, `raw` and `ast` query
     /// kinds.
     pub fn builtin() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
@@ -162,6 +162,7 @@ impl Registry {
             let mut r = Registry {
                 kinds: BTreeMap::new(),
             };
+            r.register(Arc::new(crate::go::GoFile));
             r.register(Arc::new(crate::proto::ProtoFile));
             r.register(Arc::new(crate::js::JsModule));
             r.register(Arc::new(crate::json::Jsonc));
@@ -253,7 +254,7 @@ mod tests {
         let r = Registry::builtin();
         let err = r.compile(&spec("json", &[".a"])).unwrap_err();
         assert!(err.contains("orion.extract.json is not available"), "{err}");
-        assert!(err.contains("ast, js_module, jsonc, pnpm_lock, proto_file, raw, regex"), "{err}");
+        assert!(err.contains("ast, go_file, js_module, jsonc, pnpm_lock, proto_file, raw, regex"), "{err}");
         assert!(r.compile(&spec("proto_file", &["x"])).is_err());
         assert!(r.compile(&spec("regex", &["("])).is_err());
         let mut bad_filter = spec("raw", &[]);

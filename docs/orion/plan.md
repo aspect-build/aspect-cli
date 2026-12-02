@@ -317,7 +317,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 
 | Extractor | Parses | Status |
 | --- | --- | --- |
-| `go_file` | package clause, imports, build constraints, cgo directives, `go:embed` | planned |
+| `go_file` | package clause, imports, build constraints, cgo directives, `go:embed`, `main` | version 1, over the Go grammar, Gazelle's `goFileInfo` ported; checked against Gazelle's own code on 48,000 files |
 | `c_preprocess` | include directives and the `#if` tree, evaluated per platform, ported from gazelle_cc's lexer | planned |
 | `js_module` | imports, JSX asset references, `new URL` imports, `declare module` names and syntax errors | version 1 on aspect-gazelle's oxc visitor, a stopgap: it moves onto the shared TypeScript, TSX and JavaScript grammars, measured file by file against the oxc results (`examples/dump.rs`), and keeps oxc only for constructs shown to need it |
 | `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, its own strip and serde_json; moves onto the shared JSON grammar where that matches exactly |

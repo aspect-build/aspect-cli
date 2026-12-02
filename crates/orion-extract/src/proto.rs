@@ -188,7 +188,7 @@ fn unquote_proto_string(q: &[u8]) -> Result<String, String> {
 }
 
 /// Go's `strconv.Unquote` of a double-quoted literal, on bytes.
-fn go_unquote(s: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn go_unquote(s: &[u8]) -> Option<Vec<u8>> {
     if s.len() < 2 || s[0] != b'"' {
         return None;
     }

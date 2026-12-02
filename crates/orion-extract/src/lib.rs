@@ -8,7 +8,8 @@
 //! - [`grammar`] holds the tree-sitter grammars, one per language, that
 //!   every extraction parses through, and [`Source`], a file whose trees its
 //!   extractions share; native extractors walk those trees.
-//! - [`proto`] is the `proto_file` native extractor, [`js`] `js_module`
+//! - [`go`] is the `go_file` native extractor, over the Go grammar;
+//!   [`proto`] the `proto_file` native extractor, [`js`] `js_module`
 //!   (aspect-gazelle's oxc import extractor), [`json`] `jsonc` and [`pnpm`]
 //!   `pnpm_lock`; [`query`] holds the `regex` and `raw` query kinds, and
 //!   [`ast`] the `ast` query kind, a tree-sitter query over a shared grammar.
@@ -27,6 +28,7 @@ pub mod ast;
 pub mod cache;
 pub mod engine;
 pub mod glob;
+pub mod go;
 pub mod grammar;
 pub mod js;
 pub mod json;
