@@ -1,6 +1,6 @@
 filegroup(
     name = "files",
-    srcs = glob(["*.axl"]) + ["MODULE.aspect"] + glob(["testdata/**"]),
+    srcs = glob(["*.axl", "*.json"]) + ["MODULE.aspect"] + glob(["testdata/**"]),
     visibility = [
         "//crates/aspect-cli:__pkg__",
         "//crates/orion-core:__pkg__",

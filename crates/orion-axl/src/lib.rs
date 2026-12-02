@@ -31,6 +31,7 @@
 
 pub mod api;
 pub mod data;
+pub mod data_file;
 pub mod driver;
 mod fs;
 pub mod generate;

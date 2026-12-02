@@ -727,6 +727,26 @@ go = orion.language(
 )
 ```
 
+**Data files.** A table an extension ships, such as cc's index of the headers BCR
+modules provide, is a data file rather than a literal in AXL, so a run that never
+consults it does not pay to parse and hold it:
+
+```python
+_INDEX = orion.data_file("./bzldep_index.json")    # when the module loads
+
+def _resolve(ctx, rule):
+    label = _INDEX.json().get(header)            # read and decoded on first call
+```
+
+`orion.data_file(path)` is called when the module loads; the path resolves as a load
+path does (`./x` and `../x` from the loading file's directory, anything else from the
+module root, never outside it), and the file must exist then, though nothing reads it.
+The returned `orion.DataFile` is frozen with the module and shared by every worker:
+`json()` reads the file and decodes it as `json.decode` does on the first call, from
+whichever thread makes it, and every later call in the run returns that frozen value.
+The file is listed with the extension files, so watch mode loads the languages again
+when it changes.
+
 ### Callbacks
 
 **General rules:**

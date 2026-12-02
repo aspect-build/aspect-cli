@@ -9,7 +9,8 @@
 //! editing generated BUILD files by hand, renaming packages, paths only
 //! `ctx.list_dir` and `ctx.has_file` read, contributions to directories
 //! above, a failing cycle, a batch of only the session's own writes, a
-//! rescan, and a driver of the repository's own that skips resolution. Some
+//! rescan, a driver of the repository's own that skips resolution, and an
+//! extension's data file (`orion.data_file`) changing. Some
 //! steps also pin which directories were generated again, so the cycles stay
 //! incremental.
 //!
@@ -505,4 +506,62 @@ fn a_driver_of_its_own_matches_a_fresh_run() {
     assert_eq!(c.regenerated, vec!["a"], "what a contributes is unchanged");
     s.write("b/BUILD.bazel", "# by hand\n");
     s.cycle("edit a BUILD file by hand", &["b/BUILD.bazel"]);
+}
+
+/// A language whose rule in each directory lists the names its data file
+/// gives that directory.
+const TABLE: &str = r#"load("@orion//orion.axl", "orion")
+
+_TABLE = orion.data_file("./names.json")
+
+def _generate(ctx):
+    names = _TABLE.json().get(ctx.rel)
+    if names:
+        ctx.targets.add("index", "names", attrs = {"names": names})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "index", mergeable = ["names"])],
+    generate = _generate,
+)
+"#;
+
+#[test]
+fn a_changed_data_file_loads_the_languages_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("repo");
+    for (p, c) in [
+        ("WORKSPACE", ""),
+        ("a/BUILD.bazel", ""),
+        ("tools/lang.axl", TABLE),
+        ("tools/names.json", r#"{"a": ["first"]}"#),
+    ] {
+        write(&root, p, c);
+    }
+    let module = root.clone();
+    let mut watch = Watch::new(
+        Box::new(move || {
+            let extensions = orion_axl::load(&[ExtensionRef {
+                module: "repo".into(),
+                root: module.clone(),
+                file: PathBuf::from("tools/lang.axl"),
+                symbols: vec!["lang".into()],
+            }])
+            .unwrap();
+            Ok(Loaded {
+                specs: extensions.languages.into_iter().map(|l| l.spec).collect(),
+                files: extensions.files,
+            })
+        }),
+        go_options(&root),
+    );
+    let read = || std::fs::read_to_string(root.join("a/BUILD.bazel")).unwrap();
+    assert_eq!(watch.cycle(&[], false).output.exit_code, 0);
+    assert!(read().contains("\"first\""), "{}", read());
+
+    write(&root, "tools/names.json", r#"{"a": ["second"]}"#);
+    let c = watch.cycle(&[PathBuf::from("tools/names.json")], false);
+    assert_eq!(c.output.exit_code, 0, "{:?}", c.output);
+    assert!(read().contains("\"second\""), "{}", read());
 }

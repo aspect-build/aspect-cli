@@ -213,7 +213,7 @@ def _resolve_spec(ctx: orion.RuleContext, rule: orion.Rule, cfg: dict[str, typin
         if imp in index:
             return _ambiguous(ctx, rule, cfg, [_candidate(l) for l in index[imp]], inc)
     if cfg["use_builtin_index"]:
-        target = BZLMOD_INDEX.get(imp)
+        target = BZLMOD_INDEX.json().get(imp)
         l = labels.parse(target) if target != None else None
         if l != None and l.repo != repo_name:
             apparent = ctx.apparent_name(l.repo)

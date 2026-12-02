@@ -5,6 +5,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod context;
+mod data_file;
 mod example;
 mod library;
 mod namespace;

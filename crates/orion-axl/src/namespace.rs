@@ -7,13 +7,14 @@
 //! `orion.GenerateContext`, `orion.FixContext`, `orion.RuleContext`,
 //! `orion.LifecycleContext`, `orion.Source`, `orion.Targets`,
 //! `orion.BuildFile`, `orion.Rule`, `orion.Load`, `orion.Expr`, `orion.Run`,
-//! `orion.Dir`). The record constructors (`orion.Import`, `orion.ImportSpec`,
+//! `orion.Dir`), and `orion.data_file` with its type `orion.DataFile`. The record constructors (`orion.Import`, `orion.ImportSpec`,
 //! `orion.FindResult`, ...) are types too.
 //!
 //! Every constructor validates its arguments, so a mistake fails at the
 //! extension's own line when its module loads rather than later in a run.
 
 use starlark::environment::GlobalsBuilder;
+use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::values::Value;
 use starlark::values::dict::UnpackDictEntries;
@@ -23,6 +24,7 @@ use starlark::values::none::NoneOr;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::typing::StarlarkCallable;
 
+use crate::data_file::DataFile;
 use crate::driver::{Dir, Run};
 use crate::generate::{AttrValue, GenerateContext, Source, Targets, attr_value};
 use crate::hooks::{ConfigureContext, FixContext, LifecycleContext, RuleContext};
@@ -74,6 +76,7 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     const Expr: StarlarkValueAsType<ExprValue> = StarlarkValueAsType::new();
     const Run: StarlarkValueAsType<Run> = StarlarkValueAsType::new();
     const Dir: StarlarkValueAsType<Dir> = StarlarkValueAsType::new();
+    const DataFile: StarlarkValueAsType<DataFile> = StarlarkValueAsType::new();
 
     /// Declare a language extension. `api` is the extension API version the
     /// extension is written against; every callback is optional:
@@ -327,6 +330,18 @@ fn orion_members(builder: &mut GlobalsBuilder) {
     /// Whether this CLI provides the optional capability `feature`.
     fn has(#[starlark(require = pos)] feature: &str) -> anyhow::Result<bool> {
         Ok(crate::api::has(feature))
+    }
+
+    /// A data file of the extension's module, called when the module loads:
+    /// `./x` and `../x` from the loading file's directory, other paths from
+    /// the module root. The file must exist; it is read only when a callback
+    /// first calls the value's `json()`, which decodes it as `json.decode`
+    /// does and shares the frozen result with every later call.
+    fn data_file<'v>(
+        #[starlark(require = pos)] path: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<DataFile> {
+        crate::data_file::declare(path, eval)
     }
 }
 
