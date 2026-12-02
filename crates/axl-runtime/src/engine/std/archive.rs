@@ -206,6 +206,9 @@ fn corrupt(err: io::Error) -> io::Error {
     }
 }
 
+/// Unpack a tar read from `reader` into `root`. An entry named for `root`
+/// itself (`.` or `./`), of any type, is skipped, as the tar crate does:
+/// there is nothing to make.
 fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
     use tar::EntryType;
     let mut archive = tar::Archive::new(reader);
@@ -227,6 +230,9 @@ fn extract_tar(reader: impl Read, root: &Path) -> io::Result<()> {
             continue;
         }
         let rel = enclosed(&name).map_err(at)?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
         if is_folder(&entry) {
             make_dir(root, &rel).map_err(at)?;
             continue;
@@ -1068,6 +1074,36 @@ mod tests {
             assert_ne!(mode & 0o200, 0, "{label}: bin/ was left read-only");
             assert_eq!(
                 fs::read_to_string(bin.join("tool")).unwrap(),
+                "x",
+                "{label}"
+            );
+        }
+    }
+
+    /// A file entry named for the output folder itself, `.` in a pre-POSIX
+    /// header or `./` in a ustar one (where a trailing `/` does not make a
+    /// folder), is skipped, and the entries after it unpack.
+    #[test]
+    fn a_file_entry_naming_the_output_itself_is_skipped() {
+        let mut ustar = tar::Header::new_ustar();
+        ustar.as_ustar_mut().unwrap().name[..2].copy_from_slice(b"./");
+        ustar.set_size(0);
+        ustar.set_mode(0o644);
+        ustar.set_entry_type(tar::EntryType::Regular);
+        ustar.set_cksum();
+        let mut ustar = ustar.as_bytes().to_vec();
+        ustar.extend(old_tar(&[("x", 0o644, b"x")]));
+        for (label, bytes) in [
+            (
+                "pre-POSIX",
+                old_tar(&[(".", 0o644, b""), ("x", 0o644, b"x")]),
+            ),
+            ("ustar", ustar),
+        ] {
+            let (dir, result) = unpack("t.tar", &bytes);
+            result.unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(
+                fs::read_to_string(dir.path().join("out/x")).unwrap(),
                 "x",
                 "{label}"
             );
