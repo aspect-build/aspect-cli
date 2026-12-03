@@ -319,7 +319,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     # ultimately spawns a literal `bazel build`. The `run:` rc section can
     # contain options Bazel's `build` command rejects as unrecognized (e.g.
     # `--script_path`).
-    rc = ph.setup(target, "bazel_results", "build")
+    rc = ph.setup(target, "bazel_results", "build", checked_command = "run")
     announce_version, announce_command = bazel_announce.resolve(ctx)
 
     # The bazelrc is the build's only input: per-invocation endpoint auth

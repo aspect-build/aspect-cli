@@ -931,6 +931,38 @@ impl Console {
         self.host.github_actions && self.log_groups.github && !self.host.buildkite
     }
 
+    /// GitHub Actions only: annotate the run with the workflow command
+    /// `::<level> <properties>::<message>` (`level` is `error`, `warning` or
+    /// `notice`), which the run's summary lists, placed at line `line` of
+    /// `file` when `file` is not empty (an absolute `file` made relative to
+    /// the checkout, see [`annotation_path`]): on a line of its own on the
+    /// terminal, never in the task's recorded output, so a history replayed
+    /// in a later step does not annotate again. Nothing elsewhere, Buildkite
+    /// included.
+    pub fn github_annotation(&self, level: &str, message: &str, file: &str, line: usize) {
+        if !self.host.github_actions || self.host.buildkite {
+            return;
+        }
+        let file = checkout_path(file).unwrap_or_default();
+        let file = file.as_str();
+        let escape = |text: &str| {
+            text.replace('%', "%25")
+                .replace('\r', "%0D")
+                .replace('\n', "%0A")
+        };
+        let properties = if file.is_empty() {
+            String::new()
+        } else {
+            let file = escape(file).replace(':', "%3A").replace(',', "%2C");
+            if line > 0 {
+                format!(" file={file},line={line}")
+            } else {
+                format!(" file={file}")
+            }
+        };
+        github_command(&format!("::{level}{properties}::{}", escape(message)), "");
+    }
+
     /// Open a log group, folded or shown, titled by `slot` (`phase` or
     /// `section`) rendered with `context`, and return whether a title printed
     /// for it, so the caller does not print the same text again. One group is
@@ -1223,9 +1255,94 @@ fn render_builtin(preset: &Preset, slot: Slot, context: &JinjaValue) -> String {
     render_str(preset.template(slot), context).unwrap_or_default()
 }
 
+/// `file` relative to the checkout, as a GitHub annotation names it: see
+/// [`annotation_path`], with the checkout's `GITHUB_WORKSPACE`. `None` for a
+/// file outside the checkout.
+pub fn checkout_path(file: &str) -> Option<String> {
+    let workspace = std::env::var_os("GITHUB_WORKSPACE").map(std::path::PathBuf::from);
+    annotation_path(file, workspace.as_deref())
+}
+
+/// `file` as an annotation's `file=` names it: relative to the checkout. A
+/// relative `file` is taken as relative to it already. An absolute one is
+/// made relative to `workspace` (`GITHUB_WORKSPACE`, the checkout) when that
+/// is set, else to the git toplevel that holds it. `None` for an absolute
+/// `file` outside the checkout, which GitHub could not place.
+fn annotation_path(file: &str, workspace: Option<&std::path::Path>) -> Option<String> {
+    let path = std::path::Path::new(file);
+    if !path.is_absolute() {
+        return Some(file.to_owned());
+    }
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let relative = |root: &std::path::Path| {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        path.strip_prefix(&root)
+            .ok()
+            .map(|rest| rest.to_string_lossy().into_owned())
+    };
+    match workspace.filter(|w| !w.as_os_str().is_empty()) {
+        Some(workspace) => relative(workspace),
+        None => path
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.join(".git").exists())
+            .and_then(relative),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An absolute path is made relative to the workspace when one is set,
+    /// else to the git toplevel holding it; one outside the checkout, an rc
+    /// in another repository among them, is not placed.
+    #[test]
+    fn annotation_path_is_relative_to_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let rc = repo.join("examples/nested/.bazelrc");
+        std::fs::create_dir_all(rc.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(&rc, "").unwrap();
+        let file = rc.to_str().unwrap();
+
+        assert_eq!(
+            annotation_path(file, Some(&repo)).as_deref(),
+            Some("examples/nested/.bazelrc")
+        );
+        assert_eq!(
+            annotation_path(file, None).as_deref(),
+            Some("examples/nested/.bazelrc")
+        );
+        assert_eq!(
+            annotation_path(file, Some(&repo.join("examples"))).as_deref(),
+            Some("nested/.bazelrc")
+        );
+        assert_eq!(
+            annotation_path(".bazelrc", None).as_deref(),
+            Some(".bazelrc")
+        );
+
+        let outside = dir.path().join("home.bazelrc");
+        std::fs::write(&outside, "").unwrap();
+        assert_eq!(
+            annotation_path(outside.to_str().unwrap(), Some(&repo)),
+            None
+        );
+        assert_eq!(annotation_path(outside.to_str().unwrap(), None), None);
+
+        // An rc in another repository: outside the workspace, though a git
+        // toplevel holds it.
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        let other_rc = other.join(".bazelrc");
+        std::fs::write(&other_rc, "").unwrap();
+        assert_eq!(
+            annotation_path(other_rc.to_str().unwrap(), Some(&repo)),
+            None
+        );
+    }
 
     fn task() -> TaskIdentity {
         TaskIdentity {

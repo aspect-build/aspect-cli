@@ -222,14 +222,18 @@ def defined_configs(content: str | None) -> list:
     """The `--config` names an rc defines, in the order it defines them.
 
     Read off the `<command>:<name> <flag>` lines, which is how every `--config`
-    section is spelled. Exact rather than assumed: a caller that means to *enable*
-    a section someone else defined has to know it is really there, since Bazel
-    fails outright on a `--config` no rc defines — it is not a `try-import`, which
-    tolerates a file that has gone missing."""
+    section is spelled; a line with no flag after it defines nothing, as in
+    Bazel. Exact rather than assumed: a caller that means to *enable* a section
+    someone else defined has to know it is really there, since Bazel fails
+    outright on a `--config` no rc defines (it is not a `try-import`, which
+    tolerates a file that has gone missing)."""
     names = []
     for raw in (content or "").split("\n"):
-        head = raw.strip().split(" ")[0]
-        if raw.strip().startswith("#") or ":" not in head:
+        line = raw.strip()
+        words = line.split()
+        head = words[0] if words else ""
+        rest = " ".join(words[1:])
+        if line.startswith("#") or ":" not in head or not rest or rest.startswith("#"):
             continue
         name = head.split(":", 1)[1]
         if name and name not in names:

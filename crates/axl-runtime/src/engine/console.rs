@@ -474,6 +474,49 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(console.0.open_group(slot, folded, id, context))
     }
 
+    /// `file` relative to the checkout, as `github_annotation` names it:
+    /// a relative `file` as given, an absolute one relative to
+    /// `GITHUB_WORKSPACE` when that is set, else to the git toplevel holding
+    /// it. `None` for a file outside the checkout, which an annotation could
+    /// not be placed at.
+    fn checkout_path<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] file: &str,
+    ) -> anyhow::Result<starlark::values::none::NoneOr<String>> {
+        Ok(match crate::console::checkout_path(file) {
+            Some(path) => starlark::values::none::NoneOr::Other(path),
+            None => starlark::values::none::NoneOr::None,
+        })
+    }
+
+    /// GitHub Actions only: annotate the run with the workflow command
+    /// `::<level>::<message>`, which the run's summary lists, with `level` one
+    /// of `error`, `warning` or `notice`, placed at line `line` of `file`
+    /// when `file` is given: relative to the checkout, or absolute, made
+    /// relative to `GITHUB_WORKSPACE` when that is set, else to the git
+    /// toplevel holding it, and left out when outside. Written to the
+    /// terminal on a line of its own and never to the task's history, so a
+    /// replayed history does not annotate again. Does nothing anywhere else,
+    /// Buildkite included (it is not `buildkite-agent annotate`), so print the
+    /// message itself as well.
+    fn github_annotation<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] level: &str,
+        #[starlark(require = pos)] message: &str,
+        #[starlark(require = named, default = "")] file: &str,
+        #[starlark(require = named, default = 0)] line: u32,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        if !matches!(level, "error" | "warning" | "notice") {
+            anyhow::bail!(
+                "console.github_annotation: level must be \"error\", \"warning\" or \"notice\", not {level:?}"
+            );
+        }
+        downcast(this)?
+            .0
+            .github_annotation(level, message, file, line as usize);
+        Ok(starlark::values::none::NoneType)
+    }
+
     /// Render one slot (`banner`, `header`, `phase`, `progress`, `verdict`,
     /// `outcome`, `section` or `tip`) with the kwargs as its context. Returns
     /// `""` when the layout leaves the slot blank; print nothing then. Where

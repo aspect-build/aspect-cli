@@ -125,7 +125,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         command = command,
         targets = targets,
     ))
-    bz = bazel_invocation.test(ctx)
+    bz = bazel_invocation.test(ctx, checked_sidecars = ["info"] if ctx.args.coverage else [])
 
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
 

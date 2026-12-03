@@ -65,6 +65,7 @@ both sides or neither). The probe resolves flags from the same rc/config as
 """
 
 load("@aspect//bazel/invocation.axl", "target_patterns")
+load("@aspect//bazel/rc.axl", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "exit_code_of")
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("@std//time.axl", "time")
@@ -318,8 +319,7 @@ def _classify_and_stream(ctx: TaskContext, entries: list, test_targets: list, rc
             missed.append(e)
 
     # The rdeps attribution RC is built only when a main-repo dependency miss
-    # needs it: on a fully cached run nothing is queried, and a build-only
-    # --config in the user's RC must not fail that happy path.
+    # needs it: on a fully cached run nothing is queried.
     needs_query = [e for e in missed if not (e.mnemonic == _TEST_MNEMONIC and e.label in test_set) and e.label.startswith("//")]
     query_rc = attribution_rc(ctx, rc) if needs_query else None
 
@@ -370,16 +370,15 @@ def _impl(ctx: TaskContext) -> int:
     timing = {}  # seconds per phase — split bazel work vs our analysis at the end
 
     bazel_trait = ctx.traits[BazelTrait]
-    startup_flags = bazel_flags.resolve_startup(ctx)
-
-    # Trait base flags first — same composition as `bazel_rc.setup`.
-    flags = list(bazel_trait.base_flags) + bazel_flags.resolve(ctx)
     announce_version, announce_command = bazel_announce.resolve(ctx)
 
     # Share the RC and default output base across selection, precise prebuild,
     # and probe. The salt-delete pass refreshes action execution without
     # discarding analysis; --nouse_action_cache bypasses persistent action hits.
-    rc = ctx.bazel.parse_rc(startup_flags = startup_flags, flags = flags)
+    # Resolved as `bazel_rc.setup` resolves every task's rc, so the attribution
+    # `query` drops a requested config only `build`/`test` define. The task
+    # builds as well as tests under it, so its configs are checked for both.
+    rc = resolve_rc(ctx, "test", also_runs = ["build"])
     patterns = target_patterns(ctx.args.is_explicit("targets"), patterns, "", rc, "test")
 
     # Explicit, up-front requirement: no remote cache → nothing to diff against.

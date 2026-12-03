@@ -184,10 +184,11 @@ def tty_flags(capturing: bool, stdout_is_tty: bool) -> list[str]:
         return []
     return ["--isatty=" + str(int(stdout_is_tty))]
 
-def _resolve(ctx, command: str) -> _Invocation:
+def _resolve(ctx, command: str, checked_sidecars: list = []) -> _Invocation:
     """Shared constructor for `build` / `test`. Reads everything a feature injected
     on the trait (BES backends, the `rc_flags` hooks); the bazel core knows
-    nothing about deployments or Aspect auth."""
+    nothing about deployments or Aspect auth. `checked_sidecars` are the sidecar
+    commands the task will certainly run under the rc (see `bazel_rc.setup`)."""
     trait = ctx.traits[BazelTrait]
 
     # Base (default) flags, prepended so user --bazel-flag overrides win.
@@ -199,7 +200,7 @@ def _resolve(ctx, command: str) -> _Invocation:
 
     # Resolve flags → parse_rc → use_rc → announce-rc disclosure. The rc set by
     # use_rc drives the health check (in results.setup) and every spawn below.
-    rc = bazel_rc.setup(ctx, command, base_flags = base_flags)
+    rc = bazel_rc.setup(ctx, command, base_flags = base_flags, checked_sidecars = checked_sidecars)
 
     # The capture asks Bazel for curses, colour and progress, after the
     # user's flags; the user's own `--curses`, `--color` and
@@ -428,9 +429,9 @@ def _do_finish(inv: _Invocation, w) -> None:
     for handler in inv.trait.build_end:
         handler(inv.ctx, code)
 
-def _handle(ctx, command: str):
+def _handle(ctx, command: str, checked_sidecars: list = []):
     """Build the immutable config, then a handle of thin forwarders over it."""
-    inv = _resolve(ctx, command)
+    inv = _resolve(ctx, command, checked_sidecars = checked_sidecars)
     return struct(
         rc = inv.rc,
         targets = inv.patterns,
@@ -449,9 +450,12 @@ def _build(ctx):
     """High-level `bazel build` invocation handle. See module docstring."""
     return _handle(ctx, "build")
 
-def _test(ctx):
-    """High-level `bazel test` invocation handle. See module docstring."""
-    return _handle(ctx, "test")
+def _test(ctx, checked_sidecars: list = []):
+    """High-level `bazel test` invocation handle. See module docstring.
+    `checked_sidecars` are the sidecar commands the task will certainly run under
+    the rc (`info` for a coverage report), whose own `--config`s are checked
+    up front (see `bazel_rc.setup`)."""
+    return _handle(ctx, "test", checked_sidecars = checked_sidecars)
 
 def _args(phrase: str) -> dict:
     """The command-agnostic CLI args every Bazel-spawning task registers (splat

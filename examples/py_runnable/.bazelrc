@@ -1,2 +1,7 @@
 # Activate this project's dependency group so @pypi//<pkg> targets are selected.
 common --@pypi//dep_group=py-binary-example
+
+# The configs the aspect-cli repo's `.aspect/config.axl` requests (that config
+# also applies here): `--config=ci` on CI, `--config=release` for delivery.
+common:ci --keep_going
+common:release --stamp

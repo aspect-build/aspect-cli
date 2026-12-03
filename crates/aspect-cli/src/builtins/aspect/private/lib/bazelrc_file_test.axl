@@ -222,6 +222,11 @@ def _test_defined_configs(_ctx):
     _eq("no enable line", "aspect-cloud" in defined_configs("common --config=aspect-cloud"), False)
     _eq("no value colon", defined_configs("build --flag_alias=x=//y:z"), [])
     _eq("commented out", defined_configs("# common:aspect-cloud --remote_cache=grpcs://c"), [])
+
+    # A section line with no flag defines nothing, as in Bazel.
+    _eq("no flag", defined_configs("common:aspect-cloud\nbuild:ci # TODO\nbuild:ok --jobs=2"), ["ok"])
+    _eq("a tab", defined_configs("build:ci\t--jobs=2"), ["ci"])
+    _eq("a tab, then a comment", defined_configs("build:ci\t# x"), [])
     _eq("empty", defined_configs(""), [])
     _eq("missing", defined_configs(None), [])
 

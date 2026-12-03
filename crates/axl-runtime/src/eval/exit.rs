@@ -1,15 +1,19 @@
 //! The error a task raises to end early with a message and no traceback.
 //!
-//! Three producers: AXL calls `ctx.std.process.exit(code, message)`, a Rust
+//! Four producers: AXL calls `ctx.std.process.exit(code, message)`, a Rust
 //! builtin refusing a request returns [`TaskExit::error`] as its
-//! `anyhow::Error`, and AXL raises an error value whose type was declared with
+//! `anyhow::Error`, AXL raises an error value whose type was declared with
 //! `traceback = False`, which carries its exit inside a
-//! [`RaisedError`](crate::engine::error::RaisedError). Either unwinds through the evaluator like any other error,
-//! so `ctx.defer` callbacks still run, and arrives wrapped in a
-//! `starlark::Error`. Two consumers downcast it: the task runner in
-//! `MultiPhaseEval::execute_tasks_with_args`, which reports it exactly like a
-//! returned `TaskConclusion` with the same code and message, and the CLI's
-//! top-level error arm, for an exit raised from a feature or config impl.
+//! [`RaisedError`](crate::engine::error::RaisedError), and a `bazel.Bazelrc`
+//! builtin meets an rc Bazel itself would refuse ([`BazelrcError`]), which,
+//! unless AXL `catch`es it, ends the task as Bazel would: its message and
+//! Bazel's exit code for it ([`rc_exit_code`]). Each unwinds through
+//! the evaluator like any other error, so `ctx.defer` callbacks still run, and
+//! arrives wrapped in a `starlark::Error`. Two consumers downcast it: the task
+//! runner in `MultiPhaseEval::execute_tasks_with_args`, which reports it
+//! exactly like a returned `TaskConclusion` with the same code and message, and
+//! the CLI's top-level error arm, for an exit raised from a feature or config
+//! impl.
 //! Neither prints a traceback unless `ASPECT_DEBUG` is set.
 //!
 //! The downcast walks the whole anyhow chain, context wrappers included, so
@@ -24,11 +28,28 @@
 
 use std::fmt;
 
+use bazel::rc::BazelrcError;
+
 use crate::engine::cancellation::{Signals, is_cancelled_error};
 use crate::engine::error::RaisedError;
 use crate::errln;
 use crate::eval::EvalError;
 use crate::eval::outcome::Outcome;
+
+/// Bazel's exit code for a command line or rc file it refuses.
+const BAD_ARGV: u8 = 2;
+
+/// Bazel's exit code for an rc file it cannot read: its client's `INTERNAL_ERROR`.
+const INTERNAL_ERROR: u8 = 37;
+
+/// The exit code Bazel ends with on `err`: [`INTERNAL_ERROR`] for
+/// an rc file it cannot read, [`BAD_ARGV`] for every other rc it refuses.
+fn rc_exit_code(err: &BazelrcError) -> u8 {
+    match err {
+        BazelrcError::Io { .. } => INTERNAL_ERROR,
+        _ => BAD_ARGV,
+    }
+}
 
 /// A task ending early: the exit code it wants and, optionally, why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +110,9 @@ impl TaskExit {
         }
         if let Some(raised) = err.downcast_ref::<RaisedError>() {
             return raised.exit().cloned();
+        }
+        if let Some(rc) = err.downcast_ref::<BazelrcError>() {
+            return Some(Self::new(rc_exit_code(rc), Some(rc.to_string())));
         }
         if let Some(io) = err.downcast_ref::<std::io::Error>() {
             return io
@@ -230,6 +254,46 @@ t = task(implementation = _impl)
         assert_eq!(
             TaskExit::from_anyhow(&context, &Signals::new()).map(|e| e.code),
             Some(1)
+        );
+    }
+
+    /// An rc Bazel would refuse ends the task with Bazel's message and exit
+    /// code, whichever `bazel.Bazelrc` builtin meets it.
+    #[test]
+    fn an_rc_bazel_refuses_exits_as_bazel_does() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join(".bazelrc"), "build:ci --jobs=4\n").expect(".bazelrc");
+        let exit = run(&format!(
+            r#"ctx.bazel.parse_rc(root = "{}", startup_flags = ["--nosystem_rc", "--nohome_rc"], flags = ["--config=nope"]).expand_all(command = "build")"#,
+            dir.path().display()
+        ))
+        .expect("run_task");
+        assert_eq!(exit, Some(BAD_ARGV));
+
+        let err = anyhow::Error::new(BazelrcError::UndefinedConfig {
+            name: "nope".to_string(),
+            requested_by: Vec::new(),
+        })
+        .context("outer");
+        assert_eq!(
+            TaskExit::from_anyhow(&err, &Signals::new()),
+            Some(TaskExit::new(
+                BAD_ARGV,
+                Some("Config value 'nope' is not defined in any .rc file".to_string())
+            ))
+        );
+    }
+
+    /// An rc file that cannot be read is Bazel's exit 37, not a refusal.
+    #[test]
+    fn an_unreadable_rc_exits_37() {
+        let err = anyhow::Error::new(BazelrcError::Io {
+            file: "/x/.bazelrc".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        });
+        assert_eq!(
+            TaskExit::from_anyhow(&err, &Signals::new()).map(|e| e.code),
+            Some(INTERNAL_ERROR)
         );
     }
 
