@@ -340,8 +340,9 @@ mod tests {
     /// ignored prefix never leaks into any batch.
     ///
     /// `ignored.txt` is a file directly under the root, so only the backend's
-    /// per-event ignore filter can drop its events; `skip/` is never watched,
-    /// so writes inside it produce no events at all.
+    /// per-event ignore filter can drop its events. `skip/` is an ignored
+    /// directory: inotify never watches it, while macOS's one recursive
+    /// FSEvents stream does and the same filter drops its events.
     ///
     /// FSEvents can report changes seconds late when fseventsd is busy, and
     /// replays events from just before the watch started: the tempdir's own
