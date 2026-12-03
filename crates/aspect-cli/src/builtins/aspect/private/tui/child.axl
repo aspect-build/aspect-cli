@@ -18,7 +18,9 @@ run: the bridge's messages (`take_message`), the build events it follows
 from the file a message names (`bazel.build_events.follow`), and any text
 on its stdout and stderr, which joins the console as the CLI's. A command
 that is no task (`version`, `help`) sends nothing on the bridge, so its
-output is its console alone. Once the child has exited and its streams
+output is its console alone. `resize_child`, called every frame too,
+tells it the screen's new size once it changes, so its builds' lines
+from then on take the new width. Once the child has exited and its streams
 ended, the run ends as its record says it did (`finish_run`), and what it
 left running in its process group is ended with it.
 
@@ -160,13 +162,14 @@ def start_child(state: dict, ctx, command: dict, now_ms: int, task_id = None):
             cancellation = ctx.cancellation.new(),
         )
     )
-    return _started(state, proc, command, now_ms, task_id)
+    return _started(state, proc, command, now_ms, (cols, rows), task_id)
 
-def _started(state: dict, proc, command: dict, now_ms: int, task_id = None) -> dict:
-    """The run of a child just started (`proc`), the one to show, its
-    bridge and streams read from here on."""
+def _started(state: dict, proc, command: dict, now_ms: int, size: tuple, task_id = None) -> dict:
+    """The run of a child just started (`proc`, told a screen of `size`),
+    the one to show, its bridge and streams read from here on."""
     state["child"] = {
         "proc": proc,
+        "size": size,
         "bridge": proc.bridge().poller(),
         # What the run writes past the CLI (a program it runs with its own
         # output, `exec()`'s) redacted of its typed variables' values.
@@ -249,6 +252,18 @@ def stopping_child(state: dict, terminate: bool = False) -> None:
             child["proc"].interrupt()
         child["asked"] = 1
     child_run(state)["cancelling"] = True
+
+def resize_child(state: dict, cols: int, rows: int) -> None:
+    """Tell the running child the screen is now `cols` by `rows`, where it
+    was told another size (`Child.set_screen_size()`): the lines its builds
+    write from then on take the new width. A size it could not be told is
+    tried again on the next call."""
+    child = state.get("child")
+    if child == None or child["done"] or child["size"] == (cols, rows):
+        return
+    err, _ = catch(lambda: child["proc"].set_screen_size(cols, rows))
+    if not err:
+        child["size"] = (cols, rows)
 
 def child_run(state: dict) -> dict:
     """The run of the TUI's child: aside while another is shown (`aside`),
@@ -904,6 +919,7 @@ tui_child = namespace(
     home_short = home_short,
     interrupt_child = interrupt_child,
     pump_child = pump_child,
+    resize_child = resize_child,
     replay_run = replay_run,
     start_run = start_run,
     stopping_child = stopping_child,

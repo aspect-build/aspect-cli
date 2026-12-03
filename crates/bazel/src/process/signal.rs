@@ -94,6 +94,11 @@ mod imp {
         send(target, Some(Signal::SIGKILL))
     }
 
+    /// SIGWINCH: the terminal's size changed, read it again.
+    pub fn window_changed(target: Target) -> bool {
+        send(target, Some(Signal::SIGWINCH))
+    }
+
     /// Whether a process (or any member of a group) exists. A zombie process
     /// counts, so for the runtime's own children prefer [`has_exited`]. A
     /// group whose members are all zombies counts on Linux but not on macOS,
@@ -169,6 +174,11 @@ mod imp {
         }
     }
 
+    /// No signal for it: a console's size is the console's own.
+    pub fn window_changed(_target: Target) -> bool {
+        false
+    }
+
     pub fn is_running(target: Target) -> bool {
         !has_exited(target.pid())
     }
@@ -202,6 +212,9 @@ mod imp {
     pub fn kill(_target: Target) -> bool {
         false
     }
+    pub fn window_changed(_target: Target) -> bool {
+        false
+    }
     pub fn is_running(_target: Target) -> bool {
         false
     }
@@ -210,7 +223,7 @@ mod imp {
     }
 }
 
-pub use imp::{has_exited, interrupt, is_running, kill, resume, terminate};
+pub use imp::{has_exited, interrupt, is_running, kill, resume, terminate, window_changed};
 
 /// Every process below `root`, children before their own children; empty
 /// where the platform gives no way to list them.

@@ -69,6 +69,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -320,6 +321,10 @@ fn run_build(args: &[String], verb: &str) {
         }
         drawn = curses && is_progress(line);
     }
+    if s.resize_tail {
+        wait_for_resize();
+        eprintln!("{}", stderr_kind());
+    }
     if let Some(tail) = s.interrupt_tail {
         wait_for_interrupt(curses);
         if curses {
@@ -385,16 +390,10 @@ fn run_build(args: &[String], verb: &str) {
     match s.exit {
         ExitBehavior::Code(c) => process::exit(c),
         ExitBehavior::Signal(sig) => {
-            // libc(3)'s `raise` declared directly to avoid pulling in the
-            // libc crate for one symbol. async-signal-safe and only
-            // delivers the named signal to the current process.
-            unsafe extern "C" {
-                fn raise(sig: i32) -> i32;
-            }
-            // SAFETY: `raise` is a safe-to-call libc function with a
-            // well-defined contract on every Unix.
+            // SAFETY: `raise` only delivers the named signal to this
+            // process.
             unsafe {
-                raise(sig);
+                libc::raise(sig);
             }
             // If `raise` returned (e.g. signal caught/ignored, which
             // we don't expect with SIGKILL or default handlers), fall
@@ -409,35 +408,62 @@ fn run_build(args: &[String], verb: &str) {
 /// enough that a CLI which stopped reading on cancel misses it.
 const INTERRUPT_CLEANUP: Duration = Duration::from_millis(500);
 
-static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Which signals came since their handler was put in place
+/// ([`wait_for_signal`]), by number.
+static SIGNALLED: [AtomicBool; 65] = [const { AtomicBool::new(false) }; 65];
 
-extern "C" fn on_sigint(_sig: i32) {
-    INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+/// How long basil waits for a SIGWINCH it was told to expect.
+const RESIZE_WAIT: Duration = Duration::from_secs(10);
+
+/// Announce the wait and wait for a SIGINT (at most 60s). Under `curses`,
+/// the progress area Bazel draws under its last message follows, as it
+/// would while a build waits, and is erased before the next line.
+fn wait_for_interrupt(curses: bool) {
+    wait_for_signal(libc::SIGINT, Duration::from_secs(60), || {
+        eprintln!("basil: waiting for interrupt, pid={}", process::id());
+        if curses {
+            eprintln!("\x1b[32m[0 / 1]\x1b[0m waiting");
+        }
+    });
 }
 
-/// Announce on stderr, then block until SIGINT (at most 60s).
-/// Announce the wait and wait for a SIGINT. Under `curses`, the progress
-/// area Bazel draws under its last message follows, as it would while a
-/// build waits, and is erased before the next line.
-fn wait_for_interrupt(curses: bool) {
-    // Declared directly, like `raise` below: one symbol is not worth the libc
-    // crate. SIGINT is 2 on every Unix.
-    unsafe extern "C" {
-        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+/// Wait for a SIGWINCH (at most [`RESIZE_WAIT`]), saying so by the scratch
+/// folder's `waiting_for_resize` once its handler is in place. None in
+/// time fails the build: `basil: no SIGWINCH`, exit 1.
+fn wait_for_resize() {
+    let resized = wait_for_signal(libc::SIGWINCH, RESIZE_WAIT, || {
+        if let Some(dir) = SCRATCH.get() {
+            let _ = fs::write(dir.join("waiting_for_resize"), "");
+        }
+    });
+    if !resized {
+        eprintln!("basil: no SIGWINCH");
+        process::exit(1);
     }
+}
+
+/// Wait at most `wait` for the signal `signo`, `ready` called once its
+/// handler is in place; whether it came.
+fn wait_for_signal(signo: i32, wait: Duration, ready: impl FnOnce()) -> bool {
+    extern "C" fn on_signal(signo: i32) {
+        if let Some(seen) = SIGNALLED.get(signo as usize) {
+            seen.store(true, Ordering::SeqCst);
+        }
+    }
+    let seen = SIGNALLED
+        .get(signo as usize)
+        .unwrap_or_else(|| panic!("basil: no signal {signo}"));
     // SAFETY: the handler only stores to an atomic, which is
     // async-signal-safe.
     unsafe {
-        signal(2, on_sigint);
+        libc::signal(signo, on_signal as extern "C" fn(i32) as libc::sighandler_t);
     }
-    eprintln!("basil: waiting for interrupt, pid={}", process::id());
-    if curses {
-        eprintln!("\x1b[32m[0 / 1]\x1b[0m waiting");
-    }
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+    ready();
+    let deadline = Instant::now() + wait;
+    while !seen.load(Ordering::SeqCst) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
+    seen.load(Ordering::SeqCst)
 }
 
 const ASYNC_BEP_TAIL_DELAY: Duration = Duration::from_millis(500);
@@ -561,6 +587,11 @@ struct Scenario {
     /// after the cleanup pause, as Bazel finishes the stream of a build
     /// Ctrl-C stopped.
     interrupt_before_last: bool,
+    /// After `stderr_lines`, wait for a SIGWINCH ([`wait_for_resize`]: none
+    /// in time fails the build), then write what stderr is again
+    /// ([`stderr_kind`]): the client's terminal after a resize, which
+    /// Bazel's client reads again on a SIGWINCH.
+    resize_tail: bool,
 }
 
 /// A `stderr_lines` entry that writes what stderr is instead
@@ -629,6 +660,7 @@ impl Default for Scenario {
             stderr_lines: &[],
             interrupt_tail: None,
             interrupt_before_last: false,
+            resize_tail: false,
         }
     }
 }
@@ -920,6 +952,14 @@ fn scenario(name: &str) -> Scenario {
         // What the client's stderr is, a terminal (and its size) or not.
         "stderr_kind" => Scenario {
             stderr_lines: &[STDERR_KIND],
+            ..Default::default()
+        },
+
+        // `stderr_kind`, then again once a SIGWINCH came: its terminal's
+        // size after a resize.
+        "stderr_kind_resized" => Scenario {
+            stderr_lines: &[STDERR_KIND],
+            resize_tail: true,
             ..Default::default()
         },
 

@@ -537,6 +537,7 @@ version = "0.0.0-dev"
 dependencies = [
  "axl-proto",
  "bazel",
+ "libc",
  "prost",
  "serde_json",
  "tempfile",

@@ -135,6 +135,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     install_signal_watcher();
     #[cfg(unix)]
     take_sigint_once_watched().await;
+    // A bridged child's builds follow its screen's resizes.
+    #[cfg(unix)]
+    axl_runtime::engine::bridge::listen_for_resizes();
 
     if !do_not_track() {
         spawn_telemetry();
@@ -2096,10 +2099,12 @@ fn group_signaller() -> Option<i32> {
 /// process is the TUI's bridged child: the descriptor closed on exec and the
 /// CLI's own output routed into the bridge's feed
 /// ([`axl_runtime::engine::bridge::accept`]); the screen size it was given
-/// kept as the size of Bazel's console here; its stderr written to its
-/// stdout, so whatever reads them reads one stream, in the order it was
-/// written; each build's events kept in the history flushed as they come,
-/// for the TUI following them ([`axl_runtime::engine::flush_build_events_each`]);
+/// kept as the size of Bazel's console here, until the TUI says it changed
+/// ([`axl_runtime::engine::bridge::listen_for_resizes`]); its stderr
+/// written to its stdout, so whatever reads them reads one stream, in the
+/// order it was written; each build's events kept in the history flushed
+/// as they come, for the TUI following them
+/// ([`axl_runtime::engine::flush_build_events_each`]);
 /// and once the TUI is gone (this process is not its child now: killed, or
 /// its terminal closed) or stops reading the bridge (its read end closed),
 /// a stop asked as the TUI asks one, SIGINT to this process's group (to

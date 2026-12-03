@@ -28,8 +28,9 @@
 //!   run's process group getting Ctrl+C, stopping its run on a signal or a
 //!   hangup, waiting for a run slow to stop, a terminal task typed running
 //!   with the terminal and coming back, a failed build reopened from the
-//!   list as it ended, and the repository's task hooks running around its
-//!   runs, not around it.
+//!   list as it ended, a running build's console taking the terminal's new
+//!   width once it is resized, and the repository's task hooks running
+//!   around its runs, not around it.
 
 #![cfg(unix)]
 
@@ -2016,6 +2017,89 @@ def config(ctx: ConfigContext):
     let left = recap(&written);
     assert!(left.contains("aspect build //pkg:all"), "{left:?}");
     assert!(left.contains("└ ✗ exit 1 · "), "{left:?}");
+}
+
+/// A build typed at the prompt, its terminal resized while it runs: Bazel
+/// (basil, which fails the build with `basil: no SIGWINCH` where none
+/// comes within 10s, and the test with it at once) is told with a SIGWINCH
+/// and finds its terminal the new size, so the line it writes after the
+/// resize has the new width, while the one before it keeps the old.
+#[test]
+fn a_running_build_takes_the_terminals_new_width() {
+    let dir = with_task("");
+    let scratch = dir.path().join("basil");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=stderr_kind_resized")
+    ctx.traits[BazelTrait].extra_flags.append("--basil-scratch={}")
+"#,
+            scratch.display()
+        ),
+    )
+    .expect("config.axl");
+    let credentials = dir.path().join("credentials.json");
+    let env = [
+        ("BAZEL_REAL", common::basil_bin()),
+        (
+            "ASPECT_CREDENTIALS_FILE",
+            credentials.to_str().expect("utf-8"),
+        ),
+    ];
+    let mut s = Session::start(dir.path(), &[], &env);
+    s.wait_for("│ ⬢ aspect", 30);
+    s.keys("build //pkg:all\r");
+    let deadline = Instant::now() + Duration::from_secs(60 * SLOW);
+    while !scratch.join("waiting_for_resize").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "basil never waited for a resize:\n{}\n{}",
+            s.screen(),
+            s.processes()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.resize(100, 30);
+    let deadline = Instant::now() + Duration::from_secs(30 * SLOW);
+    loop {
+        let screen = s.screen();
+        if screen.contains("stderr: a terminal of 100x30") {
+            break;
+        }
+        assert!(
+            !screen.contains("basil: no SIGWINCH"),
+            "Bazel was never told of the resize:\n{screen}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the new size never showed:\n{screen}\n{}",
+            s.processes()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.wait_for("Passed build task", 30);
+    s.keys("\x1b");
+    wait_for_prompt(&s, "", 30);
+    s.keys("\x04");
+    let (code, written) = s.exit(30);
+    assert_eq!(code, Some(0), "{written}");
+    let ansi = records(dir.path())
+        .into_iter()
+        .map(|(entry, _)| entry.join("output.ansi"))
+        .find(|p| p.exists())
+        .map(|p| std::fs::read_to_string(p).expect("output.ansi"))
+        .expect("the build's output.ansi");
+    let before = ansi
+        .find("stderr: a terminal of 120x30")
+        .unwrap_or_else(|| panic!("the first size: {ansi}"));
+    let after = ansi
+        .find("stderr: a terminal of 100x30")
+        .unwrap_or_else(|| panic!("the new size: {ansi}"));
+    assert!(before < after, "{ansi}");
 }
 
 /// A second SIGTERM to the TUI while its run winds down from the first

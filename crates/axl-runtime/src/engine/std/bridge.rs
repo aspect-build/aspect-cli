@@ -10,21 +10,25 @@
 //! is closed on exec, so nothing the child runs inherits it, and the CLI's
 //! own output (its lines, `print()`, diagnostics, the AXL streams, its
 //! children's output passed on) goes into a feed ([`route`]) rather than to
-//! fds 1 and 2, still copied to the run's output files. The task's AXL sees
-//! the bridge as `ctx.std.bridge` ([`Bridge`]): `send()` writes a message,
-//! one JSON object a line, to the descriptor, and to `ui.jsonl` in the
-//! run's history entry (the owner's alone), both redacted of the run's
-//! secrets as its output files are (the runtime's one set,
-//! [`crate::out::secrets`], which the CLI notes as it starts, a run that
-//! keeps no history included), so what the TUI shows live is what it shows
-//! reopened; `cli_lines()` drains the feed and
-//! `cli_dropped()` counts what it let go. What is sent before the history
-//! entry is known (a `view` as the task starts) is held and written to
-//! `ui.jsonl` first once it is. `ui.jsonl` keeps at most [`MAX_UI_LOG`]
-//! bytes: past them a `{"t": "cut", "max_bytes": N}` line ends it, but for
-//! the `exit` after it, so its head always survives. What is held before
-//! the entry is known is at most [`MAX_EARLY_UI`] bytes: past them the
-//! same `cut` line (`max_bytes` that cap) follows what was held.
+//! fds 1 and 2, still copied to the run's output files. The offer's size
+//! is the screen size of the consoles it runs
+//! ([`crate::engine::set_screen_size`]); as the screen is resized, the
+//! parent writes the new size to the run folder ([`write_screen_size`])
+//! and sends the child SIGWINCH, which takes it ([`listen_for_resizes`]).
+//! The task's AXL sees the bridge as `ctx.std.bridge` ([`Bridge`]):
+//! `send()` writes a message, one JSON object a line, to the descriptor,
+//! and to `ui.jsonl` in the run's history entry (the owner's alone), both
+//! redacted of the run's secrets as its output files are (the runtime's one
+//! set, [`crate::out::secrets`], which the CLI notes as it starts, a run
+//! that keeps no history included), so what the TUI shows live is what it
+//! shows reopened; `cli_lines()` drains the feed and `cli_dropped()` counts
+//! what it let go. What is sent before the history entry is known (a `view`
+//! as the task starts) is held and written to `ui.jsonl` first once it is.
+//! `ui.jsonl` keeps at most [`MAX_UI_LOG`] bytes: past them a
+//! `{"t": "cut", "max_bytes": N}` line ends it, but for the `exit` after
+//! it, so its head always survives. What is held before the entry is known
+//! is at most [`MAX_EARLY_UI`] bytes: past them the same `cut` line
+//! (`max_bytes` that cap) follows what was held.
 //!
 //! No part of a secret survives a cut: a CLI line cut to fit a message is
 //! redacted whole before the cut, the feed's lines are drained with the
@@ -94,9 +98,11 @@ pub const RUN_DIR_PREFIX: &str = "aspect-tui-";
 /// A run folder for a bridged child this process is about to start: a
 /// private folder in the temp dir (`aspect-tui-<random>`, the owner's
 /// alone), named in the child's offer, where a run that keeps no history
-/// writes what this process follows (its builds' events: [`run_dir`]).
-/// The parent removes it once it has read the run. None where none could
-/// be made: such a run's builds are then not followed.
+/// writes what this process follows (its builds' events: [`run_dir`]),
+/// and where this process writes the screen's size each time it changes
+/// ([`write_screen_size`]). This process removes it once it has read the
+/// run. None where none could be made: such a run's builds are then not
+/// followed, nor told of a resize.
 pub fn make_run_dir() -> Option<PathBuf> {
     crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), RUN_DIR_PREFIX).ok()
 }
@@ -131,6 +137,64 @@ pub fn set_run_dir(dir: PathBuf) {
 /// The run folder this bridged child was given, if any.
 pub fn run_dir() -> Option<&'static Path> {
     RUN_DIR.get().map(PathBuf::as_path)
+}
+
+/// The file in a bridged child's run folder its parent writes the screen's
+/// size to each time it changes ([`write_screen_size`]), before it sends
+/// the child SIGWINCH ([`listen_for_resizes`]).
+pub const SCREEN_SIZE_FILE: &str = "screen_size.json";
+
+/// Write `cols` by `rows` to `dir`'s [`SCREEN_SIZE_FILE`], as
+/// `{"cols": C, "rows": R}`: written aside and renamed over it, so a reader
+/// never sees part of it.
+pub fn write_screen_size(dir: &Path, cols: u16, rows: u16) -> std::io::Result<()> {
+    let aside = dir.join(format!("{SCREEN_SIZE_FILE}.tmp"));
+    std::fs::write(
+        &aside,
+        serde_json::json!({"cols": cols, "rows": rows}).to_string(),
+    )?;
+    std::fs::rename(&aside, dir.join(SCREEN_SIZE_FILE))
+}
+
+/// The size `dir`'s [`SCREEN_SIZE_FILE`] holds, columns and rows, when it
+/// holds one: both above 0.
+pub fn read_screen_size(dir: &Path) -> Option<(u16, u16)> {
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join(SCREEN_SIZE_FILE)).ok()?).ok()?;
+    let size = |key: &str| {
+        u16::try_from(json.get(key)?.as_u64()?)
+            .ok()
+            .filter(|&n| n > 0)
+    };
+    Some((size("cols")?, size("rows")?))
+}
+
+/// For a bridged child with a run folder: from now on, on each SIGWINCH
+/// (its parent's, its screen resized), take the size in the folder's
+/// [`SCREEN_SIZE_FILE`] as the screen size ([`set_screen_size`]), which
+/// the PTYs of the builds it runs follow. One written before this was
+/// called is taken at once. Needs a Tokio runtime.
+///
+/// [`set_screen_size`]: crate::engine::set_screen_size
+#[cfg(unix)]
+pub fn listen_for_resizes() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Some(dir) = run_dir() else {
+        return;
+    };
+    let Ok(mut resized) = signal(SignalKind::window_change()) else {
+        return;
+    };
+    tokio::spawn(async move {
+        loop {
+            if let Some((cols, rows)) = read_screen_size(dir) {
+                crate::engine::set_screen_size(cols, rows);
+            }
+            if resized.recv().await.is_none() {
+                return;
+            }
+        }
+    });
 }
 
 /// [`VAR`]'s value as an [`Offer`], when it is the JSON object it should
@@ -1305,6 +1369,25 @@ mod tests {
         assert_eq!(of(&link), None, "a link");
         assert_eq!(of(Path::new("aspect-tui-relative")), None, "relative");
         std::fs::remove_dir_all(&made).unwrap();
+    }
+
+    /// The screen size written to a run folder reads back whole; none, or
+    /// one with a side of 0, reads as none.
+    #[test]
+    fn a_screen_size_reads_back_as_written() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_screen_size(dir.path()), None);
+        write_screen_size(dir.path(), 132, 40).unwrap();
+        assert_eq!(read_screen_size(dir.path()), Some((132, 40)));
+        write_screen_size(dir.path(), 90, 20).unwrap();
+        assert_eq!(read_screen_size(dir.path()), Some((90, 20)));
+        assert!(!dir.path().join(format!("{SCREEN_SIZE_FILE}.tmp")).exists());
+        std::fs::write(
+            dir.path().join(SCREEN_SIZE_FILE),
+            r#"{"cols": 0, "rows": 20}"#,
+        )
+        .unwrap();
+        assert_eq!(read_screen_size(dir.path()), None);
     }
 
     #[test]

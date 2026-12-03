@@ -12,9 +12,10 @@
 //!
 //! A child aspect-cli spawned with `bridge()` reports to this process on a
 //! pipe of its own (see [`crate::engine::std::bridge`]), read through
-//! `Child.bridge()`, and leads a process group of its own. `exec()`
-//! replaces this process with the command, the terminal given back to it
-//! and the task's record ended first. `run_with_terminal()` runs the
+//! `Child.bridge()`, is told its screen's new size by
+//! `Child.set_screen_size()`, and leads a process group of its own.
+//! `exec()` replaces this process with the command, the terminal given
+//! back to it and the task's record ended first. `run_with_terminal()` runs the
 //! command as a job-control shell runs a foreground job, its own process
 //! group the terminal's foreground group until it ends, then takes the
 //! terminal back.
@@ -1721,14 +1722,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] rows: i32,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        let size = |n: i32, what: &str| {
-            u16::try_from(n)
-                .ok()
-                .filter(|&n| n > 0)
-                .ok_or_else(|| anyhow!("bridge(): {what} must be 1 to 65535, got {n}"))
-        };
         cmd.bridge
-            .set(Some((size(cols, "cols")?, size(rows, "rows")?)));
+            .set(Some(checked_screen_size("bridge", cols, rows)?));
         if cmd.process_group.get().is_none() {
             cmd.process_group.set(Some(0));
         }
@@ -2170,6 +2165,18 @@ impl Child {
     }
 }
 
+/// `cols` by `rows` as a screen size, each 1 to 65535; else an error that
+/// names `method`.
+fn checked_screen_size(method: &str, cols: i32, rows: i32) -> anyhow::Result<(u16, u16)> {
+    let size = |n: i32, what: &str| {
+        u16::try_from(n)
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| anyhow!("{method}(): {what} must be 1 to 65535, got {n}"))
+    };
+    Ok((size(cols, "cols")?, size(rows, "rows")?))
+}
+
 impl<'v> AllocValue<'v> for Child {
     fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
         heap.alloc_complex_no_freeze(self)
@@ -2274,8 +2281,9 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// A bridged child's run folder: a private folder in the temp dir
     /// (`aspect-tui-*`) its parent made for it, named in its
     /// `ASPECT_BRIDGE`, where a run that keeps no history writes what the
-    /// parent follows (its builds' events). The parent removes it once the
-    /// run is read. None for any other child, or where none could be made.
+    /// parent follows (its builds' events), and where `set_screen_size()`
+    /// writes the screen's size. The parent removes it once the run is
+    /// read. None for any other child, or where none could be made.
     #[starlark(attribute)]
     fn bridge_dir<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<String>> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
@@ -2302,6 +2310,35 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
             child.bound.token().clone(),
             child.bound.signals().clone(),
         ))
+    }
+
+    /// Tell a child spawned with `bridge(cols, rows)` that the screen it is
+    /// shown in is now `cols` by `rows`: the size written to its run folder
+    /// (`bridge_dir`), then SIGWINCH to it alone, so the builds it runs
+    /// write their lines from then on at that width, those running now
+    /// included. What it wrote already stays as it was written. Nothing for
+    /// a child that has no run folder or has exited; fails for one spawned
+    /// without `bridge()`, and where the size cannot be written.
+    fn set_screen_size<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = pos)] cols: i32,
+        #[starlark(require = pos)] rows: i32,
+    ) -> anyhow::Result<NoneType> {
+        let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
+        if !child.bridged {
+            return Err(anyhow!(
+                "the child has no bridge: spawn it with `bridge(cols, rows)`"
+            ));
+        }
+        let (cols, rows) = checked_screen_size("set_screen_size", cols, rows)?;
+        let Some(dir) = &child.bridge_dir else {
+            return Ok(NoneType);
+        };
+        if let Some(target) = child.target()? {
+            bridge::write_screen_size(dir, cols, rows)?;
+            signal::window_changed(Target::Pid(target.pid()));
+        }
+        Ok(NoneType)
     }
 
     /// Send the child an interrupt now, what Ctrl+C at a terminal delivers
