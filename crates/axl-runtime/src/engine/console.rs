@@ -14,7 +14,6 @@ use starlark::collections::SmallMap;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::values::dict::DictRef;
 use starlark::values::list::ListRef;
-use starlark::values::none::NoneType;
 use starlark::values::{
     NoSerialize, ProvidesStaticType, StarlarkValue, Value, ValueLike, starlark_value,
 };
@@ -162,7 +161,7 @@ pub fn from_feature_args(
             phase_ids(args, "expand_groups")?,
             phase_ids(args, "collapse_groups")?,
         )
-        .with_expand_last_group_on_failure(expand_last_group_on_failure(args)?))
+        .with_expand_last_phase_group_on_failure(expand_last_phase_group_on_failure(args)?))
 }
 
 /// What a link to a file opens, `None` for `auto` (`LinkFormat::auto`):
@@ -235,12 +234,12 @@ fn phase_ids(args: &Arguments<'_>, key: &str) -> Result<BTreeSet<String>, String
     Ok(ids)
 }
 
-/// The `expand_last_group_on_failure` arg: `None` for `auto` or unset, so the
-/// host decides ([`crate::console::Console::expand_last_group_on_failure`]).
+/// The `expand_last_phase_group_on_failure` arg: `None` for `auto` or unset, so the
+/// host decides ([`crate::console::Console::expand_last_phase_group_on_failure`]).
 /// The CLI and `config.axl` give `"auto"`, `"true"` or `"false"`; a bool is
 /// accepted for callers that insert into `Arguments` directly.
-fn expand_last_group_on_failure(args: &Arguments<'_>) -> Result<Option<bool>, String> {
-    let key = "expand_last_group_on_failure";
+fn expand_last_phase_group_on_failure(args: &Arguments<'_>) -> Result<Option<bool>, String> {
+    let key = "expand_last_phase_group_on_failure";
     let Some(value) = args.get(key).filter(|v| !v.is_none()) else {
         return Ok(None);
     };
@@ -446,29 +445,39 @@ fn console_methods(registry: &mut MethodsBuilder) {
             .collect())
     }
 
-    /// Where groups are on (`github_groups`), end the open log group and open
-    /// one titled `title`. One group is open at a time; the runtime ends the
-    /// last as the task ends, before its verdict. Does nothing elsewhere.
-    fn open_github_group<'v>(
+    /// Open a log group, folded unless `folded = False`, titled by the
+    /// `phase` or `section` slot rendered with the kwargs, and return whether
+    /// a title printed for it (print the text it carries only when not). On
+    /// Buildkite a `---` or `+++` section; on GitHub Actions, where
+    /// `github_groups` is on, a folded group opens `::group::<title> ·
+    /// <text>` and a shown one ends the open group, printing nothing. One
+    /// group is open at a time, each running to the next; a group of the same
+    /// title still open is kept. Nothing opens elsewhere, or once the task's
+    /// own code has ended: what prints after it is in the runtime's outcome
+    /// group.
+    fn open_group<'v>(
         this: Value<'v>,
-        #[starlark(require = pos)] title: &str,
-    ) -> anyhow::Result<NoneType> {
-        downcast(this)?.0.open_github_group(title);
-        Ok(NoneType)
-    }
-
-    /// End the open GitHub Actions log group, if any, so what prints next is
-    /// at the top level: a phase that opens no group of its own.
-    fn end_github_group<'v>(this: Value<'v>) -> anyhow::Result<NoneType> {
-        downcast(this)?.0.end_github_group();
-        Ok(NoneType)
+        #[starlark(require = pos)] slot: &str,
+        #[starlark(require = named, default = true)] folded: bool,
+        #[starlark(kwargs)] context: SmallMap<String, Value<'v>>,
+    ) -> anyhow::Result<bool> {
+        let console = downcast(this)?;
+        let slot = match slot {
+            "phase" => Slot::Phase,
+            "section" => Slot::Section,
+            _ => anyhow::bail!(
+                "console.open_group: a group is titled by the `phase` or `section` slot, not {slot:?}"
+            ),
+        };
+        let context = kwargs_context(context)?;
+        Ok(console.0.open_group(slot, folded, context))
     }
 
     /// Render one slot (`banner`, `header`, `phase`, `progress`, `verdict`,
-    /// `section` or `tip`) with the kwargs as its context. Returns `""` when the
-    /// layout leaves the slot blank; print nothing then. Where Buildkite
-    /// sections open (`buildkite_groups`) the section slots (`header`,
-    /// `phase`, `verdict`, `section`) never render blank.
+    /// `outcome`, `section` or `tip`) with the kwargs as its context. Returns
+    /// `""` when the layout leaves the slot blank; print nothing then. Where
+    /// Buildkite sections open (`buildkite_groups`) the section slots
+    /// (`header`, `phase`, `outcome`, `section`) never render blank.
     fn render<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] slot: &str,
@@ -481,13 +490,17 @@ fn console_methods(registry: &mut MethodsBuilder) {
                 crate::suggest::did_you_mean(slot, Slot::ALL.map(Slot::name))
             )
         })?;
-        let mut json = serde_json::Map::new();
-        for (k, v) in context {
-            json.insert(k, v.to_json_value()?);
-        }
-        let context = json_to_minijinja(&serde_json::Value::Object(json));
-        Ok(console.0.render(slot, context))
+        Ok(console.0.render(slot, kwargs_context(context)?))
     }
+}
+
+/// A slot's template context from Starlark kwargs.
+fn kwargs_context(context: SmallMap<String, Value<'_>>) -> anyhow::Result<minijinja::Value> {
+    let mut json = serde_json::Map::new();
+    for (k, v) in context {
+        json.insert(k, v.to_json_value()?);
+    }
+    Ok(json_to_minijinja(&serde_json::Value::Object(json)))
 }
 
 fn downcast(this: Value<'_>) -> anyhow::Result<&Console> {
@@ -619,7 +632,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
             ),
             (
                 r#"templates = {"lint": {"verdict": "v", "header": "h"}, "verdict": "V", "check": {"progress": "x"}}"#,
-                "Console templates takes slot keys only (banner, header, phase, progress, verdict, section, tip); \
+                "Console templates takes slot keys only (banner, header, phase, progress, verdict, outcome, section, tip); \
                  a block keyed by a task goes in `task_templates`, keyed by task. For this config:\n    \
                  templates = {\"verdict\": ...}\n    task_templates = {\n        \
                  \"check\": {\"progress\": ...},\n        \"lint\": {\"header\": ..., \"verdict\": ...},\n    }",
@@ -725,10 +738,14 @@ task_templates = {"check": {"progress": "mine"}}"#;
         assert!(
             surface(buildkite, "")
                 .unwrap()
-                .expand_last_group_on_failure()
+                .expand_last_phase_group_on_failure()
         );
-        assert!(!surface(github, "").unwrap().expand_last_group_on_failure());
-        let key = r#""expand_last_group_on_failure""#;
+        assert!(
+            !surface(github, "")
+                .unwrap()
+                .expand_last_phase_group_on_failure()
+        );
+        let key = r#""expand_last_phase_group_on_failure""#;
         for (host, value, want) in [
             (buildkite, r#""auto""#, true),
             (github, r#""auto""#, false),
@@ -737,11 +754,11 @@ task_templates = {"check": {"progress": "mine"}}"#;
             (github, "True", true),
         ] {
             let s = surface(host, &format!("{key}: {value}")).unwrap();
-            assert_eq!(s.expand_last_group_on_failure(), want, "{value}");
+            assert_eq!(s.expand_last_phase_group_on_failure(), want, "{value}");
         }
         let wrong = surface(github, &format!(r#"{key}: "yes""#)).unwrap_err();
         assert!(
-            wrong.contains(r#"expand_last_group_on_failure must be "auto", "true", "false""#),
+            wrong.contains(r#"expand_last_phase_group_on_failure must be "auto", "true", "false""#),
             "{wrong}"
         );
         for (code, want) in [

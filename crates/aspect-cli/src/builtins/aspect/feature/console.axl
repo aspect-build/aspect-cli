@@ -55,11 +55,16 @@ reports its result (`format`'s diff, `lint`'s findings, what `run` runs) sets
 `Phase.expanded`; `expand_groups` and `collapse_groups` override it by phase
 id, `collapse_groups` winning.
 
+What prints after the task's own code returns (its exit message, the
+post-task hooks' lines such as tips, a hard error, the verdict) follows every
+phase's group, in view: on Buildkite in an expanded group headed by the
+outcome (the `outcome` template), on GitHub Actions outside any group.
+
 On Buildkite each phase opens a log group, its heading and first update on
 the group's line: expanded (`+++`) where it shows expanded, else collapsed
-(`---`). The verdict opens expanded too, as the last, and a failed task (a
-hard error or a non-zero exit) re-expands the group it ends in
-(`expand_last_group_on_failure`, on by default here):
+(`---`). A failed task (a hard error or a non-zero exit) re-expands its last
+phase's group (`expand_last_phase_group_on_failure`, on by default here)
+before the outcome's opens:
 
     --- :aspect: Running format task
     --- Setup · Running setup
@@ -69,7 +74,9 @@ hard error or a non-zero exit) re-expands the group it ends in
     +++ Diff · Computing format diff
     3 files were modified:
     ^^^ +++
-    +++ ✗ Failed format task (exit 1) in 8.6s
+    +++ ✗ Failed
+
+    ✗ Failed format task (exit 1) in 8.6s
 
 `buildkite_groups = False` turns the groups off, for a log laid out as
 anywhere else.
@@ -79,12 +86,12 @@ log group, titled `<Title> · <first update>` as its Buildkite group is (the
 `phase` template does not change it), under every preset. GitHub shows every
 group collapsed and has no way to open one, so a phase that shows expanded
 opens none and prints in view. A Bazel task opens its Setup group before it
-resolves the bazelrc, so that folds into it. The last group ends as the task
-ends, before its exit message and verdict, so nothing the step runs next
-lands in it. A failure in a collapsed phase (a Setup health check, say) leaves
-its detail in that group, one click away; the exit message and verdict print
-after it. With `expand_last_group_on_failure = "true"`, a failed task leaves
-its last group open instead, with the exit message and verdict in it, and
+resolves the bazelrc, so that folds into it. The last phase's group ends as
+the task's own code returns, so what prints after it is in view and nothing
+the step runs next lands in it. A failure in a collapsed phase (a Setup health
+check, say) leaves its detail in that group, one click away. With
+`expand_last_phase_group_on_failure = "true"`, a failed task leaves its last
+phase's group open instead, with what prints after the task's code in it, and
 GitHub shows it expanded as the step fails; the task must then end its step,
 and its failure fail the step. In a `run:` script, a pipe without `pipefail`,
 `|| …`, `&& …` or `set +e` lets the step go on, and what it prints next lands
@@ -426,9 +433,9 @@ Console = feature(
                           "code, the task's own output and Bazel's console carry the result). 'compact', " +
                           "'agent' and 'silent' also hide detail lines; see `verbose`. On Buildkite, unless " +
                           "`buildkite_groups` is False, the " +
-                          "header, phase and verdict lines, and groups a task opens itself, " +
+                          "header, phase and outcome lines, and groups a task opens itself, " +
                           "start log groups, so they print under every preset; a phase that " +
-                          "shows expanded and the verdict open expanded (+++). On GitHub Actions with " +
+                          "shows expanded and the outcome open expanded (+++). On GitHub Actions with " +
                           "`github_groups`, the phases' log groups likewise print under every " +
                           "preset. " + TASK_PRESET_PRECEDENCE,
         ),
@@ -443,7 +450,9 @@ Console = feature(
                           "non-zero, whose `verb` reads `Cancelled`), `glyph`, `shortcode`, `verb`, `label`, `exit_code`, `exit`, " +
                           "`elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`, " +
                           "`plain_breakdown`, `timings`, `phases`; `timing` and the breakdowns follow " +
-                          "--task:timing-summary), \"section\" (`icon`, `title`), the title of " +
+                          "--task:timing-summary), \"outcome\" (the verdict's but its timing and " +
+                          "breakdowns), on Buildkite the heading of the group after the phases', " +
+                          "\"section\" (`icon`, `title`), the title of " +
                           "a Buildkite section a task opens itself, such as the Workflows runner " +
                           "metadata, and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
                           "`id_style`), a tip's first line, its body printed under it; a blank " +
@@ -501,7 +510,7 @@ Console = feature(
         "buildkite_groups": args.boolean(
             default = True,
             description = "Whether a task on Buildkite folds its log into groups, as it does by " +
-                          "default: the header, each phase, the verdict, and groups a task opens " +
+                          "default: the header, each phase, the outcome, and groups a task opens " +
                           "itself (the Workflows runner metadata and health check). False lays the " +
                           "log out as in a plain log, headings and all, and the templates' `buildkite` " +
                           "is false too. Applies while this feature is enabled (the default).",
@@ -533,18 +542,18 @@ Console = feature(
                           "several. Unlike `collapse_matches`, it " +
                           "names phases, not Bazel messages. Applies while this feature is enabled (the default).",
         ),
-        "expand_last_group_on_failure": args.string(
+        "expand_last_phase_group_on_failure": args.string(
             default = "auto",
             values = ["auto", "true", "false"],
             bare = "true",
             description = "Buildkite and GitHub Actions only: whether a failed task (a hard error " +
-                          "or a non-zero exit) shows the last log group it opened expanded. On Buildkite, " +
-                          "`^^^ +++` re-opens the group the task ended in; on GitHub Actions " +
-                          "(with `github_groups`) the last group is left unclosed, which GitHub " +
-                          "shows expanded as the step fails, so the task must end its step and " +
-                          "its failure fail the step: whatever the step runs next lands in the " +
-                          "group. 'auto' (default) is on for Buildkite and off for GitHub " +
-                          "Actions; 'true' (or a bare --console:expand-last-group-on-failure) " +
+                          "or a non-zero exit) shows the log group of the last phase it ran expanded. " +
+                          "On Buildkite, `^^^ +++` re-opens that group before the outcome's opens; " +
+                          "on GitHub Actions (with `github_groups`) it is left unclosed, which " +
+                          "GitHub shows expanded as the step fails, with what prints after the " +
+                          "task's code in it; the task must end its step and its failure fail " +
+                          "the step, as whatever the step runs next lands in the group. 'auto' (default) is on for Buildkite and off for GitHub " +
+                          "Actions; 'true' (or a bare --console:expand-last-phase-group-on-failure) " +
                           "and 'false' set both. With `collapse_groups` naming a Bazel phase, " +
                           "its output folds on a pass and shows on a failure. Applies while " +
                           "this feature is enabled (the default).",

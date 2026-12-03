@@ -20,7 +20,7 @@ use common::{aspect_cli, base_env};
 use std::process::{Command, Output};
 
 const TASKS: &str = r#"
-load("@aspect//private/lib/environment.axl", "buildkite_section", "debug", "detail", "info", "warn")
+load("@aspect//private/lib/environment.axl", "debug", "detail", "info", "log_section", "warn")
 load("@aspect//private/lib/lifecycle.axl", "Phase", "phases")
 
 def _impl(ctx):
@@ -59,7 +59,7 @@ grouped_check = task(
 strict_check = check.alias(defaults = {"flag": True}, summary = "Check, warning on a flag.")
 
 def _section(ctx):
-    buildkite_section(ctx, ":rocket:", "Runner metadata")
+    log_section(ctx, ":rocket:", "Runner metadata")
     return 0
 
 section = task(implementation = _section, summary = "Open a task-owned Buildkite section.")
@@ -69,12 +69,12 @@ def _conclude(ctx):
 
 def _groups(ctx):
     if ctx.args.hook_group:
-        ctx.hooks.post_task(lambda c, _o: c.console.open_github_group("Late"))
+        ctx.hooks.post_task(lambda c, _o: c.console.open_group("phase", title = "Late"))
     ph = phases.new(ctx, {})
     ph.open_setup_group()
     info(ctx.std, "before setup")
     if ctx.args.end_early:
-        ctx.console.end_github_group()
+        ctx.console.open_group("phase", folded = False, title = "Between")
     ph.update("running", "Running setup", phase = Phase(name = "setup", display_name = "Prepare" if ctx.args.prepare else ""))
     ph.update("running", "bazel progress", phase = Phase(name = "bazel", expanded = True))
     ph.update(
@@ -404,13 +404,14 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
     );
 }
 
-/// A failed task (a hard error or a non-zero exit) shows the last group it
-/// opened expanded where `expand_last_group_on_failure` asks, by default on
-/// Buildkite only: `^^^ +++` re-opens a collapsed Buildkite section, and
-/// GitHub Actions' last group is left unclosed, which GitHub shows expanded as
-/// the step fails, with the exit message and verdict in it. A flagged or
-/// passing task ends its group as ever, and so does a group a post-task hook
-/// opens after the kept one, so nothing the step runs next lands in it.
+/// A failed task (a hard error or a non-zero exit) shows its last phase's
+/// group expanded where `expand_last_phase_group_on_failure` asks, by default
+/// on Buildkite only: `^^^ +++` re-opens a collapsed Buildkite section before
+/// the outcome's opens, and GitHub Actions' last group is left unclosed, which
+/// GitHub shows expanded as the step fails, with what prints after the task's
+/// code in it (no post-task hook opens a group of its own). A flagged or
+/// passing task ends its group as ever, so nothing the step runs next lands in
+/// it.
 #[test]
 fn a_failed_task_expands_its_last_group_where_asked() {
     let collapse = "--console:collapse-group=wrap";
@@ -431,6 +432,10 @@ fn a_failed_task_expands_its_last_group_where_asked() {
     let marked = |err: &str| err.lines().any(|l| l == "^^^ +++");
     let err = buildkite(&["--code", "3"]);
     assert!(reopened(&err), "on by default on Buildkite: {err}");
+    assert!(
+        err.contains("\n^^^ +++\n+++ ✗ Failed\n"),
+        "the outcome's section opens after the marker: {err}"
+    );
     let err = buildkite(&["--boom"]);
     assert!(reopened(&err), "a hard error is a failure too: {err}");
     let marker = err.find("^^^ +++").unwrap();
@@ -441,12 +446,15 @@ fn a_failed_task_expands_its_last_group_where_asked() {
     let err = buildkite(&[
         "--code",
         "3",
-        "--console:expand-last-group-on-failure=false",
+        "--console:expand-last-phase-group-on-failure=false",
     ]);
     assert!(!marked(&err), "{err}");
     let err = buildkite(&["--flag"]);
     assert!(!marked(&err), "a flagged task did not fail: {err}");
-    assert!(!marked(&buildkite(&[])));
+    assert!(err.contains("\n+++ ✓ Flagged\n"), "{err}");
+    let err = buildkite(&[]);
+    assert!(!marked(&err));
+    assert!(err.contains("\n+++ ✓ Passed\n"), "{err}");
     let err = buildkite(&["--code", "3", "--console:buildkite-groups=false"]);
     assert!(
         !marked(&err) && !err.contains("--- "),
@@ -466,7 +474,7 @@ fn a_failed_task_expands_its_last_group_where_asked() {
         last.strip_prefix("::group::")
             .map(|t| t.split(" · ").next().unwrap().to_owned())
     };
-    let on = "--console:expand-last-group-on-failure";
+    let on = "--console:expand-last-phase-group-on-failure";
     assert_eq!(left_open(&["--code", "3", on]).as_deref(), Some("Wrap up"));
     assert_eq!(left_open(&["--boom", on]).as_deref(), Some("Wrap up"));
     assert_eq!(
@@ -486,9 +494,9 @@ fn a_failed_task_expands_its_last_group_where_asked() {
     );
     assert_eq!(left_open(&[on]), None);
     assert_eq!(
-        left_open(&["--hook-group", "--code", "3", on]),
-        None,
-        "a hook's group after the kept one ends"
+        left_open(&["--hook-group", "--code", "3", on]).as_deref(),
+        Some("Wrap up"),
+        "a post-task hook opens no group after the kept one"
     );
 }
 
@@ -641,18 +649,22 @@ fn the_setup_phase_reopens_an_early_group_something_ended() {
     );
 }
 
-/// A group a post-task hook opens ends before the verdict too.
+/// No group opens once the task's own code has returned: a post-task hook's
+/// lines print with the outcome, after every phase's group, on GitHub Actions
+/// and on Buildkite alike.
 #[test]
-fn a_group_a_post_task_hook_opens_ends_before_the_verdict() {
+fn a_post_task_hook_opens_no_group() {
     let args = ["groups", "--hook-group", "--console:github-groups"];
     let (code, lines) = github_groups(&args, &[("GITHUB_ACTIONS", "true")]);
     assert_eq!(code, 0);
-    let n = lines.len();
     assert_eq!(
-        lines[n - 3..],
-        ["::group::Late", "::endgroup::", "✓ Passed"],
+        lines.last().map(String::as_str),
+        Some("✓ Passed"),
         "{lines:?}"
     );
+    assert!(!lines.iter().any(|l| l.contains("Late")), "{lines:?}");
+    let err = without_colour(&stderr(&run("", &["groups", "--hook-group"], true)));
+    assert!(!err.contains("Late"), "{err}");
 }
 
 /// A task that exits while a group is open has its exit message printed
@@ -726,8 +738,8 @@ fn log_groups_turn_off_on_either_host() {
 }
 
 /// On Buildkite `full` opens a section per phase, titled by its heading and
-/// first update with no glyph; later updates are `▹` lines inside it, and the
-/// verdict opens the last section expanded.
+/// first update with no glyph; later updates are `▹` lines inside it. The
+/// outcome opens the last section expanded, the verdict line under it.
 #[test]
 fn full_on_buildkite_opens_a_section_per_phase() {
     let output = run("", &["check"], true);
@@ -744,13 +756,19 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     );
     assert_eq!(sections[1], "--- Work · phase progress", "{err}");
     assert_eq!(sections[2], "--- Finish · final progress", "{err}");
-    assert!(sections[3].starts_with("+++ ✓ Passed check"), "{err}");
+    assert_eq!(sections[3], "+++ ✓ Passed", "{err}");
+    let outcome = &err[err.find("+++ ✓ Passed").unwrap()..];
+    assert!(
+        outcome.contains("\n✓ Passed check-") && outcome.contains("· task conclusion"),
+        "the verdict line follows the outcome's heading: {err}"
+    );
     assert!(err.lines().any(|l| l == "▹ heartbeat progress"), "{err}");
     assert!(
         !err.contains("::group::"),
         "no GitHub Actions groups: {err}"
     );
-    let task = &err[err.find(sections[0]).expect("the task's section")..];
+    let task =
+        &err[err.find(sections[0]).expect("the task's section")..err.find(sections[3]).unwrap()];
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
 
@@ -1035,7 +1053,7 @@ fn a_misnamed_slot_is_refused() {
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{err}");
     assert!(
-        err.contains(r#"task_templates["check"]: "verdcit" is not a slot; did you mean "verdict"? Expected one of banner, header, phase, progress, verdict, section, tip"#),
+        err.contains(r#"task_templates["check"]: "verdcit" is not a slot; did you mean "verdict"? Expected one of banner, header, phase, progress, verdict, outcome, section, tip"#),
         "{err}"
     );
 }

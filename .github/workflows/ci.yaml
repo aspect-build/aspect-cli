@@ -317,7 +317,7 @@ jobs:
       # The Test phase folds on a pass and shows on a failure, as on Buildkite:
       # this command must end its step, and its failure fail the step.
       - name: Test Task
-        run: aspect test --task:name test-gha --console:github-groups --console:collapse-group=test --console:expand-last-group-on-failure
+        run: aspect test --task:name test-gha --console:github-groups --console:collapse-group=test --console:expand-last-phase-group-on-failure
   # Render each template preset with the freshly-built `aspect init` and build
   # the generated workspace. Catches CLI-side breakage of the init renderer
   # against the live template. `--template-ref=main` tests the current template

@@ -1,13 +1,13 @@
 """Tests for `lib/lifecycle.axl`.
 
-Buildkite phase-section expansion - `bk_phase_section_marker`, whether a
-phase's BK section header is expanded (`+++`) or collapsed (`---`), against a
-stub console whose `expand_groups` / `collapse_groups` stand in for the
-Console feature's:
+Log group folding - `phase_folded`, whether a phase's log group is folded
+(a `---` Buildkite section, a GitHub Actions group) or shown (`+++`, no
+group), against a stub console whose `expand_groups` / `collapse_groups`
+stand in for the Console feature's:
 
-  - `Phase.expanded = True` → `+++`, else `---`.
-  - An `expand_groups` entry → `+++`, matched on the phase id.
-  - A `collapse_groups` entry → `---`, over both of those.
+  - `Phase.expanded = True` → shown, else folded.
+  - An `expand_groups` entry → shown, matched on the phase id.
+  - A `collapse_groups` entry → folded, over both of those.
   - Either list matches a retry (`Phase.retry_of`) of the phase it names,
     and not a phase whose id merely looks like a retry's.
 
@@ -29,7 +29,7 @@ def _eq(label, got, want):
 def _test_marker(_ctx):
     def marker(phase, expand = [], collapse = []):
         stub = struct(console = struct(expand_groups = expand, collapse_groups = collapse))
-        return phases.bk_phase_section_marker(stub, phase)
+        return "---" if phases.phase_folded(stub, phase) else "+++"
 
     build = Phase(name = "build")
     test = Phase(name = "test")

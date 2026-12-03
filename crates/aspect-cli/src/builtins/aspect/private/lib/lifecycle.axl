@@ -29,11 +29,12 @@ Without a `kind`, surfaces skip template dispatch (they filter by kind),
 so the basic call is CLI-only on surfaces; the TaskUpdate still reaches
 every handler so non-template observers see it.
 
-On CI a phase boundary also folds the log: where Buildkite groups open
-(`ctx.console.buildkite_groups`) every phase opens one, expanded (`+++`)
-where it shows expanded (`Phase.expanded`), and on
-GitHub Actions, where the Console feature's `github_groups` asks, every phase
-that does not show expanded opens a group (see `feature/console.axl`).
+On CI a phase boundary also opens the phase's log group
+(`ctx.console.open_group`), folded unless the phase shows expanded
+(`Phase.expanded`): a `---` or `+++` section on Buildkite, and on GitHub
+Actions, where the Console feature's `github_groups` asks, a group for a
+folded phase (see `feature/console.axl`). What prints after `implementation`
+returns is in the runtime's outcome group, after every phase's.
 
 The closing verdict line (the console's `verdict` slot) is emitted
 automatically by the runtime after `implementation` returns.
@@ -776,58 +777,31 @@ def _phase_expanded(ctx, phase: Phase) -> bool:
         return False
     return phase.expanded or any([i in ctx.console.expand_groups for i in ids])
 
-def _bk_phase_section_marker(ctx, phase: Phase) -> str:
-    """`phase`'s Buildkite section marker: `+++` (expanded) where it shows
-    expanded (`_phase_expanded`), else `---` (collapsed)."""
-    return "+++" if _phase_expanded(ctx, phase) else "---"
+def _phase_folded(ctx, phase: Phase) -> bool:
+    """Whether `phase`'s log group is folded: it does not show expanded
+    (`_phase_expanded`)."""
+    return not _phase_expanded(ctx, phase)
 
-def _emit_bk_phase_section(ctx, phase, progress_styles):
-    """Emit a per-phase BK section header `<marker> <console phase slot>`
-    (1:1 AXL-phase → BK collapsible section). The slot's `text` mirrors the live
-    update off Buildkite (`progress_styles.stream`, falling back to `.body`).
-
-    `<marker>` is `+++` (expanded) where the phase shows expanded
-    (`_phase_expanded`), else `---` (collapsed). Note BK only auto-expands the last collapsed
-    `---` group when no group is explicitly expanded, so a `+++` here suppresses
-    that auto-expansion of a later section (e.g. the closing bookend).
-
-    Prints nothing without Buildkite sections (`ctx.console.buildkite_groups`).
-    Returns whether it printed the header."""
-    if not ctx.console.buildkite_groups:
-        return False
-    title = ctx.console.render(
+def _open_phase_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressStyles) -> bool:
+    """Open `phase`'s log group (`ctx.console.open_group`), folded unless it
+    shows expanded, titled by the console's `phase` slot with its first
+    update (`progress_styles.stream`, falling back to `.body`). One group per
+    phase: a `---`/`+++` section on Buildkite, a group on GitHub Actions for
+    a folded phase. Returns whether a title printed, which then carries that
+    update."""
+    return ctx.console.open_group(
         "phase",
+        folded = _phase_folded(ctx, phase),
         text = progress_styles.stream or progress_styles.body,
         **_phase_line_context(ctx, phase)
     )
-    print(_bk_phase_section_marker(ctx, phase) + " " + title)
-    return True
 
-def _github_group_title(phase: Phase, progress_styles: ProgressStyles) -> str:
-    """`<title> · <first update>`, the `full` layout's Buildkite section line."""
-    title = phase.display_name or _titlecase_phase(phase.name)
-    text = ansi.strip(progress_styles.stream or progress_styles.body)
-    return title + " · " + text if text else title
-
-def _open_setup_github_group(ctx: TaskContext) -> None:
+def _open_setup_group(ctx: TaskContext) -> None:
     """Open the Setup group before any phase, titled as `ph.setup` will be, so
     the `setup` phase continues it (the console keeps a group of the same
     title still open)."""
-    setup = Phase(name = _SETUP_PHASE)
-    if ctx.console.github_groups and ctx.task.current_phase() == None and not _phase_expanded(ctx, setup):
-        ctx.console.open_github_group(_github_group_title(setup, _SETUP_PROGRESS))
-
-def _open_github_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressStyles) -> bool:
-    """For a phase that does not show expanded open a group (or continue the
-    one of its title still open) and return True; for one that does, end the
-    open group so it prints in view, as Buildkite's `+++` section is."""
-    if not ctx.console.github_groups:
-        return False
-    if _phase_expanded(ctx, phase):
-        ctx.console.end_github_group()
-        return False
-    ctx.console.open_github_group(_github_group_title(phase, progress_styles))
-    return True
+    if ctx.task.current_phase() == None:
+        _open_phase_group(ctx, Phase(name = _SETUP_PHASE), _SETUP_PROGRESS)
 
 def _phase_line_context(ctx: TaskContext, phase: Phase) -> dict:
     """The `title`, `emoji`, `highlight_style` and `highlight_reset` keys of a
@@ -922,10 +896,7 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
             display_name = phase.display_name,
         )
         if phase.name != prev_phase:
-            section_emitted = (
-                _emit_bk_phase_section(ctx, phase, progress_styles) or
-                _open_github_group(ctx, phase, progress_styles)
-            )
+            section_emitted = _open_phase_group(ctx, phase, progress_styles)
             phase_change = True
 
     # Without Buildkite sections a phase-tagged update is a `phase` line,
@@ -1156,10 +1127,10 @@ def _new(ctx, data):
       ph.reset(fresh)  — replace the held data IN PLACE (clear + refill) so
                          `ph.data` stays the same object; used between Bazel
                          retries where each attempt re-inits `data`.
-      ph.open_setup_group() - on GitHub Actions, open the Setup log group now,
-                         before any phase, for output that comes before the
-                         `setup` phase update (a Bazel task's bazelrc);
-                         nothing once a phase has begun or elsewhere.
+      ph.open_setup_group() - open the Setup log group now, before any
+                         phase, for output that comes before the `setup`
+                         phase update (a Bazel task's bazelrc); nothing once
+                         a phase has begun.
     """
 
     surface = _new_surface()
@@ -1239,7 +1210,7 @@ def _new(ctx, data):
         _data.update(fresh)
 
     def open_setup_group() -> None:
-        _open_setup_github_group(ctx)
+        _open_setup_group(ctx)
 
     _data = data
     return struct(
@@ -1257,11 +1228,11 @@ def _new(ctx, data):
 # The task-facing lifecycle surface. `phases.new(ctx, data)` returns the handle
 # above; tasks import only `phases` and construct records off it
 # (`phases.Phase` / `.ProgressStyles` / `.Update` / `.ReproFixCommand`), so
-# `lifecycle.axl` is a single import at the use site. `bk_phase_section_marker`
-# stays a free function (a ctx/phase utility, not bound to a task's data).
+# `lifecycle.axl` is a single import at the use site. `phase_folded` stays a
+# free function (a ctx/phase utility, not bound to a task's data).
 phases = namespace(
     new = _new,
-    bk_phase_section_marker = _bk_phase_section_marker,
+    phase_folded = _phase_folded,
     retry_phase_name = _retry_phase_name,
     Phase = Phase,
     ProgressStyles = ProgressStyles,

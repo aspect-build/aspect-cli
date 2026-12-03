@@ -1,5 +1,4 @@
 use crate::engine::history::TaskStart as HistoryTaskStart;
-use crate::errln;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1099,45 +1098,77 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         eval.set_check_cancelled(Box::new(|| false));
         self.loader.env.signals.enter_unwind();
         // Whether the task failed on its own (a hard error or a non-zero
-        // exit) and the Console feature shows the last group it opened
-        // expanded ([`Console::expand_last_group_on_failure`]): `^^^ +++` on
-        // Buildkite, the group left open on GitHub Actions. A failure from
+        // exit) and the Console feature shows its last phase's group
+        // expanded ([`Console::expand_last_phase_group_on_failure`]). A failure from
         // unclaimed flags, judged below, belongs to no phase.
-        let expand_last = console.expand_last_group_on_failure()
+        let expand_last = console.expand_last_phase_group_on_failure()
             && (matches!(ending, Ending::Failed(_))
                 || matches!(outcome.exit_code, Some(code) if code != 0));
-        // The last GitHub Actions log group ends before anything else prints
-        // (the exit message, the post-task hooks', the verdict or error), so
-        // nothing the step runs next lands in it; or, to expand it, stays open
-        // to the step's end, which GitHub shows expanded as the step fails.
-        let kept_group = if expand_last && console.github_groups() {
-            console.github_group_title()
+        // The outcome is settled here: unclaimed flags are the last thing that
+        // can change it, as post-task hooks and defers cannot. A task that
+        // declared a passthrough bucket promised to act on what the CLI routed
+        // into it, so unclaimed flags fail an otherwise-successful run; one
+        // that failed on its own keeps its code, the flags only warned about.
+        // An early exit is treated like the return it stands in for.
+        let unclaimed = if matches!(ending, Ending::Failed(_)) {
+            Vec::new()
         } else {
-            None
+            passthrough::unclaimed(&passthrough::bucket_names(task), task_args_val)
         };
-        if kept_group.is_none() {
-            console.end_github_group();
+        let own_exit_code = outcome.exit_code;
+        let failed_on_its_own = matches!(own_exit_code, Some(code) if code != 0);
+        if !unclaimed.is_empty() && !failed_on_its_own {
+            outcome.exit_code = Some(passthrough::EXIT_UNCLAIMED);
         }
+        let cancelled = outcome.cancelled(root_cancelled);
+        let label = task_label(&task_group, &task_kind, &task_name, task_name_meaningful);
+        let verdict = Verdict::pick(
+            outcome.exit_code,
+            outcome.flagged,
+            cancelled,
+            &success_style,
+            &warning_style,
+            &error_style,
+        );
+        let exit_suffix = match outcome.exit_code {
+            Some(code) if code != 0 => format!(" (exit {})", code),
+            _ => String::new(),
+        };
+        // Everything from here prints in the outcome's log group, after the
+        // phases': a `+++ ✓ Passed` section on Buildkite, in view on GitHub
+        // Actions; or, to expand a failed task's last group, in that group.
+        console.open_outcome_group(
+            expand_last,
+            minijinja::context! {
+                verdict => verdict.name,
+                cancelled => cancelled,
+                glyph => verdict.glyph,
+                shortcode => verdict.bk_shortcode,
+                verb => verdict.verb,
+                highlight_style => verdict.color,
+                highlight_reset => reset,
+                label => &label,
+                exit_code => outcome.exit_code.unwrap_or(0),
+                exit => &exit_suffix,
+                conclusion => &outcome.text,
+            },
+        );
         // A hard error prints itself, traceback and all, once it propagates
         // below; an exit or return is reported here like a conclusion.
         if !matches!(ending, Ending::Failed(_)) {
+            // At the severity of the code the task ended on: its message is
+            // no error for flags it left unclaimed, reported after it.
+            let settled = std::mem::replace(&mut outcome.exit_code, own_exit_code);
             outcome.report_message();
+            outcome.exit_code = settled;
             if let Ending::Exited(e) = &ending {
                 TaskExit::debug_traceback(e);
             }
-            outcome.exit_code =
-                apply_unclaimed_flags(task, &task_kind, task_args_val, outcome.exit_code);
+            report_unclaimed_flags(&task_kind, &unclaimed, failed_on_its_own);
         }
-        let cancelled = outcome.cancelled(root_cancelled);
         let conclusion = heap.alloc(outcome.to_conclusion(root_cancelled));
         hooks.run_post(context, conclusion, &mut eval);
         run_deferred(context, &mut eval);
-        // And again, for a group a post-task hook or defer opened. GitHub's
-        // groups do not nest, so one opened after the kept group ended it:
-        // what may stay open is the kept group itself, or nothing.
-        if console.github_group_title() != kept_group {
-            console.end_github_group();
-        }
 
         // How long the task ran, for its record and its closing line alike:
         // to here, its post-task hooks and defers in, but for the time a
@@ -1156,11 +1187,6 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             )
         };
         if let Ending::Failed(e) = ending {
-            // The error prints once it propagates: re-open the Buildkite
-            // section the task failed in first, so it prints in view.
-            if expand_last && console.buildkite_groups() {
-                errln!("^^^ +++");
-            }
             let error = e.to_string();
             self.loader.env.history.end_task(
                 elapsed,
@@ -1180,7 +1206,6 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         );
         let Outcome {
             exit_code,
-            flagged,
             text: conclusion,
             ..
         } = outcome;
@@ -1193,19 +1218,6 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         }
 
         let failed = matches!(exit_code, Some(code) if code != 0);
-        let exit_suffix = match exit_code {
-            Some(code) if code != 0 => format!(" (exit {})", code),
-            _ => String::new(),
-        };
-        let label = task_label(&task_group, &task_kind, &task_name, task_name_meaningful);
-        let verdict = Verdict::pick(
-            exit_code,
-            flagged,
-            cancelled,
-            &success_style,
-            &warning_style,
-            &error_style,
-        );
         let plain_breakdown = render_phase_breakdown(&phases, timing, failed, false);
         let context = minijinja::context! {
             verdict => verdict.name,
@@ -1227,23 +1239,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             plain_breakdown => plain_breakdown,
             phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
         };
-        // On Buildkite the verdict opens expanded (`+++`) whatever the
-        // outcome: an explicit expansion (`^^^ +++`, or a Bazel phase's `+++`)
-        // defeats BK's rule of auto-expanding the last collapsed section when
-        // nothing is expanded, so a `---` verdict could stay shut.
-        if console.buildkite_groups() {
-            if expand_last {
-                // Re-open the section still open, the last phase the task
-                // emitted and so the one it failed in: `^^^ +++` expands the
-                // current section whatever its `---` header declared. A phase
-                // cannot know it will fail when its header prints, so this is
-                // where the verdict is known and that section still current.
-                errln!("^^^ +++");
-            }
-            console.emit_section("+++", Slot::Verdict, context);
-        } else {
-            console.emit(Slot::Verdict, context);
-        }
+        console.emit(Slot::Verdict, context);
 
         Ok(exit_code)
     }
@@ -1268,34 +1264,22 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     }
 }
 
-/// The exit code once the passthrough-flag check has had its say. A task that
-/// declared a bucket promised to act on what the CLI routed into it, so
-/// unclaimed flags fail an otherwise-successful run; a task that failed on its
-/// own has the more informative story and keeps its code, with the flags only
-/// warned about. An early exit is treated like the return it stands in for.
-fn apply_unclaimed_flags<'v>(
-    task: &dyn TaskLike<'v>,
+/// Report the flags a task left unclaimed in its `args.passthrough()`
+/// buckets: an error that fails a task that passed (its exit code is then
+/// [`passthrough::EXIT_UNCLAIMED`]), a warning beside the failure of one that
+/// failed on its own.
+fn report_unclaimed_flags(
     task_kind: &str,
-    task_args_val: Value<'v>,
-    exit_code: Option<u8>,
-) -> Option<u8> {
-    let unclaimed = passthrough::unclaimed(&passthrough::bucket_names(task), task_args_val);
-    if unclaimed.is_empty() {
-        return exit_code;
-    }
-    let failed_on_its_own = matches!(exit_code, Some(code) if code != 0);
-    for (bucket, flags) in &unclaimed {
+    unclaimed: &[(String, Vec<String>)],
+    failed_on_its_own: bool,
+) {
+    for (bucket, flags) in unclaimed {
         let message = passthrough::message(task_kind, "return", bucket, flags);
         if failed_on_its_own {
             diag::warn(&message);
         } else {
             diag::error(&message);
         }
-    }
-    if failed_on_its_own {
-        exit_code
-    } else {
-        Some(passthrough::EXIT_UNCLAIMED)
     }
 }
 
