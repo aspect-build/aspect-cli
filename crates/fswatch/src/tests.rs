@@ -306,9 +306,10 @@ fn a_change_made_right_after_subscribing_is_reported() {
         fs::create_dir(root.join("a")).unwrap();
         let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
         fs::write(root.join("a/f.txt"), "x").unwrap();
+        let notice = sub.notice();
         assert!(
             reports(&mut sub, &root, &root.join("a/f.txt"), DELIVERY_TIMEOUT),
-            "round {round}: the change made right after subscribing was never reported"
+            "round {round}: the change made right after subscribing was never reported; notice: {notice:?}"
         );
     }
 }
@@ -323,6 +324,7 @@ fn a_new_top_level_directory_loses_no_change_elsewhere() {
     let root = dir.path().canonicalize().unwrap();
     fs::create_dir(root.join("a")).unwrap();
     let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
+    let notice = sub.notice();
     for round in 0..30 {
         fs::create_dir(root.join(format!("new{round}"))).unwrap();
         // Let the directory's creation reach the subscription before the change.
@@ -331,7 +333,7 @@ fn a_new_top_level_directory_loses_no_change_elsewhere() {
         fs::write(&changed, "x").unwrap();
         assert!(
             reports(&mut sub, &root, &changed, DELIVERY_TIMEOUT),
-            "round {round}: the change next to a new directory was never reported"
+            "round {round}: the change next to a new directory was never reported; notice: {notice:?}"
         );
     }
 }

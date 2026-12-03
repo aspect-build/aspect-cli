@@ -1089,8 +1089,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     /// takes a round trip through FSEvents, so `watch` and `drain()` can each
     /// block up to about 3 s (about 6 s for a `drain()` that remakes its
     /// sentinel directory); when it does not complete, the watch goes on
-    /// unconfirmed and `notice()` returns a message for the user once, None
-    /// otherwise.
+    /// unconfirmed and the next `notice()` returns a message for the user,
+    /// once. Check `notice()` after `watch` and again later, as a `drain()`
+    /// it cannot confirm leaves one too; it is None otherwise.
     fn watch<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] root: String,

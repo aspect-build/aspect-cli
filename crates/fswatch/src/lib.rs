@@ -77,15 +77,19 @@ pub trait Subscription: Send {
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
     /// build): every change made before the call, including those the
-    /// backend delivers later, and none made after it returns. A backend
-    /// that cannot confirm its delivery (see [`Subscription::notice`]) may
-    /// still report a change made before the call that arrives after it
-    /// gives up waiting and before it hears back.
+    /// backend delivers later, and none made after it returns. That holds
+    /// where the backend confirms its delivery: inotify and watchman always,
+    /// FSEvents through its sentinel's probe. An FSEvents drain with no
+    /// sentinel, or whose probe does not come back in time, discards only
+    /// what has arrived, may still report a change made before the call
+    /// that arrives later, and leaves a notice ([`Subscription::notice`]).
     fn drain(&mut self);
 
-    /// What the user should know about the watch, once: that the backend
-    /// could not confirm it is live, so a change made right after
-    /// [`watch`] returned may be reported late or missed. None otherwise.
+    /// What the user should know about the watch, each time something new
+    /// arises, once: that the backend could not confirm it is live when
+    /// subscribing, so a change made right after [`watch`] returned may be
+    /// reported late or missed, or that it could not confirm a later
+    /// [`Subscription::drain`]. None otherwise.
     fn notice(&mut self) -> Option<String> {
         None
     }
@@ -107,7 +111,7 @@ pub enum Backend {
 }
 
 /// Start watching. The returned [`Subscription`] owns the backend resources
-/// and reports every change made after this returns, unless
+/// and reports every change made after this returns, unless its first
 /// [`Subscription::notice`] says the backend could not confirm it is live.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {

@@ -67,25 +67,30 @@ fn subscribe_with(
         fsevents,
         sentinel.as_ref(),
     )?;
-    if let Some(s) = &sentinel
-        && let Err(e) = watcher.watch(&s.dir(), RecursiveMode::NonRecursive)
-    {
-        notice = Some(unconfirmed(&format!(
-            "cannot watch the sentinel directory: {e}"
-        )));
-        sentinel = None;
+    if fsevents {
+        // One start of the stream for both paths: each start may miss what
+        // happens while fseventsd registers it.
+        let mut paths = watcher.paths_mut();
+        paths
+            .add(&config.root, RecursiveMode::Recursive)
+            .map_err(|e| WatchError::Backend(e.to_string()))?;
+        if let Some(s) = &sentinel
+            && let Err(e) = paths.add(&s.dir(), RecursiveMode::NonRecursive)
+        {
+            notice = Some(unconfirmed(&format!(
+                "cannot watch the sentinel directory: {e}"
+            )));
+            sentinel = None;
+        }
+        paths
+            .commit()
+            .map_err(|e| WatchError::Backend(e.to_string()))?;
     }
     if let Some(s) = &mut sentinel {
         // What arrives before the probe predates the subscription, such as
         // FSEvents replaying the creation of a just-made root.
-        match s.round_trip(&pending) {
-            Ok(true) => {}
-            Ok(false) => {
-                notice = Some(unconfirmed(&format!(
-                    "no probe came back within {PROBE_TIMEOUT:?}"
-                )))
-            }
-            Err(e) => notice = Some(unconfirmed(&format!("cannot write a probe: {e}"))),
+        if let Some(why) = round_trip_failure(s.round_trip(&pending), "watch") {
+            notice = Some(unconfirmed(&why));
         }
     }
     Ok(Box::new(NotifySubscription {
@@ -107,11 +112,25 @@ fn unconfirmed(why: &str) -> String {
     )
 }
 
-/// A watcher over `config.root` feeding `pending`: with `fsevents`, one
-/// recursive stream over the root, to which the caller adds the sentinel's
-/// directory (see the module docs); without, the per-directory watches of
-/// [`watch_root`]. The callback hands events under the sentinel's per-user
-/// directory to it and no one else.
+/// Why a probe's round trip for `what` (the watch, a drain) did not confirm
+/// it, or None when it did.
+fn round_trip_failure(result: io::Result<bool>, what: &str) -> Option<String> {
+    match result {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "FSEvents did not confirm the {what} within {}s",
+            PROBE_TIMEOUT.as_secs()
+        )),
+        Err(e) => Some(format!("cannot write a probe for the {what}: {e}")),
+    }
+}
+
+/// A watcher over `config.root` feeding `pending`: with `fsevents`, an
+/// FSEvents watcher with no path yet, to which the caller adds the root
+/// (recursively) and the sentinel's directory in one start (see the module
+/// docs); without, the per-directory watches of [`watch_root`]. The callback
+/// hands events under the sentinel's per-user directory to it and no one
+/// else.
 fn create_watcher(
     config: &WatchConfig,
     pending: &Arc<Mutex<Pending>>,
@@ -185,11 +204,7 @@ fn create_watcher(
         NotifyConfig::default().with_follow_symlinks(false),
     )
     .map_err(|e| WatchError::Backend(e.to_string()))?;
-    if fsevents {
-        watcher
-            .watch(&config.root, RecursiveMode::Recursive)
-            .map_err(|e| WatchError::Backend(e.to_string()))?;
-    } else {
+    if !fsevents {
         watch_root(&mut watcher, &config.root, &config.ignore_prefixes)?;
     }
     Ok(watcher)
@@ -359,26 +374,36 @@ impl Subscription for NotifySubscription {
         if self.fsevents {
             // A probe's round trip clears at the probe, keeping the stream.
             // A sentinel directory that is gone (a cleaned temporary
-            // directory) is made again and added to the stream first.
+            // directory) is made again and swapped into the stream, in one
+            // restart, then tried again. A drain it cannot confirm leaves a
+            // notice for the next `notice()`.
             let Some(sentinel) = &mut self.sentinel else {
                 self.pending.lock().unwrap().clear();
                 return;
             };
-            match sentinel.round_trip(&self.pending) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let old = sentinel.dir();
-                    let renewed = sentinel.renew().and_then(|dir| {
-                        let watcher = self.watcher.as_mut().expect("watcher is present");
-                        let _ = watcher.unwatch(&old);
-                        watcher
-                            .watch(&dir, RecursiveMode::NonRecursive)
-                            .map_err(io::Error::other)
-                    });
-                    if renewed.is_err() || !matches!(sentinel.round_trip(&self.pending), Ok(true)) {
-                        self.pending.lock().unwrap().clear();
-                    }
-                }
-                _ => {}
+            let mut result = sentinel.round_trip(&self.pending);
+            if result
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                let old = sentinel.dir();
+                result = sentinel.renew().and_then(|dir| {
+                    let watcher = self.watcher.as_mut().expect("watcher is present");
+                    let mut paths = watcher.paths_mut();
+                    let _ = paths.remove(&old);
+                    // Committed whatever adding gave: the stream is stopped
+                    // until it is.
+                    let added = paths.add(&dir, RecursiveMode::NonRecursive);
+                    let committed = paths.commit();
+                    added.and(committed).map_err(io::Error::other)?;
+                    sentinel.round_trip(&self.pending)
+                });
+            }
+            if let Some(why) = round_trip_failure(result, "drain") {
+                // A round trip that failed cleared already; one that never
+                // ran (the sentinel could not be remade) clears here.
+                self.pending.lock().unwrap().clear();
+                self.notice = Some(unconfirmed(&why));
             }
             return;
         }
@@ -437,7 +462,44 @@ mod tests {
         assert!(take(rescan(Path::new("/r"))));
         assert!(take(rescan(Path::new("/r/src"))));
         assert!(take(
+            rescan(Path::new("/r/.git/objects")).add_path(PathBuf::from("/r/src"))
+        ));
+        assert!(take(
             Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
         ));
+    }
+
+    /// A watch whose sentinel cannot be made (a symbolic link planted where
+    /// its per-user directory goes) still subscribes, unconfirmed, and says
+    /// so in its first notice and not again. Without FSEvents there is no
+    /// sentinel and no notice.
+    #[cfg(unix)]
+    #[test]
+    fn a_watch_without_a_sentinel_says_so_once() {
+        let root = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        std::os::unix::fs::symlink(
+            elsewhere.path(),
+            base.path().join(format!("aspect-fswatch-{uid}")),
+        )
+        .unwrap();
+        let config = WatchConfig::new(root.path().canonicalize().unwrap());
+        let mut sub = subscribe_with(config, base.path()).unwrap();
+        let fsevents = <RecommendedWatcher as Watcher>::kind() == WatcherKind::Fsevent;
+        let notice = sub.notice();
+        if fsevents {
+            let notice = notice.expect("a notice");
+            assert!(notice.contains("has not confirmed"), "{notice}");
+            assert!(
+                notice.contains("cannot make a sentinel directory"),
+                "{notice}"
+            );
+        } else {
+            assert_eq!(notice, None);
+        }
+        assert_eq!(sub.notice(), None);
     }
 }

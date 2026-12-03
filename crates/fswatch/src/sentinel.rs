@@ -23,9 +23,12 @@ pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// a real directory of this user with no group or other permission bits, as
 /// `<pid>-<n>`, a name the process never uses twice, made with a plain
 /// `create_dir`, so no one else can plant an entry in the way. Removed on
-/// drop; making one removes those of processes that are gone. Removal
-/// ([`remove_sentinel_dir`]) unlinks only probe files and then the empty
-/// directory, so even a path redirected after the check loses nothing else.
+/// drop; making one removes those of processes that are gone. Should the
+/// path be redirected after the check (a temporary directory others may
+/// write to without the sticky bit), probes are written without following a
+/// symbolic link or truncating, and removal ([`remove_sentinel_dir`])
+/// unlinks only `probe-<n>` entries and then the empty directory, so the
+/// most a redirect can cost is probe files.
 pub(crate) struct Sentinel {
     /// The directory the per-user directory is in.
     base: PathBuf,
@@ -129,7 +132,7 @@ impl Sentinel {
                 break;
             }
             if written.is_none_or(|w| w.elapsed() > Duration::from_millis(200)) {
-                if let Err(e) = std::fs::write(&probe, "") {
+                if let Err(e) = write_probe(&probe) {
                     result = Err(e);
                     break;
                 }
@@ -172,9 +175,10 @@ fn remove_sentinel_dir(dir: &Path) {
 }
 
 /// The per-user directory `aspect-fswatch-<uid>` under `base`, made with
-/// mode 0700 if need be, as FSEvents spells it. Fails unless it is a real
-/// directory (not a symbolic link) owned by this user with no group or other
-/// permission bits.
+/// mode 0700 if need be, as FSEvents spells it. A real directory of this
+/// user that others may enter is set back to 0700. Fails unless it is a
+/// real directory (not a symbolic link) owned by this user with no group or
+/// other permission bits.
 #[cfg(unix)]
 fn per_user_dir(base: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -189,7 +193,12 @@ fn per_user_dir(base: &Path) -> io::Result<PathBuf> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    let m = std::fs::symlink_metadata(&dir)?;
+    let mut m = std::fs::symlink_metadata(&dir)?;
+    if m.file_type().is_dir() && m.uid() == uid && m.mode() & 0o077 != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        m = std::fs::symlink_metadata(&dir)?;
+    }
     if !m.file_type().is_dir() || m.uid() != uid || m.mode() & 0o077 != 0 {
         return Err(io::Error::other(format!(
             "{} is not a directory only this user may enter",
@@ -197,6 +206,20 @@ fn per_user_dir(base: &Path) -> io::Result<PathBuf> {
         )));
     }
     Ok(dir)
+}
+
+/// Writes a byte to probe `path`, creating it, without following a symbolic
+/// link there (it fails instead) or truncating what is there.
+fn write_probe(path: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)?.write_all(b"x")
 }
 
 /// Without Unix permissions there is no per-user directory to trust, so no
@@ -355,9 +378,11 @@ mod tests {
         assert_eq!(std::fs::read_dir(victim.path()).unwrap().count(), 1);
     }
 
+    /// A per-user directory of this user that others may enter is set back
+    /// to 0700 and used.
     #[cfg(unix)]
     #[test]
-    fn a_per_user_directory_others_may_enter_is_refused() {
+    fn a_per_user_directory_others_may_enter_is_made_private() {
         use std::os::unix::fs::PermissionsExt;
         let base = tempfile::tempdir().unwrap();
         // SAFETY: getuid has no preconditions and cannot fail.
@@ -365,7 +390,24 @@ mod tests {
         let dir = base.path().join(format!("aspect-fswatch-{uid}"));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(Sentinel::new_in(base.path()).is_err());
+        let s = Sentinel::new_in(base.path()).unwrap();
+        assert_eq!(fs_mode(&s.parent) & 0o777, 0o700);
+    }
+
+    /// A symbolic link planted at the next probe's path is not followed: the
+    /// round trip fails, and the file it points at is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_probe_symlink_is_not_followed() {
+        let base = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let target = victim.path().join("keep.txt");
+        std::fs::write(&target, "keep").unwrap();
+        let mut s = Sentinel::new_in(base.path()).unwrap();
+        std::os::unix::fs::symlink(&target, s.dir().join("probe-1")).unwrap();
+        let pending = Mutex::new(Pending::default());
+        assert!(s.round_trip(&pending).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     }
 
     /// Making a sentinel removes those of processes that are gone, and only

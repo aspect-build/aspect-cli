@@ -153,9 +153,10 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// What the user should know about the watch, once, or None: that the
-    /// watcher could not confirm it is running, so a change made right
-    /// after it started may be reported late or missed.
+    /// What the user should know about the watch, or None: each new notice
+    /// once, such as that the watcher could not confirm it is running, so a
+    /// change made right after it started may be reported late or missed, or
+    /// that it could not confirm a `drain()`.
     fn notice<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<String>> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         Ok(NoneOr::from_option(watch.inner.borrow_mut().notice()))
