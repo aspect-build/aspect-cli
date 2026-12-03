@@ -8,7 +8,9 @@
 //! finding, described by tier 2's mismatches.
 //!
 //! Steps are grouped by [`signature`]. The first steps of a signature
-//! (`--per-signature`) are confirmed by a second run and minimised
+//! (`--per-signature`) are confirmed by a second run, which must show the
+//! difference again with the reference's output unchanged (a reference whose
+//! output varies between runs is reported, not minimised), and minimised
 //! ([`super::minimize`]), held to the primary mismatch, the first of the
 //! step's sorted mismatches; the rest are counted. A minimised finding's key
 //! is the signature of its minimised input and the labels of the ops that
@@ -32,7 +34,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::minimize::{self, Changes};
 use super::mutations::{self, Op, Repo as GenRepo};
@@ -70,6 +72,12 @@ pub struct Options {
     pub trials: usize,
     pub out: PathBuf,
     pub record: bool,
+    /// Where to leave each minimised finding's trees, for triage.
+    pub keep: Option<PathBuf>,
+    /// Instead of a session, record the findings of this earlier session's
+    /// `findings.json` (those of `step`, if given) on the selected
+    /// repositories.
+    pub record_from: Option<PathBuf>,
 }
 
 /// One repository as a session uses it.
@@ -94,7 +102,7 @@ struct Outcome {
 }
 
 /// A minimised finding, as `findings.json` records it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
     pub repo: String,
     pub step: u64,
@@ -122,12 +130,12 @@ pub struct Finding {
     /// The tier-3 case recorded for it, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded: Option<String>,
-    #[serde(skip)]
+    #[serde(skip, default)]
     changes: Changes,
 }
 
 /// Steps that found one signature.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Group {
     pub steps: usize,
     /// Whether every finding minimised from these steps is known.
@@ -135,11 +143,11 @@ pub struct Group {
     pub first: String,
     pub repos: BTreeSet<String>,
     pub ops: BTreeMap<String, usize>,
-    #[serde(skip)]
+    #[serde(skip, default)]
     claimed: usize,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Report {
     seed: u64,
     steps: u64,
@@ -236,6 +244,9 @@ pub fn command(
             kinds: generated,
             hand_written,
         });
+    }
+    if let Some(path) = &opts.record_from {
+        return record_from(parity_dir, repos, opts, &targets, path);
     }
     println!(
         "fuzz: seed {}, {} repositories, ready in {:.1}s",
@@ -398,19 +409,20 @@ impl Session<'_> {
         }
         let primary = outcome.mismatches[0].clone();
         let shows = |o: &Outcome| o.mismatches.iter().any(|m| same(m, &primary));
-        match self.evaluate(t, &changes) {
-            Ok(again) if shows(&again) => {}
-            other => {
-                let mut r = self.report.lock().expect("report");
-                if r.error_samples.len() < 20 {
-                    let why = match other {
-                        Ok(_) => "did not reproduce".to_string(),
-                        Err(e) => format!("{e:#}"),
-                    };
-                    r.error_samples.push(format!("{replay}: {why}"));
-                }
-                return;
+        let why = match self.evaluate(t, &changes) {
+            Ok(again) if again.want != outcome.want || again.want_exit != outcome.want_exit => {
+                Some("the reference's output differs between two runs".to_string())
             }
+            Ok(again) if shows(&again) => None,
+            Ok(_) => Some("did not reproduce".to_string()),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(why) = why {
+            let mut r = self.report.lock().expect("report");
+            if r.error_samples.len() < 20 {
+                r.error_samples.push(format!("{replay}: {why}"));
+            }
+            return;
         }
         let m = minimize::minimise(&t.src, &ops, self.opts.trials, &mut |c| {
             self.evaluate(t, c).is_ok_and(|o| shows(&o))
@@ -437,9 +449,43 @@ impl Session<'_> {
             recorded: None,
             changes: m.changes,
         };
+        if let Some(keep) = &self.opts.keep {
+            let dest = keep.join(format!("{}-s{}-{step}", t.repo.id, self.opts.seed));
+            if let Err(e) = self.keep(t, &finding, &dest) {
+                eprintln!("keeping {}: {e:#}", dest.display());
+            }
+        }
         let mut r = self.report.lock().expect("report");
         let known = self.known.contains(&finding.signature);
         r.findings.push(Finding { known, ..finding });
+    }
+
+    /// Leaves a finding's minimised input under `dest`: `input/` as mutated,
+    /// `reference/` and `engine/` as each engine left it, each with the
+    /// engine's `stdout.txt`, `stderr.txt` and `exit_code.txt` beside it, and
+    /// `input.patch` and `diff.patch`.
+    fn keep(&self, t: &Target, f: &Finding, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            fs::remove_dir_all(dest)?;
+        }
+        for (name, engine) in [
+            ("input", None),
+            ("reference", Some(self.reference)),
+            ("engine", Some(self.engine)),
+        ] {
+            let base = dest.join(name);
+            fs::create_dir_all(&base)?;
+            let root = case::materialize_in(&t.tree, &f.changes, &base)?;
+            if let Some(engine) = engine {
+                let out = case::run_engine(engine, &t.rc, &root);
+                fs::write(base.join("stdout.txt"), &out.stdout)?;
+                fs::write(base.join("stderr.txt"), &out.stderr)?;
+                fs::write(base.join("exit_code.txt"), format!("{}\n", out.exit_code))?;
+            }
+        }
+        fs::write(dest.join("input.patch"), &f.input)?;
+        fs::write(dest.join("diff.patch"), &f.diff)?;
+        Ok(())
     }
 
     /// Runs both engines on the checkout with `changes`.
@@ -509,6 +555,51 @@ fn input_files(src: &Source, changes: &Changes) -> (Files, Files) {
 fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Records the findings of an earlier session's `findings.json` on `targets`'
+/// repositories, those of `opts.step` if given, as [`record`] does: so a
+/// finding Orion no longer shows can still become a case.
+fn record_from(
+    parity_dir: &Path,
+    repos: &Repos,
+    opts: &Options,
+    targets: &[Target],
+    path: &Path,
+) -> Result<ExitCode> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let report: Report =
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let mut findings = Vec::new();
+    for mut f in report.findings {
+        let Some(t) = targets.iter().find(|t| t.repo.id == f.repo) else {
+            continue;
+        };
+        if opts.step.is_some_and(|s| s != f.step) {
+            continue;
+        }
+        f.changes = t.tree.apply_input(f.input.as_bytes())?;
+        f.known = false;
+        findings.push(f);
+    }
+    if findings.is_empty() {
+        bail!("{} has no finding on the selection", path.display());
+    }
+    let opts = Options {
+        seed: report.seed,
+        ..opts.clone()
+    };
+    record(parity_dir, repos, &opts, targets, &mut findings)?;
+    for f in &findings {
+        match &f.recorded {
+            Some(id) => println!("{}-s{}-{}: recorded as {id}", f.repo, report.seed, f.step),
+            None => println!(
+                "{}-s{}-{}: not recorded: a recorded case has its key",
+                f.repo, report.seed, f.step
+            ),
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Records each minimised finding whose signature no recorded case has (one

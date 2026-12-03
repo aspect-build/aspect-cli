@@ -35,6 +35,8 @@
 //! - `orion/parity/tier3/<repo>/<name>.patch`: recorded inputs.
 //! - `<out>/findings.json` (`target/orion-parity/fuzz/` by default): the last
 //!   session's signatures, minimised findings and errors.
+//! - With `--keep DIR`, `DIR/<repo>-s<seed>-<step>/`: a minimised finding's
+//!   input tree and each engine's output tree and messages.
 
 pub mod fuzz;
 pub mod minimize;
@@ -89,6 +91,15 @@ pub struct FuzzArgs {
     /// settle it and record its result in tier2/scoreboard.json.
     #[arg(long)]
     record: bool,
+    /// Leave each minimised finding's input tree and both engines' output
+    /// trees under this directory, for triage.
+    #[arg(long)]
+    keep: Option<PathBuf>,
+    /// Instead of fuzzing, record the findings of an earlier session's
+    /// findings.json on the selected repositories (with --step, that step's
+    /// only), as --record does: for a finding Orion no longer shows.
+    #[arg(long)]
+    record_from: Option<PathBuf>,
 }
 
 /// Parses `90s`, `20m`, `2h` or a number of seconds.
@@ -129,6 +140,8 @@ pub fn dispatch(parity_dir: &Path, target_dir: &Path, args: FuzzArgs) -> Result<
             trials: args.trials,
             out: args.out.unwrap_or_else(|| target_dir.join("fuzz")),
             record: args.record,
+            keep: args.keep,
+            record_from: args.record_from,
         },
     )
 }
