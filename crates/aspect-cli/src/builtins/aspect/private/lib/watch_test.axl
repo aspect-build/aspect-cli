@@ -3,7 +3,7 @@ discovery."""
 
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("./changedetector.axl", "changedetector")
-load("./watch.axl", "ExternalChange", "RepositoryName", "WatchChanges", "watch")
+load("./watch.axl", "ExternalChange", "LocalRepository", "RepositoryName", "WatchChanges", "watch")
 
 def _eq(label, got, want):
     if got != want:
@@ -240,7 +240,8 @@ def _test_no_external_directory_is_no_repositories(ctx):
 def _fake_watches(fail_on = None):
     """A stand-in for `fs.watch` that records each watch it starts, as
     `{directory: struct(ignore, queue)}`, and fails for `fail_on`. A watch
-    on a directory added to `broken` fails when popped."""
+    on a directory added to `broken` fails its next pop, losing what it
+    held, as notify's watcher does when it cannot watch a new directory."""
     started = {}
     broken = {}
 
@@ -252,6 +253,8 @@ def _fake_watches(fail_on = None):
 
         def try_pop():
             if directory in broken:
+                broken.pop(directory)
+                queue.clear()
                 fail("watch on %s failed" % directory)
             return queue.pop(0) if queue else None
 
@@ -275,11 +278,13 @@ def _test_local_repository_watch_wiring(ctx):
         reported.append,
     )
     repositories.update(tmp + "/output_base", [tmp + "/user_root"])
-    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
 
     # The workspace watch covers the workspace and `nested`; the vendor
     # directory's repositories share one watch; `outside` could not start,
-    # so `outside/inner`, which its watch would cover, has its own.
+    # so `outside/inner`, which its watch would cover, has its own from the
+    # same update.
+    _eq("watched", sorted(started.keys()), [tmp + "/outside/inner", tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
     _eq("watched", sorted(started.keys()), [tmp + "/outside/inner", tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
     _eq("one report for the watch that failed", [m for m in reported if "cannot watch" in m and tmp + "/outside" in m], reported)
     _eq("reported once", len(reported), 1)
@@ -307,7 +312,8 @@ def _test_local_repository_watch_wiring(ctx):
         # report them were the vendor directory in the workspace.
         tmp + "/vendor/@v1+.marker",
     ]))
-    _eq("no rescan", got.rescan, False)
+    _eq("a watch that could not start asks for a rescan", got.rescan, True)
+    _eq("once", repositories.pop([]).rescan, False)
 
     # A listing that fails is reported once, until one succeeds.
     _sh(ctx, tmp, ["chmod", "000", "output_base/external"])
@@ -325,7 +331,17 @@ def _test_a_session_watches_and_names_every_local_repository(ctx):
     ws = tmp + "/parent/ws"
     started, watch_directory, broken = _fake_watches()
     reported = []
-    session = watch.session(ctx.std.fs, ws, [ws + "/ignored"], [], watch_directory, reported.append, local_repositories = True)
+    batches = []
+    session = watch.session(
+        ctx.std.fs,
+        ws,
+        [ws + "/ignored"],
+        [],
+        watch_directory,
+        reported.append,
+        local_repositories = True,
+        on_batch = lambda: batches.append(True),
+    )
     session.update_repositories(tmp + "/output_base", [tmp + "/user_root", tmp + "/disk_cache"])
 
     # `outside/inner` is left to the watch on `outside`; `ignored` is ignored
@@ -354,14 +370,42 @@ def _test_a_session_watches_and_names_every_local_repository(ctx):
     _eq("a repository watch's rescan", got.rescan, True)
     _eq("nothing more", session.try_pop(), None)
 
-    # A watch that fails is reported once and dropped.
-    broken[tmp + "/outside"] = True
-    started[tmp + "/outside"].queue.append(_batch("inner/y.txt"))
-    _eq("nothing from the failed watch", session.try_pop(), None)
-    _eq("nothing more after it", session.try_pop(), None)
-    _remove_fixture(ctx, tmp)
-    _eq("reported once", reported, [m for m in reported if "stopped watching" in m and tmp + "/outside" in m])
+    # A pop that fails loses its changes: a rescan, reported once, and the
+    # watch goes on.
+    for _ in range(2):
+        broken[tmp + "/outside"] = True
+        started[tmp + "/outside"].queue.append(_batch("inner/y.txt"))
+        got = session.try_pop()
+        _eq("lost changes ask for a rescan", (got.rescan, got.external_changes), (True, []))
+    started[tmp + "/outside"].queue.append(_batch("inner/z.txt"))
+    _eq("the watch goes on", sorted([c.path for c in session.try_pop().external_changes]), [
+        "external/also_outside+/inner/z.txt",
+        "external/inner+/z.txt",
+        "external/outside+/inner/z.txt",
+    ])
+    _eq("reported once", reported, [m for m in reported if "lost changes" in m and tmp + "/outside" in m])
     _eq("one report", len(reported), 1)
+
+    # Once no repository links to `outside`, its watch is drained unread,
+    # failing or not, and not reported.
+    for name in ["outside+", "also_outside+", "inner+"]:
+        ctx.std.fs.remove_file(tmp + "/output_base/external/" + name)
+    session.update_repositories(tmp + "/output_base", [tmp + "/user_root", tmp + "/disk_cache"])
+    started[tmp + "/outside"].queue.append(_batch("inner/w.txt"))
+    _eq("an orphaned watch's changes do not count", session.try_pop(), None)
+    broken[tmp + "/outside"] = True
+    _eq("nor its failure", session.try_pop(), None)
+    _eq("nor is it reported", len(reported), 1)
+    _eq("on_batch runs for a workspace batch only", batches, [True])
+    _remove_fixture(ctx, tmp)
+
+def _test_a_repository_inside_another_is_left_to_its_watch_in_any_order(_ctx):
+    plan = watch.watch_plan(
+        [LocalRepository(directory = "/a/b", names = ["b+"]), LocalRepository(directory = "/a", names = ["a+"])],
+        "/ws",
+        lambda _directory: False,
+    )
+    _eq("one watch", plan, {"/a": {"": [_name("a+")], "b": [_name("b+")]}})
 
 def _test_cache_dirs_are_resolved_as_bazel_resolves_them(_ctx):
     _eq("cache dirs", watch.bazel_cache_dirs([
@@ -370,8 +414,10 @@ def _test_cache_dirs_are_resolved_as_bazel_resolves_them(_ctx):
         "--repository_cache=~/repos",
         "--repo_contents_cache=/contents",
         "--jobs=4",
-    ], "/ws", "/home/u"), ["/ws/rel/cache", "/home/u/repos", "/contents"])
-    _eq("an empty last value turns it off", watch.bazel_cache_dirs(["--disk_cache=/a", "--disk_cache="], "/ws", "/home/u"), [])
+        "--repository_cache=rel/repos",
+    ], "/ws", "/ws/sub", "/home/u"), ["/ws/sub/rel/cache", "/ws/rel/repos", "/contents"])
+    _eq("home", watch.bazel_cache_dirs(["--disk_cache=~/cache"], "/ws", "/ws/sub", "/home/u"), ["/home/u/cache"])
+    _eq("an empty last value turns it off", watch.bazel_cache_dirs(["--disk_cache=/a", "--disk_cache="], "/ws", "/ws", "/home/u"), [])
 
 def _name(name, prefix = ""):
     return RepositoryName(name = name, prefix = prefix)
@@ -427,6 +473,7 @@ _UNIT_TESTS = [
     _test_no_external_directory_is_no_repositories,
     _test_local_repository_watch_wiring,
     _test_a_session_watches_and_names_every_local_repository,
+    _test_a_repository_inside_another_is_left_to_its_watch_in_any_order,
     _test_cache_dirs_are_resolved_as_bazel_resolves_them,
     _test_changes_are_named_under_each_name_and_prefix,
     _test_changed_paths_include_local_repositories,
