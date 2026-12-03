@@ -58,7 +58,7 @@ WatchChanges = record(
 def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
-def _local_repository_directory(fs: std.FileSystem, link: str, output_base: str, workspace: str, ignored_in_workspace) -> str | None:
+def _local_repository_directory(fs: std.FileSystem, link: str, output_base: str, workspace: str) -> str | None:
     """The canonical directory `link` in `<output_base>/external/` leads to
     when it is a local repository's, else None."""
     directory = fs.try_canonicalize(link)
@@ -73,11 +73,11 @@ def _local_repository_directory(fs: std.FileSystem, link: str, output_base: str,
     # install base holds `install_base_key`.
     if fs.exists(directory + ".recorded_inputs") or fs.exists(directory.rsplit("/", 1)[0] + "/install_base_key"):
         return None
-    if _within(directory, workspace) and (directory == workspace or not ignored_in_workspace(directory)):
+    if directory == workspace:
         return None
     return directory
 
-def _local_repositories(fs: std.FileSystem, output_base: str, workspace: str, ignored_in_workspace = lambda _directory: False) -> dict[str, list[str]]:
+def _local_repositories(fs: std.FileSystem, output_base: str, workspace: str) -> dict[str, list[str]]:
     """The local repositories linked in `<output_base>/external/`, as
     `{canonical directory: [repository names]}`.
 
@@ -86,15 +86,14 @@ def _local_repositories(fs: std.FileSystem, output_base: str, workspace: str, ig
     `external/` under its canonical name, and keeps the link after a build
     stops using it. Left out: an entry that is not a link, or whose link
     leads nowhere, to a file, into the output base, to a repository contents
-    cache entry or into the install base; and a link into `workspace` unless
-    `ignored_in_workspace(directory)` says the workspace watch ignores it.
+    cache entry, into the install base or to `workspace` itself (`_main`).
     An entry that cannot be read is skipped."""
     output_base = fs.try_canonicalize(output_base) or output_base
     workspace = fs.try_canonicalize(workspace) or workspace
     external = output_base + "/external"
     found = {}
     for name in sorted([entry.path for entry in fs.try_read_dir(external) if entry.is_symlink]):
-        err, directory = catch(_local_repository_directory, fs, external + "/" + name, output_base, workspace, ignored_in_workspace, types = [std.io.Error])
+        err, directory = catch(_local_repository_directory, fs, external + "/" + name, output_base, workspace, types = [std.io.Error])
         if err == None and directory != None:
             found.setdefault(directory, []).append(name)
     return found
@@ -113,6 +112,25 @@ def _external_changes(batch, names: list[str], root: str, ignored_paths: list[st
         for event in filtered.events
         for name in names
     ]
+
+def _workspace_repository_changes(events: list, repositories: dict[str, list[str]]) -> list[ExternalChange]:
+    """Workspace watch events under a local repository's directory in the
+    workspace (`repositories` maps its workspace-relative path to its
+    names) as `ExternalChange`s, one per name, as `_external_changes` names
+    those of a repository watched on its own."""
+    changes = []
+    for event in events:
+        for directory, names in repositories.items():
+            if event.path == directory or event.path.startswith(directory + "/"):
+                rel = event.path[len(directory) + 1:]
+                changes.extend([
+                    ExternalChange(
+                        path = ("external/%s/%s" % (name, rel)).rstrip("/"),
+                        removed = isinstance(event, std.fs.watch.RemovedEvent),
+                    )
+                    for name in names
+                ])
+    return changes
 
 def _refuse_in_ci(ctx: TaskContext) -> None:
     """End the task with exit 1 in CI (`detect_ci`), where a watch session
@@ -163,7 +181,9 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     the local repositories the workspace watch does not cover are watched
     too (`_local_repositories`), each with its own `.bazelignore` and
     `REPO.bazel` ignores: those outside the workspace, and those in a
-    directory the workspace watch ignores. The session learns the output
+    directory the workspace watch ignores. A change in any local repository,
+    one the workspace watch covers included, is also reported under each
+    of its names in `external_changes`. The session learns the output
     base from the first build's `workspace_config` build event and lists
     the repositories then, before the build fetches anything, and after
     every build. Bazel keeps a link once a build has made it, so every local
@@ -205,6 +225,10 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     repositories = {}
     in_use = {}
     failed = {}
+
+    # Local repositories in the workspace that the workspace watch covers,
+    # as {workspace-relative directory: names}.
+    in_workspace = {}
     canonical_root = ctx.std.fs.try_canonicalize(root) or root
     bazel_dirs = {"output_base": None, "output_user_root": None}
     bazel_trait = ctx.traits[BazelTrait]
@@ -215,12 +239,16 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
     def watch_local_repositories():
         output_base = bazel_dirs["output_base"]
-        err, found = catch(_local_repositories, ctx.std.fs, output_base, root, ignored_in_workspace, types = [std.io.Error])
+        err, found = catch(_local_repositories, ctx.std.fs, output_base, root, types = [std.io.Error])
         if err != None:
             warn(ctx.std, "--watch could not list the local repositories in %s/external: %s" % (output_base, err))
             return
         in_use.clear()
+        in_workspace.clear()
         for directory, names in found.items():
+            if _within(directory, canonical_root) and not ignored_in_workspace(directory):
+                in_workspace[directory[len(canonical_root) + 1:]] = names
+                continue
             if directory in failed:
                 continue
             if directory not in repositories:
@@ -277,7 +305,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
             warn_rc_changes()
         workspace = _filter_batch(batch, root, ignored_paths, ignored_patterns, is_directory = is_directory) if batch != None else None
         rescan = workspace != None and workspace.rescan
-        external = []
+        external = _workspace_repository_changes(workspace.events, in_workspace) if workspace != None else []
         for directory, repo in repositories.items():
             got = repo.watch.try_pop()
             if got != None and directory in in_use:
@@ -374,4 +402,5 @@ watch = namespace(
     refuse_in_ci = _refuse_in_ci,
     rerun = _rerun,
     run_pending = _run_pending,
+    workspace_repository_changes = _workspace_repository_changes,
 )

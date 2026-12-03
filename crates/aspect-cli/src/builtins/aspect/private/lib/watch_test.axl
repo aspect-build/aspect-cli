@@ -192,17 +192,13 @@ def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
         _sh(ctx, external, ["ln", "-s", target, name])
     ctx.std.fs.create_dir_all(external + "/directory+")
     _sh(ctx, tmp, ["chmod", "000", "locked"])
-    found = watch.local_repositories(
-        ctx.std.fs,
-        tmp + "/output_base",
-        tmp + "/ws",
-        lambda directory: directory == tmp + "/ws/ignored",
-    )
+    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base", tmp + "/ws")
     _sh(ctx, tmp, ["chmod", "755", "locked"])
     ctx.std.fs.remove_dir_all(tmp)
     _eq("local repositories, every name kept", found, {
         tmp + "/outside": ["also_outside+", "outside+"],
         tmp + "/ws/ignored": ["ignored_in_workspace+"],
+        tmp + "/ws/sub": ["in_workspace+"],
     })
 
 def _test_no_external_directory_is_no_repositories(ctx):
@@ -223,6 +219,25 @@ def _test_local_repository_changes_are_named_under_each_name(_ctx):
     _eq("paths", [change.path for change in changes], ["external/lib+/data.txt", "external/lib~/data.txt"])
     _eq("none removed", [change.removed for change in changes], [False, False])
     _eq("all ignored", watch.external_changes(struct(events = [struct(path = "node_modules/y.js")], rescan = False), ["lib+"], "/lib", ["/lib/node_modules"], [], _not_directory), [])
+
+def _test_workspace_events_in_a_local_repository_are_named_under_each_name(_ctx):
+    changes = watch.workspace_repository_changes(
+        [
+            struct(path = "nested/n.txt"),
+            struct(path = "nested"),
+            struct(path = "nested_sibling/x.txt"),
+            struct(path = "src.txt"),
+        ],
+        {"nested": ["nested+", "nested~"]},
+    )
+    _eq("paths", [change.path for change in changes], [
+        "external/nested+/n.txt",
+        "external/nested~/n.txt",
+        "external/nested+",
+        "external/nested~",
+    ])
+    _eq("none removed", [change.removed for change in changes], [False, False, False, False])
+    _eq("no repositories", watch.workspace_repository_changes([struct(path = "nested/n.txt")], {}), [])
 
 def _test_local_repository_changes_match_runfiles_origins(_ctx):
     manifest = changedetector.parse_manifest(
@@ -247,6 +262,7 @@ _UNIT_TESTS = [
     _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in,
     _test_no_external_directory_is_no_repositories,
     _test_local_repository_changes_are_named_under_each_name,
+    _test_workspace_events_in_a_local_repository_are_named_under_each_name,
     _test_local_repository_changes_match_runfiles_origins,
 ]
 
