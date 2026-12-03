@@ -17,7 +17,9 @@
 //!
 //! Every test runs against a temporary `$HOME`, since that is what decides where
 //! the rc goes and which deployments are on record; the credential store is
-//! redirected as well so none can reach a keyring.
+//! redirected as well so none can reach a keyring. The rest of the environment
+//! is the tests' own (`base_env`), so a CI host's variables never leak in: a
+//! test that wants CI says so itself.
 //!
 //! Every run gets `stub_bazel_dir()` at the front of its PATH. The command asks
 //! Bazel its version, and the Workflows feature probes for the legacy CLI, so a
@@ -28,7 +30,7 @@
 
 mod common;
 
-use common::{aspect_cli, without_coding_agent};
+use common::{aspect_cli, base_env};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -88,11 +90,16 @@ fn stub_bazel_dir() -> &'static Path {
     .as_path()
 }
 
-/// `cmd` with the stub ahead of whatever `bazel` the host has, and the
-/// `full` console a person gets.
+/// `cmd` in the tests' own environment ([`base_env`]: none of the host's CI,
+/// `ASPECT_*` or coding-agent variables, so the `full` console a person
+/// gets), with the stub ahead of whatever `bazel` the host has. On CI that
+/// also arms the hang report, which says whether a run that outlives
+/// `HANG_DIAG_AFTER_SECS` is stuck or only starved of CPU.
 fn with_stub_bazel(cmd: &mut Command) -> &mut Command {
     let path = std::env::var("PATH").unwrap_or_default();
-    without_coding_agent(cmd).env("PATH", format!("{}:{}", stub_bazel_dir().display(), path))
+    cmd.env_clear()
+        .envs(base_env())
+        .env("PATH", format!("{}:{}", stub_bazel_dir().display(), path))
 }
 
 fn assert_success(output: &Output) {
