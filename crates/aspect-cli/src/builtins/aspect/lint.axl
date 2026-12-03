@@ -798,12 +798,13 @@ def _native_linters(ctx):
             fail("lint: every entry of `linters` must be an engine.linter(...), got %r" % (l,))
     return native
 
-def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, lint_tools_run, failed_linters):
+def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_tools_run, failed_linters):
     """Run the `engine.linter` modules and accumulate their findings, each
     kept by its linter's strategy. A linter whose strategy filters by the
-    change set lints the changed files; one that keeps every finding (or any,
-    when the change set is unknown) lints every file under the current
-    directory. Returns whether any linter failed to run."""
+    change set lints the changed files; one that keeps every finding lints
+    every file under the current directory (without a change set every
+    strategy keeps every finding). Returns whether any linter failed to
+    run."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -833,8 +834,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     failed = False
     for linter in native:
         strategy = strategy_for(linter.name)
-        whole_tree = unscoped or strategy.filter == filter_all
-        result = run.lint(linter, everything if whole_tree else changed)
+        result = run.lint(linter, everything if strategy.filter == filter_all else changed)
         lint_tools_run[linter.name] = True
         if result.matched:
             detail(ctx.std, "%s: %s, %d from the result cache" % (linter.name, pluralize(result.matched, "file"), result.cached))
@@ -967,14 +967,16 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     failed_linters = {}
     patches = []
 
-    # Names of the linters that ran: rules_lint tools observed in BES
-    # file-name markers, and the native linters that matched files.
+    # Names of the linters that ran: the native linters, and the rules_lint
+    # tools observed in BES file-name markers, which `aspect_tools_run` also
+    # holds.
     lint_tools_run = {}
+    aspect_tools_run = {}
     fix_flag_rejected = False
 
     native_failed = False
     if native:
-        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, detect_result.get("unscoped"), lint_tools_run, failed_linters)
+        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_tools_run, failed_linters)
         if native_failed:
             linter_exit_code = 1
 
@@ -1095,6 +1097,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                         tool = detect_lint_tool(file.name)
                         if tool:
                             lint_tools_run[tool] = True
+                            aspect_tools_run[tool] = True
                         if file.name.endswith(".patch") or file.name.endswith(".out") or file.name.endswith(".report") or file.name.endswith(".exit_code"):
                             if not filepath:
                                 skipped_remote_files += 1
@@ -1259,13 +1262,13 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     data["lint"]["suggestions"] = _filter_suggestions_by_strategy(end_result.suggestions, strategy_for, changed_files)
     data["lint"]["comment_urls"] = end_result.comment_urls
 
-    # 12. Exit code. `not lint_tools_run` guards the silent zero-aspect case —
+    # 12. Exit code. `not aspect_tools_run` guards the silent zero-aspect case:
     # a green `aspect lint` in CI must mean "passed", not "never ran". Native
     # linters that matched no file in scope ran and found nothing.
     gating_errors = gating_linter_errors(failed_linters, strategy_for)
     if build_failed:
         exit_code = 1
-    elif not lint_tools_run and not native:
+    elif use_bazel and not aspect_tools_run:
         if rc.flag_values("--aspects", command = "build"):
             error(ctx.std, (
                 "Lint aspect(s) configured but produced no rules_lint output. " +

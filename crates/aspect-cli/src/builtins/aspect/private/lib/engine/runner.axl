@@ -3,15 +3,18 @@
 `runner.new(ctx, git_root, files, cache = True)` takes the repository's file
 index (`lib/git_files.axl`, git-root-relative, the whole repository) and
 returns a handle whose `format(formatter, paths)` runs one formatter, and
-`lint(linter, paths)` one linter, over the given subset of it. Tools run with the git root as their working directory
-and git-root-relative paths, in batches of the module's `batch_size` (and
-under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
+`lint(linter, paths)` one linter, over the given subset of it. Tools run with
+the git root as their working directory and git-root-relative paths, in
+batches of the module's `batch_size` (and under the OS argument limit),
+`ctx.std.env.available_parallelism()` at a time.
 
 A batch whose exit code the module declares is recorded in the result cache
 (`result_cache.axl`) under the module's tool key; any other exit code fails
 the batch, and nothing of it is recorded. A formatter records that a file's
 new content is formatted; a linter records each file's findings, so a file
 whose content and inputs are unchanged reports them again without running.
+A linter batch with a finding that names none of its files is reported but
+not recorded, so a warm run never reports less than a cold one.
 """
 
 load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF")
@@ -154,12 +157,81 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
 def _tail(text: str, lines: int = 20) -> str:
     return "\n".join(text.rstrip().split("\n")[-lines:])
 
-def relative_path(path: str, git_root: str) -> str:
+_HEX = "0123456789abcdef"
+
+def _utf8_code_points(data: list[int]) -> list[int] | None:
+    """The code points UTF-8 bytes `data` encode, or None when they aren't
+    valid UTF-8."""
+    out = []
+    need = 0
+    cp = 0
+    for b in data:
+        if need:
+            if (b & 0xC0) != 0x80:
+                return None
+            cp = (cp << 6) | (b & 0x3F)
+            need -= 1
+            if not need:
+                if (cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF:
+                    return None
+                out.append(cp)
+        elif b < 0x80:
+            out.append(b)
+        elif (b & 0xE0) == 0xC0:
+            cp, need = b & 0x1F, 1
+        elif (b & 0xF0) == 0xE0:
+            cp, need = b & 0x0F, 2
+        elif (b & 0xF8) == 0xF0:
+            cp, need = b & 0x07, 3
+        else:
+            return None
+    return None if need else out
+
+def _json_escapes(cp: int) -> str:
+    """`cp` as JSON `\\uXXXX` escapes: a surrogate pair above U+FFFF."""
+    units = [cp] if cp <= 0xFFFF else [0xD800 + ((cp - 0x10000) >> 10), 0xDC00 + ((cp - 0x10000) & 0x3FF)]
+    return "".join(["\\u" + "".join([_HEX[(u >> shift) & 0xF] for shift in (12, 8, 4, 0)]) for u in units])
+
+def percent_decode(text: str) -> str:
+    """`text` with its `%XX` escapes decoded as UTF-8 bytes, the way a URI
+    writes a path. Text whose escapes aren't valid UTF-8 is returned as
+    given. AXL has no byte-to-string primitive, so the decoded text is
+    assembled as a JSON string literal."""
+    if "%" not in text:
+        return text
+    chars = list(text.elems())
+    body = []
+    pending = []
+    skip = 0
+    for i in range(len(chars) + 1):
+        if skip:
+            skip -= 1
+            continue
+        c = chars[i] if i < len(chars) else ""
+        if c == "%" and i + 2 < len(chars) and chars[i + 1].lower() in _HEX and chars[i + 2].lower() in _HEX:
+            pending.append(int(chars[i + 1] + chars[i + 2], 16))
+            skip = 2
+            continue
+        if pending:
+            cps = _utf8_code_points(pending)
+            if cps == None:
+                return text
+            body.extend([_json_escapes(cp) for cp in cps])
+            pending = []
+        if c:
+            body.append(json.encode(c)[1:-1])
+    return json.decode("\"" + "".join(body) + "\"")
+
+def relative_path(path: str, git_root: str, uri: bool = False) -> str:
     """A path a tool reported, as a git-root-relative path: a `file://` URI
     or an absolute path under `git_root` loses the prefix, and a leading
-    `./` goes. Anything else is returned as given."""
+    `./` goes. A `file://` URI, and with `uri` any path, is percent-decoded
+    first. Anything else is returned as given."""
     if path.startswith("file://"):
         path = path[len("file://"):]
+        uri = True
+    if uri:
+        path = percent_decode(path)
     if path.startswith(git_root + "/"):
         path = path[len(git_root) + 1:]
     if path.startswith("./"):
@@ -168,16 +240,18 @@ def relative_path(path: str, git_root: str) -> str:
 
 def parse_findings(linter, stdout: str, stderr: str, git_root: str) -> list[dict]:
     """`linter`'s findings from one run's output, through its `parse` (or
-    as SARIF), with git-root-relative paths."""
-    if linter.parse == SARIF:
+    as SARIF, whose locations are percent-encoded URIs), with
+    git-root-relative paths."""
+    sarif = linter.parse == SARIF
+    if sarif:
         found = sarif_diagnostics(json.try_decode(stdout or "{}", {}))
     else:
         found = linter.parse(stdout, stderr)
     out = []
     for d in found:
         d = dict(d)
-        d["file"] = relative_path(d.get("file") or "", git_root)
-        d["related_files"] = [relative_path(f, git_root) for f in d.get("related_files") or []]
+        d["file"] = relative_path(d.get("file") or "", git_root, uri = sarif)
+        d["related_files"] = [relative_path(f, git_root, uri = sarif) for f in d.get("related_files") or []]
         out.append(d)
     return out
 
@@ -249,7 +323,11 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
     def lint(linter, paths: list[str]) -> LintRun:
         """Run `linter` over the files among `paths` its `srcs` match, taking
         each file's findings from the cache when its current content was
-        linted before. Findings carry git-root-relative `file` paths."""
+        linted before. Findings carry git-root-relative `file` paths and come
+        in `paths` order whether cached or not, then those on no matched
+        file. A batch with a finding on none of its files (no location, or a
+        path that names no file of the batch) is not recorded, so the next
+        run reports that finding again."""
         matched = [p for p in select(paths, linter.srcs) if p in oids]
         if not matched:
             return LintRun(name = linter.name, matched = 0, cached = 0, diagnostics = [], failures = [])
@@ -258,14 +336,14 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
             tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER])),
             enabled = cache,
         )
-        diagnostics = []
+        by_file = {}
         todo = []
         for p in matched:
             hit = store.get(p, oids[p])
             if hit == None:
                 todo.append(p)
             else:
-                diagnostics.extend(hit)
+                by_file[p] = hit
         groups = batches(todo, linter.batch_size)
         if groups:
             exe = resolver.path(linter.tool.name)
@@ -273,6 +351,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
         else:
             results = []
         failures = []
+        unplaced = []
         for group, result in zip(groups, results):
             if linter.exit_codes.get(result.exit_code) == None:
                 failures.append(BatchFailure(
@@ -282,18 +361,22 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
                     stderr = _tail(result.stderr or result.stdout),
                 ))
                 continue
-            found = parse_findings(linter, result.stdout, result.stderr, git_root)
-            by_file = {p: [] for p in group}
-            for d in found:
-                if d.get("file") in by_file:
-                    by_file[d["file"]].append(d)
+            found = {p: [] for p in group}
+            placed = True
+            for d in parse_findings(linter, result.stdout, result.stderr, git_root):
+                if d.get("file") in found:
+                    found[d["file"]].append(d)
                 else:
-                    # Outside the batch: the per-file contract can't place
-                    # it, so it is reported but never cached.
-                    diagnostics.append(d)
+                    placed = False
+                    unplaced.append(d)
             for p in group:
-                store.put(p, oids[p], by_file[p])
-                diagnostics.extend(by_file[p])
+                by_file[p] = found[p]
+                if placed:
+                    store.put(p, oids[p], found[p])
+        diagnostics = []
+        for p in matched:
+            diagnostics.extend(by_file.get(p) or [])
+        diagnostics.extend(unplaced)
         store.flush()
         return LintRun(
             name = linter.name,

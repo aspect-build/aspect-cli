@@ -16,10 +16,13 @@ use std::process::{Command, Output};
 
 /// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
 /// it is given and exits 1 when it printed any. Appends its arguments to
-/// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead.
+/// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead, and with
+/// `$FAKELINT_STRAY` set it also reports a finding on `elsewhere.txt`, a
+/// file it wasn't given.
 const FAKELINT: &[u8] = br#"#!/bin/sh
 if [ -n "$FAKELINT_FAIL" ]; then echo "boom" >&2; exit 3; fi
 echo "$*" >> "$FAKELINT_LOG"
+if [ -n "$FAKELINT_STRAY" ]; then echo "elsewhere.txt:1:TODO stray"; fi
 grep -Hn TODO "$@" && exit 1
 exit 0
 "#;
@@ -120,8 +123,9 @@ fn repo() -> Repo {
 }
 
 impl Repo {
-    /// `aspect lint --base-ref=main <args>`, clearing the call log first.
-    fn lint(&self, args: &[&str], fail: bool) -> Output {
+    /// `aspect lint --base-ref=main <args>` with `env` set, clearing the
+    /// call log first.
+    fn lint(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let _ = std::fs::remove_file(&self.log);
         let mut cmd = Command::new(aspect_cli());
         cmd.arg("lint")
@@ -132,10 +136,8 @@ impl Repo {
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", &self.cache)
             .env("HOME", self.root.parent().unwrap().join("home"))
-            .env("FAKELINT_LOG", &self.log);
-        if fail {
-            cmd.env("FAKELINT_FAIL", "1");
-        }
+            .env("FAKELINT_LOG", &self.log)
+            .envs(env.iter().copied());
         cmd.output().expect("spawn aspect-cli")
     }
 
@@ -148,6 +150,8 @@ impl Repo {
             .collect()
     }
 }
+
+const FAIL: &[(&str, &str)] = &[("FAKELINT_FAIL", "1")];
 
 fn text(output: &Output) -> String {
     format!(
@@ -164,7 +168,7 @@ fn assert_exit(output: &Output, code: i32) {
 #[test]
 fn findings_on_changed_files_are_reported_and_reused() {
     let repo = repo();
-    let first = repo.lint(&[], false);
+    let first = repo.lint(&[], &[]);
     assert_exit(&first, 1);
     assert_eq!(repo.calls(), ["new.txt"]);
     assert!(
@@ -174,7 +178,7 @@ fn findings_on_changed_files_are_reported_and_reused() {
     );
     assert!(!text(&first).contains("old.txt"), "{}", text(&first));
 
-    let second = repo.lint(&[], false);
+    let second = repo.lint(&[], &[]);
     assert_exit(&second, 1);
     assert!(repo.calls().is_empty(), "{:?}", repo.calls());
     assert!(
@@ -187,7 +191,7 @@ fn findings_on_changed_files_are_reported_and_reused() {
 #[test]
 fn a_strategy_that_keeps_every_finding_lints_every_file() {
     let repo = repo();
-    let output = repo.lint(&["--strategy=soft"], false);
+    let output = repo.lint(&["--strategy=soft"], &[]);
     assert_exit(&output, 0);
     assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
     assert!(
@@ -200,24 +204,24 @@ fn a_strategy_that_keeps_every_finding_lints_every_file() {
 #[test]
 fn a_changed_input_invalidates_recorded_findings() {
     let repo = repo();
-    assert_exit(&repo.lint(&[], false), 1);
+    assert_exit(&repo.lint(&[], &[]), 1);
     std::fs::write(repo.root.join("fakelint.cfg"), "v2\n").unwrap();
-    assert_exit(&repo.lint(&[], false), 1);
+    assert_exit(&repo.lint(&[], &[]), 1);
     assert_eq!(repo.calls(), ["new.txt"]);
 }
 
 #[test]
 fn result_cache_off_lints_again() {
     let repo = repo();
-    assert_exit(&repo.lint(&[], false), 1);
-    assert_exit(&repo.lint(&["--result-cache=off"], false), 1);
+    assert_exit(&repo.lint(&[], &[]), 1);
+    assert_exit(&repo.lint(&["--result-cache=off"], &[]), 1);
     assert_eq!(repo.calls(), ["new.txt"]);
 }
 
 #[test]
 fn an_undeclared_exit_code_fails_under_any_strategy() {
     let repo = repo();
-    let output = repo.lint(&["--strategy=soft"], true);
+    let output = repo.lint(&["--strategy=soft"], FAIL);
     assert_exit(&output, 1);
     assert!(
         text(&output).contains("fakelint exited with code 3 on 3 files"),
@@ -226,6 +230,22 @@ fn an_undeclared_exit_code_fails_under_any_strategy() {
     );
 
     // Nothing was recorded: the next run lints again.
-    assert_exit(&repo.lint(&["--strategy=soft"], false), 0);
+    assert_exit(&repo.lint(&["--strategy=soft"], &[]), 0);
     assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+}
+
+#[test]
+fn a_finding_on_no_file_of_its_batch_is_reported_again() {
+    let repo = repo();
+    let stray = &[("FAKELINT_STRAY", "1")];
+    for run in ["cold", "warm"] {
+        let output = repo.lint(&["--strategy=soft"], stray);
+        assert_exit(&output, 0);
+        assert!(
+            text(&output).contains("elsewhere.txt:1 · fakelint · todo — TODO stray"),
+            "{run}: {}",
+            text(&output)
+        );
+        assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"], "{run}");
+    }
 }

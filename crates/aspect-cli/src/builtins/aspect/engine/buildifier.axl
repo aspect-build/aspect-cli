@@ -3,8 +3,10 @@
 `buildifier.formatter` formats Starlark build files with `-mode=fix`, which
 also applies buildifier's safe automatic rewrites. `buildifier.linter` runs
 buildifier's lint checks with `-mode=check -lint=warn -format=json` and
-reports its warnings; formatting is left to the formatter. buildifier picks
-the file type from the file name, so `SRCS` lists the names it recognizes.
+reports its warnings, and a file it can't parse as an error; formatting is
+left to the formatter. buildifier picks the file type from the file name, so
+`SRCS` lists the names it recognizes. It reads `.buildifier.json` at the
+workspace root, which can change the warnings it reports.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -22,11 +24,39 @@ SRCS = [
     "**/WORKSPACE.bzlmod",
 ]
 
-def parse(stdout: str, _stderr: str) -> list[dict]:
-    """Findings from `buildifier -format=json` output."""
+def _syntax_error(filename: str, stderr: str) -> dict:
+    """The finding for a file buildifier couldn't parse. buildifier reports
+    why only on stderr, as `<file>:<line>:<column>: <message>`; a line naming
+    this file gives the finding its line and message."""
+    line = 0
+    message = "buildifier could not parse this file"
+    prefix = filename + ":"
+    for text in stderr.split("\n"):
+        parts = text[len(prefix):].split(":", 2) if text.startswith(prefix) else []
+        if len(parts) == 3 and parts[0].isdigit():
+            line = int(parts[0])
+            message = parts[2].strip()
+            break
+    return {
+        "tool": "buildifier",
+        "file": filename,
+        "line": line,
+        "end_line": line,
+        "rule_id": "syntax-error",
+        "severity": "error",
+        "message": message,
+        "has_fix": False,
+        "related_files": [],
+    }
+
+def parse(stdout: str, stderr: str) -> list[dict]:
+    """Findings from `buildifier -format=json` output: each warning, and an
+    error for each file it couldn't parse (`"valid": false`)."""
     doc = json.try_decode(stdout or "{}", {})
     out = []
     for f in doc.get("files") or []:
+        if f.get("valid") == False:
+            out.append(_syntax_error(f.get("filename", ""), stderr or ""))
         for w in f.get("warnings") or []:
             out.append({
                 "tool": "buildifier",
@@ -52,10 +82,11 @@ buildifier = namespace(
         name = "buildifier",
         tool = engine.binary("buildifier"),
         srcs = SRCS,
-        # In check mode buildifier exits 4 for lint warnings and 3 for a file
-        # that needs formatting, which is the formatter's to report.
+        inputs = ["**/.buildifier.json"],
         check = lambda files: ["-mode=check", "-lint=warn", "-format=json", "--"] + files,
         parse = parse,
-        exit_codes = {0: "clean", 3: "findings", 4: "findings"},
+        # With -format=json buildifier exits 0 whatever it finds; any other
+        # code means it couldn't run.
+        exit_codes = {0: "clean"},
     ),
 )

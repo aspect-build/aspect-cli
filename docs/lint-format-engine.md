@@ -32,8 +32,9 @@ def config(ctx):
 `aspect format` hands each formatter the files its `srcs` match among the
 files in scope: the positional files as given; else the changed files
 (`--scope=changed`, the default) or every file under the current directory
-(`--scope=all`), filtered by `--include-pattern` and `--exclude-pattern`. The files are the ones git lists (tracked, or untracked
-and not ignored), less generated files (`.gitattributes` `rules-lint-ignored`,
+(`--scope=all`), filtered by `--include-pattern` and `--exclude-pattern`.
+The files are the ones git lists (tracked, or untracked and not ignored),
+less generated files (`.gitattributes` `rules-lint-ignored`,
 `linguist-generated` and the like), symlinks and submodules.
 
 `aspect lint` hands each linter the changed files when its strategy filters
@@ -92,7 +93,9 @@ ruff = namespace(
   cached.
 - `parse` turns a run's output into findings: `engine.SARIF`, or a function
   `(stdout, stderr) -> list[dict]` returning findings in the shape
-  `lib/sarif.axl`'s `sarif_diagnostics` produces.
+  `lib/sarif.axl`'s `sarif_diagnostics` produces. A finding's `file` is a
+  path relative to the git root (the tools' working directory), absolute,
+  or a `file://` URI; SARIF locations are decoded as URIs.
 
 ### The per-file contract
 
@@ -116,7 +119,10 @@ files get their oid from the git index without being read, so keying a large
 repository costs one `git ls-files` plus hashing only the modified and
 untracked files.
 
-- A linter's entry holds that file's findings, often none.
+- A linter's entry holds that file's findings, often none. A batch with a
+  finding the engine can't place on one of its files (no location, or a
+  path that names none of them) is reported and not recorded, so a warm run
+  reports what a cold one does.
 - A formatter's entry means "this content is already formatted". After a run
   the engine records the oid of each file's new content, so a file the
   formatter just rewrote is a hit next time.

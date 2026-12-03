@@ -9,7 +9,7 @@ load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
-load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_run_pool")
+load("./runner.axl", "batches", "inputs_digest", "parse_findings", "percent_decode", "relative_path", "select", "testonly_run_pool")
 
 def _eq(label, got, want):
     if got != want:
@@ -90,6 +90,19 @@ def _test_relative_path(_ctx):
     _eq("relative kept", relative_path("a.py", "/r"), "a.py")
     _eq("outside kept", relative_path("/other/a.py", "/r"), "/other/a.py")
     _eq("prefix is not a parent", relative_path("/rr/a.py", "/r"), "/rr/a.py")
+    _eq("file uri decoded", relative_path("file:///r/my%20dir/a%23b.py", "/r"), "my dir/a#b.py")
+    _eq("plain path not decoded", relative_path("my%20dir/a.py", "/r"), "my%20dir/a.py")
+    _eq("uri decoded", relative_path("my%20dir/a.py", "/r", uri = True), "my dir/a.py")
+
+def _test_percent_decode(_ctx):
+    _eq("no escapes", percent_decode("a/b.py"), "a/b.py")
+    _eq("ascii", percent_decode("a%20b%25c%2Fd"), "a b%c/d")
+    _eq("two-byte", percent_decode("%C3%A9t%c3%a9.py"), "été.py")
+    _eq("four-byte", percent_decode("%F0%9F%93%81"), "📁")
+    _eq("quote and backslash", percent_decode("%22%5C\"x"), "\"\\\"x")
+    _eq("not an escape", percent_decode("100%zz%2"), "100%zz%2")
+    _eq("invalid utf-8 kept", percent_decode("a%C3b"), "a%C3b")
+    _eq("lone surrogate kept", percent_decode("%ED%A0%80"), "%ED%A0%80")
 
 _SARIF = json.encode({"runs": [{
     "tool": {"driver": {"name": "ruff"}},
@@ -130,6 +143,22 @@ def _test_buildifier_parse(_ctx):
     found = buildifier.linter.parse(out, "")
     _eq("one warning", [(d["file"], d["line"], d["rule_id"]) for d in found], [("BUILD", 4, "load")])
 
+    # A file buildifier can't parse is `valid: false` with no warnings, and
+    # the reason is on stderr only.
+    out = json.encode({"success": False, "files": [
+        {"filename": "a/BUILD", "formatted": False, "valid": False, "warnings": []},
+        {"filename": "b.bzl", "formatted": False, "valid": False, "warnings": []},
+    ]})
+    found = buildifier.linter.parse(out, "a/BUILD:3:1: syntax error near )\nother/BUILD:9:1: syntax error\n")
+    _eq(
+        "syntax errors",
+        [(d["file"], d["line"], d["rule_id"], d["severity"], d["message"]) for d in found],
+        [
+            ("a/BUILD", 3, "syntax-error", "error", "syntax error near )"),
+            ("b.bzl", 0, "syntax-error", "error", "buildifier could not parse this file"),
+        ],
+    )
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -141,6 +170,7 @@ _UNIT_TESTS = [
     _test_run_pool,
     _test_constructors_validate,
     _test_relative_path,
+    _test_percent_decode,
     _test_parse_findings_sarif,
     _test_parse_findings_custom,
     _test_buildifier_parse,
