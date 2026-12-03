@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::fmt::{self, Display, Write};
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -251,15 +251,15 @@ pub struct TraitType<'v> {
     pub(crate) id: u64,
     /// `Ty` identity, generated once so frozen copies compare equal
     pub(crate) ty_id: TypeInstanceId,
-    /// Name of the trait type (set when assigned to a variable)
-    pub(crate) name: Option<String>,
+    /// Set by the first assignment that exports the trait type.
+    pub(crate) name: OnceCell<String>,
     /// Fields with their types and optional defaults
     pub(crate) fields: SmallMap<String, Attr<'v>>,
 }
 
 impl<'v> Display for TraitType<'v> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.name {
+        match self.name.get() {
             Some(name) => write!(f, "trait[{}]", name),
             None => write!(f, "trait[anon]"),
         }
@@ -297,22 +297,23 @@ impl<'v> StarlarkValue<'v> for TraitType<'v> {
     }
 
     fn eval_type(&self) -> Option<Ty> {
-        trait_instance_ty(self.id, self.ty_id, self.name.as_deref())
+        trait_instance_ty(self.id, self.ty_id, self.name.get().map(String::as_str))
     }
 
+    /// Names the trait type after the first variable it is assigned to. Later
+    /// aliases (`Alias = MyTrait`) keep that name, as `record` and `enum` do,
+    /// so every `Ty` built from it agrees: `TyUser` hashes and orders by name.
     fn export_as(
         &self,
         variable_name: &str,
         _eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> starlark::Result<()> {
+        if self.name.get().is_some() {
+            return Ok(());
+        }
         validate_trait_name(variable_name)
             .map_err(|e| starlark::Error::new_other(anyhow::anyhow!(e)))?;
-        // We use unsafe to mutate the name, which is safe because this is only
-        // called during module loading.
-        let this = self as *const Self as *mut Self;
-        unsafe {
-            (*this).name = Some(variable_name.to_string());
-        }
+        let _ = self.name.set(variable_name.to_owned());
         Ok(())
     }
 
@@ -517,7 +518,7 @@ impl Freeze for TraitType<'_> {
         Ok(FrozenTraitType {
             id: self.id,
             ty_id: self.ty_id,
-            name: self.name,
+            name: self.name.into_inner(),
             fields: frozen_fields,
         })
     }
@@ -1011,8 +1012,10 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///
     /// ## Naming
     ///
-    /// Traits must be exported as **CamelCase** (`MyConfig`, `BazelTrait`). This is
-    /// enforced at definition time.
+    /// The first variable a trait is assigned to names it, and must be
+    /// **CamelCase** (`MyConfig`), optionally with a leading `_` for a
+    /// module-private trait. An alias (`Alias = MyConfig`) keeps that name and
+    /// may use any variable name.
     ///
     /// ## Fields
     ///
@@ -1059,7 +1062,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         Ok(TraitType {
             id: next_trait_type_id(),
             ty_id: TypeInstanceId::r#gen(),
-            name: None,
+            name: OnceCell::new(),
             fields,
         })
     }
@@ -1105,7 +1108,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
 
 #[cfg(test)]
 mod tests {
-    //! A trait type as a type annotation, through real Starlark eval.
+    //! A trait type's exported name and its use as a type annotation,
+    //! through real Starlark eval.
     use crate::axl_check;
 
     fn ok(code: &str) {
@@ -1148,6 +1152,96 @@ take(OtherTrait(count = 7))
         assert!(
             msg.contains("does not match the type annotation `MyTrait`"),
             "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn exported_name_shows_in_repr() {
+        ok(r#"
+MyTrait = trait(count = attr(int, default = 0))
+
+if repr(MyTrait) != "trait[MyTrait]":
+    fail("type repr: " + repr(MyTrait))
+if repr(MyTrait(count = 1)) != "trait[MyTrait](count=1)":
+    fail("instance repr: " + repr(MyTrait(count = 1)))
+"#);
+    }
+
+    #[test]
+    fn alias_keeps_the_first_name() {
+        ok(r#"
+MyTrait = trait(count = attr(int, default = 0))
+Alias = MyTrait
+
+if repr(Alias) != "trait[MyTrait]":
+    fail("alias repr: " + repr(Alias))
+if Alias != MyTrait:
+    fail("an alias is the same trait type")
+"#);
+    }
+
+    #[test]
+    fn alias_may_use_any_name() {
+        ok(r#"
+MyTrait = trait(count = attr(int, default = 0))
+lower_alias = MyTrait
+
+if repr(lower_alias) != "trait[MyTrait]":
+    fail("alias repr: " + repr(lower_alias))
+"#);
+    }
+
+    #[test]
+    fn alias_annotation_reports_the_first_name() {
+        let msg = err(r#"
+MyTrait = trait(count = attr(int, default = 0))
+OtherTrait = trait(count = attr(int, default = 0))
+Alias = MyTrait
+
+def take(t: Alias) -> int:
+    return t.count
+
+take(OtherTrait(count = 7))
+"#);
+        assert!(
+            msg.contains("does not match the type annotation `MyTrait`"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn first_name_must_be_a_trait_name() {
+        let msg = err("my_trait = trait(count = attr(int, default = 0))");
+        assert!(
+            msg.contains("trait name \"my_trait\" must start with an uppercase letter"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn frozen_trait_keeps_the_first_name() {
+        let repr = crate::test::eval(
+            r#"
+load("@m//traits.axl", "Alias", "MyTrait")
+
+Reexport = MyTrait
+
+repr(MyTrait) + " " + repr(Alias) + " " + repr(Reexport) + " " + repr(Alias(count = 2))
+"#,
+        )
+        .with_loader()
+        .with_module(
+            "m",
+            &[(
+                "traits.axl",
+                "MyTrait = trait(count = attr(int, default = 0))\nAlias = MyTrait\n",
+            )],
+        )
+        .repr()
+        .expect("eval");
+        assert_eq!(
+            repr,
+            r#""trait[MyTrait] trait[MyTrait] trait[MyTrait] trait[MyTrait](count=2)""#
         );
     }
 }
