@@ -93,6 +93,10 @@ INTEGRATION_TEST_COMMON_SRCS = [
 # `@crates//:libc`, which the other integration tests do not depend on.
 PTY_SRCS = ["tests/pty/mod.rs"]
 
+# The helper the tests that drive a long-running CLI share; it needs
+# `@crates//:libc` too.
+SESSION_SRCS = ["tests/session/mod.rs"]
+
 rust_test(
     name = "broken_pipe_test",
     srcs = ["tests/broken_pipe.rs"] + INTEGRATION_TEST_COMMON_SRCS,
@@ -441,7 +445,8 @@ rust_test(
 
 rust_test(
     name = "run_test",
-    srcs = ["tests/run.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    size = "medium",
+    srcs = ["tests/run.rs"] + INTEGRATION_TEST_COMMON_SRCS + SESSION_SRCS,
     crate_root = "tests/run.rs",
     data = [
         ":aspect-cli",
@@ -460,7 +465,7 @@ rust_test(
 
 rust_test(
     name = "watch_test",
-    srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS + SESSION_SRCS,
     crate_root = "tests/watch.rs",
     data = [
         ":aspect-cli",

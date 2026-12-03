@@ -2,41 +2,37 @@
 //! `bazel run` does: the rule's `args` ahead of the forwarded ones, its
 //! environment, the runfiles tree as the working directory, and the target's
 //! exit code as the task's. `aspect run --watch` runs it once the first build
-//! is done, rebuilds after each settled batch of workspace changes, runs a
-//! target that has exited again after a rebuild that changed it, and keeps
-//! a running target through a rebuild that changed nothing it runs.
+//! is done and rebuilds after each settled batch of workspace changes. A
+//! target that has exited runs again after each successful rebuild; one still
+//! running is kept through a rebuild that changed nothing it runs.
 //!
 //! Each case runs the task in a fresh workspace against basil's `runnable`
 //! scenario, which builds `//:t` from `t.basil.json` (see basil's
-//! `runnable.rs`): its executable is a copy of the workspace's `t.sh`, and
+//! `runnable.rs`): its executable is made from the workspace's `t.sh`, and
 //! its runfiles hold `data.txt`. Every run of the target appends one record
 //! to a log beside the workspace, so a test reads how many times it ran and
 //! what it saw. A `build_end` hook prints each build's exit code and a
 //! `task_update` hook each progress line. The fake's state and the CLI's own
-//! files live beside the workspace, not in it, so the only change a session
-//! sees is the one the test makes.
+//! files live beside the workspace, not in it, and edits land by a rename, so
+//! the only change a session sees is the one the test makes, whole.
 
 #![cfg(unix)]
 
 mod common;
+mod session;
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitStatus, Stdio};
 
-use common::{aspect_cli, base_env, basil_bin, describe};
-
-/// How long a build, a run, or the end of a session may take.
-const WITHIN: Duration = Duration::from_secs(120);
+use common::{aspect_cli, base_env, basil_bin};
+use session::Cli;
 
 /// A target that records its run and exits: what it saw, one
-/// tab-separated `key=value` per field.
+/// tab-separated `key=value` per field, each argument in brackets.
 const RECORDING_TARGET: &str = r#"#!/bin/sh
 printf 'version=1\tpid=%s\targs=%s\tpwd=%s\tdata=%s\trule_env=%s\tworkspace=%s\tworking=%s\n' \
-  "$$" "$*" "$PWD" "$(cat "$RUNFILES_DIR/_main/data.txt")" "$RULE_ENV" \
+  "$$" "$(printf '[%s]' "$@")" "$PWD" "$(cat "$RUNFILES_DIR/_main/data.txt")" "$RULE_ENV" \
   "$BUILD_WORKSPACE_DIRECTORY" "$BUILD_WORKING_DIRECTORY" >> "$RUN_LOG"
 "#;
 
@@ -51,14 +47,16 @@ struct Workspace {
 
 impl Workspace {
     fn new(script: &str) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let this = Self { dir };
-        let ws = this.root();
-        std::fs::create_dir_all(ws.join(".aspect")).expect(".aspect");
-        std::fs::write(ws.join("MODULE.bazel"), "").expect("MODULE.bazel");
-        std::fs::write(ws.join("MODULE.aspect"), "").expect("MODULE.aspect");
-        std::fs::write(
-            ws.join(".aspect").join("config.axl"),
+        let this = Self {
+            dir: tempfile::tempdir().expect("temp dir"),
+        };
+        std::fs::create_dir_all(this.root().join(".aspect")).expect(".aspect");
+        std::fs::create_dir_all(this.root().join("sub")).expect("sub");
+        std::fs::create_dir_all(this.state().join("tmp")).expect("state");
+        this.write("MODULE.bazel", "");
+        this.write("MODULE.aspect", "");
+        this.write(
+            ".aspect/config.axl",
             r#"load("@aspect//traits.axl", "BazelTrait", "Phases")
 
 def _progress(ctx, update):
@@ -71,13 +69,11 @@ def config(ctx: ConfigContext):
     t.extra_flags.append("--scenario=runnable")
     t.build_end.append(lambda ctx, code: print("build_end=%d" % code))
 "#,
-        )
-        .expect("config.axl");
+        );
         this.write("t.sh", script);
         this.write("t.basil.json", RULE);
         this.write("data.txt", "data 1");
         this.write("other.txt", "other 1");
-        std::fs::create_dir_all(this.state().join("tmp")).expect("state");
         this
     }
 
@@ -89,145 +85,44 @@ def config(ctx: ConfigContext):
         self.dir.path().join("state")
     }
 
-    /// Write a workspace file, as an editor save does.
+    /// Write a workspace file whole, by a rename from beside the workspace,
+    /// so a build never reads it half-written.
     fn write(&self, name: &str, content: &str) {
-        std::fs::write(self.root().join(name), content)
+        let partial = self.state().join("tmp").join("partial");
+        std::fs::write(&partial, content).unwrap_or_else(|e| panic!("writing {name}: {e}"));
+        std::fs::rename(&partial, self.root().join(name))
             .unwrap_or_else(|e| panic!("writing {name}: {e}"));
     }
 
-    /// Start `aspect <args>` in the workspace.
+    /// Start `aspect <args>` in the workspace's `sub` directory.
     fn start(self, args: &[&str]) -> Session {
         let state = self.state();
-        let mut child = Command::new(aspect_cli())
-            .args(args)
-            .current_dir(self.root())
-            .env_clear()
-            .envs(base_env())
-            .env("BAZEL_REAL", basil_bin())
-            .env("BASIL_ARGV_LOG", state.join("argv.log"))
-            .env("BASIL_OUTPUT_BASE", state.join("output_base"))
-            .env("ASPECT_HISTORY_DIR", state.join("history"))
-            .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
-            .env("HOME", state.join("home"))
-            .env("TMPDIR", state.join("tmp"))
-            .env("DO_NOT_TRACK", "1")
-            .env("RUN_LOG", state.join("runs.log"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn aspect-cli");
-        let mut pipe = BufReader::new(child.stderr.take().expect("piped stderr"));
-        let (send, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while matches!(pipe.read_line(&mut line), Ok(n) if n > 0) {
-                if send.send(std::mem::take(&mut line)).is_err() {
-                    break;
-                }
-            }
-        });
-        Session {
-            ws: Some(self),
-            child,
-            lines,
-            stderr: String::new(),
-        }
-    }
-}
-
-/// The CLI running in a workspace, and its stderr so far.
-struct Session {
-    /// Handed back when the session ends.
-    ws: Option<Workspace>,
-    child: Child,
-    lines: Receiver<String>,
-    stderr: String,
-}
-
-impl Session {
-    fn ws(&self) -> &Workspace {
-        self.ws.as_ref().expect("a running session's workspace")
+        let cli = Cli::spawn(
+            Command::new(aspect_cli())
+                .args(args)
+                .current_dir(self.root().join("sub"))
+                .env_clear()
+                .envs(base_env())
+                .env("BAZEL_REAL", basil_bin())
+                .env("BASIL_ARGV_LOG", state.join("argv.log"))
+                .env("BASIL_OUTPUT_BASE", state.join("output_base"))
+                .env("ASPECT_HISTORY_DIR", state.join("history"))
+                .env("ASPECT_CREDENTIALS_FILE", state.join("credentials.json"))
+                .env("HOME", state.join("home"))
+                .env("TMPDIR", state.join("tmp"))
+                .env("DO_NOT_TRACK", "1")
+                .env("RUN_LOG", state.join("runs.log"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null()),
+        );
+        Session { ws: self, cli }
     }
 
-    /// Read stderr until `done` holds of the session, failing after `WITHIN`.
-    fn wait_until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        let started = Instant::now();
-        while !done(self) {
-            if started.elapsed() > WITHIN {
-                self.give_up(&format!("{what}: not within {WITHIN:?}"));
-            }
-            while let Ok(line) = self.lines.try_recv() {
-                self.stderr.push_str(&line);
-            }
-            if matches!(self.child.try_wait(), Ok(Some(_))) && !done(self) {
-                self.give_up(&format!("{what}: the session ended first"));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    /// Each run's record, in order.
+    fn runs(&self) -> Vec<HashMap<String, String>> {
+        runs(&self.state())
     }
 
-    /// Wait until the target has run `n` times; its records.
-    fn wait_for_runs(&mut self, n: usize) -> Vec<HashMap<String, String>> {
-        self.wait_until(&format!("run {n} of the target"), |s| {
-            runs(&s.ws().state()).len() >= n
-        });
-        runs(&self.ws().state())
-    }
-
-    /// Ctrl-C, then the rest of stderr and the exit status.
-    fn interrupt(self) -> (ExitStatus, String, Workspace) {
-        let rc = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) };
-        assert_eq!(rc, 0, "signalling aspect-cli");
-        self.finish()
-    }
-
-    /// The rest of stderr and the exit status, once the CLI ends.
-    fn finish(mut self) -> (ExitStatus, String, Workspace) {
-        let started = Instant::now();
-        loop {
-            match self
-                .lines
-                .recv_timeout(WITHIN.saturating_sub(started.elapsed()))
-            {
-                Ok(line) => self.stderr.push_str(&line),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.give_up(&format!("the CLI did not end within {WITHIN:?}"))
-                }
-            }
-        }
-        let status = self.child.wait().expect("reaping aspect-cli");
-        let ws = self.ws.take().expect("the session's workspace");
-        (status, std::mem::take(&mut self.stderr), ws)
-    }
-
-    /// Say what the CLI and its children were doing, kill them, and fail.
-    fn give_up(&mut self, why: &str) -> ! {
-        let doing = describe(self.child.id());
-        self.kill();
-        panic!("{why}:\n{}\n{doing}", self.stderr);
-    }
-
-    fn kill(&mut self) {
-        for p in common::descendants(self.child.id()).into_iter().rev() {
-            unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for Session {
-    /// Kill a session a failed assertion left running, and its children.
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.kill();
-        }
-    }
-}
-
-impl Workspace {
     /// The build invocations basil logged.
     fn builds(&self) -> usize {
         std::fs::read_to_string(self.state().join("argv.log"))
@@ -238,7 +133,35 @@ impl Workspace {
     }
 }
 
-/// Each run's record, in order.
+/// The CLI running in a workspace.
+struct Session {
+    ws: Workspace,
+    cli: Cli,
+}
+
+impl Session {
+    /// Wait until the target has run `n` times; its records.
+    fn wait_for_runs(&mut self, n: usize) -> Vec<HashMap<String, String>> {
+        let state = self.ws.state();
+        self.cli.wait_until(&format!("run {n} of the target"), |_| {
+            runs(&state).len() >= n
+        });
+        self.ws.runs()
+    }
+
+    /// Ctrl-C, then the rest of stderr and the exit status.
+    fn interrupt(self) -> (ExitStatus, String, Workspace) {
+        self.cli.signal(libc::SIGINT);
+        self.finish()
+    }
+
+    /// The rest of stderr and the exit status, once the CLI ends.
+    fn finish(mut self) -> (ExitStatus, String, Workspace) {
+        let (status, stderr) = self.cli.finish();
+        (status, stderr, self.ws)
+    }
+}
+
 fn runs(state: &Path) -> Vec<HashMap<String, String>> {
     std::fs::read_to_string(state.join("runs.log"))
         .unwrap_or_default()
@@ -258,9 +181,10 @@ fn canonical(path: impl AsRef<Path>) -> PathBuf {
 }
 
 /// The target runs once, as `bazel run` runs it: the rule's `args` ahead of
-/// the forwarded ones, the rule's environment, `BUILD_WORKSPACE_DIRECTORY`
-/// and `BUILD_WORKING_DIRECTORY`, and the runfiles tree, holding its data,
-/// as the working directory.
+/// the forwarded ones, each kept whole, the rule's environment,
+/// `BUILD_WORKSPACE_DIRECTORY` the workspace and `BUILD_WORKING_DIRECTORY`
+/// the directory `aspect run` was started in, and the runfiles tree, holding
+/// its data, as the working directory.
 #[test]
 fn run_runs_the_built_target_as_bazel_run_does() {
     let ws = Workspace::new(RECORDING_TARGET);
@@ -268,18 +192,36 @@ fn run_runs_the_built_target_as_bazel_run_does() {
     let (status, stderr, ws) = ws.start(&["run", "//:t", "--", "a", "b c"]).finish();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert!(stderr.contains("Ran //:t"), "{stderr}");
-    let runs = runs(&ws.state());
+    let runs = ws.runs();
     assert_eq!(runs.len(), 1, "{runs:#?}");
     let run = &runs[0];
-    assert_eq!(run["args"], "--from-rule a b c");
+    assert_eq!(run["args"], "[--from-rule][a][b c]");
     assert_eq!(run["rule_env"], "set");
     assert_eq!(run["data"], "data 1");
     assert_eq!(canonical(&run["workspace"]), root);
-    assert_eq!(canonical(&run["working"]), root);
+    assert_eq!(canonical(&run["working"]), root.join("sub"));
     assert!(
         run["pwd"].ends_with("/bazel-out/basil-fastbuild/bin/t.runfiles/_main"),
         "the runfiles tree is the working directory: {run:#?}"
     );
+}
+
+/// A target whose executable is a symlink to its source, as `sh_binary`
+/// makes it, runs as well.
+#[test]
+fn run_runs_a_target_whose_executable_is_a_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = Workspace::new(RECORDING_TARGET);
+    let script = ws.root().join("t.sh");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("making t.sh executable");
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "symlink": true,"#),
+    );
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
 }
 
 /// A target that fails ends the task with its exit code.
@@ -289,7 +231,7 @@ fn run_ends_with_the_targets_exit_code() {
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
     assert_eq!(status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("//:t exited 3"), "{stderr}");
-    assert_eq!(runs(&ws.state()).len(), 1);
+    assert_eq!(ws.runs().len(), 1);
 }
 
 /// A target that does not build is not run.
@@ -300,35 +242,34 @@ fn run_of_a_target_that_does_not_build_runs_nothing() {
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
     assert_eq!(status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("missing input file 't.sh'"), "{stderr}");
-    assert!(runs(&ws.state()).is_empty());
+    assert!(ws.runs().is_empty());
 }
 
-/// A target that exits runs once when the first build is done, and again,
-/// with the new build, after an edit to its source, and Ctrl-C ends the
-/// session.
+/// A target that exits runs once when the first build is done, and the
+/// rebuilt target runs after an edit to its source. Ctrl-C ends the session.
 #[test]
-fn run_watch_runs_an_exited_target_again_after_an_edit_to_its_source() {
+fn run_watch_runs_the_rebuilt_target_after_an_edit_to_its_source() {
     let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
     let first = session.wait_for_runs(1);
     assert_eq!(first[0]["version"], "1");
     session
-        .ws()
+        .ws
         .write("t.sh", &RECORDING_TARGET.replace("version=1", "version=2"));
     let second = session.wait_for_runs(2);
     assert_eq!(second[1]["version"], "2", "runs the rebuilt target");
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.builds(), 2, "{stderr}");
-    assert_eq!(runs(&ws.state()).len(), 2, "{stderr}");
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
 
-/// An edit to a data file in the target's runfiles runs it again, and it
+/// After an edit to a data file in its runfiles, the target runs again and
 /// reads the new content through its runfiles.
 #[test]
-fn run_watch_runs_an_exited_target_again_after_an_edit_to_its_data() {
+fn run_watch_runs_the_target_with_its_new_data_after_an_edit_to_it() {
     let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
     session.wait_for_runs(1);
-    session.ws().write("data.txt", "data 2");
+    session.ws.write("data.txt", "data 2");
     let runs = session.wait_for_runs(2);
     assert_eq!(runs[1]["data"], "data 2");
     let (status, stderr, _ws) = session.interrupt();
@@ -342,11 +283,13 @@ fn run_watch_runs_nothing_after_a_failed_rebuild_until_a_fixed_one() {
     let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
     session.wait_for_runs(1);
     session
-        .ws()
+        .ws
         .write("t.basil.json", &RULE.replace("t.sh", "missing.sh"));
-    session.wait_until("the failed rebuild", |s| s.stderr.contains("build_end=1"));
-    assert_eq!(runs(&session.ws().state()).len(), 1, "{}", session.stderr);
-    session.ws().write("t.basil.json", RULE);
+    session.cli.wait_until("the failed rebuild", |stderr| {
+        stderr.contains("build_end=1")
+    });
+    assert_eq!(session.ws.runs().len(), 1, "{}", session.cli.stderr);
+    session.ws.write("t.basil.json", RULE);
     session.wait_for_runs(2);
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
@@ -359,23 +302,23 @@ fn run_watch_runs_nothing_after_a_failed_rebuild_until_a_fixed_one() {
 /// one whose target has exited.
 #[test]
 fn run_watch_keeps_a_running_target_through_an_unrelated_edit() {
-    let script = format!("{RECORDING_TARGET}exec sleep 600\n");
+    let script = format!("{RECORDING_TARGET}exec sleep 120\n");
     let mut session = Workspace::new(&script).start(&["run", "//:t", "--watch"]);
     let first = session.wait_for_runs(1);
     let pid: libc::pid_t = first[0]["pid"].parse().expect("pid");
-    session.ws().write("other.txt", "other 2");
-    session.wait_until("the rebuild's verdict", |s| {
-        s.stderr.contains("progress=//:t unchanged")
+    session.ws.write("other.txt", "other 2");
+    session.cli.wait_until("the rebuild's verdict", |stderr| {
+        stderr.contains("progress=//:t unchanged")
     });
-    assert_eq!(session.ws().builds(), 2, "{}", session.stderr);
-    assert_eq!(runs(&session.ws().state()).len(), 1, "{}", session.stderr);
+    assert_eq!(session.ws.builds(), 2, "{}", session.cli.stderr);
+    assert_eq!(session.ws.runs().len(), 1, "{}", session.cli.stderr);
     assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the target still runs");
 
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-    session.wait_until("the target's exit", |s| {
-        s.stderr.contains("progress=//:t exited with code")
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code")
     });
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
-    assert_eq!(runs(&ws.state()).len(), 1, "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
 }

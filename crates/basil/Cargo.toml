@@ -19,3 +19,6 @@ bazel = { path = "../bazel" }
 prost = "0.14.1"
 serde_json = "1.0"
 zstd = "0.13.3"
+
+[dev-dependencies]
+tempfile = "3"
