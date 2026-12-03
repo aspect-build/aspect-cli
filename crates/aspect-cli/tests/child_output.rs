@@ -753,14 +753,19 @@ static MASTER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// closed the pty, as there is nothing left to type to.
 #[cfg(unix)]
 fn pty_master(child: &std::process::Child) -> std::fs::File {
-    let masters = MASTERS.lock().unwrap();
-    let (_, master) = masters.get(&child.id()).unwrap_or_else(|| {
+    // Cloned under the lock, which is released before any panic, so a
+    // failing test does not poison `MASTERS` for every later one.
+    let master = MASTERS
+        .lock()
+        .unwrap()
+        .get(&child.id())
+        .map(|(_, master)| master.try_clone().expect("dup master"));
+    master.unwrap_or_else(|| {
         panic!(
             "the CLI (pid {}) has already closed its terminal",
             child.id()
         )
-    });
-    master.try_clone().expect("dup master")
+    })
 }
 
 /// Wait at most `secs` for `child`; on a timeout, fail with what it and its
