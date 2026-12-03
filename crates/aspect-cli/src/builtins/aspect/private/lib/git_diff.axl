@@ -36,15 +36,17 @@ or `GIT_ICASE_PATHSPECS` rules, so a path can match other paths too.
 Any of these breaks a caller that parses the output, counts its added
 lines or treats its paths as git-root-relative, so every `git diff` whose
 output is read goes through `run_git_diff`. `diff.relative` is overridden
-with `-c` because `--no-relative` needs git 2.28; `core.quotePath`,
-`diff.autoRefreshIndex` and `core.bigFileThreshold` because no flag sets
-them; the other flags are much older. Each is pinned to git's default,
-and the defaults match the GitHub PR Files API: it places added lines as
-myers with the indent heuristic does, diffs a renamed file against its old
-content, and adds every line of a copy. `--submodule=short` gives a
-submodule as one path, whose hunk replaces its `Subproject commit` line.
-`GIT_DIFF_OPTS` is unset, and pathspecs are literal, so a caller's paths
-match only themselves.
+with `-c` because `--no-relative` needs git 2.28, and
+`diff.indentHeuristic` because `--indent-heuristic` needs git 2.11 (an
+older git ignores the key); `core.quotePath`, `diff.autoRefreshIndex` and
+`core.bigFileThreshold` because no flag sets them. The flags date from
+git 1.8.2 or earlier. Each is pinned to git's default, and the defaults
+match the GitHub PR Files API: it places added lines as myers with the
+indent heuristic does, diffs a renamed file against its old content, and
+adds every line of a copy. `--submodule=short` gives a submodule as one
+path, whose hunk replaces its `Subproject commit` line. `GIT_DIFF_OPTS` is
+unset, and pathspecs are literal, so a caller's paths match only
+themselves.
 
 With `core.quotePath` off, a non-ASCII byte of a path comes through as
 itself and decodes with the rest of the output, as the names from `-z` do,
@@ -66,6 +68,8 @@ _CONFIG_OVERRIDES = [
     "diff.autoRefreshIndex=true",
     "-c",
     "core.bigFileThreshold=512m",
+    "-c",
+    "diff.indentHeuristic=true",
 ]
 
 _DIFF_FLAGS = [
@@ -74,7 +78,6 @@ _DIFF_FLAGS = [
     "--no-color",
     "--inter-hunk-context=0",
     "--diff-algorithm=myers",
-    "--indent-heuristic",
     "--submodule=short",
     "--src-prefix=a/",
     "--dst-prefix=b/",

@@ -6,7 +6,8 @@ checks the output shapes callers rely on: a plain unified patch with `a/` /
 `b/` headers and no ANSI, and git-root-relative `--name-only` paths, which
 `git_diff_names` gives unquoted, and patch headers that `patch_header_path`
 reads as the same names. Pathspecs match literally whatever the
-environment's pathspec settings. A pure case covers `patch_header_path` on
+environment's pathspec settings, and a git that predates
+`--indent-heuristic` still diffs. A pure case covers `patch_header_path` on
 hand-written input.
 
 Run with:
@@ -95,6 +96,31 @@ def _test_pathspecs_are_literal(ctx):
         fail("literal pathspec: got %r, want only sub/[f].txt" % out)
     ctx.std.fs.remove_dir_all(repo)
 
+def _test_git_before_2_11(ctx):
+    """A `git` first on `PATH` that refuses the options git 2.11 added, as
+    an older git does, still diffs: the indent heuristic is set by config,
+    which an older git ignores."""
+    real = ctx.std.process.which("git")
+    shim = ctx.std.fs.mkdtemp(prefix = "axl-git-diff-shim-")
+    ctx.std.fs.write(shim + "/git", """#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    --indent-heuristic|--no-indent-heuristic) echo "error: unknown option" >&2; exit 129 ;;
+  esac
+done
+exec "%s" "$@"
+""" % real)
+    ctx.std.fs.set_permissions(shim + "/git", 0o755)
+    repo = _scratch_repo(ctx)
+    prior = ctx.std.env.var("PATH")
+    ctx.std.env.set_var("PATH", shim + ":" + prior)
+    out = run_git_diff(ctx, repo, "--name-only", "HEAD")
+    ctx.std.env.set_var("PATH", prior)
+    if not out.status.success or out.stdout != "sub/f.txt\ntop.txt\n":
+        fail("git before 2.11: got %r (%s)" % (out.stdout, out.stderr.strip()))
+    ctx.std.fs.remove_dir_all(repo)
+    ctx.std.fs.remove_dir_all(shim)
+
 def _test_failure_is_reported(ctx):
     repo = _scratch_repo(ctx)
     if run_git_diff(ctx, repo, "not-a-revision").status.success:
@@ -162,6 +188,7 @@ _TESTS = [
     _test_name_only,
     _test_names_verbatim,
     _test_pathspecs_are_literal,
+    _test_git_before_2_11,
     _test_failure_is_reported,
     _test_header_paths_match_names,
     _test_patch_header_path,
