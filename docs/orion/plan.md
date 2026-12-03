@@ -1210,7 +1210,9 @@ How the runner works:
 - arguments;
 - tags;
 - `holdout`;
-- `retired`: why a case no longer runs (see Relationship to aspect-gazelle's orion).
+- `retired`: why a case no longer runs: it tests only a behaviour Orion deliberately does
+  not have, such as a detail of the old orion API (see Relationship to aspect-gazelle's
+  orion), a non-goal or a documented difference.
 
 **Tier 1: ported fixtures.**
 

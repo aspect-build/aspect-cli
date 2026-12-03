@@ -67,7 +67,7 @@
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
 //! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`) |
-//! | `retired` | why the case no longer runs: its expected output depends only on a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops (optional); `run` leaves it out |
+//! | `retired` | why the case no longer runs: it tests only a behaviour Orion deliberately does not have, such as a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops, a non-goal or a documented difference (optional); `run` leaves it out |
 //!
 //! The `tree` oracle compares the files on disk after a full run, as
 //! `gazelle_generation_test` does. The `generated_rules` oracle is Gazelle's

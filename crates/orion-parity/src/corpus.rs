@@ -48,9 +48,10 @@ pub struct Case {
     /// upstream suite's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_skew: Option<String>,
-    /// Why the case no longer runs: its expected output depends only on a
-    /// detail of aspect-gazelle's Starlark orion API that Orion's AXL API
-    /// drops. A retired case stays in the corpus, its fixture as imported, and
+    /// Why the case no longer runs: it tests only a behaviour Orion
+    /// deliberately does not have, such as a detail of aspect-gazelle's
+    /// Starlark orion API that Orion's AXL API drops, a non-goal or a
+    /// documented difference. A retired case stays in the corpus, its fixture as imported, and
     /// `run` leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired: Option<String>,

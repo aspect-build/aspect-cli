@@ -481,10 +481,11 @@ def corpus_entry(source, case, rel, config, all_cases):
     does not reproduce the suite's expected output for it, for that reason. The
     expected output stays the upstream one.
 
-    A case listed in its source's `retired` gets the reason in `retired`: its
-    expected output depends only on a detail of aspect-gazelle's Starlark orion API
-    that Orion's AXL API drops, so the harness leaves it out. Its fixture is
-    imported unchanged.
+    A case listed in its source's `retired` gets the reason in `retired`: it tests
+    only a behaviour Orion deliberately does not have (a detail of aspect-gazelle's
+    Starlark orion API that Orion's AXL API drops, a non-goal such as editing
+    WORKSPACE files, or a documented difference), so the harness leaves it out. Its
+    fixture is imported unchanged.
 
     `arguments` mirrors the fixture's arguments.txt as Gazelle's test runner reads
     it: CRLF made LF, the whole text trimmed, one argument per non-empty line.
@@ -652,9 +653,10 @@ def write_notice(manifest, report, rewrites=None):
         "rewritten files are listed under each source as `rewritten`, with the",
         "upstream files they stand in for; orion/parity/import/rewrites.json records",
         "them, and the importer keeps them. Expected outputs stay the upstream ones.",
-        "A case whose expected output depends only on a detail of the old API that",
-        "the AXL API drops is listed as `retired`, with the reason; its fixture stays",
-        "as imported and the harness leaves it out.",
+        "A case that tests only a behaviour Orion deliberately does not have (a",
+        "detail of the old API that the AXL API drops, a non-goal, a documented",
+        "difference) is listed as `retired`, with the reason; its fixture stays as",
+        "imported and the harness leaves it out.",
         "",
         "The license text of each repository is in licenses/LICENSE.<repo>.",
         "",

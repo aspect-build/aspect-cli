@@ -21,9 +21,10 @@ keeping their behaviour, with a MODULE.aspect that declares them. The
 rewritten files are listed under each source as `rewritten`, with the
 upstream files they stand in for; orion/parity/import/rewrites.json records
 them, and the importer keeps them. Expected outputs stay the upstream ones.
-A case whose expected output depends only on a detail of the old API that
-the AXL API drops is listed as `retired`, with the reason; its fixture stays
-as imported and the harness leaves it out.
+A case that tests only a behaviour Orion deliberately does not have (a
+detail of the old API that the AXL API drops, a non-goal, a documented
+difference) is listed as `retired`, with the reason; its fixture stays as
+imported and the harness leaves it out.
 
 The license text of each repository is in licenses/LICENSE.<repo>.
 
@@ -36,6 +37,8 @@ gazelle-tests/
   converter:  generation_test
   cases:      76
   notes:      Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl.
+  retired:    go_fix_workspace_without_gazelle: Tests that `fix` refuses to edit a WORKSPACE file that does not declare bazel_gazelle; Orion never edits WORKSPACE files (WORKSPACE and update-repos are non-goals).
+  retired:    loads_from_flag: Tests a Gazelle test language whose rule kind and its load come from a command-line flag; an Orion language declares its kinds and loads in `orion.language`, and its flags only set directives, so no flag can change a kind.
 
 gazelle-go/
   repository: https://github.com/bazel-contrib/bazel-gazelle
@@ -212,6 +215,7 @@ aspect-gazelle-runner/
   converter:  generation_test
   cases:      28
   notes:      Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is ".".
+  retired:    rule-kinds-duplicate: Tests that the runner refuses an orion extension declaring a kind a built-in language declares, as its resolver maps each kind to one language; Orion follows Gazelle v2, where languages may share a kind and each rule is merged, indexed and resolved by the language that generated it (gazelle-tests/same_kind).
   rewritten:  crossresolve-js: MODULE.aspect, js-imported.axl, js-importing.axl in place of js-imported.axl, js-importing.axl
   rewritten:  crossresolve-js-imports-orion: MODULE.aspect, codegen.axl in place of codegen.axl
   rewritten:  crossresolve-js-symbol-import: MODULE.aspect, ts-tree.axl in place of ts-tree.axl

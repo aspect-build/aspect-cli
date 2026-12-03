@@ -45,6 +45,10 @@
         {"contains": ["package_at_top", "package_rule"], "languages": ["visibility"]},
         {"contains": ["same_kind"], "languages": ["test_same_kind_1", "test_same_kind_2"]}
       ],
+      "retired": {
+        "go_fix_workspace_without_gazelle": "Tests that `fix` refuses to edit a WORKSPACE file that does not declare bazel_gazelle; Orion never edits WORKSPACE files (WORKSPACE and update-repos are non-goals).",
+        "loads_from_flag": "Tests a Gazelle test language whose rule kind and its load come from a command-line flag; an Orion language declares its kinds and loads in `orion.language`, and its flags only set directives, so no flag can change a kind."
+      },
       "notes": "Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl."
     },
     {
@@ -191,6 +195,9 @@
         "ASPECT_LOG_DEBUG": "trace",
         "ENABLE_LANGUAGES": "js,starlark,buf,go,proto,python,cc,visibility_extension",
         "ORION_EXTENSIONS_DIR": "."
+      },
+      "retired": {
+        "rule-kinds-duplicate": "Tests that the runner refuses an orion extension declaring a kind a built-in language declares, as its resolver maps each kind to one language; Orion follows Gazelle v2, where languages may share a kind and each rule is merged, indexed and resolved by the language that generated it (gazelle-tests/same_kind)."
       },
       "notes": "Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is \".\"."
     },
