@@ -45,16 +45,19 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
 
     A child that exited on its own is started again only by a successful build
     that changed something it uses (its runfiles, default outputs or launch
-    state) or that follows a failed build, whatever its update mode. A build
-    that changed none of those keeps it stopped, so a program that writes
-    files it does not use does not rerun itself. This includes a restart
-    deferred while it was running (a failed build-start notification to a
-    child that had just exited): the child it was meant to replace is gone.
-    An incremental build protocol client of the `sources` scope is judged
-    the same way once exited, by its runfiles, outputs and launch state, not
-    by the workspace sources it received while running: its own code is in
-    its runfiles. A child that never started (no runnable, a failed spawn)
-    starts on the next successful build.
+    state), that follows a failed build, or whose changes cannot be known (a
+    watcher rescan, a build without its execution log), whatever its update
+    mode. A build that changed none of those keeps it stopped, so a program
+    that writes files it does not use does not rerun itself, and what it
+    left running in its process group keeps running until the next restart
+    or the watch's end. This includes a restart deferred while it was
+    running (a failed build-start notification to a child that had just
+    exited): the child it was meant to replace is gone. An incremental build
+    protocol client of the `sources` scope is judged the same way once
+    exited, by its runfiles, outputs and launch state, not by the workspace
+    sources it received while running: its own code is in its runfiles. A
+    child that never started (no runnable, a failed spawn) starts on the
+    next successful build.
     """
     state = {
         "child": None,
@@ -209,9 +212,12 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             close_protocol(str(err))
 
     def build_finished(result):
-        """Apply a build result. Returns the user-facing status when the
-        child is kept running, or kept stopped after exiting on its own;
-        None when it is started or restarted, or the build failed."""
+        """Apply a build result. Returns a user-facing status when the child
+        is kept as it is: the one its update mode reports for a running child
+        (some modes report one after a failed build too), or
+        `EXITED_UNCHANGED` for a child kept stopped after exiting on its own.
+        Returns None when the child is started or restarted, or when its
+        update mode reports nothing."""
         if state["child"] == None:
             if not result.success:
                 return None
