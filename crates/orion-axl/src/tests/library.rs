@@ -156,6 +156,9 @@ def _fix(ctx):
             r.set_kind("renamed")
             r.set_attr("tags", ["fixed"])
             r.del_attr("old")
+            r.flatten_attr("srcs")
+            if r.keep and r.args == ["x"]:
+                r.squash_into(f.rules[0])
     ctx.report("info", "fixed " + ctx.rel)
 
 def _on_start(ctx):
@@ -187,6 +190,8 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
             }),
             Arc::new(RuleView {
                 kind: "kept".into(),
+                args: vec![AttrValue::String("x".into())],
+                keep: true,
                 ..Default::default()
             }),
         ],
@@ -228,6 +233,8 @@ fn fix_edits_come_back_in_call_order_and_lifecycle_callbacks_run() {
                     AttrValue::List(vec![AttrValue::String(s("fixed"))])
                 ),
                 FileEdit::DelAttr(1, s("old")),
+                FileEdit::FlattenAttr(1, s("srcs")),
+                FileEdit::Squash { src: 1, dst: 0 },
             ]
         );
         assert_eq!(

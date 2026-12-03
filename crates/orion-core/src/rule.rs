@@ -632,6 +632,21 @@ impl Rule {
         }
     }
 
+    /// Appends `src`'s comments to the rule's: those before it, at the end of
+    /// its line and after it.
+    pub fn append_comments(&mut self, src: &Rule) {
+        if !src.st.comments.is_empty() {
+            self.st.comments.extend(src.st.comments.iter().cloned());
+            self.st.comments_updated = true;
+        }
+        let suffix = src.call.comments.suffix.clone();
+        let after = src.call.comments.after.clone();
+        if !suffix.is_empty() || !after.is_empty() {
+            self.call.comments.suffix.extend(suffix);
+            self.call.comments.after.extend(after);
+        }
+    }
+
     /// Marks the rule for deletion at the next sync.
     pub fn delete(&mut self) {
         self.st.deleted = true;

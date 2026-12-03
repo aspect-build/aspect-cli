@@ -340,7 +340,10 @@ def configure(ctx: orion.ConfigureContext) -> None:
         _apply_directives(ctx, gc)
         if not gc["prefix_set"]:
             for r in ctx.build_file.rules:
-                if r.kind == "gazelle":
+                if r.kind == "go_prefix":
+                    if len(r.args) == 1 and type(r.args[0]) == "string":
+                        _set_prefix(ctx, gc, rel, r.args[0])
+                elif r.kind == "gazelle":
                     prefix = _attr_string(r, "prefix")
                     if prefix != "":
                         _set_prefix(ctx, gc, rel, prefix)

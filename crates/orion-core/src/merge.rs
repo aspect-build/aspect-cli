@@ -12,8 +12,17 @@
 //! ([`SelectMerge::Any`]) merges a generated list plus one `select()` with
 //! keys of any kind; an existing value of another shape then stays as it is,
 //! and nothing is logged.
+//!
+//! The fixes languages run on existing files use the same shapes:
+//! [`flatten_expr`] (Gazelle's `FlattenExpr`) makes such a value one sorted
+//! list, and [`squash_rules`] (Gazelle's `SquashRules`) combines one rule
+//! into another.
 
-use starlark_cst::{BinaryExpr, CallExpr, Comments, DictExpr, Expr, KeyValueExpr, ListExpr};
+use std::collections::{BTreeMap, HashSet};
+
+use starlark_cst::{
+    BinaryExpr, CallExpr, Comments, DictExpr, Expr, KeyValueExpr, ListExpr, StringExpr,
+};
 
 use orion_axl::values::SelectMerge;
 
@@ -578,6 +587,211 @@ fn make_platform_strings_expr(ps: PlatformStrings) -> Option<Expr> {
     Some(expr)
 }
 
+/// Gazelle's `listSquasher`: distinct strings, sorted, each carrying the
+/// comments of every copy added, a comment text once per string.
+#[derive(Default)]
+struct ListSquasher {
+    unique: BTreeMap<Vec<u8>, StringExpr>,
+    seen: HashSet<(Vec<u8>, String)>,
+}
+
+impl ListSquasher {
+    fn add(&mut self, s: &StringExpr) {
+        let copy = self.unique.entry(s.value.clone()).or_insert_with(|| {
+            let mut c = s.clone();
+            c.comments = Comments::new(Vec::new(), Vec::new(), s.comments.after.clone());
+            c
+        });
+        for c in &s.comments.before {
+            if self.seen.insert((s.value.clone(), c.token.clone())) {
+                copy.comments.before.push(c.clone());
+            }
+        }
+        for c in &s.comments.suffix {
+            if self.seen.insert((s.value.clone(), c.token.clone())) {
+                copy.comments.suffix.push(c.clone());
+            }
+        }
+    }
+
+    /// Adds every element of `l`; false when one is not a string.
+    fn add_list(&mut self, l: &ListExpr) -> bool {
+        for e in &l.list {
+            let Expr::String(s) = e else { return false };
+            self.add(s);
+        }
+        true
+    }
+
+    fn list(self) -> ListExpr {
+        ListExpr {
+            list: self
+                .unique
+                .into_values()
+                .map(|s| Expr::String(Box::new(s)))
+                .collect(),
+            ..ListExpr::default()
+        }
+    }
+}
+
+/// Gazelle's `FlattenExpr`: a value shaped like `PlatformStrings` (a list plus
+/// platform `select()`s) as one sorted list of its distinct strings, the
+/// comments of every copy kept; None when `e` has another shape or holds
+/// something other than strings. A part of `e` that is neither a list nor a
+/// call, such as a name, contributes nothing, as in Gazelle.
+pub fn flatten_expr(e: &Expr) -> Option<ListExpr> {
+    let ps = extract_platform_strings(e).ok()?;
+    let mut ls = ListSquasher::default();
+    if let Some(g) = &ps.generic
+        && !ls.add_list(g)
+    {
+        return None;
+    }
+    for d in [&ps.os, &ps.arch, &ps.platform].into_iter().flatten() {
+        for kv in &d.list {
+            let Expr::KeyValue(kv) = kv else { return None };
+            let Expr::List(l) = &kv.value else {
+                return None;
+            };
+            if !ls.add_list(l) {
+                return None;
+            }
+        }
+    }
+    Some(ls.list())
+}
+
+/// Gazelle's `SquashRules`: merges `src` into `dst`. An attribute `dst` lacks
+/// is copied; one both have combines unless `dst`'s assignment is marked
+/// `# keep`: `dst`'s value wins when it is a scalar or marked `# keep`, and
+/// otherwise lists and platform `select()`s of strings combine into sorted
+/// lists of distinct strings. `src`'s comments join `dst`'s. Nothing changes
+/// when `dst` is marked `# keep`. When a value cannot be squashed, nothing
+/// changes either (Gazelle may already have changed attributes before the
+/// one that fails, in map order), and the error names its position in
+/// `filename`.
+pub fn squash_rules(src: &Rule, dst: &mut Rule, filename: &str) -> Result<(), String> {
+    if dst.should_keep() {
+        return Ok(());
+    }
+    let mut updates = Vec::new();
+    for key in src.attr_names() {
+        let src_value = src.attr(&key).expect("a listed key is an attribute");
+        match dst.attr_assign(&key) {
+            None => updates.push((key, Some(src_value.clone()))),
+            Some(a) if !should_keep(&a.comments) => {
+                let squashed = squash_exprs(src_value, &a.rhs).map_err(|()| {
+                    let (start, end) = a.rhs.span();
+                    format!(
+                        "{filename}:{}.{}-{}.{}: could not squash expression",
+                        start.line, start.line_rune, end.line, end.line_rune
+                    )
+                })?;
+                updates.push((key, squashed));
+            }
+            Some(_) => {}
+        }
+    }
+    for (key, value) in updates {
+        if let Some(v) = value {
+            dst.set_attr(&key, v);
+        }
+    }
+    dst.append_comments(src);
+    Ok(())
+}
+
+/// Gazelle's `squashExprs`; `Ok(None)` when neither value has a part to keep.
+fn squash_exprs(src: &Expr, dst: &Expr) -> Result<Option<Expr>, ()> {
+    if should_keep(dst.comments()) || is_scalar(dst) {
+        return Ok(Some(dst.clone()));
+    }
+    let x = extract_platform_strings(src)?;
+    let y = extract_platform_strings(dst)?;
+    let squashed = PlatformStrings {
+        generic: squash_list(x.generic.as_ref(), y.generic.as_ref())?,
+        os: squash_dict(x.os.as_ref(), y.os.as_ref())?,
+        arch: squash_dict(x.arch.as_ref(), y.arch.as_ref())?,
+        platform: squash_dict(x.platform.as_ref(), y.platform.as_ref())?,
+    };
+    Ok(make_platform_strings_expr(squashed))
+}
+
+/// Gazelle's `squashList`: the distinct strings of both lists, sorted, with
+/// both lists' own comments.
+fn squash_list(x: Option<&ListExpr>, y: Option<&ListExpr>) -> Result<Option<ListExpr>, ()> {
+    let (x, y) = match (x, y) {
+        (None, y) => return Ok(y.cloned()),
+        (x, None) => return Ok(x.cloned()),
+        (Some(x), Some(y)) => (x, y),
+    };
+    let mut ls = ListSquasher::default();
+    if !ls.add_list(x) || !ls.add_list(y) {
+        return Err(());
+    }
+    let mut squashed = ls.list();
+    squashed.comments = joined_comments(&x.comments, &y.comments);
+    Ok(Some(squashed))
+}
+
+/// Gazelle's `squashDict`: the cases of both dicts, those with the same key
+/// squashed, sorted with the default case last; `x`'s layout, both dicts'
+/// comments.
+fn squash_dict(x: Option<&DictExpr>, y: Option<&DictExpr>) -> Result<Option<DictExpr>, ()> {
+    let (x, y) = match (x, y) {
+        (None, y) => return Ok(y.cloned()),
+        (x, None) => return Ok(x.cloned()),
+        (Some(x), Some(y)) => (x, y),
+    };
+    let mut cases: BTreeMap<String, KeyValueExpr> = BTreeMap::new();
+    for e in x.list.iter().chain(&y.list) {
+        let Expr::KeyValue(kv) = e else {
+            return Err(());
+        };
+        let key = match &kv.key {
+            Expr::String(k) => String::from_utf8_lossy(&k.value).into_owned(),
+            _ => return Err(()),
+        };
+        let Expr::List(value) = &kv.value else {
+            return Err(());
+        };
+        match cases.get_mut(&key) {
+            Some(c) => {
+                let Expr::List(existing) = &c.value else {
+                    return Err(());
+                };
+                let squashed = squash_list(Some(value), Some(existing))?.unwrap_or_default();
+                c.value = Expr::List(Box::new(squashed));
+            }
+            None => {
+                cases.insert(key, (**kv).clone());
+            }
+        }
+    }
+    let default = cases.remove("//conditions:default");
+    let mut squashed = x.clone();
+    squashed.comments = joined_comments(&x.comments, &y.comments);
+    squashed.list = cases
+        .into_values()
+        .chain(default)
+        .map(|kv| Expr::KeyValue(Box::new(kv)))
+        .collect();
+    Ok(Some(squashed))
+}
+
+/// `x`'s comments followed by `y`'s, list by list.
+fn joined_comments(x: &Comments, y: &Comments) -> Comments {
+    let join = |a: &[starlark_cst::Comment], b: &[starlark_cst::Comment]| {
+        a.iter().chain(b).cloned().collect::<Vec<_>>()
+    };
+    Comments::new(
+        join(&x.before, &y.before),
+        join(&x.suffix, &y.suffix),
+        join(&x.after, &y.after),
+    )
+}
+
 /// `e` with `f` applied to each string inside it, as Gazelle's
 /// `MapExprStrings`: a string `f` maps to empty goes, and so do lists, dicts
 /// and selects left empty.
@@ -726,6 +940,48 @@ mod tests {
             MergeOptions::default(),
         );
         assert!(log.is_empty() && got.contains("deps = DEPS"), "{got}");
+    }
+
+    fn file(src: &str) -> File {
+        File::from_data(Path::new("BUILD"), "", src.as_bytes().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn flatten_makes_one_sorted_list_with_every_comment() {
+        let mut f = file(
+            "x(\n    name = \"n\",\n    srcs = [\"z\"] + select({\n        \"@io_bazel_rules_go//go/platform:linux\": [\n            # a\n            \"b\",  # c\n            \"a\",\n        ],\n        \"@io_bazel_rules_go//go/platform:darwin\": [\n            # a\n            \"b\",\n        ],\n        \"//conditions:default\": [],\n    }),\n)\n",
+        );
+        let flat = flatten_expr(f.rules[0].attr("srcs").unwrap()).unwrap();
+        f.rules[0].set_attr("srcs", Expr::List(Box::new(flat)));
+        assert_eq!(
+            String::from_utf8(f.format()).unwrap(),
+            "x(\n    name = \"n\",\n    srcs = [\n        \"a\",\n        # a\n        \"b\",  # c\n        \"z\",\n    ],\n)\n"
+        );
+        let f = file("x(name = \"n\", srcs = glob([\"*.go\"]), deps = [1])\n");
+        assert!(flatten_expr(f.rules[0].attr("srcs").unwrap()).is_none());
+        assert!(flatten_expr(f.rules[0].attr("deps").unwrap()).is_none());
+    }
+
+    #[test]
+    fn squash_combines_lists_keeps_scalars_and_changes_nothing_on_failure() {
+        let mut f = file(
+            "x(\n    name = \"t\",\n    srcs = [\"b\"],\n    embed = [\":lib\"],\n)\n\n# x\nx(\n    name = \"xt\",\n    srcs = [\"a\", \"b\"],\n    size = \"small\",\n)\n",
+        );
+        let src = f.rules[1].clone();
+        squash_rules(&src, &mut f.rules[0], "BUILD").unwrap();
+        f.rules[1].delete();
+        f.sync();
+        assert_eq!(
+            String::from_utf8(f.format()).unwrap(),
+            "# x\nx(\n    name = \"t\",\n    size = \"small\",\n    srcs = [\n        \"a\",\n        \"b\",\n    ],\n    embed = [\":lib\"],\n)\n"
+        );
+        let mut f = file(
+            "x(name = \"t\", srcs = glob([\"*\"]))\n\nx(name = \"xt\", srcs = [\"a\"], data = [\"d\"])\n",
+        );
+        let src = f.rules[1].clone();
+        let err = squash_rules(&src, &mut f.rules[0], "BUILD").unwrap_err();
+        assert!(err.ends_with("could not squash expression"), "{err}");
+        assert!(!f.rules[0].has_attr("data"));
     }
 
     #[test]

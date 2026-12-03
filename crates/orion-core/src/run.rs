@@ -535,6 +535,11 @@ fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
         name: r.name(),
         index: r.index(),
         attrs,
+        args: r
+            .args()
+            .iter()
+            .map(|e| AttrValue::Expr(ExprValue::new(e.clone())))
+            .collect(),
         private: r.private.data.clone(),
         kept: r
             .attr_keys()
@@ -544,6 +549,7 @@ fn rule_view(r: &Rule, kind: &str) -> Arc<RuleView> {
                     .is_some_and(|a| crate::rule::should_keep(&a.comments))
             })
             .collect(),
+        keep: r.should_keep(),
     })
 }
 
@@ -571,11 +577,13 @@ fn build_file_view(f: &File, root: &Path) -> Arc<BuildFileView> {
 
 /// Applies the edits of a `fix` callback to `f`, then syncs it so the next
 /// language sees them. Edits name rules and loads by their position in the
-/// view `fix` got, which is their position in `f`.
-fn apply_fix(f: &mut File, edits: Vec<FileEdit>) -> Result<(), String> {
+/// view `fix` got, which is their position in `f`. A squash that fails
+/// leaves both rules as they are and adds its message to `log`.
+fn apply_fix(f: &mut File, edits: Vec<FileEdit>, log: &mut Vec<String>) -> Result<(), String> {
     if edits.is_empty() {
         return Ok(());
     }
+    let path = f.path.to_string_lossy().into_owned();
     let missing =
         |what: &str, pos: usize| format!("fix edited {what} {pos}, which the file does not have");
     for edit in edits {
@@ -602,6 +610,24 @@ fn apply_fix(f: &mut File, edits: Vec<FileEdit>) -> Result<(), String> {
                 .get_mut(i)
                 .ok_or_else(|| missing("rule", i))?
                 .del_attr(&key),
+            FileEdit::FlattenAttr(i, key) => {
+                let r = f.rules.get_mut(i).ok_or_else(|| missing("rule", i))?;
+                if let Some(flat) = r.attr(&key).and_then(crate::merge::flatten_expr) {
+                    r.set_attr(&key, starlark_cst::Expr::List(Box::new(flat)));
+                }
+            }
+            FileEdit::Squash { src, dst } => {
+                let from = f
+                    .rules
+                    .get(src)
+                    .ok_or_else(|| missing("rule", src))?
+                    .clone();
+                let to = f.rules.get_mut(dst).ok_or_else(|| missing("rule", dst))?;
+                match crate::merge::squash_rules(&from, to, &path) {
+                    Ok(()) => f.rules[src].delete(),
+                    Err(e) => log.push(e),
+                }
+            }
             FileEdit::DeleteLoad(i) => f
                 .loads
                 .get_mut(i)
@@ -2639,7 +2665,10 @@ fn fix_langs(
             Err(e) => events.extend(failed_call(&run.root, e)),
             Ok(o) => {
                 events.extend(said(&run.root, Some(&lang.spec.name), o.messages));
-                if let Err(e) = apply_fix(file, o.edits) {
+                let mut log = Vec::new();
+                let applied = apply_fix(file, o.edits, &mut log);
+                events.extend(log.into_iter().map(Event::Log));
+                if let Err(e) = applied {
                     events.push(Event::critical(&lang.spec.name, e));
                 }
             }

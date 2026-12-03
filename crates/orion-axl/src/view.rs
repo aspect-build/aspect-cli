@@ -7,7 +7,8 @@
 //! a callback the plain value when the expression is a literal (a string, an
 //! int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
 //! literals) and an `orion.Expr` otherwise, while `rule.expr(key)` always hands
-//! back the expression. An `orion.Expr` used as an attribute value of a
+//! back the expression; `rule.args` gives the positional arguments the same
+//! way. An `orion.Expr` used as an attribute value of a
 //! generated rule is copied into the BUILD file unchanged, comments included,
 //! as Gazelle does when an extension copies an attribute of an existing rule.
 //!
@@ -20,7 +21,8 @@
 //! Two views are editable, and their edits are collected for the core to
 //! apply: the rule a `resolve` callback gets (`set_attr`), and the BUILD file
 //! a `fix` callback gets, whose rules (`delete`, `set_kind`, `set_attr`,
-//! `del_attr`) and loads (`orion.Load`: `delete`, `add`, `remove`) can change
+//! `del_attr`, and Gazelle's expression fixes `flatten_attr` and
+//! `squash_into`) and loads (`orion.Load`: `delete`, `add`, `remove`) can change
 //! and which can take new loads (`add_load`); see [`FileEdit`].
 //! [`alloc_extracted`] turns an extraction result into Starlark: a record into
 //! a struct, a map into a dict.
@@ -176,10 +178,14 @@ pub struct RuleView {
     pub index: usize,
     /// Attributes in the order the core lists them.
     pub attrs: Vec<(String, AttrValue)>,
+    /// The positional arguments, such as `go_prefix("example.com/m")`'s.
+    pub args: Vec<AttrValue>,
     /// The private data the rule was generated with.
     pub private: Vec<(String, AttrValue)>,
     /// The attributes whose assignment is marked `# keep`.
     pub kept: Vec<String>,
+    /// Whether the rule itself is marked `# keep`.
+    pub keep: bool,
 }
 
 impl RuleView {
@@ -210,6 +216,14 @@ pub enum FileEdit {
     SetKind(usize, String),
     SetAttr(usize, String, AttrValue),
     DelAttr(usize, String),
+    /// Gazelle's `FlattenExpr` on an attribute.
+    FlattenAttr(usize, String),
+    /// Gazelle's `SquashRules` of rule `src` into rule `dst`, then `src`
+    /// deleted.
+    Squash {
+        src: usize,
+        dst: usize,
+    },
     DeleteLoad(usize),
     AddSymbol(usize, String),
     RemoveSymbol(usize, String),
@@ -485,6 +499,16 @@ impl<'v> StarlarkValue<'v> for Rule {
             "kind" => Some(heap.alloc(self.view.kind.as_str())),
             "name" => Some(heap.alloc(self.view.name.as_str())),
             "index" => Some(heap.alloc(self.view.index as i64)),
+            "keep" => Some(Value::new_bool(self.view.keep)),
+            "args" => Some(
+                heap.alloc(
+                    self.view
+                        .args
+                        .iter()
+                        .map(|v| alloc_value(heap, v))
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             "attrs" => Some(
                 heap.alloc(
                     self.view
@@ -499,7 +523,7 @@ impl<'v> StarlarkValue<'v> for Rule {
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        ["kind", "name", "index", "attrs"]
+        ["kind", "name", "index", "keep", "args", "attrs"]
             .map(str::to_owned)
             .to_vec()
     }
@@ -637,6 +661,52 @@ fn rule_methods(registry: &mut MethodsBuilder) {
     /// Delete the rule. Only in `fix`.
     fn delete<'v>(this: Value<'v>) -> anyhow::Result<NoneType> {
         Rule::of(this).fix_edit(FileEdit::DeleteRule)
+    }
+
+    /// Make attribute `key` one sorted list of its distinct strings, as
+    /// Gazelle's `FlattenExpr`: a list plus platform `select()`s of strings
+    /// becomes a list holding every string once, with the comments of all
+    /// its copies. A value of another shape stays. Only in `fix`.
+    fn flatten_attr<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+    ) -> anyhow::Result<NoneType> {
+        Rule::of(this).fix_edit(|pos| FileEdit::FlattenAttr(pos, key.to_owned()))
+    }
+
+    /// Merge this rule into `dst`, another rule of the same file, and delete
+    /// it, as Gazelle's `SquashRules`: an attribute `dst` lacks is copied; of
+    /// one both have, `dst`'s value stays when it is a scalar or either it or
+    /// its assignment is marked `# keep`, and lists and platform `select()`s
+    /// of strings combine into sorted lists of distinct strings. The rule's
+    /// comments join `dst`'s. When `dst` is marked `# keep`, its attributes
+    /// stay as they are. When a value cannot be squashed, the run logs its
+    /// position and neither rule changes. Only in `fix`.
+    fn squash_into<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] dst: Value<'v>,
+    ) -> anyhow::Result<NoneType> {
+        let this = Rule::of(this);
+        let dst = dst
+            .downcast_ref::<Rule>()
+            .ok_or_else(|| anyhow::anyhow!("squash_into: `dst` is not an orion.Rule"))?;
+        let (RuleEdit::Fix(edits, src), RuleEdit::Fix(dst_edits, dst)) = (&this.edit, &dst.edit)
+        else {
+            anyhow::bail!(
+                "squash_into: only rules of the BUILD file a fix callback gets can be squashed"
+            );
+        };
+        if !Arc::ptr_eq(edits, dst_edits) {
+            anyhow::bail!("squash_into: `dst` is a rule of another file");
+        }
+        if src == dst {
+            anyhow::bail!("squash_into: a rule cannot be squashed into itself");
+        }
+        edits.lock().unwrap().push(FileEdit::Squash {
+            src: *src,
+            dst: *dst,
+        });
+        Ok(NoneType)
     }
 }
 

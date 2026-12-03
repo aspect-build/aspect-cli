@@ -1,6 +1,6 @@
 """The Go language's fixes of existing BUILD files, a port of Gazelle's `language/go/fix.go`.
 
-Gazelle's `flattenSrcs` (a `srcs` of lists and selects made one sorted list, comments merged) and `squashXtest` (a `go_default_xtest` merged into `go_default_test`) are not ported: the fix API edits attributes by value, and both need to merge expressions with their comments.
+The fixes run in Gazelle's order, but a fix sees the file as it was before the fix callback, not as the earlier fixes left it: edits apply when the callback returns.
 """
 
 load("@orion//orion.axl", "orion")
@@ -8,6 +8,8 @@ load("./config.axl", "config")
 load("./generate.axl", "generate_lib")
 
 _GO_RULES = ["go_library", "go_binary", "go_test", "go_proto_library"]
+
+_DEFAULT_TEST_NAME = "go_default_test"
 
 def _string_list(rule: orion.Rule, key: str) -> list[str]:
     value = rule.attr(key)
@@ -25,6 +27,36 @@ def _migrate_library_embed(f: orion.BuildFile) -> None:
         library = r.expr("library")
         r.del_attr("library")
         r.set_attr("embed", [library])
+
+def _flatten_srcs(f: orion.BuildFile) -> None:
+    """Gazelle's `flattenSrcs`: a Go rule's `srcs` of lists and platform selects becomes one sorted list, comments merged."""
+    for r in f.rules:
+        if r.kind in _GO_RULES and r.attr("srcs") != None:
+            r.flatten_attr("srcs")
+
+def _squash_xtest(ctx: orion.FixContext, f: orion.BuildFile) -> None:
+    """Gazelle's `squashXtest`: under `fix`, `go_default_xtest` merges into `go_default_test`, or is renamed to it."""
+    itest = None
+    xtest = None
+    for r in f.rules:
+        if r.kind != "go_test":
+            continue
+        if r.name == _DEFAULT_TEST_NAME:
+            itest = r
+        elif r.name == "go_default_xtest":
+            xtest = r
+    if xtest == None or xtest.keep or (itest != None and itest.keep):
+        return
+    if not ctx.should_fix:
+        if itest == None:
+            ctx.report("info", "go_default_xtest is no longer necessary. Run 'gazelle fix' to rename to go_default_test.", path = f.path)
+        else:
+            ctx.report("info", "go_default_xtest is no longer necessary. Run 'gazelle fix' to squash with go_default_test.", path = f.path)
+        return
+    if itest == None:
+        xtest.set_attr("name", _DEFAULT_TEST_NAME)
+        return
+    xtest.squash_into(itest)
 
 def _remove_legacy_proto(ctx: orion.FixContext, f: orion.BuildFile) -> None:
     """Gazelle's `removeLegacyProto`: loads of `go_proto_library.bzl`, the legacy proto filegroup and, with such a load, the old `go_proto_library` rules go."""
@@ -116,11 +148,13 @@ def _migrate_naming_convention(ctx: orion.FixContext, f: orion.BuildFile) -> Non
                 replace_embed(r)
 
 def fix(ctx: orion.FixContext) -> None:
-    """Gazelle's Go `Fix`, as far as it is ported (see the module docstring)."""
+    """Gazelle's Go `Fix`."""
     if "prefix" not in ctx.data:
         return
     f = ctx.build_file
     _migrate_library_embed(f)
+    _flatten_srcs(f)
+    _squash_xtest(ctx, f)
     _remove_legacy_proto(ctx, f)
     _remove_legacy_gazelle(f)
     _migrate_naming_convention(ctx, f)

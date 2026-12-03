@@ -846,7 +846,9 @@ when it changes.
 - `ctx.build_file` is an `orion.BuildFile`: `.path`, `.rules` (in file order),
   `.stmt_count` and `.loads` (each `load` with `.name` and `.symbols`).
 - An `orion.Rule` has `.kind`, `.name` (empty for a rule without one), `.index` (its
-  statement index) and `.attrs` (attribute names).
+  statement index), `.keep` (whether the rule is marked `# keep`), `.args` (its
+  positional arguments, each a plain value or an `orion.Expr` as `rule.attr` gives
+  them, such as `go_prefix("example.com/m")`'s) and `.attrs` (attribute names).
   - `rule.attr(key, default = None)` is the plain value of a literal attribute (a
     string, int, `True`, `False`, `None`, or a list, tuple or string-keyed dict of
     literals), and an `orion.Expr` otherwise.
@@ -965,7 +967,12 @@ as Gazelle's `rule.ParseGlobExpr` reads them) and `.concat` (the operands of a `
 - Reads `ctx.rel`, `ctx.config`, `ctx.data` and `ctx.should_fix`; `ctx.build_file`
   is editable:
   - its rules: `rule.delete()`, `rule.set_kind(kind)`, `rule.set_attr(key, value)`
-    and `rule.del_attr(key)`;
+    and `rule.del_attr(key)`, and the expression-level fixes of Gazelle's `rule`
+    package: `rule.flatten_attr(key)` (`FlattenExpr`: a list plus platform
+    `select()`s of strings made one sorted list, comments merged) and
+    `rule.squash_into(dst)` (`SquashRules`: the rule merged into `dst`, another rule
+    of the file, and deleted; when a value cannot be squashed the run logs it and
+    neither rule changes);
   - its loads, each an `orion.Load` (`.name`, `.symbols`, `.index`):
     `load.delete()`, `load.add(symbol)` and `load.remove(symbol)`;
   - `ctx.build_file.add_load(name, symbols, index = ...)` inserts a load before
