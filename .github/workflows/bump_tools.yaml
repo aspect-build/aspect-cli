@@ -5,8 +5,12 @@
 # A tool the generator cannot bump is listed under "Not bumped" in the pull
 # request body; the other tools' bumps still go to the pull request, and the
 # job then fails so the run shows red. A run that finds nothing to add, with
-# no tool failing, closes an open bump pull request against the branch it ran
-# on, since that branch already has everything the pull request could add.
+# no tool failing, closes an open bump pull request, since main already has
+# everything it could add.
+#
+# The job runs only on main of aspect-build/aspect-cli: every run pushes the
+# one chore/bump-tools branch, so a run on another branch would rebase the
+# open pull request onto that branch's commits.
 #
 # The PR_CREATE_TOKEN secret, a bot account's token with write access to this
 # repository's contents and pull requests, pushes the branch and opens the
@@ -24,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bump:
-    if: github.repository == 'aspect-build/aspect-cli'
+    if: github.repository == 'aspect-build/aspect-cli' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -88,6 +92,8 @@ jobs:
           done
       - name: Fail when a tool was not bumped
         if: steps.generate.outputs.status != '0'
+        env:
+          STATUS: ${{ steps.generate.outputs.status }}
         run: |
-          echo "::error::tools/gen_tools_lock.py exited ${{ steps.generate.outputs.status }}; see its \"Not bumped\" errors above."
+          echo "::error::tools/gen_tools_lock.py exited $STATUS; see its errors above."
           exit 1
