@@ -90,6 +90,9 @@ pub(crate) struct Stop {
     exited: AtomicBool,
     /// The stop sequence ran to its end.
     finished: AtomicBool,
+    /// A `try_wait` (or a wait) returned the child's exit, which every later
+    /// `try_wait` returns too.
+    reported: AtomicBool,
 }
 
 impl Stop {
@@ -143,8 +146,11 @@ impl Stop {
     /// The child has gone, as far as we can tell without reaping it. For a
     /// process group that means every member: a shell exits on SIGINT while
     /// the jobs it started with `&` ignore it, so the leader going is not
-    /// the group going. (An unreaped leader keeps its group non-empty, so the
-    /// remaining rungs still run; they are harmless on an empty group.)
+    /// the group going. How a group of zombies reads depends on the kernel:
+    /// on Linux an unreaped zombie is still a member, so a leader nobody has
+    /// waited on keeps the group present and the remaining rungs run,
+    /// harmlessly; macOS refuses a signal to a group whose members are all
+    /// zombies (EPERM), so it reads as gone.
     fn gone(&self) -> bool {
         match self.group {
             Some(group) => !os::is_running(Target::Group(group)),
@@ -185,22 +191,28 @@ impl Stop {
     }
 
     /// Interrupt, terminate, kill, with [`CHILD_GRACE`] between each. A child
-    /// the terminal already interrupted starts at the grace. Each graceful
-    /// signal is followed by SIGCONT, so a stopped process (one that read
-    /// the terminal from outside its foreground group) acts on it rather
-    /// than waiting out both graces for the kill. After the kill, up to
-    /// [`POST_KILL_GRACE`] for the killed processes to exit.
+    /// the terminal already interrupted starts at the grace. For a group,
+    /// each graceful signal is followed by SIGCONT, so a stopped member (one
+    /// that read the terminal from outside the foreground group) acts on it
+    /// rather than waiting out both graces for the kill. A child in the CLI's
+    /// own group is not stopped that way, so it gets no SIGCONT. After the
+    /// kill, up to [`POST_KILL_GRACE`] for the killed processes to exit.
     async fn stop_process(&self) {
         let target = self.target();
+        let resume = || {
+            if let Target::Group(_) = target {
+                os::resume(target);
+            }
+        };
         if !self.already_signalled() {
             os::interrupt(target);
         }
-        os::resume(target);
+        resume();
         if self.linger(CHILD_GRACE).await {
             return;
         }
         os::terminate(target);
-        os::resume(target);
+        resume();
         if self.linger(CHILD_GRACE).await {
             return;
         }
@@ -281,6 +293,30 @@ impl Bound {
         self.stop.exited()
     }
 
+    /// What a signal sent now may go to: [`Bound::target`] until the child
+    /// is reaped; after that only a process group it led or joined, while
+    /// members remain, since a pid is not reused while a group of that id
+    /// exists. `None` when nothing is left to signal.
+    pub fn live_target(&self) -> Option<Target> {
+        let target = self.target();
+        if !self.exited() {
+            return Some(target);
+        }
+        match target {
+            Target::Group(_) if self.stop.alive() => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Whether a `try_wait` or a wait has returned the child's exit.
+    pub fn reported(&self) -> bool {
+        self.stop.reported.load(Ordering::SeqCst)
+    }
+
+    fn report(&self) {
+        self.stop.reported.store(true, Ordering::SeqCst);
+    }
+
     /// The process group this child was spawned into (one it leads with
     /// `process_group(0)`, or one it joined) is still being stopped: its
     /// token was cancelled, and members remain that the stop sequence has
@@ -318,6 +354,7 @@ pub fn bind(
         signals: signals.clone(),
         exited: AtomicBool::new(false),
         finished: AtomicBool::new(false),
+        reported: AtomicBool::new(false),
     });
     signals.track(stop.clone());
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -440,6 +477,7 @@ pub fn wait_with(
                     }
                 }
                 if reaped.is_some() && !bound.group_stopping() {
+                    bound.report();
                     return Ok::<_, io::Error>(reaped);
                 }
                 if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -477,14 +515,19 @@ pub fn wait(
 
 /// `Child::try_wait`, marking the binding exited when the child is reaped.
 /// Like [`wait_with`], a cancelled group leader reads as running until its
-/// group has gone; `Child::try_wait` keeps the status for the next call.
+/// group has gone; `Child::try_wait` keeps the status for the next call. An
+/// exit once returned stays returned: a leader that exited on its own and
+/// was reported is not reported running again when a later cancellation
+/// starts stopping the processes it left in its group. (A wait still waits
+/// for that stop to end.)
 pub fn try_wait(child: &mut Child, bound: &Bound) -> io::Result<Option<ExitStatus>> {
     let status = child.try_wait()?;
     if status.is_some() {
         bound.mark_exited();
-        if bound.group_stopping() {
+        if !bound.reported() && bound.group_stopping() {
             return Ok(None);
         }
+        bound.report();
     }
     Ok(status)
 }
@@ -632,6 +675,63 @@ pub(crate) mod tests {
         });
     }
 
+    /// A shell leading its own group (`Some(0)`) that starts `sleep 30` with
+    /// `&`, then runs `then` (`wait` for the job, or `exit`), and the job's
+    /// pid once the shell has written it. A non-interactive shell's `&` job
+    /// ignores SIGINT.
+    fn spawn_shell_with_job(
+        signals: &Arc<Signals>,
+        token: &CancellationToken,
+        dir: &std::path::Path,
+        then: &str,
+    ) -> (RefCell<Option<Child>>, Bound, u32) {
+        let pid_file = dir.join("job.pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!(
+                "sleep 30 & echo $! > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; {then}"
+            ))
+            .env("PID_FILE", &pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (child, bound) = spawn(&mut cmd, signals, token, Some(0), Kind::Process).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let job: u32 = std::fs::read_to_string(&pid_file)
+            .expect("job pid file")
+            .trim()
+            .parse()
+            .unwrap();
+        (RefCell::new(Some(child)), bound, job)
+    }
+
+    /// Whether `pid` is a live process. A zombie is not: the job outlives its
+    /// shell, so once killed it waits for launchd or init to reap it, and
+    /// `kill(pid, 0)` finds it until then.
+    fn live(pid: u32) -> bool {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
+    }
+
+    /// The job, if it is still live, is killed so a failing test leaves
+    /// nothing behind; then the assertion.
+    fn assert_job_gone(job: u32, message: &str) {
+        let alive = live(job);
+        if alive {
+            os::kill(Target::Pid(job));
+        }
+        assert!(!alive, "{message}");
+    }
+
     /// A cancelled group leader's wait returns only once its whole group has
     /// gone: a shell leader exits on the first SIGINT, while the job it
     /// started with `&` ignores SIGINT and lives until the SIGTERM rung. A
@@ -641,35 +741,13 @@ pub(crate) mod tests {
     fn a_cancelled_group_leaders_wait_outlasts_its_group() {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
-            let pid_file = dir.path().join("job.pid");
             let token = CancellationToken::new();
-            let mut cmd = Command::new("sh");
-            cmd.arg("-c")
-                .arg("sleep 30 & echo $! > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; wait")
-                .env("PID_FILE", &pid_file)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let (child, bound) = spawn(&mut cmd, &signals, &token, Some(0), Kind::Process).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !pid_file.exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let job: u32 = std::fs::read_to_string(&pid_file)
-                .expect("job pid file")
-                .trim()
-                .parse()
-                .unwrap();
-            let cell = RefCell::new(Some(child));
+            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
             token.cancel();
             wait(&cell, &bound, Some(Duration::from_secs(10)))
                 .unwrap()
                 .expect("leader exits");
-            let alive = os::is_running(Target::Pid(job));
-            if alive {
-                os::kill(Target::Pid(job));
-            }
-            assert!(!alive, "the wait returned while the job still ran");
+            assert_job_gone(job, "the wait returned while the job still ran");
         });
     }
 
@@ -679,26 +757,8 @@ pub(crate) mod tests {
     fn a_cancelled_group_leaders_timed_waits_outlast_its_group() {
         with_runtime(|signals| {
             let dir = tempfile::tempdir().unwrap();
-            let pid_file = dir.path().join("job.pid");
             let token = CancellationToken::new();
-            let mut cmd = Command::new("sh");
-            cmd.arg("-c")
-                .arg("sleep 30 & echo $! > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; wait")
-                .env("PID_FILE", &pid_file)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let (child, bound) = spawn(&mut cmd, &signals, &token, Some(0), Kind::Process).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !pid_file.exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let job: u32 = std::fs::read_to_string(&pid_file)
-                .expect("job pid file")
-                .trim()
-                .parse()
-                .unwrap();
-            let cell = RefCell::new(Some(child));
+            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
             token.cancel();
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut status = None;
@@ -706,11 +766,71 @@ pub(crate) mod tests {
                 status = wait(&cell, &bound, Some(Duration::from_millis(100))).unwrap();
             }
             assert!(status.is_some(), "leader exits");
-            let alive = os::is_running(Target::Pid(job));
-            if alive {
+            assert_job_gone(job, "a timed wait returned while the job still ran");
+        });
+    }
+
+    /// A leader that exits on its own, its exit returned by `try_wait`, stays
+    /// exited when a later cancellation starts stopping the job it left in
+    /// its group; a wait after the cancellation still lasts until the job is
+    /// gone.
+    #[test]
+    fn a_reported_exit_stays_reported_when_its_group_is_cancelled_later() {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let token = CancellationToken::new();
+            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let poll = || try_wait(cell.borrow_mut().as_mut().unwrap(), &bound).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut status = poll();
+            while status.is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                status = poll();
+            }
+            assert!(status.is_some(), "the leader exits on its own");
+            assert!(live(job), "the job outlives its leader");
+            token.cancel();
+            let again = poll();
+            if again.is_none() {
                 os::kill(Target::Pid(job));
             }
-            assert!(!alive, "a timed wait returned while the job still ran");
+            assert_eq!(again, status, "a reported exit stays reported");
+            wait(&cell, &bound, Some(Duration::from_secs(10)))
+                .unwrap()
+                .expect("the leader's exit");
+            assert_job_gone(job, "the wait returned while the job still ran");
+        });
+    }
+
+    /// After its leader is reaped a group is still signalled while it has
+    /// members, and no longer once it has none.
+    #[test]
+    fn a_reaped_leaders_group_is_signalled_while_it_has_members() {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let token = CancellationToken::new();
+            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while try_wait(cell.borrow_mut().as_mut().unwrap(), &bound)
+                .unwrap()
+                .is_none()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(bound.exited());
+            let target = bound.live_target();
+            if target.is_none() {
+                os::kill(Target::Pid(job));
+            }
+            assert!(matches!(target, Some(Target::Group(_))), "{target:?}");
+            os::kill(target.unwrap());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while bound.live_target().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_job_gone(job, "the kill reached the job");
+            assert_eq!(bound.live_target(), None);
         });
     }
 

@@ -94,8 +94,10 @@ mod imp {
         send(target, Some(Signal::SIGKILL))
     }
 
-    /// Whether a process (or any member of a group) exists. A zombie counts,
-    /// so for the runtime's own children prefer [`has_exited`].
+    /// Whether a process (or any member of a group) exists. A zombie process
+    /// counts, so for the runtime's own children prefer [`has_exited`]. A
+    /// group whose members are all zombies counts on Linux but not on macOS,
+    /// which refuses the probe with EPERM.
     pub fn is_running(target: Target) -> bool {
         send(target, None)
     }

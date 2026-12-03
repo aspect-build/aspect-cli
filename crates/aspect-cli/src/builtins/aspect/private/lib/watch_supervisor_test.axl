@@ -433,7 +433,12 @@ def _wait_for_file(ctx, path):
     fail("%s never appeared" % path)
 
 def _running(ctx, pid):
-    return ctx.std.process.command("kill").args(["-0", pid]).stderr("null").spawn().wait().code == 0
+    """Whether `pid` is a live process. A zombie is not: a job outlives its
+    shell, so once killed it waits for launchd or init to reap it, and
+    `kill -0` finds it until then."""
+    out = ctx.std.process.command("ps").args(["-o", "stat=", "-p", pid]).stdout("piped").stderr("null").spawn().wait_with_output()
+    stat = out.stdout.strip()
+    return stat != "" and not stat.startswith("Z")
 
 def _test_watched_command_leads_its_own_group_on_dev_null(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
