@@ -111,14 +111,14 @@ static RELEASING: AtomicUsize = AtomicUsize::new(0);
 
 /// Signalled when the last release in progress ends ([`RELEASING`]);
 /// waited on with [`HELD`].
-static RELEASED: Condvar = Condvar::new();
+static RELEASES_ENDED: Condvar = Condvar::new();
 
 /// A release in progress ([`RELEASING`]), until dropped, however it ends.
 struct Releasing;
 
 impl Releasing {
-    /// Begun under [`HELD`] as the screen leaves it: a take sees one or the
-    /// other.
+    /// Begun under [`HELD`], once the screen is out of it and its terminal
+    /// given back: a take sees the screen held or the release in progress.
     fn begin() -> Releasing {
         RELEASING.fetch_add(1, Ordering::SeqCst);
         Releasing
@@ -126,15 +126,15 @@ impl Releasing {
 }
 
 impl Drop for Releasing {
-    /// The last one signals [`RELEASED`] once it has had [`HELD`]: a take
-    /// that saw a release in progress is waiting by then, not about to.
-    /// Waited on briefly, as this may run unwinding, or in the panic hook,
-    /// with other locks held: a take that misses the signal looks again
-    /// within its own [`LOCK_RETRY`].
+    /// The last one signals [`RELEASES_ENDED`] once it has had [`HELD`]: a
+    /// take that saw a release in progress is waiting by then, not about
+    /// to. Waited on briefly, as this may run unwinding, or in the panic
+    /// hook, with other locks held: a take that misses the signal looks
+    /// again within its own [`LOCK_RETRY`].
     fn drop(&mut self) {
         if RELEASING.fetch_sub(1, Ordering::SeqCst) == 1 {
             drop(lock_until(&HELD, Instant::now() + LOCK_RETRY));
-            RELEASED.notify_all();
+            RELEASES_ENDED.notify_all();
         }
     }
 }
@@ -248,13 +248,13 @@ fn gone_is_fine(done: std::io::Result<()>) -> anyhow::Result<NoneType> {
 /// `fg`, may come meanwhile.
 fn claim(
     tty: &File,
-    in_foreground: impl FnOnce(&File) -> bool,
+    in_foreground: impl FnOnce() -> bool,
 ) -> anyhow::Result<(MutexGuard<'static, Option<Held>>, Termios)> {
     let mut held = lock_held();
     // The end is signalled under the lock where it can be, so a wake-up is
     // rarely missed; the timeout looks again in case.
     while RELEASING.load(Ordering::SeqCst) > 0 {
-        held = RELEASED
+        held = RELEASES_ENDED
             .wait_timeout(held, LOCK_RETRY)
             .unwrap_or_else(PoisonError::into_inner)
             .0;
@@ -264,7 +264,7 @@ fn claim(
     }
     // From a background job, changing the terminal's modes would stop this
     // process (SIGTTOU), and its modes are the foreground job's.
-    if !in_foreground(tty) {
+    if !in_foreground() {
         anyhow::bail!("the terminal belongs to another job: this one runs in the background");
     }
     let saved_termios = termios::tcgetattr(tty)?;
@@ -286,7 +286,7 @@ fn take() -> anyhow::Result<u64> {
         .write(true)
         .open("/dev/tty")
         .map_err(|e| anyhow::anyhow!("no terminal to take: {e}"))?;
-    let (mut held, saved_termios) = claim(&tty, |tty| in_foreground(tty.as_raw_fd()))?;
+    let (mut held, saved_termios) = claim(&tty, || in_foreground(tty.as_raw_fd()))?;
     let mut cbreak = saved_termios.clone();
     // Keys as they are typed, unechoed; ISIG stays, so Ctrl+C interrupts.
     // No flow control: Ctrl+S would stop the screen's writes.
@@ -401,15 +401,18 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 /// process's stdout and stderr, and then what was captured from each,
 /// written to it. A no-op when none is held. Whether one was.
 ///
-/// Bounded unless the terminal itself stops taking output (the leave sequence
-/// and the mode restore wait on it), so the forced exit ends: the locks are
-/// waited on for `LOCK_WAIT`, and the crash state's writers' lock for another
-/// at most (about 1 s in all), and the replay, run without them, gives up on
-/// a destination that takes nothing for `STALL_LIMIT`. A frame, or another
-/// release giving the terminal back, still holding the screen's lock after
-/// that (stuck in a write to a terminal that takes nothing) gets the crash
-/// path's restore instead, with nothing replayed, which writes only what the
-/// terminal takes within a moment ([`restore_terminal_after_crash`]).
+/// Returns in bounded time unless it gets the screen's lock and the terminal
+/// itself then stops taking output (the leave sequence and the mode restore
+/// wait on it): the locks are waited on for `LOCK_WAIT`, and the crash
+/// state's writers' lock for another at most (about 1 s in all), and the
+/// replay, run without them, gives up on a destination that takes nothing
+/// for `STALL_LIMIT`. A frame, or another release giving the terminal back,
+/// still holding the screen's lock after that (stuck in a write to a
+/// terminal that takes nothing) gets the crash path's restore instead, with
+/// nothing replayed, which waits a moment at most for the terminal to be
+/// ready for each write ([`restore_terminal_after_crash`]). Only this call is
+/// bounded: that release still holds stdout's and stderr's turns, so a later
+/// write to them waits for it.
 pub fn release_all() -> bool {
     let deadline = Instant::now() + LOCK_WAIT;
     // No forwarder writes into the replay (see [`OUTPUT_ORDER`]), unless one
@@ -1463,7 +1466,7 @@ mod tests {
         let (claimed, was_claimed) = std::sync::mpsc::channel();
         let tty = tty.try_clone().unwrap();
         let taking = std::thread::spawn(move || {
-            let (held, saved) = claim(&tty, |_| true).unwrap();
+            let (held, saved) = claim(&tty, || true).unwrap();
             drop(held);
             let _ = claimed.send(());
             saved
@@ -1599,12 +1602,12 @@ mod tests {
         );
     }
 
-    /// The forced exit ends while a release is stuck giving back a
-    /// terminal that takes no output: `release_all` gives up on the
-    /// screen's lock and restores the terminal as the crash path does,
-    /// writing only what the terminal takes.
+    /// `release_all` returns while a release is stuck giving back a
+    /// terminal that takes no output: it gives up on the screen's lock and
+    /// restores the terminal as the crash path does, writing only when the
+    /// terminal is ready.
     #[test]
-    fn release_all_ends_while_a_release_is_stuck_on_the_terminal() {
+    fn release_all_returns_while_a_release_is_stuck_on_the_terminal() {
         let pty = private_pty();
         let tty = File::from(pty.slave);
         let before = termios::tcgetattr(&tty).unwrap();
@@ -1629,7 +1632,8 @@ mod tests {
         let released = releasing.join();
         let exited = exiting.join();
 
-        assert_eq!(got, Ok(true), "release_all did not end within 3 s");
+        let got = got.expect("release_all did not return within 3 s");
+        assert!(got, "release_all found no screen to give back");
         assert!(released.is_ok() && exited.is_ok(), "a release panicked");
         // The kernel may add PENDIN on the switch back to canonical input.
         let set = LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::IEXTEN;

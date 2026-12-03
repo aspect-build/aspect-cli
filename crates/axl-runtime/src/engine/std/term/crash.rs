@@ -15,11 +15,12 @@ use std::marker::PhantomData;
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nix::sys::termios::Termios;
 
 use super::capture::Order;
+use super::fd::writable;
 use super::replies::wheel_restore;
 use super::{HELD, LEAVE, LOCK_WAIT, lock_until, release};
 
@@ -187,51 +188,47 @@ pub(super) fn forget_for_crash(generation: u64) {
     }
 }
 
-/// How long the crash path's restore waits for a descriptor to take a
-/// write: one that takes nothing (a terminal stopped, a pty nobody reads)
-/// is skipped rather than waited on, so a forced exit ends.
-const CRASH_WRITE_WAIT_MS: libc::c_int = 250;
+/// How long the crash path's restore waits for a descriptor to be ready for
+/// a write: one that takes nothing (a terminal stopped, a pty nobody reads)
+/// is skipped rather than waited on, so the restore returns.
+const CRASH_WRITE_WAIT: Duration = Duration::from_millis(250);
 
-/// Write `bytes` to `fd` if it takes writes within [`CRASH_WRITE_WAIT_MS`],
-/// else not at all. Async-signal-safe: `poll` and `write`.
+/// Write `bytes` to `fd` if it is ready for a write within
+/// [`CRASH_WRITE_WAIT`], else not at all; nothing to a descriptor that is
+/// not one (-1). Ready means only that some bytes fit, so the write can
+/// still wait for the rest. Async-signal-safe: [`writable`]'s `select` (the
+/// one macOS supports on terminals, where `poll` does not), the clock, and
+/// `write`.
 ///
 /// # Safety
 ///
-/// `fd` is an open descriptor.
-unsafe fn write_if_taken(fd: RawFd, bytes: &[u8]) {
-    let mut ready = libc::pollfd {
-        fd,
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    // SAFETY: one pollfd that lives on this stack; `bytes` is valid for
-    // its length.
-    unsafe {
-        if libc::poll(&mut ready, 1, CRASH_WRITE_WAIT_MS) == 1 && ready.revents & libc::POLLOUT != 0
-        {
-            libc::write(fd, bytes.as_ptr().cast(), bytes.len());
-        }
+/// `fd` is an open descriptor, or negative.
+unsafe fn write_when_ready(fd: RawFd, bytes: &[u8]) {
+    if fd >= 0 && writable(fd, CRASH_WRITE_WAIT) {
+        // SAFETY: `bytes` is valid for its length.
+        unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
     }
 }
 
 /// For a crash handler: give back the terminal a held screen has, so the
 /// crash report reaches it and the shell is usable after. Async-signal-safe:
-/// only atomics, `tcsetattr`, `poll`, `write` and `dup2` on descriptors set
-/// aside when the screen was taken. What was captured is not replayed. Also
-/// [`release_all`](super::release_all)'s fallback when a release is stuck
-/// writing to a terminal that takes nothing: each write waits a moment at
-/// most ([`write_if_taken`]), so the forced exit ends.
+/// only atomics, `tcsetattr`, `select`, `write` and `dup2` on descriptors
+/// set aside when the screen was taken. What was captured is not replayed.
+/// Also [`release_all`](super::release_all)'s fallback when a release is
+/// stuck writing to a terminal that takes nothing: each write waits a moment
+/// at most for the terminal to be ready ([`write_when_ready`]), so this
+/// returns.
 pub fn restore_terminal_after_crash() {
     // SAFETY: descriptors that are never closed, and a termios and note
     // that live in the state.
     CRASH.with(|s| unsafe {
         libc::tcsetattr(s.tty, libc::TCSANOW, &s.termios);
-        write_if_taken(s.tty, LEAVE);
-        write_if_taken(s.tty, wheel_restore());
+        write_when_ready(s.tty, LEAVE);
+        write_when_ready(s.tty, wheel_restore());
         libc::dup2(s.stdout, 1);
         libc::dup2(s.stderr, 2);
         if s.note_len > 0 {
-            write_if_taken(2, &s.note[..s.note_len]);
+            write_when_ready(2, &s.note[..s.note_len]);
         }
     });
 }
@@ -265,7 +262,6 @@ pub(super) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::thread::JoinHandle;
-    use std::time::Duration;
 
     use super::super::fd::tests::private_pty;
     use super::*;
@@ -324,6 +320,92 @@ pub(super) mod tests {
         assert_eq!(published().map(|p| p.3), Some(second_lflag));
         forget_for_crash(102);
         assert_eq!(published(), None);
+    }
+
+    /// Set in the child [`the_crash_restore_reaches_the_controlling_terminal`]
+    /// runs, so [`crash_restore_in_a_session_of_its_own`] does its part there
+    /// and nothing anywhere else.
+    const CHILD_ENV: &str = "ASPECT_TEST_CRASH_RESTORE_CHILD";
+
+    /// The child's part of [`the_crash_restore_reaches_the_controlling_terminal`]:
+    /// with the pty as its controlling terminal, the crash state set aside
+    /// for `/dev/tty`, as a take does, and the terminal given back.
+    #[test]
+    #[ignore = "run by the_crash_restore_reaches_the_controlling_terminal"]
+    fn crash_restore_in_a_session_of_its_own() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        let tty = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .unwrap();
+        let termios = nix::sys::termios::tcgetattr(&tty).unwrap();
+        remember_for_crash(1, tty.as_raw_fd(), &termios, 1, 2);
+        restore_terminal_after_crash();
+    }
+
+    /// The crash path's restore writes the leave sequence to the
+    /// controlling terminal opened as `/dev/tty`, as a take opens it, on
+    /// which macOS's `poll` reports no readiness at all: run in a child
+    /// whose controlling terminal is a pty the test reads.
+    #[test]
+    fn the_crash_restore_reaches_the_controlling_terminal() {
+        use std::os::unix::process::CommandExt;
+
+        let pty = private_pty();
+        let slave = pty.slave.as_raw_fd();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "engine::std::term::crash::tests::crash_restore_in_a_session_of_its_own",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, "1")
+            // Kept open in the child: macOS lets go of a controlling terminal
+            // no descriptor holds.
+            .stdin(pty.slave.try_clone().unwrap())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        // SAFETY: setsid and ioctl are async-signal-safe, as a pre-exec hook
+        // needs.
+        unsafe {
+            child.pre_exec(move || {
+                if libc::setsid() < 0 || libc::ioctl(slave, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = child.spawn().unwrap();
+        drop(pty.slave);
+        let mut master = std::fs::File::from(pty.master);
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !got.windows(LEAVE.len()).any(|w| w == LEAVE) && Instant::now() < deadline {
+            if !super::super::fd::pipe_readable(master.as_raw_fd(), Duration::from_millis(50)) {
+                continue;
+            }
+            let mut buf = [0u8; 4096];
+            match std::io::Read::read(&mut master, &mut buf) {
+                Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                // The child gone and its terminal with it.
+                _ => break,
+            }
+        }
+        let status = child.wait().unwrap();
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said);
+        assert!(status.success(), "the child failed: {status}: {said}");
+        assert!(
+            got.windows(LEAVE.len()).any(|w| w == LEAVE),
+            "the leave sequence never reached the terminal: {:?}",
+            String::from_utf8_lossy(&got)
+        );
     }
 
     /// What the stress test publishes: one generation in every word, so a
