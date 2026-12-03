@@ -95,6 +95,11 @@ def _impl(ctx):
             print("       Waiting for worker...")
         last_op = op
 
+    err = stream.error()
+    if err:
+        print("ERROR: execution stream failed (code %d): %s" % (err.code, err.message))
+        return 1
+
     print("[4/4] Collecting output...")
     if not last_op or not last_op.done or not last_op.result:
         print("ERROR: execution did not complete")
