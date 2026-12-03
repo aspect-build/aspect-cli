@@ -1374,12 +1374,7 @@ lint = task(
             default = [],
             description = "Linters to run directly, as `engine.linter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"lint\"].args.linters = [ruff.linter, shellcheck.linter]`. Each runs as a pinned standalone binary, with no Bazel build, on the changed files (or, under a strategy that keeps every finding, every file under the current directory), and a file whose content and inputs it already linted reports its recorded findings without running. With linters set, the rules_lint aspects run too only when `aspects` names some. See docs/lint-format-engine.md.",
         ),
-        "result_cache": args.string(
-            default = "on",
-            values = ["on", "off", "verify"],
-            description = "Whether the linters from `linters` reuse recorded findings. 'on' (default) records each file's findings per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing; 'verify' lints every file in scope and fails the run where recorded findings differ from the fresh ones.",
-        ),
-        "remote_result_cache": remote_cache.task_arg("linters"),
+        "result_cache": runner.result_cache_arg("linters", "a file whose content and inputs are unchanged reports its findings again without being linted"),
         "aspects": args.string_list(
             long = "aspect",
             description = "Bazel aspect label(s) to apply for linting (e.g. //tools/lint:linters.bzl%eslint). Repeat the flag to run multiple aspects in a single invocation. Aspects may also be supplied via `--aspects=…` (Bazel's own flag, forwarded) or a bazelrc `--config`; at least one rules_lint aspect must reach Bazel one way or another.",

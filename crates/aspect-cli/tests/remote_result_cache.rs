@@ -494,6 +494,12 @@ impl Machine {
     }
 }
 
+/// The flag that points the task's Bazel calls, and so the result cache, at
+/// the cache at `uri`.
+fn remote_cache_flag(uri: &str) -> String {
+    format!("--bazel-flag=--remote_cache={uri}")
+}
+
 fn text(output: &Output) -> String {
     format!(
         "{}{}",
@@ -522,7 +528,7 @@ fn another_machine_reuses_findings_without_linting() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
 
     let first = machine(dir.path(), &origin, "a", "feature");
     assert_exit(&first.lint(&[&flag]), 1);
@@ -556,7 +562,7 @@ fn a_commit_manifest_serves_the_files_a_branch_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
 
     // main, clean and linted whole (its one commit has nothing to diff
     // against, so the run keeps every finding): every result is known, so
@@ -600,7 +606,7 @@ fn an_unreachable_cache_is_warned_about_once_and_changes_nothing() {
         .port();
     let m = machine(dir.path(), &origin, "m", "feature");
     let output = m.lint(&[
-        &format!("--remote-result-cache=grpc://127.0.0.1:{port}"),
+        &remote_cache_flag(&format!("grpc://127.0.0.1:{port}")),
         "--strategy=soft",
     ]);
     assert_exit(&output, 0);
@@ -619,7 +625,7 @@ fn a_cache_that_fails_mid_run_changes_nothing() {
     let origin = origin(dir.path());
     let (uri, _fake) = fake_cache(Fault::FailAfter(2));
     let m = machine(dir.path(), &origin, "m", "feature");
-    let output = m.lint(&[&format!("--remote-result-cache={uri}"), "--strategy=soft"]);
+    let output = m.lint(&[&remote_cache_flag(&uri), "--strategy=soft"]);
     assert_exit(&output, 0);
     assert_eq!(m.calls(), ["clean.txt new.txt old.txt"]);
     assert_eq!(
@@ -635,7 +641,7 @@ fn a_corrupt_blob_is_a_miss() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let first = machine(dir.path(), &origin, "a", "feature");
     assert_exit(&first.lint(&[&flag]), 1);
 
@@ -697,7 +703,7 @@ fn verify_fails_on_a_wrong_recorded_result() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let m = machine(dir.path(), &origin, "m", "feature");
-    assert_exit(&m.lint(&["--remote-result-cache=off"]), 1);
+    assert_exit(&m.lint(&[]), 1);
 
     // Rewrite the recorded findings: new.txt now "has none".
     let logs = m.cache.join("results/v1");
@@ -713,10 +719,10 @@ fn verify_fails_on_a_wrong_recorded_result() {
             .collect();
         std::fs::write(&path, format!("{}\n", serde_json::json!({ "e": wiped }))).unwrap();
     }
-    let trusting = m.lint(&["--remote-result-cache=off"]);
+    let trusting = m.lint(&[]);
     assert_exit(&trusting, 0);
 
-    let verified = m.lint(&["--remote-result-cache=off", "--result-cache=verify"]);
+    let verified = m.lint(&["--result-cache=verify"]);
     assert_exit(&verified, 1);
     assert!(
         text(&verified).contains("--result-cache=verify: 1 file whose recorded findings differ from a fresh run:\n  fakelint: new.txt"),
@@ -730,7 +736,7 @@ fn a_result_over_a_megabyte_streams_through_bytestream() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
 
     let (_, second) = linted_pair(dir.path(), &origin, &flag, &big_result("x"));
     assert!(
@@ -764,7 +770,7 @@ fn a_long_branch_reaches_the_merge_base_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, _fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let main = machine(dir.path(), &origin, "main", "main");
     assert_exit(&main.lint(&[&flag]), 1);
 
@@ -803,7 +809,7 @@ fn a_large_result_with_non_ascii_text_round_trips() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, _fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     // Multi-byte characters straddle the server's chunk boundaries.
     let (_, second) = linted_pair(dir.path(), &origin, &flag, &big_result("héllo wörld ✓"));
     let output = second.lint(&[&flag]);
@@ -816,7 +822,7 @@ fn an_evicted_large_blob_is_a_miss() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let (_, second) = linted_pair(dir.path(), &origin, &flag, &big_result("x"));
     // The action-cache entry outlives its stdout blob.
     fake.state.lock().unwrap().cas.clear();
@@ -835,7 +841,7 @@ fn an_action_result_without_stdout_is_a_miss() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let (_, second) = linted_pair(dir.path(), &origin, &flag, "TODO new\n");
     *fake.fault.lock().unwrap() = Fault::NoStdout;
     let output = second.lint(&[&flag]);
@@ -890,7 +896,7 @@ fn another_machine_skips_files_formatted_elsewhere() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, _fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
 
     let first = machine(dir.path(), &origin, "a", "main");
     assert_exit(&first.format(&[&flag, "--scope=all"]), 0);
@@ -909,10 +915,7 @@ fn a_commit_manifest_never_holds_content_a_formatter_changed() {
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
     let m = machine(dir.path(), &origin, "m", "main");
-    assert_exit(
-        &m.format(&[&format!("--remote-result-cache={uri}"), "--scope=all"]),
-        0,
-    );
+    assert_exit(&m.format(&[&remote_cache_flag(&uri), "--scope=all"]), 0);
     assert_eq!(
         std::fs::read_to_string(m.root.join("two.b")).unwrap(),
         "b\n"
@@ -939,7 +942,7 @@ fn a_refused_write_leaves_reads_on() {
         let dir = tempfile::tempdir().unwrap();
         let origin = origin(dir.path());
         let (uri, fake) = fake_cache(Fault::None);
-        let flag = format!("--remote-result-cache={uri}");
+        let flag = remote_cache_flag(&uri);
         let first = machine(dir.path(), &origin, "a", "main");
         assert_exit(&first.format(&[&flag, "--scope=all"]), 0);
 
@@ -972,7 +975,7 @@ fn noremote_accept_cached_writes_without_reading() {
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
     let first = machine(dir.path(), &origin, "a", "feature");
-    assert_exit(&first.lint(&[&format!("--remote-result-cache={uri}")]), 1);
+    assert_exit(&first.lint(&[&remote_cache_flag(&uri)]), 1);
 
     let second = machine(dir.path(), &origin, "b", "feature");
     std::fs::write(
@@ -992,7 +995,7 @@ fn a_merged_manifest_is_not_downloaded_again() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let main = machine(dir.path(), &origin, "main", "main");
     assert_exit(&main.lint(&[&flag]), 1);
     // An untracked file keeps the branch from writing its own manifest.
@@ -1015,7 +1018,7 @@ fn a_clean_tree_uploads_its_manifest_once() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let main = machine(dir.path(), &origin, "main", "main");
     assert_exit(&main.lint(&[&flag]), 1);
     // clean.txt's, old.txt's and the manifest.
@@ -1033,7 +1036,7 @@ fn an_inlined_stdout_is_used() {
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
     fake.state.lock().unwrap().inline_stdout = true;
-    let flag = format!("--remote-result-cache={uri}");
+    let flag = remote_cache_flag(&uri);
     let (_, second) = linted_pair(dir.path(), &origin, &flag, "TODO new\n");
     fake.state.lock().unwrap().calls.clear();
     let output = second.lint(&[&flag]);
@@ -1043,22 +1046,25 @@ fn an_inlined_stdout_is_used() {
 }
 
 /// `home`'s `~/.aspect/config.json`, with deployment `acme` owning the host
-/// 127.0.0.1, and the credentials file `Machine::run` points at, holding a
-/// login for it when `token` is set.
-fn deployment_on_localhost(home: &Path, token: Option<&str>) {
+/// 127.0.0.1, and the credentials file `Machine::run` points at, holding
+/// `login` for it when set.
+fn deployment_on_localhost(home: &Path, login: Option<serde_json::Value>) {
     std::fs::create_dir_all(home.join(".aspect")).unwrap();
     std::fs::write(
         home.join(".aspect/config.json"),
         r#"{"deployments":[{"name":"acme","default":true,"issuer":"https://auth.example.com","hosts":["127.0.0.1"],"endpoints":{"cache":"127.0.0.1"}}]}"#,
     )
     .unwrap();
-    let credentials = match token {
-        Some(token) => serde_json::json!({"default": {"acme": {
-            "access_token": token, "email": "", "name": "", "tenant_id": "",
-        }}}),
+    let credentials = match login {
+        Some(login) => serde_json::json!({"default": {"acme": login}}),
         None => serde_json::json!({}),
     };
     std::fs::write(home.join("credentials.json"), credentials.to_string()).unwrap();
+}
+
+/// A stored login whose bearer is `token`.
+fn login(token: &str) -> serde_json::Value {
+    serde_json::json!({"access_token": token, "email": "", "name": "", "tenant_id": ""})
 }
 
 #[test]
@@ -1068,7 +1074,7 @@ fn a_deployments_cache_gets_the_aspect_login() {
     let (uri, fake) = fake_cache(Fault::None);
     // A JWT without `exp`, which never expires.
     let token = "e30.e30.sig";
-    deployment_on_localhost(&dir.path().join("home"), Some(token));
+    deployment_on_localhost(&dir.path().join("home"), Some(login(token)));
     // As `aspect setup bazelrc` writes it: the CLI is the host's credential
     // helper.
     let rc = format!("build --remote_cache={uri} --credential_helper=127.0.0.1=aspect\n");
@@ -1106,39 +1112,40 @@ fn a_deployments_cache_gets_the_aspect_login() {
 }
 
 #[test]
-fn a_named_cache_gets_the_bazelrc_headers_only_for_the_bazelrc_host() {
+fn the_bazelrc_headers_go_to_its_cache() {
     let dir = tempfile::tempdir().unwrap();
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
-    let flag = format!("--remote-result-cache={uri}");
     let m = machine(dir.path(), &origin, "m", "feature");
     std::fs::write(
         m.root.join(".bazelrc"),
-        "build --remote_cache=grpc://localhost:1 --remote_header=Authorization=secret\n",
-    )
-    .unwrap();
-    assert_exit(&m.lint(&[&flag]), 1);
-    let authorizations = fake.state.lock().unwrap().authorizations.clone();
-    assert!(!authorizations.is_empty());
-    assert!(
-        authorizations.iter().all(String::is_empty),
-        "{authorizations:?}"
-    );
-
-    let n = machine(dir.path(), &origin, "n", "feature");
-    std::fs::write(
-        n.root.join(".bazelrc"),
         format!("build --remote_cache={uri} --remote_header=Authorization=secret\n"),
     )
     .unwrap();
-    fake.state.lock().unwrap().authorizations.clear();
-    assert_exit(&n.lint(&[&flag]), 1);
+    assert_exit(&m.lint(&[]), 1);
     let authorizations = fake.state.lock().unwrap().authorizations.clone();
     assert!(!authorizations.is_empty());
     assert!(
         authorizations.iter().all(|a| a == "secret"),
         "{authorizations:?}"
     );
+}
+
+#[test]
+fn local_and_off_leave_the_remote_cache_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let m = machine(dir.path(), &origin, "m", "feature");
+    let flag = remote_cache_flag(&uri);
+    assert_exit(&m.lint(&[&flag, "--result-cache=local"]), 1);
+    assert_eq!(m.calls(), ["new.txt"]);
+    // The local log answers.
+    assert_exit(&m.lint(&[&flag, "--result-cache=local"]), 1);
+    assert!(m.calls().is_empty(), "{:?}", m.calls());
+    assert_exit(&m.lint(&[&flag, "--result-cache=off"]), 1);
+    assert_eq!(m.calls(), ["new.txt"]);
+    assert!(fake.state.lock().unwrap().calls.is_empty());
 }
 
 #[test]
@@ -1156,4 +1163,41 @@ fn the_cache_a_workflows_environment_names_is_used_by_default() {
     let output = second.run("lint", &[], &env);
     assert_exit(&output, 1);
     assert!(second.calls().is_empty(), "{}", text(&output));
+}
+
+#[test]
+fn a_login_that_cannot_refresh_skips_the_cache_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    // Expired, and refreshable only at a token endpoint the deployment
+    // doesn't advertise: the refresh is refused, which ends a task that
+    // asks for the login itself.
+    let mut expired = login("e30.eyJleHAiOjF9.sig");
+    expired["refresh_token"] = "refresh".into();
+    expired["auth_domain"] = "https://auth.example.com".into();
+    expired["auth_client_id"] = "client".into();
+    expired["auth_token_endpoint"] = "https://auth.example.com/token".into();
+    deployment_on_localhost(&dir.path().join("home"), Some(expired));
+    let m = machine(dir.path(), &origin, "m", "feature");
+    std::fs::write(
+        m.root.join(".bazelrc"),
+        format!("build --remote_cache={uri} --credential_helper=127.0.0.1=aspect\n"),
+    )
+    .unwrap();
+    let output = m.lint(&["--strategy=soft"]);
+    assert_exit(&output, 0);
+    assert_eq!(m.calls(), ["clean.txt new.txt old.txt"]);
+    assert!(fake.state.lock().unwrap().calls.is_empty());
+    assert!(
+        text(&output).contains("needs your Aspect login"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(
+        text(&output).matches("remote result cache").count(),
+        1,
+        "{}",
+        text(&output)
+    );
 }

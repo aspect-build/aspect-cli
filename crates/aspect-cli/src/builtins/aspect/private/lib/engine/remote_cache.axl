@@ -13,6 +13,9 @@ JSON. Two kinds of entry exist:
   REAPI has no batch `GetActionResult`, so one manifest lookup replaces a
   lookup per file for everything a branch didn't change.
 
+`remote_cache.for_task` opens the cache the task's own Bazel calls use, as
+the bazelrc and the task's flags name it; `open` takes any endpoint.
+
 The remote cache is an optimisation, never a dependency. A write the cache
 refuses (PERMISSION_DENIED, UNAUTHENTICATED) turns writing off for the rest
 of the run; any other error than NOT_FOUND turns the cache off. Either is
@@ -25,7 +28,7 @@ load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
 load("@bazel//proto/bytestream.axl", "bytestream")
 load("@bazel//proto/remote/execution/v2.axl", "v2")
 load("@std//hash.axl", "sha256")
-load("../aspect_endpoint_auth.axl", "credential_helper_covers_host", "endpoint_host")
+load("../aspect_endpoint_auth.axl", "can_authenticate", "credential_helper_covers_host", "endpoint_host")
 load("../environment.axl", "debug", "warn")
 load("../random.axl", "random_hex")
 
@@ -309,85 +312,86 @@ def _needs_credentials(rc, uri: str) -> bool:
 def _aspect_login(ctx: TaskContext, uri: str) -> str | None:
     """The `authorization` value for a cache whose host a deployment set up
     with `aspect auth configure` owns: `Bearer <token>` of the login for it,
-    or "" when there is none. None when no configured deployment owns the
-    host. This is the token Bazel gets for that host from the CLI as its
-    credential helper (`deployment_flags.axl`)."""
+    or "" when there is none or it can't be had. None when no configured
+    deployment owns the host.
+
+    The token comes from the CLI as Bazel's credential helper (`aspect get`),
+    the one Bazel sends that host, in a process of its own: a login whose
+    refresh is refused there (another organization, a token endpoint the
+    deployment doesn't advertise) ends that process, never this task. That
+    is warned about; a deployment nobody is logged in to is skipped
+    quietly."""
     err, deployment = catch(lambda: ctx.aspect.auth.deployment_for_host(endpoint_host(uri)))
     if err or deployment == None:
         return None
-    err, creds = catch(lambda: ctx.aspect.auth.credentials(deployment = deployment, required = False))
-    if err or creds == None or not creds.access_token:
+    err, logged_in = catch(lambda: can_authenticate(ctx, ctx.aspect.auth.deployment_summary(deployment)))
+    if err or not logged_in:
+        debug(ctx.std, "remote result cache: nobody is logged in to the deployment that owns %s; skipping it" % uri)
         return ""
-    return "Bearer " + creds.access_token
+    err, out = catch(_credential_helper, ctx, uri)
+    response = json.try_decode(out.stdout or "", None) if not err and out.status.success else None
+    values = ((response or {}).get("headers") or {}).get("Authorization") if type(response) == "dict" else None
+    if type(values) != "list" or not values or type(values[0]) != "string":
+        why = getattr(err, "message", err) if err else (out.stderr or "").strip()
+        warn(ctx.std, "The remote result cache at %s needs your Aspect login, which failed; this run continues without it.\n%s" % (uri, why or "The CLI's credential helper gave no token."))
+        return ""
+    return values[0]
+
+def _credential_helper(ctx: TaskContext, uri: str):
+    """The output of `aspect get` (the CLI as Bazel's credential helper)
+    asked for `uri`."""
+    child = ctx.std.process.command(ctx.std.env.current_exe()).args(["get"]) \
+        .stdin("piped").stdout("piped").stderr("piped").spawn()
+    stdin = child.stdin()
+    stdin.write(json.encode({"uri": uri}))
+    stdin.close()
+    return child.wait_with_output()
 
 def _for_task(ctx: TaskContext):
     """The remote cache an `aspect lint` / `aspect format` run uses, or None.
 
-    The bazelrc is read with the flags the task's own Bazel calls get,
-    including the endpoints the deployment and Workflows features add.
-    `--remote-result-cache=auto` (the default) takes its `--remote_cache`
-    (else `--remote_executor`). It skips an endpoint the result cache can't
-    speak to: Bazel's HTTP cache (`http://`, `https://`), a `unix://` socket,
-    a cache that needs credentials other than headers (`_needs_credentials`),
-    and one a configured Aspect deployment owns that nobody is logged in to.
-    Any other value is the endpoint itself, a gRPC one whatever its scheme;
-    `off` turns it off. The local result cache being off turns this off too.
-
-    The bazelrc's `--remote_header` / `--remote_cache_header` metadata and
-    `--remote_instance_name` go only to its own cache's host, so a named
-    endpoint elsewhere never gets them. A cache a configured deployment owns
-    gets the Aspect login as its `authorization`, unless the headers carry
-    one. As in Bazel, results are read unless `--noremote_accept_cached` and
-    written unless `--noremote_upload_local_results`."""
-    setting = ctx.args.remote_result_cache
-    if ctx.args.result_cache == "off" or setting == "off":
+    Used with `--result-cache=on` (the default) and `verify`. The endpoint is
+    the `--remote_cache` (else `--remote_executor`) the task's own Bazel calls
+    would use: the bazelrc read with their flags, `--bazel-flag` and the
+    endpoints the deployment and Workflows features add included. Its
+    `--remote_header` / `--remote_cache_header` metadata and
+    `--remote_instance_name` go with it. An endpoint the result cache can't
+    speak to is skipped: Bazel's HTTP cache (`http://`, `https://`), a
+    `unix://` socket, and a cache that needs credentials other than headers
+    (`_needs_credentials`). A cache a configured Aspect deployment owns gets
+    the Aspect login as its `authorization` (`_aspect_login`) unless the
+    headers carry one, and is skipped without it. As in Bazel, results are
+    read unless `--noremote_accept_cached` and written unless
+    `--noremote_upload_local_results`."""
+    if ctx.args.result_cache not in ["on", "verify"]:
         return None
     err, parsed = catch(lambda: bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), []))
-    rc = None if err else parsed[0]
     if err:
         debug(ctx.std, "remote result cache: could not read the bazelrc: %s" % getattr(err, "message", err))
-    rc_uri = ""
-    if rc:
-        rc_uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
-    auto = setting == "auto"
-    uri = rc_uri if auto else setting
+        return None
+    rc = parsed[0]
+    uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
     if not uri:
         return None
-    if auto:
-        scheme = uri.partition("://")[0].lower() if "://" in uri else "grpcs"
-        if scheme not in ["grpc", "grpcs"]:
-            debug(ctx.std, "remote result cache: %s isn't a gRPC endpoint; skipping it" % uri)
-            return None
-    headers = {}
-    instance_name = ""
-    read = True
-    write = True
-    if rc:
-        if rc_uri and endpoint_host(uri) == endpoint_host(rc_uri):
-            headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
-            instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
-        read = rc.bool_flag("--remote_accept_cached", command = "build") != False
-        write = rc.bool_flag("--remote_upload_local_results", command = "build") != False
+    scheme = uri.partition("://")[0].lower() if "://" in uri else "grpcs"
+    if scheme not in ["grpc", "grpcs"]:
+        debug(ctx.std, "remote result cache: %s isn't a gRPC endpoint; skipping it" % uri)
+        return None
+    read = rc.bool_flag("--remote_accept_cached", command = "build") != False
+    write = rc.bool_flag("--remote_upload_local_results", command = "build") != False
     if not read and not write:
         return None
+    headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
     login = None if "authorization" in headers else _aspect_login(ctx, uri)
     if login:
         headers["authorization"] = login
-    elif auto and login == "":
-        debug(ctx.std, "remote result cache: nobody is logged in to the deployment that owns %s; skipping it" % uri)
+    elif login == "":
         return None
-    elif auto and rc and _needs_credentials(rc, uri):
+    elif _needs_credentials(rc, uri):
         debug(ctx.std, "remote result cache: %s takes credentials the result cache doesn't send (only headers are sent); skipping it" % uri)
         return None
+    instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
     return _open(ctx, uri, instance_name = instance_name, headers = headers, read = read, write = write)
-
-def _task_arg(modules: str):
-    """The `--remote-result-cache` arg of a task whose engine modules are
-    `modules` ("linters", "formatters"), as `_for_task` reads it."""
-    return args.string(
-        default = "auto",
-        description = "Where the %s from config.axl share results beyond this machine: a Bazel remote cache (REAPI) endpoint, 'auto' (default) for the bazelrc's `--remote_cache` with its `--remote_instance_name` and `--remote_header` metadata, or 'off'. A cache an Aspect deployment owns gets your Aspect login. As in Bazel, results are read unless the bazelrc says `--noremote_accept_cached` and written unless it says `--noremote_upload_local_results`. A cache error turns it off for the rest of the run (a refused write, only writing), with a warning, and never fails the run." % modules,
-    )
 
 testonly_headers = _headers
 testonly_is_not_found = _is_not_found
@@ -401,5 +405,4 @@ remote_cache = namespace(
     http_uri = http_uri,
     manifest_key = manifest_key,
     open = _open,
-    task_arg = _task_arg,
 )

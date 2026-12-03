@@ -233,11 +233,12 @@ def _findings(path: str, value) -> bool:
 def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = []):
     """A runner over `files` (`git_files.File`s for the whole repository).
 
-    `cache` is "on" (results come from the cache where recorded), "off"
-    (every file runs and nothing is recorded) or "verify" (every file runs,
-    and a result that differs from the recorded one is a mismatch).
-    `remote` is a `remote_cache.open(...)` handle, or None for the local
-    cache alone. `bases` are commits whose manifests are tried after HEAD's
+    `cache` is the `--result-cache` value (`result_cache_arg`): "on" and
+    "local" (results come from the cache where recorded), "off" (every file
+    runs and nothing is recorded) or "verify" (every file runs, and a result
+    that differs from the recorded one is a mismatch). `remote` is a
+    `remote_cache.open(...)` handle, or None for the local cache alone;
+    `remote_cache.for_task` gives one only for "on" and "verify". `bases` are commits whose manifests are tried after HEAD's
     first parents: the merge-base a change set was taken against, which a
     long branch's first parents don't reach."""
     oids = {f.path: f.oid for f in files}
@@ -464,11 +465,32 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
 
     return struct(format = format, lint = lint)
 
+def _result_cache_arg(modules: str, reuse: str):
+    """The `--result-cache` arg of a task whose engine modules are the task
+    arg `modules` ("linters", "formatters"); `reuse` says what a recorded
+    result spares.
+    `runner.new` takes its value as `cache`, and `remote_cache.for_task`
+    reads it."""
+    return args.string(
+        default = "on",
+        values = ["on", "local", "off", "verify"],
+        description = (
+            "Where the %s from `%s` record and find results per file, keyed by its content and the tool's inputs, so that %s. " +
+            "'on' (default): this machine's own results, and those shared through the Bazel remote cache the task's Bazel calls use (the bazelrc's `--remote_cache`, with its `--remote_instance_name` and `--remote_header` metadata; a cache an Aspect deployment owns gets your Aspect login). " +
+            "'local': this machine's own results only. " +
+            "'off': run every file in scope and record nothing. " +
+            "'verify': run every file in scope, record the fresh results, and fail the run where a recorded one, local or remote, differs. " +
+            "As in Bazel, remote results are read unless the bazelrc says `--noremote_accept_cached` and written unless it says `--noremote_upload_local_results`. " +
+            "A remote cache error turns it off for the rest of the run (a refused write, only writing), with a warning, and never fails the run."
+        ) % (modules, modules, reuse),
+    )
+
 runner = namespace(
     BatchFailure = BatchFailure,
     FormatRun = FormatRun,
     LintRun = LintRun,
     new = _new,
+    result_cache_arg = _result_cache_arg,
 )
 
 testonly_findings = _findings

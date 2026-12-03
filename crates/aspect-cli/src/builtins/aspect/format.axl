@@ -811,12 +811,7 @@ format = task(
             default = [],
             description = "Formatters to run directly, as `engine.formatter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"format\"].args.formatters = [ruff.formatter, shfmt.formatter]`. Each runs as a pinned standalone binary on the files in scope, with no Bazel build, and a file whose current content it already formatted is skipped. With formatters set, `--formatter-target` runs too only when it is set on the command line, in config.axl or by a task alias. See docs/lint-format-engine.md.",
         ),
-        "result_cache": args.string(
-            default = "on",
-            values = ["on", "off", "verify"],
-            description = "Whether the formatters from `formatters` skip files they already formatted. 'on' (default) records each formatted file's content per formatter and skips it next time; 'off' runs every file in scope and records nothing; 'verify' runs every file in scope and fails if one recorded as formatted changes.",
-        ),
-        "remote_result_cache": remote_cache.task_arg("formatters"),
+        "result_cache": runner.result_cache_arg("formatters", "a file already formatted is not formatted again"),
         "run_in": args.string(
             default = "",
             description = RUN_IN_DESCRIPTION + (

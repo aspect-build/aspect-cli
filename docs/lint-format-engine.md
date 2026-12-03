@@ -127,31 +127,33 @@ an append-only log per tool key under the CLI cache directory
 line, and the log is compacted when it grows. `aspect gc` removes logs unused
 for its idle period.
 
-`--result-cache=off` runs every file and records nothing. `--result-cache=verify`
-runs every file, records the fresh results, and fails the run where a
-recorded result differs from the fresh one: a module whose result depends on
-something its `inputs` don't declare, or a wrong cache entry. Run it now and
-then in CI to keep the cache honest.
+`--result-cache` picks where results are recorded and found:
+
+- `on` (default): the local log and, when there is one, the remote tier below.
+- `local`: the local log only.
+- `off`: every file runs and nothing is recorded.
+- `verify`: every file runs, the fresh results are recorded, and the run fails
+  where a recorded result, local or remote, differs from the fresh one: a
+  module whose result depends on something its `inputs` don't declare, or a
+  wrong cache entry. Run it now and then in CI to keep the cache honest.
 
 ### The remote tier
 
 With a Bazel remote cache (REAPI v2), results are shared between machines.
-By default (`--remote-result-cache=auto`) the endpoint is the bazelrc's
-`--remote_cache` (else `--remote_executor`), as the task's own Bazel calls see
-it, including what `--remote` and a Workflows environment add, with its
+The endpoint is the `--remote_cache` (else `--remote_executor`) the task's own
+Bazel calls use: the bazelrc read with the task's flags, so `--remote`, a
+Workflows environment and `--bazel-flag=--remote_cache=...` all count, with its
 `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
 metadata. A cache an Aspect deployment owns (see `aspect auth configure`) gets
-the Aspect login, the token Bazel gets from the CLI as its credential helper.
-`auto` skips a cache the result cache can't reach: Bazel's HTTP cache
-(`http://`, `https://`), a `unix://` socket, one that takes a
-`--credential_helper` for its host, Google credentials or TLS certificates,
-and an Aspect deployment's cache nobody is logged in to.
-`--remote-result-cache=<uri>` names a gRPC endpoint directly; the bazelrc's
-headers and instance name go to it only when it is on the same host as the
-bazelrc's cache. `--remote-result-cache=off` turns it off. As in Bazel,
-results are read unless the bazelrc says `--noremote_accept_cached` and
-written unless it says `--noremote_upload_local_results`, so read-only CI or
-developer machines just read.
+the Aspect login, the token Bazel gets from the CLI as its credential helper;
+when nobody is logged in to it, or the login can't be refreshed, the run goes
+on without the remote tier (the latter with a warning). The remote tier skips
+a cache it can't reach: Bazel's HTTP cache (`http://`, `https://`), a `unix://`
+socket, and one that takes a `--credential_helper` for its host, Google
+credentials or TLS certificates. As in Bazel, results are read unless the
+bazelrc says `--noremote_accept_cached` and written unless it says
+`--noremote_upload_local_results`, so read-only CI or developer machines just
+read.
 
 Results are stored as action-cache entries under synthetic digests no Bazel
 action can have, the result itself in the entry's stdout blob:
