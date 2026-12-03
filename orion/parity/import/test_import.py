@@ -118,6 +118,34 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual(entry["retired"], "why")
         self.assertNotIn("retired", importer.corpus_entry(source, "d", "s/d", {}, {"d"}))
 
+    def test_settled_cases_keep_their_fixture_expected_output(self):
+        source = {
+            "suite": "s",
+            "dest": "",
+            "converter": "suffix_strip",
+            "languages": ["python"],
+            "reference": "gazelle-v2",
+            "settled": {"c": "why"},
+        }
+        entry = importer.corpus_entry(source, "c", "s/c", {}, {"c"})
+        self.assertEqual(entry["settled"], "why")
+        self.assertNotIn("reference_skew", entry)
+        self.assertNotIn("settled", importer.corpus_entry(source, "d", "s/d", {}, {"d"}))
+        files = {"BUILD.in": b"in", "BUILD.out": b"upstream", "a/BUILD.out": b"gone", "x.py": b""}
+        config = {"arguments.txt": b"-a", "expectedExitCode.txt": b"1"}
+        settled = {"BUILD.out": b"reference", "expectedStderr.txt": b"err"}
+        files, config = importer.apply_settled(files, config, settled)
+        self.assertEqual(files, {"BUILD.in": b"in", "BUILD.out": b"reference", "x.py": b""})
+        self.assertEqual(config, {"arguments.txt": b"-a", "expectedStderr.txt": b"err"})
+
+    def test_settled_cases_exist_in_the_fixtures(self):
+        """Every settled case has a fixture to keep its expected output from."""
+        with open(importer.SOURCES) as f:
+            manifest = json.load(f)
+        kept = importer.keep_settled(manifest, importer.FIXTURES)
+        for case, files in kept.items():
+            self.assertTrue(any(p.endswith(".out") for p in files), case)
+
 
 if __name__ == "__main__":
     unittest.main()

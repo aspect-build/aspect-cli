@@ -58,10 +58,11 @@ struct Cli {
 enum Command {
     /// Run tier-1 cases and write the results file.
     Run(RunArgs),
-    /// Settle the expected output of hand-authored cases with the reference
-    /// engine: run it on each case's inputs and write the `.out` and
-    /// `expected*.txt` files. Refused for imported suites and when the reference
-    /// cannot run the case or exits with another code.
+    /// Settle the expected output of hand-authored cases, and of imported cases
+    /// sources.json lists as settled, with the reference engine: run it on each
+    /// case's inputs and write the `.out` and `expected*.txt` files. Refused for
+    /// other imported cases and when the reference cannot run the case or exits
+    /// with another code.
     Settle {
         /// The case's full id. Repeatable.
         #[arg(long, required = true)]

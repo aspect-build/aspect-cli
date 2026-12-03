@@ -358,6 +358,7 @@ mod tests {
             tags: vec![],
             holdout: false,
             reference_skew: None,
+            settled: None,
             retired: None,
             check_stdio: true,
         }

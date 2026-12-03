@@ -48,6 +48,12 @@ pub struct Case {
     /// upstream suite's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_skew: Option<String>,
+    /// Why this imported case's expected output is the pinned reference's,
+    /// which `orion-parity settle` wrote, rather than the upstream suite's:
+    /// how the generator the suite runs differs from the reference. The
+    /// importer keeps the settled output; the inputs stay the upstream ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<String>,
     /// Why the case no longer runs: it tests only a behaviour Orion
     /// deliberately does not have, such as a detail of aspect-gazelle's
     /// Starlark orion API that Orion's AXL API drops, a non-goal or a

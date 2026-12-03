@@ -81,7 +81,7 @@
       "converter": "suffix_strip",
       "expect": "test_yaml",
       "reference": "gazelle-v2",
-      "reference_skew": {
+      "settled": {
         "directive_python_generate_proto": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
         "directive_python_generate_proto_bzlmod_protobuf": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
         "directive_python_generate_proto_bzlmod_protobuf_renamed": "rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",

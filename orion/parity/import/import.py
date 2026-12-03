@@ -19,7 +19,10 @@ fixture directory and corpus entry as it is. Within those suites, the files
 aspect-gazelle's orion and runner suites, rewritten to Orion's AXL extension API
 (see `load_rewrites`). An import keeps them as they are, leaves out the upstream
 files they stand in for, and fails when one of those upstream files changed since
-the rewrite, so the rewrite is redone rather than silently kept. The hand-authored suite
+the rewrite, so the rewrite is redone rather than silently kept. A case a source
+lists as `settled` keeps the expected output in its fixture, which
+`orion-parity settle` wrote with the pinned reference, in place of the upstream
+one (see `keep_settled`). The hand-authored suite
 `orion-regressions` is not listed, so it is never rewritten; its expected output
 comes from `orion-parity settle`, which runs the pinned reference.
 
@@ -109,6 +112,7 @@ def main():
     owned = owned_suites(manifest)
     rewrites = load_rewrites(REWRITES)
     kept = keep_rewritten(rewrites, FIXTURES)
+    settled = keep_settled(manifest, FIXTURES)
     if os.path.isdir(FIXTURES):
         for name in os.listdir(FIXTURES):
             path = os.path.join(FIXTURES, name)
@@ -120,7 +124,7 @@ def main():
     report = []
     for source in manifest["sources"]:
         root = os.path.join(checkouts[source["repo"]], source["subpath"])
-        cases, skipped = convert(source, root, rewrites, kept)
+        cases, skipped = convert(source, root, rewrites, kept, settled)
         for case in cases:
             entries.append(case)
         report.append((source, len(cases), skipped))
@@ -224,11 +228,13 @@ def git(cwd, *args):
     ).stdout
 
 
-def convert(source, root, rewrites=None, kept=None):
+def convert(source, root, rewrites=None, kept=None, settled=None):
     """Converts one source; returns (corpus entries, [(case, reason)] skipped).
 
     `rewrites` and `kept` are `load_rewrites` and `keep_rewritten`: a case with
     hand-written files gets them in place of the upstream files they stand in for.
+    `settled` is `keep_settled`: a settled case gets its settled expected output in
+    place of the upstream one.
     """
     if not os.path.isdir(root):
         raise SourceError("%s: %s is not a directory" % (source["suite"], root))
@@ -248,9 +254,13 @@ def convert(source, root, rewrites=None, kept=None):
     exclude = source.get("exclude", {})
     skew = source.get("reference_skew", {})
     retired = source.get("retired", {})
-    unknown = sorted((set(exclude) | set(skew) | set(retired)) - set(case_dirs))
+    settles = source.get("settled", {})
+    unknown = sorted((set(exclude) | set(skew) | set(retired) | set(settles)) - set(case_dirs))
     if unknown:
-        raise SourceError("%s: excluded or skewed cases not found: %s" % (source["suite"], unknown))
+        raise SourceError("%s: excluded, skewed, retired or settled cases not found: %s" % (source["suite"], unknown))
+    both = sorted(set(skew) & set(settles))
+    if both:
+        raise SourceError("%s: cases both skewed and settled: %s" % (source["suite"], both))
 
     entries = []
     skipped = []
@@ -269,6 +279,8 @@ def convert(source, root, rewrites=None, kept=None):
             files, config = generate_rules_files(source, case, case_root)
         if rewrites and rel in rewrites:
             files = apply_rewrite(rel, rewrites[rel], files, kept)
+        if case in settles:
+            files, config = apply_settled(files, config, (settled or {})[rel])
         for path, data in sorted(files.items()):
             write(os.path.join(out, *path.split("/")), data)
         for name in CONFIG_FILES:
@@ -481,6 +493,10 @@ def corpus_entry(source, case, rel, config, all_cases):
     does not reproduce the suite's expected output for it, for that reason. The
     expected output stays the upstream one.
 
+    A case listed in its source's `settled` gets the reason in `settled`: why its
+    expected output is the pinned reference's, which `orion-parity settle` writes,
+    rather than the upstream suite's.
+
     A case listed in its source's `retired` gets the reason in `retired`: it tests
     only a behaviour Orion deliberately does not have (a detail of aspect-gazelle's
     Starlark orion API that Orion's AXL API drops, a non-goal such as editing
@@ -524,6 +540,9 @@ def corpus_entry(source, case, rel, config, all_cases):
     if reason:
         tags = sorted(set(tags) | {"reference-skew"})
         entry["reference_skew"] = reason
+    settled = source.get("settled", {}).get(case)
+    if settled:
+        entry["settled"] = settled
     entry["tags"] = tags
     retired = source.get("retired", {}).get(case)
     if retired:
@@ -587,6 +606,58 @@ def keep_rewritten(rewrites, fixtures):
     return kept
 
 
+SETTLED_CONFIG = ("expectedStdout.txt", "expectedStderr.txt", "expectedExitCode.txt")
+
+
+def is_expected_output(path):
+    """Whether `path`, relative to a case root, is an expected output: a `.out` file
+    or one of the `expected*.txt` files, the files `orion-parity settle` writes."""
+    return path.endswith(".out") or path in SETTLED_CONFIG
+
+
+def keep_settled(manifest, fixtures):
+    """Reads the expected outputs of every case a source lists as `settled` from the
+    fixture tree, before the import replaces it, as {case: {path: bytes}}.
+
+    A settled case's expected output is the pinned reference's, which
+    `orion-parity settle` writes into the fixture, rather than the upstream
+    suite's; the source says why. A case marked settled for the first time keeps
+    the upstream output until it is settled. The output is not checked against the
+    inputs here: `orion-parity run --engine reference` holds every settled case to
+    the pinned reference, and a re-pin settles them again.
+    """
+    kept = {}
+    for source in manifest["sources"]:
+        for case in sorted(source.get("settled", {})):
+            rel = "/".join(p for p in (source["suite"], source["dest"], case) if p)
+            d = os.path.join(fixtures, *rel.split("/"))
+            if not os.path.isdir(d):
+                raise SourceError(
+                    "%s: a settled case needs its fixture; import it unsettled first, then settle it" % rel
+                )
+            files = {}
+            for dirpath, _, names in os.walk(d):
+                for name in names:
+                    path = os.path.relpath(os.path.join(dirpath, name), d).replace(os.sep, "/")
+                    if is_expected_output(path):
+                        with open(os.path.join(dirpath, name), "rb") as f:
+                            files[path] = f.read()
+            kept[rel] = files
+    return kept
+
+
+def apply_settled(files, config, settled):
+    """`files` and `config` with the upstream expected outputs replaced by `settled`."""
+    files = {p: d for p, d in files.items() if not is_expected_output(p)}
+    config = {n: d for n, d in config.items() if n not in SETTLED_CONFIG}
+    for path, data in settled.items():
+        if path in SETTLED_CONFIG:
+            config[path] = data
+        else:
+            files[path] = data
+    return files, config
+
+
 def git_blob(data):
     """The git blob id of `data`, as `git hash-object` computes it."""
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
@@ -635,8 +706,8 @@ def write_notice(manifest, report, rewrites=None):
         "The directories below are imported from the test suites of the reference",
         "generators by orion/parity/import/import.py, as listed in",
         "orion/parity/import/sources.json. File contents, including license headers",
-        "and expected outputs, are the upstream files unchanged. The importer only",
-        "renames files and adds files:",
+        "and expected outputs, are the upstream files unchanged, but for the settled",
+        "cases below. The importer only renames files and adds files:",
         "",
         "- generation_test sources: Gazelle's X.in/X.out become X.bazel.in/X.bazel.out,",
         "  the file names Gazelle's test runner gives them.",
@@ -657,6 +728,11 @@ def write_notice(manifest, report, rewrites=None):
         "detail of the old API that the AXL API drops, a non-goal, a documented",
         "difference) is listed as `retired`, with the reason; its fixture stays as",
         "imported and the harness leaves it out.",
+        "",
+        "A case listed as `settled` has the pinned reference's expected output in",
+        "place of the upstream one, written by `orion-parity settle`, because the",
+        "upstream suite runs an older generator than the reference; the reason says",
+        "how they differ. Its inputs are the upstream ones.",
         "",
         "The license text of each repository is in licenses/LICENSE.<repo>.",
         "",
@@ -680,6 +756,8 @@ def write_notice(manifest, report, rewrites=None):
             out.append("  skipped:    %s: %s" % (case, reason))
         for case, reason in sorted(source.get("retired", {}).items()):
             out.append("  retired:    %s: %s" % (case, reason))
+        for case, reason in sorted(source.get("settled", {}).items()):
+            out.append("  settled:    %s: %s" % (case, reason))
         prefix = where + "/"
         for case, entry in sorted((rewrites or {}).items()):
             if not case.startswith(prefix) or "/" in case[len(prefix):]:

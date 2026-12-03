@@ -3,8 +3,8 @@ Orion parity fixtures: third-party notices
 The directories below are imported from the test suites of the reference
 generators by orion/parity/import/import.py, as listed in
 orion/parity/import/sources.json. File contents, including license headers
-and expected outputs, are the upstream files unchanged. The importer only
-renames files and adds files:
+and expected outputs, are the upstream files unchanged, but for the settled
+cases below. The importer only renames files and adds files:
 
 - generation_test sources: Gazelle's X.in/X.out become X.bazel.in/X.bazel.out,
   the file names Gazelle's test runner gives them.
@@ -25,6 +25,11 @@ A case that tests only a behaviour Orion deliberately does not have (a
 detail of the old API that the AXL API drops, a non-goal, a documented
 difference) is listed as `retired`, with the reason; its fixture stays as
 imported and the harness leaves it out.
+
+A case listed as `settled` has the pinned reference's expected output in
+place of the upstream one, written by `orion-parity settle`, because the
+upstream suite runs an older generator than the reference; the reason says
+how they differ. Its inputs are the upstream ones.
 
 The license text of each repository is in licenses/LICENSE.<repo>.
 
@@ -69,6 +74,11 @@ rules_python/
   converter:  suffix_strip
   cases:      80
   notes:      testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml.
+  settled:    directive_python_generate_proto: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf_renamed: rules_python 2.5.1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    naming_convention: rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.
+  settled:    remove_invalid_per_file: The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them.
 
 skylib-bzl/
   repository: https://github.com/bazelbuild/bazel-skylib

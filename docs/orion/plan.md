@@ -1248,7 +1248,14 @@ How the runner works:
 | aspect-gazelle runner | 62 |
 | aspect-gazelle Kotlin | 42 |
 
-- Expected outputs are the references' own and are committed.
+- Expected outputs are the references' own and are committed. Where an upstream suite
+  runs an older generator than the pinned reference, so the reference does not
+  reproduce a case's expected output, the case is either recorded as a reference skew
+  (it keeps the upstream output and runs with its own languages only) or listed as
+  `settled` in `sources.json`: `orion-parity settle` writes the pinned reference's
+  output into the fixture, the importer keeps it, and the reference self-test holds
+  it to the reference. rules_python's cases that its suite runs with Gazelle 0.47
+  are settled.
 - Unit tests of a reference's internal Go APIs are not ported; only behaviour visible in
   the BUILD output is.
 - One more tier-1 suite is hand-authored, not imported: `orion-regressions`, the

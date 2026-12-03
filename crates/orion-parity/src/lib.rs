@@ -67,6 +67,7 @@
 //! | `holdout` | held-out cases report only pass or fail to fixing agents |
 //! | `check_stdio` | `false` when the reference does not check stdout and stderr (default `true`) |
 //! | `reference_skew` | why the pinned reference binary does not reproduce the expected output (optional; the case is also tagged `reference-skew`) |
+//! | `settled` | why the expected output is the pinned reference's, which `settle` wrote, rather than the imported suite's (optional) |
 //! | `retired` | why the case no longer runs: it tests only a behaviour Orion deliberately does not have, such as a detail of aspect-gazelle's Starlark orion API that Orion's AXL API drops, a non-goal or a documented difference (optional); `run` leaves it out |
 //!
 //! The `tree` oracle compares the files on disk after a full run, as
