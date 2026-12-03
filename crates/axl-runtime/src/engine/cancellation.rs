@@ -260,11 +260,19 @@ impl Signals {
             .unwrap_or_default()
     }
 
-    /// Every bound child still alive, for the backstop.
+    /// Every bound child still alive, for the backstop, but for what a
+    /// reaped group leader left running on a token nobody cancelled (see
+    /// `Stop::left_behind`).
     pub(crate) fn alive(&self) -> Vec<Arc<Stop>> {
         self.stops
             .lock()
-            .map(|stops| stops.iter().filter(|s| s.alive()).cloned().collect())
+            .map(|stops| {
+                stops
+                    .iter()
+                    .filter(|s| !s.left_behind() && s.alive())
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

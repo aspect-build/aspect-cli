@@ -82,13 +82,22 @@ mod imp {
         send(target, Some(Signal::SIGTERM))
     }
 
+    /// SIGCONT: a stopped process (job control, or a read or mode change on
+    /// a terminal it does not have in the foreground) resumes, so a signal
+    /// sent before it is acted on rather than left pending.
+    pub fn resume(target: Target) -> bool {
+        send(target, Some(Signal::SIGCONT))
+    }
+
     /// SIGKILL.
     pub fn kill(target: Target) -> bool {
         send(target, Some(Signal::SIGKILL))
     }
 
-    /// Whether a process (or any member of a group) exists. A zombie counts,
-    /// so for the runtime's own children prefer [`has_exited`].
+    /// Whether a process (or any member of a group) exists. A zombie process
+    /// counts, so for the runtime's own children prefer [`has_exited`]. A
+    /// group whose members are all zombies counts on Linux but not on macOS,
+    /// which refuses the probe with EPERM.
     pub fn is_running(target: Target) -> bool {
         send(target, None)
     }
@@ -143,6 +152,11 @@ mod imp {
         console_break(target)
     }
 
+    /// Windows has no stopped processes to resume.
+    pub fn resume(_target: Target) -> bool {
+        false
+    }
+
     pub fn kill(target: Target) -> bool {
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, 0, target.pid());
@@ -182,6 +196,9 @@ mod imp {
     pub fn terminate(_target: Target) -> bool {
         false
     }
+    pub fn resume(_target: Target) -> bool {
+        false
+    }
     pub fn kill(_target: Target) -> bool {
         false
     }
@@ -193,7 +210,7 @@ mod imp {
     }
 }
 
-pub use imp::{has_exited, interrupt, is_running, kill, terminate};
+pub use imp::{has_exited, interrupt, is_running, kill, resume, terminate};
 
 /// Every process below `root`, children before their own children; empty
 /// where the platform gives no way to list them.
