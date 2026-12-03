@@ -125,7 +125,7 @@ pub const FLAGS: &[(&str, Arity, Flag)] = &[
         directive("go_repository_module_mode"),
     ),
     ("custom-load", Arity::Value, Flag::Foreign),
-    ("gitignore", Arity::Bool, Flag::Foreign),
+    ("gitignore", Arity::Bool, Flag::Core),
 ];
 
 const fn directive(name: &'static str) -> Flag {

@@ -221,7 +221,12 @@ as a walk that meets an unknown generation mode, fails the driver and the run.
    - Repo root, `MODULE.bazel` (module name, `bazel_dep` apparent names), `REPO.bazel`
      `ignore_directories`, `.bazelignore`.
    - `.gitignore` only where the reference honours it. aspect-gazelle enables it by
-     default; upstream Gazelle does not.
+     default (its `-gitignore` flag); upstream Gazelle does not. The core honours
+     them under `Options::gitignore` as aspect-gazelle does (`orion_core::gitignore`:
+     each directory's `.gitignore` adds to its parent's patterns, matched as go-git
+     matches them, and an entry they exclude is not listed), and the harness sets
+     it for aspect-gazelle's cases. `aspect configure` does not expose it yet:
+     whether its default follows Gazelle or aspect-gazelle is open.
 2. **Walk.**
    - A parallel directory listing that honours `exclude`, `ignore`, `follow`,
      `build_file_name` and `generation_mode`.

@@ -303,7 +303,7 @@
     "aspect-gazelle-runner/crossresolve-pnpm-names-lazy": "pass",
     "aspect-gazelle-runner/git/gitignore_directive_removed": "pass",
     "aspect-gazelle-runner/git/gitignore_disabled": "pass",
-    "aspect-gazelle-runner/git/ignore_config_files": "fail",
+    "aspect-gazelle-runner/git/ignore_config_files": "pass",
     "aspect-gazelle-runner/golang": "pass",
     "aspect-gazelle-runner/imports-missing": "pass",
     "aspect-gazelle-runner/jest-targets": "pass",

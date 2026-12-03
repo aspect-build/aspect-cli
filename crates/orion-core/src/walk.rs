@@ -3,7 +3,8 @@
 //!
 //! A [`DirCache`] lists each directory once: its subdirectories and regular
 //! files, minus what `.bazelignore`, `REPO.bazel`'s `ignore_directories`,
-//! `exclude` and `.git` leave out; its BUILD file, parsed, with
+//! `exclude` and `.git` leave out, and when the run honours them, what
+//! `.gitignore` files match ([`crate::gitignore`]); its BUILD file, parsed, with
 //! `directive_file` directives expanded; and its [`WalkConfig`], its parent's
 //! plus its own `build_file_name`, `generation_mode`, `exclude`, `follow` and
 //! `ignore` directives. A symbolic link is followed only where `follow`
@@ -38,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::directive;
+use crate::gitignore::GitIgnore;
 use crate::glob;
 use crate::rule::{File, match_build_file};
 
@@ -190,14 +192,18 @@ pub struct WalkConfig {
     /// `follow` globs.
     pub follow: Vec<String>,
     pub valid_build_file_names: Vec<String>,
+    /// The `.gitignore` patterns in effect, when the walk honours them.
+    pub gitignore: Option<GitIgnore>,
 }
 
 impl WalkConfig {
-    /// The repository root's starting configuration.
+    /// The repository root's starting configuration; with `gitignore`, the
+    /// walk honours `.gitignore` files.
     pub fn root(
         root: &Path,
         excludes: &[String],
         build_file_names: &[String],
+        gitignore: bool,
         log: &mut Vec<String>,
     ) -> WalkConfig {
         WalkConfig {
@@ -207,7 +213,16 @@ impl WalkConfig {
             ignore: false,
             follow: Vec::new(),
             valid_build_file_names: build_file_names.to_vec(),
+            gitignore: gitignore.then(GitIgnore::default),
         }
+    }
+
+    /// Whether a `.gitignore` pattern in effect leaves out `p`, a directory
+    /// when `is_dir`.
+    fn is_gitignored(&self, p: &str, is_dir: bool) -> bool {
+        self.gitignore
+            .as_ref()
+            .is_some_and(|g| g.excludes(p, is_dir))
     }
 
     /// Whether the walk leaves out directory `p`.
@@ -313,7 +328,8 @@ pub struct DirInfo {
     pub file: Option<File>,
     pub walk: Arc<WalkConfig>,
     /// The files outside the listing the entry read, relative to the
-    /// repository root: the `directive_file`s its BUILD file names.
+    /// repository root: the `directive_file`s its BUILD file names, and its
+    /// `.gitignore` when the walk honours them.
     pub deps: Vec<String>,
     /// What listing it logged.
     pub log: Vec<String>,
@@ -640,7 +656,9 @@ impl DirCache {
                     } else {
                         ty.is_dir()
                     };
-                    let listed = if is_dir {
+                    let listed = if info.walk.is_gitignored(&entry_rel, is_dir) {
+                        false
+                    } else if is_dir {
                         !info.walk.is_excluded_dir(&entry_rel)
                     } else {
                         !info.walk.is_excluded_file(&entry_rel)
@@ -715,7 +733,19 @@ impl DirCache {
         {
             errs.push(e);
         }
-        let walk = parent_walk.child(rel, file.as_ref(), log)?;
+        let mut walk = parent_walk.child(rel, file.as_ref(), log)?;
+        if let Some(g) = &walk.gitignore
+            && listing.iter().any(|(n, _)| n == ".gitignore")
+        {
+            let path = join(rel, ".gitignore");
+            match std::fs::read(dir.join(".gitignore")) {
+                Ok(text) => {
+                    walk.gitignore = Some(g.with_file(rel, &String::from_utf8_lossy(&text)));
+                }
+                Err(e) => log.push(format!("Failed to open {path}: {}", go_io_error(&e))),
+            }
+            deps.push(path);
+        }
         if walk.is_excluded_dir(rel) {
             entries.clear();
         }
@@ -728,6 +758,9 @@ impl DirCache {
             } else {
                 ty.is_dir()
             };
+            if walk.is_gitignored(&entry_rel, is_dir) {
+                continue;
+            }
             if is_dir && !walk.is_excluded_dir(&entry_rel) {
                 subdirs.push(name);
             } else if !is_dir && !walk.is_excluded_file(&entry_rel) {
@@ -1267,7 +1300,7 @@ mod tests {
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
         let cache = DirCache::new(
             dir,
-            Arc::new(WalkConfig::root(dir, &[], &names, &mut log)),
+            Arc::new(WalkConfig::root(dir, &[], &names, false, &mut log)),
             bazel_starlark::Buildtools::default(),
         )
         .with_threads(threads);
@@ -1459,7 +1492,13 @@ mod tests {
         let names = vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()];
         let cache = DirCache::new(
             dir.path(),
-            Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
             bazel_starlark::Buildtools::default(),
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
@@ -1493,6 +1532,54 @@ mod tests {
     }
 
     #[test]
+    fn gitignore_files_leave_out_what_they_match_below_them_when_honoured() {
+        let dir = tree(&[
+            ("WORKSPACE", ""),
+            (".gitignore", "*.log\nout/\n"),
+            ("a.log", ""),
+            ("a.ts", ""),
+            ("out/x.ts", ""),
+            ("sub/.gitignore", "gen.ts\n!keep.log\n"),
+            ("sub/gen.ts", ""),
+            ("sub/keep.log", ""),
+            ("sub/b.log", ""),
+            ("gen.ts", ""),
+        ]);
+        let names = vec!["BUILD.bazel".to_owned()];
+        let list = |honour: bool| {
+            let cache = DirCache::new(
+                dir.path(),
+                Arc::new(WalkConfig::root(
+                    dir.path(),
+                    &[],
+                    &names,
+                    honour,
+                    &mut Vec::new(),
+                )),
+                bazel_starlark::Buildtools::default(),
+            );
+            let root = cache.listing("").unwrap();
+            let sub = cache.listing("sub").unwrap();
+            (
+                root.regular_files.clone(),
+                root.subdirs.clone(),
+                sub.regular_files.clone(),
+                sub.deps.clone(),
+            )
+        };
+        let (files, subdirs, sub_files, sub_deps) = list(true);
+        assert_eq!(files, vec![".gitignore", "WORKSPACE", "a.ts", "gen.ts"]);
+        assert_eq!(subdirs, vec!["sub"]);
+        assert_eq!(sub_files, vec![".gitignore", "keep.log"]);
+        assert_eq!(sub_deps, vec!["sub/.gitignore"]);
+        let (files, subdirs, sub_files, sub_deps) = list(false);
+        assert_eq!(files.len(), 5);
+        assert_eq!(subdirs, vec!["out", "sub"]);
+        assert_eq!(sub_files.len(), 4);
+        assert!(sub_deps.is_empty());
+    }
+
+    #[test]
     fn a_listing_gives_up_its_file_only_when_nothing_else_holds_it() {
         let dir = tree(&[
             ("WORKSPACE", ""),
@@ -1502,7 +1589,13 @@ mod tests {
         let names = vec!["BUILD.bazel".to_owned()];
         let cache = DirCache::new(
             dir.path(),
-            Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
             bazel_starlark::Buildtools::default(),
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
@@ -1549,7 +1642,13 @@ mod tests {
         let names = vec!["BUILD.bazel".to_owned()];
         let cache = DirCache::new(
             dir.path(),
-            Arc::new(WalkConfig::root(dir.path(), &[], &names, &mut Vec::new())),
+            Arc::new(WalkConfig::root(
+                dir.path(),
+                &[],
+                &names,
+                false,
+                &mut Vec::new(),
+            )),
             bazel_starlark::Buildtools::default(),
         );
         let shared = cache.clone();

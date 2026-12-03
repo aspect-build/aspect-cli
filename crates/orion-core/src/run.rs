@@ -322,6 +322,7 @@ impl Prefetch {
                     &root,
                     &options.excludes,
                     &options.build_file_names,
+                    options.gitignore,
                     &mut Vec::new(),
                 ));
                 let cache =
@@ -1480,6 +1481,7 @@ impl Base {
             &root,
             &options.excludes,
             &options.build_file_names,
+            options.gitignore,
             &mut setup_log,
         ));
         for l in &setup_log {

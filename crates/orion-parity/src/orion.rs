@@ -35,8 +35,9 @@
 //! renders each `BUILD.want` directory's generated rules alone, as
 //! Gazelle's `TestGenerateRules` does; a `tree` case runs the pipeline. Cases settled by a Gazelle v1 core (`gazelle-v1`,
 //! `aspect-gazelle`) recurse and index everything by default, as v1 does,
-//! and aspect-gazelle's cases format as the buildtools commit it vendors and
-//! fail on a walk error, as its runner does.
+//! and aspect-gazelle's cases format as the buildtools commit it vendors,
+//! fail on a walk error and honour `.gitignore` files (unless
+//! `-gitignore=false`), as its runner does.
 //!
 //! The harness runs each case on one worker thread with a fresh in-memory
 //! extraction cache, as it runs many cases at once;
@@ -267,6 +268,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         index: if v1 { Index::All } else { Index::Lazy },
         recursive: if v1 { Recursive::True } else { Recursive::Auto },
         fail_on_walk_errors: input.reference == "aspect-gazelle",
+        gitignore: input.reference == "aspect-gazelle",
         profile: if input.reference == "aspect-gazelle" {
             Buildtools::AtEaa4d125.into_profile()
         } else {
@@ -347,6 +349,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
             "build_file_name" => o.build_file_names = value.split(',').map(str::to_owned).collect(),
             "repo_config" => o.repo_config = Some(input.root.join(&value)),
             "bzlmod" => o.bzlmod = Some(boolean()?),
+            "gitignore" => o.gitignore = boolean()?,
             _ => {
                 if let Flag::Directive { directive, join } = kind {
                     if arity == Arity::Bool {
@@ -593,8 +596,14 @@ mod tests {
         assert_eq!(o.recursive, Recursive::True);
         assert_eq!(o.profile.name, "buildtools_eaa4d125b423");
         assert_eq!(o.bzlmod, Some(true));
-        assert!(o.fail_on_walk_errors);
-        assert!(!opts("gazelle-v2", &[]).unwrap().fail_on_walk_errors);
+        assert!(o.fail_on_walk_errors && o.gitignore);
+        assert!(
+            !opts("aspect-gazelle", &["-gitignore=false"])
+                .unwrap()
+                .gitignore
+        );
+        let v2 = opts("gazelle-v2", &[]).unwrap();
+        assert!(!v2.fail_on_walk_errors && !v2.gitignore);
     }
 
     #[test]

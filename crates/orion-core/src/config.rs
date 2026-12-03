@@ -119,6 +119,9 @@ pub struct Options {
     pub build_file_names: Vec<String>,
     /// Globs of paths to leave out, relative to the repository root.
     pub excludes: Vec<String>,
+    /// Leave out what `.gitignore` files match, as aspect-gazelle's
+    /// `-gitignore` (on by default there) does; Gazelle has no such option.
+    pub gitignore: bool,
     /// In fix mode, print the path of each file written, each followed by a
     /// NUL byte.
     pub print0: bool,
@@ -177,6 +180,7 @@ impl Default for Options {
             repo_root: None,
             build_file_names: vec!["BUILD.bazel".to_owned(), "BUILD".to_owned()],
             excludes: Vec::new(),
+            gitignore: false,
             print0: false,
             patch: None,
             remove_noop_keep_comments: false,
@@ -883,6 +887,7 @@ mod tests {
                 root,
                 &[],
                 &["BUILD.bazel".into()],
+                false,
                 &mut Vec::new(),
             )),
             resolve: Arc::default(),
