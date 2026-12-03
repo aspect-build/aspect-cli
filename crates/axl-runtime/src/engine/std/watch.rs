@@ -252,13 +252,17 @@ mod tests {
     /// A write under the root shows up with a root-relative path, and an
     /// ignored prefix never leaks into any batch.
     ///
-    /// `fs.watch` returns before the OS event stream is live, so the first
-    /// writes can go unreported; the task repeats them every tick. FSEvents
-    /// also delivers events from just before the watch started: the
-    /// tempdir's own creation arrives as an event on the root itself (path
-    /// `""`), and can settle into a batch of its own before any write is
-    /// reported. So the task polls until `a.txt` arrives and checks every
-    /// batch on the way.
+    /// Two ignores cover both places the backend drops events: `skip/` is a
+    /// directory, which never gets a watch of its own, and `skipped.txt` is
+    /// a file directly under the watched root, whose events reach the
+    /// per-event ignore filter.
+    ///
+    /// FSEvents can report changes seconds late when fseventsd is busy, and
+    /// replays events from just before the watch started: the tempdir's own
+    /// creation arrives as an event on the root itself (path `""`), and can
+    /// settle into a batch of its own before any write is reported. So the
+    /// task polls until `a.txt` arrives, within a wall-clock deadline, and
+    /// checks every batch on the way.
     #[test]
     fn watch_from_starlark_task() {
         let tmp = tempfile::tempdir().unwrap();
@@ -267,14 +271,17 @@ mod tests {
         let root_s = root.to_string_lossy();
         let exit = crate::test::eval(&format!(
             r#"
-load("@std//time.axl", "sleep_iter")
+load("@std//time.axl", "monotonic", "sleep_iter")
 
 def _impl(ctx):
-    w = ctx.std.fs.watch("{root}", ignore = ["{root}/skip"], debounce_ms = 50)
+    ignore = ["{root}/skip", "{root}/skipped.txt"]
+    w = ctx.std.fs.watch("{root}", ignore = ignore, debounce_ms = 50)
+    deadline = monotonic() + 60
     for i in sleep_iter(20):
-        if i > 600:
-            fail("a.txt not reported within deadline")
+        if monotonic() > deadline:
+            fail("a.txt not reported within 60s")
         ctx.std.fs.write("{root}/skip/noise.txt", str(i))
+        ctx.std.fs.write("{root}/skipped.txt", str(i))
         ctx.std.fs.write("{root}/a.txt", str(i))
         b = w.try_pop()
         if b == None:
@@ -289,7 +296,7 @@ def _impl(ctx):
                 isinstance(e, std.fs.watch.RemovedEvent)
             ):
                 fail("bad event type %s" % type(e))
-            # Root-relative, and nothing under the ignored skip/.
+            # Root-relative, and nothing ignored.
             if e.path not in ["a.txt", ""]:
                 fail("unexpected path %r in %s" % (e.path, paths))
         if "a.txt" in paths:
