@@ -101,9 +101,10 @@ def _refuse_in_ci(ctx: TaskContext) -> None:
         why = ("CI=" + ctx.std.env.var("CI")) if ci == "unknown" else ci + " detected"
         ctx.std.process.exit(1, "--watch runs until Ctrl-C and would never end in CI (%s); drop --watch" % why)
 
-def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: cancellation.Token | None = None) -> struct:
-    """Start watching the bazel workspace and, from the first build on, the
-    local repositories outside it that its builds use. Returns a session:
+def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: cancellation.Token | None = None, local_repositories: bool = False) -> struct:
+    """Start watching the bazel workspace and, with `local_repositories`,
+    from the first build on, the local repositories outside it that its
+    builds use. Returns a session:
 
       try_pop() → None | struct: non-blocking; the changes that settled
           since the last call: `events`, the workspace's `fs.watch` events
@@ -136,7 +137,8 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     warn; nor does a pipe such as `--bazelrc=/dev/fd/N`, which reads empty
     the second time.
 
-    Local repositories outside the workspace (`local_path_override`,
+    With `local_repositories`, for a task whose output depends on them,
+    local repositories outside the workspace (`local_path_override`,
     `local_repository`, `--override_repository`) are watched too, each with
     its own `.bazelignore` and `REPO.bazel` ignores. They are found after
     each build in the task's `BazelTrait`, from the links Bazel keeps for them
@@ -221,8 +223,9 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
             bazel_trait.build_event.remove(on_build_event)
         watch_local_repositories()
 
-    bazel_trait.build_event.append(on_build_event)
-    bazel_trait.build_end.append(on_build_end)
+    if local_repositories:
+        bazel_trait.build_event.append(on_build_event)
+        bazel_trait.build_end.append(on_build_end)
 
     def try_pop():
         batch = w.try_pop()

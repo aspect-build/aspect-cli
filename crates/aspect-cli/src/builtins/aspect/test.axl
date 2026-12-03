@@ -130,7 +130,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
 
     # Watch before the first run so edits made during it aren't missed.
-    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
+    ws = watch.new(ctx, rc = bz.rc, local_repositories = True) if ctx.args.watch else None
     bz.start()
 
     def run(final):

@@ -133,7 +133,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
     normal ending: the watched target and any rebuild in flight are bound to
     the root, so they are already stopping; the loop waits for the target and
     returns 0."""
-    ws = watch.new(ctx, rc = rc)
+    ws = watch.new(ctx, rc = rc, local_repositories = True)
     detector = changedetector.new(ctx, target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     ibp_supported = incremental_build_protocol_host.is_supported(ctx.std)

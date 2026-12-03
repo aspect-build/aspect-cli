@@ -51,7 +51,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
 
     # Watch before the first build so edits made during it aren't missed.
-    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
+    ws = watch.new(ctx, local_repositories = True, rc = bz.rc) if ctx.args.watch else None
     bz.start()  # --cancel
 
     if not ctx.args.watch:
