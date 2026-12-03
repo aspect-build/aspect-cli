@@ -176,11 +176,15 @@ _SEVERITY_TO_SARIF_LEVEL = {
     "info": "note",
 }
 
-def diagnostics_sarif(diagnostics):
+_SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+
+def diagnostics_sarif(diagnostics, default_tool = "unknown"):
     """A SARIF document holding `diagnostics` (`sarif_diagnostics`' shape),
     one run per `tool`, for consumers of SARIF reports; `sarif_diagnostics`
     reads it back as given. Fixes aren't carried, so `has_fix` reads back
-    False."""
+    False. `default_tool` names the run of diagnostics without a `tool`, and
+    the one run, with no results, of a document with no diagnostics, the
+    way a linter that found nothing reports."""
     runs = {}
     for d in diagnostics:
         result = {
@@ -196,8 +200,11 @@ def diagnostics_sarif(diagnostics):
         related = d.get("related_files") or []
         if related:
             result["relatedLocations"] = [{"physicalLocation": {"artifactLocation": {"uri": f}}} for f in related]
-        runs.setdefault(d.get("tool") or "unknown", []).append(result)
+        runs.setdefault(d.get("tool") or default_tool, []).append(result)
+    if not runs:
+        runs[default_tool] = []
     return {
+        "$schema": _SARIF_SCHEMA,
         "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": tool}}, "results": results} for tool, results in runs.items()],
     }

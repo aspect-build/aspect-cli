@@ -55,6 +55,13 @@ findings code and no findings, could not lint, and the run fails under every
 strategy, unlike a rules_lint aspect's exit code, which `--strategy` decides
 about.
 
+Native findings go through the same strategies, rendering, annotations and
+PR comment features as rules_lint's. Each linter that lints any file hands
+its findings, unfiltered, to the `lint_report` hooks as a SARIF file named
+`<linter>.sarif`, with no results when it found nothing, as rules_lint
+reports a clean target. The file stays until the task ends. Linter names
+must be unique.
+
 ## Writing a module
 
 ```python

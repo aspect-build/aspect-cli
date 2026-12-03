@@ -1,10 +1,13 @@
 """Define the 'lint' task
 
-Builds with linting aspects enabled (remotely cacheable), then presents the
-data locally on the terminal or in code review via Aspect's Marvin bot.
+Builds with linting aspects enabled (remotely cacheable), runs the linters
+config.axl sets in `linters` directly, with per-file cached findings, or
+both, then presents the findings locally on the terminal or in code review
+via Aspect's Marvin bot.
 
 Install:
-    Add rules_lint to MODULE.aspect.
+    Add rules_lint to MODULE.aspect, or set `linters` in config.axl to
+    modules from `@aspect//engine/` (docs/lint-format-engine.md).
     See examples in https://github.com/bazel-starters
 
 Usage:
@@ -289,7 +292,8 @@ LintTrait = trait(
     # Once before the build, after change detection. (ctx, LintStartInfo) -> None
     lint_start = attr(list[typing.Callable[[TaskContext, LintStartInfo], None]], default = []),
 
-    # Per SARIF file as it streams in. (ctx, sarif_filepath) -> None
+    # Per SARIF report: each rules_lint report as it streams in, and one
+    # per native linter that linted any file. (ctx, sarif_filepath) -> None
     lint_report = attr(list[typing.Callable[[TaskContext, str], None]], default = []),
 
     # Per `.patch` file (rules_lint `--format=diff`; parse via lib/patch.axl::parse).
@@ -791,11 +795,16 @@ def _drain_pending_files(ctx, bb_root, pending, pending_meta, data, strategy_for
 _DEFAULT_RULES_LINT_FIX_FLAG = "@aspect_rules_lint//lint:fix"
 
 def _native_linters(ctx):
-    """`linters` from config.axl, each checked to be an `engine.linter(...)`."""
+    """`linters` from config.axl, each checked to be an `engine.linter(...)`
+    with a name of its own, which its strategy, report and findings go by."""
     native = list(ctx.args.linters or [])
+    names = {}
     for l in native:
         if not isinstance(l, engine.Linter):
             fail("lint: every entry of `linters` must be an engine.linter(...), got %r" % (l,))
+        if l.name in names:
+            fail("lint: two entries of `linters` are named %r; give each its own `name`" % l.name)
+        names[l.name] = True
     return native
 
 def _batch_failure_message(f, outcome):
@@ -811,18 +820,22 @@ def _batch_failure_message(f, outcome):
         return "%s exited with code %d on %s, which means findings, but reported none:\n%s" % (f.tool, f.exit_code, files, f.stderr)
     return "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, files, f.stderr)
 
-def _report_native_findings(ctx, hooks, diagnostics):
+def _report_native_findings(ctx, hooks, reports, linter, diagnostics):
     """Hand a native linter's findings to the `lint_report` hooks as a SARIF
-    file, the form rules_lint reports reach them in. The file is removed once
-    the hooks return."""
-    if not hooks or not diagnostics:
+    file, `<linter>.sarif`, the form rules_lint reports reach them in; with
+    no findings, as an empty report, as rules_lint reports a clean target.
+    The files share one temporary directory, `reports["dir"]`, made on first
+    use and removed when the task ends, so a hook may keep the path and read
+    it later, as it may a rules_lint report's."""
+    if not hooks:
         return
-    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-lint-")
-    path = tmp + "/findings.sarif"
-    ctx.std.fs.write(path, json.encode(diagnostics_sarif(diagnostics)))
+    if not reports.get("dir"):
+        reports["dir"] = ctx.std.fs.mkdtemp(prefix = "aspect-lint-")
+        ctx.defer(catch, ctx.std.fs.remove_dir_all, reports["dir"])
+    path = "%s/%s.sarif" % (reports["dir"], linter.replace("/", "_"))
+    ctx.std.fs.write(path, json.encode(diagnostics_sarif(diagnostics, default_tool = linter)))
     for hook in hooks:
         hook(ctx, path)
-    ctx.std.fs.remove_dir_all(tmp)
 
 def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_trait, lint_tools_run, failed_linters):
     """Run the `engine.linter` modules and accumulate their findings, each
@@ -830,7 +843,8 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_trait
     change set lints the changed files; one that keeps every finding lints
     every file under the current directory (without a change set every
     strategy keeps every finding). Each linter's findings also reach the
-    `lint_report` hooks, unfiltered, as rules_lint reports do. No native
+    `lint_report` hooks, unfiltered, as rules_lint reports do: one report
+    per linter that linted any file, empty when it found nothing. No native
     finding is fix-bearing (`has_fix`): annotations leave those to a PR
     suggestion, and the engine posts none. Returns whether any linter failed
     to run."""
@@ -860,6 +874,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_trait
         phase = phases.Phase(name = "lint", description = "Run linters", emoji = "🔬", expanded = True),
     )
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
+    reports = {}
     failed = False
     for linter in native:
         strategy = strategy_for(linter.name)
@@ -869,7 +884,9 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_trait
             detail(ctx.std, "%s: %s, %d from the result cache" % (linter.name, pluralize(result.matched, "file"), result.cached))
         found = [d | {"linter": linter.name, "has_fix": False} for d in result.diagnostics]
         lint_accumulate(data, strategy.filter(found, changed_files))
-        _report_native_findings(ctx, lint_trait.lint_report, found)
+        unlinted = len([p for f in result.failures for p in f.files])
+        if result.matched > unlinted:
+            _report_native_findings(ctx, lint_trait.lint_report, reports, linter.name, found)
         for f in result.failures:
             error(ctx.std, _batch_failure_message(f, linter.exit_codes.get(f.exit_code)))
             failed_linters[linter.name] = True
@@ -949,7 +966,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         data["target_pattern"] = ""
         ph.setup_surface(", ".join([l.name for l in native]), "lint_results")
         if ctx.args.is_explicit("targets") or ctx.args.target_pattern_file:
-            warn(ctx.std, "Target patterns select what the rules_lint aspects lint, and none run here: the linters from config.axl ignore them and lint the changed files, or every file under the current directory.")
+            warn(ctx.std, "Ignoring the target patterns: they pick targets for rules_lint aspects, and `aspects` names none. The linters from config.axl lint files, not targets: the changed files, or every file under the current directory, by strategy.")
 
     # Detect changed files BEFORE lint_start hooks, which receive them. Prefers
     # the GitHub PR Files API, falls back to local `git diff <base> --unified=0`.
@@ -1393,7 +1410,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
 lint = task(
     show_task_options = True,
-    summary = "Lint targets using rules_lint aspects and report findings on the terminal or as code-review comments.",
+    summary = "Lint with rules_lint aspects or the linters config.axl sets, and report findings on the terminal or as code-review comments.",
     category = "code",
     args = {
         "linters": args.custom(

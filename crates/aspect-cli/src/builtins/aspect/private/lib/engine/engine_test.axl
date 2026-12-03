@@ -183,6 +183,12 @@ def _test_diagnostics_sarif(_ctx):
     _eq("one run per tool", [r["tool"]["driver"]["name"] for r in sarif["runs"]], ["shellcheck", "buildifier"])
     _eq("info is a note", sarif["runs"][0]["results"][0]["level"], "note")
     _eq("reads back", sarif_diagnostics(json.decode(json.encode(sarif))), [diags[0], diags[2], diags[1]])
+    _eq("names its schema", "sarif-2.1.0" in sarif["$schema"], True)
+
+    empty = diagnostics_sarif([], default_tool = "ruff")
+    _eq("no diagnostics: one empty run", empty["runs"], [{"tool": {"driver": {"name": "ruff"}}, "results": []}])
+    _eq("empty reads back", sarif_diagnostics(empty), [])
+    _eq("no tool: the default", diagnostics_sarif([diag("", "a", 1, 1, "error")], default_tool = "x")["runs"][0]["tool"]["driver"]["name"], "x")
 
 _UNIT_TESTS = [
     _test_select,

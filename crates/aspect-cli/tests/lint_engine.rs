@@ -321,26 +321,83 @@ fn a_findings_exit_code_without_findings_fails() {
     );
 }
 
+/// config.axl lines that print each `lint_report` SARIF the hooks get, and,
+/// from a `lint_end` hook, whether each report is still readable and the
+/// directory the reports are in. A second linter, `nothing`, matches no
+/// file.
+const REPORT_HOOKS: &str = r#"    ctx.tasks["lint"].args.linters = [fakelint, engine.linter(name = "nothing", tool = fakelint.tool, srcs = ["**/*.none"], check = fakelint.check, parse = fakelint.parse)]
+    seen = []
+
+    def _report(ctx, path):
+        seen.append(path)
+        for run in json.decode(ctx.std.fs.read_to_string(path))["runs"]:
+            print("lint_report: %s %s %d" % (path.split("/")[-1], run["tool"]["driver"]["name"], len(run["results"])))
+            for r in run["results"]:
+                loc = r["locations"][0]["physicalLocation"]
+                print("lint_report: %s:%d %s" % (loc["artifactLocation"]["uri"], loc["region"]["startLine"], r["ruleId"]))
+
+    def _end(ctx, _relevant):
+        for path in seen:
+            print("lint_end: %s readable %s" % (path.split("/")[-1], ctx.std.fs.exists(path)))
+            print("reports in: " + path[:path.rfind("/")])
+
+    ctx.traits[LintTrait].lint_report.append(_report)
+    ctx.traits[LintTrait].lint_end.append(_end)
+"#;
+
+/// The directory the `REPORT_HOOKS` hooks saw the reports in.
+fn reports_dir(output: &Output) -> PathBuf {
+    let out = text(output);
+    let line = out
+        .lines()
+        .find_map(|l| l.strip_prefix("reports in: "))
+        .unwrap_or_else(|| panic!("no report directory: {out}"));
+    PathBuf::from(line)
+}
+
 #[test]
 fn findings_reach_lint_report_hooks_as_sarif() {
-    let repo = repo_with_config(
-        r#"    ctx.traits[LintTrait].lint_report.append(_report)
-
-def _report(ctx, path):
-    for run in json.decode(ctx.std.fs.read_to_string(path))["runs"]:
-        for r in run["results"]:
-            loc = r["locations"][0]["physicalLocation"]
-            print("lint_report: %s %s:%d %s" % (run["tool"]["driver"]["name"], loc["artifactLocation"]["uri"], loc["region"]["startLine"], r["ruleId"]))
-"#,
-    );
+    let repo = repo_with_config(REPORT_HOOKS);
     let output = repo.lint(&["--strategy=soft"], &[]);
     assert_exit(&output, 0);
     for want in [
-        "lint_report: fakelint new.txt:1 todo",
-        "lint_report: fakelint old.txt:2 todo",
+        "lint_report: fakelint.sarif fakelint 2",
+        "lint_report: new.txt:1 todo",
+        "lint_report: old.txt:2 todo",
+        "lint_end: fakelint.sarif readable True",
     ] {
         assert!(text(&output).contains(want), "{want}: {}", text(&output));
     }
+    assert!(
+        !text(&output).contains("nothing.sarif"),
+        "{}",
+        text(&output)
+    );
+    let dir = reports_dir(&output);
+    assert!(!dir.exists(), "{} outlived the task", dir.display());
+}
+
+#[test]
+fn a_linter_that_finds_nothing_sends_an_empty_report() {
+    let repo = repo_with_config(REPORT_HOOKS);
+    std::fs::write(repo.root.join("new.txt"), "done\n").unwrap();
+    for run in ["cold", "warm"] {
+        let output = repo.lint(&[], &[]);
+        assert_exit(&output, 0);
+        assert!(
+            text(&output).contains("lint_report: fakelint.sarif fakelint 0"),
+            "{run}: {}",
+            text(&output)
+        );
+    }
+}
+
+#[test]
+fn a_linter_whose_every_batch_fails_sends_no_report() {
+    let repo = repo_with_config(REPORT_HOOKS);
+    let output = repo.lint(&["--strategy=soft"], FAIL);
+    assert_exit(&output, 1);
+    assert!(!text(&output).contains("lint_report:"), "{}", text(&output));
 }
 
 #[test]
@@ -349,12 +406,25 @@ fn target_patterns_are_ignored_with_a_warning() {
     let output = repo.lint(&["--strategy=soft", "old.txt"], &[]);
     assert_exit(&output, 0);
     assert!(
-        text(&output).contains("the linters from config.axl ignore them"),
+        text(&output).contains("Ignoring the target patterns"),
         "{}",
         text(&output)
     );
     assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
 
     let output = repo.lint(&["--strategy=soft"], &[]);
-    assert!(!text(&output).contains("ignore them"), "{}", text(&output));
+    assert!(!text(&output).contains("Ignoring"), "{}", text(&output));
+}
+
+#[test]
+fn two_linters_with_one_name_are_refused() {
+    let repo = repo_with_config("    ctx.tasks[\"lint\"].args.linters = [fakelint, fakelint]\n");
+    let output = repo.lint(&[], &[]);
+    assert_ne!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(
+        text(&output).contains("two entries of `linters` are named \"fakelint\""),
+        "{}",
+        text(&output)
+    );
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
 }
