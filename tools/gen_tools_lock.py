@@ -27,14 +27,16 @@ untouched.
 Every asset of a version added is downloaded and hashed, checked against the
 sha256 GitHub lists for it where it lists one, and, for an archive, checked to
 hold the tool's executable when read in the format `tools.axl` unpacks it in:
-its `type`, else its name's extension. Each listed version is checked against its release
-without a download: an asset whose listed sha256 is not the table's means the
-release was re-uploaded with new bytes. A listed version whose release is gone,
-or an asset gone from it, is a warning: the table keeps it, and a deletion
-must not block every later bump. Only the RELEASES_PAGE most recent releases
-are read, so unless they are the repository's whole history, a listed version
-older than every stable one of them is not checked: its absence from them says
-nothing.
+its `type`, else its name's extension. A zstd tar is read through the `zstd`
+command on PATH when this Python's `tarfile` reads no zstd (before 3.14).
+
+Each listed version is checked against its release without a download: an
+asset whose listed sha256 is not the table's means the release was re-uploaded
+with new bytes. A listed version whose release is gone, or an asset gone from
+it, is a warning: the table keeps it, and a deletion must not block every
+later bump. Only the RELEASES_PAGE most recent releases are read, so unless
+they are the repository's whole history, a listed version older than every
+stable one of them is not checked: its absence from them says nothing.
 
 A tool fails when its latest release (the newest neither draft nor prerelease)
 has a tag `tag_version` cannot read, since every later release would then be
@@ -98,7 +100,9 @@ KEY_ORDER = ["kind", "url", "file", "sha256", "os", "cpu", "type"]
 
 # The archive formats `std.archive.extract` reads, each with the `tarfile`
 # mode that reads it (None for zip). A format is named as a binary's `type`
-# names it, and an asset's name ends in `.` and its format.
+# names it, and an asset's name ends in `.` and its format. `tarfile` reads
+# zstd only from Python 3.14, so `_archive_files` reads a zstd tar through the
+# `zstd` command where it cannot.
 ARCHIVE_FORMATS = {
     "tar": "r:",
     "tar.gz": "r:gz",
@@ -109,6 +113,15 @@ ARCHIVE_FORMATS = {
     "tzst": "r:zst",
     "zip": None,
 }
+
+try:
+    from compression.zstd import ZstdError as ZSTD_ERROR
+except ImportError:
+    ZSTD_ERROR = None
+
+# What reading a damaged archive raises: `tarfile` and `zipfile` let a
+# decompressor's or header parser's own errors through.
+_READ_ERRORS = (tarfile.TarError, zipfile.BadZipFile, lzma.LZMAError, zlib.error, EOFError, OSError, ValueError, NotImplementedError) + ((ZSTD_ERROR,) if ZSTD_ERROR else ())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -434,17 +447,46 @@ def archive_format(name, archive_type):
 
 def _archive_files(path, format):
     """The names of the files in the archive at `path`, read in `format`, a
-    key of ARCHIVE_FORMATS, as `std.archive.extract` will read it. An `Error`
-    when it cannot be read so, including a corrupt xz or gzip stream, which
-    `tarfile` lets through as `lzma.LZMAError` or `zlib.error`."""
+    key of ARCHIVE_FORMATS, as `std.archive.extract` will read it. A zstd tar
+    is read through the `zstd` command when this Python's `tarfile` has no
+    zstd. An `Error` when it cannot be read so, including a corrupt stream or
+    header whose error the readers let through (_READ_ERRORS)."""
     try:
         if format == "zip":
             with zipfile.ZipFile(path) as z:
                 return set(z.namelist())
-        with tarfile.open(path, ARCHIVE_FORMATS[format]) as t:
-            return {m.name.removeprefix("./") for m in t.getmembers() if m.isfile()}
-    except (tarfile.TarError, zipfile.BadZipFile, lzma.LZMAError, zlib.error, EOFError, OSError) as e:
+        mode = ARCHIVE_FORMATS[format]
+        try:
+            with tarfile.open(path, mode) as t:
+                return _tar_files(t)
+        except tarfile.CompressionError:
+            if mode != "r:zst":
+                raise
+        return _zstd_tar_files(path, format)
+    except _READ_ERRORS as e:
         raise Error("not a readable %s archive: %s" % (format, e))
+
+
+def _tar_files(t):
+    """The names of the files in the open tar `t`."""
+    return {m.name.removeprefix("./") for m in t.getmembers() if m.isfile()}
+
+
+def _zstd_tar_files(path, format):
+    """The names of the files in the zstd tar at `path`, of `format`,
+    decompressed by the `zstd` command on PATH. An `Error` when there is none
+    or it fails."""
+    zstd = shutil.which("zstd")
+    if not zstd:
+        raise Error("reading a %s archive needs Python 3.14 with zstd, or the zstd command on PATH" % format)
+    with tempfile.TemporaryFile() as tar:
+        try:
+            subprocess.run([zstd, "-d", "-q", "-c", "--", str(path)], stdout=tar, stderr=subprocess.PIPE, check=True)
+        except subprocess.CalledProcessError as e:
+            raise Error("not a readable %s archive: zstd: %s" % (format, e.stderr.decode(errors="replace").strip()))
+        tar.seek(0)
+        with tarfile.open(fileobj=tar, mode="r:") as t:
+            return _tar_files(t)
 
 
 class GitHub:

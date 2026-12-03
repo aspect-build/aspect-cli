@@ -4,8 +4,9 @@ filtering, the latest release's tag check, the listed versions' check against
 their releases, which versions a run adds, asset selection, the append-only
 merge, the default, rendering and parsing, the summary and report, the
 hasher's checks of a downloaded asset (an archive read in the format its
-`type` or name gives), a failed GitHub request, and a run in
-which one tool fails while the others are bumped. No network: releases are
+`type` or name gives, a zstd tar read through the `zstd` command, damaged
+archive metadata), a failed GitHub request, and a run in which one tool fails
+while the others are bumped. No network: releases are
 fixtures, and downloads are a stub or serve fixed bytes.
 
 Run: python3 tools/gen_tools_lock_test.py
@@ -14,6 +15,7 @@ Run: python3 tools/gen_tools_lock_test.py
 import contextlib
 import hashlib
 import io
+import os
 import pathlib
 import random
 import shutil
@@ -22,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -398,6 +401,71 @@ class HasherTest(unittest.TestCase):
         with self.assertRaisesRegex(g.Error, "type 'tar.bz2' is not an archive format std.archive.extract reads"):
             github.hasher(self.asset("t"), "t", "tar.bz2")
         self.assertEqual(github.downloaded, ["t.tar.xz", "t", "t.tar.gz", "t"], "a format is checked before the download")
+
+    def test_a_zstd_tar_is_read_by_the_zstd_command_when_tarfile_has_no_zstd(self):
+        """`tarfile` reads zstd only from Python 3.14, so elsewhere the hasher
+        runs the `zstd` command on PATH. A fake `zstd` serves a plain tar, so
+        the test needs no real one."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            t.addfile(tarfile.TarInfo("t"), io.BytesIO())
+        payload = buf.getvalue()
+        with tempfile.TemporaryDirectory() as bin_dir, unittest.mock.patch.dict(tarfile.TarFile.OPEN_METH), unittest.mock.patch.dict(os.environ, {"PATH": bin_dir}):
+            tarfile.TarFile.OPEN_METH.pop("zst", None)
+            github = ServedGitHub(payload)
+            with self.assertRaisesRegex(g.Error, "t.tzst: reading a tzst archive needs Python 3.14 with zstd, or the zstd command on PATH"):
+                github.hasher(self.asset("t.tzst"), "t")
+            zstd = pathlib.Path(bin_dir) / "zstd"
+            zstd.write_text('#!/bin/sh\n[ "$*" = "-d -q -c -- $5" ] || exit 2\nexec /bin/cat "$5"\n')
+            zstd.chmod(0o755)
+            self.assertEqual(github.hasher(self.asset("t.tar.zst"), "t"), hashlib.sha256(payload).hexdigest())
+            self.assertEqual(github.hasher(self.asset("t"), "t", "tar.zst"), hashlib.sha256(payload).hexdigest())
+            with self.assertRaisesRegex(g.Error, "t.tar.zst has no u"):
+                github.hasher(self.asset("t.tar.zst"), "u")
+            zstd.write_text("#!/bin/sh\necho 'Unknown frame descriptor' >&2\nexit 1\n")
+            with self.assertRaisesRegex(g.Error, "t.tar.zst: not a readable tar.zst archive: zstd: Unknown frame descriptor$"):
+                github.hasher(self.asset("t.tar.zst"), "t")
+
+    @unittest.skipUnless(g.ZSTD_ERROR, "this Python's tarfile reads no zstd")
+    def test_a_corrupt_zstd_archive_is_an_error(self):
+        """A zstd stream that breaks inside the first file's bytes, which
+        `tarfile` lets through as `compression.zstd.ZstdError`. The frame is
+        written by hand, raw blocks then one of the reserved type, so the
+        break sits at the same offset whatever libzstd the runner has."""
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w") as t:
+            for name in ("a", "t"):
+                info = tarfile.TarInfo(name)
+                info.size = 1 << 20
+                t.addfile(info, io.BytesIO(bytes(info.size)))
+        head = tar.getvalue()[: 1 << 19]
+        chunks = [head[i : i + (1 << 16)] for i in range(0, len(head), 1 << 16)]
+        raw = b"".join((len(c) << 3).to_bytes(3, "little") + c for c in chunks)
+        reserved_last_block = (3 << 1 | 1).to_bytes(3, "little")
+        payload = b"\x28\xb5\x2f\xfd\x00\x50" + raw + reserved_last_block
+        with self.assertRaisesRegex(g.Error, "t.tar.zst: not a readable tar.zst archive"):
+            ServedGitHub(payload).hasher(self.asset("t.tar.zst"), "t")
+
+    def test_damaged_archive_metadata_is_an_error(self):
+        """Damage `tarfile` and `zipfile` let through as their parsers' own
+        errors rather than as a bad archive."""
+        sparse = io.BytesIO()
+        with tarfile.open(fileobj=sparse, mode="w", format=tarfile.PAX_FORMAT) as t:
+            info = tarfile.TarInfo("t")
+            info.pax_headers = {"GNU.sparse.map": "x"}
+            t.addfile(info, io.BytesIO())
+        utf8 = zipped("\u00fc", b"").replace("\u00fc".encode(), b"\xc3\x28")
+        good = zipped("t", b"")
+        central = good.index(b"PK\x01\x02")
+        newer = good[: central + 6] + b"\xff" + good[central + 7 :]
+        for name, payload, archive in [
+            ("a pax sparse map that is not numbers", sparse.getvalue(), "t.tar"),
+            ("a UTF-8 zip name that is not UTF-8", utf8, "t.zip"),
+            ("a zip needing a newer version", newer, "t.zip"),
+        ]:
+            with self.subTest(name):
+                with self.assertRaisesRegex(g.Error, archive + ": not a readable"):
+                    ServedGitHub(payload).hasher(self.asset(archive), "t")
 
     def test_a_failed_request_is_an_error(self):
         github = g.GitHub()
