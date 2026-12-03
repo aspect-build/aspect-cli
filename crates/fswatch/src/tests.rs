@@ -12,7 +12,7 @@ fn quick_config(root: PathBuf) -> WatchConfig {
 
 /// How long a test waits for an event: long, because a busy fseventsd
 /// delivers seconds late, and a test that passes returns on the first batch.
-const DELIVERY: Duration = Duration::from_secs(60);
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Every path of `batch` is under `root`: nothing of the backend's own, such
 /// as a sentinel probe, reaches a batch.
@@ -25,7 +25,7 @@ fn assert_under(batch: &ChangeBatch, root: &Path) {
 }
 
 fn recv_batch(sub: &mut Box<dyn Subscription>, root: &Path) -> ChangeBatch {
-    let deadline = Instant::now() + DELIVERY;
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
     loop {
         if let Some(batch) = sub.try_recv().unwrap() {
             assert_under(&batch, root);
@@ -151,7 +151,7 @@ fn ignore_prefixes_match_whole_components(backend: Backend) {
     fs::write(root.join("ignored.txt"), "x").unwrap();
     fs::write(root.join("skipX.txt"), "x").unwrap();
     let mut seen = Vec::new();
-    let deadline = Instant::now() + DELIVERY;
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
     while !seen.contains(&root.join("skipX.txt")) {
         assert!(
             Instant::now() < deadline,
@@ -257,7 +257,7 @@ fn new_top_level_directory_gets_watched() {
     settle(&mut sub);
     fs::create_dir(root.join("newdir")).unwrap();
     // Drain until the creation lands and the recursive watch is registered.
-    let deadline = Instant::now() + DELIVERY;
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
     loop {
         if let Some(batch) = sub.try_recv().unwrap()
             && batch.changes.iter().any(|c| c.path == root.join("newdir"))
@@ -307,7 +307,7 @@ fn a_change_made_right_after_subscribing_is_reported() {
         let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
         fs::write(root.join("a/f.txt"), "x").unwrap();
         assert!(
-            reports(&mut sub, &root, &root.join("a/f.txt"), DELIVERY),
+            reports(&mut sub, &root, &root.join("a/f.txt"), DELIVERY_TIMEOUT),
             "round {round}: the change made right after subscribing was never reported"
         );
     }
@@ -330,7 +330,7 @@ fn a_new_top_level_directory_loses_no_change_elsewhere() {
         let changed = root.join(format!("a/f{round}.txt"));
         fs::write(&changed, "x").unwrap();
         assert!(
-            reports(&mut sub, &root, &changed, DELIVERY),
+            reports(&mut sub, &root, &changed, DELIVERY_TIMEOUT),
             "round {round}: the change next to a new directory was never reported"
         );
     }

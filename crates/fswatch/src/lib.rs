@@ -8,6 +8,7 @@
 
 mod debounce;
 mod notify_backend;
+mod sentinel;
 mod watchman_backend;
 
 use std::path::{Path, PathBuf};
@@ -75,9 +76,11 @@ pub trait Subscription: Send {
     fn try_recv(&mut self) -> Result<Option<ChangeBatch>, WatchError>;
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
-    /// build): every change made before the call, delivered or not, and,
-    /// when the backend can confirm its delivery, none made after it
-    /// returns.
+    /// build): every change made before the call, including those the
+    /// backend delivers later, and none made after it returns. A backend
+    /// that cannot confirm its delivery (see [`Subscription::notice`]) may
+    /// still report a change made before the call that arrives after it
+    /// gives up waiting and before it hears back.
     fn drain(&mut self);
 
     /// What the user should know about the watch, once: that the backend
