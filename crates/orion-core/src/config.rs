@@ -100,13 +100,15 @@ pub struct Options {
     pub langs: Vec<String>,
     /// Exit 1 when an error is reported.
     pub strict: bool,
-    /// Fail the run, writing nothing, when the walk reports an error: a
-    /// BUILD file that cannot be read or parsed, a `map_kind` that cannot be
-    /// looked up. aspect-gazelle's runner fails so, stops at its removed
-    /// `gitignore` directive, and logs an unknown directive without failing,
-    /// as its Gazelle v1 core does; Gazelle v2 reports an unknown directive
-    /// as an error, and fails on errors only under `strict`.
-    pub fail_on_walk_errors: bool,
+    /// Behave as aspect-gazelle's runner and its Gazelle v1 core do where
+    /// they differ from Gazelle v2: fail the run, writing nothing, when the
+    /// walk reports an error (a BUILD file that cannot be read or parsed, a
+    /// `map_kind` that cannot be looked up), which v2 does only under
+    /// `strict`; stop at the runner's removed `gitignore` directive; log an
+    /// unknown directive, failing only under `strict`, and a malformed core
+    /// directive (`map_kind`, `alias_kind`, `resolve`, `resolve_regexp`),
+    /// where v2 reports them as errors.
+    pub aspect_gazelle: bool,
     /// Allow destructive fixes.
     pub fix: bool,
     /// The directories to update, relative to `work_dir` or absolute; empty
@@ -175,7 +177,7 @@ impl Default for Options {
             recursive: Recursive::Auto,
             langs: Vec::new(),
             strict: false,
-            fail_on_walk_errors: false,
+            aspect_gazelle: false,
             fix: false,
             dirs: Vec::new(),
             work_dir: PathBuf::from("."),
@@ -343,22 +345,29 @@ pub const FORMAT_PROFILE: &str = "format_profile";
 /// Applies the core's directives of a directory to `c`, as Gazelle's
 /// `CommonConfigurer` and `resolve.Configurer`. Returns the errors, among
 /// them a [`FORMAT_PROFILE`] directive outside the root, which pins the
-/// profile of the whole run, and apart from them the malformed `resolve`
-/// and `resolve_regexp` directives, which Gazelle v1's `resolve.Configurer`
-/// only logs.
+/// profile of the whole run, and what to log. A malformed `map_kind` or
+/// `alias_kind` ends the directory's common directives, and a malformed
+/// `resolve` or `resolve_regexp` is skipped; with `v1` they are logged, as
+/// aspect-gazelle's Gazelle v1 core logs them, else they are errors.
 pub fn configure_core(
     c: &mut Config,
     rel: &str,
     directives: &[Directive],
+    v1: bool,
 ) -> (Vec<String>, Vec<String>) {
-    let mut errs = configure_common(c, directives);
+    let common = configure_common(c, directives);
     let resolve = configure_resolve(c, rel, directives);
+    let (mut errs, log) = if v1 {
+        (Vec::new(), [common, resolve].concat())
+    } else {
+        ([common, resolve].concat(), Vec::new())
+    };
     if !rel.is_empty() && directives.iter().any(|d| d.key == FORMAT_PROFILE) {
         errs.push(format!(
             "{rel}: the {FORMAT_PROFILE} directive formats the whole repository; set it in the root BUILD file"
         ));
     }
-    (errs, resolve)
+    (errs, log)
 }
 
 /// The formatting profile a run over the repository at `root` formats its
@@ -840,7 +849,7 @@ mod tests {
     fn core_directives() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = root_config_for_tests(dir.path());
-        let (errs, resolve) = configure_core(
+        let (errs, log) = configure_core(
             &mut c,
             "pkg",
             &[
@@ -850,11 +859,9 @@ mod tests {
                 d("resolve", "go example.com/x :x"),
                 d("resolve_regexp", "go ^example.com/(.*)$ //third_party/$1"),
             ],
+            false,
         );
-        assert!(
-            errs.is_empty() && resolve.is_empty(),
-            "{errs:?} {resolve:?}"
-        );
+        assert!(errs.is_empty() && log.is_empty(), "{errs:?} {log:?}");
         assert_eq!(c.kind_map["go_library"].kind_name, "my_library");
         assert_eq!(c.alias_map["my_macro"], "go_library");
         assert_eq!(c.langs, vec!["go", "proto"]);
@@ -872,22 +879,26 @@ mod tests {
                 .to_string(),
             "//third_party/y/z"
         );
-        let (errs, resolve) = configure_core(&mut c, "", &[d("map_kind", "a b")]);
-        assert_eq!(
-            errs,
-            vec![
-                "expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]"
-            ]
-        );
-        assert!(resolve.is_empty());
-        let (errs, resolve) = configure_core(&mut c, "", &[d("resolve", "fuzz!")]);
+
+        // A malformed common directive ends the directory's; v1 logs it.
+        let bad = [
+            d("map_kind", "a b"),
+            d("alias_kind", "w go_test"),
+            d("resolve", "fuzz!"),
+        ];
+        let map_kind =
+            "expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]";
+        let resolve = "could not parse directive: fuzz!\n\texpected gazelle:resolve source-language [import-language] import-string label";
+        let mut v2 = c.clone();
+        let (errs, log) = configure_core(&mut v2, "", &bad, false);
+        assert_eq!(errs, vec![map_kind, resolve]);
+        assert!(log.is_empty());
+        assert!(!v2.alias_map.contains_key("w"));
+        let mut v1 = c.clone();
+        let (errs, log) = configure_core(&mut v1, "", &bad, true);
         assert!(errs.is_empty());
-        assert_eq!(
-            resolve,
-            vec![
-                "could not parse directive: fuzz!\n\texpected gazelle:resolve source-language [import-language] import-string label"
-            ]
-        );
+        assert_eq!(log, vec![map_kind, resolve]);
+        assert!(!v1.alias_map.contains_key("w"));
     }
 
     pub(crate) fn root_config_for_tests(root: &Path) -> Config {

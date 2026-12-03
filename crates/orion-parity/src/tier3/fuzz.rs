@@ -7,6 +7,9 @@
 //! files of the two trees and the exit codes must be equal; a difference is a
 //! finding, described by tier 2's mismatches.
 //!
+//! A timed session stops starting steps at `--time`, and its minimisations
+//! stop shrinking [`MINIMISE_GRACE`] later, each keeping what it has.
+//!
 //! Steps are grouped by [`signature`]. The first steps of a signature
 //! (`--per-signature`) are confirmed by a second run, which must show the
 //! difference again with the reference's output unchanged (a reference whose
@@ -270,6 +273,7 @@ pub fn command(
     let jobs = if opts.step.is_some() { 1 } else { opts.jobs };
     let session = Session {
         opts,
+        minimise_until: deadline.map(|d| d + MINIMISE_GRACE),
         targets: &targets,
         reference: reference.as_ref(),
         engine: engine.as_ref(),
@@ -327,8 +331,14 @@ fn new_findings(r: &Report) -> bool {
     r.findings.iter().any(|f| !f.known)
 }
 
+/// How long after a timed session stops starting steps its minimisations
+/// may go on; a minimisation still running then keeps what it has.
+const MINIMISE_GRACE: Duration = Duration::from_secs(120);
+
 struct Session<'a> {
     opts: &'a Options,
+    /// When minimisation stops trying to shrink further.
+    minimise_until: Option<Instant>,
     targets: &'a [Target],
     reference: &'a dyn Engine,
     engine: &'a dyn Engine,
@@ -425,7 +435,8 @@ impl Session<'_> {
             return;
         }
         let m = minimize::minimise(&t.src, &ops, self.opts.trials, &mut |c| {
-            self.evaluate(t, c).is_ok_and(|o| shows(&o))
+            !self.minimise_until.is_some_and(|u| Instant::now() >= u)
+                && self.evaluate(t, c).is_ok_and(|o| shows(&o))
         });
         let Ok(last) = self.evaluate(t, &m.changes) else {
             return;

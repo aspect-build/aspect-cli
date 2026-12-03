@@ -273,7 +273,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         log_prefix: "gazelle: ".to_owned(),
         index: if v1 { Index::All } else { Index::Lazy },
         recursive: if v1 { Recursive::True } else { Recursive::Auto },
-        fail_on_walk_errors: input.reference == "aspect-gazelle",
+        aspect_gazelle: input.reference == "aspect-gazelle",
         gitignore: input.reference == "aspect-gazelle",
         profile: if input.reference == "aspect-gazelle" {
             Buildtools::AtEaa4d125.into_profile()
@@ -605,14 +605,14 @@ mod tests {
         assert_eq!(o.recursive, Recursive::True);
         assert_eq!(o.profile.name, "buildtools_eaa4d125b423");
         assert_eq!(o.bzlmod, Some(true));
-        assert!(o.fail_on_walk_errors && o.gitignore);
+        assert!(o.aspect_gazelle && o.gitignore);
         assert!(
             !opts("aspect-gazelle", &["-gitignore=false"])
                 .unwrap()
                 .gitignore
         );
         let v2 = opts("gazelle-v2", &[]).unwrap();
-        assert!(!v2.fail_on_walk_errors && !v2.gitignore);
+        assert!(!v2.aspect_gazelle && !v2.gitignore);
     }
 
     #[test]

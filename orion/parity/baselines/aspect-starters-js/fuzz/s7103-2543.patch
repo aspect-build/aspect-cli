@@ -1,0 +1,7 @@
+--- a/bazel/BUILD.bazel
++++ b/bazel/BUILD.bazel
+@@ -1,3 +1,4 @@
++# gazelle:alias_kind //:
+ """Bazel configuration: toolchains, platforms, bazelrc preset, workspace status.
+ 
+ (Runnable developer tooling — format, lint, gazelle — lives under //tools.)

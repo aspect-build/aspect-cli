@@ -53,7 +53,7 @@
 //! directory's messages in visit order, then the walk's, then configuration's
 //! and the walk errors, when resolution starts (or emission, or the run's
 //! end). Errors follow Gazelle's severities: an error fails the run under
-//! `strict` (a walk error also under `fail_on_walk_errors`), a critical
+//! `strict` (a walk error also under `aspect_gazelle`), a critical
 //! error (a callback that fails) always does, and a failed run writes
 //! nothing.
 //!
@@ -212,7 +212,7 @@ impl Reporter {
         Reporter {
             prefix: options.log_prefix.clone(),
             strict: options.strict,
-            fail_on_walk_errors: options.fail_on_walk_errors,
+            fail_on_walk_errors: options.aspect_gazelle,
             failed: false,
             stdout: Vec::new(),
             stderr: String::new(),
@@ -1532,7 +1532,7 @@ impl Base {
         };
         let threads = threads(options);
         let mut known = langs.known_directives();
-        if options.fail_on_walk_errors {
+        if options.aspect_gazelle {
             known.insert(REMOVED_GITIGNORE.to_owned(), true);
         }
         let cache = match options
@@ -1633,12 +1633,12 @@ impl Session {
 
     /// The core's configuration of directory `rel`: its parent's, plus its
     /// own core directives, with its errors and what to log. A directive no
-    /// reader knows is an error, except under `fail_on_walk_errors` without
+    /// reader knows is an error, except under `aspect_gazelle` without
     /// `strict`: aspect-gazelle's Gazelle v1 core logs it and goes on, failing
-    /// only under `-strict`. A malformed `resolve` or `resolve_regexp`
-    /// directive is an error too, except under `fail_on_walk_errors`, where
-    /// v1 only logs it. Under `fail_on_walk_errors`, the directive
-    /// [`REMOVED_GITIGNORE`] stops the run, as aspect-gazelle's runner does.
+    /// only under `-strict`. A malformed core directive is an error too,
+    /// except under `aspect_gazelle`, where v1 logs it ([`configure_core`]).
+    /// Under `aspect_gazelle`, the directive [`REMOVED_GITIGNORE`] stops the
+    /// run, as aspect-gazelle's runner does.
     fn configure_core(
         &self,
         parent: &Config,
@@ -1652,7 +1652,7 @@ impl Session {
         let mut errs = Vec::new();
         let mut log = Vec::new();
         if let Some(f) = f {
-            if self.options.fail_on_walk_errors
+            if self.options.aspect_gazelle
                 && f.directives.iter().any(|d| d.key == REMOVED_GITIGNORE)
             {
                 return Err(format!(
@@ -1660,18 +1660,15 @@ impl Session {
                 ));
             }
             let unknown = crate::language::directive_errors(f, &self.known);
-            if self.options.fail_on_walk_errors && !self.options.strict {
+            if self.options.aspect_gazelle && !self.options.strict {
                 log.extend(unknown);
             } else {
                 errs.extend(unknown);
             }
-            let (core, resolve) = configure_core(&mut c, rel, &f.directives);
+            let (core, logged) =
+                configure_core(&mut c, rel, &f.directives, self.options.aspect_gazelle);
             errs.extend(core);
-            if self.options.fail_on_walk_errors {
-                log.extend(resolve);
-            } else {
-                errs.extend(resolve);
-            }
+            log.extend(logged);
         }
         Ok((c, errs, log))
     }

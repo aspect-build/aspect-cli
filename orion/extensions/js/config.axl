@@ -1,5 +1,6 @@
 """The JS language's per-directory configuration and directives, a port of aspect-gazelle's `language/js/config.go` and `configure.go` (Apache 2.0)."""
 
+load("@orion//labels.axl", "labels")
 load("@orion//orion.axl", "orion")
 load("@orion//paths.axl", "paths")
 
@@ -207,8 +208,10 @@ def _add_target_glob(c: dict[str, typing.Any], key: str, target: str, glob: str,
     }]
 
 def _parse_label(value: str) -> str:
-    """A label as Gazelle's `label.Parse` and `String` print it, or fail."""
+    """A label as Gazelle's `label.Parse` and `String` print it, or fail when `label.Parse` refuses it."""
     v = value.strip()
+    if labels.parse(v) == None:
+        fail("invalid label %r" % value)
     repo = ""
     if v.startswith("@"):
         i = v.find("//")

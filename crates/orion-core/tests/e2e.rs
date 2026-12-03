@@ -421,7 +421,7 @@ fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_wri
     // aspect-gazelle's runner logs an unknown directive and goes on, fails on
     // a walk error, and stops at its removed `gitignore` directive.
     let aspect_gazelle = Options {
-        fail_on_walk_errors: true,
+        aspect_gazelle: true,
         ..options(&root)
     };
     let out = run(&filegroup(), &aspect_gazelle);

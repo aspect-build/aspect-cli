@@ -336,6 +336,16 @@
           "expected": "baselines/aspect-build-rules_terser/fuzz/s102-3133.patch",
           "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-package:js:with-build",
           "origin": "orion-parity fuzz --seed 102 --repo aspect-build-rules_terser --step 3133 at 76605cd2b"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s7103-3947",
+          "mutation": "fuzz",
+          "path": "s7103-3947",
+          "input": "17f8dacdf54319de",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s7103-3947.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 1->0 <- add-directive:gazelle:js_visibility",
+          "origin": "orion-parity fuzz --seed 7103 --repo aspect-build-rules_terser --step 3947"
         }
       ]
     },
@@ -511,6 +521,15 @@
           "expected": "baselines/aspect-starters-js/fuzz/s102-2224.patch",
           "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:aspect:resolve",
           "origin": "orion-parity fuzz --seed 102 --repo aspect-starters-js --step 2224 at 76605cd2b"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s7103-2543",
+          "mutation": "fuzz",
+          "path": "s7103-2543",
+          "input": "88b76d08b31f1fdd",
+          "expected": "baselines/aspect-starters-js/fuzz/s7103-2543.patch",
+          "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:gazelle:alias_kind",
+          "origin": "orion-parity fuzz --seed 7103 --repo aspect-starters-js --step 2543"
         }
       ]
     },
@@ -727,6 +746,16 @@
           "signature": "gazelle-v2: exit-code 0->1 <- garbage:proto",
           "origin": "orion-parity fuzz --seed 101 --repo atoms-co-splitter --step 51",
           "accepted": "the reference's output varies between runs: under proto package mode, the empty util0.proto forms a second proto package whose rule name, private_proto, is the existing package's, and Gazelle builds the package list by Go map iteration, so either package's rule wins; Orion refuses to emit a rule twice"
+        },
+        {
+          "id": "atoms-co-splitter/fuzz/s7103-1133",
+          "mutation": "fuzz",
+          "path": "s7103-1133",
+          "input": "0f196a965add4f57",
+          "expected": "baselines/atoms-co-splitter/fuzz/s7103-1133.patch",
+          "signature": "gazelle-v2: attr-differs go_library deps; attr-differs go_proto_library deps; attr-differs go_proto_library importpath; attr-differs go_test deps; attr-differs proto_library deps; attr-differs proto_library srcs; attr-extra go_proto_library compilers; attr-extra go_proto_library deps; attr-extra proto_library deps; exit-code 0->1 <- garbage:proto",
+          "origin": "orion-parity fuzz --seed 7103 --repo atoms-co-splitter --step 1133",
+          "accepted": "same cause as atoms-co-splitter/fuzz/s101-51: two proto packages in package mode get one rule name, and the reference's output depends on Go map iteration"
         }
       ]
     },
@@ -3977,6 +4006,16 @@
           "signature": "aspect-gazelle: load-missing //tools/pytest:defs.bzl; rule-missing py_test <- remove-file:python:test_*.py",
           "origin": "orion-parity fuzz --seed 101 --repo hofbi-bazel-ide --step 1451",
           "note": "open: aspect-gazelle's prebuilt vendors a rules_python plugin whose py_binary, py_library and py_test count imports as non-empty (kinds.json), so a py_test left with only imports stays; the python extension declares the Gazelle v2 plugin's non-empty attributes, without imports, and deletes it"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s7103-4172",
+          "mutation": "fuzz",
+          "path": "s7103-4172",
+          "input": "984a5650bdf973bb",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s7103-4172.patch",
+          "signature": "aspect-gazelle: load-missing @aspect_rules_py//py:defs.bzl; rule-missing py_library <- edit-imports:remove:python, remove-file:python:*.py",
+          "origin": "orion-parity fuzz --seed 7103 --repo hofbi-bazel-ide --step 4172",
+          "note": "open: same cause as hofbi-bazel-ide/fuzz/s101-1451, for a py_library left with only imports"
         }
       ]
     },
@@ -4691,6 +4730,16 @@
           "path": "test/BUILD.bazel",
           "input": "832185aab8862329",
           "expected": "checked-in"
+        },
+        {
+          "id": "openconfig-gnoi/fuzz/s7103-2360",
+          "mutation": "fuzz",
+          "path": "s7103-2360",
+          "input": "61f4abb271a4418b",
+          "expected": "baselines/openconfig-gnoi/fuzz/s7103-2360.patch",
+          "signature": "gazelle-v2: attr-differs go_proto_library deps <- edit-imports:add:proto",
+          "origin": "orion-parity fuzz --seed 7103 --repo openconfig-gnoi --step 2360",
+          "note": "open: same cause as openconfig-gnsi/fuzz/s101-176 (a proto importing itself: Gazelle v2 adds its own proto_library to the go_proto_library's deps)"
         }
       ]
     },
