@@ -53,8 +53,9 @@
 //! directory's messages in visit order, then the walk's, then configuration's
 //! and the walk errors, when resolution starts (or emission, or the run's
 //! end). Errors follow Gazelle's severities: an error fails the run under
-//! `strict`, a critical error (a callback that fails) always does, and a
-//! failed run writes nothing.
+//! `strict` (a walk error also under `fail_on_walk_errors`), a critical
+//! error (a callback that fails) always does, and a failed run writes
+//! nothing.
 //!
 //! With `ORION_TIMINGS` set, [`run`] times its setup, each stage and its
 //! end, and the extraction stage notes the cache's counts
@@ -196,6 +197,7 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
 struct Reporter {
     prefix: String,
     strict: bool,
+    fail_on_walk_errors: bool,
     failed: bool,
     stdout: Vec<u8>,
     stderr: String,
@@ -206,6 +208,7 @@ impl Reporter {
         Reporter {
             prefix: options.log_prefix.clone(),
             strict: options.strict,
+            fail_on_walk_errors: options.fail_on_walk_errors,
             failed: false,
             stdout: Vec::new(),
             stderr: String::new(),
@@ -1680,6 +1683,9 @@ impl Session {
         }
         for e in walk_errors {
             st.rep.report(Event::error(e));
+            if st.rep.fail_on_walk_errors {
+                st.rep.failed = true;
+            }
         }
     }
 

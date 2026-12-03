@@ -35,7 +35,8 @@
 //! renders each `BUILD.want` directory's generated rules alone, as
 //! Gazelle's `TestGenerateRules` does; a `tree` case runs the pipeline. Cases settled by a Gazelle v1 core (`gazelle-v1`,
 //! `aspect-gazelle`) recurse and index everything by default, as v1 does,
-//! and aspect-gazelle's cases format as the buildtools commit it vendors.
+//! and aspect-gazelle's cases format as the buildtools commit it vendors and
+//! fail on a walk error, as its runner does.
 //!
 //! The harness runs each case on one worker thread with a fresh in-memory
 //! extraction cache, as it runs many cases at once;
@@ -265,6 +266,7 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         log_prefix: "gazelle: ".to_owned(),
         index: if v1 { Index::All } else { Index::Lazy },
         recursive: if v1 { Recursive::True } else { Recursive::Auto },
+        fail_on_walk_errors: input.reference == "aspect-gazelle",
         profile: if input.reference == "aspect-gazelle" {
             Buildtools::AtEaa4d125.into_profile()
         } else {
@@ -591,6 +593,8 @@ mod tests {
         assert_eq!(o.recursive, Recursive::True);
         assert_eq!(o.profile.name, "buildtools_eaa4d125b423");
         assert_eq!(o.bzlmod, Some(true));
+        assert!(o.fail_on_walk_errors);
+        assert!(!opts("gazelle-v2", &[]).unwrap().fail_on_walk_errors);
     }
 
     #[test]

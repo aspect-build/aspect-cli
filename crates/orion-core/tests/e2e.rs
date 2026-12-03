@@ -388,7 +388,7 @@ fn only_the_given_directories_update_unless_recursive() {
 }
 
 #[test]
-fn errors_fail_only_under_strict_and_a_failed_run_writes_nothing() {
+fn errors_fail_only_under_strict_or_fail_on_walk_errors_and_a_failed_run_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(
@@ -412,6 +412,15 @@ fn errors_fail_only_under_strict_and_a_failed_run_writes_nothing() {
         &filegroup(),
         &Options {
             strict: true,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 1);
+    assert!(!root.join("a/BUILD.bazel").exists());
+    let out = run(
+        &filegroup(),
+        &Options {
+            fail_on_walk_errors: true,
             ..options(&root)
         },
     );

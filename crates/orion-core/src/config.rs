@@ -100,6 +100,11 @@ pub struct Options {
     pub langs: Vec<String>,
     /// Exit 1 when an error is reported.
     pub strict: bool,
+    /// Fail the run, writing nothing, when the walk reports an error: a
+    /// BUILD file that cannot be read or parsed, an unknown directive, a
+    /// `map_kind` that cannot be looked up. aspect-gazelle's runner fails
+    /// so; Gazelle v2 fails only under `strict`.
+    pub fail_on_walk_errors: bool,
     /// Allow destructive fixes.
     pub fix: bool,
     /// The directories to update, relative to `work_dir` or absolute; empty
@@ -165,6 +170,7 @@ impl Default for Options {
             recursive: Recursive::Auto,
             langs: Vec::new(),
             strict: false,
+            fail_on_walk_errors: false,
             fix: false,
             dirs: Vec::new(),
             work_dir: PathBuf::from("."),
