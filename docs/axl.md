@@ -892,3 +892,22 @@ a repository (`--repo means a repository's .aspect/config.json, but …`,
 which `aspect settings path --repo` says too), a root that is a home
 directory, whose `.aspect/config.json` is a user's own, or a file, or an
 `.aspect` folder, that is a symbolic link.
+
+**§22 gRPC streams.** A server-streaming call on a generated client (for
+example ByteStream `Read`, CAS `GetTree`, Execution `Execute`) returns a
+stream you iterate with `for`, or poll with `try_next()` and `done()`. A
+client-streaming handler's `req_stream` iterates the same way. An error
+status or a broken connection ends the iteration instead of raising, so the
+end of a loop does not mean the stream was complete: check `error()` after
+it. It returns the `grpc.Status` (`code`, `message`) the stream ended on, or
+`None` after a normal end.
+
+```python
+chunks = []
+stream = bs.Read(bytestream.ReadRequest(resource_name = name))
+for resp in stream:
+    chunks.append(resp.data)
+err = stream.error()
+if err:
+    fail("read of {} cut off ({}): {}".format(name, err.code, err.message))
+```
