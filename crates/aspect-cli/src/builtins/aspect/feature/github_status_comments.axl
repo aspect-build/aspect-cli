@@ -84,9 +84,12 @@ Body-template variables:
                      with `label`, `outcome`, `message`, `output_sha`,
                      `is_forced`, `metadata`, and optional `delivered`).
                      `metadata` carries only top-level keys listed in
-                     `delivery_metadata_keys` (empty by default). Per-target
-                     delivery details are omitted when needed to fit the
-                     comment size budget while preserving `counts`.
+                     `delivery_metadata_keys` (empty by default). When a
+                     comment exceeds the size budget, bulky per-target
+                     `metadata` keys are trimmed largest-first (recording
+                     dropped names in `omitted_metadata_keys`) before omitting
+                     per-target rows from `deliveries`, while preserving
+                     `counts`.
     sections       - `entries` bucketed by status (see `_bucket_entries`);
                      count one with `sections.failed|length`.
     build_snippets / test_snippets / repro_rows / fix_rows - selected items per section.
@@ -1395,7 +1398,19 @@ def _copy_entry_with_delivery(entry):
         return entry
     copied = dict(entry)
     copied_delivery = dict(d)
-    copied_delivery["deliveries"] = [dict(r) for r in (d.get("deliveries") or []) if type(r) == "dict"]
+    rows = []
+    for r in (d.get("deliveries") or []):
+        if type(r) != "dict":
+            continue
+        rc = dict(r)
+        meta = r.get("metadata")
+        if type(meta) == "dict":
+            rc["metadata"] = dict(meta)
+        omitted = r.get("omitted_metadata_keys")
+        if type(omitted) == "list":
+            rc["omitted_metadata_keys"] = list(omitted)
+        rows.append(rc)
+    copied_delivery["deliveries"] = rows
     copied["delivery"] = copied_delivery
     return copied
 
@@ -1440,9 +1455,10 @@ def _budget_delivery_comment(render_once, entries, state, body, max_body_chars):
     """Trim per-target delivery details until `body` fits `max_body_chars`.
 
     Preserves summary fields (`counts`, `prefix`, `mode`, `dry_run`,
-    `track_state`). Clears oversized per-target `metadata` first, then omits
-    per-target rows from `deliveries` if still over budget. Caller-owned dicts
-    are never mutated.
+    `track_state`). Drops bulky per-target `metadata` keys largest-first
+    (recording dropped names in `omitted_metadata_keys`) so compact fields
+    such as verdicts and links survive, then omits per-target rows from
+    `deliveries` if still over budget. Caller-owned dicts are never mutated.
     """
     cur_entries = [_copy_entry_with_delivery(e) for e in entries]
     cur_state = None
@@ -1457,7 +1473,7 @@ def _budget_delivery_comment(render_once, entries, state, body, max_body_chars):
     # Removing B bytes of JSON from `state` saves ~4/3 * B base64 chars.
     scale = 4 if cur_state != None else 3
 
-    # Phase 1: drop per-target `metadata` starting with the largest values.
+    # Phase 1: drop individual per-target `metadata` keys, largest first.
     halve_next = False
     for _ in range(32):
         if len(body) <= max_body_chars:
@@ -1466,19 +1482,29 @@ def _budget_delivery_comment(render_once, entries, state, body, max_body_chars):
         for gi, g in enumerate(groups):
             for ri, row in enumerate(g["targets"][0]["deliveries"]):
                 meta = row.get("metadata")
-                if type(meta) == "dict" and meta:
-                    candidates.append((len(json.encode(meta)), g["key"], row.get("label", ""), gi, ri))
+                if type(meta) == "dict":
+                    for k, v in meta.items():
+                        candidates.append((len(json.encode({k: v})), g["key"], row.get("label", ""), k, gi, ri))
         if not candidates:
             break
-        candidates = sorted(candidates, key = lambda c: (-c[0], c[1], c[2], c[3], c[4]))
+        candidates = sorted(candidates, key = lambda c: (-c[0], c[1], c[2], c[3], c[4], c[5]))
         excess = len(body) - max_body_chars
         min_drop = (len(candidates) + 1) // 2 if halve_next else 1
         saved = 0
         dropped = 0
-        for meta_len, _, _, gi, ri in candidates:
+        for key_bytes, _, _, k, gi, ri in candidates:
             for d in groups[gi]["targets"]:
-                d["deliveries"][ri]["metadata"] = {}
-            saved += meta_len
+                row = d["deliveries"][ri]
+                row["metadata"].pop(k, None)
+                omitted = row.get("omitted_metadata_keys")
+                if type(omitted) != "list":
+                    omitted = []
+                if k not in omitted:
+                    omitted.append(k)
+                    row["omitted_metadata_keys"] = sorted(omitted)
+            net = key_bytes - (len(k) + 4)
+            if net > 0:
+                saved += net
             dropped += 1
             if dropped >= min_drop and (saved * scale) // 3 >= excess:
                 break

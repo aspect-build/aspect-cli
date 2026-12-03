@@ -1927,12 +1927,16 @@ def _check_results_subset_delivery(ctx):
 
 def _check_delivery_comment_budget(ctx):
     """Per-target delivery details are budgeted against the final comment size
-    (`MAX_COMMENT_BODY_CHARS` = 65,536) while preserving `counts` and never
+    (`MAX_COMMENT_BODY_CHARS` = 65,536) while preserving `counts`, keeping
+    compact metadata keys intact when dropping bulky keys is enough, and never
     mutating caller-owned state dicts."""
-    # 1. Valid 60,000-byte opted-in metadata value (plus a small sibling target):
-    #    unbudgeted comment exceeds 65,536 chars; budgeted comment fits under
-    #    65,536, clears only the oversized target's metadata, keeps the small
-    #    target's metadata and `counts`, and leaves caller state untouched.
+
+    # 1. Valid 52KB+ opted-in metadata detail (`failed_jobs`) alongside compact
+    #    fields (`verdict`, `run_name`, `run_url`, `run_conclusion`) and a small
+    #    sibling target: unbudgeted comment exceeds 65,536 chars; budgeted
+    #    comment fits under 65,536, drops only `failed_jobs`, preserves the
+    #    compact keys and `counts`, records `omitted_metadata_keys`, and leaves
+    #    caller state untouched.
     data = delivery_init_data()
     data["delivery"]["prefix"] = "release"
     data["delivery"]["mode"] = "selective"
@@ -1940,15 +1944,34 @@ def _check_delivery_comment_budget(ctx):
         data,
         "//pkg:small",
         "ok",
-        metadata = {"run_url": "https://example.invalid/runs/1"},
+        metadata = {"verdict": "clean", "run_url": "https://example.invalid/runs/1"},
     )
+    large_failed_jobs = [
+        {
+            "name": "advisory / shard-%d" % i,
+            "conclusion": "failure",
+            "url": "https://example.invalid/runs/2/job/%d" % i,
+            "duration": "1m 10s",
+        }
+        for i in range(420)
+    ]
     delivery_add_result(
         data,
         "//pkg:huge",
         "ok",
-        metadata = {"blob": "a" * 60000},
+        metadata = {
+            "verdict": "tolerated",
+            "run_name": "Synthetic Huge",
+            "run_url": "https://example.invalid/runs/2",
+            "run_conclusion": "failure",
+            "failed_jobs": large_failed_jobs,
+        },
     )
-    subset = results_subset(data, 5000, delivery_metadata_keys = ["run_url", "blob"])
+    subset = results_subset(
+        data,
+        5000,
+        delivery_metadata_keys = ["verdict", "run_name", "run_url", "run_conclusion", "failed_jobs"],
+    )
     entry = dict(subset)
     entry["kind"] = "delivery"
     entry["name"] = "delivery"
@@ -1963,37 +1986,57 @@ def _check_delivery_comment_budget(ctx):
     }
     prepared = prepare_for_render(state["entries"])
 
+    detail_tmpl = """{{ marker }}
+{% for e in entries %}{% if e.delivery %}{% for r in e.delivery.deliveries %}ITEM:{{ r.label }}|{{ r.metadata.verdict|default("") }}|{{ r.metadata.run_url|default("") }}|jobs={{ (r.metadata.failed_jobs|default([]))|length }}|omitted={{ (r.omitted_metadata_keys|default([]))|join(",") }}
+{% endfor %}{% endif %}{% endfor %}"""
+
     unbudgeted = render_body(
         ctx,
         MARKER_FMT % 50,
         prepared,
         "2026-01-01 00:00:00 UTC",
-        DEFAULT_BODY_TEMPLATE,
+        detail_tmpl,
         DEFAULT_STATUS_BADGES,
         bucket_entries(prepared),
         state = state,
         max_body_chars = 0,
     )
-    _eq("unbudgeted 60KB metadata exceeds GitHub limit", len(unbudgeted) > MAX_COMMENT_BODY_CHARS, True)
+    _eq("unbudgeted 52KB+ metadata exceeds GitHub limit", len(unbudgeted) > MAX_COMMENT_BODY_CHARS, True)
 
     budgeted = render_body(
         ctx,
         MARKER_FMT % 50,
         prepared,
         "2026-01-01 00:00:00 UTC",
-        DEFAULT_BODY_TEMPLATE,
+        detail_tmpl,
         DEFAULT_STATUS_BADGES,
         bucket_entries(prepared),
         state = state,
     )
-    _eq("budgeted 60KB metadata fits GitHub limit", len(budgeted) <= MAX_COMMENT_BODY_CHARS, True)
+    _eq("budgeted 52KB+ metadata fits GitHub limit", len(budgeted) <= MAX_COMMENT_BODY_CHARS, True)
+    _eq(
+        "rendered huge row keeps verdict and run_url and notes omitted failed_jobs",
+        "ITEM://pkg:huge|tolerated|https://example.invalid/runs/2|jobs=0|omitted=failed_jobs" in budgeted,
+        True,
+    )
     parsed = parse_state(budgeted)
-    _eq("budgeted 60KB preserves counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 2})
+    _eq("budgeted 52KB+ preserves counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 2})
     rows = parsed["entries"][0]["delivery"]["deliveries"]
-    _eq("budgeted 60KB keeps both rows", [r["label"] for r in rows], ["//pkg:small", "//pkg:huge"])
-    _eq("budgeted 60KB keeps small metadata", rows[0]["metadata"], {"run_url": "https://example.invalid/runs/1"})
-    _eq("budgeted 60KB clears huge metadata", rows[1]["metadata"], {})
-    _eq("caller state not mutated", len(state["entries"][0]["delivery"]["deliveries"][1]["metadata"]["blob"]), 60000)
+    _eq("budgeted 52KB+ keeps both rows", [r["label"] for r in rows], ["//pkg:small", "//pkg:huge"])
+    _eq("budgeted 52KB+ keeps small metadata", rows[0]["metadata"], {"verdict": "clean", "run_url": "https://example.invalid/runs/1"})
+    _eq("untouched sibling has no omitted_metadata_keys", "omitted_metadata_keys" in rows[0], False)
+    _eq(
+        "budgeted 52KB+ trims only bulky key on huge row",
+        rows[1]["metadata"],
+        {
+            "verdict": "tolerated",
+            "run_name": "Synthetic Huge",
+            "run_url": "https://example.invalid/runs/2",
+            "run_conclusion": "failure",
+        },
+    )
+    _eq("budgeted 52KB+ records omitted key", rows[1].get("omitted_metadata_keys"), ["failed_jobs"])
+    _eq("caller state not mutated", len(state["entries"][0]["delivery"]["deliveries"][1]["metadata"]["failed_jobs"]), 420)
 
     # 2. Many targets with empty metadata exceed 65,536 chars via rows alone:
     #    Phase 2 omits tail rows while preserving `counts` and leading rows.
