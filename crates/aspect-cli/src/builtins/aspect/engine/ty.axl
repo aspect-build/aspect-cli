@@ -22,7 +22,9 @@ every file `srcs` matches and `inputs`. ty is given no paths: it checks the
 project as its own configuration (`[tool.ty.src]` in `pyproject.toml`, or
 `ty.toml`) and `.gitignore` describe it, which keeps the command line short
 in a large repository. Strategies still apply: under `hold-the-line`, only
-findings on changed lines are kept.
+findings on changed lines are kept, and ty doesn't run when no changed file
+matches `srcs` or `inputs`. Bazel's `bazel-*` convenience symlinks must be
+gitignored, or ty checks what is under them too.
 
 ty runs from the repository root, so every path option is relative to it.
 

@@ -1027,6 +1027,17 @@ fn scenario(name: &str) -> Scenario {
             ..Default::default()
         },
 
+        // One target built: its `TargetCompleted`, which the console's
+        // summary counts.
+        "one_target_built" => Scenario {
+            attempts: vec![vec![
+                build_started(),
+                runnables::completed("//pkg:target", "", true, vec![]),
+                build_finished(0, true),
+            ]],
+            ..Default::default()
+        },
+
         // An `ActionExecuted` — the payload whose accepted `kinds=` spelling
         // used to disagree with `type(event.payload)` — beside a
         // `NamedSetOfFiles` whose spellings always agreed, so a filter can be

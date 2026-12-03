@@ -113,6 +113,8 @@ def _linter(
     matches in the repository, whatever the change set, and caches that
     run's findings as one result, keyed by every one of those files and
     `inputs`. It is for tools whose findings on one file depend on others.
+    Under a strategy that keeps only findings on changed files, it doesn't
+    run when no changed file matches `srcs` or `inputs`.
     `build` names Bazel targets to build before the linter runs, such as
     code generators whose outputs it reads; list their sources in `inputs`
     so the cache sees a change to them.

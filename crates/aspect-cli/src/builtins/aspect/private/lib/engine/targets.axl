@@ -10,11 +10,13 @@ target that built, and a message for each that didn't.
 bazelrc, returning `(built, errors)`: `built` maps each label that built to
 `struct(runnable, identity)`, the shape `runner.new(built = ...)` takes.
 
-`targets.builder(ctx)` returns `build(labels) -> bool`, which builds a
-linter's `build` targets under the task's bazelrc, in one Bazel invocation
-per call, and says whether they built. A label that built once isn't built
-again; one whose build failed is, since a failed build doesn't say which of
-its labels failed.
+`targets.builder(ctx, build_event)` returns `build(labels) -> bool`, which
+builds a linter's `build` targets under the task's bazelrc, in one Bazel
+invocation per call, and says whether they built. Each build event goes to
+the `build_event` hooks (`BazelTrait.build_event`), as in any task's build,
+so the console's summary counts the targets. A label that built once isn't
+built again; one whose build failed is, since a failed build doesn't say
+which of its labels failed.
 
 `targets.identity(ctx, git_root, runnable)` is the target's identity in the
 result cache: a digest of its label, `args`, environment, and the git object
@@ -28,7 +30,9 @@ read leaves no identity (None), and the caller doesn't cache that tool.
 
 load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
 load("@std//hash.axl", "sha256")
+load("@std//time.axl", "sleep_iter")
 load("../argv.axl", "chunk_args")
+load("../bazel_results.axl", "BES_DRAIN_TICK_MS")
 
 Built = record(
     # Label as given -> `Runnable`.
@@ -178,7 +182,7 @@ def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
         built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
     return (built, result.errors)
 
-def _builder(ctx: TaskContext):
+def _builder(ctx: TaskContext, build_event: list = []):
     state = {"rc": None, "built": {}}
 
     def build(labels: list[str]) -> bool:
@@ -187,7 +191,18 @@ def _builder(ctx: TaskContext):
             return True
         if state["rc"] == None:
             state["rc"] = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])[0]
-        if not ctx.bazel.build(rc = state["rc"], directory = ctx.std.env.bazel_root_dir(), *todo).wait().success:
+        events = bazel.build_events.iterator()
+        b = ctx.bazel.build(build_events = [events], rc = state["rc"], directory = ctx.std.env.bazel_root_dir(), *todo)
+        for _tick in sleep_iter(BES_DRAIN_TICK_MS):
+            for _ in range(10000):
+                event = events.try_pop()
+                if event == None:
+                    break
+                for hook in build_event:
+                    hook(ctx, event)
+            if events.done:
+                break
+        if not b.wait().success:
             return False
         for l in todo:
             state["built"][l] = True

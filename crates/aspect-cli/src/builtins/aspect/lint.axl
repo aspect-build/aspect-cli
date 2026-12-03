@@ -810,7 +810,13 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     directory. A project-scoped linter runs over the whole repository either
     way, since a finding on a changed line can come from a change anywhere,
     but reports what a per-file linter would: under a strategy that keeps
-    every finding, those under the current directory.
+    every finding, those under the current directory. Under one that filters
+    by the change set, it doesn't run at all (nor build, nor look up the
+    cache) when no changed file matches its `srcs` or `inputs`: its findings
+    land on the files it reads, so every one would be dropped. A changed
+    `inputs` file still runs it, since a tool can report on its own
+    configuration (ty on `pyproject.toml`) or fail on it; so does
+    `--result-cache=verify`.
 
     A linter's tool, when that is a Bazel target, builds before any linter
     runs; its `build` targets build just before it runs, and not at all when
@@ -844,10 +850,15 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     )
     scopes = {}
     whole_tree = {}
+    skipped = {}
     for linter in native:
         whole_tree[linter.name] = unscoped or strategy_for(linter.name).filter == filter_all
         if linter.scope == engine.PROJECT:
-            scopes[linter.name] = [f.path for f in files]
+            if whole_tree[linter.name] or ctx.args.result_cache == "verify" or select(changed, linter.srcs + linter.inputs):
+                scopes[linter.name] = [f.path for f in files]
+            else:
+                scopes[linter.name] = []
+                skipped[linter.name] = True
         else:
             scopes[linter.name] = everything if whole_tree[linter.name] else changed
 
@@ -857,7 +868,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     for label, why in tool_errors.items():
         error(ctx.std, "The lint tool %s can't run: %s" % (label, why))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [], built = built)
-    build_first = targets.builder(ctx)
+    build_first = targets.builder(ctx, ctx.traits[BazelTrait].build_event)
     mismatches = []
     for linter in native:
         strategy = strategy_for(linter.name)
@@ -866,6 +877,8 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             failed_linters[linter.name] = True
             failed = True
             continue
+        if linter.name in skipped:
+            detail(ctx.std, "%s: not run, as no changed file matches its `srcs` or `inputs` and %s keeps only findings on changed files" % (linter.name, _strategy_name(strategy)))
         if linter.build and run.will_run(linter, scopes[linter.name]) and not build_first(linter.build):
             error(ctx.std, "%s didn't run: its `build` targets (%s) didn't build." % (linter.name, ", ".join(linter.build)))
             lint_tools_run[linter.name] = True

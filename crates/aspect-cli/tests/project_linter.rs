@@ -3,7 +3,8 @@
 //! the change set, its findings are cached as one result until any of those
 //! files changes, and its `build` targets are built just before it runs, when
 //! its result isn't cached (by basil, the fake Bazel, with a `/bin/sleep`
-//! standing in for the server).
+//! standing in for the server). Under a strategy that keeps only findings on
+//! changed files, it doesn't run when nothing it reads changed.
 //!
 //! Spawns the real CLI in a scratch git repository.
 
@@ -275,6 +276,72 @@ fn a_cached_result_needs_no_build() {
         text(&again).contains("new.txt:1 · fakelint · todo — TODO new"),
         "{}",
         text(&again)
+    );
+}
+
+impl Repo {
+    /// Checks out a branch off `main` whose one commit writes `path`.
+    fn change_only(&self, path: &str) {
+        git(&self.root, &["checkout", "-qb", "only", "main"]);
+        std::fs::write(self.root.join(path), "changed\n").unwrap();
+        git(&self.root, &["add", "-A"]);
+        git(&self.root, &["commit", "-qm", "only"]);
+    }
+}
+
+const NOT_RUN: &str = "fakelint: not run, as no changed file matches its `srcs` or `inputs` and hold-the-line keeps only findings on changed files";
+
+#[test]
+fn under_hold_the_line_a_change_to_nothing_it_reads_skips_it() {
+    let repo = repo();
+    repo.change_only("notes.md");
+    // A build would fail: the linter doesn't build, run or report.
+    let output = repo.lint(&["--bazel-flag=--scenario=nonzero_exit"], false);
+    assert_exit(&output, 0);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+    assert!(text(&output).contains(NOT_RUN), "{}", text(&output));
+    assert!(!text(&output).contains("didn't build"), "{}", text(&output));
+
+    let file = repo.lint(&["--strategy=hold-the-file"], false);
+    assert_exit(&file, 0);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn a_change_to_its_inputs_alone_still_runs_it() {
+    let repo = repo();
+    // A tool can report on its own configuration, or fail on it.
+    repo.change_only("fakelint.cfg");
+    let output = repo.lint(&[], false);
+    assert_exit(&output, 0);
+    assert_eq!(repo.calls(), ["clean.txt old.txt"]);
+    assert!(!text(&output).contains("not run"), "{}", text(&output));
+}
+
+#[test]
+fn a_whole_tree_strategy_or_verify_runs_it_whatever_changed() {
+    let repo = repo();
+    repo.change_only("notes.md");
+    let hard = repo.lint(&["--strategy=hard"], false);
+    assert_exit(&hard, 1);
+    assert_eq!(repo.calls(), ["clean.txt old.txt"]);
+    assert!(text(&hard).contains("TODO old"), "{}", text(&hard));
+
+    let verify = repo.lint(&["--result-cache=verify"], false);
+    assert_exit(&verify, 0);
+    assert_eq!(repo.calls(), ["clean.txt old.txt"]);
+    assert!(!text(&verify).contains("not run"), "{}", text(&verify));
+}
+
+#[test]
+fn a_build_target_counts_as_built() {
+    let repo = repo();
+    let output = repo.lint(&["--bazel-flag=--scenario=one_target_built"], false);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains("1 built, 0 failed"),
+        "{}",
+        text(&output)
     );
 }
 

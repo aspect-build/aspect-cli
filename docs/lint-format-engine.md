@@ -157,6 +157,14 @@ on changed lines are kept, though the tool saw the whole project, and under a
 strategy that keeps every finding, only those under the current directory
 are.
 
+Under `hold-the-line` and `hold-the-file`, a project-scoped linter doesn't
+run at all (nor build, nor look up the cache) when no changed file matches
+its `srcs` or `inputs`: its findings land on the files it reads, none of
+which changed, so the strategy would drop every one. A change to an `inputs`
+file alone still runs it, since a tool can report on its own configuration
+(ty on an unknown rule in `pyproject.toml`) or fail to read it.
+`--result-cache=verify` always runs it.
+
 All the files go to one process, and a command line has a length limit. A
 project-scoped module whose `check` would pass more than the engine's
 128,000-character budget fails instead of running, so a module for a large
@@ -166,8 +174,10 @@ project's files, as `ty.axl` does.
 `build` names Bazel targets built just before the linter runs, such as code
 generators whose outputs the tool reads (`bazel-bin` on a search path), and
 not at all when its results all come from the cache. The outputs aren't
-tracked by git, so list the generators' sources in `inputs`. A `build` target
-that fails to build fails that linter, and the run.
+tracked by git, so list the generators' sources in `inputs`. The Bazel flags
+the targets build with aren't part of the cache key either: a flag that
+changes what they generate reuses the result recorded without it. A `build`
+target that fails to build fails that linter, and the run.
 
 `@aspect//engine/ty.axl` is the built-in project-scoped module:
 
@@ -196,7 +206,11 @@ as a `.venv` that `uv sync` builds from `uv.lock` (ty finds the project's
 `.venv` on its own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`, `.pyw` and
 `.ipynb`), and `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
 requirements files, `.python-version`, and the `.gitignore` and `.ignore`
-files that decide what ty checks.
+files that decide what ty checks. ty walks every directory those files don't
+exclude, so Bazel's `bazel-*` convenience symlinks must be gitignored, or ty
+checks what is under them too. When `python` isn't set, ty also takes the
+environment from `VIRTUAL_ENV`, which isn't part of the cache key: switching
+environments alone reuses the recorded result.
 
 ## The result cache
 

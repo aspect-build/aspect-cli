@@ -330,7 +330,12 @@ fn named_set(id: &str, files: Vec<File>) -> BuildEvent {
 
 /// A `TargetCompleted` for `label`, the target's own when `aspect` is empty,
 /// with each `(group, file set id)`.
-fn completed(label: &str, aspect: &str, success: bool, groups: Vec<(&str, String)>) -> BuildEvent {
+pub(crate) fn completed(
+    label: &str,
+    aspect: &str,
+    success: bool,
+    groups: Vec<(&str, String)>,
+) -> BuildEvent {
     BuildEvent {
         id: Some(BuildEventId {
             id: Some(Id::TargetCompleted(TargetCompletedId {
