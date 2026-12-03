@@ -18,8 +18,9 @@ has just changed, such as files a formatter rewrote. `first_parents` lists
 HEAD's first-parent history and `is_clean` says whether the work tree is
 exactly HEAD's, for results keyed by commit.
 
-Every call that lists paths reads `-z` output: NUL-separated and never C-quoted, so paths
-with spaces, quotes, newlines or non-ASCII characters come back verbatim.
+Every call that lists paths reads `-z` output: NUL-separated and never
+C-quoted, so paths with spaces, quotes, newlines or non-ASCII characters come
+back verbatim.
 Generated files are left out by git itself, through `exclude` pathspecs with
 `attr:` magic, so their paths never reach Starlark. The parsers are pure so
 `git_files_test.axl` covers them without a repository.

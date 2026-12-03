@@ -9,7 +9,7 @@ Run with: aspect dev test-engine
 load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
-load("./remote_cache.axl", "remote_cache", "testonly_headers")
+load("./remote_cache.axl", "remote_cache", "testonly_headers", "testonly_helper_covers", "testonly_upload_uuid")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
 
@@ -151,15 +151,29 @@ def _test_remote_uri_and_headers(_ctx):
     _eq("grpcs kept", remote_cache.http_uri("grpcs://cache"), "grpcs://cache")
     _eq("bare host is TLS", remote_cache.http_uri("cache.example.com"), "grpcs://cache.example.com")
     _eq("headers", testonly_headers(["X-Key=a=b", "bad", "y=1"]), {"x-key": "a=b", "y": "1"})
+    _eq("unscoped helper", testonly_helper_covers("/bin/helper", "cache.example.com"), True)
+    _eq("helper for the host", testonly_helper_covers("Cache.Example.com=/bin/helper", "cache.example.com"), True)
+    _eq("wildcard helper", testonly_helper_covers("*.example.com=/bin/helper", "cache.example.com"), True)
+    _eq("wildcard covers the domain", testonly_helper_covers("*.example.com=/bin/helper", "example.com"), True)
+    _eq("helper for another host", testonly_helper_covers("github.com=/bin/helper", "cache.example.com"), False)
+    _eq("a name suffix is not a domain", testonly_helper_covers("*.ample.com=/bin/helper", "cache.example.com"), False)
+
+def _test_remote_upload_uuid(ctx):
+    u = testonly_upload_uuid(ctx)
+    _eq("shape", [len(part) for part in u.split("-")], [8, 4, 4, 4, 12])
+    _eq("version 4", u[14], "4")
+    _eq("RFC 4122 variant", u[19] in "89ab", True)
+    _eq("random", testonly_upload_uuid(ctx) != u, True)
 
 def _test_remote_result_shapes(_ctx):
-    _eq("no findings", testonly_findings([]), True)
-    _eq("a finding", testonly_findings([{"file": "a.py", "line": 1}]), True)
-    _eq("not a list", testonly_findings({"file": "a.py"}), False)
-    _eq("not a dict", testonly_findings(["a.py"]), False)
-    _eq("no file", testonly_findings([{"line": 1}]), False)
-    _eq("formatted", testonly_formatted(1), True)
-    _eq("not formatted", testonly_formatted([]), False)
+    _eq("no findings", testonly_findings("a.py", []), True)
+    _eq("a finding", testonly_findings("a.py", [{"file": "a.py", "line": 1}]), True)
+    _eq("another file's finding", testonly_findings("a.py", [{"file": "b.py", "line": 1}]), False)
+    _eq("not a list", testonly_findings("a.py", {"file": "a.py"}), False)
+    _eq("not a dict", testonly_findings("a.py", ["a.py"]), False)
+    _eq("no file", testonly_findings("a.py", [{"line": 1}]), False)
+    _eq("formatted", testonly_formatted("a.py", 1), True)
+    _eq("not formatted", testonly_formatted("a.py", []), False)
 
 _UNIT_TESTS = [
     _test_select,
@@ -177,6 +191,7 @@ _UNIT_TESTS = [
     _test_buildifier_parse,
     _test_remote_keys,
     _test_remote_uri_and_headers,
+    _test_remote_upload_uuid,
     _test_remote_result_shapes,
 ]
 

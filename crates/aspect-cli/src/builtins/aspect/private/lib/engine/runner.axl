@@ -4,9 +4,9 @@
 repository's file index (`lib/git_files.axl`, git-root-relative, the whole
 repository) and returns a handle whose `format(formatter, paths)` runs one
 formatter, and `lint(linter, paths)` one linter, over the given subset of it.
-Tools run with the git root as their working directory
-and git-root-relative paths, in batches of the module's `batch_size` (and
-under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
+Tools run with the git root as their working directory and git-root-relative
+paths, in batches of the module's `batch_size` (and under the OS argument
+limit), `ctx.std.env.available_parallelism()` at a time.
 
 A batch whose exit code the module declares is recorded in the result cache
 (`result_cache.axl`) under the module's tool key; any other exit code fails
@@ -16,11 +16,13 @@ whose content and inputs are unchanged reports them again without running.
 
 With a remote cache (`remote_cache.axl`), a file the local log lacks is
 looked up there: first in the manifest of the nearest of HEAD's first-parent
-commits (then the change set's merge-base) that has one, which answers every file a branch left alone in one
-call, then one lookup per file, up to a cap. New results are uploaded per
-file, up to the same cap, and a run that leaves every file a module matches with a result in a
-work tree that is exactly HEAD's uploads HEAD's manifest. `cache = "verify"`
-runs every file and reports where a recorded result differs.
+commits (then the change set's merge-base) that has one, which answers every
+file a branch left alone in one call, then one lookup per file, up to a cap.
+A remote result is used only when it has the shape of the module's results
+for that file. New results are uploaded per file, up to the same cap, and a
+run that leaves every file a module matches with a result, in a work tree
+that is exactly HEAD's, uploads HEAD's manifest. `cache = "verify"` runs
+every file and reports where a recorded result differs.
 """
 
 load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF")
@@ -32,6 +34,9 @@ load("../argv.axl", "chunk_args")
 load("../git_files.axl", "git_files")
 load("../path_glob.axl", "match_any")
 load("../sarif.axl", "sarif_diagnostics")
+
+# Why a `cache = "verify"` mismatch matters, for the task's error message.
+MISMATCH_HELP = "A result cache mismatch means a recorded result differs from what the tool gives now for the same content, inputs and tool: the module breaks the per-file contract (its result depends on something it doesn't declare in `inputs`), or a cache entry is wrong."
 
 # Placeholder for the file list when recording a module's argument template.
 _FILES_PLACEHOLDER = "{files}"
@@ -209,13 +214,14 @@ def parse_findings(linter, stdout: str, stderr: str, git_root: str) -> list[dict
         out.append(d)
     return out
 
-def _formatted(value) -> bool:
-    """Whether `value` is a formatter's result: the file is formatted."""
+def _formatted(_path: str, value) -> bool:
+    """Whether `value` is a formatter's result for a file: it is formatted."""
     return value == 1
 
-def _findings(value) -> bool:
-    """Whether `value` is a linter's result: a list of findings."""
-    return type(value) == "list" and all([type(d) == "dict" and type(d.get("file")) == "string" for d in value])
+def _findings(path: str, value) -> bool:
+    """Whether `value` is a linter's result for `path`: a list of findings
+    in `path`, the only ones the runner records for it."""
+    return type(value) == "list" and all([type(d) == "dict" and d.get("file") == path for d in value])
 
 def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = []):
     """A runner over `files` (`git_files.File`s for the whole repository).
@@ -260,8 +266,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         """The recorded result of each of `matched` for its current content:
         from the local log, else from the remote cache, first through the
         manifest of the nearest commit (`_commits`) that has one, then file
-        by file. Remote results `valid` rejects are misses; the rest are
-        added to the local log."""
+        by file. Remote results `valid(path, value)` rejects are misses; the
+        rest are added to the local log."""
         found = {}
         missing = []
         for p in matched:
@@ -278,7 +284,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 break
             if type(entries) == "list":
                 for e in entries:
-                    if type(e) == "list" and len(e) == 3 and type(e[0]) == "string" and type(e[1]) == "string" and valid(e[2]) and store.get(e[0], e[1]) == None:
+                    if type(e) == "list" and len(e) == 3 and type(e[0]) == "string" and type(e[1]) == "string" and valid(e[0], e[2]) and store.get(e[0], e[1]) == None:
                         store.put(e[0], e[1], e[2])
                 state["manifests"][key] = commit
                 break
@@ -293,7 +299,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             if remote.failed():
                 break
             v = remote.get(remote_cache.file_key(key, p, oids[p]))
-            if v != None and valid(v):
+            if v != None and valid(p, v):
                 store.put(p, oids[p], v)
                 found[p] = v
         return found
@@ -341,6 +347,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         todo = matched if verify else [p for p in matched if p not in recorded]
         groups = batches(todo, formatter.batch_size)
         if groups:
+            # A formatter may rewrite files, failing batches included.
+            state["clean"] = None
             exe = resolver.path(formatter.tool.name)
             results = _run_pool(ctx, [[exe] + formatter.format(g) for g in groups], git_root, parallelism)
         else:

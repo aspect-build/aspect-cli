@@ -33,6 +33,8 @@ enum Fault {
     CorruptBlobs,
     /// Every call after the first `n` fails with UNAVAILABLE.
     FailAfter(usize),
+    /// Every action result comes back without its stdout.
+    NoStdout,
 }
 
 #[derive(Default)]
@@ -77,6 +79,9 @@ impl ActionCache for Fake {
         self.enter("GetActionResult")?;
         let hash = request.into_inner().action_digest.unwrap_or_default().hash;
         match self.state.lock().unwrap().ac.get(&hash) {
+            Some(_) if *self.fault.lock().unwrap() == Fault::NoStdout => {
+                Ok(Response::new(re::ActionResult::default()))
+            }
             Some(r) => Ok(Response::new(r.clone())),
             None => Err(Status::not_found("fake: miss")),
         }
@@ -191,7 +196,15 @@ impl bs::byte_stream_server::ByteStream for Fake {
             }
             data.extend_from_slice(&req.data);
         }
-        // `[{instance}/]uploads/{uuid}/blobs/{hash}/{size}`
+        // `[{instance}/]uploads/{uuid}/blobs/{hash}/{size}`, the uuid a
+        // version 4 UUID as REAPI asks (some servers check).
+        let uuid = name.rsplit('/').nth(3).unwrap_or("");
+        let groups: Vec<usize> = uuid.split('-').map(str::len).collect();
+        if groups != [8, 4, 4, 4, 12] || uuid.as_bytes()[14] != b'4' {
+            return Err(Status::invalid_argument(format!(
+                "fake: bad upload uuid in {name}"
+            )));
+        }
         let hash = name.rsplit('/').nth(1).unwrap_or("").to_string();
         let committed_size = data.len() as i64;
         self.state.lock().unwrap().cas.insert(hash, data);
@@ -279,6 +292,50 @@ fakelint = engine.linter(
 )
 "#;
 
+/// Strips trailing spaces from each file it is given and appends its
+/// arguments to `$FAKEFMT_LOG`.
+const FAKEFMT: &[u8] = br#"#!/bin/sh
+echo "$*" >> "$FAKEFMT_LOG"
+for f in "$@"; do perl -pi -e 's/ +$//' "$f"; done
+"#;
+
+/// Two formatters running fakefmt: `fmt_a` on `*.a` files, then `fmt_b` on
+/// `*.b` files.
+const FORMATTERS: &str = r#"
+load("@aspect//engine.axl", "engine")
+
+fmt_a = engine.formatter(
+    name = "fmt_a",
+    tool = engine.binary("fakefmt"),
+    srcs = ["**/*.a"],
+    format = lambda files: files,
+)
+
+fmt_b = engine.formatter(
+    name = "fmt_b",
+    tool = engine.binary("fakefmt"),
+    srcs = ["**/*.b"],
+    format = lambda files: files,
+)
+"#;
+
+/// A `.aspect/tools.lock.json` entry pinning `script`, served over HTTP at
+/// `path`.
+fn pin(path: &'static str, script: &'static [u8]) -> serde_json::Value {
+    let (os, cpu) = multitool_host();
+    let sha256: String = Sha256::digest(script)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    serde_json::json!({"binaries": [{
+        "kind": "file",
+        "url": format!("{}{path}", serve(vec![(path, script.to_vec())]).0),
+        "sha256": sha256,
+        "os": os,
+        "cpu": cpu,
+    }]})
+}
+
 fn git(root: &Path, args: &[&str]) {
     let status = Command::new("git")
         .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
@@ -289,36 +346,31 @@ fn git(root: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-/// An origin repository: `main` holds `old.txt` (one TODO), `clean.txt` and
-/// fakelint pinned and selected; branch `feature` adds `new.txt` (one TODO).
+/// An origin repository: `main` holds `old.txt` (one TODO), `clean.txt`,
+/// `one.a` (formatted), `two.b` (not formatted), fakelint selected for `lint`
+/// and `fmt_a` and `fmt_b` for `format`; branch `feature` adds `new.txt` (one
+/// TODO).
 fn origin(dir: &Path) -> PathBuf {
     let root = dir.join("origin");
     let aspect = root.join(".aspect");
     std::fs::create_dir_all(&aspect).unwrap();
     std::fs::write(root.join("MODULE.bazel"), "").unwrap();
     std::fs::write(aspect.join("fakelint.axl"), MODULE).unwrap();
+    std::fs::write(aspect.join("formatters.axl"), FORMATTERS).unwrap();
     std::fs::write(
         aspect.join("config.axl"),
-        "load(\"./fakelint.axl\", \"fakelint\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n",
+        "load(\"./fakelint.axl\", \"fakelint\")\nload(\"./formatters.axl\", \"fmt_a\", \"fmt_b\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n    ctx.tasks[\"format\"].args.formatters = [fmt_a, fmt_b]\n",
     )
     .unwrap();
-    let (os, cpu) = multitool_host();
-    let sha256: String = Sha256::digest(FAKELINT)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     let lock = serde_json::json!({
-        "fakelint": {"binaries": [{
-            "kind": "file",
-            "url": format!("{}/fakelint", serve(vec![("/fakelint", FAKELINT.to_vec())]).0),
-            "sha256": sha256,
-            "os": os,
-            "cpu": cpu,
-        }]},
+        "fakelint": pin("/fakelint", FAKELINT),
+        "fakefmt": pin("/fakefmt", FAKEFMT),
     });
     std::fs::write(aspect.join("tools.lock.json"), lock.to_string()).unwrap();
     std::fs::write(root.join("old.txt"), "x\nTODO old\n").unwrap();
     std::fs::write(root.join("clean.txt"), "fine\n").unwrap();
+    std::fs::write(root.join("one.a"), "a\n").unwrap();
+    std::fs::write(root.join("two.b"), "b  \n").unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "init"]);
@@ -356,9 +408,19 @@ fn machine(dir: &Path, origin: &Path, name: &str, branch: &str) -> Machine {
 
 impl Machine {
     fn lint(&self, args: &[&str]) -> Output {
+        self.run("lint", args)
+    }
+
+    fn format(&self, args: &[&str]) -> Output {
+        self.run("format", args)
+    }
+
+    /// `aspect <task> --base-ref=origin/main <args>`, clearing the call log
+    /// first.
+    fn run(&self, task: &str, args: &[&str]) -> Output {
         let _ = std::fs::remove_file(&self.log);
         Command::new(aspect_cli())
-            .arg("lint")
+            .arg(task)
             .arg("--base-ref=origin/main")
             .args(args)
             .current_dir(&self.root)
@@ -367,6 +429,7 @@ impl Machine {
             .env("ASPECT_CLI_CACHE", &self.cache)
             .env("HOME", self.root.parent().unwrap().join("home"))
             .env("FAKELINT_LOG", &self.log)
+            .env("FAKEFMT_LOG", &self.log)
             .output()
             .expect("spawn aspect-cli")
     }
@@ -532,9 +595,10 @@ fn the_bazelrc_remote_cache_is_used_by_default() {
     let origin = origin(dir.path());
     let (uri, fake) = fake_cache(Fault::None);
     let m = machine(dir.path(), &origin, "m", "feature");
+    // A credential helper for another host leaves the cache usable.
     std::fs::write(
         m.root.join(".bazelrc"),
-        format!("build --remote_cache={uri}\n"),
+        format!("build --remote_cache={uri} --credential_helper=github.com=/bin/true\n"),
     )
     .unwrap();
     assert_exit(&m.lint(&[]), 1);
@@ -606,12 +670,7 @@ fn a_result_over_a_megabyte_streams_through_bytestream() {
     let (uri, fake) = fake_cache(Fault::None);
     let flag = format!("--remote-result-cache={uri}");
 
-    // 20,000 findings in one file: a result blob of a few MiB.
-    let big: String = (0..20000).map(|i| format!("TODO {i}\n")).collect();
-    let first = machine(dir.path(), &origin, "a", "feature");
-    std::fs::write(first.root.join("new.txt"), &big).unwrap();
-    let before = first.lint(&[&flag]);
-    assert_exit(&before, 1);
+    let (_, second) = linted_pair(dir.path(), &origin, &flag, &big_result("x"));
     assert!(
         fake.state
             .lock()
@@ -620,8 +679,6 @@ fn a_result_over_a_megabyte_streams_through_bytestream() {
             .contains(&"ByteStream.Write")
     );
 
-    let second = machine(dir.path(), &origin, "b", "feature");
-    std::fs::write(second.root.join("new.txt"), &big).unwrap();
     let after = second.lint(&[&flag]);
     assert_exit(&after, 1);
     assert!(second.calls().is_empty(), "{:?}", second.calls());
@@ -632,7 +689,7 @@ fn a_result_over_a_megabyte_streams_through_bytestream() {
             .calls
             .contains(&"ByteStream.Read")
     );
-    assert!(text(&after).contains("TODO 19999"));
+    assert!(text(&after).contains("TODO x 19999"));
     assert!(
         !text(&after).contains("remote result cache"),
         "{}",
@@ -661,4 +718,155 @@ fn a_long_branch_reaches_the_merge_base_manifest() {
     let output = branch.lint(&[&flag, "--strategy=soft"]);
     assert_exit(&output, 0);
     assert_eq!(branch.calls(), ["new.txt"]);
+}
+
+/// A result big enough to stream through ByteStream: 20,000 findings.
+fn big_result(line: &str) -> String {
+    (0..20000).map(|i| format!("TODO {line} {i}\n")).collect()
+}
+
+/// `first` and `second` clones of `feature` whose `new.txt` holds `content`,
+/// with `first` linted (exit 1) against the cache at `flag`.
+fn linted_pair(dir: &Path, origin: &Path, flag: &str, content: &str) -> (Machine, Machine) {
+    let first = machine(dir, origin, "a", "feature");
+    std::fs::write(first.root.join("new.txt"), content).unwrap();
+    assert_exit(&first.lint(&[flag]), 1);
+    let second = machine(dir, origin, "b", "feature");
+    std::fs::write(second.root.join("new.txt"), content).unwrap();
+    (first, second)
+}
+
+#[test]
+fn a_large_result_with_non_ascii_text_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, _fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+    // Multi-byte characters straddle the server's chunk boundaries.
+    let (_, second) = linted_pair(dir.path(), &origin, &flag, &big_result("héllo wörld ✓"));
+    let output = second.lint(&[&flag]);
+    assert_exit(&output, 1);
+    assert!(second.calls().is_empty(), "{:?}", second.calls());
+}
+
+#[test]
+fn an_evicted_large_blob_is_a_miss() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+    let (_, second) = linted_pair(dir.path(), &origin, &flag, &big_result("x"));
+    // The action-cache entry outlives its stdout blob.
+    fake.state.lock().unwrap().cas.clear();
+    let output = second.lint(&[&flag]);
+    assert_exit(&output, 1);
+    assert_eq!(second.calls(), ["new.txt"]);
+    assert!(
+        !text(&output).contains("remote result cache"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn an_action_result_without_stdout_is_a_miss() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+    let (_, second) = linted_pair(dir.path(), &origin, &flag, "TODO new\n");
+    *fake.fault.lock().unwrap() = Fault::NoStdout;
+    let output = second.lint(&[&flag]);
+    assert_exit(&output, 1);
+    assert_eq!(second.calls(), ["new.txt"], "{}", text(&output));
+    assert!(
+        text(&output).contains("new.txt:1 · fakelint · todo — TODO new"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn a_bazelrc_cache_the_result_cache_cannot_speak_to_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    // Bazel's HTTP cache protocol, and gRPC caches that need credentials
+    // only Bazel holds.
+    for rc in [
+        format!("build --remote_cache=http://127.0.0.1:{port}"),
+        format!("build --remote_cache=https://127.0.0.1:{port}"),
+        "build --remote_cache=unix:///nonexistent/cache.sock".to_string(),
+        format!("build --remote_cache=grpc://127.0.0.1:{port} --google_default_credentials"),
+        format!(
+            "build --remote_cache=grpc://127.0.0.1:{port} --google_credentials=/nonexistent.json"
+        ),
+        format!(
+            "build --remote_cache=grpc://127.0.0.1:{port} --tls_client_certificate=/nonexistent.pem"
+        ),
+    ] {
+        let m = machine(dir.path(), &origin, "m", "feature");
+        std::fs::write(m.root.join(".bazelrc"), format!("{rc}\n")).unwrap();
+        let output = m.lint(&[]);
+        assert_exit(&output, 1);
+        assert!(
+            !text(&output).contains("remote result cache"),
+            "{rc}: {}",
+            text(&output)
+        );
+        std::fs::remove_dir_all(&m.root).unwrap();
+        let _ = std::fs::remove_dir_all(&m.cache);
+    }
+}
+
+#[test]
+fn another_machine_skips_files_formatted_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, _fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+
+    let first = machine(dir.path(), &origin, "a", "main");
+    assert_exit(&first.format(&[&flag, "--scope=all"]), 0);
+    assert_eq!(first.calls(), ["one.a", "two.b"]);
+
+    // Its own copy of two.b, formatted as the first machine left it.
+    let second = machine(dir.path(), &origin, "b", "main");
+    std::fs::write(second.root.join("two.b"), "b\n").unwrap();
+    assert_exit(&second.format(&[&flag, "--scope=all"]), 0);
+    assert!(second.calls().is_empty(), "{:?}", second.calls());
+}
+
+#[test]
+fn a_commit_manifest_never_holds_content_a_formatter_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let m = machine(dir.path(), &origin, "m", "main");
+    assert_exit(
+        &m.format(&[&format!("--remote-result-cache={uri}"), "--scope=all"]),
+        0,
+    );
+    assert_eq!(
+        std::fs::read_to_string(m.root.join("two.b")).unwrap(),
+        "b\n"
+    );
+
+    // fmt_a found the tree clean and wrote main's manifest; fmt_b then
+    // rewrote two.b, so the tree is no longer main's and gets none.
+    let manifests: Vec<String> = fake
+        .state
+        .lock()
+        .unwrap()
+        .cas
+        .values()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .filter(|b| b.starts_with("[["))
+        .collect();
+    assert_eq!(manifests.len(), 1, "{manifests:?}");
+    assert!(manifests[0].contains("one.a"), "{manifests:?}");
 }

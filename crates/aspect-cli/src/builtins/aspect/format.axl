@@ -27,7 +27,7 @@ load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
 load("./private/lib/engine/remote_cache.axl", "remote_cache")
-load("./private/lib/engine/runner.axl", "runner")
+load("./private/lib/engine/runner.axl", "MISMATCH_HELP", "runner")
 load("./private/lib/environment.axl", "detail", "error", "info", "warn")
 load("./private/lib/format_results.axl", fmt_init_data = "init_data", format_conclusion = "conclusion")
 load("./private/lib/format_spawn.axl", "compute_spawn_args")
@@ -156,8 +156,6 @@ def _progress(status, data):
 # Above this many files, the producer truncates the positional list and adds a
 # re-discovery fallback using the detection flags.
 _DEFAULT_FORMATTER_TARGET = "//tools/format"
-
-_MISMATCH_HELP = "A result cache mismatch means a recorded result differs from what the tool gives now for the same content, inputs and tool: the module breaks the per-file contract (its result depends on something it doesn't declare in `inputs`), or a cache entry is wrong."
 
 _FIX_FILES_LIMIT = 20
 
@@ -384,7 +382,7 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
         failures.extend(result.failures)
         mismatches.extend(["%s: %s" % (formatter.name, p) for p in result.mismatches])
     if mismatches:
-        error(ctx.std, "--result-cache=verify: %s recorded as formatted changed when formatted again:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
+        error(ctx.std, "--result-cache=verify: %s recorded as formatted changed when formatted again:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), MISMATCH_HELP))
         data["format"]["formatter_error"] = True
         data["format"]["formatter_error_code"] = 1
         return _emit_final(ph, 1)

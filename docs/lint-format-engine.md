@@ -139,8 +139,10 @@ With a Bazel remote cache (REAPI v2), results are shared between machines.
 By default (`--remote-result-cache=auto`) the endpoint is the bazelrc's
 `--remote_cache` (else `--remote_executor`), with its
 `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
-metadata; a cache that needs `--credential_helper` is skipped, since only
-headers are sent. `--remote-result-cache=<uri>` names one directly and
+metadata. It skips a cache the result cache can't reach with headers alone:
+Bazel's HTTP cache (`http://`, `https://`), a `unix://` socket, and one that
+takes a `--credential_helper` for its host, Google credentials or TLS
+certificates. `--remote-result-cache=<uri>` names a gRPC endpoint directly and
 `--remote-result-cache=off` turns it off. Results are written unless the
 bazelrc says `--noremote_upload_local_results`, so read-only CI or developer
 machines just read.
@@ -163,5 +165,6 @@ A file missing locally is looked up in the manifest, then on its own (up to
 round trips), then the tool runs. Remote hits are added to the local log.
 
 The remote cache never fails a run. The first error other than a miss turns it
-off for the rest of the run with one warning, and a blob whose content doesn't
-match its digest is a miss.
+off for the rest of the run with one warning. An entry whose blob is gone or
+doesn't match its digest, or whose result doesn't have the shape the module
+records for that file, is a miss.

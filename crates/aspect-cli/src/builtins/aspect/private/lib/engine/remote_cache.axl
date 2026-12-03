@@ -15,8 +15,9 @@ JSON. Two kinds of entry exist:
 
 The remote cache is an optimisation, never a dependency. The first error
 other than NOT_FOUND turns it off for the rest of the run, with one warning,
-and every lookup after that misses. A blob whose content doesn't match its
-digest is a miss, so a corrupt or tampered entry is never used.
+and every lookup after that misses. An entry without a stdout blob, a blob
+that is gone, and one whose content doesn't match its digest are misses, so a
+corrupt or tampered entry is never used.
 """
 
 load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
@@ -57,6 +58,13 @@ def file_key(tool_key: str, path: str, oid: str):
 def manifest_key(tool_key: str, commit: str):
     """The synthetic action digest of a commit's manifest."""
     return digest_of("aspect-engine/manifest\0%s\0%s" % (tool_key, commit))
+
+def _upload_uuid(ctx: TaskContext) -> str:
+    """A version 4 UUID, which REAPI asks for in a ByteStream upload's
+    resource name."""
+    h = random_hex(ctx, 16)
+    variant = "89ab"[int(h[16], 16) & 3]
+    return "%s-%s-4%s-%s%s-%s" % (h[0:8], h[8:12], h[13:16], variant, h[17:20], h[20:32])
 
 def http_uri(uri: str) -> str:
     """`uri` (Bazel's `--remote_cache` spelling) as the gRPC client takes
@@ -111,6 +119,8 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
         return "%sblobs/%s/%d" % (prefix, digest.hash, digest.size_bytes)
 
     def _read_blob(digest) -> str | None:
+        if digest == None:
+            return None
         if digest.size_bytes == 0:
             return ""
         c = _clients()
@@ -121,19 +131,20 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
             if err:
                 _break("BatchReadBlobs", err)
                 return None
-            got = [r for r in resp.responses if r.digest.hash == digest.hash]
+            got = [r for r in resp.responses if r.digest and r.digest.hash == digest.hash]
             if not got or (got[0].status and got[0].status.code != 0):
                 return None
             data = str(got[0].data)
         else:
+            # A missing blob (an entry that outlived it) reads as NOT_FOUND.
             err, stream = catch(lambda: c.bs.Read(bytestream.ReadRequest(resource_name = _resource(digest))))
             if err:
-                _break("ByteStream.Read", err)
+                if not _is_not_found(err):
+                    _break("ByteStream.Read", err)
                 return None
             chunks = []
             err, _ = catch(lambda: [chunks.append(str(r.data)) for r in stream])
             if err:
-                # A missing blob reads as NOT_FOUND; anything else is a fault.
                 if not _is_not_found(err):
                     _break("ByteStream.Read", err)
                 return None
@@ -164,7 +175,7 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
             state["written"][digest.hash] = True
             return digest
         raw = bytes(data)
-        name = "%suploads/%s/blobs/%s/%d" % (instance_name + "/" if instance_name else "", random_hex(ctx, 16), digest.hash, digest.size_bytes)
+        name = "%suploads/%s/blobs/%s/%d" % (instance_name + "/" if instance_name else "", _upload_uuid(ctx), digest.hash, digest.size_bytes)
         requests = []
         for offset in range(0, len(raw), _BATCH_LIMIT):
             chunk = raw[offset:offset + _BATCH_LIMIT]
@@ -194,10 +205,13 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
             if not _is_not_found(err):
                 _break("GetActionResult", err)
             return None
-        if result.stdout_raw and _sha256(result.stdout_raw) == result.stdout_digest.hash:
+        digest = result.stdout_digest
+        if digest == None:
+            return None
+        if result.stdout_raw and _sha256(result.stdout_raw) == digest.hash:
             data = str(result.stdout_raw)
         else:
-            data = _read_blob(result.stdout_digest)
+            data = _read_blob(digest)
         if data == None:
             return None
         return json.try_decode(data, None)
@@ -237,16 +251,55 @@ def _headers(values: list) -> dict:
             out[name.lower()] = value
     return out
 
+# Flags that give Bazel credentials or TLS material the result cache's client
+# doesn't use: a cache that takes them would refuse it.
+_AUTH_FLAGS = ["--google_credentials", "--tls_certificate", "--tls_client_certificate"]
+
+def _host(uri: str) -> str:
+    """The host of `uri` (`[scheme://]host[:port][/path]`), lowercased."""
+    rest = uri.partition("://")[2] if "://" in uri else uri
+    return rest.split("/")[0].rpartition("@")[2].split(":")[0].lower()
+
+def _helper_covers(helper: str, host: str) -> bool:
+    """Whether the `--credential_helper` value `[<scope>=]<path>` applies to
+    `host`: it has no scope, its scope is `host`, or it is `*.<domain>` and
+    `host` is under that domain."""
+    scope, eq, _ = helper.partition("=")
+    if not eq:
+        return True
+    scope = scope.lower()
+    if scope.startswith("*."):
+        return host == scope[2:] or host.endswith(scope[1:])
+    return host == scope
+
+def _needs_credentials(rc, uri: str) -> bool:
+    """Whether the bazelrc gives Bazel credentials or TLS material for the
+    cache at `uri` that the result cache's client can't present. An empty
+    `--credential_helper` drops the helpers before it, as in Bazel."""
+    helpers = rc.flag_values("--credential_helper", command = "build")
+    for i in range(len(helpers) - 1, -1, -1):
+        if helpers[i] == "":
+            helpers = helpers[i + 1:]
+            break
+    host = _host(uri)
+    if [h for h in helpers if _helper_covers(h, host)]:
+        return True
+    if rc.bool_flag("--google_default_credentials", command = "build"):
+        return True
+    return bool([f for f in _AUTH_FLAGS if rc.flag_value(f, command = "build")])
+
 def _for_task(ctx: TaskContext):
     """The remote cache an `aspect lint` / `aspect format` run uses, or None.
 
     `--remote-result-cache=auto` (the default) takes the endpoint from the
     workspace bazelrc's `--remote_cache` (else `--remote_executor`), with its
     `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
-    metadata, and uploads unless `--noremote_upload_local_results`. A cache
-    that needs `--credential_helper` is skipped there, since only headers are
-    sent. Any other value is the endpoint itself; `off` turns it off. The
-    local result cache being off turns this off too."""
+    metadata, and uploads unless `--noremote_upload_local_results`. It skips
+    an endpoint the result cache can't speak to: Bazel's HTTP cache
+    (`http://`, `https://`), a `unix://` socket, and a cache that needs
+    credentials other than headers (`_needs_credentials`). Any other value is
+    the endpoint itself, a gRPC one whatever its scheme; `off` turns it off.
+    The local result cache being off turns this off too."""
     setting = ctx.args.remote_result_cache
     if ctx.args.result_cache == "off" or setting == "off":
         return None
@@ -261,8 +314,12 @@ def _for_task(ctx: TaskContext):
     if rc:
         if not uri:
             uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
-            if uri and rc.flag_value("--credential_helper", command = "build"):
-                debug(ctx.std, "remote result cache: %s needs --credential_helper, which the result cache doesn't use; skipping it" % uri)
+            scheme = uri.partition("://")[0].lower() if "://" in uri else "grpcs"
+            if uri and scheme not in ["grpc", "grpcs"]:
+                debug(ctx.std, "remote result cache: %s isn't a gRPC endpoint; skipping it" % uri)
+                return None
+            if uri and _needs_credentials(rc, uri):
+                debug(ctx.std, "remote result cache: %s takes credentials the result cache doesn't send (only headers are sent); skipping it" % uri)
                 return None
         headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
         instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
@@ -272,6 +329,8 @@ def _for_task(ctx: TaskContext):
     return _open(ctx, uri, instance_name = instance_name, headers = headers, upload = upload)
 
 testonly_headers = _headers
+testonly_helper_covers = _helper_covers
+testonly_upload_uuid = _upload_uuid
 
 remote_cache = namespace(
     digest_of = digest_of,

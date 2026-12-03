@@ -34,7 +34,7 @@ load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "bb_clientd_root", "bes_get", "local_output_path", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
 load("./private/lib/engine/remote_cache.axl", "remote_cache")
-load("./private/lib/engine/runner.axl", "runner")
+load("./private/lib/engine/runner.axl", "MISMATCH_HELP", "runner")
 load("./private/lib/environment.axl", "detail", "detect_ci", "error", "warn")
 load("./private/lib/fix_patch.axl", "apply_fix_patch", "fix_step_ready")
 load("./private/lib/git_files.axl", "git_files")
@@ -791,8 +791,6 @@ def _drain_pending_files(ctx, bb_root, pending, pending_meta, data, strategy_for
 
 _DEFAULT_RULES_LINT_FIX_FLAG = "@aspect_rules_lint//lint:fix"
 
-_MISMATCH_HELP = "A result cache mismatch means a recorded result differs from what the tool gives now for the same content, inputs and tool: the module breaks the per-file contract (its result depends on something it doesn't declare in `inputs`), or a cache entry is wrong."
-
 def _native_linters(ctx):
     """`linters` from config.axl, each checked to be an `engine.linter(...)`."""
     native = list(ctx.args.linters or [])
@@ -852,7 +850,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             failed = True
         mismatches.extend(["%s: %s" % (linter.name, p) for p in result.mismatches])
     if mismatches:
-        error(ctx.std, "--result-cache=verify: %s whose recorded findings differ from a fresh run:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
+        error(ctx.std, "--result-cache=verify: %s whose recorded findings differ from a fresh run:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), MISMATCH_HELP))
         failed = True
     return failed
 
