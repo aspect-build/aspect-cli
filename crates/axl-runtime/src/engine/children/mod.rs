@@ -71,6 +71,11 @@ pub const POST_KILL_GRACE: Duration = Duration::from_secs(1);
 /// How often a wait checks on its child.
 const POLL: Duration = Duration::from_millis(25);
 
+/// How often a group whose leader was reaped is checked for having emptied.
+/// Its id may be reused only once it has, which takes a whole pid wrap, far
+/// longer than this.
+const EMPTIED_POLL: Duration = Duration::from_millis(100);
+
 /// Which stop sequence a bound child gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -93,6 +98,10 @@ pub(crate) struct Stop {
     /// A `try_wait` (or a wait) returned the child's exit, which every later
     /// `try_wait` returns too.
     reported: AtomicBool,
+    /// The child was reaped and its group then read as empty: gone for good.
+    /// Its group id may belong to an unrelated group from then on, so a
+    /// later probe of it says nothing about this child.
+    emptied: AtomicBool,
 }
 
 impl Stop {
@@ -119,6 +128,14 @@ impl Stop {
     /// Still alive as far as we know: the whole group for a group leader.
     pub(crate) fn alive(&self) -> bool {
         !self.gone()
+    }
+
+    /// A group whose leader was reaped while its token was never cancelled.
+    /// What it left running (a browser or clipboard daemon a detached opener
+    /// started) is stopped through the token or not at all, never by the
+    /// backstop.
+    pub(crate) fn left_behind(&self) -> bool {
+        self.group.is_some() && self.exited() && !self.token.is_cancelled()
     }
 
     pub(crate) fn is_bazel(&self) -> bool {
@@ -151,10 +168,33 @@ impl Stop {
     /// waited on keeps the group present and the remaining rungs run,
     /// harmlessly; macOS refuses a signal to a group whose members are all
     /// zombies (EPERM), so it reads as gone.
+    ///
+    /// A group whose leader was reaped stays gone once it has read empty
+    /// ([`Stop::emptied`]): its id is then free for reuse.
     fn gone(&self) -> bool {
-        match self.group {
+        if self.emptied.load(Ordering::SeqCst) {
+            return true;
+        }
+        let gone = match self.group {
             Some(group) => !os::is_running(Target::Group(group)),
             None => self.exited() || os::has_exited(self.pid),
+        };
+        if gone && self.exited() {
+            self.emptied.store(true, Ordering::SeqCst);
+        }
+        gone
+    }
+
+    /// Resolves once a group whose leader was reaped has read empty, which
+    /// latches it gone; the check every [`EMPTIED_POLL`] bounds how stale a
+    /// later signal's view of the group can be. Never resolves for a child
+    /// outside a group, which its reap alone marks gone.
+    async fn emptied(&self) {
+        if self.group.is_none() {
+            return std::future::pending().await;
+        }
+        while !(self.exited() && self.gone()) {
+            tokio::time::sleep(EMPTIED_POLL).await;
         }
     }
 
@@ -294,9 +334,10 @@ impl Bound {
     }
 
     /// What a signal sent now may go to: [`Bound::target`] until the child
-    /// is reaped; after that only a process group it led or joined, while
-    /// members remain, since a pid is not reused while a group of that id
-    /// exists. `None` when nothing is left to signal.
+    /// is reaped; after that only a process group it led or joined, until
+    /// that group is first seen empty (a pid is not reused while a group of
+    /// that id exists, but may be after). `None` when nothing is left to
+    /// signal.
     pub fn live_target(&self) -> Option<Target> {
         let target = self.target();
         if !self.exited() {
@@ -326,10 +367,11 @@ impl Bound {
     }
 
     /// The child has been reaped. Its pid may be reused from here, so nothing
-    /// is sent to it alone again; a group it led is still stopped as a whole.
+    /// is sent to it alone again; a group it led is still stopped as a whole
+    /// until it has emptied.
     pub fn mark_exited(&self) {
         self.stop.exited.store(true, Ordering::SeqCst);
-        if self.stop.group.is_none() {
+        if self.stop.gone() {
             self.stop.signals.forget(&self.stop);
         }
     }
@@ -355,16 +397,21 @@ pub fn bind(
         exited: AtomicBool::new(false),
         finished: AtomicBool::new(false),
         reported: AtomicBool::new(false),
+        emptied: AtomicBool::new(false),
     });
     signals.track(stop.clone());
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let waiting = stop.clone();
         // The binding stays tracked after its sequence: a bazel client the
         // ladder left running on CI, or anything that ignored the kill, must
-        // still be found by the backstop. Only a reap lets go of it.
+        // still be found by the backstop. Only its being gone lets go of it:
+        // a reap, or for a group the reaped leader's group emptying, which
+        // this task watches for until the token is cancelled.
         handle.spawn(async move {
-            waiting.token.cancelled().await;
-            waiting.run().await;
+            tokio::select! {
+                _ = waiting.token.cancelled() => waiting.run().await,
+                _ = waiting.emptied() => {}
+            }
             if waiting.gone() {
                 waiting.signals.forget(&waiting);
             }
@@ -392,7 +439,12 @@ pub fn spawn(
         cmd.process_group(group);
     }
     let child = cmd.spawn()?;
-    let group = group.map(|g| if g == 0 { child.id() as i32 } else { g });
+    // Windows has no process groups to join: the child is stopped alone.
+    let group = if cfg!(unix) {
+        group.map(|g| if g == 0 { child.id() as i32 } else { g })
+    } else {
+        None
+    };
     let bound = bind(signals, parent, child.id(), group, kind);
     Ok((child, bound))
 }
@@ -710,22 +762,33 @@ pub(crate) mod tests {
 
     /// Whether `pid` is a live process. A zombie is not: the job outlives its
     /// shell, so once killed it waits for launchd or init to reap it, and
-    /// `kill(pid, 0)` finds it until then.
+    /// `kill(pid, 0)` finds it until then. `ps` only rules a process out by
+    /// naming it a zombie; its silence leaves `kill(pid, 0)`'s answer.
     fn live(pid: u32) -> bool {
+        if !os::is_running(Target::Pid(pid)) {
+            return false;
+        }
         let out = Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .stderr(Stdio::null())
             .output()
             .unwrap();
-        let stat = String::from_utf8_lossy(&out.stdout);
-        let stat = stat.trim();
-        !stat.is_empty() && !stat.starts_with('Z')
+        !String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
     }
 
-    /// The job, if it is still live, is killed so a failing test leaves
-    /// nothing behind; then the assertion.
+    /// The job is gone, or within half a second: on macOS a group can read
+    /// as gone while a member is still exiting, so a wait on it can end while
+    /// `kill(pid, 0)` still finds the job, until its exit completes a moment
+    /// later. A job the stop has not reached yet is still live by then: its
+    /// SIGTERM comes 1.5 seconds after the cancel. One still live is killed
+    /// so a failing test leaves nothing behind.
     fn assert_job_gone(job: u32, message: &str) {
-        let alive = live(job);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut alive = live(job);
+        while alive && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            alive = live(job);
+        }
         if alive {
             os::kill(Target::Pid(job));
         }
@@ -743,6 +806,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
             let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
+            assert!(live(job), "the job runs before the cancel");
             token.cancel();
             wait(&cell, &bound, Some(Duration::from_secs(10)))
                 .unwrap()
@@ -759,6 +823,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let token = CancellationToken::new();
             let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "wait");
+            assert!(live(job), "the job runs before the cancel");
             token.cancel();
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut status = None;
@@ -831,6 +896,43 @@ pub(crate) mod tests {
             }
             assert_job_gone(job, "the kill reached the job");
             assert_eq!(bound.live_target(), None);
+            assert!(bound.stop.emptied.load(Ordering::SeqCst), "gone for good");
+            // The tracker and the runtime task let go of it once emptied.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&bound.stop) > 1 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(Arc::strong_count(&bound.stop), 1);
+        });
+    }
+
+    /// A group whose leader was reaped on a token nothing cancelled (a
+    /// detached opener) keeps what it left running: the backstop does not
+    /// kill it, nor does it hold the run's exit.
+    #[test]
+    fn the_backstop_spares_what_a_reaped_leader_left_on_an_uncancelled_token() {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let token = CancellationToken::new();
+            let (cell, bound, job) = spawn_shell_with_job(&signals, &token, dir.path(), "exit 0");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while try_wait(cell.borrow_mut().as_mut().unwrap(), &bound)
+                .unwrap()
+                .is_none()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(bound.exited());
+            let killed = signals.kill_all(false);
+            let spared = live(job);
+            let live_children = signals.has_live_children();
+            if spared {
+                os::kill(Target::Pid(job));
+            }
+            assert_eq!(killed, 0);
+            assert!(spared, "the job outlives the backstop");
+            assert!(!live_children);
         });
     }
 

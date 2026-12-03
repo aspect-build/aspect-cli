@@ -1046,7 +1046,7 @@ impl crate::engine::r#async::future::FutureAlloc for Child {
 impl Child {
     /// The child's pid, or the group it leads, for a signal sent now. Once
     /// the child was reaped its pid may be someone else's, so a signal then
-    /// goes only to a group it led that still has members (see
+    /// goes only to a group it led or joined that still has members (see
     /// [`Bound::live_target`]), and otherwise nowhere.
     fn target(&self) -> anyhow::Result<Option<Target>> {
         if self.inner.borrow().is_none() {
@@ -1158,8 +1158,8 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// Send the child an interrupt now, what Ctrl+C at a terminal delivers
     /// (SIGINT; a console break on Windows), to its whole process group when
     /// it leads one. One signal, no escalation; `wait()` to see the result.
-    /// Once the child has exited it is a no-op, unless the child led a
-    /// process group that still has members: they get the signal.
+    /// Once the child has exited it is a no-op, unless the child led or
+    /// joined a process group that still has members: they get the signal.
     fn interrupt<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
         if let Some(target) = child.target()? {
@@ -1171,8 +1171,8 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// Ask the child to exit now (SIGTERM; a console break on Windows), to
     /// its whole process group when it leads one. One signal, no escalation;
     /// `wait()` to see the result. Once the child has exited it is a no-op,
-    /// unless the child led a process group that still has members: they get
-    /// the signal.
+    /// unless the child led or joined a process group that still has
+    /// members: they get the signal.
     fn terminate<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
         if let Some(target) = child.target()? {
@@ -1183,8 +1183,8 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
 
     /// Forces the child process to exit (SIGKILL), and with it every process
     /// in its process group when it leads one. Once the child has exited it
-    /// is a no-op, unless the child led a process group that still has
-    /// members: they are killed. A cancelled child that `try_wait()` still
+    /// is a no-op, unless the child led or joined a process group that still
+    /// has members: they are killed. A cancelled child that `try_wait()` still
     /// reports running may be such a group, its leader gone and its members
     /// not yet stopped.
     fn kill<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {

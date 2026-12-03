@@ -41,6 +41,10 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     """
     state = {
         "child": None,
+        # A child that exited on its own: what it left in its process group
+        # keeps running, as under ibazel, until the next restart or the
+        # watch's end stops it.
+        "exited_child": None,
         "pending": [],
         "pending_started_at": None,
         "protocol": None,
@@ -69,10 +73,11 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     def stop():
         close_protocol("watch process stopped")
         close_pending()
-        child = state["child"]
-        if child != None:
-            _stop_child(child)
-            state["child"] = None
+        for key in ["child", "exited_child"]:
+            child = state[key]
+            if child != None:
+                _stop_child(child)
+                state[key] = None
 
     def restart_without_protocol(description):
         state["protocol_disabled"] = True
@@ -139,7 +144,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         if status != None:
             close_protocol("watch process exited")
             close_pending()
-            _stop_child(child)
+            state["exited_child"] = child
             state["child"] = None
             return status
         poll_candidates()

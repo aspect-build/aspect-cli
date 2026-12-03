@@ -226,7 +226,11 @@ def _test_child_exit_closes_pending_listener(ctx):
 
     _eq("child exit returned", status.code, 0)
     _eq("pending listener closed", candidate.state["close_count"], 1)
-    _eq("pending child process group stopped", spawner.children[0].state["kill_count"], 1)
+    _eq("exited child's group left running", spawner.children[0].state["kill_count"], 0)
+
+    supervisor.restart()
+
+    _eq("restart stops the exited child's group", spawner.children[0].state["kill_count"], 1)
     _eq("exited child reaped", spawner.children[0].state["wait_count"], 1)
 
 def _test_cancelled_run_closes_protocol_and_stops_child(ctx):
@@ -252,7 +256,7 @@ def _test_child_exit_closes_active_protocol(ctx):
     _eq("active child exit returned", status.code, 7)
     _eq("active protocol notified", candidate.state["exit_descriptions"], ["watch process exited"])
     _eq("active protocol closed", candidate.state["close_count"], 1)
-    _eq("active child process group stopped", spawner.children[0].state["kill_count"], 1)
+    _eq("exited child's group left running", spawner.children[0].state["kill_count"], 0)
 
 def _test_negotiation_failure_disables_protocol(ctx):
     candidate = _candidate([(True, "bad negotiation")])
@@ -435,10 +439,22 @@ def _wait_for_file(ctx, path):
 def _running(ctx, pid):
     """Whether `pid` is a live process. A zombie is not: a job outlives its
     shell, so once killed it waits for launchd or init to reap it, and
-    `kill -0` finds it until then."""
+    `kill -0` finds it until then. `ps` only rules a process out by naming
+    it a zombie; its silence leaves `kill -0`'s answer."""
+    if ctx.std.process.command("kill").args(["-0", pid]).stderr("null").spawn().wait().code != 0:
+        return False
     out = ctx.std.process.command("ps").args(["-o", "stat=", "-p", pid]).stdout("piped").stderr("null").spawn().wait_with_output()
-    stat = out.stdout.strip()
-    return stat != "" and not stat.startswith("Z")
+    return not out.stdout.strip().startswith("Z")
+
+def _gone(ctx, pid):
+    """Whether `pid` is gone, or goes within half a second: on macOS a group
+    can read as gone while a member is still exiting, so a wait on it can
+    end a moment before that exit completes."""
+    for _ in range(25):
+        if not _running(ctx, pid):
+            return True
+        sleep(20)
+    return False
 
 def _test_watched_command_leads_its_own_group_on_dev_null(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
@@ -464,6 +480,43 @@ def _test_restart_with_idle_hooks_waits_for_the_old_group(ctx):
     ctx.hooks.idle(lambda _task_ctx: None)
     _restart_waits_for_the_old_group(ctx)
 
+def _test_an_exited_childs_group_runs_until_the_restart_or_the_end(ctx):
+    """A target that starts a server with `&` and exits keeps the server, as
+    under ibazel, until the next restart stops it, and the watch's end
+    stops the next one's."""
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory))
+    spawned = []
+
+    def spawn(_environment, stdin):
+        pid_file = "%s/job-%d" % (directory, len(spawned))
+        spawned.append(pid_file)
+        command = ctx.std.process.command("sh").args(["-c", "sleep 600 & echo $! > \"$1\"; exit 0", "sh", pid_file])
+        return watch_supervisor.watched_command(command, stdin).spawn()
+
+    def exits(supervisor):
+        for _ in range(500):
+            status = supervisor.poll()
+            if status != None:
+                return status
+            sleep(20)
+        fail("the watched child never exited")
+
+    supervisor = watch_supervisor.new(ctx, spawn)
+    supervisor.restart()
+    first_job = _wait_for_file(ctx, spawned[0])
+    _eq("first child exits", exits(supervisor).code, 0)
+    _eq("first job outlives its child", _running(ctx, first_job), True)
+    supervisor.restart()
+    _eq("first job gone after the restart", _gone(ctx, first_job), True)
+
+    second_job = _wait_for_file(ctx, spawned[1])
+    _eq("second child exits", exits(supervisor).code, 0)
+    _eq("second job outlives its child", _running(ctx, second_job), True)
+    ws = struct(cancellation = struct(cancelled = True), try_pop = lambda: None)
+    supervisor.run(ws, lambda batch: fail("no batch expected"))
+    _eq("second job gone at the watch's end", _gone(ctx, second_job), True)
+
 def _restart_waits_for_the_old_group(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory))
@@ -479,7 +532,7 @@ def _restart_waits_for_the_old_group(ctx):
     supervisor.restart()
     first_job = _wait_for_file(ctx, spawned[0])
     supervisor.restart()
-    _eq("first job gone before the restart", _running(ctx, first_job), False)
+    _eq("first job gone before the restart", _gone(ctx, first_job), True)
     _eq("restarted", len(spawned), 2)
     second_job = _wait_for_file(ctx, spawned[1])
     _eq("second job running", _running(ctx, second_job), True)
@@ -509,6 +562,7 @@ _UNIT_TESTS = [
     _test_success_after_failed_spawn_starts_child,
     _test_watched_command_leads_its_own_group_on_dev_null,
     _test_restart_waits_for_the_old_group,
+    _test_an_exited_childs_group_runs_until_the_restart_or_the_end,
     _test_restart_with_idle_hooks_waits_for_the_old_group,
 ]
 
