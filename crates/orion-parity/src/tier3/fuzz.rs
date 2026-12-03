@@ -438,8 +438,20 @@ impl Session<'_> {
             !self.minimise_until.is_some_and(|u| Instant::now() >= u)
                 && self.evaluate(t, c).is_ok_and(|o| shows(&o))
         });
-        let Ok(last) = self.evaluate(t, &m.changes) else {
-            return;
+        let last = match self.evaluate(t, &m.changes) {
+            Ok(last) if !last.mismatches.is_empty() => last,
+            other => {
+                let why = match other {
+                    Ok(_) => "the minimised input shows no difference: an engine's output varies"
+                        .to_string(),
+                    Err(e) => format!("{e:#}"),
+                };
+                let mut r = self.report.lock().expect("report");
+                if r.error_samples.len() < 20 {
+                    r.error_samples.push(format!("{replay}: {why}"));
+                }
+                return;
+            }
         };
         let (from, to) = input_files(&t.src, &m.changes);
         let finding = Finding {

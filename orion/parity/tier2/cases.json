@@ -4739,6 +4739,16 @@
           "expected": "baselines/openconfig-gnoi/fuzz/s7103-2360.patch",
           "signature": "gazelle-v2: attr-differs go_proto_library deps <- edit-imports:add:proto",
           "origin": "orion-parity fuzz --seed 7103 --repo openconfig-gnoi --step 2360"
+        },
+        {
+          "id": "openconfig-gnoi/fuzz/s7106-1212",
+          "mutation": "fuzz",
+          "path": "s7106-1212",
+          "input": "38876d5244018dc8",
+          "expected": "checked-in",
+          "signature": "gazelle-v2: load-differs @io_bazel_rules_go//go:def.bzl; rule-extra go_binary <- hand-rule:go_binary",
+          "origin": "orion-parity fuzz --seed 7106 --repo openconfig-gnoi --step 1212",
+          "note": "open: a go_binary() call with no name appended to a BUILD file: the reference deletes it, as an empty rule of a generated kind; Orion keeps it, prints it as go_binary() and adds its load. Not yet traced to Gazelle's merge code"
         }
       ]
     },

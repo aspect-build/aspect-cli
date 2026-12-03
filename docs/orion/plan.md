@@ -1438,7 +1438,8 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
 - **Accepted differences.** A recorded case whose difference is deliberate (Orion is
   right and the reference is buggy, or this plan documents the difference) carries
   `accepted` with the reason; `tier2 run` skips it, as tier 1 leaves out a retired
-  case. An open finding stays a failing case, optionally with a `note`.
+  case. An open finding stays a failing case, with a `note` on what is known of its
+  cause.
 - **Nightly.** `orion/fuzz.sh` runs a time-boxed session (`ORION_FUZZ_TIME`, 30
   minutes by default) on the repositories that are not held out, seeded with the
   UTC date so each night explores new steps, last in `orion/nightly.sh`. It exits 1
