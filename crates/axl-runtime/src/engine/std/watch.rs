@@ -161,7 +161,9 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(watch.inner.borrow_mut().notice()))
     }
 
-    /// Discard every pending change accumulated so far.
+    /// Discard every pending change accumulated so far. On macOS it waits
+    /// for FSEvents to deliver everything before it, up to about 3 s (about
+    /// 6 s when it remakes its sentinel directory).
     fn drain<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         watch.inner.borrow_mut().drain();
@@ -270,6 +272,9 @@ load("@std//time.axl", "sleep_iter")
 
 def _impl(ctx):
     w = ctx.std.fs.watch("{root}", ignore = ["{root}/skip"], debounce_ms = 50)
+    notice = w.notice()
+    if notice != None and type(notice) != "string":
+        fail("notice must be None or a string, not %s" % type(notice))
     for i in sleep_iter(20):
         if i > 600:
             fail("no batch within deadline")

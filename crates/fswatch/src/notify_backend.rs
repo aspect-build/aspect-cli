@@ -52,10 +52,14 @@ fn subscribe_with(
     if fsevents {
         match Sentinel::new_in(sentinel_base) {
             Ok(s) => sentinel = Some(s),
-            Err(e) => notice = Some(unconfirmed(&format!("no sentinel directory ({e})"))),
+            Err(e) => {
+                notice = Some(unconfirmed(&format!(
+                    "cannot make a sentinel directory: {e}"
+                )))
+            }
         }
     }
-    let watcher = create_watcher(
+    let mut watcher = create_watcher(
         &config,
         &pending,
         &error,
@@ -63,6 +67,14 @@ fn subscribe_with(
         fsevents,
         sentinel.as_ref(),
     )?;
+    if let Some(s) = &sentinel
+        && let Err(e) = watcher.watch(&s.dir(), RecursiveMode::NonRecursive)
+    {
+        notice = Some(unconfirmed(&format!(
+            "cannot watch the sentinel directory: {e}"
+        )));
+        sentinel = None;
+    }
     if let Some(s) = &mut sentinel {
         // What arrives before the probe predates the subscription, such as
         // FSEvents replaying the creation of a just-made root.
@@ -73,7 +85,7 @@ fn subscribe_with(
                     "no probe came back within {PROBE_TIMEOUT:?}"
                 )))
             }
-            Err(e) => notice = Some(unconfirmed(&format!("cannot write a probe ({e})"))),
+            Err(e) => notice = Some(unconfirmed(&format!("cannot write a probe: {e}"))),
         }
     }
     Ok(Box::new(NotifySubscription {
@@ -91,7 +103,7 @@ fn subscribe_with(
 /// The notice of a watch that could not confirm it is live, for `why`.
 fn unconfirmed(why: &str) -> String {
     format!(
-        "the file watcher has not confirmed it is running ({why}): a change made in the next moments may be reported late or missed"
+        "the file watcher has not confirmed it is running, so a change made in the next moments may be reported late or missed. {why}"
     )
 }
 
@@ -105,10 +117,13 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// change before it.
 ///
 /// It lives in `aspect-fswatch-<uid>` under the temporary directory, a
-/// directory only its user may enter (mode 0700, checked on every use), as
-/// `<pid>-<n>`, made with a plain `create_dir`, so no one else can plant an
-/// entry in the way or make removal follow one. Removed on drop; making one
-/// removes those of processes that are gone.
+/// directory made with mode 0700 and checked, when a sentinel is made, to be
+/// a real directory of this user with no group or other permission bits, as
+/// `<pid>-<n>`, a name the process never uses twice, made with a plain
+/// `create_dir`, so no one else can plant an entry in the way. Removed on
+/// drop; making one removes those of processes that are gone. Removal
+/// ([`remove_sentinel_dir`]) unlinks only probe files and then the empty
+/// directory, so even a path redirected after the check loses nothing else.
 struct Sentinel {
     /// The per-user directory, as FSEvents reports it (`/var` is
     /// `/private/var`).
@@ -125,23 +140,41 @@ struct ProbeState {
     /// The sentinel directory now; events under the per-user directory
     /// elsewhere are dropped.
     dir: PathBuf,
-    /// The highest probe number seen.
-    seen: usize,
-    /// When not 0, the probe number at which to clear pending changes.
+    /// When not 0, the number of the probe whose arrival clears pending
+    /// changes; only that exact probe does, as a late probe of an earlier
+    /// round trip says nothing about this one.
     clear_at: usize,
+    /// The number of the last probe that arrived while it was `clear_at`.
+    reached: usize,
+}
+
+impl ProbeState {
+    /// What the event callback does with `path` under the per-user
+    /// directory: when it is the awaited probe of the current directory,
+    /// clears `pending` and records it as reached.
+    fn on_probe(&mut self, path: &Path, pending: &Mutex<Pending>) {
+        if self.clear_at == 0 || path.parent() != Some(self.dir.as_path()) {
+            return;
+        }
+        if probe_number(path) == self.clear_at {
+            pending.lock().unwrap().clear();
+            self.reached = self.clear_at;
+            self.clear_at = 0;
+        }
+    }
 }
 
 impl Sentinel {
     fn new_in(base: &Path) -> io::Result<Sentinel> {
-        let parent = private_dir(base)?;
+        let parent = per_user_dir(base)?;
         sweep(&parent);
         let dir = make_sentinel_dir(&parent)?;
         Ok(Sentinel {
             parent,
             state: Arc::new(Mutex::new(ProbeState {
                 dir,
-                seen: 0,
                 clear_at: 0,
+                reached: 0,
             })),
             last: 0,
         })
@@ -154,18 +187,18 @@ impl Sentinel {
     /// Replaces a sentinel directory that is gone with a new one, which the
     /// caller adds to the stream.
     fn renew(&mut self) -> io::Result<PathBuf> {
-        let dir = make_sentinel_dir(&private_dir(self.parent.parent().unwrap_or(&self.parent))?)?;
+        let dir = make_sentinel_dir(&per_user_dir(self.parent.parent().unwrap_or(&self.parent))?)?;
         self.state.lock().unwrap().dir = dir.clone();
         Ok(dir)
     }
 
     /// Writes probe `probe-<n>`, a number no probe had, and waits up to
-    /// [`PROBE_TIMEOUT`] for the stream to report it or a later one, writing
+    /// [`PROBE_TIMEOUT`] for the stream to report that exact probe, writing
     /// it again every 200 ms in case an event is lost. The event callback
     /// clears `pending` when the probe arrives, so every change made before
-    /// the call is discarded and none after it. Returns whether the probe
-    /// came back; when it did not, `pending` is cleared now instead. Fails
-    /// when the probe cannot be written.
+    /// the call is discarded and none made after it returns. Returns whether
+    /// the probe came back; when it did not, `pending` is cleared now
+    /// instead. Fails when the probe cannot be written.
     fn round_trip(&mut self, pending: &Mutex<Pending>) -> io::Result<bool> {
         self.last += 1;
         let n = self.last;
@@ -178,7 +211,7 @@ impl Sentinel {
         let mut written: Option<Instant> = None;
         let mut result = Ok(false);
         while start.elapsed() <= PROBE_TIMEOUT {
-            if self.state.lock().unwrap().seen >= n {
+            if self.state.lock().unwrap().reached == n {
                 result = Ok(true);
                 break;
             }
@@ -202,18 +235,37 @@ impl Sentinel {
 
 impl Drop for Sentinel {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(self.dir());
+        remove_sentinel_dir(&self.dir());
     }
 }
 
-/// The per-user directory `aspect-fswatch-<uid>` under `base`, made if need
-/// be, as FSEvents spells it. Fails unless it is a real directory (not a
-/// symbolic link) owned by this user that no one else may enter.
-fn private_dir(base: &Path) -> io::Result<PathBuf> {
+/// Removes the sentinel directory `dir`: unlinks the probe files in it, then
+/// the directory itself only if that leaves it empty. Nothing is followed,
+/// and nothing but probe files and an empty directory can go.
+fn remove_sentinel_dir(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if probe_number(&path) != 0 && entry.file_type().is_ok_and(|t| !t.is_dir()) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// The per-user directory `aspect-fswatch-<uid>` under `base`, made with
+/// mode 0700 if need be, as FSEvents spells it. Fails unless it is a real
+/// directory (not a symbolic link) owned by this user with no group or other
+/// permission bits.
+fn per_user_dir(base: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
-    let dir = base.canonicalize()?.join(format!("aspect-fswatch-{uid}"));
+    let dir = base
+        .canonicalize()
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", base.display())))?
+        .join(format!("aspect-fswatch-{uid}"));
     match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -229,10 +281,14 @@ fn private_dir(base: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// A new sentinel directory `<pid>-<n>` in the private directory `parent`.
+/// A new sentinel directory `<pid>-<n>` in the per-user directory `parent`,
+/// with an `n` this process has not used before: a sentinel dropped earlier
+/// in the process may still get late events, which must not reach a new one.
 fn make_sentinel_dir(parent: &Path) -> io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let pid = std::process::id();
-    for n in 0..1000 {
+    for _ in 0..1000 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = parent.join(format!("{pid}-{n}"));
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
@@ -246,9 +302,9 @@ fn make_sentinel_dir(parent: &Path) -> io::Result<PathBuf> {
     )))
 }
 
-/// Removes the sentinel directories in the private directory `parent` of
-/// processes that are gone, left by a process that was killed. Only real
-/// directories are removed; nothing is followed.
+/// Removes the sentinel directories in the per-user directory `parent` of
+/// processes that are gone, left by a process that was killed, with
+/// [`remove_sentinel_dir`].
 fn sweep(parent: &Path) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
@@ -267,7 +323,7 @@ fn sweep(parent: &Path) {
             continue;
         }
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            remove_sentinel_dir(&entry.path());
         }
     }
 }
@@ -292,9 +348,10 @@ fn probe_number(path: &Path) -> usize {
 }
 
 /// A watcher over `config.root` feeding `pending`: with `fsevents`, one
-/// recursive stream over the root and, when there is one, the sentinel's
+/// recursive stream over the root, to which the caller adds the sentinel's
 /// directory (see the module docs); without, the per-directory watches of
-/// [`watch_root`].
+/// [`watch_root`]. The callback hands events under the sentinel's per-user
+/// directory to it and no one else.
 fn create_watcher(
     config: &WatchConfig,
     pending: &Arc<Mutex<Pending>>,
@@ -322,15 +379,7 @@ fn create_watcher(
                 let (_, state) = probes.as_ref().expect("matched above");
                 let mut st = state.lock().unwrap();
                 for p in &event.paths {
-                    if p.parent() != Some(st.dir.as_path()) {
-                        continue;
-                    }
-                    let n = probe_number(p);
-                    st.seen = st.seen.max(n);
-                    if st.clear_at != 0 && n >= st.clear_at {
-                        st.clear_at = 0;
-                        sink.lock().unwrap().clear();
-                    }
+                    st.on_probe(p, &sink);
                 }
             }
             Ok(mut event) => {
@@ -380,11 +429,6 @@ fn create_watcher(
         watcher
             .watch(&config.root, RecursiveMode::Recursive)
             .map_err(|e| WatchError::Backend(e.to_string()))?;
-        if let Some(s) = sentinel {
-            watcher
-                .watch(&s.dir(), RecursiveMode::NonRecursive)
-                .map_err(|e| WatchError::Backend(e.to_string()))?;
-        }
     } else {
         watch_root(&mut watcher, &config.root, &config.ignore_prefixes)?;
     }
@@ -473,7 +517,7 @@ fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
 /// FSEvents coalesces flags per path (a created-then-removed file can surface
 /// as `Created`), so event kinds alone are untrustworthy. Settle each change
 /// against what is actually on disk. Only a definitive NotFound downgrades to
-/// Removed — a permission or transient I/O error keeps the reported kind.
+/// Removed; a permission or transient I/O error keeps the reported kind.
 fn reconcile(mut batch: ChangeBatch) -> ChangeBatch {
     for change in &mut batch.changes {
         change.kind = match std::fs::symlink_metadata(&change.path) {
@@ -727,5 +771,130 @@ mod tests {
         assert!(take(
             Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
         ));
+    }
+
+    /// A sentinel name is never used twice in a process: a dropped
+    /// sentinel's late probes must not reach a new one.
+    #[test]
+    fn sentinel_names_are_not_reused_in_a_process() {
+        let base = tempfile::tempdir().unwrap();
+        let a = Sentinel::new_in(base.path()).unwrap();
+        let a_dir = a.dir();
+        drop(a);
+        let b = Sentinel::new_in(base.path()).unwrap();
+        assert_ne!(b.dir(), a_dir);
+    }
+
+    /// Only the awaited probe of the current directory clears: a late probe
+    /// with a higher number, or one of an earlier sentinel directory, does
+    /// not end a round trip, and leaves pending changes alone.
+    #[test]
+    fn only_the_awaited_probe_clears() {
+        let pending = Mutex::new(Pending::default());
+        let change = || {
+            pending
+                .lock()
+                .unwrap()
+                .record(PathBuf::from("/r/out"), ChangeKind::Modified)
+        };
+        let kept = || {
+            pending
+                .lock()
+                .unwrap()
+                .try_take(Duration::ZERO, Duration::ZERO)
+                .is_some()
+        };
+        let mut st = ProbeState {
+            dir: PathBuf::from("/s/1-7"),
+            clear_at: 2,
+            reached: 0,
+        };
+        change();
+        st.on_probe(Path::new("/s/1-7/probe-5"), &pending);
+        st.on_probe(Path::new("/s/1-6/probe-2"), &pending);
+        assert_eq!((st.clear_at, st.reached), (2, 0));
+        assert!(kept(), "a stale probe cleared");
+        change();
+        st.on_probe(Path::new("/s/1-7/probe-2"), &pending);
+        assert_eq!((st.clear_at, st.reached), (0, 2));
+        assert!(!kept(), "the awaited probe did not clear");
+        change();
+        st.on_probe(Path::new("/s/1-7/probe-2"), &pending);
+        assert!(kept(), "a probe arriving again cleared");
+    }
+
+    /// A round trip whose probe never comes back (no stream watches the
+    /// sentinel here) gives up after the timeout and clears then, even with
+    /// a later probe number already reached.
+    #[test]
+    fn a_round_trip_without_its_probe_times_out_and_clears() {
+        let base = tempfile::tempdir().unwrap();
+        let mut s = Sentinel::new_in(base.path()).unwrap();
+        s.state.lock().unwrap().reached = 5;
+        let pending = Mutex::new(Pending::default());
+        pending
+            .lock()
+            .unwrap()
+            .record(PathBuf::from("/r/out"), ChangeKind::Modified);
+        assert!(!s.round_trip(&pending).unwrap());
+        let left = pending
+            .lock()
+            .unwrap()
+            .try_take(Duration::ZERO, Duration::ZERO);
+        assert!(left.is_none(), "{left:?}");
+    }
+
+    /// A symbolic link at the per-user path whose own mode is 0700 is still
+    /// refused: it is not a directory. (Only macOS sets a link's own mode.)
+    /// The owner check needs a second user, so no test covers it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_planted_symlink_with_a_private_mode_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let base = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let link = base.path().join(format!("aspect-fswatch-{uid}"));
+        std::os::unix::fs::symlink(victim.path(), &link).unwrap();
+        let c = std::ffi::CString::new(link.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path.
+        let changed =
+            unsafe { libc::fchmodat(libc::AT_FDCWD, c.as_ptr(), 0o700, libc::AT_SYMLINK_NOFOLLOW) };
+        assert_eq!(changed, 0, "{}", io::Error::last_os_error());
+        assert_eq!(fs_mode(&link) & 0o777, 0o700);
+        let err = Sentinel::new_in(base.path()).err().expect("refused");
+        assert!(err.to_string().contains("not a directory"), "{err}");
+        assert_eq!(std::fs::read_dir(victim.path()).unwrap().count(), 0);
+    }
+
+    /// The sweep leaves the sentinel of a process that is alive, even one it
+    /// may not signal (pid 1).
+    #[test]
+    fn the_sweep_keeps_sentinels_of_live_processes() {
+        let base = tempfile::tempdir().unwrap();
+        let s = Sentinel::new_in(base.path()).unwrap();
+        let live = s.parent.join("1-0");
+        std::fs::create_dir(&live).unwrap();
+        let _again = Sentinel::new_in(base.path()).unwrap();
+        assert!(live.is_dir());
+    }
+
+    /// Removing a sentinel directory unlinks probe files and nothing else,
+    /// and leaves a directory that is not empty then.
+    #[test]
+    fn removing_a_sentinel_takes_only_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("1-0");
+        std::fs::create_dir(&s).unwrap();
+        std::fs::write(s.join("probe-3"), "").unwrap();
+        std::fs::write(s.join("other.txt"), "x").unwrap();
+        remove_sentinel_dir(&s);
+        assert!(!s.join("probe-3").exists());
+        assert!(s.join("other.txt").is_file());
+        std::fs::remove_file(s.join("other.txt")).unwrap();
+        std::fs::write(s.join("probe-4"), "").unwrap();
+        remove_sentinel_dir(&s);
+        assert!(!s.exists());
     }
 }

@@ -1078,12 +1078,19 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     /// `fs.watch.RemovedEvent`, each carrying `path` relative to `root`.
     /// Discriminate them with `isinstance(event,
     /// std.fs.watch.CreatedEvent)`, etc. Events under any of the `ignore` path
-    /// prefixes (absolute) are dropped — pass the bazel convenience-symlink
+    /// prefixes (absolute) are dropped; pass the bazel convenience-symlink
     /// paths (bazel-bin, bazel-out, …) there. Use `drain()` to discard pending
     /// changes caused by our own writes.
     ///
     /// The backend is chosen automatically: watchman when `root` contains a
     /// `.watchmanconfig` file, otherwise an in-process OS watcher.
+    ///
+    /// Every change made after `watch` returns is reported. On macOS that
+    /// takes a round trip through FSEvents, so `watch` and `drain()` can each
+    /// block up to about 3 s (about 6 s for a `drain()` that remakes its
+    /// sentinel directory); when it does not complete, the watch goes on
+    /// unconfirmed and `notice()` returns a message for the user once, None
+    /// otherwise.
     fn watch<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] root: String,
