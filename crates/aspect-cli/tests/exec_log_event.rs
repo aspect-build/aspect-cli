@@ -490,12 +490,20 @@ fn the_run_watch_task_dispatches_every_entry() {
 
 #[test]
 fn the_lint_task_dispatches_every_entry() {
-    assert_site("lint", &["lint", "//..."], None, false, "lint");
+    // No change set here (no git base), and hold-the-line fails without one.
+    assert_site(
+        "lint",
+        &["lint", "--strategy=hard", "//..."],
+        None,
+        false,
+        "lint",
+    );
 }
 
 #[test]
 fn the_format_task_dispatches_every_entry() {
-    assert_site("format", &["format"], None, false, "build");
+    // No change set here (no git base), and `--scope=changed` fails without one.
+    assert_site("format", &["format", "--scope=all"], None, false, "build");
 }
 
 #[test]
