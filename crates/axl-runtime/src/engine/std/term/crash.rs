@@ -195,16 +195,18 @@ const CRASH_WRITE_WAIT: Duration = Duration::from_millis(250);
 
 /// Write `bytes` to `fd` if it is ready for a write within
 /// [`CRASH_WRITE_WAIT`], else not at all; nothing to a descriptor that is
-/// not one (-1). Ready means only that some bytes fit, so the write can
-/// still wait for the rest. Async-signal-safe: [`writable`]'s `select` (the
-/// one macOS supports on terminals, where `poll` does not), the clock, and
-/// `write`.
+/// not one (-1), and no wait for nothing to write. Ready means only that
+/// some bytes fit, so the write can still wait for the rest; a descriptor
+/// `select` cannot watch (at or past `FD_SETSIZE`) is written to anyway,
+/// and can block. Async-signal-safe: [`writable`]'s `select` (the one macOS
+/// supports on terminals, where `poll` does not), the clock and the errno
+/// read, and `write`.
 ///
 /// # Safety
 ///
 /// `fd` is an open descriptor, or negative.
-unsafe fn write_when_ready(fd: RawFd, bytes: &[u8]) {
-    if fd >= 0 && writable(fd, CRASH_WRITE_WAIT) {
+unsafe fn write_if_ready(fd: RawFd, bytes: &[u8]) {
+    if !bytes.is_empty() && fd >= 0 && writable(fd, CRASH_WRITE_WAIT) {
         // SAFETY: `bytes` is valid for its length.
         unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
     }
@@ -212,23 +214,24 @@ unsafe fn write_when_ready(fd: RawFd, bytes: &[u8]) {
 
 /// For a crash handler: give back the terminal a held screen has, so the
 /// crash report reaches it and the shell is usable after. Async-signal-safe:
-/// only atomics, `tcsetattr`, `select`, `write` and `dup2` on descriptors
-/// set aside when the screen was taken. What was captured is not replayed.
-/// Also [`release_all`](super::release_all)'s fallback when a release is
-/// stuck writing to a terminal that takes nothing: each write waits a moment
-/// at most for the terminal to be ready ([`write_when_ready`]), so this
-/// returns.
+/// only atomics, `tcsetattr`, `select`, the clock, the errno read, `write`
+/// and `dup2` on descriptors set aside when the screen was taken. What was
+/// captured is not replayed. Also [`release_all`](super::release_all)'s
+/// fallback when a release is stuck writing to a terminal that takes
+/// nothing: each write waits a moment at most for the terminal to be ready
+/// ([`write_if_ready`]), so this returns, unless a descriptor is one
+/// `select` cannot watch.
 pub fn restore_terminal_after_crash() {
     // SAFETY: descriptors that are never closed, and a termios and note
     // that live in the state.
     CRASH.with(|s| unsafe {
         libc::tcsetattr(s.tty, libc::TCSANOW, &s.termios);
-        write_when_ready(s.tty, LEAVE);
-        write_when_ready(s.tty, wheel_restore());
+        write_if_ready(s.tty, LEAVE);
+        write_if_ready(s.tty, wheel_restore());
         libc::dup2(s.stdout, 1);
         libc::dup2(s.stderr, 2);
         if s.note_len > 0 {
-            write_when_ready(2, &s.note[..s.note_len]);
+            write_if_ready(2, &s.note[..s.note_len]);
         }
     });
 }
@@ -383,6 +386,14 @@ pub(super) mod tests {
         }
         let mut child = child.spawn().unwrap();
         drop(pty.slave);
+        // Read as it comes, so a long panic never fills the pipe and stalls
+        // the child.
+        let mut stderr = child.stderr.take().unwrap();
+        let said = std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+            said
+        });
         let mut master = std::fs::File::from(pty.master);
         let mut got = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -397,9 +408,20 @@ pub(super) mod tests {
                 _ => break,
             }
         }
-        let status = child.wait().unwrap();
-        let mut said = String::new();
-        let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let said = said.join().unwrap_or_default();
+        let status = status.unwrap_or_else(|| panic!("the child did not end within 10 s: {said}"));
         assert!(status.success(), "the child failed: {status}: {said}");
         assert!(
             got.windows(LEAVE.len()).any(|w| w == LEAVE),

@@ -92,14 +92,19 @@ pub(crate) use fd::pipe_readable;
 
 /// The screen held now, if any.
 ///
-/// Lock order: [`capture::OUTPUT_ORDER`] before this, and this before the
-/// output targets' turns ([`axl_types::terminal`]) and the crash state's
-/// writers' lock.
+/// Lock order: [`capture::OUTPUT_ORDER`] before this. Under it, code also
+/// takes the output targets' turns ([`axl_types::terminal`]), the crash
+/// state's writers' lock, the router's, the output files' (the crash note,
+/// `copy_std`), a feed's and a capture's `written` lock, and joins the
+/// capture readers, which take only the last three. None of those is held
+/// while this is waited on.
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
-/// [`HELD`] locked, recovering a poisoned lock: each step under it leaves
-/// the screen usable, or takes it out before giving the terminal back, so
-/// a panic midway leaves nothing a later step cannot use.
+/// [`HELD`] locked, recovering a poisoned lock: a panic under it leaves a
+/// screen a later step can use, or none. A release that unwinds between
+/// taking its screen out and restoring the modes leaves none held with the
+/// terminal still in the screen's modes; its crash state, not yet
+/// withdrawn, still restores them on a crash.
 fn lock_held() -> MutexGuard<'static, Option<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
