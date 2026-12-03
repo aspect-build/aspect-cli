@@ -15,7 +15,10 @@ def _stop_child(child) -> None:
 def _restart_outcome(result: struct) -> struct:
     if not result.success:
         return watch_result.outcome(watch_result.KEEP)
-    if result.restart_required or result.outputs_changed or result.changes_unknown or result.runfiles != {}:
+
+    # A resync judged from stamps is not proof that nothing changed, so a
+    # process without a protocol restarts on it.
+    if result.restart_required or result.outputs_changed or result.changes_unknown or result.runfiles_resync or result.runfiles != {}:
         return watch_result.outcome(watch_result.RESTART)
     return watch_result.outcome(watch_result.KEEP, status = "unchanged")
 
@@ -45,8 +48,14 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         "protocol_disabled": False,
         # A required candidate's `fallback`, once its connection has failed.
         "fallback": None,
-        # Set by build-start or update failures; acted on after a successful build.
+        # Set by build-start or update failures, or by a switch to process
+        # restarts or a fallback noticed after a failed build; acted on after a
+        # successful build.
         "deferred_restart": False,
+        # Whether a switch to process restarts or a fallback restarted the
+        # child after the current build started, so it already runs that
+        # build's outputs.
+        "switched_during_build": False,
     }
 
     def new_candidates():
@@ -82,6 +91,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         the next successful build."""
         if can_spawn == None or can_spawn():
             restart()
+            state["switched_during_build"] = state["child"] != None
             return True
         close_protocol(description)
         close_pending()
@@ -197,6 +207,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         poll_candidates()
 
     def build_started():
+        state["switched_during_build"] = False
         protocol = state["protocol"]
         if protocol == None:
             return
@@ -215,6 +226,11 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         if state["child"] == None:
             if result.success:
                 restart()
+            return None
+        if state["switched_during_build"] and result.success:
+            # A switch noticed after this build finished already started the
+            # child on its outputs; another restart would only repeat that.
+            state["switched_during_build"] = False
             return None
 
         protocol = state["protocol"]

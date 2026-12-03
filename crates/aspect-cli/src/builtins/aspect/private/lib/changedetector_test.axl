@@ -663,11 +663,45 @@ def _test_detector_resyncs_unknown_runfile_deltas(ctx):
     result = detector.changes(serve, [], [], None)
     _eq("missing execution log resync", result.runfiles, {"_main/assets": source, "_main/b.js": source})
 
-    # A removed origin still in the manifest is a deletion.
+    # A removed origin still in the manifest is a deletion, as is a child
+    # the batch reports removed under a directory runfile.
     detector.begin_build()
     ctx.std.fs.remove_file(root + "/a.js")
-    result = detector.changes(serve, ["a.js"], ["a.js"], [], rescan = True)
-    _eq("removed origin deleted", result.runfiles, {"_main/a.js": None, "_main/assets": source})
+    ctx.std.fs.remove_file(root + "/assets/logo.svg")
+    result = detector.changes(serve, ["a.js", "assets/logo.svg"], ["a.js", "assets/logo.svg"], [], rescan = True)
+    _eq("removed origin and directory child deleted", result.runfiles, {
+        "_main/a.js": None,
+        "_main/assets": source,
+        "_main/assets/logo.svg": None,
+    })
+    _eq("stamp-based resync flagged", result.runfiles_resync, True)
+
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("precise delta not flagged", (result.runfiles, result.runfiles_resync), ({}, False))
+
+def _test_resync_lists_replaced_file_with_same_size_and_time(_ctx):
+    # bb_clientd reports one fixed modification time, and archives with fixed
+    # entry times keep theirs across a re-extraction: only the inode differs.
+    manifest = _manifest({"_main/a.js": "/repo/a.js", "_main/b.js": "/repo/b.js"})
+    before = {"/repo/a.js": (2, 946684800, 1, 100), "/repo/b.js": (2, 946684800, 1, 101)}
+    after = {"/repo/a.js": (2, 946684800, 1, 200), "/repo/b.js": (2, 946684800, 1, 101)}
+    _eq("new inode listed", changedetector.runfile_resync(manifest, manifest, before, after, [], "/repo"), {"_main/a.js": {"is_source": True}})
+
+def _test_stamp_names_the_file(ctx):
+    if ctx.std.env.os() == "windows":
+        return
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-stamp-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(root) if ctx.std.fs.exists(root) else None)
+    ctx.std.fs.write(root + "/a.js", "v1")
+    before = changedetector.stamp(ctx, root + "/a.js")
+    ctx.std.fs.write(root + "/replacement", "v2")
+    ctx.std.fs.rename(root + "/replacement", root + "/a.js")
+    after = changedetector.stamp(ctx, root + "/a.js")
+    _eq("stamp has size, time, device and inode", (len(before), before[0], before[3] != None), (4, 2, True))
+    _eq("replacement has a new inode", before[3] != after[3], True)
+    _eq("directory stamp", changedetector.stamp(ctx, root), "directory")
+    _eq("missing stamp", changedetector.stamp(ctx, root + "/gone"), "missing")
 
 def _test_resync_without_previous_stamps_lists_every_runfile(_ctx):
     previous = _manifest({"_main/a.js": "/repo/a.js", "_main/old.js": "/repo/old.js"})
@@ -750,6 +784,8 @@ _UNIT_TESTS = [
     _test_detector_separates_unknown_deltas_from_restart_reasons,
     _test_detector_preserves_launch_state_across_failed_build,
     _test_detector_resyncs_unknown_runfile_deltas,
+    _test_resync_lists_replaced_file_with_same_size_and_time,
+    _test_stamp_names_the_file,
     _test_resync_without_previous_stamps_lists_every_runfile,
     _test_detector_compares_default_outputs_when_execution_log_is_incomplete,
 ]

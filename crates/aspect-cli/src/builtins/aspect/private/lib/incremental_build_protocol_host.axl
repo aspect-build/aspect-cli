@@ -66,8 +66,8 @@ def _build_finished(scope: str, result: struct, run_cycle) -> struct:
         if result.restart_required or result.outputs_changed:
             return watch_result.outcome(watch_result.RESTART)
 
-        # When the precise delta is unknown, `runfiles` lists every current
-        # runfile, so the cycle resyncs the client instead of restarting it.
+        # When the precise delta is unknown, `runfiles` is a resync judged
+        # from file stamps, so the cycle updates the client in place.
         changes = result.runfiles
 
     if changes == {}:

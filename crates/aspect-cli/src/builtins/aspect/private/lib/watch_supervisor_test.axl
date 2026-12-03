@@ -249,6 +249,34 @@ def _test_fallback_waits_for_a_successful_build(ctx):
         _eq(phase + " successful build restarts with the fallback", spawner.stdins, [None, "piped"])
         _eq(phase + " old child stopped", spawner.children[0].state["kill_count"], 1)
 
+def _test_fallback_after_a_successful_build_restarts_once(ctx):
+    now = [0.0]
+    replacements = []
+
+    def fallback():
+        replacement = _candidate([(True, None)], socket = "/tmp/ibazel", stdin = "piped", name = "ibazel")
+        replacements.append(replacement)
+        return replacement
+
+    required = _candidate([(False, None)], connection_required = True, connection_timeout_ms = 10000, fallback = fallback)
+    supervisor, spawner, _ = _supervisor(ctx, [[required]], clock = lambda: now[0])
+    supervisor.restart()
+
+    # The deadline passes during a rebuild and is noticed in the poll after it.
+    supervisor.build_started()
+    now[0] = 10.0
+    supervisor.poll()
+    status = supervisor.build_finished(watch_result.result(True, restart_required = True, runfiles = {}, sources = {}))
+
+    _eq("one fallback spawn", spawner.stdins, [None, "piped"])
+    _eq("fallback child kept", spawner.children[1].state["kill_count"], 0)
+    _eq("build result not delivered to the fresh child", replacements[0].state["build_results"], [])
+    _eq("no status", status, None)
+
+    supervisor.build_started()
+    supervisor.build_finished(watch_result.result(True, restart_required = True, runfiles = {}, sources = {}))
+    _eq("next build reaches the fallback", len(replacements[0].state["build_results"]), 1)
+
 def _test_restart_mode_waits_for_a_successful_build(ctx):
     buildable = [True]
     candidate = _candidate([(False, None), (True, "bad negotiation")])
@@ -308,6 +336,7 @@ def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
             outputs_changed = detected.outputs_changed,
             restart_required = detected.restart_required,
             runfiles = detected.runfiles,
+            runfiles_resync = detected.runfiles_resync,
             sources = {},
         ))
 
@@ -531,7 +560,7 @@ def _test_restart_mode_build_results(ctx):
     _eq("unknown delta restarts", spawner.children[0].state["kill_count"], 1)
 
 def _test_restart_mode_honors_non_delta_changes(ctx):
-    supervisor, spawner, _ = _supervisor(ctx, [[], [], []])
+    supervisor, spawner, _ = _supervisor(ctx, [[], [], [], []])
     supervisor.restart()
 
     supervisor.build_finished(watch_result.result(True, outputs_changed = True, runfiles = {}, sources = {}))
@@ -539,6 +568,10 @@ def _test_restart_mode_honors_non_delta_changes(ctx):
 
     supervisor.build_finished(watch_result.result(True, restart_required = True, runfiles = {}, sources = {}))
     _eq("launch change restarts", spawner.children[1].state["kill_count"], 1)
+
+    # A resync judged from stamps is not proof that nothing changed.
+    supervisor.build_finished(watch_result.result(True, runfiles = {}, runfiles_resync = True, sources = {}))
+    _eq("stamp-based resync restarts", spawner.children[2].state["kill_count"], 1)
 
 def _test_first_connected_candidate_wins(ctx):
     first = _candidate([(False, None)], socket = "/tmp/first.sock")
@@ -584,6 +617,7 @@ _UNIT_TESTS = [
     _test_required_negotiation_failure_fails_watch,
     _test_required_candidate_with_fallback_switches_strategy,
     _test_fallback_waits_for_a_successful_build,
+    _test_fallback_after_a_successful_build_restarts_once,
     _test_restart_mode_waits_for_a_successful_build,
     _test_protocol_resyncs_unknown_deltas_without_restart,
     _test_build_lifecycle_is_delegated,
