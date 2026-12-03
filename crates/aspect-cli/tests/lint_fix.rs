@@ -3,12 +3,14 @@
 //!
 //! rules_lint names a patch's files relative to the workspace root. Each case
 //! runs the real CLI against basil, whose `lint_fix_patch` scenario reports
-//! one patch to `pkg/hello.sh` by a `file://` URI and
-//! `lint_fix_patch_remote` by a `bytestream://` URI with its path in the
-//! output tree, as Bazel reports a downloaded remote output. A run from
-//! `pkg/` must fix `pkg/hello.sh`, never `pkg/pkg/hello.sh`, which the
-//! workspace also holds so that a patch read from the wrong directory has a
-//! file to change.
+//! one patch to `pkg/hello.sh` by a `file://` URI, and whose
+//! `lint_fix_patch_remote` and `lint_fix_patch_exec_root` report it by a
+//! `bytestream://` URI with its path in the output tree, as Bazel reports a
+//! downloaded remote output: the first under the workspace's `bazel-out`, the
+//! second under the exec root Bazel names, with no `bazel-out` in the
+//! workspace (`--symlink_prefix=/`). A run from `pkg/` must fix
+//! `pkg/hello.sh`, never `pkg/pkg/hello.sh`, which the workspace also holds so
+//! that a patch read from the wrong directory has a file to change.
 
 #![cfg(unix)]
 
@@ -92,4 +94,9 @@ fn a_patch_applies_from_a_subdirectory() {
 #[test]
 fn a_downloaded_remote_patch_applies_from_a_subdirectory() {
     fixes_the_named_file("lint_fix_patch_remote", "pkg");
+}
+
+#[test]
+fn a_downloaded_patch_applies_without_a_bazel_out_symlink() {
+    fixes_the_named_file("lint_fix_patch_exec_root", "pkg");
 }

@@ -627,14 +627,15 @@ def _progress(status, data):
 def _workspace_dir(ctx, data):
     """The workspace the build linted: what Bazel names in `build_started`,
     else the one `bazel_root_dir` finds. A rules_lint patch names its files
-    relative to it, and an output-tree path is under it, wherever in the
-    workspace the task was started."""
+    relative to it, wherever in the workspace the task was started."""
     return data["bazel"]["workspace_directory"] or ctx.std.env.bazel_root_dir()
 
 def _lint_output_path(ctx, file, bb_root, data):
     """`local_output_path` for a BES lint output `file`, an output-tree path
-    taken under `_workspace_dir`."""
-    return local_output_path(file, bb_root, _workspace_dir(ctx, data))
+    taken under the exec root Bazel names in `workspace_config`, where
+    `bazel-out/` always is, else under `_workspace_dir`, through its
+    `bazel-out` symlink."""
+    return local_output_path(file, bb_root, data["bazel"]["local_exec_root"] or _workspace_dir(ctx, data))
 
 def _read_lint_file(ctx, filepath, timeout_ms = _LINT_FILE_PROBE_TIMEOUT_MS, expected_len = -1):
     """Read a lint output file, or None when its contents can't be read yet.
