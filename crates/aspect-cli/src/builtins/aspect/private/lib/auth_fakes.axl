@@ -29,21 +29,27 @@ FAKE_ASPECT_CLOUD_API_URL = "https://api.aspect.build"
 # real error says how to let the CLI in.
 FAKE_KEYCHAIN_REFUSED_ERROR = "the macOS Keychain needs a dialog answered (fake)"
 
+def _logged_out(row):
+    """`row` as a best-effort read of a refused Keychain reports it."""
+    return struct(**dict({k: getattr(row, k) for k in dir(row)}, logged_in = False))
+
 def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False, rows = None, api_token_credentials = None):
     """`ctx.aspect.auth` returning `credentials` from every lookup.
 
     `owned_hosts` maps a host to the deployment that owns it, for the endpoint
-    auth path; an unlisted host resolves to `None`, the "no configured deployment
-    claims it" answer. `rows` is what `list()` returns. `api_token_credentials`
+    auth path; an unlisted host resolves to `None`, the "no configured
+    deployment claims it" answer. `rows` is what `list()` returns, and
+    `deployment_summary(name)` the row of that name. `api_token_credentials`
     stands in for an `ASPECT_API_TOKEN` variable: every `credentials` lookup
     returns it ahead of the store, which it then never reads.
 
     `keychain_refused` models a macOS Keychain no one can let the CLI into, as
-    `auth.rs` does: a `required` read of the store (`credentials`, `list`)
-    fails with `FAKE_KEYCHAIN_REFUSED_ERROR`, and a best-effort one reads as
-    logged out (`credentials` gives `None`, `list` the same rows marked logged
-    out) and sets what `keychain_refused()` reports, which a best-effort read
-    of a store that answers clears."""
+    `auth.rs` does: a `required` read of the store (`credentials`, `list`,
+    `deployment_summary`) fails with `FAKE_KEYCHAIN_REFUSED_ERROR`, and a
+    best-effort one reads as logged out (`credentials` gives `None`, `list` and
+    `deployment_summary` the same rows marked logged out) and sets what
+    `keychain_refused()` reports, which a best-effort read of a store that
+    answers clears."""
     owned = owned_hosts or {}
     refused = [False]
 
@@ -64,7 +70,11 @@ def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False, 
 
     def list_rows(required = True):
         listed = rows or []
-        return read(required, listed, [struct(**dict({k: getattr(r, k) for k in dir(r)}, logged_in = False)) for r in listed])
+        return read(required, listed, [_logged_out(r) for r in listed])
+
+    def summary(name, required = True):
+        found = [r for r in (rows or []) if r.name == name]
+        return read(required, found[0] if found else None, _logged_out(found[0]) if found else None)
 
     return struct(
         aspect_cloud_deployment = FAKE_ASPECT_CLOUD_DEPLOYMENT,
@@ -72,6 +82,7 @@ def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False, 
         deployment_for_host = lambda host: owned.get(host),
         credentials = lookup,
         list = list_rows,
+        deployment_summary = summary,
         login_profile = lambda deployment = None: deployment or FAKE_ASPECT_CLOUD_DEPLOYMENT,
         keychain_refused = lambda: refused[0],
     )

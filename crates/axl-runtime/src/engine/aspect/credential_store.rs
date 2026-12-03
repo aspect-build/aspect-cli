@@ -40,8 +40,9 @@
 //! ([`unattended_from`]), the process's accesses run with dialogs off
 //! ([`dialogs_off`]) and one that needed a dialog fails with
 //! [`KeychainNeedsDialog`], which a best-effort reader takes as "logged out"
-//! (`credentials` or `list` with `required = False`) and which ends any other
-//! reader's task with its message, without a traceback. Elsewhere the dialog
+//! (`credentials` or `list` with `required = False`) and which ends the task
+//! of a required `credentials` or `list` reader with its message, without a
+//! traceback. Elsewhere the dialog
 //! shows, and an access still waiting on it after a moment says so
 //! ([`keychain_access`]).
 

@@ -462,6 +462,22 @@ def _discover_deployment(ctx, host):
     # A prompted issuer always resolves on the second pass; guard the loop bound.
     return None
 
+def configured_report(ctx, name: str):
+    """What `auth configure` says once `name` is recorded: whether it landed on
+    Aspect Cloud (`--name aspect-cloud` attaches the endpoints to Aspect Cloud
+    rather than recording a deployment beside it), the line saying which
+    happened, and the recorded token endpoint's problem (`""` when none).
+
+    Read best-effort: none of it needs a credential, so a macOS Keychain this
+    run cannot open must not hide that the deployment was recorded."""
+    recorded = ctx.aspect.auth.deployment_summary(name, required = False)
+    aspect_cloud = recorded != None and recorded.builtin
+    return struct(
+        aspect_cloud = aspect_cloud,
+        line = "Configured remote cache and BES for Aspect Cloud." if aspect_cloud else "Configured deployment '" + name + "'.",
+        token_endpoint_problem = recorded.token_endpoint_problem if recorded != None else "",
+    )
+
 def _configure_impl(ctx: TaskContext) -> int:
     if len(ctx.args.host) != 1:
         error(ctx.std, "Provide exactly one deployment host, e.g. `aspect auth configure app.acme.aspect.build`.")
@@ -471,16 +487,11 @@ def _configure_impl(ctx: TaskContext) -> int:
     if info == None:
         return 1
 
-    # `--name aspect-cloud` attaches the endpoints to Aspect Cloud rather than
-    # recording a deployment beside it, so say which happened.
-    recorded = ctx.aspect.auth.deployment_summary(info.name)
-    is_aspect_cloud = recorded != None and recorded.builtin
-    if is_aspect_cloud:
-        print("Configured remote cache and BES for Aspect Cloud.")
-    else:
-        print("Configured deployment '" + info.name + "'.")
-    if recorded != None and recorded.token_endpoint_problem:
-        warn(ctx.std, recorded.token_endpoint_problem)
+    report = configured_report(ctx, info.name)
+    is_aspect_cloud = report.aspect_cloud
+    print(report.line)
+    if report.token_endpoint_problem:
+        warn(ctx.std, report.token_endpoint_problem)
         print("`aspect auth login` refuses to log in to it until it advertises a usable one.")
     if not info.can_login:
         print("")

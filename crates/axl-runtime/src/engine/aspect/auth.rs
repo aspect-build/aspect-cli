@@ -4483,8 +4483,8 @@ fn summarize_deployment(
 /// The [`DeploymentSummary`] for the deployment named `name`, or `None` when no
 /// such deployment is configured. Used by `configure` to render the recorded
 /// deployment with the same detail as `list`.
-fn one_deployment_summary(name: &str) -> anyhow::Result<Option<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs(true)?;
+fn one_deployment_summary(name: &str, required: bool) -> anyhow::Result<Option<DeploymentSummary>> {
+    let (deployments, creds, any_default) = summary_inputs(required)?;
     Ok(deployments
         .iter()
         .find(|d| d.name == name)
@@ -4858,13 +4858,15 @@ fn auth_methods(registry: &mut MethodsBuilder) {
 
     /// The [`DeploymentSummary`] for one named deployment (same detail as a `list`
     /// row), or `None` when it isn't configured. Lets `configure` show the
-    /// recorded deployment exactly as `list` renders it.
+    /// recorded deployment exactly as `list` renders it. `required` reads the
+    /// credential store as `list` does.
     fn deployment_summary<'v>(
         #[allow(unused)] this: values::Value<'v>,
         deployment: &str,
+        #[starlark(require = named, default = true)] required: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        Ok(match one_deployment_summary(deployment)? {
+        Ok(match one_deployment_summary(deployment, required)? {
             Some(summary) => heap.alloc(summary),
             None => values::Value::new_none(),
         })
