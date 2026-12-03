@@ -223,6 +223,7 @@ def _test_configured_report(_):
         cloud = configured_report(ctx(refused), "aspect-cloud")
         _eq("Aspect Cloud line (refused=%s)" % refused, cloud.line, "Configured remote cache and BES for Aspect Cloud.")
         _eq("no problem (refused=%s)" % refused, cloud.token_endpoint_problem, "")
+        _eq("keychain refused (refused=%s)" % refused, report.keychain_refused, refused)
     _eq("unrecorded name", configured_report(ctx(False), "other").line, "Configured deployment 'other'.")
 
 _UNIT_TESTS = [

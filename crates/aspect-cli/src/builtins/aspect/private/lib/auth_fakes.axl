@@ -30,8 +30,9 @@ FAKE_ASPECT_CLOUD_API_URL = "https://api.aspect.build"
 FAKE_KEYCHAIN_REFUSED_ERROR = "the macOS Keychain needs a dialog answered (fake)"
 
 def _logged_out(row):
-    """`row` as a best-effort read of a refused Keychain reports it."""
-    return struct(**dict({k: getattr(row, k) for k in dir(row)}, logged_in = False))
+    """`row` as a best-effort read of a refused Keychain reports it: logged
+    out, with no identity or token status."""
+    return struct(**dict({k: getattr(row, k) for k in dir(row)}, logged_in = False, email = "", display_name = "", status = ""))
 
 def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False, rows = None, api_token_credentials = None):
     """`ctx.aspect.auth` returning `credentials` from every lookup.

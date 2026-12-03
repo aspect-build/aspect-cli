@@ -1,3 +1,4 @@
+load("./private/lib/aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
 load("./private/lib/aspect_endpoint_auth.axl", "login_hint")
 load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels", "join_and")
 load("./private/lib/environment.axl", "error", "info", "warn")
@@ -466,16 +467,19 @@ def configured_report(ctx, name: str):
     """What `auth configure` says once `name` is recorded: whether it landed on
     Aspect Cloud (`--name aspect-cloud` attaches the endpoints to Aspect Cloud
     rather than recording a deployment beside it), the line saying which
-    happened, and the recorded token endpoint's problem (`""` when none).
+    happened, the recorded token endpoint's problem (`""` when none), and
+    whether the macOS Keychain refused the read (`keychain_refused`).
 
-    Read best-effort: none of it needs a credential, so a macOS Keychain this
-    run cannot open must not hide that the deployment was recorded."""
+    Read best-effort: none of it needs a credential, so a Keychain this run
+    cannot open must not hide that the deployment was recorded. A login would
+    be refused the same way, which `keychain_refused` tells the caller."""
     recorded = ctx.aspect.auth.deployment_summary(name, required = False)
     aspect_cloud = recorded != None and recorded.builtin
     return struct(
         aspect_cloud = aspect_cloud,
         line = "Configured remote cache and BES for Aspect Cloud." if aspect_cloud else "Configured deployment '" + name + "'.",
         token_endpoint_problem = recorded.token_endpoint_problem if recorded != None else "",
+        keychain_refused = ctx.aspect.auth.keychain_refused(),
     )
 
 def _configure_impl(ctx: TaskContext) -> int:
@@ -499,6 +503,14 @@ def _configure_impl(ctx: TaskContext) -> int:
         print("cannot log in against it. Add the issuer, client_id, and hosts to")
         print("~/.aspect/config.json by hand.")
         return 1
+    if report.keychain_refused:
+        # A login would be refused the same way; the read's warning said why.
+        if ctx.args.login:
+            error(ctx.std, "Not logging in: " + KEYCHAIN_REFUSED_REASON + ".")
+            return 1
+        print("")
+        print("Not logged in: " + KEYCHAIN_REFUSED_REASON + ".")
+        return 0
     if not ctx.args.login:
         print("")
         if is_aspect_cloud:

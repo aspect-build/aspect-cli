@@ -39,12 +39,11 @@
 //! one can answer one, on CI, over SSH or under a coding agent
 //! ([`unattended_from`]), the process's accesses run with dialogs off
 //! ([`dialogs_off`]) and one that needed a dialog fails with
-//! [`KeychainNeedsDialog`], which a best-effort reader takes as "logged out"
-//! (`credentials` or `list` with `required = False`) and which ends the task
-//! of a required `credentials` or `list` reader with its message, without a
-//! traceback. Elsewhere the dialog
-//! shows, and an access still waiting on it after a moment says so
-//! ([`keychain_access`]).
+//! [`KeychainNeedsDialog`]. A best-effort reader (`credentials`, `list` or
+//! `deployment_summary` with `required = False`) takes it as "logged out"; a
+//! required one ends its task with its message, without a traceback.
+//! Elsewhere the dialog shows, and an access still waiting on it after a
+//! moment says so ([`keychain_access`]).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
