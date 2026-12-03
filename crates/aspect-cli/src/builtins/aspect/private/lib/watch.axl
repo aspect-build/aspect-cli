@@ -256,8 +256,9 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
     watch is closed and the failure asks for a rescan, whose build covers
     what was missed; the listing as that build starts watches the directory
     afresh. The first failure on a directory is reported. After
-    `_WATCH_FAILURE_LIMIT` failures with no batch delivered in between, the
-    directory is given up, reported, and planned around as above.
+    `_WATCH_FAILURE_LIMIT` failures with no batch delivered in between (a
+    batch every change of which is ignored does not count), the directory
+    is given up, reported, and planned around as above.
 
     `pop(workspace_events)` returns `struct(changes, rescan)`: the
     `ExternalChange`s since the last call, from the workspace watch's
@@ -336,6 +337,15 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
                 watches.pop(watched).watch.close()
 
     def update(output_base: str, bazel_dirs: list[str] = []):
+        # Bazel adds, removes and re-points links in `external/`, each of
+        # which changes its mtime; while it stands still the last listing
+        # holds, and only the plan is made again, which restarts closed
+        # watches.
+        err, metadata = catch(fs.try_metadata, output_base + "/external", types = [std.io.Error])
+        key = (output_base, bazel_dirs, metadata.modified if err == None and metadata != None else None)
+        if listed[0] != None and key[2] != None and listed[0].key == key:
+            plan_and_watch()
+            return
         err, repositories = catch(_local_repositories, fs, output_base, types = [std.io.Error])
         if err != None:
             if not listing_failed[0]:
@@ -344,6 +354,7 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
             return
         listing_failed[0] = False
         listed[0] = struct(
+            key = key,
             repositories = repositories,
             ignored_dirs = [_canonical(fs, d) for d in [output_base] + bazel_dirs],
         )
@@ -368,6 +379,10 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
         changes = _named_changes(workspace_events, plan.get(canonical_root, {}))
         rescan = False
         for watched in list(watches.keys()):
+            # A give-up earlier in this loop plans again, which can close a
+            # watch still to come.
+            if watched not in watches:
+                continue
             w = watches[watched]
             err, batch = catch(w.watch.try_pop)
             if err != None:
@@ -376,10 +391,10 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
                 continue
             if batch == None:
                 continue
-            pop_failures.pop(watched, None)
             filtered = _filter_batch(batch, watched, w.ignored_paths, w.ignored_patterns, is_directory)
             if filtered == None:
                 continue
+            pop_failures.pop(watched, None)
             rescan = rescan or filtered.rescan
             for event in filtered.events:
                 named = _named_changes([event], plan[watched])
@@ -391,16 +406,16 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
     return struct(update = update, pop = pop)
 
 def _repository_listing(update, root: str, cwd: str, home: str) -> struct:
-    """When a session lists its local repositories again, with
-    `update(output_base, bazel_dirs)`: once the first build's
+    """`BazelTrait` hooks that have a session list its local repositories
+    again with `update(output_base, bazel_dirs)`: once the first build's
     `workspace_config` event names the output base, then as every later
     build starts, so edits during it are seen, and as every build ends.
     `root` is the workspace and `cwd` the directory Bazel runs in, which
     relative cache flags are resolved against (`_bazel_cache_dirs`).
 
-    Returns `struct(build_event, build_start, build_end, output_base)`: the
-    `BazelTrait` hooks, and `output_base()`, None until it is known, after
-    which `build_event` has nothing more to do."""
+    Returns `struct(build_event, build_start, build_end, output_base)`;
+    `output_base()` is None until it is known, and `build_event` is needed
+    only until then."""
     dirs = {"output_base": None, "others": []}
 
     def build_event(_ctx, event):
@@ -433,6 +448,20 @@ def _repository_listing(update, root: str, cwd: str, home: str) -> struct:
         build_end = build_end,
         output_base = lambda: dirs["output_base"],
     )
+
+def _hook_repository_listing(bazel_trait, listing: struct) -> None:
+    """Add `listing`'s hooks (`_repository_listing`) to `bazel_trait`,
+    removing its `build_event` hook after the build that names the output
+    base, so later builds do not hand every event to it."""
+
+    def build_end(task_ctx, exit_code):
+        listing.build_end(task_ctx, exit_code)
+        if listing.output_base() != None and listing.build_event in bazel_trait.build_event:
+            bazel_trait.build_event.remove(listing.build_event)
+
+    bazel_trait.build_event.append(listing.build_event)
+    bazel_trait.build_start.append(listing.build_start)
+    bazel_trait.build_end.append(build_end)
 
 def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_patterns: list[str], watch_directory, report, local_repositories: bool = False, on_batch = None) -> struct:
     """The watches of a session (`new`): on the workspace at `root`, with
@@ -571,19 +600,11 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
         on_batch = warn_rc_changes,
     )
     bazel_trait = ctx.traits[BazelTrait]
-    listing = _repository_listing(session.update_repositories, root, ctx.std.env.current_dir(), ctx.std.env.var("HOME"))
-
-    def on_build_end(task_ctx, exit_code):
-        listing.build_end(task_ctx, exit_code)
-
-        # The output base is fixed for the session; stop seeing every event.
-        if listing.output_base() != None and listing.build_event in bazel_trait.build_event:
-            bazel_trait.build_event.remove(listing.build_event)
-
     if local_repositories:
-        bazel_trait.build_event.append(listing.build_event)
-        bazel_trait.build_start.append(listing.build_start)
-        bazel_trait.build_end.append(on_build_end)
+        _hook_repository_listing(
+            bazel_trait,
+            _repository_listing(session.update_repositories, root, ctx.std.env.current_dir(), ctx.std.env.var("HOME")),
+        )
 
     return struct(
         cancellation = cancellation or ctx.cancellation.root,
@@ -662,6 +683,7 @@ watch = namespace(
     bazel_cache_dirs = _bazel_cache_dirs,
     changed_paths = _changed_paths,
     filter_batch = _filter_batch,
+    hook_repository_listing = _hook_repository_listing,
     ignores = _ignores,
     local_repositories = _local_repositories,
     local_repository_watch = _local_repository_watch,

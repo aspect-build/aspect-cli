@@ -100,7 +100,9 @@ impl Drop for Watch {
     /// of its own, killed by that stop, and may outlive the CLI. Its stdin
     /// and stdout are pipes to the CLI, which the CLI's exit closes under it.
     fn drop(&mut self) {
-        stop_in_background(std::mem::replace(self.inner.get_mut(), Box::new(Stopped)));
+        if !self.closed.get() {
+            stop_in_background(std::mem::replace(self.inner.get_mut(), Box::new(Stopped)));
+        }
     }
 }
 
@@ -206,9 +208,9 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
 
     /// Stop the watch and release what it holds: the OS watches and their
     /// thread, or watchman's `--persistent` client. Returns at once; the
-    /// stop finishes on a thread of its own, as it can block (see the
-    /// watch's drop). A closed watch pops None and drains nothing; closing
-    /// it again does nothing.
+    /// stop finishes on a thread of its own, as stopping can take seconds.
+    /// A closed watch pops None and drains nothing; closing it again does
+    /// nothing.
     fn close<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         if !watch.closed.replace(true) {
