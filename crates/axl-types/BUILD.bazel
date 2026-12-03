@@ -9,12 +9,12 @@ rust_library(
         "//crates/starbuf-types:__pkg__",
     ],
     deps = [
-        "@crates//:allocative",
-        "@crates//:anyhow",
-        "@crates//:derive_more",
-        "@crates//:dupe",
-        "@crates//:libc",
-        "@crates//:starlark",
+        "@crates//allocative",
+        "@crates//anyhow",
+        "@crates//derive_more",
+        "@crates//dupe",
+        "@crates//libc",
+        "@crates//starlark",
     ],
 )
 

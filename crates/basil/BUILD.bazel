@@ -11,9 +11,9 @@ rust_binary(
     deps = [
         "//crates/axl-proto",
         "//crates/bazel",
-        "@crates//:prost",
-        "@crates//:serde_json",
-        "@crates//:zstd",
+        "@crates//prost",
+        "@crates//serde_json",
+        "@crates//zstd",
     ],
 )
 
@@ -21,5 +21,5 @@ rust_test(
     name = "basil_test",
     size = "small",
     crate = ":basil",
-    deps = ["@crates//:tempfile"],
+    deps = ["@crates//tempfile"],
 )

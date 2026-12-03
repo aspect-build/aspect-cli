@@ -8,42 +8,42 @@ DEPS = [
     "//crates/aspect-telemetry",
     "//crates/aspect-theme",
     "//crates/axl-runtime",
-    "@crates//:anyhow",
-    "@crates//:backtrace",
-    "@crates//:base64",
-    "@crates//:chrono",
-    "@crates//:clap",
-    "@crates//:dirs",
-    "@crates//:futures",
-    "@crates//:include_dir",
-    "@crates//:libc",
-    "@crates//:libmimalloc-sys",
-    "@crates//:mimalloc",
-    "@crates//:names",
-    "@crates//:opentelemetry",
-    "@crates//:opentelemetry-appender-tracing",
-    "@crates//:opentelemetry-http",
-    "@crates//:opentelemetry-otlp",
-    "@crates//:opentelemetry-semantic-conventions",
-    "@crates//:opentelemetry_sdk",
-    "@crates//:rand",
-    "@crates//:reqwest",
-    "@crates//:serde",
-    "@crates//:serde_json",
-    "@crates//:sha2",
-    "@crates//:signal-hook-registry",
-    "@crates//:starlark",
-    "@crates//:thiserror",
-    "@crates//:tokio",
-    "@crates//:tonic",
-    "@crates//:tracing",
-    "@crates//:tracing-core",
-    "@crates//:tracing-opentelemetry",
-    "@crates//:tracing-subscriber",
-    "@crates//:uuid",
+    "@crates//anyhow",
+    "@crates//backtrace",
+    "@crates//base64",
+    "@crates//chrono",
+    "@crates//clap",
+    "@crates//dirs",
+    "@crates//futures",
+    "@crates//include_dir",
+    "@crates//libc",
+    "@crates//libmimalloc-sys",
+    "@crates//mimalloc",
+    "@crates//names",
+    "@crates//opentelemetry",
+    "@crates//opentelemetry-appender-tracing",
+    "@crates//opentelemetry-http",
+    "@crates//opentelemetry-otlp",
+    "@crates//opentelemetry-semantic-conventions",
+    "@crates//opentelemetry_sdk",
+    "@crates//rand",
+    "@crates//reqwest",
+    "@crates//serde",
+    "@crates//serde_json",
+    "@crates//sha2",
+    "@crates//signal-hook-registry",
+    "@crates//starlark",
+    "@crates//thiserror",
+    "@crates//tokio",
+    "@crates//tonic",
+    "@crates//tracing",
+    "@crates//tracing-core",
+    "@crates//tracing-opentelemetry",
+    "@crates//tracing-subscriber",
+    "@crates//uuid",
 ]
 
-PROC_MACRO_DEPS = ["@crates//:async-trait"]
+PROC_MACRO_DEPS = ["@crates//async-trait"]
 
 SRCS = glob(["src/**/*.rs"])
 
@@ -75,7 +75,7 @@ rust_test(
     ]),
     crate = ":aspect-cli",
     deps = [
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -90,11 +90,11 @@ INTEGRATION_TEST_COMMON_SRCS = [
 ]
 
 # The pty helper the tests that run the CLI on a terminal share; it needs
-# `@crates//:libc`, which the other integration tests do not depend on.
+# `@crates//libc`, which the other integration tests do not depend on.
 PTY_SRCS = ["tests/pty/mod.rs"]
 
 # The helper the tests that drive a long-running CLI share; it needs
-# `@crates//:libc` too.
+# `@crates//libc` too.
 SESSION_SRCS = ["tests/session/mod.rs"]
 
 rust_test(
@@ -122,7 +122,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -136,8 +136,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -159,9 +159,9 @@ rust_test(
     tags = ["exclusive"],
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//libc",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -179,7 +179,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -193,9 +193,9 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//libc",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -209,7 +209,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -223,7 +223,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -237,8 +237,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -254,7 +254,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -281,8 +281,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -296,7 +296,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -310,7 +310,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -324,7 +324,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -338,7 +338,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
+        "@crates//libc",
     ],
 )
 
@@ -354,7 +354,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -368,8 +368,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -383,7 +383,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -397,7 +397,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -419,7 +419,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:tempfile",
+        "@crates//tempfile",
     ],
 )
 
@@ -437,9 +437,9 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//libc",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -458,8 +458,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
-        "@crates//:tempfile",
+        "@crates//libc",
+        "@crates//tempfile",
     ],
 )
 
@@ -477,9 +477,9 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//libc",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -502,8 +502,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
@@ -525,8 +525,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:libc",
-        "@crates//:tempfile",
+        "@crates//libc",
+        "@crates//tempfile",
     ],
 )
 
@@ -540,8 +540,8 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
-        "@crates//:serde_json",
-        "@crates//:tempfile",
+        "@crates//serde_json",
+        "@crates//tempfile",
     ],
 )
 
