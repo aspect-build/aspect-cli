@@ -765,8 +765,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     ///
     /// On Unix, `0` starts the command as the leader of a new process group.
     /// Cancelling a grouped child's token, or calling [`Child.kill`],
-    /// reaches every process in the group, not just the child. This setting
-    /// has no effect on Windows.
+    /// reaches every process in the group, not just the child. The CLI's
+    /// own group is refused: stopping the child would signal the CLI. Leave
+    /// `process_group` unset to run the child in the CLI's group. This
+    /// setting has no effect on Windows.
     fn process_group<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] group: i32,
@@ -774,6 +776,12 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
         if group < 0 {
             return Err(anyhow!("process group must be non-negative, got {group}"));
+        }
+        #[cfg(unix)]
+        if group == unsafe { libc::getpgrp() } {
+            return Err(anyhow!(
+                "process group {group} is the CLI's own: stopping the child would signal the CLI; leave process_group unset to run the child in the CLI's group"
+            ));
         }
         cmd.process_group.set(Some(group));
         Ok(this)
@@ -1480,6 +1488,26 @@ t = task(implementation = _impl)
                 assert_eq!(pgid, ours, "{chain}: stays in the CLI's group");
             }
         }
+    }
+
+    /// `process_group` refuses the CLI's own group, which a stop would
+    /// signal along with the child.
+    #[cfg(unix)]
+    #[test]
+    fn process_group_refuses_the_clis_own_group() {
+        let ours = unsafe { libc::getpgrp() };
+        let result = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    ctx.std.process.command("true").process_group({ours})
+    return 0
+
+t = task(implementation = _impl)
+"#
+        ))
+        .run_task(0);
+        let err = format!("{:#}", result.expect_err("refused"));
+        assert!(err.contains("is the CLI's own"), "{err}");
     }
 
     /// `kill()` after the child exited still reaches the process group it
