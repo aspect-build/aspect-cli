@@ -316,8 +316,10 @@ pub fn bind(
 }
 
 /// Spawn `cmd` bound to `parent`: the runtime's spawn-time configuration,
-/// then [`bind`]. `group` is the process group the command was configured
-/// to lead, if any.
+/// then [`bind`]. `group` is the process group the child joins (`Some(0)`:
+/// a new one it leads), else it stays in the CLI's. The child is put in
+/// that group here, the same `group` its stop sequence signals, so the two
+/// cannot disagree.
 pub fn spawn(
     cmd: &mut Command,
     signals: &Arc<Signals>,
@@ -326,6 +328,11 @@ pub fn spawn(
     kind: Kind,
 ) -> io::Result<(Child, Bound)> {
     os::creation_flags(cmd);
+    #[cfg(unix)]
+    if let Some(group) = group {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(group);
+    }
     let child = cmd.spawn()?;
     let group = group.map(|g| if g == 0 { child.id() as i32 } else { g });
     let bound = bind(signals, parent, child.id(), group, kind);
@@ -587,6 +594,9 @@ pub(crate) mod tests {
         });
     }
 
+    /// A child bound as a group leader is put in that group by `spawn`
+    /// itself, its command setting none, and cancelling stops its
+    /// descendants with it.
     #[test]
     fn a_group_leader_takes_its_descendants_with_it() {
         with_runtime(|signals| {
@@ -600,11 +610,12 @@ pub(crate) mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            {
-                use std::os::unix::process::CommandExt;
-                cmd.process_group(0);
-            }
             let (child, bound) = spawn(&mut cmd, &signals, &token, Some(0), Kind::Process).unwrap();
+            assert_eq!(
+                unsafe { libc::getpgid(child.id() as libc::pid_t) },
+                child.id() as libc::pid_t,
+                "the child leads its own group"
+            );
             let deadline = Instant::now() + Duration::from_secs(10);
             while !pid_file.exists() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));

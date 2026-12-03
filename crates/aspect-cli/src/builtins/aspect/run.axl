@@ -105,26 +105,29 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
         error = resolved.error,
     )
 
-def _spawn_target(ctx: TaskContext, ph, runnable, target: str, forward_args: list[str], spawn_cwd: str | None, watching: bool, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
-    """Spawn the target from its `Runnable`; None when the last build left none."""
+def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, forward_args: list[str], spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
+    """Spawn the watched target from its `Runnable`; None when the last build
+    left none.
+
+    The target leads its own process group, so a restart or Ctrl-C stops it
+    and everything it started (a dev server's own children). Outside the
+    terminal's foreground group it must not read the terminal, so its stdin
+    is `/dev/null` unless a notification strategy pipes it, as ibazel does.
+    Its stdout and stderr are the CLI's, not piped."""
     if runnable == None:
         error(ctx.std, "Failed to determine the run entrypoint for %s." % target)
         return None
-    body = "Running %s (watching for changes)..." if watching else "Running %s..."
     ph.update(
         "running",
         phases.ProgressStyles(
-            body = body % target,
+            body = "Running %s (watching for changes)..." % target,
             stream = "Running %s" % target,
         ),
         kind = "bazel_results",
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
-
-    # The user's own program, run as Bazel would: the CLI's stdin, stdout
-    # and stderr as they are, not piped.
-    cmd = runnable.command(args = forward_args, env = extra_environment, cwd = spawn_cwd)
-    cmd = cmd.stdin(stdin if stdin != None else "inherit").stdout("inherit").stderr("inherit")
+    cmd = runnable.command(args = forward_args, env = extra_environment, cwd = spawn_cwd).process_group(0)
+    cmd = cmd.stdin(stdin if stdin != None else "null").stdout("inherit").stderr("inherit")
     return cmd.spawn()
 
 def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spawn_cwd: str | None, rc, announce_version: bool, announce_command: bool):
@@ -167,7 +170,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
 
     supervisor = watch_supervisor.new(
         ctx,
-        lambda environment, stdin: _spawn_target(ctx, ph, current[0], target, forward_args, spawn_cwd, watching = True, extra_environment = environment, stdin = stdin),
+        lambda environment, stdin: _spawn_watched(ctx, ph, current[0], target, forward_args, spawn_cwd, extra_environment = environment, stdin = stdin),
         candidate_factory = protocol_candidates,
     )
 

@@ -186,6 +186,9 @@ fn set_colour(cmd: &mut process::Command, added: &mut Vec<String>, colour: bool)
 pub struct Command {
     #[allocative(skip)]
     inner: RefCell<process::Command>,
+    /// The process group the child joins (`process_group(...)`), else the
+    /// CLI's. Only [`children::spawn`] applies it, so the group the child is
+    /// in and the one its stop sequence signals are always the same.
     #[allocative(skip)]
     process_group: Cell<Option<i32>>,
     /// Marked `interactive(True)`: given the real terminal (see [`Command::try_spawn`]).
@@ -224,13 +227,12 @@ struct Chosen {
 
 impl Command {
     /// Wrap a command the runtime assembled (a runnable's), spawned by the
-    /// same rules as any other. With `own_group` the child is spawned as the
-    /// leader of a new process group, so stopping it stops everything it
-    /// started.
-    pub(crate) fn from_std(inner: process::Command, own_group: bool) -> Self {
+    /// same rules as any other: in the CLI's process group unless the task
+    /// calls `process_group(...)`.
+    pub(crate) fn from_std(inner: process::Command) -> Self {
         Self {
             inner: RefCell::new(inner),
-            process_group: Cell::new(own_group.then_some(0)),
+            process_group: Cell::new(None),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
@@ -352,7 +354,7 @@ impl Command {
     }
 
     /// Spawn, bound to `cancellation` (the root unless given): cancelling
-    /// that token terminates the child, and kills it after the grace.
+    /// that token interrupts, terminates and then kills the child.
     fn try_spawn(
         &self,
         signals: &Arc<Signals>,
@@ -773,8 +775,6 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         if group < 0 {
             return Err(anyhow!("process group must be non-negative, got {group}"));
         }
-        #[cfg(unix)]
-        cmd.inner.borrow_mut().process_group(group);
         cmd.process_group.set(Some(group));
         Ok(this)
     }
@@ -880,8 +880,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     ///
     /// The child is bound to `cancellation`, `ctx.cancellation.root` unless
     /// given: when that token is cancelled (Ctrl+C for the root) the child is
-    /// sent a terminate signal, to its whole process group if it leads one,
-    /// and killed three seconds later if it is still running. Bind to
+    /// interrupted, then terminated, then killed, a grace between each, all
+    /// to its whole process group if it leads one. Bind to
     /// `ctx.cancellation.new()` to keep a child out of that and stop it
     /// yourself. A child spawned from a post-task hook or `ctx.defer` after
     /// a cancel is cleanup, not part of what was cancelled: without an
@@ -1441,6 +1441,25 @@ t = task(implementation = _impl)
         std::fs::read_to_string(dir.path().join("out")).unwrap_or_default()
     }
 
+    /// A child is in the process group its command asked for: one of its own
+    /// with `process_group(0)`, else the CLI's.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_is_in_the_process_group_its_command_asked_for() {
+        let script = r#"echo $$ $(ps -o pgid= -p $$) > $1"#;
+        let ours = unsafe { libc::getpgrp() };
+        for (chain, own) in [("", false), (".process_group(0)", true)] {
+            let got = run_child(script, chain);
+            let ids: Vec<i32> = got.split_whitespace().map(|n| n.parse().unwrap()).collect();
+            let (pid, pgid) = (ids[0], ids[1]);
+            if own {
+                assert_eq!(pgid, pid, "{chain}: leads its own group");
+            } else {
+                assert_eq!(pgid, ours, "{chain}: stays in the CLI's group");
+            }
+        }
+    }
+
     /// An unmarked child reads no terminal: stdin is `/dev/null`, at its end
     /// at once.
     #[test]
@@ -1570,7 +1589,7 @@ t = task(implementation = _impl)
     /// may hold a credential.
     #[test]
     fn a_marker_names_only_the_executable() {
-        let cmd = Command::from_std(process::Command::new("/usr/bin/curl"), false);
+        let cmd = Command::from_std(process::Command::new("/usr/bin/curl"));
         cmd.inner
             .borrow_mut()
             .args(["--user", "me:s3cret", "https://example.com"]);

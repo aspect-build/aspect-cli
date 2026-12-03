@@ -306,11 +306,15 @@ fn runnable_methods(registry: &mut MethodsBuilder) {
     /// from, even when the build ran elsewhere through `directory`; pass
     /// them in `env` to say otherwise. `cwd` defaults to `workspace_dir`,
     /// the directory `bazel run` uses, else the directory the task was
-    /// invoked from. The command spawns in its own process group, so
-    /// cancelling its token stops everything it started.
+    /// invoked from. The command runs in the CLI's process group, as
+    /// `bazel run` runs its target, so it can read and set up the terminal.
+    /// A long-lived process that must be stopped with everything it started
+    /// (a server a watch restarts) takes `process_group(0)` and a stdin that
+    /// is not the terminal: a process outside the terminal's foreground
+    /// group that reads it, or changes its modes, is stopped by the kernel.
     ///
     /// ```python
-    /// child = r.command(args = ["--port", "8080"]).stdout("piped").spawn()
+    /// child = r.command(args = ["--port", "8080"]).process_group(0).stdin("null").spawn()
     /// ```
     fn command<'v>(
         this: values::Value<'v>,
@@ -335,7 +339,7 @@ fn runnable_methods(registry: &mut MethodsBuilder) {
             &env,
             cwd.into_option().as_deref().map(Path::new),
         );
-        Ok(Command::from_std(cmd, true))
+        Ok(Command::from_std(cmd))
     }
 }
 
@@ -853,9 +857,12 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// `bazel run` uses. `directory` moves only the build:
     /// `BUILD_WORKING_DIRECTORY` and `ASPECT_WORKING_DIRECTORY` stay the
     /// directory the task was invoked from, so a tool built from the
-    /// workspace root still acts where the user ran it. The process is its own process group bound to
-    /// `cancellation`: cancelling the token stops it and everything it
-    /// started.
+    /// workspace root still acts where the user ran it. The process leads
+    /// its own process group, bound to `cancellation`: cancelling the token
+    /// stops it and everything it started. Being outside the terminal's
+    /// foreground group, it is stopped by the kernel if it reads the
+    /// terminal or changes its modes; give a process that might `stdin =
+    /// "null"`.
     ///
     /// Returns a `Run`. `run.wait()` blocks through the build and the
     /// process and returns the process's exit status; `run.child` is the
@@ -1100,5 +1107,93 @@ mod tests {
         is_send::<Runnable>();
         is_send::<Child>();
         is_send::<SpawnSpec>();
+    }
+
+    /// `ctx.bazel.run`'s process leads its own group, and cancelling its
+    /// token stops what it started too, as a dev server's own children.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_process_leads_its_group_and_takes_its_descendants() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        crate::test::default_sigint();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let signals = Signals::with_ci(false);
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("server");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nsleep 30 &\necho \"$$ $!\" > \"$PID_FILE.tmp\"\nmv \"$PID_FILE.tmp\" \"$PID_FILE\"\nwait\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pid_file = dir.path().join("pids");
+        let runnable = bazel::command::run::Runnable {
+            label: "//:server".into(),
+            workspace_name: "_main".into(),
+            exec_path: "server".into(),
+            runfiles_exec_path: "server.runfiles".into(),
+            path: script,
+            runfiles_manifest: None,
+            runfiles_dir: None,
+            workspace_dir: None,
+            args: vec![],
+            env: vec![],
+            inherited_env: vec![],
+            tags: vec![],
+            default_outputs: vec![],
+        };
+        let dirs = Dirs {
+            bazel_root: dir.path().to_path_buf(),
+            aspect_root: dir.path().to_path_buf(),
+            git_root: None,
+            cwd: dir.path().to_path_buf(),
+        };
+        let token = CancellationToken::new();
+        let (tx, mut rx) = oneshot::channel();
+        spawn_child(
+            &runnable,
+            &dirs,
+            SpawnSpec {
+                args: vec![],
+                env: vec![("PID_FILE".into(), Some(pid_file.display().to_string()))],
+                cwd: None,
+                stdin: Stdio::null(),
+                stdout: Stdio::null(),
+                stderr: Stdio::null(),
+                token: token.clone(),
+                signals,
+                tx,
+            },
+        );
+        let _child = rx.try_recv().unwrap().expect("spawned");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() {
+            assert!(Instant::now() < deadline, "the script never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pids: Vec<libc::pid_t> = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        let (leader, descendant) = (pids[0], pids[1]);
+        assert_eq!(
+            unsafe { libc::getpgid(leader) },
+            leader,
+            "leads its own group"
+        );
+        token.cancel();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while unsafe { libc::kill(descendant, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let alive = unsafe { libc::kill(descendant, 0) } == 0;
+        if alive {
+            unsafe { libc::kill(descendant, libc::SIGKILL) };
+        }
+        assert!(!alive, "the server's own child outlived the cancel");
     }
 }
