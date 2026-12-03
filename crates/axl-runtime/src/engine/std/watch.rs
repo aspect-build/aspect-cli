@@ -45,7 +45,7 @@ pub struct Watch {
 impl Watch {
     /// Start watching `root`. `root` and every `ignore` prefix must be
     /// absolute: the backends match events (which carry absolute paths)
-    /// against them, so a relative one would never match — a silent no-op for
+    /// against them, so a relative one would never match: a silent no-op for
     /// an ignore prefix, a broken watch for the root.
     pub(crate) fn new(
         root: String,
@@ -108,11 +108,12 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     /// for the debounce window (or the max delay elapsed), otherwise None.
     ///
     /// A batch has `events` (a list) and `rescan` (a bool). Each event is one
-    /// of three types — `fs.watch.CreatedEvent`, `fs.watch.ModifiedEvent`,
-    /// `fs.watch.RemovedEvent` — carrying `path` (relative to the watched
-    /// root). Discriminate them with the global `std.fs.watch` type constants
-    /// and `isinstance`. The three kinds are the shared vocabulary both
-    /// backends map their native events into.
+    /// of three types (`fs.watch.CreatedEvent`, `fs.watch.ModifiedEvent`,
+    /// `fs.watch.RemovedEvent`), carrying `path`, relative to the watched
+    /// root (`""` for a change to the root directory itself). Discriminate
+    /// them with the global `std.fs.watch` type constants and `isinstance`.
+    /// The three kinds are the shared vocabulary both backends map their
+    /// native events into.
     ///
     /// `rescan` True means the watcher dropped events and lost track (the OS
     /// event queue overflowed, or watchman restarted / handed us a fresh
@@ -261,6 +262,19 @@ starlark_simple_value!(WatchRemoved);
 
 #[cfg(test)]
 mod tests {
+    /// A write under the root shows up with a root-relative path, and an
+    /// ignored prefix never leaks into any batch.
+    ///
+    /// `ignored.txt` is a file directly under the root, so only the backend's
+    /// per-event ignore filter can drop its events; `skip/` is never watched,
+    /// so writes inside it produce no events at all.
+    ///
+    /// FSEvents can report changes seconds late when fseventsd is busy, and
+    /// replays events from just before the watch started: the tempdir's own
+    /// creation arrives as an event on the root itself (path `""`), and can
+    /// settle into a batch of its own before any write is reported. So the
+    /// task polls until `a.txt` arrives, within a wall-clock deadline, and
+    /// checks every batch on the way.
     #[test]
     fn watch_from_starlark_task() {
         let tmp = tempfile::tempdir().unwrap();
@@ -269,29 +283,27 @@ mod tests {
         let root_s = root.to_string_lossy();
         let exit = crate::test::eval(&format!(
             r#"
-load("@std//time.axl", "sleep_iter")
+load("@std//time.axl", "monotonic", "sleep_iter")
 
 def _impl(ctx):
-    w = ctx.std.fs.watch("{root}", ignore = ["{root}/skip"], debounce_ms = 50)
+    ignore = ["{root}/skip", "{root}/ignored.txt"]
+    w = ctx.std.fs.watch("{root}", ignore = ignore, debounce_ms = 50)
     notice = w.notice()
     if notice != None and type(notice) != "string":
         fail("notice must be None or a string, not %s" % type(notice))
+    deadline = monotonic() + 60
     for i in sleep_iter(20):
-        if i > 600:
-            fail("no batch within deadline")
-        # Repeat the writes each tick: events emitted before the OS watch
-        # stream is fully up may be dropped, and a batch drained with them.
+        if monotonic() > deadline:
+            fail("a.txt not reported within 60s")
         ctx.std.fs.write("{root}/skip/noise.txt", str(i))
+        ctx.std.fs.write("{root}/ignored.txt", str(i))
         ctx.std.fs.write("{root}/a.txt", str(i))
         b = w.try_pop()
         if b == None:
             continue
         if type(b.rescan) != type(True):
             fail("rescan must be a bool")
-        # Paths are relative to the watched root.
         paths = [e.path for e in b.events]
-        if "a.txt" not in paths:
-            fail("expected a.txt in %s" % paths)
         for e in b.events:
             if not (
                 isinstance(e, std.fs.watch.CreatedEvent) or
@@ -299,11 +311,11 @@ def _impl(ctx):
                 isinstance(e, std.fs.watch.RemovedEvent)
             ):
                 fail("bad event type %s" % type(e))
-            if e.path.startswith("/"):
-                fail("path not relative: %s" % e.path)
-            if e.path.startswith("skip"):
-                fail("ignored prefix leaked: %s" % e.path)
-        break
+            # Root-relative, and nothing ignored.
+            if e.path not in ["a.txt", ""]:
+                fail("unexpected path %r in %s" % (e.path, paths))
+        if "a.txt" in paths:
+            break
     w.drain()
     return 0
 

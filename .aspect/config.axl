@@ -323,9 +323,6 @@ def config(ctx: ConfigContext):
     ctx.features[CircleCITestResults].args.upload_test_results = "all"
     ctx.features[CircleCITestResults].args.cached_as_skipped = True
 
-    # Expand test phase by default
-    ctx.features[BuildkiteAnnotations].args.expand_phases = ["test"]
-
     # Silence tips via the Tips feature args (append ids to suppress):
     # ctx.features["tips"].args.silence.append("some-tip-id")
 
@@ -420,8 +417,8 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-ci
     ctx.tasks.add(ci_tests)
 
-    # Buildkite phase-section expansion (lib/lifecycle.axl): Phase.expanded +
-    # BuildkiteAnnotations.expanded_phases → `+++`/`---` marker resolution.
+    # Lifecycle (lib/lifecycle.axl): Buildkite's `+++`/`---` marker from
+    # Phase.expanded and the Console feature's expand/collapse phases.
     # Run with: aspect dev test-lifecycle
     ctx.tasks.add(lifecycle_tests)
 

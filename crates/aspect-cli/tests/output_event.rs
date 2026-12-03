@@ -866,3 +866,54 @@ both = task(implementation = _impl)
             .is_file()
     );
 }
+
+/// On GitHub Actions with `github_groups` a failed build's output, its
+/// failure summary included, is in view: the Build phase runs Bazel, so it
+/// shows expanded and opens no group, and the Setup group before it ends
+/// first.
+#[test]
+fn a_failed_builds_output_is_in_view_on_github() {
+    let dir = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=nonzero_exit")
+"#
+        .to_string()
+    });
+    let out = aspect(dir.path(), "build")
+        .arg("--console:github-groups")
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    // GitHub Actions renders colour, so the lines carry SGR sequences.
+    let mut plain = String::with_capacity(stderr.len());
+    let mut rest = &*stderr;
+    while let Some(at) = rest.find("\x1b[") {
+        plain.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        rest = &after[after.find('m').map_or(after.len(), |m| m + 1)..];
+    }
+    plain.push_str(rest);
+    let stderr = plain;
+    let lines: Vec<&str> = stderr.lines().collect();
+    let at = |line: &str| {
+        lines
+            .iter()
+            .position(|l| l.starts_with(line))
+            .unwrap_or_else(|| panic!("{line:?} in:\n{stderr}"))
+    };
+    let setup = at("::group::Setup · ");
+    let end = lines.iter().rposition(|l| *l == "::endgroup::").unwrap();
+    assert!(setup < end, "{stderr}");
+    assert!(at("▸ Build") > end, "{stderr}");
+    assert!(at("── Failures (1) ──") > end, "{stderr}");
+    assert!(!stderr.contains("::group::Build"), "{stderr}");
+    assert_eq!(
+        stderr.matches("::group::").count(),
+        stderr.matches("::endgroup::").count(),
+        "every group ends: {stderr}"
+    );
+}

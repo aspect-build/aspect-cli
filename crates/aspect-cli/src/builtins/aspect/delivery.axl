@@ -944,10 +944,11 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
                 kind = "delivery_results",
                 data = data,
                 phase = phases.Phase(
-                    name = "build_retry_" + str(attempt + 1),
+                    name = phases.retry_phase_name("build", attempt + 1),
                     description = "Retry attempt — Build delivery targets",
                     emoji = "🔨",
                     expanded = True,
+                    retry_of = "build",
                 ),
             )
 
@@ -1019,7 +1020,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
         ),
         kind = "delivery_results",
         data = data,
-        phase = phases.Phase(name = "checksum", description = "Checksum delivery digests", emoji = "💯"),
+        phase = phases.Phase(name = "checksum", description = "Checksum delivery digests", emoji = "💯", expanded = True),
     )
     _t_phase2 = time.monotonic()
     log_path = _GRPC_LOG_PATH.format(ctx.task.name)
@@ -1738,7 +1739,7 @@ def _delivery_impl(ctx):
         ),
         kind = "delivery_results",
         data = data,
-        phase = phases.Phase(name = "resolve", description = "Resolve targets to deliver", emoji = "🎯"),
+        phase = phases.Phase(name = "resolve", description = "Resolve targets to deliver", emoji = "🎯", expanded = True),
         subject = query_expr,
     )
 
@@ -1957,7 +1958,7 @@ def _delivery_impl(ctx):
         ),
         kind = "delivery_results",
         data = data,
-        phase = phases.Phase(name = "deliver", description = "Deliver targets", emoji = "🚚"),
+        phase = phases.Phase(name = "deliver", description = "Deliver targets", emoji = "🚚", expanded = True),
     )
 
     if delivery_targets and skip_delivery_build:

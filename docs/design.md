@@ -54,7 +54,7 @@ Task execution occurs when a user explicitly invokes a task (e.g., `aspect run <
 - `ctx.template` — template rendering
 - `ctx.traits[TraitType]` - the run's trait instance for any trait type: what configs wrote and features registered, created with its defaults if nothing has
 - `ctx.task` — task metadata (kind, friendly_kind, name, friendly_name, group, id)
-- `ctx.console` - the terminal layout the `Console` feature selected (`template_preset`, `buildkite`, `render(slot, **context)`)
+- `ctx.console` - the terminal layout the `Console` feature selected (`template_preset`, `buildkite`, `buildkite_groups`, `github_actions`, `github_groups`, `expand_groups`, `collapse_groups`, `open_group(slot, folded = True, id = "", **context)`, `render(slot, **context)`)
 
 Task execution is inherently non-deterministic. It interacts with the outside world — building code, fetching URLs, writing files, running processes. The determinism guarantee applies only to evaluation; execution is where real work happens.
 

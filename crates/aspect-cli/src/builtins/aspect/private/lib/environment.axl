@@ -176,12 +176,12 @@ def error(std, msg):
     """Print an `ERROR:` line, in `label.error`, for recoverable errors preceding non-zero exit."""
     print(ansi.style("ERROR", ansi.ERROR_LABEL, std.io.stderr.color) + ": " + msg)
 
-def buildkite_section(ctx: TaskContext, icon: str, title: str) -> None:
-    """Open a collapsed Buildkite log section, titled by the console's
-    `section` slot so a layout can drop the `icon` shortcode. Prints nothing
-    off Buildkite (`ctx.console.buildkite`)."""
-    if ctx.console.buildkite:
-        print("--- " + ctx.console.render("section", icon = icon, title = title))
+def log_section(ctx: TaskContext, icon: str, title: str) -> None:
+    """Open a folded log group of the task's own (`ctx.console.open_group`),
+    titled on Buildkite by the console's `section` slot so a layout can drop
+    the `icon` shortcode, on GitHub Actions by `title`. Prints nothing where
+    groups are off: its callers print a heading of their own under it."""
+    ctx.console.open_group("section", icon = icon, title = title)
 
 def feature_logger(feature):
     """(debug, info, detail, warn, error) bundle prepending `<feature>: ` to each message.
@@ -523,7 +523,7 @@ def print_environment_info(ctx: TaskContext, env: WorkflowsEnvironment) -> None:
 
     # `:rocket:` mirrors the status-surface "🚀 Workflows runner metadata"
     # so the same identifier appears on CLI logs and rendered checks.
-    buildkite_section(ctx, ":rocket:", "Workflows runner metadata")
+    log_section(ctx, ":rocket:", "Workflows runner metadata")
 
     std = ctx.std
     color = ctx.std.io.stderr.color
