@@ -671,6 +671,18 @@ fn on_a_pty_with(
     assert_eq!(rc, 0, "openpty");
     // SAFETY: both are ours from openpty.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    // openpty's descriptors are inherited across exec: a CLI another test
+    // thread spawns before `slave` is dropped would hold the terminal open,
+    // and the master would see no end of file until that CLI exits. The
+    // spawn below gets its own copies, dup2'ed into place.
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        // SAFETY: F_SETFD on a descriptor this function owns.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0,
+            "FD_CLOEXEC"
+        );
+    }
     let tty = slave.as_raw_fd();
     let size = libc::winsize {
         ws_row: 40,
