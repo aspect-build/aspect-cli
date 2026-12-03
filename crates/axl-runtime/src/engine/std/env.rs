@@ -259,6 +259,22 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
         Ok(eval.heap().alloc_str(s))
     }
 
+    /// The CLI's cache folder, for what a task downloads once and keeps
+    /// across runs: `$ASPECT_CLI_CACHE`, made absolute, when it is set and
+    /// not empty, else `aspect` in the platform's cache folder
+    /// (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on
+    /// Linux). It may not exist yet.
+    fn aspect_cache_dir<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<values::StringValue<'v>> {
+        let dir = crate::module::cli_cache_dir();
+        let s = dir
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("aspect cache dir is non utf-8"))?;
+        Ok(heap.alloc_str(s))
+    }
+
     /// Returns the git repository root — the directory containing `.git` —
     /// or `None` when not inside a git repository.
     fn git_root_dir<'v>(

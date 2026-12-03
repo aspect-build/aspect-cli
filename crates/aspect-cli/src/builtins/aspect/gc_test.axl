@@ -7,14 +7,15 @@ Classification is `lib/output_bases.axl`'s, covered by `aspect dev
 test-output-bases`; consent is `lib/confirm.axl`'s, covered by `aspect dev
 test-confirm`. This suite covers what `gc` adds: the plan and its document,
 selection of named bases and of everything under `--all`, the period flags,
-download-cache pruning, the needs-force refusal, and removal itself.
+download-cache and tool cache pruning, the needs-force refusal, and removal
+itself.
 
 `_reap` is exercised against real trees rather than mocked: it has to survive
 the read-only directories Bazel leaves under `bazel-out/`, and it must not
 follow the execroot's symlinks out into the user's checkout.
 """
 
-load("@aspect//gc.axl", "testonly_action", "testonly_cache_entry", "testonly_collect", "testonly_decide", "testonly_document", "testonly_failure", "testonly_history_lines", "testonly_move_to_trash", "testonly_outcome", "testonly_own_base", "testonly_plan", "testonly_policy_entry", "testonly_policy_from_args", "testonly_preflight", "testonly_question", "testonly_reap", "testonly_remove_dead_workspaces", "testonly_remove_tree", "testonly_running_servers", "testonly_scan_dead_workspaces", "testonly_scan_download_cache", "testonly_scan_temp_consoles", "testonly_select", "testonly_shows_output_base", "testonly_stop", "testonly_summary", "testonly_swept", "testonly_unrecognized_root", "testonly_usage_error", "testonly_why")
+load("@aspect//gc.axl", "testonly_action", "testonly_cache_entry", "testonly_collect", "testonly_decide", "testonly_document", "testonly_failure", "testonly_history_lines", "testonly_move_to_trash", "testonly_outcome", "testonly_own_base", "testonly_plan", "testonly_policy_entry", "testonly_policy_from_args", "testonly_preflight", "testonly_question", "testonly_reap", "testonly_remove_dead_workspaces", "testonly_remove_tree", "testonly_running_servers", "testonly_scan_dead_workspaces", "testonly_scan_download_cache", "testonly_scan_temp_consoles", "testonly_scan_tool_cache", "testonly_select", "testonly_shows_output_base", "testonly_stop", "testonly_summary", "testonly_swept", "testonly_unrecognized_root", "testonly_usage_error", "testonly_why")
 load("./private/lib/output_bases.axl", "output_bases")
 load("./private/lib/output_bases_fixtures.axl", fx = "fixtures")
 load("./private/lib/wrapper.axl", "find_workspace_root")
@@ -177,6 +178,36 @@ def _test_temp_consoles_go_by_age(ctx):
     _eq("listed in the action", testonly_action(plan, False), "remove 1 temp console log folder")
     outcome = testonly_collect(ctx, False, plan, False)
     _eq("removed", (outcome.consoles, ctx.std.fs.exists(old), ctx.std.fs.exists(fresh)), (1, False, True))
+
+def _test_tool_cache_goes_by_last_use(ctx):
+    """A tool cache entry, or a staging folder a download left, goes once its
+    folder's mtime is older than the cutoff; one used after the scan stays."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-gc-tools") + "/tools"
+    old = root + "/" + "a" * 64
+    fresh = root + "/" + "b" * 64
+    staging = root + "/.tmp-left"
+    for d in [old, fresh, staging]:
+        ctx.std.fs.create_dir_all(d)
+        ctx.std.fs.write(d + "/tool", "x" * 2048)
+        fx.backdate(ctx, d)
+    ctx.std.fs.touch(fresh)
+    cutoff = fx.now_us() - 30 * fx.DAY_US
+    found = testonly_scan_tool_cache(ctx, root, cutoff)
+    _eq("the unused ones", sorted([e.path for e in found]), [staging, old])
+    _eq("no tool cache is nothing to do", testonly_scan_tool_cache(ctx, root + "/missing", cutoff), [])
+    not_a_folder = root + ".file"
+    ctx.std.fs.write(not_a_folder, "")
+    _eq("a cache it cannot list is nothing to do", testonly_scan_tool_cache(ctx, not_a_folder, cutoff), [])
+    plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], cache_cutoff_us = cutoff, tools = found)
+    _eq("listed in the action", testonly_action(plan, False), "remove 2 cached tool binaries")
+    ctx.std.fs.touch(staging)
+    outcome = testonly_collect(ctx, False, plan, False)
+    _eq("removed", (outcome.tools, ctx.std.fs.exists(old)), (1, False))
+    _eq("used since the scan, kept", (ctx.std.fs.exists(staging), ctx.std.fs.exists(fresh)), (True, True))
+    _eq("nothing set aside is left", sorted([e.path for e in ctx.std.fs.read_dir(root)]), [".tmp-left", "b" * 64])
+    doc = testonly_document(root, False, {}, plan, outcome)
+    _eq("document", (doc["tool_cache"]["stale"], doc["tool_cache"]["removed"]), (2, 1))
+    _eq("no failure", testonly_failure(plan, outcome), None)
 
 def _test_temp_consoles_of_others_are_left_alone(ctx):
     """Another user's folder (here, one owned by a user ID that is not ours)
@@ -774,6 +805,7 @@ _UNIT_TESTS = [
     _test_download_cache_honours_a_recent_atime,
     _test_no_download_cache_is_nothing_to_do,
     _test_temp_consoles_go_by_age,
+    _test_tool_cache_goes_by_last_use,
     _test_temp_consoles_of_others_are_left_alone,
     _test_a_temp_console_that_cannot_go_fails_no_run,
     _test_dead_workspaces_history_folders_are_removed,

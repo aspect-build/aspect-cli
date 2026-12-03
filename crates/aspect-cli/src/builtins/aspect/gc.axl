@@ -29,6 +29,14 @@ which a crash, an abort or a SIGKILL can leave. Only this user's: a shared
 `/tmp` holds other users', and a folder it cannot read is left alone. One it
 cannot remove is warned of and fails nothing, or it would fail every run.
 
+It also prunes the CLI's tool cache (`tools/` in `ctx.std.env.aspect_cache_dir()`),
+where `tools.axl` keeps the linters and formatters it downloads: an entry no
+run has used for `--download-cache-max-idle-days`, by its folder's mtime, which
+each use touches, goes, as does a staging folder an interrupted download left.
+Each is checked again as it goes, and one used since is left alone; one that
+goes is renamed aside first, so a run never finds it half removed. One it
+cannot remove is warned of and fails nothing, as a temp console folder is.
+
 It also removes the task history's folders of workspaces since removed, as
 after a deleted worktree (`ctx.std.history.dead_workspaces()`): the root a
 folder's `workspace.json` names is not there, and its newest run (else its
@@ -53,10 +61,10 @@ is never removed: it cannot be confirmed idle or stopped.
 
 Naming bases (`aspect gc <hash>...`) overrides the rules: it removes those
 bases outright, whatever their state, stopping a running server first, and
-leaves the download cache, the temp console folders and the task history
-alone. `--all` does the same for every base under the root, trash and
-`aspect worktree` pool slots included, while the download cache, the temp
-console folders and the task history keep their age rules; the slots' checkouts, leases and registries are left as
+leaves the download cache, the tool cache, the temp console folders and the
+task history alone. `--all` does the same for every base under the root, trash
+and `aspect worktree` pool slots included, while the download cache, the tool
+cache, the temp console folders and the task history keep their age rules; the slots' checkouts, leases and registries are left as
 they are, so a slot just starts cold. Neither touches `install/` or
 `cache/repos/v1/contents`. Since `--all` takes bases without a rule vouching for
 them, it also wants evidence in each that Bazel made it (`_OUTPUT_BASE_MARKERS`),
@@ -122,6 +130,8 @@ _Plan = record(
     own = field(str, default = ""),
     # Temp console folders older than `TEMP_CONSOLE_MAX_AGE_DAYS`.
     consoles = field(list, default = []),
+    # Tool cache entries last used before `cache_cutoff_us`.
+    tools = field(list, default = []),
     # Task history folders of workspaces since removed, each a `_DeadWorkspace`,
     # and how old a gone workspace's newest run is before its folder goes.
     workspaces = field(list, default = []),
@@ -146,6 +156,9 @@ _Outcome = record(
     # Temp console folders removed, and what they held.
     consoles = field(int, default = 0),
     consoles_kb = field(int, default = 0),
+    # Tool cache entries removed, and what they held.
+    tools = field(int, default = 0),
+    tools_kb = field(int, default = 0),
     # Task history folders removed, and what they held; `_REMOVED`,
     # `_SKIPPED` or `_FAILED` by folder, for those attempted.
     workspaces = field(int, default = 0),
@@ -258,6 +271,45 @@ def _scan_temp_consoles(ctx: TaskContext, temp: str, cutoff_us: int, uid: int | 
 def _consoles(n: int) -> str:
     return pluralize(n, "temp console log folder")
 
+def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int) -> list:
+    """The entries of the tool cache at `root` last used before `cutoff_us`,
+    each a `_CacheEntry`: an entry's last use is its folder's mtime, which
+    `tools.axl` touches on every use, and a staging folder an interrupted
+    download left ages the same way. A cache it cannot read, or a `root`
+    that is not a folder, has none."""
+    err, entries = catch(ctx.std.fs.read_dir, root, types = [std.io.Error])
+    if err != None:
+        return []
+    old = []
+    for entry in entries:
+        if not entry.is_dir:
+            continue
+        path = root + "/" + entry.path
+        if output_bases.mtime_us(ctx, path) < cutoff_us:
+            old.append(_CacheEntry(path = path, kb = output_bases.du_kb(ctx, path) or 0))
+    return old
+
+def _remove_tool_entry(ctx: TaskContext, path: str) -> str:
+    """Remove the tool cache entry `path`; "" on success, else the error.
+
+    The entry is first renamed into a fresh staging folder beside it, so a run
+    of `tools.axl` finds it whole or not at all, never half removed; a removal
+    cut short leaves only that staging folder, which ages out like any other."""
+    err, aside = catch(ctx.std.fs.mkdtemp, prefix = ".tmp-", parent = path[:path.rfind("/")])
+    if err:
+        return str(err)
+    err, _ = catch(ctx.std.fs.rename, path, aside + "/entry")
+    if err:
+        _remove_tree(ctx, aside)
+        return "" if not ctx.std.fs.exists(path) else str(err)
+    return _remove_tree(ctx, aside)
+
+def _tools(n: int) -> str:
+    return pluralize(n, "cached tool binary", "cached tool binaries")
+
+def _tools_kb(plan) -> int:
+    return output_bases.total_kb([e.kb for e in plan.tools])
+
 def _consoles_kb(plan) -> int:
     return output_bases.total_kb([e.kb for e in plan.consoles])
 
@@ -302,8 +354,9 @@ def _workspaces_kb(plan) -> int:
     return output_bases.total_kb([w.kb for w in plan.workspaces])
 
 def _extra_kb(plan) -> int:
-    """What the temp console and task history folders to remove hold."""
-    return _consoles_kb(plan) + _workspaces_kb(plan)
+    """What the tool cache entries, temp console folders and task history
+    folders to remove hold."""
+    return _tools_kb(plan) + _consoles_kb(plan) + _workspaces_kb(plan)
 
 def _remove_tree(ctx: TaskContext, path: str) -> str:
     """`remove_tree` for callers holding a `ctx`."""
@@ -511,8 +564,8 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
     gigabyte tree takes seconds to unlink, and the line says where that time
     goes. `requested` passes to `_reap` for every base.
 
-    A download-cache entry, like a base, is checked again before it goes and
-    left alone if a fetch used it after the scan.
+    A download-cache or tool cache entry, like a base, is checked again
+    before it goes and left alone if it was used after the scan.
     """
     reaped, reaped_kb, skipped, held = 0, 0, 0, 0
     results = {}
@@ -539,6 +592,18 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
         elif not _remove_tree(ctx, e.path):
             pruned += 1
             pruned_kb += e.kb
+    if plan.tools:
+        output_bases.say(streaming, "  removing %s…" % _tools(len(plan.tools)))
+    tools, tools_kb = 0, 0
+    for e in plan.tools:
+        if output_bases.mtime_us(ctx, e.path) >= plan.cache_cutoff_us:
+            continue
+        err = _remove_tool_entry(ctx, e.path)
+        if err:
+            warn(ctx.std, printable("could not remove " + e.path + ": " + err))
+        else:
+            tools += 1
+            tools_kb += e.kb
     if plan.consoles:
         output_bases.say(streaming, "  removing %s…" % _consoles(len(plan.consoles)))
     consoles, consoles_kb = 0, 0
@@ -560,6 +625,8 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
         cache_skipped = cache_skipped,
         results = results,
         stopped = stopped,
+        tools = tools,
+        tools_kb = tools_kb,
         consoles = consoles,
         consoles_kb = consoles_kb,
         workspaces = workspaces,
@@ -569,9 +636,9 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
 
 def _failure(plan, outcome):
     """The conclusion for a run that could not remove everything, or None.
-    A temp console or task history folder that could not be removed is
-    warned of in `_collect` and fails nothing: it is no Bazel state, and
-    failing would fail every later run while it stays."""
+    A tool cache entry, temp console folder or task history folder that could
+    not be removed is warned of in `_collect` and fails nothing: it is no Bazel
+    state, and failing would fail every later run while it stays."""
     failed = []
     failed_bases = len(plan.removals) - outcome.reaped - outcome.skipped
     if failed_bases:
@@ -647,6 +714,12 @@ def _print_plan(streaming: bool, plan, policy, now_us: int, home: str, everythin
             output_bases.fmt_elapsed(policy.download_cache_max_idle_us),
             fmt_kb(_stale_kb(plan)),
         ))
+    if plan.tools:
+        say(streaming, "  %s unused for %s or more, %s" % (
+            _tools(len(plan.tools)),
+            output_bases.fmt_elapsed(policy.download_cache_max_idle_us),
+            fmt_kb(_tools_kb(plan)),
+        ))
     if plan.consoles:
         say(streaming, "  %s older than %d days, %s" % (
             _consoles(len(plan.consoles)),
@@ -674,7 +747,7 @@ def _history_lines(plan, home: str) -> list:
 
 def _summary(outcome, failed: bool) -> str:
     """The closing line of a run that removed things."""
-    line = "reclaimed " + output_bases.fmt_kb(outcome.reaped_kb + outcome.pruned_kb + outcome.consoles_kb + outcome.workspaces_kb)
+    line = "reclaimed " + output_bases.fmt_kb(_freed_kb(outcome))
     if outcome.stopped:
         line += "; stopped " + _servers_phrase(len(outcome.stopped))
     used = outcome.skipped - outcome.held
@@ -687,6 +760,10 @@ def _summary(outcome, failed: bool) -> str:
     if failed:
         line += "; the rest could not be removed"
     return line
+
+def _freed_kb(outcome) -> int:
+    """What a run removed, in KB."""
+    return outcome.reaped_kb + outcome.pruned_kb + outcome.tools_kb + outcome.consoles_kb + outcome.workspaces_kb
 
 def _removal_entry(b, plan, outcome) -> dict:
     """One removal, for the document. `server_stopped` only when a Bazel server
@@ -723,6 +800,12 @@ def _document(root: str, dry_run: bool, policy: dict, plan, outcome, everything:
             "skipped": outcome.cache_skipped,
             "freed_kb": outcome.pruned_kb,
         },
+        "tool_cache": {
+            "stale": len(plan.tools),
+            "stale_kb": _tools_kb(plan),
+            "removed": outcome.tools,
+            "freed_kb": outcome.tools_kb,
+        },
         "temp_console_logs": {
             "max_age_days": TEMP_CONSOLE_MAX_AGE_DAYS,
             "old": len(plan.consoles),
@@ -742,7 +825,7 @@ def _document(root: str, dry_run: bool, policy: dict, plan, outcome, everything:
         "reclaimable_kb": _removal_kb(plan) + stale_kb + _extra_kb(plan),
         "reaped": outcome.reaped,
         "skipped": outcome.skipped,
-        "freed_kb": outcome.reaped_kb + outcome.pruned_kb + outcome.consoles_kb + outcome.workspaces_kb,
+        "freed_kb": _freed_kb(outcome),
     }
 
 def _action(plan, everything: bool, sized: bool = False) -> str:
@@ -766,6 +849,11 @@ def _action(plan, everything: bool, sized: bool = False) -> str:
         if sized:
             part += " (" + fmt_kb(_stale_kb(plan)) + ")"
         parts.append(part)
+    if plan.tools:
+        part = "remove " + _tools(len(plan.tools))
+        if sized:
+            part += " (" + fmt_kb(_tools_kb(plan)) + ")"
+        parts.append(part)
     if plan.consoles:
         part = "remove " + _consoles(len(plan.consoles))
         if sized:
@@ -782,7 +870,7 @@ def _decide(plan, everything: bool, dry_run: bool, force: bool, is_tty: bool) ->
     """`(verdict, refusal)`: `confirm.decide` for `plan`, and the conclusion to
     return for `NEEDS_FORCE`, else None."""
     verdict = confirm.decide(
-        has_work = len(plan.removals) + len(plan.stale) + len(plan.consoles) + len(plan.workspaces) > 0,
+        has_work = len(plan.removals) + len(plan.stale) + len(plan.tools) + len(plan.consoles) + len(plan.workspaces) > 0,
         dry_run = dry_run,
         force = force,
         is_tty = is_tty,
@@ -852,6 +940,9 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
     if policy.download_cache_max_idle_us and not requested:
         say(streaming, "  scanning the Bazel download cache…")
         cache_entries, stale = _scan_download_cache(ctx, root, cutoff_us)
+    tools = []
+    if policy.download_cache_max_idle_us and not requested:
+        tools = _scan_tool_cache(ctx, ctx.std.env.aspect_cache_dir() + "/tools", cutoff_us)
     consoles = [] if requested else _scan_temp_consoles(ctx, ctx.std.env.temp_dir(), now_us - TEMP_CONSOLE_MAX_AGE_DAYS * output_bases.DAY_US)
     history_age_days, workspaces = (None, []) if requested else _scan_dead_workspaces(ctx.std.history)
     servers = _running_servers(ctx, removals, bool(requested) or everything)
@@ -865,6 +956,7 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
         servers = servers,
         unrecognized = unrecognized,
         own = _own_base(ctx, [b for b in removals if b.path in servers]),
+        tools = tools,
         consoles = consoles,
         workspaces = workspaces,
         history_age_days = history_age_days,
@@ -897,7 +989,7 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.output == "json":
         return failure or 0
 
-    if not removals and not stale and not consoles and not workspaces:
+    if not removals and not stale and not tools and not consoles and not workspaces:
         print("  nothing to reclaim")
     elif ctx.args.dry_run:
         stopping = " and stop " + _servers_phrase(len(plan.servers)) if plan.servers else ""
@@ -916,11 +1008,11 @@ gc = task(
 
 Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
 
-It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
+It also prunes the CLI's cache of linter and formatter binaries (`tools/` in `$ASPECT_CLI_CACHE`, else the platform cache folder's `aspect/`) by the same `--download-cache-max-idle-days` as the download cache. It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
 
 An output base is removed when its workspace is gone (once it has not been used in `--orphan-grace-hours`), or when it has not been used in `--base-max-idle-days`. A download-cache entry is removed when it has not been used in `--download-cache-max-idle-days`. Everything removed is re-creatable: a cold build, or one re-fetch.
 
-Naming output bases (`aspect gc <hash>...`) removes those instead, whatever their state: a running server in one is stopped first, and a process `ps` cannot identify as that server makes the removal fail rather than happen under it. The download cache, the temp console folders and the task history are not pruned then. Everything named is still listed and confirmed like any other removal.
+Naming output bases (`aspect gc <hash>...`) removes those instead, whatever their state: a running server in one is stopped first, and a process `ps` cannot identify as that server makes the removal fail rather than happen under it. The download cache, the tool cache, the temp console folders and the task history are not pruned then. Everything named is still listed and confirmed like any other removal.
 
 `--all` removes every output base under the output user root instead, whatever its state, stopping each running server first the same way. See `--all` for what it leaves alone.
 
@@ -938,7 +1030,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
         ),
         "download_cache_max_idle_days": _period_arg(
             "{cache_idle}",
-            "Remove a download-cache entry no fetch has used in this many days. 0 turns this off.",
+            "Remove a download-cache entry no fetch has used in this many days, and a cached tool binary no task has used in as long. 0 turns this off.",
         ),
         "target": args.positional(
             minimum = 0,
@@ -948,7 +1040,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
         ),
         "all": args.boolean(
             default = False,
-            description = "Remove every Bazel output base under the output user root (`--output-user-root` still applies), whatever its state: live, idle, orphaned, within the grace period, `aspect worktree` pool slots, undetermined, and trash. A running Bazel server in one is stopped first, as for a base named by hash; the listing, the prompt and `--dry-run` say which. Never touches `aspect worktree` checkouts, leases or registries (a pool slot just starts cold), nor `install/` or `cache/repos/v1/contents`. The download cache keeps its `--download-cache-max-idle-days` rule, and the temp console folders and the task history keep their age rules; the other period flags have nothing to decide. A directory holding none of `DO_NOT_BUILD_HERE`, `execroot/`, `server/` or `lock` is kept as not an output base, and a root where none holds any, with no `install/` beside them, is refused. Cannot be combined with named bases.",
+            description = "Remove every Bazel output base under the output user root (`--output-user-root` still applies), whatever its state: live, idle, orphaned, within the grace period, `aspect worktree` pool slots, undetermined, and trash. A running Bazel server in one is stopped first, as for a base named by hash; the listing, the prompt and `--dry-run` say which. Never touches `aspect worktree` checkouts, leases or registries (a pool slot just starts cold), nor `install/` or `cache/repos/v1/contents`. The download cache and the tool cache keep their `--download-cache-max-idle-days` rule, and the temp console folders and the task history keep their age rules; the other period flags have nothing to decide. A directory holding none of `DO_NOT_BUILD_HERE`, `execroot/`, `server/` or `lock` is kept as not an output base, and a root where none holds any, with no `install/` beside them, is refused. Cannot be combined with named bases.",
         ),
         "dry_run": args.boolean(
             default = False,
@@ -986,6 +1078,7 @@ testonly_remove_tree = _remove_tree
 testonly_running_servers = _running_servers
 testonly_scan_download_cache = _scan_download_cache
 testonly_scan_temp_consoles = _scan_temp_consoles
+testonly_scan_tool_cache = _scan_tool_cache
 testonly_history_lines = _history_lines
 testonly_scan_dead_workspaces = _scan_dead_workspaces
 testonly_remove_dead_workspaces = _remove_dead_workspaces

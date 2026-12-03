@@ -102,6 +102,7 @@ load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
 load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_END", "TIP_TEMPLATE_RAW", "add_tip")
+load("@aspect//tools_test.axl", "tools_tests")
 load("@aspect//traits.axl", "BazelTrait", "DeliveryTrait", "Phases", "REPRO_FIX_ACCEPT", "ReproFixInfo", "ReproFixSuggestion", "TaskUpdate", "repro_fix_replace")
 load("@aspect//workspace_data_test.axl", "workspace_data_tests")
 load("@std//time.axl", "time")
@@ -546,6 +547,10 @@ def config(ctx: ConfigContext):
     # both the worktree pool and agent leases depend on.
     # Run with: aspect dev test-process-info
     ctx.tasks.add(process_info_tests)
+
+    # Pinned tool binaries: lockfile parsing, host selection, cache layout.
+    # Run with: aspect dev test-tools
+    ctx.tasks.add(tools_tests)
 
     # Durations in the coarsest unit that still distinguishes.
     # Run with: aspect dev test-duration
