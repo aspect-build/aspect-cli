@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::{Backend, ChangeBatch, ChangeKind, Subscription, WatchConfig, watch};
@@ -10,10 +10,25 @@ fn quick_config(root: PathBuf) -> WatchConfig {
     config
 }
 
-fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// How long a test waits for an event: long, because a busy fseventsd
+/// delivers seconds late, and a test that passes returns on the first batch.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Every path of `batch` is under `root`: nothing of the backend's own, such
+/// as a sentinel probe, reaches a batch.
+fn assert_under(batch: &ChangeBatch, root: &Path) {
+    assert!(
+        batch.changes.iter().all(|c| c.path.starts_with(root)),
+        "a path outside {} in {batch:?}",
+        root.display()
+    );
+}
+
+fn recv_batch(sub: &mut Box<dyn Subscription>, root: &Path) -> ChangeBatch {
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
     loop {
         if let Some(batch) = sub.try_recv().unwrap() {
+            assert_under(&batch, root);
             return batch;
         }
         assert!(Instant::now() < deadline, "no batch within deadline");
@@ -21,11 +36,10 @@ fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
     }
 }
 
-// Watch backends need a moment after `watch()` returns before events flow, and
-// FSEvents replays just-past events (e.g. the tempdir's own creation); wait for
-// the stream to come up, then discard that noise.
+/// Discards what the subscription saw before the test's own changes, such as
+/// FSEvents replaying the creation of the just-made root. A drain returns
+/// once the backend has delivered every change made before it.
 fn settle(sub: &mut Box<dyn Subscription>) {
-    std::thread::sleep(Duration::from_millis(500));
     sub.drain();
 }
 
@@ -62,6 +76,7 @@ backend_tests!(
     reports_created_file,
     reports_removed_file,
     ignores_configured_prefixes,
+    ignore_prefixes_match_whole_components,
     drain_discards_pending,
 );
 
@@ -71,7 +86,7 @@ fn reports_created_file(backend: Backend) {
     let mut sub = watch(backend, quick_config(root.clone())).unwrap();
     settle(&mut sub);
     fs::write(root.join("a.txt"), "hello").unwrap();
-    let batch = recv_batch(&mut sub);
+    let batch = recv_batch(&mut sub, &root);
     assert!(
         batch.changes.iter().any(|c| c.path == root.join("a.txt")),
         "missing a.txt in {batch:?}"
@@ -85,7 +100,7 @@ fn reports_removed_file(backend: Backend) {
     let mut sub = watch(backend, quick_config(root.clone())).unwrap();
     settle(&mut sub);
     fs::remove_file(root.join("a.txt")).unwrap();
-    let batch = recv_batch(&mut sub);
+    let batch = recv_batch(&mut sub, &root);
     let change = batch
         .changes
         .iter()
@@ -104,7 +119,7 @@ fn ignores_configured_prefixes(backend: Backend) {
     settle(&mut sub);
     fs::write(root.join("ignored/a.txt"), "x").unwrap();
     fs::write(root.join("kept.txt"), "x").unwrap();
-    let batch = recv_batch(&mut sub);
+    let batch = recv_batch(&mut sub, &root);
     assert!(
         batch
             .changes
@@ -118,6 +133,38 @@ fn ignores_configured_prefixes(backend: Backend) {
             .iter()
             .any(|c| c.path.starts_with(root.join("ignored"))),
         "{batch:?}"
+    );
+}
+
+/// An ignore prefix covers its own path and what is below it, by whole path
+/// components: `skip` leaves out `skip/a.txt` but not a sibling `skipX.txt`,
+/// and an ignored file is left out.
+fn ignore_prefixes_match_whole_components(backend: Backend) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("skip")).unwrap();
+    let mut config = quick_config(root.clone());
+    config.ignore_prefixes = vec![root.join("skip"), root.join("ignored.txt")];
+    let mut sub = watch(backend, config).unwrap();
+    settle(&mut sub);
+    fs::write(root.join("skip/a.txt"), "x").unwrap();
+    fs::write(root.join("ignored.txt"), "x").unwrap();
+    fs::write(root.join("skipX.txt"), "x").unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
+    while !seen.contains(&root.join("skipX.txt")) {
+        assert!(
+            Instant::now() < deadline,
+            "skipX.txt never reported: {seen:?}"
+        );
+        let batch = recv_batch(&mut sub, &root);
+        seen.extend(batch.changes.into_iter().map(|c| c.path));
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|p| p.starts_with(root.join("skip")) || *p == root.join("ignored.txt")),
+        "{seen:?}"
     );
 }
 
@@ -145,7 +192,7 @@ fn drain_discards_pending(backend: Backend) {
     std::thread::sleep(Duration::from_millis(500));
     assert!(sub.try_recv().unwrap().is_none());
     fs::write(root.join("signal.txt"), "x").unwrap();
-    let batch = recv_batch(&mut sub);
+    let batch = recv_batch(&mut sub, &root);
     assert!(
         batch
             .changes
@@ -184,7 +231,7 @@ fn notify_preserves_symlinked_root_spelling() {
     settle(&mut sub);
     fs::write(actual.join("ignored/noise.txt"), "x").unwrap();
     fs::write(actual.join("kept.txt"), "x").unwrap();
-    let batch = recv_batch(&mut sub);
+    let batch = recv_batch(&mut sub, &root);
 
     assert!(
         batch
@@ -210,18 +257,18 @@ fn new_top_level_directory_gets_watched() {
     settle(&mut sub);
     fs::create_dir(root.join("newdir")).unwrap();
     // Drain until the creation lands and the recursive watch is registered.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
     loop {
-        if let Some(batch) = sub.try_recv().unwrap() {
-            if batch.changes.iter().any(|c| c.path == root.join("newdir")) {
-                break;
-            }
+        if let Some(batch) = sub.try_recv().unwrap()
+            && batch.changes.iter().any(|c| c.path == root.join("newdir"))
+        {
+            break;
         }
         assert!(Instant::now() < deadline, "newdir creation never observed");
         std::thread::sleep(Duration::from_millis(20));
     }
     fs::write(root.join("newdir/inner.txt"), "x").unwrap();
-    let batch = recv_batch(&mut sub);
+    let batch = recv_batch(&mut sub, &root);
     assert!(
         batch
             .changes
@@ -229,4 +276,64 @@ fn new_top_level_directory_gets_watched() {
             .any(|c| c.path == root.join("newdir/inner.txt")),
         "missing inner.txt in {batch:?}"
     );
+}
+
+/// Whether `sub`, watching `root`, reports a change to `path`, or a rescan,
+/// within `within`.
+fn reports(sub: &mut Box<dyn Subscription>, root: &Path, path: &Path, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if let Some(batch) = sub.try_recv().unwrap() {
+            assert_under(&batch, root);
+            if batch.rescan || batch.changes.iter().any(|c| c.path == path) {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// A subscription is live when `watch` returns: a change made right after it
+/// returns is reported, in every one of 30 rounds. An FSEvents stream starts
+/// asynchronously, so on macOS this holds because subscribing waits for a
+/// probe's round trip.
+#[test]
+fn a_change_made_right_after_subscribing_is_reported() {
+    for round in 0..30 {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
+        fs::write(root.join("a/f.txt"), "x").unwrap();
+        let notice = sub.notice();
+        assert!(
+            reports(&mut sub, &root, &root.join("a/f.txt"), DELIVERY_TIMEOUT),
+            "round {round}: the change made right after subscribing was never reported; notice: {notice:?}"
+        );
+    }
+}
+
+/// A directory created under the root costs the watch no change elsewhere,
+/// in every one of 30 rounds. Adding a path to an FSEvents stream restarts
+/// it and loses what it had not delivered, so on macOS one stream watches
+/// the whole root.
+#[test]
+fn a_new_top_level_directory_loses_no_change_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
+    let notice = sub.notice();
+    for round in 0..30 {
+        fs::create_dir(root.join(format!("new{round}"))).unwrap();
+        // Let the directory's creation reach the subscription before the change.
+        std::thread::sleep(Duration::from_millis(100));
+        let changed = root.join(format!("a/f{round}.txt"));
+        fs::write(&changed, "x").unwrap();
+        assert!(
+            reports(&mut sub, &root, &changed, DELIVERY_TIMEOUT),
+            "round {round}: the change next to a new directory was never reported; notice: {notice:?}"
+        );
+    }
 }

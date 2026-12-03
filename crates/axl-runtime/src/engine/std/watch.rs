@@ -17,6 +17,7 @@ use starlark::values::NoSerialize;
 use starlark::values::ProvidesStaticType;
 use starlark::values::Trace;
 use starlark::values::ValueLike;
+use starlark::values::none::NoneOr;
 use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
 
@@ -29,7 +30,8 @@ pub(crate) fn duration_ms(value: i32, what: &str) -> anyhow::Result<u64> {
 }
 
 /// A live recursive file watch. Poll with `try_pop()`; drop pending noise
-/// (e.g. changes caused by our own build) with `drain()`.
+/// (e.g. changes caused by our own build) with `drain()`; `notice()` says
+/// once whether the watcher could not confirm it is running.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<fs.Watch>")]
 pub struct Watch {
@@ -188,7 +190,19 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Discard every pending change accumulated so far.
+    /// The next notice the user should see about the watch, oldest first,
+    /// each returned once, or None when there is none: that the watcher
+    /// could not confirm it is running, so a change made right after it
+    /// started may be reported late or missed, or that it could not confirm
+    /// a `drain()`, so a change made before it may still be reported.
+    fn notice<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
+        Ok(NoneOr::from_option(watch.inner.borrow_mut().notice()))
+    }
+
+    /// Discard every pending change accumulated so far. On macOS it waits
+    /// for FSEvents to deliver everything before it, up to about 3 s (about
+    /// 6 s when it remakes its sentinel directory).
     fn drain<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         watch.inner.borrow_mut().drain();
@@ -340,8 +354,9 @@ mod tests {
     /// ignored prefix never leaks into any batch.
     ///
     /// `ignored.txt` is a file directly under the root, so only the backend's
-    /// per-event ignore filter can drop its events; `skip/` is never watched,
-    /// so writes inside it produce no events at all.
+    /// per-event ignore filter can drop its events. `skip/` is an ignored
+    /// directory: inotify never watches it, while macOS's one recursive
+    /// FSEvents stream does and the same filter drops its events.
     ///
     /// FSEvents can report changes seconds late when fseventsd is busy, and
     /// replays events from just before the watch started: the tempdir's own
@@ -362,6 +377,9 @@ load("@std//time.axl", "monotonic", "sleep_iter")
 def _impl(ctx):
     ignore = ["{root}/skip", "{root}/ignored.txt"]
     w = ctx.std.fs.watch("{root}", ignore = ignore, debounce_ms = 50)
+    notice = w.notice()
+    if notice != None and type(notice) != "string":
+        fail("notice must be None or a string, not %s" % type(notice))
     deadline = monotonic() + 60
     for i in sleep_iter(20):
         if monotonic() > deadline:

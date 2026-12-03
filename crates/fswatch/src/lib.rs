@@ -8,6 +8,7 @@
 
 mod debounce;
 mod notify_backend;
+mod sentinel;
 mod watchman_backend;
 
 use std::path::{Path, PathBuf};
@@ -75,15 +76,32 @@ pub trait Subscription: Send {
     fn try_recv(&mut self) -> Result<Option<ChangeBatch>, WatchError>;
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
-    /// build).
+    /// build): every change made before the call, including those the
+    /// backend delivers later, and none made after it returns. That holds
+    /// where the backend confirms its delivery: inotify and watchman always,
+    /// FSEvents through its sentinel's probe. An FSEvents drain with no
+    /// sentinel, or whose probe does not come back in time, discards only
+    /// what has arrived and may still report a change made before the call
+    /// that arrives later. One whose probe does not come back queues a
+    /// notice ([`Subscription::notice`]); a watch with no sentinel said so
+    /// in its first notice, and its drains queue none.
     fn drain(&mut self);
+
+    /// The next notice the user should see about the watch, oldest first,
+    /// each returned once: that the backend could not confirm it is live
+    /// when subscribing, so a change made right after [`watch`] returned may
+    /// be reported late or missed, or that it could not confirm a later
+    /// [`Subscription::drain`]. None when there is none.
+    fn notice(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Watch backend selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Backend {
     /// Watchman when the watched root carries a `.watchmanconfig` itself
-    /// (no ancestor discovery — an enclosing monorepo's marker must not
+    /// (no ancestor discovery: an enclosing monorepo's marker must not
     /// switch backends for a nested workspace), falling back to notify when
     /// watchman fails to start. Otherwise notify.
     #[default]
@@ -94,7 +112,10 @@ pub enum Backend {
     Watchman,
 }
 
-/// Start watching. The returned [`Subscription`] owns the backend resources.
+/// Start watching. The returned [`Subscription`] owns the backend resources
+/// and reports every change made after this returns, where the OS delivers
+/// it, unless its first [`Subscription::notice`] says the backend could not
+/// confirm it is live.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {
@@ -114,7 +135,7 @@ pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscripti
 }
 
 /// Whether `root` opts into watchman: a `.watchmanconfig` file in the watched
-/// root itself. Deliberately no ancestor walk — a marker above the root (e.g.
+/// root itself. Deliberately no ancestor walk: a marker above the root (e.g.
 /// an enclosing monorepo) must not switch backends for a nested workspace
 /// that didn't ask for it. Canonicalized so relative/symlinked roots resolve.
 fn in_watchman_project(root: &Path) -> bool {
@@ -129,7 +150,7 @@ pub(crate) fn ignored(path: &Path, ignore_prefixes: &[PathBuf]) -> bool {
 }
 
 /// A batch whose changes were entirely filtered away (and which carries no
-/// rescan) is no batch at all — returning it would trigger consumers'
+/// rescan) is no batch at all; returning it would trigger consumers'
 /// rebuild cycles for nothing.
 pub(crate) fn non_empty(batch: ChangeBatch) -> Option<ChangeBatch> {
     if batch.changes.is_empty() && !batch.rescan {
