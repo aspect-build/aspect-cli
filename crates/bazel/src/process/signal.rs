@@ -82,6 +82,13 @@ mod imp {
         send(target, Some(Signal::SIGTERM))
     }
 
+    /// SIGCONT: a stopped process (job control, or a read or mode change on
+    /// a terminal it does not have in the foreground) resumes, so a signal
+    /// sent before it is acted on rather than left pending.
+    pub fn resume(target: Target) -> bool {
+        send(target, Some(Signal::SIGCONT))
+    }
+
     /// SIGKILL.
     pub fn kill(target: Target) -> bool {
         send(target, Some(Signal::SIGKILL))
@@ -143,6 +150,11 @@ mod imp {
         console_break(target)
     }
 
+    /// Windows has no stopped processes to resume.
+    pub fn resume(_target: Target) -> bool {
+        false
+    }
+
     pub fn kill(target: Target) -> bool {
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, 0, target.pid());
@@ -182,6 +194,9 @@ mod imp {
     pub fn terminate(_target: Target) -> bool {
         false
     }
+    pub fn resume(_target: Target) -> bool {
+        false
+    }
     pub fn kill(_target: Target) -> bool {
         false
     }
@@ -193,7 +208,7 @@ mod imp {
     }
 }
 
-pub use imp::{has_exited, interrupt, is_running, kill, terminate};
+pub use imp::{has_exited, interrupt, is_running, kill, resume, terminate};
 
 /// Every process below `root`, children before their own children; empty
 /// where the platform gives no way to list them.

@@ -106,14 +106,9 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
     )
 
 def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, forward_args: list[str], spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
-    """Spawn the watched target from its `Runnable`; None when the last build
-    left none.
-
-    The target leads its own process group, so a restart or Ctrl-C stops it
-    and everything it started (a dev server's own children). Outside the
-    terminal's foreground group it must not read the terminal, so its stdin
-    is `/dev/null` unless a notification strategy pipes it, as ibazel does.
-    Its stdout and stderr are the CLI's, not piped."""
+    """Spawn the watched target from its `Runnable`, as
+    `watch_supervisor.watched_command` sets it up; None when the last build
+    left none."""
     if runnable == None:
         error(ctx.std, "Failed to determine the run entrypoint for %s." % target)
         return None
@@ -126,9 +121,8 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, forward_args: li
         kind = "bazel_results",
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
-    cmd = runnable.command(args = forward_args, env = extra_environment, cwd = spawn_cwd).process_group(0)
-    cmd = cmd.stdin(stdin if stdin != None else "null").stdout("inherit").stderr("inherit")
-    return cmd.spawn()
+    command = runnable.command(args = forward_args, env = extra_environment, cwd = spawn_cwd)
+    return watch_supervisor.watched_command(command, stdin).spawn()
 
 def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spawn_cwd: str | None, rc, announce_version: bool, announce_command: bool):
     """Rebuild on workspace changes, incrementally updating protocol-aware

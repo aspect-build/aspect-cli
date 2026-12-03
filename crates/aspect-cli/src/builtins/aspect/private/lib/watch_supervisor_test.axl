@@ -1,5 +1,6 @@
 """Unit tests for watched-child supervision and process-restart fallback."""
 
+load("@std//time.axl", "sleep")
 load("./watch_result.axl", "watch_result")
 load("./watch_supervisor.axl", "watch_supervisor")
 
@@ -424,6 +425,50 @@ def _test_success_after_failed_spawn_starts_child(ctx):
     _eq("replacement initialized", second.state["initialize_count"], 1)
     _eq("failed spawn retries candidates", len(factory_calls), 2)
 
+def _wait_for_file(ctx, path):
+    for _ in range(500):
+        if ctx.std.fs.exists(path):
+            return ctx.std.fs.read_to_string(path).strip()
+        sleep(20)
+    fail("%s never appeared" % path)
+
+def _running(ctx, pid):
+    return ctx.std.process.command("kill").args(["-0", pid]).stderr("null").spawn().wait().code == 0
+
+def _test_watched_command_leads_its_own_group_on_dev_null(ctx):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory))
+    out = directory + "/out"
+    script = "echo $$ $(ps -o pgid= -p $$) > \"$1\"; if [ -t 0 ]; then echo tty >> \"$1\"; elif read x; then echo read >> \"$1\"; else echo eof >> \"$1\"; fi"
+    command = ctx.std.process.command("sh").args(["-c", script, "sh", out])
+    watch_supervisor.watched_command(command).spawn().wait()
+    lines = ctx.std.fs.read_to_string(out).strip().split("\n")
+    ids = lines[0].split()
+    _eq("leads its own group", ids[1], ids[0])
+    _eq("stdin", lines[1], "eof")
+
+def _test_restart_waits_for_the_old_group(ctx):
+    """A launcher shell exits on the first SIGINT while its `&` job ignores
+    it; the restart must not start the next child until that job is gone."""
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory))
+    spawned = []
+
+    def spawn(_environment, stdin):
+        pid_file = "%s/job-%d" % (directory, len(spawned))
+        spawned.append(pid_file)
+        command = ctx.std.process.command("sh").args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "sh", pid_file])
+        return watch_supervisor.watched_command(command, stdin).spawn()
+
+    supervisor = watch_supervisor.new(ctx, spawn)
+    supervisor.restart()
+    first_job = _wait_for_file(ctx, spawned[0])
+    supervisor.restart()
+    _eq("first job gone before the restart", _running(ctx, first_job), False)
+    _eq("restarted", len(spawned), 2)
+    second_job = _wait_for_file(ctx, spawned[1])
+    _eq("second job running", _running(ctx, second_job), True)
+
 _UNIT_TESTS = [
     _test_late_connection_remains_available,
     _test_required_connection_timeout_fails_watch,
@@ -447,6 +492,8 @@ _UNIT_TESTS = [
     _test_first_connected_candidate_wins,
     _test_failed_spawn_closes_candidates,
     _test_success_after_failed_spawn_starts_child,
+    _test_watched_command_leads_its_own_group_on_dev_null,
+    _test_restart_waits_for_the_old_group,
 ]
 
 def _test_impl(ctx):

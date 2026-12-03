@@ -12,6 +12,16 @@ def _stop_child(child) -> None:
     child.cancellation.cancel()
     child.wait()
 
+def _watched_command(command, stdin = None):
+    """Configure `command` for a watched child: it leads its own process
+    group, so a restart or the watch's end stops it and everything it
+    started (a dev server's own children). Outside the terminal's
+    foreground group it must not read the terminal, so its stdin is
+    `/dev/null` unless a notification strategy pipes it, as under ibazel.
+    Its stdout and stderr are the CLI's."""
+    stdin = stdin if stdin != None else "null"
+    return command.process_group(0).stdin(stdin).stdout("inherit").stderr("inherit")
+
 def _restart_outcome(result: struct) -> struct:
     if not result.success:
         return watch_result.outcome(watch_result.KEEP)
@@ -233,4 +243,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         run = run,
     )
 
-watch_supervisor = namespace(new = _new)
+watch_supervisor = namespace(
+    new = _new,
+    watched_command = _watched_command,
+)
