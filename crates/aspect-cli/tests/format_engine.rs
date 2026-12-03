@@ -19,6 +19,8 @@ use std::process::{Command, Output};
 /// appends its arguments, one run per line, to `$FAKEFMT_LOG`, and again to
 /// `$FAKEFMT_LOG.done` once it has formatted them. It prints
 /// `$FAKEFMT_SAY` on stdout. With `$FAKEFMT_FAIL` set it exits 3 instead.
+/// Given `--crash` first, it appends a line with trailing spaces to each
+/// file and then exits 3: a tool that fails after rewriting files.
 ///
 /// `$FAKEFMT_EDIT=<args>|<n>|<path>` makes the `<n>`th run with arguments
 /// `<args>` append an unformatted line to `<path>` once `<path>` is
@@ -27,6 +29,12 @@ use std::process::{Command, Output};
 /// edit made while `aspect format` runs.
 const FAKEFMT: &[u8] = br##"#!/bin/sh
 if [ -n "$FAKEFMT_FAIL" ]; then echo "boom on $*" >&2; exit 3; fi
+if [ "$1" = "--crash" ]; then
+  echo "$*" >> "$FAKEFMT_LOG"
+  shift
+  for f in "$@"; do printf 'crashed  \n' >> "$f"; done
+  exit 3
+fi
 echo "$*" >> "$FAKEFMT_LOG"
 [ -z "$FAKEFMT_SAY" ] || echo "$FAKEFMT_SAY"
 for f in "$@"; do
@@ -46,13 +54,13 @@ printf 'edit  \n' >> "$path"
 const MODULE: &str = r#"
 load("@aspect//engine.axl", "engine")
 
-def _fakefmt(name, batch_size = 64, ok = None):
+def _fakefmt(name, batch_size = 64, ok = None, flags = []):
     return engine.formatter(
         name = name,
         tool = engine.binary("fakefmt"),
         srcs = ["**/*.txt"],
         inputs = ["**/fakefmt.cfg"],
-        format = lambda files: files,
+        format = lambda files: flags + files,
         batch_size = batch_size,
         ok = ok,
     )
@@ -64,6 +72,9 @@ fakefmt_single = _fakefmt("fakefmt_single", batch_size = 1)
 
 # Exit code 0 counts only with "formatted" on stdout.
 fakefmt_checked = _fakefmt("fakefmt_checked", ok = lambda exit_code, stdout, stderr: "formatted" in stdout)
+
+# Rewrites every file, then fails.
+fakefmt_crash = _fakefmt("fakefmt_crash", flags = ["--crash"])
 "#;
 
 struct Repo {
@@ -83,6 +94,14 @@ fn git(root: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
+/// A `config.axl` that loads the fakefmt modules and sets `body` (indented
+/// into `config(ctx)`).
+fn config_axl(body: &str) -> String {
+    format!(
+        "load(\"./fakefmt.axl\", \"fakefmt\", \"fakefmt_checked\", \"fakefmt_crash\", \"fakefmt_single\")\n\ndef config(ctx):\n    {body}\n"
+    )
+}
+
 /// A git repository whose `config.axl` sets `config_body` (indented into
 /// `config(ctx)`), with `fakefmt` pinned in `.aspect/tools.lock.json` and
 /// `a.txt`, `sub/b.txt` and `c.md` committed with trailing spaces.
@@ -94,11 +113,7 @@ fn repo(config_body: &str) -> Repo {
     std::fs::create_dir_all(root.join("sub")).unwrap();
     std::fs::write(root.join("MODULE.bazel"), "").unwrap();
     std::fs::write(aspect.join("fakefmt.axl"), MODULE).unwrap();
-    std::fs::write(
-        aspect.join("config.axl"),
-        format!("load(\"./fakefmt.axl\", \"fakefmt\", \"fakefmt_checked\", \"fakefmt_single\")\n\ndef config(ctx):\n    {config_body}\n"),
-    )
-    .unwrap();
+    std::fs::write(aspect.join("config.axl"), config_axl(config_body)).unwrap();
     let (os, cpu) = multitool_host();
     let sha256: String = Sha256::digest(FAKEFMT)
         .iter()
@@ -171,6 +186,11 @@ impl Repo {
         let mut calls = self.calls();
         calls.sort();
         calls
+    }
+
+    /// Replaces `config.axl` with one that sets `body` (see `config_axl`).
+    fn configure(&self, body: &str) {
+        self.write(".aspect/config.axl", &config_axl(body));
     }
 
     fn read(&self, path: &str) -> String {
@@ -356,14 +376,57 @@ fn an_edit_during_the_second_pass_is_never_recorded_as_formatted() {
 }
 
 #[test]
-fn a_formatter_that_never_settles_is_never_recorded() {
+fn a_formatter_that_never_settles_is_never_recorded_and_named_in_a_warning() {
     let repo = repo(FORMATTERS);
     let grow = [("FAKEFMT_GROW", "1")];
     for _ in 0..2 {
-        assert_exit(&repo.format_with(".", &["--scope=all"], &grow), 0);
+        let output = repo.format_with(".", &["--scope=all"], &grow);
+        assert_exit(&output, 0);
         assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("WARNING: fakefmt changed 2 files again when run a second time, so their results are not cached: a.txt, sub/b.txt. Either they were edited during the run, or fakefmt is not idempotent."),
+            "{stderr}"
+        );
     }
     assert_eq!(repo.read("a.txt"), "a  \n#\n#\n#\n#\n");
+}
+
+#[test]
+fn the_unsettled_warning_names_at_most_ten_files() {
+    let repo = repo(FORMATTERS);
+    for i in 1..=11 {
+        repo.write(&format!("f{i:02}.txt"), "f\n");
+    }
+    let output = repo.format_with(".", &["--scope=all"], &[("FAKEFMT_GROW", "1")]);
+    assert_exit(&output, 0);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("WARNING: fakefmt changed 13 files again when run a second time, so their results are not cached: a.txt, f01.txt, f02.txt, f03.txt, f04.txt, f05.txt, f06.txt, f07.txt, f08.txt, f09.txt and 3 more. Either"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_file_a_failed_formatter_rewrote_runs_through_the_next_formatter() {
+    let repo = repo(FORMATTERS);
+    repo.write("a.txt", "a\n");
+    assert_exit(&repo.format(&["--scope=all"]), 0);
+
+    repo.configure(r#"ctx.tasks["format"].args.formatters = [fakefmt_crash, fakefmt]"#);
+    let output = repo.format(&["--scope=all"]);
+    assert_exit(&output, 3);
+    assert_eq!(
+        repo.calls(),
+        [
+            "--crash a.txt sub/b.txt",
+            "a.txt sub/b.txt",
+            "a.txt sub/b.txt"
+        ],
+        "fakefmt's results for the content fakefmt_crash replaced are no hit"
+    );
+    assert_eq!(repo.read("a.txt"), "a\ncrashed\n");
+    assert_eq!(repo.read("sub/b.txt"), "b\ncrashed\n");
 }
 
 #[test]
@@ -401,6 +464,21 @@ fn a_positional_path_with_nothing_to_format_is_named_in_a_warning() {
 
     let quiet = repo.format(&["a.txt"]);
     assert!(!String::from_utf8_lossy(&quiet.stderr).contains("Not formatting"));
+}
+
+#[test]
+fn the_positional_path_warning_names_at_most_ten_paths() {
+    let repo = repo(FORMATTERS);
+    let missing: Vec<String> = (1..=12).map(|i| format!("m{i:02}.txt")).collect();
+    let mut args: Vec<&str> = missing.iter().map(String::as_str).collect();
+    args.push("a.txt");
+    let output = repo.format(&args);
+    assert_exit(&output, 0);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("WARNING: Not formatting 12 paths: m01.txt (not found), m02.txt (not found), m03.txt (not found), m04.txt (not found), m05.txt (not found), m06.txt (not found), m07.txt (not found), m08.txt (not found), m09.txt (not found), m10.txt (not found) and 2 more."),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -11,7 +11,8 @@ working directory and git-root-relative paths, in batches of the module's
 
 A file is recorded as formatted in the result cache (`result_cache.axl`),
 under the module's tool key, only for content the run saw the formatter leave
-byte-identical. After the batches finish, every file is hashed: one the
+byte-identical. After the batches finish, every file they ran on is hashed,
+so the next formatter of the run looks up what is on disk now: one the
 formatter left unchanged is recorded as it is. The files it rewrote get a
 second pass of the same formatter, batched the same way, and are hashed
 again: one the second pass leaves unchanged is recorded with its new
@@ -34,6 +35,10 @@ load("../path_glob.axl", "match_any")
 
 # Placeholder for the file list when recording a module's argument template.
 _FILES_PLACEHOLDER = "{files}"
+
+# A file's oid once a formatter ran on it and hashing it failed: no recorded
+# result has it, so every later lookup misses.
+_UNHASHED = ""
 
 ProcessResult = record(
     # False for a command that never started (the task was cancelled first).
@@ -63,7 +68,7 @@ FormatRun = record(
     # Matched files whose content was already known to be formatted.
     cached = int,
     # Rewritten files the second pass changed again, so left unrecorded.
-    unsettled = field(int, default = 0),
+    unsettled = field(list[str], default = []),
     failures = list[BatchFailure],
 )
 
@@ -218,6 +223,17 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
                 ))
         return succeeded, failures
 
+    def rehash(paths: list[str]) -> dict[str, str]:
+        """Hash `paths` after a formatter ran on them, failed batches
+        included, since a tool can rewrite files and then fail. Updates
+        `oids`, so the next formatter looks up what is on disk now, and
+        returns the new oids. A path whose hashing failed gets
+        `_UNHASHED` in `oids` and is left out of the result."""
+        new = git_files.hash(ctx, git_root, paths) or {}
+        for p in paths:
+            oids[p] = new.get(p, _UNHASHED)
+        return new
+
     def format(formatter, paths: list[str]) -> FormatRun:
         """Run `formatter` over the files among `paths` its `srcs` match,
         skipping those whose current content is recorded as formatted, and
@@ -225,7 +241,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
         docstring)."""
         matched = [p for p in select(paths, formatter.srcs) if p in oids and p not in generated]
         if not matched:
-            return FormatRun(name = formatter.name, matched = 0, cached = 0, unsettled = 0, failures = [])
+            return FormatRun(name = formatter.name, matched = 0, cached = 0, failures = [])
         store = result_cache.open(
             ctx,
             tool_key("format", formatter, formatter.format([_FILES_PLACEHOLDER])),
@@ -233,31 +249,32 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
             live_paths = oids,
         )
         todo = [p for p in matched if store.get(p, oids[p]) == None]
-        unsettled = 0
+        unsettled = []
         failures = []
         if todo:
             exe = resolver.path(formatter.tool.name)
+            before = {p: oids[p] for p in todo}
             formatted, failures = run_batches(formatter, exe, todo)
-
-            # A file whose hashing fails stays unrecorded and runs again next time.
-            first = git_files.hash(ctx, git_root, formatted) or {}
-            rewritten = [p for p in formatted if p in first and first[p] != oids[p]]
+            first = rehash(todo)
+            rewritten = []
             for p in formatted:
-                if p in first and first[p] == oids[p]:
-                    store.put(p, oids[p], 1)
-            oids.update(first)
+                if p not in first:
+                    continue
+                if first[p] == before[p]:
+                    store.put(p, first[p], 1)
+                else:
+                    rewritten.append(p)
             if rewritten and cache:
                 again, again_failures = run_batches(formatter, exe, rewritten)
                 failures.extend([f for f in again_failures if f.ran])
-                second = git_files.hash(ctx, git_root, again) or {}
+                second = rehash(rewritten)
                 for p in again:
                     if p not in second:
                         continue
                     if second[p] == first[p]:
                         store.put(p, first[p], 1)
                     else:
-                        unsettled += 1
-                oids.update(second)
+                        unsettled.append(p)
         store.flush()
         return FormatRun(
             name = formatter.name,

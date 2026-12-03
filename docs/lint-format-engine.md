@@ -112,9 +112,11 @@ untracked files.
   changes again is left unrecorded and runs again next time: someone (an
   editor's autosave, an agent) edited it during the run, or the formatter is
   not idempotent. That way no machine records unformatted content as
-  formatted, which matters once results are shared between machines. The
-  second pass costs one more run of the tool on the files it rewrote, and
-  is skipped with `--result-cache=off`, which records nothing.
+  formatted, which matters once results are shared between machines. A
+  warning names the files the second pass changed, so a formatter that never
+  settles does not lose its caching unnoticed. The second pass costs one
+  more run of the tool on the files it rewrote, and is skipped with
+  `--result-cache=off`, which records nothing.
 
 Only runs whose exit code `exit_codes` declares (and that `ok`, if given,
 accepts) are recorded. Results live in an append-only log per tool key under
@@ -133,4 +135,4 @@ for its idle period.
 untracked files `.gitignore` doesn't ignore, except those `.gitattributes`
 marks generated. A positional path that gives no such file (an ignored or
 generated file, a path that doesn't exist or is outside the repository) is
-not formatted, and one warning names each such path and why.
+not formatted, and one warning names such paths (the first ten) and why.
