@@ -106,6 +106,14 @@ def _args(project: str, python: str, extra_search_paths: list[str]) -> list[str]
         args += ["--extra-search-path", p]
     return args
 
+def _project_dir(project: str) -> str:
+    """`project` as a repository-relative directory without `.` parts, ""
+    for the root."""
+    parts = [p for p in project.split("/") if p and p != "."]
+    if project.startswith("/") or ".." in parts:
+        fail("ty: project must be a directory under the repository root, such as \"python\", got %r" % project)
+    return "/".join(parts)
+
 def _linter(
         project: str = "",
         python: str = "",
@@ -115,7 +123,7 @@ def _linter(
         inputs: list[str] = INPUTS) -> engine.Linter:
     """ty over the project, from the pinned `ty` binary; `srcs` are the
     files whose change runs it again, by default `SRCS` under `project`."""
-    project = project.rstrip("/")
+    project = _project_dir(project)
     if srcs == None:
         srcs = [project + "/" + s for s in SRCS] if project else SRCS
     return engine.linter(

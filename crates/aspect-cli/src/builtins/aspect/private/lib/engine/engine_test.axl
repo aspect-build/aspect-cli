@@ -255,6 +255,10 @@ def _test_ty_parse(_ctx):
     _eq("project argv", sub.check([]), ["check", "--output-format=gitlab", "--no-progress", "--project", "python"])
     _eq("project srcs", select(["python/a.py", "python/x/b.pyi", "a.py", "pythonic/c.py"], sub.srcs), ["python/a.py", "python/x/b.pyi"])
     _eq("srcs given", ty.linter(project = "python", srcs = ["**/*.py"]).srcs, ["**/*.py"])
+    dotted = ty.linter(project = "./python/")
+    _eq("project ./ argv", dotted.check([]), ["check", "--output-format=gitlab", "--no-progress", "--project", "python"])
+    _eq("project ./ srcs", select(["python/a.py", "a.py"], dotted.srcs), ["python/a.py"])
+    _eq("project .", ty.linter(project = ".").srcs, ty.SRCS)
 
 def _test_default_scope(_ctx):
     _eq("default scope", shellcheck.linter.scope, engine.FILE)
