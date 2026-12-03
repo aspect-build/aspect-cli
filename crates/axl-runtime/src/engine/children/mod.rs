@@ -337,7 +337,8 @@ impl Stop {
     }
 
     /// Start the stop sequence of a child whose token was never cancelled
-    /// (one bound to a token of its own, [`Signals::cancel_unstopped_bazel`]).
+    /// (one bound to `ctx.cancellation.new()`,
+    /// [`Signals::cancel_unstopped_bazel`]).
     pub(crate) fn cancel(&self) {
         self.token.cancel();
     }
@@ -845,8 +846,9 @@ pub fn spawn(
 }
 
 /// Spawn a bazel client bound to [`Signals::default_binding`]: the root, or,
-/// once it is cancelled, a token of its own, so a `query` or `shutdown` a
-/// cleanup step runs after the stop is not stopped at its spawn.
+/// once it is cancelled, a token of its own that only the CLI's exit
+/// cancels, so a `query` or `shutdown` a cleanup step runs after the stop is
+/// not stopped at its spawn.
 pub fn spawn_bazel(cmd: &mut Command, signals: &Arc<Signals>) -> io::Result<Spawned> {
     spawn_bazel_bound(cmd, signals, &signals.default_binding())
 }

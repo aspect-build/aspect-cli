@@ -447,9 +447,11 @@ impl EvalBuilder {
                 .map_err(anyhow::Error::from)?;
             Ok(exit)
         });
-        // As `main` does: children bound to a cancelled token are still
-        // stopping on the runtime; let that finish before it is dropped.
-        rt.block_on(signals.drain(Duration::from_secs(5)));
+        // As `main` does: cleanup left running is stopped, and children
+        // still stopping on the runtime finish before it is dropped. Unlike
+        // `main`, no `finish_forwarders`: the forwarders are the process's,
+        // shared by the tests running beside this one.
+        rt.block_on(crate::engine::wind_down(&signals, Duration::from_secs(5)));
         result
     }
 }

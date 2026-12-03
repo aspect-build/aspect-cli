@@ -437,7 +437,10 @@ already, `ctx.bazel.build`, `ctx.bazel.test`, `ctx.bazel.run` and
 `ctx.bazel.runs` start no client and fail as the stop (so a Ctrl+C just
 before a build never leaves one running uncancelled); a cleanup build after
 a stop passes `cancellation = ctx.cancellation.new()`, and its server probe
-and aspects are bound to that token too.
+and aspects are bound to that token too. A process spawned after the cancel
+and still running when the task ends is stopped as the CLI exits; wait on
+cleanup that must finish, and bind one that must outlive the CLI to
+`ctx.cancellation.new()`.
 
 ```python
 # A library takes a token as a plain argument.
@@ -483,10 +486,12 @@ history's `output.log` (for a task that keeps one, any but one declared
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the
 CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
-for output worth keeping, `"null"`, or `"inherit"`) and leads its own group
-with `process_group(0)`, so a Ctrl+C on the CLI does not reach it. One
-backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
-waits a bounded time for it, and then it dies when it next writes.
+for output worth keeping, `"null"`, or `"inherit"`), leads its own group
+with `process_group(0)`, so a Ctrl+C on the CLI does not reach it, and is
+bound to `cancellation = ctx.cancellation.new()`, so neither a stop nor the
+CLI's exit stops it. One backgrounded by an unmarked child keeps that child's
+pipe: at exit the CLI waits a bounded time for it, and then it dies when it
+next writes.
 
 **§18 Commands and their help.** What you type is a command. Every command
 is a task you can program, except the built-in commands (`describe`,

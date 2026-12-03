@@ -647,21 +647,19 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     };
     // A full-screen feature that did not give the terminal back.
     axl_runtime::engine::release_terminal();
-    // What children's pipes still carry (a grandchild holding one), passed on.
-    axl_runtime::engine::finish_forwarders();
-    // After a stop, a Bazel client its cancel never reached (bound to a
-    // token of its own, or started as the stop came) gets its Ctrl+C
-    // sequence too, rather than a kill that leaves its server building.
-    Signals::global().cancel_unstopped_bazel();
-    // Children bound to the root may still be stopping (a terminated process
-    // in its grace, a bazel client finishing its cancel). Give them the exit
-    // window before the process goes away; past it, say so and leave.
-    if !Signals::global().drain(exit_drain()).await {
+    // Cleanup the task left running, and a Bazel client a stop never
+    // reached, get their stop sequences, and the exit window to finish
+    // them; past it, say so and leave.
+    if !axl_runtime::engine::wind_down(Signals::global(), exit_drain()).await {
         errln!(
             "aspect-cli: some child processes were still stopping after {}s",
             exit_drain().as_secs()
         );
     }
+    // What children's pipes still carry (a grandchild holding one), passed
+    // on: after the wind-down, which stops a grandchild in a waited cleanup
+    // child's group rather than leaving it to hold this wait to its bound.
+    axl_runtime::engine::finish_forwarders();
     drop(_root);
     drop(_tracing);
     result
