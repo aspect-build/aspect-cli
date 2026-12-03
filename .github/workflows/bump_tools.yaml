@@ -2,6 +2,12 @@
 # version table (tools/gen_tools_lock.py) and opens one pull request with them,
 # or updates the open one on its fixed branch.
 #
+# A tool the generator cannot bump is listed under "Not bumped" in the pull
+# request body; the other tools' bumps still go to the pull request, and the
+# job then fails so the run shows red. A run that finds nothing to add, with
+# no tool failing, closes an open bump pull request against the branch it ran
+# on, since that branch already has everything the pull request could add.
+#
 # The PR_CREATE_TOKEN secret, a bot account's token with write access to this
 # repository's contents and pull requests, pushes the branch and opens the
 # pull request: one opened with GITHUB_TOKEN would start no CI. The job's own
@@ -18,6 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bump:
+    if: github.repository == 'aspect-build/aspect-cli'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,7 +49,9 @@ jobs:
         run: |
           changes="$RUNNER_TEMP/bump_tools_changes.md"
           body="$RUNNER_TEMP/bump_tools_body.md"
-          python3 tools/gen_tools_lock.py --lock "$LOCK" >"$changes"
+          status=0
+          python3 tools/gen_tools_lock.py --lock "$LOCK" >"$changes" || status=$?
+          echo "status=$status" >>"$GITHUB_OUTPUT"
           if git diff --quiet -- "$LOCK"; then
             echo "changed=false" >>"$GITHUB_OUTPUT"
             exit 0
@@ -56,7 +65,7 @@ jobs:
           echo "body=$body" >>"$GITHUB_OUTPUT"
       - name: Open or update the pull request
         if: steps.generate.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ secrets.PR_CREATE_TOKEN }}
           branch: chore/bump-tools
@@ -65,3 +74,20 @@ jobs:
           body-path: ${{ steps.generate.outputs.body }}
           add-paths: crates/aspect-cli/src/builtins/aspect/private/lib/tools_lock.axl
           delete-branch: true
+      - name: Close the stale pull request
+        if: steps.generate.outputs.status == '0' && steps.generate.outputs.changed == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.PR_CREATE_TOKEN }}
+        run: |
+          prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head chore/bump-tools --base "$GITHUB_REF_NAME" \
+            --json number,headRefName,isCrossRepository \
+            --jq '.[] | select(.headRefName == "chore/bump-tools" and (.isCrossRepository | not)) | .number')"
+          for pr in $prs; do
+            gh pr close "$pr" --repo "$GITHUB_REPOSITORY" --delete-branch \
+              --comment "Closed by the bump run: $GITHUB_REF_NAME already has every stable release this pull request could add."
+          done
+      - name: Fail when a tool was not bumped
+        if: steps.generate.outputs.status != '0'
+        run: |
+          echo "::error::tools/gen_tools_lock.py exited ${{ steps.generate.outputs.status }}; see its \"Not bumped\" errors above."
+          exit 1
