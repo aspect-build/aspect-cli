@@ -1687,6 +1687,7 @@ dependencies = [
 name = "fswatch"
 version = "0.0.0-dev"
 dependencies = [
+ "dirs",
  "libc",
  "notify",
  "serde_json",

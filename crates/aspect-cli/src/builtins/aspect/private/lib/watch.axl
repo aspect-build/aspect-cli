@@ -7,7 +7,7 @@ load("./environment.axl", "detect_ci", "warn")
 
 # Workspace entries never worth a rebuild: VCS internals and bazel's
 # convenience symlinks (bazel-bin, bazel-out,
-# bazel-<workspace>, ...) — outputs live in the output base outside the
+# bazel-<workspace>, ...). Outputs live in the output base outside the
 # workspace, but the symlinks themselves flicker during builds.
 _IGNORE_NAMES = [".git", ".jj"]
 
@@ -93,8 +93,12 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     w = ctx.std.fs.watch(root, ignore = ignored_paths)
 
     def warn_notice():
-        notice = w.notice()
-        if notice:
+        # Notices queue, at most one a drain, so few are ever waiting; the
+        # bound only stands in for the `while` Starlark lacks.
+        for _ in range(100):
+            notice = w.notice()
+            if not notice:
+                return
             warn(ctx.std, notice)
 
     warn_notice()

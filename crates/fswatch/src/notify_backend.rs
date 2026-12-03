@@ -1,7 +1,8 @@
 //! [`crate::Backend::Notify`]: in-process watcher via the `notify` crate.
 //!
 //! A subscription is live when [`subscribe`] returns, when the backend can
-//! confirm it: every change made after it returns is reported. inotify
+//! confirm it: every change made after it returns is reported, where the OS
+//! delivers it. inotify
 //! watches are live once added. An FSEvents stream is not: fseventsd
 //! registers it asynchronously, so a change made just after
 //! `FSEventStreamStart` can predate the stream's start and never be
@@ -14,12 +15,15 @@
 //! there comes back, the stream has delivered every change made before the
 //! probe and will deliver every change made after it. [`subscribe`] waits
 //! for one round trip, and a drain is one round trip that keeps the stream;
-//! the event callback clears pending changes at the probe itself.
+//! the event callback clears pending changes at the probe itself. The
+//! sentinel lives in the user's cache directory, `<cache>/aspect/fswatch`.
 //!
 //! A round trip that does not complete within [`PROBE_TIMEOUT`], or a
 //! sentinel that cannot be made, leaves the watch unconfirmed rather than
-//! failed: it goes on, and [`Subscription::notice`] says so once.
+//! failed: it goes on, and [`Subscription::notice`] says so once. A watch
+//! with no sentinel says so when it subscribes and not at each drain.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,13 +39,15 @@ use crate::sentinel::{PROBE_TIMEOUT, Sentinel};
 use crate::{ChangeBatch, ChangeKind, Subscription, WatchConfig, WatchError, ignored, non_empty};
 
 pub(crate) fn subscribe(config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
-    subscribe_with(config, &std::env::temp_dir())
+    let sentinels = dirs::cache_dir().map(|d| d.join("aspect").join("fswatch"));
+    subscribe_with(config, sentinels.as_deref())
 }
 
-/// [`subscribe`], making the sentinel under `sentinel_base`.
+/// [`subscribe`], making the sentinel in `sentinels`, the directory that
+/// holds them, or making none when there is no such directory.
 fn subscribe_with(
     config: WatchConfig,
-    sentinel_base: &Path,
+    sentinels: Option<&Path>,
 ) -> Result<Box<dyn Subscription>, WatchError> {
     let pending = Arc::new(Mutex::new(Pending::default()));
     let error = Arc::new(Mutex::new(None));
@@ -50,7 +56,10 @@ fn subscribe_with(
     let mut notice = None;
     let mut sentinel = None;
     if fsevents {
-        match Sentinel::new_in(sentinel_base) {
+        let made = sentinels
+            .ok_or_else(|| io::Error::other("there is no user cache directory"))
+            .and_then(Sentinel::new_in);
+        match made {
             Ok(s) => sentinel = Some(s),
             Err(e) => {
                 notice = Some(unconfirmed(&format!(
@@ -82,9 +91,8 @@ fn subscribe_with(
             )));
             sentinel = None;
         }
-        paths
-            .commit()
-            .map_err(|e| WatchError::Backend(e.to_string()))?;
+        // notify 8.2's commit always returns Ok.
+        let _ = paths.commit();
     }
     if let Some(s) = &mut sentinel {
         // What arrives before the probe predates the subscription, such as
@@ -101,7 +109,7 @@ fn subscribe_with(
         config,
         fsevents,
         sentinel,
-        notice,
+        notices: notice.into_iter().collect(),
     }))
 }
 
@@ -109,6 +117,13 @@ fn subscribe_with(
 fn unconfirmed(why: &str) -> String {
     format!(
         "the file watcher has not confirmed it is running, so a change made in the next moments may be reported late or missed. Reason: {why}."
+    )
+}
+
+/// The notice of a drain that could not confirm it, for `why`.
+fn drain_unconfirmed(why: &str) -> String {
+    format!(
+        "the file watcher is still running but could not confirm it discarded every earlier change, so a change made before the drain may still be reported. Reason: {why}."
     )
 }
 
@@ -320,8 +335,8 @@ struct NotifySubscription {
     fsevents: bool,
     /// The stream's sentinel, when it could be made.
     sentinel: Option<Sentinel>,
-    /// What the user should know about the watch, until taken.
-    notice: Option<String>,
+    /// What the user should know about the watch, oldest first, until taken.
+    notices: VecDeque<String>,
 }
 
 impl Subscription for NotifySubscription {
@@ -367,16 +382,17 @@ impl Subscription for NotifySubscription {
     }
 
     fn notice(&mut self) -> Option<String> {
-        self.notice.take()
+        self.notices.pop_front()
     }
 
     fn drain(&mut self) {
         if self.fsevents {
             // A probe's round trip clears at the probe, keeping the stream.
-            // A sentinel directory that is gone (a cleaned temporary
-            // directory) is made again and swapped into the stream, in one
-            // restart, then tried again. A drain it cannot confirm leaves a
-            // notice for the next `notice()`.
+            // A sentinel directory that is gone (a cleaned cache directory)
+            // is made again and swapped into the stream, in one restart,
+            // then tried again. A drain it cannot confirm queues a notice
+            // for `notice()`; a watch with no sentinel said so when it
+            // subscribed, so its drains only clear.
             let Some(sentinel) = &mut self.sentinel else {
                 self.pending.lock().unwrap().clear();
                 return;
@@ -387,23 +403,25 @@ impl Subscription for NotifySubscription {
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             {
                 let old = sentinel.dir();
-                result = sentinel.renew().and_then(|dir| {
-                    let watcher = self.watcher.as_mut().expect("watcher is present");
-                    let mut paths = watcher.paths_mut();
-                    let _ = paths.remove(&old);
-                    // Committed whatever adding gave: the stream is stopped
-                    // until it is.
-                    let added = paths.add(&dir, RecursiveMode::NonRecursive);
-                    let committed = paths.commit();
-                    added.and(committed).map_err(io::Error::other)?;
-                    sentinel.round_trip(&self.pending)
-                });
+                let watcher = self.watcher.as_mut().expect("watcher is present");
+                result = sentinel
+                    .renew(|dir| {
+                        let mut paths = watcher.paths_mut();
+                        let _ = paths.remove(&old);
+                        let added = paths.add(dir, RecursiveMode::NonRecursive);
+                        // Committed whatever adding gave: the stream is
+                        // stopped until it is. notify 8.2's commit always
+                        // returns Ok.
+                        let _ = paths.commit();
+                        added.map_err(io::Error::other)
+                    })
+                    .and_then(|()| sentinel.round_trip(&self.pending));
             }
             if let Some(why) = round_trip_failure(result, "drain") {
                 // A round trip that failed cleared already; one that never
                 // ran (the sentinel could not be remade) clears here.
                 self.pending.lock().unwrap().clear();
-                self.notice = Some(unconfirmed(&why));
+                self.notices.push_back(drain_unconfirmed(&why));
             }
             return;
         }
@@ -469,37 +487,69 @@ mod tests {
         ));
     }
 
-    /// A watch whose sentinel cannot be made (a symbolic link planted where
-    /// its per-user directory goes) still subscribes, unconfirmed, and says
-    /// so in its first notice and not again. Without FSEvents there is no
-    /// sentinel and no notice.
+    /// A watch whose sentinel cannot be made (a symbolic link where the
+    /// sentinels' directory goes, or no cache directory) still subscribes,
+    /// unconfirmed, and says so in its first notice and not again. Without
+    /// FSEvents there is no sentinel and no notice.
     #[cfg(unix)]
     #[test]
     fn a_watch_without_a_sentinel_says_so_once() {
         let root = tempfile::tempdir().unwrap();
         let base = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
-        std::os::unix::fs::symlink(
-            elsewhere.path(),
-            base.path().join(format!("aspect-fswatch-{uid}")),
-        )
-        .unwrap();
-        let config = WatchConfig::new(root.path().canonicalize().unwrap());
-        let mut sub = subscribe_with(config, base.path()).unwrap();
+        let sentinels = base.path().join("fswatch");
+        std::os::unix::fs::symlink(elsewhere.path(), &sentinels).unwrap();
         let fsevents = <RecommendedWatcher as Watcher>::kind() == WatcherKind::Fsevent;
-        let notice = sub.notice();
-        if fsevents {
-            let notice = notice.expect("a notice");
-            assert!(notice.contains("has not confirmed"), "{notice}");
-            assert!(
-                notice.contains("cannot make a sentinel directory"),
-                "{notice}"
-            );
-        } else {
-            assert_eq!(notice, None);
+        for (dir, why) in [
+            (Some(sentinels.as_path()), "not a directory"),
+            (None, "no user cache directory"),
+        ] {
+            let config = WatchConfig::new(root.path().canonicalize().unwrap());
+            let mut sub = subscribe_with(config, dir).unwrap();
+            let notice = sub.notice();
+            if fsevents {
+                let notice = notice.expect("a notice");
+                assert!(notice.contains("has not confirmed"), "{notice}");
+                assert!(
+                    notice.contains("cannot make a sentinel directory"),
+                    "{notice}"
+                );
+                assert!(notice.contains(why), "{notice}");
+            } else {
+                assert_eq!(notice, None);
+            }
+            sub.drain();
+            assert_eq!(sub.notice(), None);
         }
-        assert_eq!(sub.notice(), None);
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    /// Each drain the watch cannot confirm (its sentinel directory gone and
+    /// unable to be made again) queues a notice of its own, after any notice
+    /// not yet taken, and says the watch is still running.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unconfirmed_drains_queue_their_notices() {
+        let root = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let sentinels = base.path().join("fswatch");
+        let config = WatchConfig::new(root.path().canonicalize().unwrap());
+        let mut sub = subscribe_with(config, Some(&sentinels)).unwrap();
+        std::fs::remove_dir_all(&sentinels).unwrap();
+        std::fs::write(&sentinels, "not a directory").unwrap();
+        sub.drain();
+        sub.drain();
+        let notices: Vec<String> = std::iter::from_fn(|| sub.notice()).collect();
+        // A watch FSEvents was too slow to confirm has its notice first.
+        let (subscribed, drains) = notices.split_at(notices.len().saturating_sub(2));
+        assert!(subscribed.len() <= 1, "{notices:?}");
+        for notice in subscribed {
+            assert!(notice.contains("has not confirmed"), "{notices:?}");
+        }
+        assert_eq!(drains.len(), 2, "{notices:?}");
+        for notice in drains {
+            assert!(notice.contains("is still running"), "{notices:?}");
+            assert!(notice.contains("before the drain"), "{notices:?}");
+        }
     }
 }

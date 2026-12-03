@@ -154,10 +154,11 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// What the user should know about the watch, or None: each new notice
-    /// once, such as that the watcher could not confirm it is running, so a
-    /// change made right after it started may be reported late or missed, or
-    /// that it could not confirm a `drain()`.
+    /// The next notice the user should see about the watch, oldest first,
+    /// each returned once, or None when there is none: that the watcher
+    /// could not confirm it is running, so a change made right after it
+    /// started may be reported late or missed, or that it could not confirm
+    /// a `drain()`, so a change made before it may still be reported.
     fn notice<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<String>> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         Ok(NoneOr::from_option(watch.inner.borrow_mut().notice()))
@@ -266,8 +267,9 @@ mod tests {
     /// ignored prefix never leaks into any batch.
     ///
     /// `ignored.txt` is a file directly under the root, so only the backend's
-    /// per-event ignore filter can drop its events; `skip/` is never watched,
-    /// so writes inside it produce no events at all.
+    /// per-event ignore filter can drop its events. `skip/` is an ignored
+    /// directory: inotify never watches it, while macOS's one recursive
+    /// FSEvents stream does and the same filter drops its events.
     ///
     /// FSEvents can report changes seconds late when fseventsd is busy, and
     /// replays events from just before the watch started: the tempdir's own

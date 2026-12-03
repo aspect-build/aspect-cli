@@ -1085,13 +1085,15 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     /// The backend is chosen automatically: watchman when `root` contains a
     /// `.watchmanconfig` file, otherwise an in-process OS watcher.
     ///
-    /// Every change made after `watch` returns is reported. On macOS that
-    /// takes a round trip through FSEvents, so `watch` and `drain()` can each
-    /// block up to about 3 s (about 6 s for a `drain()` that remakes its
-    /// sentinel directory); when it does not complete, the watch goes on
-    /// unconfirmed and the next `notice()` returns a message for the user,
-    /// once. Check `notice()` after `watch` and again later, as a `drain()`
-    /// it cannot confirm leaves one too; it is None otherwise.
+    /// Every change made after `watch` returns is reported, where the OS
+    /// delivers it. On macOS that takes a round trip through FSEvents, so
+    /// `watch` and `drain()` can each block up to about 3 s (about 6 s for a
+    /// `drain()` that remakes its sentinel directory); when it does not
+    /// complete, the watch goes on unconfirmed and `notice()` returns a
+    /// message for the user. Notices queue, each returned once: call
+    /// `notice()` after `watch` and again later until it is None, as a
+    /// `drain()` it cannot confirm queues one too. A watch that could not
+    /// make its sentinel directory says so once and its drains add none.
     fn watch<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = pos)] root: String,
