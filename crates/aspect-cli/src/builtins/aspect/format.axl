@@ -9,7 +9,9 @@ With `formatters` set in config.axl (`engine.formatter(...)` values), those
 run directly as pinned binaries through `lib/engine/runner.axl`, skipping files
 whose current content they already formatted, and the formatter target is
 built and run too only when it was chosen explicitly (see
-`_uses_bazel_formatter`).
+`_uses_bazel_formatter`). Those formatters run only on the files git lists,
+generated ones excepted; one warning names each positional path that gives
+them no file, and why.
 
 Usage:
     # Format changed files (default)
@@ -345,46 +347,79 @@ def _uses_bazel_formatter(ctx, native):
             ctx.args.formatter_target != _DEFAULT_FORMATTER_TARGET)
 
 def _git_root_relative(ctx, paths):
-    """`paths` (absolute, or relative to the current directory) as
-    git-root-relative paths, the root itself as "", dropping any outside the
-    repository."""
+    """`(inside, outside)`: those of `paths` (absolute, or relative to the
+    current directory) inside the repository as git-root-relative paths, the
+    root itself as "", and those outside it as given."""
     root = ctx.std.env.git_root_dir()
     cwd = ctx.std.env.current_dir()
     if not root:
-        return []
-    out = []
+        return [], list(paths)
+    inside = []
+    outside = []
     for p in paths:
         full = normpath(p if p.startswith("/") else cwd + "/" + p)
         if full == root:
-            out.append("")
+            inside.append("")
         elif full.startswith(root + "/"):
-            out.append(full[len(root) + 1:])
-    return out
+            inside.append(full[len(root) + 1:])
+        else:
+            outside.append(p)
+    return inside, outside
 
 def _expand_folders(scope, indexed):
-    """`scope` (git-root-relative) with each entry that is not an indexed
-    file taken as a folder, "" being the root, and replaced by the indexed
-    files under it, in `indexed` order; each path once."""
+    """`(files, unmatched)`: `scope` (git-root-relative) with each entry that
+    is not an indexed file taken as a folder, "" being the root, and replaced
+    by the indexed files under it, in `indexed` order, each path once; and
+    the entries of `scope` that gave no file."""
     known = {p: True for p in indexed}
     out = []
     seen = {}
+    unmatched = []
     for s in scope:
         if s in known:
             matches = [s]
         else:
             prefix = s + "/" if s else ""
             matches = [p for p in indexed if p.startswith(prefix)]
+        if not matches:
+            unmatched.append(s)
         for p in matches:
             if p not in seen:
                 seen[p] = True
                 out.append(p)
+    return out, unmatched
+
+def _skipped_positionals(ctx, git_root, unmatched, files):
+    """`"<path> (<reason>)"` for each of `unmatched` (git-root-relative
+    positional paths that gave no file to format), saying why: it or every
+    indexed file under it is excluded by `.gitattributes`, it does not exist,
+    git ignores it, or git lists no regular file there (a symlink, a
+    submodule, an empty folder)."""
+    generated = [f.path for f in files if f.generated]
+    on_disk = {p: True for p in unmatched if catch(ctx.std.fs.exists, git_root + "/" + p, types = [std.io.Error])[1]}
+    ignored = git_files.ignored(ctx, git_root, [p for p in on_disk if p]) or []
+    out = []
+    for p in unmatched:
+        prefix = p + "/" if p else ""
+        if [g for g in generated if g == p or g.startswith(prefix)]:
+            reason = "excluded by .gitattributes"
+        elif p not in on_disk:
+            reason = "not found"
+        elif [i for i in ignored if i == p or i.startswith(prefix)]:
+            reason = "ignored by git"
+        else:
+            reason = "not a file git lists"
+        out.append("%s (%s)" % (p or ".", reason))
     return out
 
-def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_patterns):
+def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_patterns, positional = False, outside = []):
     """Run the `engine.formatter` modules over `scope` (git-root-relative
     files and folders; None for every file under the current directory,
-    through the pattern filters). Returns the task's conclusion when a
-    formatter failed, else None."""
+    through the pattern filters). With `positional`, `scope` is the
+    command line's positional paths, `outside` those of them outside the
+    repository, and one warning names every positional path that gives no
+    file to format, and why. Returns the task's conclusion when a formatter
+    failed, else None."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root, generated = True) if git_root else None
@@ -400,13 +435,19 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
         if exclude_patterns:
             scope = [p for p in scope if not match_any(exclude_patterns, p)]
     else:
-        scope = _expand_folders(scope, formattable)
+        scope, unmatched = _expand_folders(scope, formattable)
+        if positional:
+            skipped = ["%s (outside the repository)" % p for p in outside] + _skipped_positionals(ctx, git_root, unmatched, files)
+            if skipped:
+                warn(ctx.std, "Not formatting %s: %s." % (pluralize(len(skipped), "path"), ", ".join(skipped)))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
     failures = []
     for formatter in native:
         result = run.format(formatter, scope)
         if result.matched:
             detail(ctx.std, "%s: %s, %d already formatted" % (formatter.name, pluralize(result.matched, "file"), result.cached))
+        if result.unsettled:
+            detail(ctx.std, "%s: %s changed again when formatted twice (edited during the run, or the formatter is not idempotent); they run again next time" % (formatter.name, pluralize(result.unsettled, "file")))
         failures.extend(result.failures)
     if not failures:
         return None
@@ -414,6 +455,8 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
     for f in failures:
         if not f.ran:
             not_run[f.tool] = not_run.get(f.tool, 0) + len(f.files)
+        elif f.rejected:
+            error(ctx.std, "%s exited with code %d on %s, and the module's `ok` check rejected its output:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
         elif f.exit_code == -1:
             error(ctx.std, "%s ended on a signal on %s:\n%s" % (f.tool, pluralize(len(f.files), "file"), f.stderr))
         else:
@@ -582,9 +625,10 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # Git-root-relative files and folders the native formatters may touch;
     # None means every file under the current directory.
     native_scope = None
+    native_outside = []
     format_args = []
     if explicit_files:
-        native_scope = _git_root_relative(ctx, explicit_files)
+        native_scope, native_outside = _git_root_relative(ctx, explicit_files)
         print("Formatting %d file%s from positional arguments." % (
             len(explicit_files),
             "" if len(explicit_files) == 1 else "s",
@@ -677,7 +721,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         )
 
     if native:
-        done = _run_native_formatters(ctx, ph, native, native_scope, include_patterns, exclude_patterns)
+        done = _run_native_formatters(ctx, ph, native, native_scope, include_patterns, exclude_patterns, positional = bool(explicit_files), outside = native_outside)
         if done:
             return done
 

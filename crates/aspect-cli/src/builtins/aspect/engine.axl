@@ -37,6 +37,7 @@ Formatter = record(
     inputs = list[str],
     format = typing.Callable[[list[str]], list[str]],
     exit_codes = dict[int, str],
+    ok = typing.Callable[[int, str, str], bool] | None,
     version = str,
     batch_size = int,
 )
@@ -101,14 +102,19 @@ def _formatter(
         format: typing.Callable[[list[str]], list[str]],
         inputs: list[str] = [],
         exit_codes: dict[int, str] = {0: "clean"},
+        ok: typing.Callable[[int, str, str], bool] | None = None,
         version: str = "1",
         batch_size: int = DEFAULT_BATCH_SIZE) -> Formatter:
     """A formatter the engine runs on batches of files, rewriting them in place.
 
     `format(files)` returns the tool's arguments for one batch. `exit_codes`
     lists the exit codes that mean the tool ran; any other code is a tool
-    failure. `batch_size` caps the files per process, at least 1. Bump
-    `version` when a change to the module changes its output.
+    failure. `ok(exit_code, stdout, stderr)`, when given, is asked about
+    every batch whose exit code `exit_codes` lists, for a tool whose exit
+    code alone does not tell a finished run from one that did nothing; a
+    batch it returns False for is a tool failure too. `batch_size` caps the
+    files per process, at least 1. Bump `version` when a change to the module
+    changes its output.
     """
     _check(name, exit_codes, batch_size)
     return Formatter(
@@ -118,6 +124,7 @@ def _formatter(
         inputs = inputs,
         format = format,
         exit_codes = exit_codes,
+        ok = ok,
         version = version,
         batch_size = batch_size,
     )

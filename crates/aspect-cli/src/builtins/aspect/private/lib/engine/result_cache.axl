@@ -12,17 +12,27 @@ decode (a run killed mid-write) is skipped. When a log reaches
 `COMPACT_AFTER_LINES` lines, or does not end in a newline or cannot be read
 as text (a torn write, which the next append would otherwise join to its own
 line), the run that opened it rewrites it as one line through a temporary
-file and a rename. A compaction drops what other runs appended since it read
-the log: those files are run again later, so a lost entry costs time, never
-a wrong result. For the same reason a log that cannot be read or written
-(a full disk, `aspect gc` removing the directory mid-run) never fails the
-run. `aspect gc` ages logs out by their modification time.
+file and a rename. The rewrite keeps the log's size in step with the
+repository rather than its history: it drops entries for paths the caller
+says are gone (`live_paths`), and keeps only the `MAX_OIDS_PER_PATH` most
+recent oids of each path, an entry the compacting run read counting as just
+recorded. A compaction also drops what other runs appended since it read
+the log. Either way a lost entry means a file runs again later: it costs
+time, never a wrong result. For the same reason a log that cannot be read
+or written (a full disk, `aspect gc` removing the directory mid-run) never
+fails the run. `aspect gc` ages logs out by their modification time.
 """
 
 load("@std//hash.axl", "sha256")
 load("../random.axl", "random_hex")
 
 COMPACT_AFTER_LINES = 32
+
+# Recorded contents kept per path when a log is compacted. A path's current
+# content is one; the rest cover switching between a few branches or undoing
+# an edit without running the file again. Older contents are most likely
+# gone for good, and each costs a log entry on every compaction.
+MAX_OIDS_PER_PATH = 8
 
 _LOG_DIR = "results/v1"
 
@@ -41,9 +51,9 @@ def _sorted(v):
     return v
 
 def parse_log(content: str) -> tuple:
-    """`(entries, lines)` from a log's text: entries keyed `path + "\\n" + oid`,
-    later lines winning, and the number of lines read, malformed ones
-    included."""
+    """`(entries, lines)` from a log's text: entries keyed `path + "\\n" + oid`
+    in the order they were last recorded, later lines winning, and the number
+    of lines read, malformed ones included."""
     entries = {}
     lines = 0
     for line in content.split("\n"):
@@ -55,16 +65,41 @@ def parse_log(content: str) -> tuple:
             continue
         for e in doc.get("e") or []:
             if type(e) == "list" and len(e) == 3:
-                entries[e[0] + "\n" + e[1]] = e[2]
+                _record(entries, e[0] + "\n" + e[1], e[2])
     return entries, lines
+
+def _record(entries: dict, key: str, value) -> None:
+    """Set `entries[key]`, moving it to the end of `entries`' order."""
+    entries.pop(key, None)
+    entries[key] = value
+
+def _compacted(entries: dict, live_paths: dict | None) -> list:
+    """`[path, oid, value]` for each of `entries` (as `parse_log` orders
+    them) worth keeping: a path in `live_paths` (any path when None), and
+    among its oids one of the `MAX_OIDS_PER_PATH` last recorded. Kept in
+    their order."""
+    kept = []
+    per_path = {}
+    for k in reversed(list(entries.keys())):
+        p, o = k.split("\n", 1)
+        if live_paths != None and p not in live_paths:
+            continue
+        n = per_path.get(p, 0)
+        if n >= MAX_OIDS_PER_PATH:
+            continue
+        per_path[p] = n + 1
+        kept.append([p, o, entries[k]])
+    return list(reversed(kept))
 
 def encode_line(pending: list) -> str:
     return json.encode({"e": pending}) + "\n"
 
-def _open(ctx: TaskContext, key: str, enabled: bool = True):
+def _open(ctx: TaskContext, key: str, enabled: bool = True, live_paths: dict | None = None):
     """The results recorded under `key`, as a handle with `get(path, oid)`,
     `put(path, oid, value)` and `flush()`. With `enabled = False` nothing is
-    read and nothing is written: every `get` misses."""
+    read and nothing is written: every `get` misses. `live_paths` holds, as
+    its keys, the paths whose entries a compaction keeps; None keeps every
+    path."""
     root = ctx.std.env.aspect_cache_dir() + "/" + _LOG_DIR
     path = root + "/" + key + ".jsonl"
     entries = {}
@@ -84,10 +119,14 @@ def _open(ctx: TaskContext, key: str, enabled: bool = True):
     def get(file_path: str, oid: str):
         if not enabled:
             return None
-        return entries.get(file_path + "\n" + oid)
+        k = file_path + "\n" + oid
+        value = entries.get(k)
+        if value != None and state["compact"]:
+            _record(entries, k, value)
+        return value
 
     def put(file_path: str, oid: str, value) -> None:
-        entries[file_path + "\n" + oid] = value
+        _record(entries, file_path + "\n" + oid, value)
         state["pending"].append([file_path, oid, value])
 
     def flush() -> None:
@@ -99,12 +138,8 @@ def _open(ctx: TaskContext, key: str, enabled: bool = True):
             return
         if state["compact"]:
             state["compact"] = False
-            everything = []
-            for k, v in entries.items():
-                p, o = k.split("\n", 1)
-                everything.append([p, o, v])
             tmp = "%s.%s.tmp" % (path, random_hex(ctx, 8))
-            if (ctx.std.fs.try_append(tmp, encode_line(everything)) and
+            if (ctx.std.fs.try_append(tmp, encode_line(_compacted(entries, live_paths))) and
                 not catch(ctx.std.fs.rename, tmp, path, types = [std.io.Error])[0]):
                 return
             catch(ctx.std.fs.remove_file, tmp, types = [std.io.Error])

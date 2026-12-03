@@ -65,6 +65,13 @@ ruff = namespace(
 - `exit_codes` maps the exit codes that mean the tool worked to `"clean"` or
   `"findings"`. Any other exit code is a tool failure, and its batch is never
   cached.
+- `ok` (formatters only, optional) is a function
+  `(exit_code, stdout, stderr) -> bool` for a tool whose exit code alone
+  doesn't tell a finished run from one that did nothing: ktlint `--format`
+  exits 1 both when unfixable errors remain (and prints them) and when its
+  JVM fails to start (and prints nothing). The engine asks it about every
+  batch whose exit code `exit_codes` lists; a batch it returns False for is
+  a tool failure too, and is never cached.
 - `parse` turns a run's output into findings: `engine.SARIF`, or a function
   `(stdout, stderr) -> list[dict]` returning findings in the shape
   `lib/sarif.axl`'s `sarif_diagnostics` produces.
@@ -74,10 +81,10 @@ ruff = namespace(
 A module promises that a file's result depends only on the file's content,
 its path, the files matching `inputs`, and the tool. That is what lets the
 engine cache by file, split a run's findings by file, and batch files any way
-it likes. A formatter also promises that its output is formatted: run again
-on it, the tool changes nothing. The engine records a rewritten file's new
-content as formatted, so a tool that would keep changing it is skipped where
-an uncached run would change it again. A tool with cross-file behaviour (`shellcheck -x` following
+it likes. A formatter also promises that its output is formatted: run again on it,
+the tool changes nothing. The engine checks that promise rather than trusting
+it (see below), so a tool that breaks it is never cached for the files it
+keeps changing. A tool with cross-file behaviour (`shellcheck -x` following
 `source`, type checkers, import resolution) either turns it off in its
 arguments or is not a per-file module.
 
@@ -95,12 +102,35 @@ repository costs one `git ls-files` plus hashing only the modified and
 untracked files.
 
 - A linter's entry holds that file's findings, often none.
-- A formatter's entry means "this content is already formatted". After a run
-  the engine records the oid of each file's new content, so a file the
-  formatter just rewrote is a hit next time.
+- A formatter's entry means "this content is already formatted". The engine
+  records only content it saw the formatter leave byte-identical. After a
+  formatter's batches finish, every file is hashed: a file the formatter left
+  unchanged is recorded as it is. The files it rewrote get a second pass of
+  the same formatter, batched the same way, and are hashed again: a file the
+  second pass leaves unchanged is recorded with its new content, so a file
+  the formatter just rewrote is a hit next time. A file the second pass
+  changes again is left unrecorded and runs again next time: someone (an
+  editor's autosave, an agent) edited it during the run, or the formatter is
+  not idempotent. That way no machine records unformatted content as
+  formatted, which matters once results are shared between machines. The
+  second pass costs one more run of the tool on the files it rewrote, and
+  is skipped with `--result-cache=off`, which records nothing.
 
-Only runs whose exit code `exit_codes` declares are recorded. Results live in
-an append-only log per tool key under the CLI cache directory
-(`$ASPECT_CLI_CACHE`, else the platform cache directory); a run appends one
-line, and the log is compacted when it grows. `aspect gc` removes logs unused
+Only runs whose exit code `exit_codes` declares (and that `ok`, if given,
+accepts) are recorded. Results live in an append-only log per tool key under
+the CLI cache directory (`$ASPECT_CLI_CACHE`, else the platform cache
+directory); a run appends one line, and the log is compacted when it grows.
+Compaction drops entries for paths no longer in the repository's file index
+and keeps, per path, the 8 contents recorded last (a content the compacting
+run looked up counts as just recorded): enough to switch between a few
+branches or undo an edit without running a file again, while the log grows
+with the repository rather than with its history. `aspect gc` removes logs unused
 for its idle period.
+
+## Which files run
+
+`aspect format` runs the formatters on files git lists: tracked files, and
+untracked files `.gitignore` doesn't ignore, except those `.gitattributes`
+marks generated. A positional path that gives no such file (an ignored or
+generated file, a path that doesn't exist or is outside the repository) is
+not formatted, and one warning names each such path and why.

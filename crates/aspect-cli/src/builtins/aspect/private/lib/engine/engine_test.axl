@@ -6,7 +6,7 @@ Run with: aspect dev test-engine
 """
 
 load("@aspect//engine.axl", "engine")
-load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
+load("./result_cache.axl", "COMPACT_AFTER_LINES", "MAX_OIDS_PER_PATH", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "select", "testonly_run_pool")
 load("../path_glob.axl", "match_any")
 
@@ -73,6 +73,38 @@ def _test_result_cache_compacts(ctx):
     if len(lines) > 32:
         fail("log never compacted: %d lines" % len(lines))
 
+def _fill_log(ctx, key, lines):
+    """Append `lines` lines to `key`'s log, line `i` recording oid `o<i>` of
+    `a`, the first also `gone`."""
+    for i in range(lines):
+        store = result_cache.open(ctx, key)
+        store.put("a", "o%d" % i, i)
+        if i == 0:
+            store.put("gone", "g", 0)
+        store.flush()
+
+def _test_result_cache_compaction_prunes(ctx):
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    _fill_log(ctx, "k", COMPACT_AFTER_LINES)
+    store = result_cache.open(ctx, "k", live_paths = {"a": "o0"})
+    _eq("an old entry still hits before compaction", store.get("a", "o0"), 0)
+    store.flush()
+    _eq("compacted to one line", len([l for l in ctx.std.fs.read_to_string(store.path).split("\n") if l]), 1)
+    store = result_cache.open(ctx, "k")
+    _eq("a path not live is dropped", store.get("gone", "g"), None)
+    last = COMPACT_AFTER_LINES - MAX_OIDS_PER_PATH + 1
+    want = {"o%d" % i: i for i in [0] + list(range(last, COMPACT_AFTER_LINES))}
+    got = {"o%d" % i: store.get("a", "o%d" % i) for i in range(COMPACT_AFTER_LINES)}
+    _eq("the oids recorded last, and the one read while compacting", {k: v for k, v in got.items() if v != None}, want)
+
+def _test_result_cache_compaction_without_live_paths_keeps_every_path(ctx):
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    _fill_log(ctx, "k", COMPACT_AFTER_LINES)
+    result_cache.open(ctx, "k").flush()
+    store = result_cache.open(ctx, "k")
+    _eq("every path kept", store.get("gone", "g"), 0)
+    _eq("oids still capped", len([i for i in range(COMPACT_AFTER_LINES) if store.get("a", "o%d" % i) != None]), MAX_OIDS_PER_PATH)
+
 def _test_result_cache_repairs_a_torn_log(ctx):
     ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
     store = result_cache.open(ctx, "k")
@@ -123,6 +155,8 @@ _UNIT_TESTS = [
     _test_parse_log,
     _test_result_cache_roundtrip,
     _test_result_cache_compacts,
+    _test_result_cache_compaction_prunes,
+    _test_result_cache_compaction_without_live_paths_keeps_every_path,
     _test_result_cache_repairs_a_torn_log,
     _test_result_cache_write_failures_are_ignored,
     _test_run_pool,

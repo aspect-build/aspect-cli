@@ -17,7 +17,9 @@ whether the file is committed, staged, modified or untracked, which makes it a
 content key a cache can share across all of those states.
 
 `git_files.hash(ctx, git_root, paths)` gives the same id for paths a caller
-has just changed, such as files a formatter rewrote.
+has just changed, such as files a formatter rewrote, and
+`git_files.ignored(ctx, git_root, paths)` lists the untracked files at or
+under `paths` that git ignores.
 
 Every git call reads `-z` output: NUL-separated and never C-quoted, so paths
 with spaces, quotes, newlines or non-ASCII characters come back verbatim.
@@ -151,6 +153,19 @@ def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] |
             oids[path] = oid
     return oids
 
+def _ignored(ctx: TaskContext, git_root: str, paths: list[str]) -> list[str] | None:
+    """The untracked files git ignores (`.gitignore`, `.git/info/exclude`,
+    `core.excludesFile`) among `paths` (git-root-relative files and
+    folders), folders giving the ignored files under them; None when
+    `git ls-files` fails."""
+    out = []
+    for batch in chunk_args(paths):
+        listed = _git_stdout(ctx, git_root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--"] + [":(literal)" + p for p in batch])
+        if listed == None:
+            return None
+        out.extend(parse_ls_files(listed))
+    return out
+
 def _index(ctx: TaskContext, git_root: str | None, cwd: str, generated: bool = False) -> list[File] | None:
     """The files under `cwd`, sorted by path (see the module docstring), or
     None when `git_root` is unset or a git command fails. With `generated`,
@@ -187,5 +202,6 @@ git_files = namespace(
     File = File,
     GENERATED_ATTRIBUTES = GENERATED_ATTRIBUTES,
     hash = _hash,
+    ignored = _ignored,
     index = _index,
 )

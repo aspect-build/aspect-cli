@@ -14,25 +14,56 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// Strips trailing spaces from each file it is given and appends its
-/// arguments, one run per line, to `$FAKEFMT_LOG`. With `$FAKEFMT_FAIL` set
-/// it exits 3 instead.
-const FAKEFMT: &[u8] = br#"#!/bin/sh
+/// Strips trailing spaces from each file it is given, or with `$FAKEFMT_GROW`
+/// set appends a `#` line to it (a formatter that never settles), and
+/// appends its arguments, one run per line, to `$FAKEFMT_LOG`, and again to
+/// `$FAKEFMT_LOG.done` once it has formatted them. It prints
+/// `$FAKEFMT_SAY` on stdout. With `$FAKEFMT_FAIL` set it exits 3 instead.
+///
+/// `$FAKEFMT_EDIT=<args>|<n>|<path>` makes the `<n>`th run with arguments
+/// `<args>` append an unformatted line to `<path>` once `<path>` is
+/// formatted: right after formatting it when `<path>` is among `<args>`,
+/// else once a run with arguments `<path>` is done. That stands in for an
+/// edit made while `aspect format` runs.
+const FAKEFMT: &[u8] = br##"#!/bin/sh
 if [ -n "$FAKEFMT_FAIL" ]; then echo "boom on $*" >&2; exit 3; fi
 echo "$*" >> "$FAKEFMT_LOG"
-for f in "$@"; do perl -pi -e 's/ +$//' "$f"; done
-"#;
+[ -z "$FAKEFMT_SAY" ] || echo "$FAKEFMT_SAY"
+for f in "$@"; do
+  if [ -n "$FAKEFMT_GROW" ]; then echo "#" >> "$f"; else perl -pi -e 's/ +$//' "$f"; fi
+done
+echo "$*" >> "$FAKEFMT_LOG.done"
+[ -n "$FAKEFMT_EDIT" ] || exit 0
+IFS='|' read -r args n path <<EDIT
+$FAKEFMT_EDIT
+EDIT
+[ "$*" = "$args" ] && [ "$(grep -cxF -- "$args" "$FAKEFMT_LOG")" = "$n" ] || exit 0
+i=0
+while ! grep -qxF -- "$path" "$FAKEFMT_LOG.done" && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+printf 'edit  \n' >> "$path"
+"##;
 
 const MODULE: &str = r#"
 load("@aspect//engine.axl", "engine")
 
-fakefmt = engine.formatter(
-    name = "fakefmt",
-    tool = engine.binary("fakefmt"),
-    srcs = ["**/*.txt"],
-    inputs = ["**/fakefmt.cfg"],
-    format = lambda files: files,
-)
+def _fakefmt(name, batch_size = 64, ok = None):
+    return engine.formatter(
+        name = name,
+        tool = engine.binary("fakefmt"),
+        srcs = ["**/*.txt"],
+        inputs = ["**/fakefmt.cfg"],
+        format = lambda files: files,
+        batch_size = batch_size,
+        ok = ok,
+    )
+
+fakefmt = _fakefmt("fakefmt")
+
+# One file per run, so the files run in separate, possibly parallel, batches.
+fakefmt_single = _fakefmt("fakefmt_single", batch_size = 1)
+
+# Exit code 0 counts only with "formatted" on stdout.
+fakefmt_checked = _fakefmt("fakefmt_checked", ok = lambda exit_code, stdout, stderr: "formatted" in stdout)
 "#;
 
 struct Repo {
@@ -65,7 +96,7 @@ fn repo(config_body: &str) -> Repo {
     std::fs::write(aspect.join("fakefmt.axl"), MODULE).unwrap();
     std::fs::write(
         aspect.join("config.axl"),
-        format!("load(\"./fakefmt.axl\", \"fakefmt\")\n\ndef config(ctx):\n    {config_body}\n"),
+        format!("load(\"./fakefmt.axl\", \"fakefmt\", \"fakefmt_checked\", \"fakefmt_single\")\n\ndef config(ctx):\n    {config_body}\n"),
     )
     .unwrap();
     let (os, cpu) = multitool_host();
@@ -98,36 +129,48 @@ fn repo(config_body: &str) -> Repo {
 }
 
 impl Repo {
-    /// `aspect format <args>` in `cwd` (relative to the root), clearing the
-    /// call log first.
-    fn format_in(&self, cwd: &str, args: &[&str], fail: bool) -> Output {
+    /// `aspect format <args>` in `cwd` (relative to the root) with `env`
+    /// added, clearing the call logs first.
+    fn format_with(&self, cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
         let _ = std::fs::remove_file(&self.log);
-        let mut cmd = Command::new(aspect_cli());
-        cmd.arg("format")
+        let _ = std::fs::remove_file(self.log.with_extension("log.done"));
+        Command::new(aspect_cli())
+            .arg("format")
             .args(args)
             .current_dir(self.root.join(cwd))
             .env_clear()
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", &self.cache)
             .env("HOME", self.root.parent().unwrap().join("home"))
-            .env("FAKEFMT_LOG", &self.log);
-        if fail {
-            cmd.env("FAKEFMT_FAIL", "1");
-        }
-        cmd.output().expect("spawn aspect-cli")
+            .env("FAKEFMT_LOG", &self.log)
+            .envs(env.iter().copied())
+            .output()
+            .expect("spawn aspect-cli")
+    }
+
+    fn format_in(&self, cwd: &str, args: &[&str]) -> Output {
+        self.format_with(cwd, args, &[])
     }
 
     fn format(&self, args: &[&str]) -> Output {
-        self.format_in(".", args, false)
+        self.format_in(".", args)
     }
 
-    /// The file lists fakefmt was run with since the last `format`.
+    /// The file lists fakefmt was run with since the last `format`, in
+    /// the order the runs started.
     fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// `calls`, sorted: for runs whose order parallelism decides.
+    fn sorted_calls(&self) -> Vec<String> {
+        let mut calls = self.calls();
+        calls.sort();
+        calls
     }
 
     fn read(&self, path: &str) -> String {
@@ -155,10 +198,15 @@ const FORMATTERS: &str = r#"ctx.tasks["format"].args.formatters = [fakefmt]"#;
 fn formats_matching_files_and_skips_them_once_formatted() {
     let repo = repo(FORMATTERS);
 
+    repo.write("a.txt", "a\n");
     let first = repo.format(&["--scope=all"]);
     assert_exit(&first, 0);
-    assert_eq!(repo.calls(), ["a.txt sub/b.txt"]);
-    assert_eq!(repo.read("a.txt"), "a\n");
+    assert_eq!(
+        repo.calls(),
+        ["a.txt sub/b.txt", "sub/b.txt"],
+        "the second pass runs only on the file the first one rewrote"
+    );
+    assert_eq!(repo.read("sub/b.txt"), "b\n");
     assert_eq!(repo.read("c.md"), "c  \n", "c.md matches no srcs");
 
     let second = repo.format(&["--scope=all"]);
@@ -167,7 +215,7 @@ fn formats_matching_files_and_skips_them_once_formatted() {
 
     repo.write("sub/b.txt", "edited  \n");
     assert_exit(&repo.format(&["--scope=all"]), 0);
-    assert_eq!(repo.calls(), ["sub/b.txt"]);
+    assert_eq!(repo.calls(), ["sub/b.txt", "sub/b.txt"]);
     assert_eq!(repo.read("sub/b.txt"), "edited\n");
 }
 
@@ -182,12 +230,12 @@ fn result_cache_off_runs_every_file() {
 #[test]
 fn scope_follows_the_current_directory_and_positional_files() {
     let repo = repo(FORMATTERS);
-    assert_exit(&repo.format_in("sub", &["--scope=all"], false), 0);
-    assert_eq!(repo.calls(), ["sub/b.txt"]);
+    assert_exit(&repo.format_in("sub", &["--scope=all"]), 0);
+    assert_eq!(repo.calls(), ["sub/b.txt", "sub/b.txt"]);
     assert_eq!(repo.read("a.txt"), "a  \n");
 
-    assert_exit(&repo.format_in("sub", &["../a.txt"], false), 0);
-    assert_eq!(repo.calls(), ["a.txt"]);
+    assert_exit(&repo.format_in("sub", &["../a.txt"]), 0);
+    assert_eq!(repo.calls(), ["a.txt", "a.txt"]);
     assert_eq!(repo.read("a.txt"), "a\n");
 }
 
@@ -195,11 +243,11 @@ fn scope_follows_the_current_directory_and_positional_files() {
 fn a_positional_folder_formats_the_files_under_it() {
     let repo = repo(FORMATTERS);
     assert_exit(&repo.format(&["sub"]), 0);
-    assert_eq!(repo.calls(), ["sub/b.txt"]);
+    assert_eq!(repo.calls(), ["sub/b.txt", "sub/b.txt"]);
     assert_eq!(repo.read("a.txt"), "a  \n");
 
-    assert_exit(&repo.format_in("sub", &[".."], false), 0);
-    assert_eq!(repo.calls(), ["a.txt"]);
+    assert_exit(&repo.format_in("sub", &[".."]), 0);
+    assert_eq!(repo.calls(), ["a.txt", "a.txt"]);
 }
 
 #[test]
@@ -212,7 +260,7 @@ fn a_generated_file_is_an_input_but_never_formatted() {
     repo.write("fakefmt.cfg", "1\n");
     repo.write("gen.txt", "gen  \n");
     assert_exit(&repo.format(&["--scope=all"]), 0);
-    assert_eq!(repo.calls(), ["a.txt sub/b.txt"]);
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
     assert_eq!(repo.read("gen.txt"), "gen  \n");
 
     repo.write("fakefmt.cfg", "2\n");
@@ -228,7 +276,7 @@ fn a_generated_file_is_an_input_but_never_formatted() {
 #[test]
 fn an_undeclared_exit_code_fails_and_records_nothing() {
     let repo = repo(FORMATTERS);
-    let failed = repo.format_in(".", &["--scope=all"], true);
+    let failed = repo.format_with(".", &["--scope=all"], &[("FAKEFMT_FAIL", "1")]);
     assert_exit(&failed, 3);
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(
@@ -238,7 +286,121 @@ fn an_undeclared_exit_code_fails_and_records_nothing() {
     assert!(stderr.contains("boom on a.txt sub/b.txt"), "{stderr}");
 
     assert_exit(&repo.format(&["--scope=all"]), 0);
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
+}
+
+#[test]
+fn a_run_its_ok_check_rejects_fails_and_records_nothing() {
+    let repo = repo(r#"ctx.tasks["format"].args.formatters = [fakefmt_checked]"#);
+    let failed = repo.format(&["--scope=all"]);
+    assert_exit(&failed, 1);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains("fakefmt_checked exited with code 0 on 2 files, and the module's `ok` check rejected its output"),
+        "{stderr}"
+    );
+    assert_eq!(
+        repo.calls(),
+        ["a.txt sub/b.txt"],
+        "no second pass after a failure"
+    );
+
+    let ok = repo.format_with(".", &["--scope=all"], &[("FAKEFMT_SAY", "formatted")]);
+    assert_exit(&ok, 0);
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt"], "nothing was recorded");
+    assert_exit(&repo.format(&["--scope=all"]), 0);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn an_edit_between_batches_is_never_recorded_as_formatted() {
+    let repo = repo(r#"ctx.tasks["format"].args.formatters = [fakefmt_single]"#);
+    // sub/b.txt's batch edits a.txt after a.txt's batch has formatted it.
+    let edit = [("FAKEFMT_EDIT", "sub/b.txt|1|a.txt")];
+    assert_exit(&repo.format_with(".", &["--scope=all"], &edit), 0);
+    assert_eq!(
+        repo.sorted_calls(),
+        ["a.txt", "a.txt", "sub/b.txt", "sub/b.txt"]
+    );
+    assert_eq!(
+        repo.read("a.txt"),
+        "a\nedit\n",
+        "the second pass formats the edit"
+    );
+
+    // The content the edit left behind, which hashing after the batches saw.
+    repo.write("a.txt", "a\nedit  \n");
+    assert_exit(&repo.format(&["--scope=all"]), 0);
+    assert_eq!(repo.calls(), ["a.txt", "a.txt"]);
+    assert_eq!(repo.read("a.txt"), "a\nedit\n");
+
+    assert_exit(&repo.format(&["--scope=all"]), 0);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn an_edit_during_the_second_pass_is_never_recorded_as_formatted() {
+    let repo = repo(FORMATTERS);
+    let edit = [("FAKEFMT_EDIT", "a.txt sub/b.txt|2|a.txt")];
+    assert_exit(&repo.format_with(".", &["--scope=all"], &edit), 0);
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
+    assert_eq!(repo.read("a.txt"), "a\nedit  \n");
+
+    assert_exit(&repo.format(&["--scope=all"]), 0);
+    assert_eq!(
+        repo.calls(),
+        ["a.txt", "a.txt"],
+        "sub/b.txt was recorded, a.txt was not"
+    );
+    assert_eq!(repo.read("a.txt"), "a\nedit\n");
+}
+
+#[test]
+fn a_formatter_that_never_settles_is_never_recorded() {
+    let repo = repo(FORMATTERS);
+    let grow = [("FAKEFMT_GROW", "1")];
+    for _ in 0..2 {
+        assert_exit(&repo.format_with(".", &["--scope=all"], &grow), 0);
+        assert_eq!(repo.calls(), ["a.txt sub/b.txt", "a.txt sub/b.txt"]);
+    }
+    assert_eq!(repo.read("a.txt"), "a  \n#\n#\n#\n#\n");
+}
+
+#[test]
+fn result_cache_off_skips_the_second_pass() {
+    let repo = repo(FORMATTERS);
+    assert_exit(&repo.format(&["--scope=all", "--result-cache=off"]), 0);
     assert_eq!(repo.calls(), ["a.txt sub/b.txt"]);
+}
+
+#[test]
+fn a_positional_path_with_nothing_to_format_is_named_in_a_warning() {
+    let repo = repo(FORMATTERS);
+    repo.write(".gitignore", "ignored.txt\nbuild/\n");
+    repo.write(".gitattributes", "gen.txt linguist-generated\n");
+    repo.write("ignored.txt", "i  \n");
+    std::fs::create_dir_all(repo.root.join("build")).unwrap();
+    repo.write("build/out.txt", "o  \n");
+    repo.write("gen.txt", "g  \n");
+    let output = repo.format(&[
+        "ignored.txt",
+        "build/out.txt",
+        "gen.txt",
+        "missing.txt",
+        "../elsewhere.txt",
+        "a.txt",
+    ]);
+    assert_exit(&output, 0);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("WARNING: Not formatting 5 paths: ../elsewhere.txt (outside the repository), ignored.txt (ignored by git), build/out.txt (ignored by git), gen.txt (excluded by .gitattributes), missing.txt (not found)."),
+        "{stderr}"
+    );
+    assert_eq!(repo.calls(), ["a.txt", "a.txt"]);
+    assert_eq!(repo.read("ignored.txt"), "i  \n");
+
+    let quiet = repo.format(&["a.txt"]);
+    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("Not formatting"));
 }
 
 #[test]
