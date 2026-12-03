@@ -1963,8 +1963,8 @@ static KEYCHAIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// `read` for a caller that can go on without credentials (`required` false):
 /// a Keychain that needs a dialog no one can answer ([`KeychainNeedsDialog`])
 /// reads as `empty`, warned once per process, and noted for
-/// `keychain_refused()`. Any other error, or any error where `required`,
-/// stays an error.
+/// `keychain_refused()`. Where `required`, that refusal ends the task without a
+/// traceback ([`keychain_refusal`]). Any other error stays an error.
 fn best_effort<T>(
     read: anyhow::Result<T>,
     required: bool,
@@ -1984,16 +1984,20 @@ fn best_effort<T>(
             KEYCHAIN_REFUSED.store(false, Ordering::SeqCst);
             Ok(value)
         }
-        read => read,
+        read => read.map_err(|e| keychain_refusal(None, e)),
     }
 }
 
-/// `err` as a refusal of `what` that ends the task without a traceback where it
-/// is [`KeychainNeedsDialog`], whose message says how to let the CLI in; any
-/// other error unchanged.
-fn keychain_refusal(what: &str, err: anyhow::Error) -> anyhow::Error {
+/// `err` as an exit without a traceback where it is [`KeychainNeedsDialog`],
+/// whose message says how to let the CLI in, after `what` the caller declined
+/// to do (`"not logging in"`) when given; any other error unchanged.
+fn keychain_refusal(what: Option<&str>, err: anyhow::Error) -> anyhow::Error {
     match err.downcast_ref::<KeychainNeedsDialog>() {
-        Some(refused) => TaskExit::error(format!("{what}: {refused}")).into(),
+        Some(refused) => TaskExit::error(match what {
+            Some(what) => format!("{what}: {refused}"),
+            None => refused.to_string(),
+        })
+        .into(),
         None => err,
     }
 }
@@ -4708,7 +4712,7 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         let selected = select_aspect_cloud_or_deployment(&deployments, deployment)?;
         let env = auth_env_from(&selected).map_err(|e| TaskExit::error(e.to_string()))?;
         if check_store {
-            load_all_credentials().map_err(|e| keychain_refusal("not logging in", e))?;
+            load_all_credentials().map_err(|e| keychain_refusal(Some("not logging in"), e))?;
         }
 
         if let Some(token) = token {
@@ -4790,6 +4794,8 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     /// default (there is no fall-through to another configured deployment): a
     /// later command with no `--deployment` then resolves Aspect Cloud, or errors
     /// if it needs a login. Returns the name that was logged out (empty for `all`).
+    /// A macOS Keychain this run cannot open ends the task with nothing cleared
+    /// ([`keychain_refusal`]).
     fn logout<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] deployment: NoneOr<String>,
@@ -4799,14 +4805,16 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<values::Value<'v>> {
         if all {
             // Empties the file / deletes the keyring entry outright.
-            save_all_credentials(&AllCredentials::new())?;
+            save_all_credentials(&AllCredentials::new())
+                .map_err(|e| keychain_refusal(Some("not logging out"), e))?;
             return Ok(heap.alloc(""));
         }
         let deployments = load_deployments()?;
         let selected =
             select_aspect_cloud_or_deployment(&deployments, deployment.into_option().as_deref())?;
         let profile = resolve_profile(profile.into_option().as_deref());
-        forget_credential(&profile, &selected.name)?;
+        forget_credential(&profile, &selected.name)
+            .map_err(|e| keychain_refusal(Some("not logging out"), e))?;
         // If the logged-out deployment was the current default, clear the default
         // rather than letting selection fall through to another deployment.
         if selected.default && !selected.builtin {
@@ -4819,7 +4827,8 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     /// [`DeploymentSummary`] rows for the `auth status` task. With
     /// `required = False`, for a caller that only asks whether it could
     /// authenticate, a macOS Keychain no one can let the CLI into reads as
-    /// logged out, with a warning ([`best_effort`]), rather than an error.
+    /// logged out, with a warning ([`best_effort`]); otherwise it ends the task
+    /// with a message saying how to let the CLI in, without a traceback.
     fn list<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = true)] required: bool,
@@ -4884,16 +4893,17 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         deployment: &str,
         #[allow(unused)] heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        remove_deployment(deployment)
-            .map_err(|e| keychain_refusal(&format!("not removing deployment {deployment:?}"), e))?;
+        remove_deployment(deployment).map_err(|e| {
+            keychain_refusal(Some(&format!("not removing deployment {deployment:?}")), e)
+        })?;
         Ok(values::Value::new_none())
     }
 
     /// `profile`'s credential for `deployment`, or `None` when it holds none.
     /// A `required = False` caller also gets `None`, with a warning, where the
-    /// macOS Keychain needs a dialog no one can answer ([`best_effort`]); a
-    /// `required` one gets that error ([`KeychainNeedsDialog`]), which says how
-    /// to let the CLI in.
+    /// macOS Keychain needs a dialog no one can answer ([`best_effort`]); for a
+    /// `required` one that ends the task, without a traceback, saying how to
+    /// let the CLI in ([`KeychainNeedsDialog`]).
     ///
     /// `deployment` is taken as given rather than normalized: callers pass a name
     /// `deployment_for_host` resolved, which is already canonical. An expired
@@ -9101,8 +9111,16 @@ mod tests {
         };
         assert_eq!(best_effort(refused(), false, || None).unwrap(), None);
         assert!(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
+        // A required read ends the task with the refusal alone, no traceback.
         let required = best_effort(refused(), true, || None).unwrap_err();
-        assert!(required.downcast_ref::<KeychainNeedsDialog>().is_some());
+        let exit = required.downcast_ref::<TaskExit>().expect("a TaskExit");
+        assert_eq!(exit.code, 1);
+        assert_eq!(
+            exit.message.as_deref(),
+            Some(KeychainNeedsDialog { why: "a CI job" }.to_string().as_str())
+        );
+        let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), true, || None);
+        assert_eq!(other.unwrap_err().to_string(), "disk on fire");
         let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), false, || None);
         assert_eq!(other.unwrap_err().to_string(), "disk on fire");
         assert_eq!(best_effort(Ok(Some(3u8)), false, || None).unwrap(), Some(3));
@@ -9113,7 +9131,7 @@ mod tests {
     #[test]
     fn a_refused_keychain_ends_the_task_saying_what_it_refused() {
         let refused = keychain_refusal(
-            "not logging in",
+            Some("not logging in"),
             KeychainNeedsDialog {
                 why: "an SSH session",
             }
@@ -9128,7 +9146,7 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("in an SSH session"), "{message}");
-        let other = keychain_refusal("not logging in", anyhow::anyhow!("disk on fire"));
+        let other = keychain_refusal(Some("not logging in"), anyhow::anyhow!("disk on fire"));
         assert!(other.downcast_ref::<TaskExit>().is_none());
         assert_eq!(other.to_string(), "disk on fire");
     }
