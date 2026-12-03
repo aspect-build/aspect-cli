@@ -11,6 +11,8 @@
 //! task's dropped builds as one line, the rest by their numbers, lined up.
 
 mod common;
+#[cfg(unix)]
+mod pty;
 
 use common::{aspect_cli, base_env};
 use std::process::{Command, Output, Stdio};
@@ -435,9 +437,15 @@ fn a_bazel_sub_workspaces_runs_go_with_its_aspect_workspace() {
     );
     let stdout = String::from_utf8_lossy(&listed.stdout);
     assert_eq!(stdout.matches(" noop ").count(), 2, "{stdout}");
+    // The cell before the task's: columns are padded to their widest cell,
+    // so no fixed run of spaces separates them.
     let mut places: Vec<&str> = stdout
         .lines()
-        .map(|l| l.split("  ").filter(|c| !c.is_empty()).nth(4).unwrap_or(""))
+        .map(|l| {
+            l.split_once(" noop ")
+                .and_then(|(before, _)| before.split_whitespace().last())
+                .unwrap_or("")
+        })
         .collect();
     places.sort();
     assert_eq!(
@@ -653,23 +661,10 @@ fn on_a_pty_in(
     tempfile::TempDir,
 ) {
     use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
-    let (mut master, mut slave) = (0, 0);
-    // SAFETY: openpty fills the two descriptors it returns.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty");
-    // SAFETY: both are ours from openpty.
-    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let (master, slave) = pty::openpty_cloexec();
     let tty = slave.as_raw_fd();
     let size = libc::winsize {
         ws_row: 30,
