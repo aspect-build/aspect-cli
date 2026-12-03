@@ -8,6 +8,7 @@ Run with: aspect dev test-engine
 load("@aspect//engine.axl", "engine")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "select", "testonly_run_pool")
+load("../path_glob.axl", "match_any")
 
 def _eq(label, got, want):
     if got != want:
@@ -19,6 +20,13 @@ def _test_select(_ctx):
     _eq("general patterns", select(paths, ["**/BUILD", "**/BUILD.bazel"]), ["BUILD", "pkg/BUILD.bazel"])
     _eq("mixed", select(paths, ["**/*.pyc", "pkg/*"]), ["pkg/b.py", "pkg/b.pyi", "c.pyc", "pkg/BUILD.bazel"])
     _eq("none", select(paths, []), [])
+    _eq("a name is not a suffix", select(["BUILD", "pkg/BUILD", "pkg/XBUILD", "BUILD/x"], ["**/BUILD"]), ["BUILD", "pkg/BUILD"])
+    _eq("hidden names", select([".ruff.toml", "a/.ruff.toml", "a/ruff.toml"], ["**/.ruff.toml"]), [".ruff.toml", "a/.ruff.toml"])
+
+def _test_select_fast_paths_agree_with_the_matcher(_ctx):
+    paths = ["a.py", "pkg/b.py", "x.pyc", ".py", "BUILD", "pkg/BUILD", "pkg/XBUILD", "BUILD/x", "a/.ruff.toml", ".ruff.toml", "a/b/c/go.mod", "go.mod.bak"]
+    for pattern in ["**/*.py", "**/BUILD", "**/.ruff.toml", "**/go.mod"]:
+        _eq(pattern, select(paths, [pattern]), [p for p in paths if match_any([pattern], p)])
 
 def _test_inputs_digest(_ctx):
     oids = {"pyproject.toml": "1", "pkg/ruff.toml": "2", "a.py": "3"}
@@ -80,9 +88,14 @@ def _test_constructors_validate(_ctx):
     _eq("formatter default exit codes", f.exit_codes, {0: "clean"})
     l = engine.linter(name = "l", tool = engine.binary("t"), srcs = ["**/*.x"], check = lambda files: files)
     _eq("linter defaults", (l.parse, l.exit_codes), (engine.SARIF, {0: "clean", 1: "findings"}))
+    for size in [0, -1]:
+        err, _ = catch(lambda: engine.formatter(name = "f", tool = engine.binary("t"), srcs = [], format = lambda files: files, batch_size = size))
+        if err == None or "batch_size must be at least 1" not in str(err):
+            fail("batch_size %d: got %r" % (size, err))
 
 _UNIT_TESTS = [
     _test_select,
+    _test_select_fast_paths_agree_with_the_matcher,
     _test_inputs_digest,
     _test_batches,
     _test_tool_key_is_order_insensitive,

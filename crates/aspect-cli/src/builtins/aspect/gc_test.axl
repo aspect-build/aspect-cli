@@ -217,8 +217,12 @@ def _test_result_logs_go_by_last_use(ctx):
         fx.backdate(ctx, f)
     fx.backdate(ctx, root + "/not-a-log")
     ctx.std.fs.touch(fresh)
-    found = testonly_scan_tool_cache(ctx, root, fx.now_us() - 30 * fx.DAY_US, files = True)
+    cutoff = fx.now_us() - 30 * fx.DAY_US
+    found = testonly_scan_tool_cache(ctx, root, cutoff, files = True)
     _eq("the unused log", [e.path for e in found], [old])
+    plan = testonly_plan(bases = [], removals = [], sizes = {}, cache_entries = 0, stale = [], cache_cutoff_us = cutoff, tools = found)
+    outcome = testonly_collect(ctx, False, plan, False)
+    _eq("removed", (outcome.tools, ctx.std.fs.exists(old), ctx.std.fs.exists(fresh)), (1, False, True))
 
 def _test_temp_consoles_of_others_are_left_alone(ctx):
     """Another user's folder (here, one owned by a user ID that is not ours)

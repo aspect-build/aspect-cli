@@ -46,32 +46,41 @@ FormatRun = record(
     failures = list[BatchFailure],
 )
 
-def _suffix_only(pattern: str) -> str | None:
-    """The suffix a `**/*<suffix>` pattern reduces to, when the suffix has
-    no wildcard and no `/`; else None."""
-    if not pattern.startswith("**/*"):
+def _fast_test(pattern: str) -> tuple | None:
+    """`("suffix", s)` for a `**/*<s>` pattern, `("name", n)` for a `**/<n>`
+    one, when `s` or `n` is non-empty and has no wildcard and no `/`; else
+    None."""
+    if not pattern.startswith("**/"):
         return None
-    suffix = pattern[len("**/*"):]
-    if not suffix or "*" in suffix or "?" in suffix or "/" in suffix:
+    tail = pattern[len("**/"):]
+    kind = "name"
+    if tail.startswith("*"):
+        kind, tail = "suffix", tail[1:]
+    if not tail or "*" in tail or "?" in tail or "/" in tail:
         return None
-    return suffix
+    return (kind, tail)
 
 def select(paths: list[str], patterns: list[str]) -> list[str]:
     """`paths` matching any of `patterns` (`lib/path_glob.axl` syntax), in
-    order. `**/*.ext` patterns, the common case, take a suffix test instead
-    of the general matcher."""
+    order. `**/*<suffix>` and `**/<name>` patterns, the common cases, take a
+    suffix or file name test instead of the general matcher."""
     suffixes = []
+    names = {}
     general = []
     for p in patterns:
-        s = _suffix_only(p)
-        if s == None:
+        fast = _fast_test(p)
+        if fast == None:
             general.append(p)
+        elif fast[0] == "suffix":
+            suffixes.append(fast[1])
         else:
-            suffixes.append(s)
+            names[fast[1]] = True
     suffixes = tuple(suffixes)
     out = []
     for path in paths:
-        if (suffixes and path.endswith(suffixes)) or (general and match_any(general, path)):
+        if ((suffixes and path.endswith(suffixes)) or
+            (names and path.rpartition("/")[2] in names) or
+            (general and match_any(general, path))):
             out.append(path)
     return out
 

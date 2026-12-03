@@ -3,7 +3,10 @@
 `buildifier.formatter` formats Starlark build files with `-mode=fix`, which
 also applies buildifier's safe automatic rewrites, and leaves linting to a
 linter. buildifier picks the file type from the file name, so `srcs` lists
-the names it recognizes.
+the names it recognizes. It reads `.buildifier.json` from its working
+directory (the git root) upward, whose `tables` and `type` change its output,
+so that file is an input; a tables file it names is not, nor is a config file
+named by `$BUILDIFIER_CONFIG`.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -26,6 +29,7 @@ buildifier = namespace(
         name = "buildifier",
         tool = engine.binary("buildifier"),
         srcs = SRCS,
+        inputs = ["**/.buildifier.json"],
         format = lambda files: ["-mode=fix", "-lint=off", "--"] + files,
     ),
 )

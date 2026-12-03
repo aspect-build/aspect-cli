@@ -191,6 +191,17 @@ fn scope_follows_the_current_directory_and_positional_files() {
 }
 
 #[test]
+fn a_positional_folder_formats_the_files_under_it() {
+    let repo = repo(FORMATTERS);
+    assert_exit(&repo.format(&["sub"]), 0);
+    assert_eq!(repo.calls(), ["sub/b.txt"]);
+    assert_eq!(repo.read("a.txt"), "a  \n");
+
+    assert_exit(&repo.format_in("sub", &[".."], false), 0);
+    assert_eq!(repo.calls(), ["a.txt"]);
+}
+
+#[test]
 fn an_undeclared_exit_code_fails_and_records_nothing() {
     let repo = repo(FORMATTERS);
     let failed = repo.format_in(".", &["--scope=all"], true);

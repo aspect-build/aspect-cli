@@ -51,10 +51,13 @@ def _binary(name: str) -> Binary:
     """A tool pinned in the tools lockfiles, downloaded on first use."""
     return Binary(name = name)
 
-def _check_exit_codes(name: str, exit_codes: dict[int, str]) -> None:
+def _check(name: str, exit_codes: dict[int, str], batch_size: int) -> None:
+    """Fail on an outcome not in `_OUTCOMES` or a `batch_size` below 1."""
     for code, outcome in exit_codes.items():
         if outcome not in _OUTCOMES:
             fail("%s: exit code %d maps to %r; use one of %s" % (name, code, outcome, ", ".join(_OUTCOMES)))
+    if batch_size < 1:
+        fail("%s: batch_size must be at least 1, got %d" % (name, batch_size))
 
 def _linter(
         name: str,
@@ -73,9 +76,10 @@ def _linter(
     `(stdout, stderr) -> findings` returning dicts in `lib/sarif.axl`'s
     `sarif_diagnostics` shape. `exit_codes` maps each exit code that means the
     tool ran to `"clean"` or `"findings"`; any other code is a tool failure.
-    Bump `version` when a change to the module changes its results.
+    `batch_size` caps the files per process, at least 1. Bump `version` when
+    a change to the module changes its results.
     """
-    _check_exit_codes(name, exit_codes)
+    _check(name, exit_codes, batch_size)
     if type(parse) == "string" and parse != SARIF:
         fail("%s: parse must be engine.SARIF or a function, got %r" % (name, parse))
     return Linter(
@@ -103,9 +107,10 @@ def _formatter(
 
     `format(files)` returns the tool's arguments for one batch. `exit_codes`
     lists the exit codes that mean the tool ran; any other code is a tool
-    failure. Bump `version` when a change to the module changes its output.
+    failure. `batch_size` caps the files per process, at least 1. Bump
+    `version` when a change to the module changes its output.
     """
-    _check_exit_codes(name, exit_codes)
+    _check(name, exit_codes, batch_size)
     return Formatter(
         name = name,
         tool = tool,

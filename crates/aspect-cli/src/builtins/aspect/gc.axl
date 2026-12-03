@@ -32,8 +32,9 @@ cannot remove is warned of and fails nothing, or it would fail every run.
 It also prunes the CLI's tool cache (`tools/` in `ctx.std.env.aspect_cache_dir()`),
 where `tools.axl` keeps the linters and formatters it downloads, and the
 native lint/format engine's result logs (`results/v1/` there): an entry no
-run has used for `--download-cache-max-idle-days`, by its folder's mtime, which
-each use touches, goes, as does a staging folder an interrupted download left.
+run has used for `--download-cache-max-idle-days`, by the mtime of its folder
+or log file, which each use touches, goes, as does a staging folder an
+interrupted download left or a temp file a log's compaction left.
 Each is checked again as it goes, and one used since is left alone. One it
 cannot remove is warned of and fails nothing, as a temp console folder is.
 
@@ -287,6 +288,16 @@ def _scan_tool_cache(ctx: TaskContext, root: str, cutoff_us: int, files: bool = 
         if output_bases.mtime_us(ctx, path) < cutoff_us:
             old.append(_CacheEntry(path = path, kb = output_bases.du_kb(ctx, path) or 0))
     return old
+
+def _remove_tool_cache_entry(ctx: TaskContext, path: str) -> str:
+    """Remove a tool cache folder or a result log file; "" on success, else
+    the error. A path already gone counts as removed."""
+    if not ctx.std.fs.is_file(path):
+        return _remove_tree(ctx, path)
+    err, _ = catch(ctx.std.fs.remove_file, path)
+    if err == None or not ctx.std.fs.exists(path):
+        return ""
+    return str(err)
 
 def _tools(n: int) -> str:
     return pluralize(n, "tool cache entry", "tool cache entries")
@@ -582,7 +593,7 @@ def _collect(ctx: TaskContext, streaming: bool, plan, requested: bool):
     for e in plan.tools:
         if output_bases.mtime_us(ctx, e.path) >= plan.cache_cutoff_us:
             continue
-        err = _remove_tree(ctx, e.path)
+        err = _remove_tool_cache_entry(ctx, e.path)
         if err:
             warn(ctx.std, printable("could not remove " + e.path + ": " + err))
         else:

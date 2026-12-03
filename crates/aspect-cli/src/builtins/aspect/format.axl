@@ -5,6 +5,12 @@ workspace. Supports bazel binary targets such as format_multirun targets from
 rules_lint as well as any standalone runnable formatter binary targets such as
 @buildifier_prebuilt//buildifier.
 
+With `formatters` set in config.axl (`engine.formatter(...)` values), those
+run directly as pinned binaries through `lib/engine/runner.axl`, skipping files
+whose current content they already formatted, and the formatter target is
+built and run too only when it was chosen explicitly (see
+`_uses_bazel_formatter`).
+
 Usage:
     # Format changed files (default)
     aspect format
@@ -152,10 +158,10 @@ def _progress(status, data):
         return phases.terminal_progress("Format", "aborted")
     return ""
 
-# Above this many files, the producer truncates the positional list and adds a
-# re-discovery fallback using the detection flags.
 _DEFAULT_FORMATTER_TARGET = "//tools/format"
 
+# Above this many files, the producer truncates the positional list and adds a
+# re-discovery fallback using the detection flags.
 _FIX_FILES_LIMIT = 20
 
 # Char budget for the vanilla-bazel alternate; long file lists truncate with a
@@ -340,7 +346,8 @@ def _uses_bazel_formatter(ctx, native):
 
 def _git_root_relative(ctx, paths):
     """`paths` (absolute, or relative to the current directory) as
-    git-root-relative paths, dropping any outside the repository."""
+    git-root-relative paths, the root itself as "", dropping any outside the
+    repository."""
     root = ctx.std.env.git_root_dir()
     cwd = ctx.std.env.current_dir()
     if not root:
@@ -348,15 +355,36 @@ def _git_root_relative(ctx, paths):
     out = []
     for p in paths:
         full = normpath(p if p.startswith("/") else cwd + "/" + p)
-        if full.startswith(root + "/"):
+        if full == root:
+            out.append("")
+        elif full.startswith(root + "/"):
             out.append(full[len(root) + 1:])
+    return out
+
+def _expand_folders(scope, indexed):
+    """`scope` (git-root-relative) with each entry that is not an indexed
+    file taken as a folder, "" being the root, and replaced by the indexed
+    files under it, in `indexed` order; each path once."""
+    known = {p: True for p in indexed}
+    out = []
+    seen = {}
+    for s in scope:
+        if s in known:
+            matches = [s]
+        else:
+            prefix = s + "/" if s else ""
+            matches = [p for p in indexed if p.startswith(prefix)]
+        for p in matches:
+            if p not in seen:
+                seen[p] = True
+                out.append(p)
     return out
 
 def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_patterns):
     """Run the `engine.formatter` modules over `scope` (git-root-relative
-    paths; None for every file under the current directory, through the
-    pattern filters). Returns the task's conclusion when a formatter failed,
-    else None."""
+    files and folders; None for every file under the current directory,
+    through the pattern filters). Returns the task's conclusion when a
+    formatter failed, else None."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -370,6 +398,8 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
             scope = [p for p in scope if match_any(include_patterns, p)]
         if exclude_patterns:
             scope = [p for p in scope if not match_any(exclude_patterns, p)]
+    else:
+        scope = _expand_folders(scope, [f.path for f in files])
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
     failures = []
     for formatter in native:
@@ -538,8 +568,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # these paths. Typical local repro: user pastes CI's fix command as-is.
     explicit_files = list(ctx.args.files)
 
-    # Git-root-relative paths the native formatters may touch; None means
-    # every file under the current directory.
+    # Git-root-relative files and folders the native formatters may touch;
+    # None means every file under the current directory.
     native_scope = None
     format_args = []
     if explicit_files:
@@ -759,13 +789,13 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
 format = task(
     show_task_options = True,
-    summary = "Format source files with the configured formatter target. Formats changed files by default; `--scope=all` for the whole tree.",
+    summary = "Format source files with the configured formatters or formatter target. Formats changed files by default; `--scope=all` for the whole tree.",
     category = "code",
     args = {
         "scope": args.string(
             default = "changed",
             values = ["changed", "all"],
-            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base — the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). Useful as a nightly-job mode and when introducing a new formatter to a repo for the first time.",
+            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base — the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). The formatters from `formatters` get every file git lists under the current directory instead. Useful as a nightly-job mode and when introducing a new formatter to a repo for the first time.",
         ),
         "severity": args.string(
             default = "auto",
