@@ -6,7 +6,7 @@ load("./watch_result.axl", "watch_result")
 
 # `build_finished`'s status for a child that exited and that the build left
 # unchanged, so it is not run again.
-EXITED_UNCHANGED = "unchanged since it exited, not rerun"
+_EXITED_UNCHANGED = "unchanged since it exited, not rerun"
 
 def _stop_child(child) -> None:
     """Stop the child the way cancellation does: interrupt, then terminate,
@@ -46,9 +46,15 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     A child that exited on its own is started again only by a successful build
     that changed something it uses (its runfiles, default outputs or launch
     state) or that follows a failed build, whatever its update mode. A build
-    that changed none of those keeps it stopped, so a program that writes into
-    the workspace does not rerun itself on its own edits. A child that never
-    started (no runnable, a failed spawn) starts on the next successful build.
+    that changed none of those keeps it stopped, so a program that writes
+    files it does not use does not rerun itself. This includes a restart
+    deferred while it was running (a failed build-start notification to a
+    child that had just exited): the child it was meant to replace is gone.
+    An incremental build protocol client of the `sources` scope is judged
+    the same way once exited, by its runfiles, outputs and launch state, not
+    by the workspace sources it received while running: its own code is in
+    its runfiles. A child that never started (no runnable, a failed spawn)
+    starts on the next successful build.
     """
     state = {
         "child": None,
@@ -203,16 +209,19 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             close_protocol(str(err))
 
     def build_finished(result):
-        """Apply a build result; return its user-facing status when kept."""
-        if state["deferred_restart"] and result.success:
-            state["deferred_restart"] = False
-            restart()
-            return None
+        """Apply a build result. Returns the user-facing status when the
+        child is kept running, or kept stopped after exiting on its own;
+        None when it is started or restarted, or the build failed."""
         if state["child"] == None:
             if not result.success:
                 return None
+            state["deferred_restart"] = False
             if state["exited"] and _restart_outcome(result).action == watch_result.KEEP:
-                return EXITED_UNCHANGED
+                return _EXITED_UNCHANGED
+            restart()
+            return None
+        if state["deferred_restart"] and result.success:
+            state["deferred_restart"] = False
             restart()
             return None
 
@@ -267,7 +276,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     )
 
 watch_supervisor = namespace(
-    EXITED_UNCHANGED = EXITED_UNCHANGED,
+    EXITED_UNCHANGED = _EXITED_UNCHANGED,
     new = _new,
     watched_command = _watched_command,
 )

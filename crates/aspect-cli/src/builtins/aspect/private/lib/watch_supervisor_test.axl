@@ -1,6 +1,7 @@
 """Unit tests for watched-child supervision and process-restart fallback."""
 
 load("@std//time.axl", "sleep")
+load("./changedetector.axl", "changedetector")
 load("./watch_result.axl", "watch_result")
 load("./watch_supervisor.axl", "watch_supervisor")
 
@@ -596,6 +597,120 @@ def _test_exited_protocol_child_is_filtered_too(ctx):
     supervisor.build_finished(watch_result.result(True, runfiles = {"_main/app.sh": {}}, sources = {}))
     _eq("relevant change reruns protocol child", len(spawner.calls), 2)
 
+def _test_never_started_child_starts_on_unchanged_build(ctx):
+    supervisor, spawner, _ = _supervisor(ctx, [[]])
+
+    _eq("never-started child status", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), None)
+    _eq("never-started child starts", len(spawner.calls), 1)
+
+def _test_failed_spawn_child_starts_on_unchanged_build(ctx):
+    supervisor, spawner, _ = _supervisor(ctx, [[], []], spawner = _spawner([None]))
+    supervisor.restart()
+
+    _eq("failed-spawn child status", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), None)
+    _eq("failed-spawn child spawned again", len(spawner.calls), 2)
+    _eq("replacement started", len(spawner.children), 1)
+
+def _test_child_started_after_failed_spawn_is_filtered_once_exited(ctx):
+    supervisor, spawner, _ = _supervisor(ctx, [[], []], spawner = _spawner([None]))
+    supervisor.restart()
+    supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {}))
+    spawner.children[0].state["status"] = struct(code = 0)
+    supervisor.poll()
+
+    _eq("started-then-exited child is filtered", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), watch_supervisor.EXITED_UNCHANGED)
+    _eq("no further spawn", len(spawner.calls), 2)
+
+def _test_deferred_restart_of_exited_child_is_filtered(ctx):
+    for label, result, spawns in [
+        ("unchanged", watch_result.result(True, runfiles = {}, sources = {}), 1),
+        ("runfile change", watch_result.result(True, runfiles = {"_main/app.sh": {}}, sources = {}), 2),
+    ]:
+        candidate = _candidate([(True, None)], build_started_error = error("broken pipe"))
+        supervisor, spawner, _ = _supervisor(ctx, [[candidate], [], []])
+        supervisor.restart()
+
+        # The child exits before the supervisor notices, so the build-start
+        # notification fails and defers a restart, as it does in `run.axl`.
+        spawner.children[0].state["status"] = struct(code = 0)
+        supervisor.build_started()
+        supervisor.poll()
+        status = supervisor.build_finished(result)
+
+        _eq(label + " spawns", len(spawner.calls), spawns)
+        _eq(label + " status", status, watch_supervisor.EXITED_UNCHANGED if spawns == 1 else None)
+
+    # A deferred restart is spent on the exited child; a child started later
+    # is not restarted by it.
+    _eq("rerun child kept on unchanged build", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), "unchanged")
+    _eq("rerun child not restarted", len(spawner.calls), 2)
+
+def _test_failed_respawn_of_exited_child_starts_on_unchanged_build(ctx):
+    supervisor, spawner, _ = _supervisor(ctx, [[], [], []], spawner = _spawner([_child(), None]))
+    supervisor.restart()
+    spawner.children[0].state["status"] = struct(code = 0)
+    supervisor.poll()
+
+    supervisor.build_finished(watch_result.result(True, runfiles = {"_main/app.sh": {}}, sources = {}))
+    _eq("rerun attempted", len(spawner.calls), 2)
+    _eq("rerun spawn failed", len(spawner.children), 1)
+
+    _eq("failed respawn status", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), None)
+    _eq("failed respawn retried", len(spawner.calls), 3)
+
+def _runnable_with_manifest(ctx, directory: str) -> struct:
+    """A `bazel.run.Runnable` stand-in whose runfiles manifest names one
+    workspace source, for driving the real change detector."""
+    manifest = directory + "/MANIFEST"
+    ctx.std.fs.write(manifest, "_main/app.sh %s/ws/app.sh\n" % directory)
+    return struct(
+        path = directory + "/out/app",
+        args = [],
+        env = {},
+        inherited_env = [],
+        runfiles_dir = directory + "/out/app.runfiles",
+        workspace_dir = directory + "/out/app.runfiles/_main",
+        runfiles_manifest = manifest,
+        default_outputs = [directory + "/out/app"],
+    )
+
+def _detected_result(detector, runnable, source_paths: list[str]) -> struct:
+    detected = detector.changes(runnable, source_paths, [], [])
+    return watch_result.result(
+        True,
+        changes_unknown = detected.changes_unknown,
+        restart_required = detected.restart_required,
+        outputs_changed = detected.outputs_changed,
+        runfiles = detected.runfiles,
+        sources = {},
+    )
+
+def _test_exited_child_through_the_change_detector(ctx):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    runnable = _runnable_with_manifest(ctx, directory)
+    detector = changedetector.new(ctx, "//:app", directory + "/ws")
+    detector.begin_build()
+    detector.capture_baseline(runnable)
+    supervisor, spawner, _ = _exited(ctx, [[], [], []])
+
+    detector.begin_build()
+    _eq("unrelated edit keeps exited child stopped", supervisor.build_finished(_detected_result(detector, runnable, ["unrelated.txt"])), watch_supervisor.EXITED_UNCHANGED)
+    _eq("unrelated edit spawns nothing", len(spawner.calls), 1)
+
+    detector.begin_build()
+    detector.record_build_failure()
+    supervisor.build_finished(watch_result.result(False, sources = {}))
+    detector.begin_build()
+    supervisor.build_finished(_detected_result(detector, runnable, []))
+    _eq("success after a failed build reruns", len(spawner.calls), 2)
+
+    spawner.children[1].state["status"] = struct(code = 0)
+    supervisor.poll()
+    detector.begin_build()
+    supervisor.build_finished(_detected_result(detector, runnable, ["app.sh"]))
+    _eq("edit to a source runfile reruns", len(spawner.calls), 3)
+
 _UNIT_TESTS = [
     _test_late_connection_remains_available,
     _test_required_connection_timeout_fails_watch,
@@ -628,6 +743,12 @@ _UNIT_TESTS = [
     _test_exited_child_failed_build_does_not_rerun,
     _test_rerun_child_is_filtered_after_it_exits_again,
     _test_exited_protocol_child_is_filtered_too,
+    _test_never_started_child_starts_on_unchanged_build,
+    _test_failed_spawn_child_starts_on_unchanged_build,
+    _test_child_started_after_failed_spawn_is_filtered_once_exited,
+    _test_deferred_restart_of_exited_child_is_filtered,
+    _test_failed_respawn_of_exited_child_starts_on_unchanged_build,
+    _test_exited_child_through_the_change_detector,
 ]
 
 def _test_impl(ctx):
