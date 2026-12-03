@@ -820,12 +820,9 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     linter failed to run.
 
     With `patches` (a list, given when fix patches are wanted), a linter
-    whose module has an `engine.fix` then runs its fixer on the files it
-    linted that have a finding with `has_fix`; each fix is appended to
-    `patches` as one patch file per hunk (`lib/engine/fixes.axl`), named
-    for the linter so its strategy applies, and handed to `lint_trait`'s
-    `lint_patch` hooks, the way a rules_lint patch is. A fixer that fails
-    fails the run as a linter does."""
+    whose module has an `engine.fix` then makes its fixes (`_native_fixes`)
+    into `patches` and `lint_trait`'s `lint_patch` hooks. A fixer that
+    fails fails the run as a linter does."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -873,8 +870,6 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             error(ctx.std, "%s, which the linters need built first, didn't build: %s" % (label, why))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [], built = built)
     mismatches = []
-    fix_mismatches = []
-    fix_dir = None
     for linter in native:
         strategy = strategy_for(linter.name)
         if [label for label in [getattr(linter.tool, "label", None)] + linter.build if label in tool_errors]:
@@ -893,34 +888,46 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             failed_linters[linter.name] = True
             failed = True
         mismatches.extend(["%s: %s" % (linter.name, p) for p in result.mismatches])
-        if patches == None or linter.fix == None:
-            continue
-        in_scope = {p: True for p in scopes[linter.name]}
-        fixable = sorted({d["file"]: True for d in result.diagnostics if d.get("has_fix") and d.get("file") in in_scope}.keys())
-        if not fixable:
-            continue
-        fixed = run.fix(linter, fixable)
-        detail(ctx.std, "%s fixes: %s, %d from the result cache" % (linter.name, pluralize(fixed.matched, "file"), fixed.cached))
-        for f in fixed.failures:
-            error(ctx.std, "%s could not fix %s (exit code %d):\n%s" % (f.tool, pluralize(len(f.files), "file"), f.exit_code, f.stderr))
+        if patches != None and not _native_fixes(ctx, run, git_root, linter, result, scopes[linter.name], patches, lint_trait):
             failed_linters[linter.name] = True
             failed = True
-        fix_mismatches.extend(["%s: %s" % (linter.name, p) for p in fixed.mismatches])
-        if fixed.patches:
-            if fix_dir == None:
-                fix_dir = ctx.std.fs.mkdtemp(prefix = "aspect-lint-fixes-")
-                ctx.defer(ctx.std.fs.remove_dir_all, fix_dir)
-            for entry in patch_entries(ctx, fix_dir, git_root, linter.name, fixed.patches):
-                patches.append(entry)
-                for hook in lint_trait.lint_patch:
-                    hook(ctx, entry["path"], entry["name"])
     if mismatches:
         error(ctx.std, "--result-cache=verify: %s whose recorded findings differ from a fresh run:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
         failed = True
-    if fix_mismatches:
-        error(ctx.std, "--result-cache=verify: %s whose recorded fix differs from a fresh run:\n  %s\n%s" % (pluralize(len(fix_mismatches), "file"), "\n  ".join(fix_mismatches), _MISMATCH_HELP))
-        failed = True
     return failed
+
+def _native_fixes(ctx, run, git_root, linter, result, scope, patches, lint_trait):
+    """Run `linter`'s fixer (`engine.fix`), through the runner `run`, on the
+    files of `scope` its lint `result` has a finding with `has_fix` on, and
+    append each fix to `patches` as one patch file per hunk
+    (`lib/engine/fixes.axl`), named for the linter so its strategy applies,
+    handing each to `lint_trait`'s `lint_patch` hooks the way a rules_lint
+    patch is. Returns False when the fixer failed (or, with
+    `--result-cache=verify`, a recorded fix differs), with the error
+    printed; True otherwise, and for a linter without a fix."""
+    if linter.fix == None:
+        return True
+    in_scope = {p: True for p in scope}
+    fixable = sorted({d["file"]: True for d in result.diagnostics if d.get("has_fix") and d.get("file") in in_scope}.keys())
+    if not fixable:
+        return True
+    fixed = run.fix(linter, fixable)
+    detail(ctx.std, "%s fixes: %s, %d from the result cache" % (linter.name, pluralize(fixed.matched, "file"), fixed.cached))
+    ok = True
+    for f in fixed.failures:
+        error(ctx.std, "%s could not fix %s (exit code %d):\n%s" % (f.tool, pluralize(len(f.files), "file"), f.exit_code, f.stderr))
+        ok = False
+    if fixed.mismatches:
+        error(ctx.std, "--result-cache=verify: %s whose recorded fix differs from a fresh run:\n  %s\n%s" % (pluralize(len(fixed.mismatches), "file"), "\n  ".join(["%s: %s" % (linter.name, p) for p in fixed.mismatches]), _MISMATCH_HELP))
+        ok = False
+    if fixed.patches:
+        out = ctx.std.fs.mkdtemp(prefix = "aspect-lint-fixes-")
+        ctx.defer(ctx.std.fs.remove_dir_all, out)
+        for entry in patch_entries(ctx, out, git_root, linter.name, fixed.patches):
+            patches.append(entry)
+            for hook in lint_trait.lint_patch:
+                hook(ctx, entry["path"], entry["name"])
+    return ok
 
 def _rules_lint_fix_flag_error(fix_flag):
     """Explains a fix build that failed because Bazel rejected the `rules_lint_fix_flag` label."""
