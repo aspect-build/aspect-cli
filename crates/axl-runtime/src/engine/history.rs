@@ -3122,12 +3122,15 @@ mod tests {
         h.begin_task(&id(1), TaskStart::default());
         ended_build(&h);
         let entry = h.entry().unwrap();
-        // A removal that drops its build 200ms in, then holds, for 10
-        // seconds at most, so an end that waits for it fails below rather
-        // than hangs.
+        // A removal that drops its build 200ms in, then holds until
+        // released, for 60 seconds at most, so an end that waits for it
+        // fails below rather than hangs. Whether it was still held as the
+        // end returned says whether the end waited, however slow the host.
         let file = h.task_record.lock().unwrap().clone().unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let (dropped, is_dropped) = std::sync::mpsc::channel::<()>();
+        let removed = Arc::new(AtomicBool::new(false));
+        let removing = removed.clone();
         *h.trimming.lock().unwrap() = Some(Trim {
             handle: std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
@@ -3135,17 +3138,16 @@ mod tests {
                     r.drop_build(1, Some(1));
                 });
                 drop(dropped);
-                let _ = held.recv_timeout(Duration::from_secs(10));
+                let _ = held.recv_timeout(Duration::from_secs(60));
+                removing.store(true, Ordering::SeqCst);
             }),
             dropped: is_dropped,
         });
-        let start = Instant::now();
         h.end_task(Duration::ZERO, Some(0), String::new(), String::new(), false);
         let ended = task_record::read(&entry.join(task_record::FILE_NAME)).unwrap();
         assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "the end waited {:?} for the removal",
-            start.elapsed()
+            !removed.load(Ordering::SeqCst),
+            "the end waited for the removal"
         );
         let _ = release.send(());
         assert_eq!(ended.status, "ended");
@@ -3207,6 +3209,9 @@ mod tests {
         let mut h = history(root.path(), 1 << 30, 10);
         h.retention.builds_kept = 2;
         h.begin_task(&id(1), TaskStart::default());
+        // The task's output files are the process's: whatever another test
+        // prints would grow them between two measurements.
+        crate::out::begin_early();
         ended_build(&h);
         ended_build(&h);
         let entry = h.entry().unwrap();
