@@ -559,6 +559,8 @@ on_batch_read = lambda req, rpc: v2.BatchReadBlobsResponse()
 
 /// Serves [`CUT_OFF_GET_TREE_HANDLERS`], calls GetTree, reads the stream
 /// with `read`, and evaluates to `[tokens, stream.done(), code, message]`.
+/// It fails unless reading on after the end, with `for` or `try_next()`,
+/// yields nothing and leaves `error()` reporting the same status.
 fn read_cut_off_get_tree(read: &str) -> anyhow::Result<String> {
     eval_with_handlers(
         CUT_OFF_GET_TREE_HANDLERS,
@@ -590,6 +592,8 @@ tokens = []
 
 h.drain_and_quit(timeout = 5000)
 err = stream.error()
+if [r for r in stream] or stream.try_next() != None or stream.error() != err:
+    fail("reading on after the end changed the stream")
 [tokens, stream.done(), err.code, err.message]
 "#
         ),
@@ -616,7 +620,7 @@ fn grpc_server_stream_error_ends_polling_with_its_status() {
     // The non-blocking `try_next()` path records the error the same way.
     let result = read_cut_off_get_tree(
         r#"
-for _ in range(500):
+for _ in range(3000):
     if stream.done():
         break
     resp = stream.try_next()
@@ -931,6 +935,24 @@ s = grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing")
     )
     .unwrap();
     assert_eq!(result, "[5, \"missing\"]");
+}
+
+#[test]
+fn grpc_status_equal_by_code_and_message() {
+    let result = crate::axl_eval!(
+        r#"
+load("@bazel//grpc.axl", "grpc")
+s = grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing")
+[
+    s == grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing"),
+    s == grpc.Status(code = grpc.Code.NOT_FOUND, message = "other"),
+    s == grpc.Status(code = grpc.Code.UNAVAILABLE, message = "missing"),
+    s == grpc.Code.NOT_FOUND,
+]
+"#
+    )
+    .unwrap();
+    assert_eq!(result, "[True, False, False, False]");
 }
 
 #[test]
