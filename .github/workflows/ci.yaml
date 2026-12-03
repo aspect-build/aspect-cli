@@ -34,7 +34,9 @@ env:
 jobs:
   # Pure-bash unit tests for the tools/bazel wrapper. No aspect, no bazel, no
   # pre-build — runs on a stock ephemeral runner in seconds and guards the
-  # wrapper's routing/flag-classification logic against regressions.
+  # wrapper's routing/flag-classification logic against regressions. The
+  # offline tests of tools/gen_tools_lock.py need no more, so they run here
+  # too.
   wrapper-test:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -42,6 +44,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: tools/bazel wrapper tests
         run: ./tools/wrapper-test.sh
+      - name: tools/gen_tools_lock.py tests
+        run: python3 tools/gen_tools_lock_test.py
   pre-build:
     runs-on: ubuntu-latest
     # A cold Rust/LLVM build plus remote-cache downloads can exceed 30 minutes.
