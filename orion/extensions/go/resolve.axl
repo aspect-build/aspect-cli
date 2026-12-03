@@ -276,11 +276,14 @@ def resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
     resolve_one = _resolve_proto if rule.kind == "go_proto_library" else _resolve_go
     from_repo, from_pkg, _ = _label_parts(ctx.label)
 
+    # Gazelle's `label.Abs`: a relative label gets the rule's repository and
+    # package, an absolute one keeps the repository it is written with, so
+    # `//x:y` from a naming-convention fallback never equals an embed written
+    # `:y` when the repository has a name, and stays a dependency.
     def absolute(label):
         if label.startswith(":") or not ("//" in label or label.startswith("@")):
             return (from_repo, from_pkg, label.removeprefix(":"))
-        repo, pkg, name = _label_parts(label)
-        return (repo or from_repo, pkg, name)
+        return _label_parts(label)
 
     embeds = [absolute(e) for e in _embed_labels(rule)]
 

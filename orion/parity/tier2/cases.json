@@ -4738,8 +4738,7 @@
           "input": "61f4abb271a4418b",
           "expected": "baselines/openconfig-gnoi/fuzz/s7103-2360.patch",
           "signature": "gazelle-v2: attr-differs go_proto_library deps <- edit-imports:add:proto",
-          "origin": "orion-parity fuzz --seed 7103 --repo openconfig-gnoi --step 2360",
-          "note": "open: same cause as openconfig-gnsi/fuzz/s101-176 (a proto importing itself: Gazelle v2 adds its own proto_library to the go_proto_library's deps)"
+          "origin": "orion-parity fuzz --seed 7103 --repo openconfig-gnoi --step 2360"
         }
       ]
     },
@@ -4870,8 +4869,7 @@
           "input": "c9035495424100e7",
           "expected": "baselines/openconfig-gnsi/fuzz/s101-176.patch",
           "signature": "gazelle-v2: attr-differs go_proto_library deps <- add-file:proto:*.proto",
-          "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 176",
-          "note": "open, cause known: Gazelle v2's Go Resolve compares a resolved label with the rule's embeds (for a go_proto_library, its proto) before giving it the repository name: an embed written relatively (:x_proto) is made absolute with the module's name, while a label from resolveProto's naming-convention fallback (//x:x_proto) has none, so they never match and the proto_library lands in deps. Orion's go resolve compares them with the repository filled in on both sides, so it drops it. Matching needs the module name in resolve and Gazelle's label.Abs semantics (relative labels only)"
+          "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 176"
         },
         {
           "id": "openconfig-gnsi/fuzz/s101-196",
@@ -4880,8 +4878,7 @@
           "input": "d33f37cead2f724f",
           "expected": "baselines/openconfig-gnsi/fuzz/s101-196.patch",
           "signature": "gazelle-v2: attr-missing go_proto_library deps <- add-file:proto:*.proto",
-          "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 196",
-          "note": "open: same cause as s101-176"
+          "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 196"
         }
       ]
     },
@@ -7574,6 +7571,16 @@
           "path": "python/tests/nexus_agent_adapter/BUILD.bazel",
           "input": "f7a418ebfa0a7793",
           "expected": "checked-in"
+        },
+        {
+          "id": "temporal-community-temporal-agent-kit/fuzz/s7104-13",
+          "mutation": "fuzz",
+          "path": "s7104-13",
+          "input": "636dadf0bebcbd3a",
+          "expected": "baselines/temporal-community-temporal-agent-kit/fuzz/s7104-13.patch",
+          "signature": "aspect-gazelle: rule-missing py_library <- remove-file:python:*.py",
+          "origin": "orion-parity fuzz --seed 7104 --repo temporal-community-temporal-agent-kit --step 13",
+          "note": "open: same cause as hofbi-bazel-ide/fuzz/s101-1451 (aspect-gazelle's rules_python plugin counts imports as non-empty)"
         }
       ]
     },
