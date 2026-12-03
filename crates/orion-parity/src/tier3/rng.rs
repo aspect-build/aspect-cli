@@ -8,8 +8,10 @@ pub struct Rng(u64);
 
 impl Rng {
     /// The stream of `step` of the session seeded `seed`, for repository `repo`.
+    /// The seed is mixed before the step is folded in, so two seeds share no
+    /// steps' streams.
     pub fn for_step(seed: u64, step: u64, repo: &str) -> Rng {
-        let mut state = seed ^ 0x6f72_696f_6e33_0000;
+        let mut state = splitmix(&mut (seed ^ 0x6f72_696f_6e33_0000));
         for b in step
             .to_le_bytes()
             .into_iter()
@@ -84,6 +86,9 @@ mod tests {
         assert_ne!(draw(1, 2, "a"), draw(1, 3, "a"));
         assert_ne!(draw(1, 2, "a"), draw(2, 2, "a"));
         assert_ne!(draw(1, 2, "a"), draw(1, 2, "b"));
+        // Seeds and steps that differ in the same bits do not meet.
+        assert_ne!(draw(101, 0, "a"), draw(102, 3, "a"));
+        assert_ne!(draw(1, 0, "a"), draw(1 ^ 256, 256, "a"));
         let mut r = Rng::for_pick(1, 1);
         assert!((0..100).all(|_| r.below(3) < 3));
         assert_eq!(r.weighted(&[0, 0]), None);
