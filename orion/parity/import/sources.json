@@ -197,6 +197,7 @@
         "ORION_EXTENSIONS_DIR": "."
       },
       "retired": {
+        "cli-fix-cgo_library": "Tests Gazelle v1's Go language, which the runner builds in from bazel-gazelle 0.54: its fix that squashes a `cgo_library` into the `go_library`, and its load list naming `cgo_library`, which rules_go no longer has. Orion's Go extension ports Gazelle v2's Go language, which has neither, as the plan's Go reference.",
         "rule-kinds-duplicate": "Tests that the runner refuses an orion extension declaring a kind a built-in language declares, as its resolver maps each kind to one language; Orion follows Gazelle v2, where languages may share a kind and each rule is merged, indexed and resolved by the language that generated it (gazelle-tests/same_kind)."
       },
       "notes": "Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is \".\"."
