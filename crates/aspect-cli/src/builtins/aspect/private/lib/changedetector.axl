@@ -175,15 +175,61 @@ def _runfile_changes(previous, current, source_paths: list[str], removed_paths: 
         return None
     return _runfile_delta(current, changed, removed_paths, root)
 
-def _runfile_resync(previous, current, removed_paths: list[str], root: str) -> dict | None:
-    """Every current runfile, plus a deletion for each one the previous
-    manifest had and the current one lacks: a superset of the changes, for
-    when a precise delta is unknown. None without both manifests."""
+# Stamps for origins that are directories, whose own stamp does not reflect
+# their children, and for origins that could not be read.
+_DIRECTORY_STAMP = "directory"
+_MISSING_STAMP = "missing"
+
+def _stamp(ctx: TaskContext, path: str):
+    """Size and modification time of the file at `path`. Bazel leaves an
+    output it did not rebuild untouched, so a changed stamp means the file
+    was rewritten."""
+    err, metadata = catch(ctx.std.fs.metadata, path)
+    if err != None:
+        return _MISSING_STAMP
+    if metadata.is_dir:
+        return _DIRECTORY_STAMP
+    return (metadata.size, metadata.modified)
+
+def _origin_stamps(ctx: TaskContext, manifest, previous = None, logical_paths = None) -> dict | None:
+    """Stamps of the manifest's absolute origins, keyed by origin. With
+    `logical_paths` (a precise delta), only those entries' origins are
+    stamped and the others keep their `previous` stamps, since the delta
+    says they did not change; that keeps stat calls off precise builds."""
+    if manifest == None:
+        return None
+    if logical_paths == None:
+        return {origin: _stamp(ctx, origin) for origin in manifest.entries.values() if path_utils.is_absolute(origin)}
+    previous = previous or {}
+    stamps = {origin: previous.get(origin) for origin in manifest.entries.values() if path_utils.is_absolute(origin)}
+    for logical in logical_paths:
+        origin = manifest.entries.get(logical)
+        if origin != None and path_utils.is_absolute(origin):
+            stamps[origin] = _stamp(ctx, origin)
+    return stamps
+
+def _runfile_resync(previous, current, previous_stamps, current_stamps, removed_paths: list[str], root: str) -> dict | None:
+    """The runfiles to resend when a precise delta is unknown: entries the
+    two manifests disagree on, entries whose origin's stamp changed or was
+    never taken, and every directory entry, since a directory's stamp does
+    not reflect its children. Without previous stamps, every current entry.
+    Entries that left the manifest, or whose origin is in `removed_paths`,
+    are deletions; a child deleted under a directory runfile is not
+    reported, so it stays in a client's copy. None without both manifests."""
     if previous == None or current == None:
         return None
-    logical_paths = {logical: True for logical in previous.entries.keys()}
-    logical_paths.update({logical: True for logical in current.entries.keys()})
-    return _runfile_delta(current, sorted(logical_paths.keys()), removed_paths, root)
+    changed = {}
+    for logical, origin in previous.entries.items():
+        if current.entries.get(logical) != origin:
+            changed[logical] = True
+    for logical, origin in current.entries.items():
+        if previous.entries.get(logical) != origin or previous_stamps == None:
+            changed[logical] = True
+        elif path_utils.is_absolute(origin):
+            before = previous_stamps.get(origin)
+            if before == None or before == _DIRECTORY_STAMP or before != (current_stamps or {}).get(origin):
+                changed[logical] = True
+    return _runfile_delta(current, sorted(changed.keys()), removed_paths, root)
 
 def _read_manifest(ctx: TaskContext, path: str | None, root: str):
     if path == None or not ctx.std.fs.exists(path):
@@ -257,14 +303,8 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
     return _paths_changed(output_paths, origins)
 
 def _output_stamps(ctx: TaskContext, r) -> dict:
-    """Size and modification time of each of the runnable's default outputs,
-    None for a missing one. Bazel leaves an output it did not rebuild
-    untouched, so a changed stamp means the output was rewritten."""
-    stamps = {}
-    for path in (list(r.default_outputs) if r != None else []):
-        err, metadata = catch(ctx.std.fs.metadata, path)
-        stamps[path] = (metadata.size, metadata.modified) if err == None else None
-    return stamps
+    """Stamps of the runnable's default outputs (see `_stamp`)."""
+    return {path: _stamp(ctx, path) for path in (list(r.default_outputs) if r != None else [])}
 
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
@@ -294,6 +334,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "entrypoint_before_build": None,
         "runnable": None,
         "manifest": None,
+        "origin_stamps": None,
         "output_stamps": {},
         "restart_pending": False,
     }
@@ -312,6 +353,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     def capture_baseline(r):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
+        state["origin_stamps"] = _origin_stamps(ctx, state["manifest"])
         state["output_stamps"] = _output_stamps(ctx, r)
         state["restart_pending"] = False
 
@@ -326,9 +368,9 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
 
         When a precise runfiles delta is unknown (a failed build since the
         last successful one, a watcher rescan, or no execution log), the
-        delta lists every current runfile instead, and the default outputs
-        are compared by stamp, since the execution log cannot show what a
-        failed build or a missing log rewrote."""
+        runfile origins and default outputs are compared by stamp instead,
+        since the execution log cannot show what a failed build or a missing
+        log rewrote (see `_runfile_resync`)."""
         state["runnable"] = r
         after = _entrypoint_state(r)
         previous_manifest = state["manifest"]
@@ -345,8 +387,11 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
                 root,
                 rescan = rescan,
             )
-        if changed_runfiles == None:
-            changed_runfiles = _runfile_resync(previous_manifest, next_manifest, removed_paths, root)
+        if changed_runfiles != None:
+            origin_stamps = _origin_stamps(ctx, next_manifest, state["origin_stamps"], changed_runfiles.keys())
+        else:
+            origin_stamps = _origin_stamps(ctx, next_manifest)
+            changed_runfiles = _runfile_resync(previous_manifest, next_manifest, state["origin_stamps"], origin_stamps, removed_paths, root)
         stamps = _output_stamps(ctx, r)
         if changes_unknown or execution_outputs == None:
             default_outputs_changed = stamps != state["output_stamps"]
@@ -357,6 +402,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
                 root,
             )
         state["manifest"] = next_manifest
+        state["origin_stamps"] = origin_stamps
         state["output_stamps"] = stamps
         state["restart_pending"] = False
         return struct(

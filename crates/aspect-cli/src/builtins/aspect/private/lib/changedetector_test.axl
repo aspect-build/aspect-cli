@@ -583,7 +583,7 @@ def _test_detector_separates_unknown_deltas_from_restart_reasons(ctx):
     detector.record_build_failure()
     result = detector.changes(serve, ["app.py"], [], [])
     _eq("failed-build changes unknown", result.changes_unknown, True)
-    _eq("unknown runfile delta lists every runfile", result.runfiles, {"_main/app.py": {"is_source": True}})
+    _eq("unknown delta skips runfiles whose stamp held", result.runfiles, {})
     _eq("unknown delta is not universal restart", result.restart_required, False)
     _eq("unchanged outputs remain separate", result.outputs_changed, False)
 
@@ -622,36 +622,62 @@ def _test_detector_preserves_launch_state_across_failed_build(ctx):
     _eq("real launch change still restarts", result.restart_required, True)
 
 def _test_detector_resyncs_unknown_runfile_deltas(ctx):
-    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-resync-test-")
-    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
-    manifest_path = directory + "/app.runfiles_manifest"
-    ctx.std.fs.write(manifest_path, "_main/app.py /repo/app.py\n_main/old.py /repo/old.py\n")
-    serve = _entrypoint(args = ["serve"], manifest = manifest_path)
-    detector = changedetector.new(ctx, "//:app", "/repo")
-    detector.capture_baseline(serve)
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-resync-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(root) if ctx.std.fs.exists(root) else None)
+    ctx.std.fs.create_dir_all(root + "/assets")
+    for name in ["a.js", "b.js", "old.js", "new.js", "assets/logo.svg"]:
+        ctx.std.fs.write(root + "/" + name, "v1")
+    manifest_path = root + "/app.runfiles_manifest"
 
-    # Changes made while builds failed are unknown: resync every runfile and
-    # delete the ones that left the manifest.
+    def write_manifest(names):
+        ctx.std.fs.write(manifest_path, "".join(["_main/%s %s/%s\n" % (name, root, name) for name in names]))
+
+    write_manifest(["a.js", "assets", "b.js", "old.js"])
+    serve = _entrypoint(args = ["serve"], manifest = manifest_path)
+    detector = changedetector.new(ctx, "//:app", root)
+    detector.capture_baseline(serve)
+    source = {"is_source": True}
+
+    # A failed build then success with one changed file sends that file, the
+    # manifest's changes, and the directory runfile, whose own stamp says
+    # nothing about its children.
     detector.begin_build()
     detector.record_build_failure()
-    ctx.std.fs.write(manifest_path, "_main/app.py /repo/app.py\n_main/new.py /repo/new.py\n")
+    ctx.std.fs.write(root + "/a.js", "version 2")
+    write_manifest(["a.js", "assets", "b.js", "new.js"])
     detector.begin_build()
     result = detector.changes(serve, [], [], [])
     _eq("failed build resync", result.runfiles, {
-        "_main/app.py": {"is_source": True},
-        "_main/new.py": {"is_source": True},
-        "_main/old.py": None,
+        "_main/a.js": source,
+        "_main/assets": source,
+        "_main/new.js": source,
+        "_main/old.js": None,
     })
 
-    current = {"_main/app.py": {"is_source": True}, "_main/new.py": {"is_source": True}}
     detector.begin_build()
     result = detector.changes(serve, [], [], [], rescan = True)
-    _eq("rescan resync", result.runfiles, current)
-    _eq("rescan is not a failed build", result.changes_unknown, False)
+    _eq("rescan without changes resends only the directory", result.runfiles, {"_main/assets": source})
 
     detector.begin_build()
+    ctx.std.fs.write(root + "/b.js", "version 2")
     result = detector.changes(serve, [], [], None)
-    _eq("missing execution log resync", result.runfiles, current)
+    _eq("missing execution log resync", result.runfiles, {"_main/assets": source, "_main/b.js": source})
+
+    # A removed origin still in the manifest is a deletion.
+    detector.begin_build()
+    ctx.std.fs.remove_file(root + "/a.js")
+    result = detector.changes(serve, ["a.js"], ["a.js"], [], rescan = True)
+    _eq("removed origin deleted", result.runfiles, {"_main/a.js": None, "_main/assets": source})
+
+def _test_resync_without_previous_stamps_lists_every_runfile(_ctx):
+    previous = _manifest({"_main/a.js": "/repo/a.js", "_main/old.js": "/repo/old.js"})
+    current = _manifest({"_main/a.js": "/repo/a.js", "_main/link": "../x"})
+    _eq("no previous stamps", changedetector.runfile_resync(previous, current, None, {}, [], "/repo"), {
+        "_main/a.js": {"is_source": True},
+        "_main/link": {"is_symlink": True},
+        "_main/old.js": None,
+    })
+    _eq("no previous manifest", changedetector.runfile_resync(None, current, {}, {}, [], "/repo"), None)
 
 def _test_detector_compares_default_outputs_when_execution_log_is_incomplete(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-outputs-test-")
@@ -724,6 +750,7 @@ _UNIT_TESTS = [
     _test_detector_separates_unknown_deltas_from_restart_reasons,
     _test_detector_preserves_launch_state_across_failed_build,
     _test_detector_resyncs_unknown_runfile_deltas,
+    _test_resync_without_previous_stamps_lists_every_runfile,
     _test_detector_compares_default_outputs_when_execution_log_is_incomplete,
 ]
 

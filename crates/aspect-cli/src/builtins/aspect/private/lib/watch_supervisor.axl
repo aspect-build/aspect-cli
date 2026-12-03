@@ -19,7 +19,7 @@ def _restart_outcome(result: struct) -> struct:
         return watch_result.outcome(watch_result.RESTART)
     return watch_result.outcome(watch_result.KEEP, status = "unchanged")
 
-def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, on_fatal = None) -> struct:
+def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, on_fatal = None, can_spawn = None) -> struct:
     """Own a watched child and delegate build results to its update mode.
 
     A candidate may activate immediately after spawn or connect later. Once
@@ -31,6 +31,11 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     For optional candidates, attachment, negotiation, initialization, or
     explicit fallback permanently selects process restarts, while an update
     failure retries with a fresh child.
+
+    `can_spawn` says whether `spawn` has something to run; it is False after a
+    failed build. A switch to process restarts or to a fallback noticed then
+    leaves the running child alone and restarts after the next successful
+    build.
     """
     state = {
         "child": None,
@@ -71,19 +76,33 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             _stop_child(child)
             state["child"] = None
 
+    def restart_or_defer(description) -> bool:
+        """Restart now and return True, or, when the last build left nothing
+        to run, close the protocol, keep the running child, and restart after
+        the next successful build."""
+        if can_spawn == None or can_spawn():
+            restart()
+            return True
+        close_protocol(description)
+        close_pending()
+        state["deferred_restart"] = True
+        return False
+
     def restart_without_protocol(description):
         state["protocol_disabled"] = True
         close_protocol(description)
-        restart()
+        restart_or_defer(description)
 
     def fail_required_candidate(candidate, phase: str, detail) -> None:
         fallback = getattr(candidate, "fallback", None)
         if fallback != None:
             state["fallback"] = fallback
-            restart()
-            replacement = state["protocol"] or (state["pending"][0] if state["pending"] else None)
-            using = replacement.name if replacement != None else "the fallback"
-            warn(ctx.std, "%s %s failed; using %s for the rest of the watch: %s" % (candidate.name, phase, using, detail))
+            if restart_or_defer(detail):
+                replacement = state["protocol"] or (state["pending"][0] if state["pending"] else None)
+                using = replacement.name if replacement != None else "the fallback"
+                warn(ctx.std, "%s %s failed; using %s for the rest of the watch: %s" % (candidate.name, phase, using, detail))
+            else:
+                warn(ctx.std, "%s %s failed; switching to its fallback after the next successful build: %s" % (candidate.name, phase, detail))
             return
         message = "target requires %s, but %s failed: %s" % (candidate.name, phase, detail)
         stop()

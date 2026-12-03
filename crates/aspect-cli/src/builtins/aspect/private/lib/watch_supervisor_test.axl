@@ -1,5 +1,6 @@
 """Unit tests for watched-child supervision and process-restart fallback."""
 
+load("./changedetector.axl", "changedetector")
 load("./incremental_build_protocol_host.axl", "incremental_build_protocol_host")
 load("./watch_result.axl", "watch_result")
 load("./watch_supervisor.axl", "watch_supervisor")
@@ -102,7 +103,7 @@ def _candidate(connect_results, initialize_results = None, build_results = None,
         try_connect = try_connect,
     )
 
-def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = None):
+def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = None, can_spawn = None):
     groups = [list(group) for group in candidate_groups]
     factory_calls = []
 
@@ -116,6 +117,8 @@ def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = 
         kwargs["clock"] = clock
     if on_fatal != None:
         kwargs["on_fatal"] = on_fatal
+    if can_spawn != None:
+        kwargs["can_spawn"] = can_spawn
     supervisor = watch_supervisor.new(ctx, spawner.spawn, candidate_factory = candidate_factory, **kwargs)
     return supervisor, spawner, factory_calls
 
@@ -207,7 +210,81 @@ def _test_required_candidate_with_fallback_switches_strategy(ctx):
         _eq(phase + " later restarts keep the fallback", spawner.calls[-1], replacements[1].environment)
         _eq(phase + " candidate factory not consulted again", len(factory_calls), 1)
 
+def _test_fallback_waits_for_a_successful_build(ctx):
+    # A failure noticed after a failed build must not stop the running child
+    # for a spawn that has nothing to run.
+    for phase, required_kwargs in [
+        ("connection", {"connect_results": [(False, None)], "connection_timeout_ms": 10000}),
+        ("negotiation", {"connect_results": [(False, None), (True, "bad negotiation")]}),
+        ("initialization", {"connect_results": [(False, None), (True, None)], "initialize_results": ["client exited"]}),
+    ]:
+        now = [0.0]
+        buildable = [True]
+        failures = []
+
+        def fallback():
+            return _candidate([(True, None)], socket = "/tmp/ibazel", stdin = "piped", name = "ibazel")
+
+        required = _candidate(connection_required = True, fallback = fallback, **required_kwargs)
+        supervisor, spawner, _ = _supervisor(
+            ctx,
+            [[required]],
+            clock = lambda: now[0],
+            on_fatal = lambda message: failures.append(message),
+            can_spawn = lambda: buildable[0],
+        )
+        supervisor.restart()
+        buildable[0] = False
+        now[0] = 10.0
+        supervisor.poll()
+
+        _eq(phase + " failure does not end the watch", failures, [])
+        _eq(phase + " failure keeps the running child", (len(spawner.calls), spawner.children[0].state["kill_count"]), (1, 0))
+        _eq(phase + " failed candidate closed", required.state["close_count"], 1)
+        supervisor.build_finished(watch_result.result(False))
+        _eq(phase + " failed build still keeps the child", spawner.children[0].state["kill_count"], 0)
+
+        buildable[0] = True
+        supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {}))
+        _eq(phase + " successful build restarts with the fallback", spawner.stdins, [None, "piped"])
+        _eq(phase + " old child stopped", spawner.children[0].state["kill_count"], 1)
+
+def _test_restart_mode_waits_for_a_successful_build(ctx):
+    buildable = [True]
+    candidate = _candidate([(False, None), (True, "bad negotiation")])
+    supervisor, spawner, factory_calls = _supervisor(ctx, [[candidate]], can_spawn = lambda: buildable[0])
+    supervisor.restart()
+    buildable[0] = False
+
+    supervisor.poll()
+
+    _eq("negotiation failure keeps the running child", (len(spawner.calls), spawner.children[0].state["kill_count"]), (1, 0))
+    _eq("failed candidate closed", candidate.state["close_count"], 1)
+    buildable[0] = True
+    supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {}))
+    _eq("successful build restarts without a protocol", spawner.calls, [candidate.environment, {}])
+    _eq("protocol stays disabled", len(factory_calls), 1)
+
 def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-resync-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(root) if ctx.std.fs.exists(root) else None)
+    manifest_path = root + "/app.runfiles_manifest"
+    ctx.std.fs.write(manifest_path, "_main/app.js %s/app.js\n_main/lib.js %s/lib.js\n" % (root, root))
+    ctx.std.fs.write(root + "/app.js", "v1")
+    ctx.std.fs.write(root + "/lib.js", "v1")
+    runnable = struct(
+        path = "/out/bin/app",
+        args = [],
+        env = [],
+        inherited_env = [],
+        runfiles_dir = "/out/bin/app.runfiles",
+        workspace_dir = "/out/bin/app.runfiles/_main",
+        runfiles_manifest = manifest_path,
+        default_outputs = [],
+    )
+    detector = changedetector.new(ctx, "//:app", root)
+    detector.capture_baseline(runnable)
+
     cycles = []
     candidate = _candidate(
         [(True, None)],
@@ -216,12 +293,29 @@ def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
     )
     supervisor, spawner, _ = _supervisor(ctx, [[candidate]])
     supervisor.restart()
-    resync = {"_main/app.js": {"is_source": True}}
 
-    _eq("failed build keeps child", supervisor.build_finished(watch_result.result(False)), None)
-    _eq("success after failure resyncs", supervisor.build_finished(watch_result.result(True, changes_unknown = True, runfiles = resync, sources = {})), "updated")
-    _eq("rescan or missing log resyncs", supervisor.build_finished(watch_result.result(True, runfiles = resync, sources = {})), "updated")
-    _eq("resync cycles sent", cycles, [resync, resync])
+    def finish(version, rescan = False, execution_outputs = [], failed_before = False):
+        detector.begin_build()
+        if failed_before:
+            detector.record_build_failure()
+            _eq("failed build keeps child", supervisor.build_finished(watch_result.result(False)), None)
+            detector.begin_build()
+        ctx.std.fs.write(root + "/app.js", version)
+        detected = detector.changes(runnable, [], [], execution_outputs, rescan = rescan)
+        return supervisor.build_finished(watch_result.result(
+            True,
+            changes_unknown = detected.changes_unknown,
+            outputs_changed = detected.outputs_changed,
+            restart_required = detected.restart_required,
+            runfiles = detected.runfiles,
+            sources = {},
+        ))
+
+    _eq("success after a failed build resyncs", finish("version 2", failed_before = True), "updated")
+    _eq("rescan resyncs", finish("version three", rescan = True), "updated")
+    _eq("missing execution log resyncs", finish("version four", execution_outputs = None), "updated")
+    changed = {"_main/app.js": {"is_source": True}}
+    _eq("each resync sends only the changed file", cycles, [changed, changed, changed])
     _eq("child never restarted", (len(spawner.calls), spawner.children[0].state["kill_count"]), (1, 0))
 
 def _test_build_lifecycle_is_delegated(ctx):
@@ -489,6 +583,8 @@ _UNIT_TESTS = [
     _test_required_connection_timeout_fails_watch,
     _test_required_negotiation_failure_fails_watch,
     _test_required_candidate_with_fallback_switches_strategy,
+    _test_fallback_waits_for_a_successful_build,
+    _test_restart_mode_waits_for_a_successful_build,
     _test_protocol_resyncs_unknown_deltas_without_restart,
     _test_build_lifecycle_is_delegated,
     _test_candidate_stdin_and_child_are_attached,

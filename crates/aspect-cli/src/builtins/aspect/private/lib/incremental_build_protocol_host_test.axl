@@ -227,6 +227,14 @@ def _test_support_tag_selects_required_connection(ctx):
     std = struct(env = struct(var = lambda name: "25000" if name == incremental_build_protocol_host.CONNECTION_TIMEOUT_ENV else ""))
     _eq("tagged connection timeout override", incremental_build_protocol_host.connection_timeout_ms(std), 25000)
 
+def _test_invalid_connection_timeout_uses_default(_ctx):
+    for raw in ["soon", "0", "-5", "1.5"]:
+        std = struct(
+            env = struct(var = lambda name, raw = raw: raw if name == incremental_build_protocol_host.CONNECTION_TIMEOUT_ENV else ""),
+            io = struct(stderr = struct(color = False)),
+        )
+        _eq("invalid timeout %r" % raw, incremental_build_protocol_host.connection_timeout_ms(std), incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS)
+
 def _test_close_stops_source_tracking(ctx):
     if ctx.std.env.os() == "windows":
         return
@@ -255,6 +263,7 @@ _UNIT_TESTS = [
     _test_server_uses_unique_socket_paths,
     _test_empty_listener_poll_returns_not_connected,
     _test_support_tag_selects_required_connection,
+    _test_invalid_connection_timeout_uses_default,
     _test_close_stops_source_tracking,
 ]
 
