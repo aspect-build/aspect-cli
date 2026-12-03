@@ -14,12 +14,6 @@ fn quick_config(root: PathBuf) -> WatchConfig {
 /// delivers seconds late, and a test that passes returns on the first batch.
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Whether the notify backend here is one FSEvents stream, whose drain
-/// keeps what is delivered after it.
-fn fsevents() -> bool {
-    <::notify::RecommendedWatcher as ::notify::Watcher>::kind() == ::notify::WatcherKind::Fsevent
-}
-
 fn recv_batch(sub: &mut Box<dyn Subscription>) -> ChangeBatch {
     let deadline = Instant::now() + DELIVERY_TIMEOUT;
     loop {
@@ -154,8 +148,10 @@ fn ignore_prefixes_match_whole_components(backend: Backend) {
             Instant::now() < deadline,
             "skipX.txt never reported: {seen:?}"
         );
-        let batch = recv_batch(&mut sub);
-        seen.extend(batch.changes.into_iter().map(|c| c.path));
+        if let Some(batch) = sub.try_recv().unwrap() {
+            seen.extend(batch.changes.into_iter().map(|c| c.path));
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
         !seen
@@ -174,7 +170,7 @@ fn auto_backend_detection_follows_watchmanconfig() {
     assert!(!crate::in_watchman_project(&root));
     fs::write(root.join(".watchmanconfig"), "{}").unwrap();
     assert!(crate::in_watchman_project(&root));
-    // Only the watched root itself opts in — no ancestor discovery.
+    // Only the watched root itself opts in: no ancestor discovery.
     assert!(!crate::in_watchman_project(&nested));
 }
 
@@ -188,7 +184,7 @@ fn drain_discards_pending(backend: Backend) {
     let mut sub = watch(backend, quick_config(root.clone())).unwrap();
     settle(&mut sub);
     fs::write(root.join("noise.txt"), "x").unwrap();
-    if backend == Backend::Notify && fsevents() {
+    if backend == Backend::Notify && crate::notify_backend::fsevents() {
         std::thread::sleep(Duration::from_millis(500));
     }
     sub.drain();
@@ -207,10 +203,11 @@ fn drain_discards_pending(backend: Backend) {
 
 /// A drain right after a change, while its event may still be in flight:
 /// inotify's rebuilt watcher discards it. An FSEvents drain keeps the
-/// stream, so the change may arrive after it and be reported, as a spurious
-/// change and nothing else.
+/// stream, so the change may arrive after it and be reported as a spurious
+/// change, as may a late replay of the root's own creation, and nothing
+/// else.
 #[test]
-fn notify_drain_discards_in_flight_events() {
+fn notify_drain_right_after_a_change_reports_at_most_that_change() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
@@ -219,11 +216,12 @@ fn notify_drain_discards_in_flight_events() {
     sub.drain();
     std::thread::sleep(Duration::from_millis(500));
     let batch = sub.try_recv().unwrap();
-    if fsevents() {
+    if crate::notify_backend::fsevents() {
         assert!(
-            batch.as_ref().is_none_or(
-                |b| !b.rescan && b.changes.iter().all(|c| c.path == root.join("noise.txt"))
-            ),
+            batch.as_ref().is_none_or(|b| !b.rescan
+                && b.changes
+                    .iter()
+                    .all(|c| c.path == root.join("noise.txt") || c.path == root)),
             "{batch:?}"
         );
     } else {

@@ -1,6 +1,6 @@
 //! [`crate::Backend::Notify`]: in-process watcher via the `notify` crate.
 //!
-//! inotify watches each directory, so the root is registered directory by
+//! The other backends (inotify, Windows, kqueue, poll) register a watch per
 //! directory, leaving out ignored and symlinked trees ([`watch_root`]), and a
 //! drain rebuilds the watcher. FSEvents watches the root with one recursive
 //! stream instead: every path added to a stream stops it and starts a new
@@ -22,19 +22,28 @@ use crate::debounce::Pending;
 use crate::{ChangeBatch, ChangeKind, Subscription, WatchConfig, WatchError, ignored, non_empty};
 
 pub(crate) fn subscribe(config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
+    Ok(Box::new(new_subscription(config)?))
+}
+
+/// Whether notify's watcher here is an FSEvents stream (see the module docs).
+pub(crate) fn fsevents() -> bool {
+    <RecommendedWatcher as Watcher>::kind() == WatcherKind::Fsevent
+}
+
+fn new_subscription(config: WatchConfig) -> Result<NotifySubscription, WatchError> {
     let pending = Arc::new(Mutex::new(Pending::default()));
     let error = Arc::new(Mutex::new(None));
     let new_dirs = Arc::new(Mutex::new(Vec::new()));
-    let fsevents = <RecommendedWatcher as Watcher>::kind() == WatcherKind::Fsevent;
+    let fsevents = fsevents();
     let watcher = create_watcher(&config, &pending, &error, &new_dirs, fsevents)?;
-    Ok(Box::new(NotifySubscription {
+    Ok(NotifySubscription {
         watcher: Some(watcher),
         pending,
         error,
         new_dirs,
         config,
         fsevents,
-    }))
+    })
 }
 
 /// A watcher over `config.root` feeding `pending`: with `fsevents`, one
@@ -150,7 +159,7 @@ fn watch_root(
 /// Records what `event` changed in `pending`, leaving out paths under
 /// `ignore_prefixes`. A rescan, which says events were lost under its paths,
 /// is left out too when every path it names is ignored: a single recursive
-/// stream also reports overflow in ignored trees such as `.git`.
+/// stream can report overflow in ignored trees such as `.git`.
 fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
     if event.need_rescan() {
         if event.paths.is_empty() || !event.paths.iter().all(|p| ignored(p, ignore_prefixes)) {
@@ -284,15 +293,10 @@ impl Subscription for NotifySubscription {
             &self.pending,
             &self.error,
             &self.new_dirs,
-            false,
+            self.fsevents,
         ) {
             Ok(watcher) => {
                 self.watcher = Some(watcher);
-                // FSEvents may replay a just-past event into a newly created
-                // stream. Give that initial delivery a chance to land before
-                // the final clear that establishes the drain boundary.
-                #[cfg(target_os = "macos")]
-                std::thread::sleep(std::time::Duration::from_millis(100));
                 self.pending.lock().unwrap().clear();
                 self.new_dirs.lock().unwrap().clear();
             }
@@ -337,5 +341,29 @@ mod tests {
         assert!(take(
             Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
         ));
+    }
+
+    /// An FSEvents drain keeps the stream and its event state, clearing what
+    /// has arrived; the other backends' drain rebuilds both.
+    #[test]
+    fn only_a_non_fsevents_drain_rebuilds_the_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut sub = new_subscription(WatchConfig::new(root.clone())).unwrap();
+        sub.pending
+            .lock()
+            .unwrap()
+            .record(root.join("noise.txt"), ChangeKind::Modified);
+        let before = Arc::clone(&sub.pending);
+        sub.drain();
+        assert!(sub.watcher.is_some());
+        assert_eq!(Arc::ptr_eq(&before, &sub.pending), sub.fsevents);
+        assert!(
+            sub.pending
+                .lock()
+                .unwrap()
+                .try_take(Duration::ZERO, Duration::ZERO)
+                .is_none()
+        );
     }
 }

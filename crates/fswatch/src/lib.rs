@@ -100,9 +100,11 @@ pub enum Backend {
 
 /// Start watching. The returned [`Subscription`] owns the backend resources.
 /// With inotify and watchman it reports every change made after this
-/// returns, where the OS delivers it. An FSEvents stream starts
-/// asynchronously, so a change made in the first moments after this returns
-/// can be missed.
+/// returns, where the OS delivers it; with inotify, a file written into a
+/// new top-level directory before the next [`Subscription::try_recv`]
+/// watches that directory is reported only through the directory's own
+/// Created event. An FSEvents stream starts asynchronously, so a change made
+/// in the first moments after this returns can be missed.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {
