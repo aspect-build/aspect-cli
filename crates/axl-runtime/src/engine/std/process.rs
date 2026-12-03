@@ -186,6 +186,9 @@ fn set_colour(cmd: &mut process::Command, added: &mut Vec<String>, colour: bool)
 pub struct Command {
     #[allocative(skip)]
     inner: RefCell<process::Command>,
+    /// The process group the child joins (`process_group(...)`), else the
+    /// CLI's. Only [`children::spawn`] applies it, so the group the child is
+    /// in and the one its stop sequence signals are always the same.
     #[allocative(skip)]
     process_group: Cell<Option<i32>>,
     /// Marked `interactive(True)`: given the real terminal (see [`Command::try_spawn`]).
@@ -224,13 +227,12 @@ struct Chosen {
 
 impl Command {
     /// Wrap a command the runtime assembled (a runnable's), spawned by the
-    /// same rules as any other. With `own_group` the child is spawned as the
-    /// leader of a new process group, so stopping it stops everything it
-    /// started.
-    pub(crate) fn from_std(inner: process::Command, own_group: bool) -> Self {
+    /// same rules as any other: in the CLI's process group unless the task
+    /// calls `process_group(...)`.
+    pub(crate) fn from_std(inner: process::Command) -> Self {
         Self {
             inner: RefCell::new(inner),
-            process_group: Cell::new(own_group.then_some(0)),
+            process_group: Cell::new(None),
             interactive: Cell::new(false),
             chosen: Cell::new(Chosen::default()),
             added_env: RefCell::new(vec![]),
@@ -352,7 +354,7 @@ impl Command {
     }
 
     /// Spawn, bound to `cancellation` (the root unless given): cancelling
-    /// that token terminates the child, and kills it after the grace.
+    /// that token interrupts, terminates and then kills the child.
     fn try_spawn(
         &self,
         signals: &Arc<Signals>,
@@ -773,8 +775,6 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         if group < 0 {
             return Err(anyhow!("process group must be non-negative, got {group}"));
         }
-        #[cfg(unix)]
-        cmd.inner.borrow_mut().process_group(group);
         cmd.process_group.set(Some(group));
         Ok(this)
     }
@@ -880,8 +880,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     ///
     /// The child is bound to `cancellation`, `ctx.cancellation.root` unless
     /// given: when that token is cancelled (Ctrl+C for the root) the child is
-    /// sent a terminate signal, to its whole process group if it leads one,
-    /// and killed three seconds later if it is still running. Bind to
+    /// interrupted, then terminated, then killed, a grace between each, all
+    /// to its whole process group if it leads one. Bind to
     /// `ctx.cancellation.new()` to keep a child out of that and stop it
     /// yourself. A child spawned from a post-task hook or `ctx.defer` after
     /// a cancel is cleanup, not part of what was cancelled: without an
@@ -1044,14 +1044,15 @@ impl crate::engine::r#async::future::FutureAlloc for Child {
 }
 
 impl Child {
-    /// The child's pid, or the group it leads, for a signal sent now. `None`
-    /// once the child was reaped: its pid may be someone else's by then, so a
-    /// signal after `wait()` goes nowhere.
+    /// The child's pid, or the group it leads, for a signal sent now. Once
+    /// the child was reaped its pid may be someone else's, so a signal then
+    /// goes only to a group it led or joined that still has members (see
+    /// [`Bound::live_target`]), and otherwise nowhere.
     fn target(&self) -> anyhow::Result<Option<Target>> {
         if self.inner.borrow().is_none() {
             return Err(anyhow::anyhow!("child is no longer active"));
         }
-        Ok((!self.bound.exited()).then(|| self.bound.target()))
+        Ok(self.bound.live_target())
     }
 }
 
@@ -1140,8 +1141,11 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// The child's cancellation token, a `child()` of the one passed as
     /// `cancellation =` at the spawn (`ctx.cancellation.root` by default).
     /// `child.cancellation.cancel()` stops this one child the way
-    /// cancellation does: a terminate signal (to its whole process group when
-    /// it leads one), then a kill three seconds later if needed.
+    /// cancellation does, to its whole process group when it leads one: an
+    /// interrupt, then a terminate signal 1.5 seconds later, then a kill 1.5
+    /// seconds after that, each only if the child is still running. A group
+    /// counts as running while any member remains, and after the kill a wait
+    /// lasts up to one more second for the killed processes to exit.
     #[starlark(attribute)]
     fn cancellation<'v>(this: values::Value<'v>) -> anyhow::Result<Token> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
@@ -1154,6 +1158,8 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// Send the child an interrupt now, what Ctrl+C at a terminal delivers
     /// (SIGINT; a console break on Windows), to its whole process group when
     /// it leads one. One signal, no escalation; `wait()` to see the result.
+    /// Once the child has exited it is a no-op, unless the child led or
+    /// joined a process group that still has members: they get the signal.
     fn interrupt<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
         if let Some(target) = child.target()? {
@@ -1164,7 +1170,9 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
 
     /// Ask the child to exit now (SIGTERM; a console break on Windows), to
     /// its whole process group when it leads one. One signal, no escalation;
-    /// `wait()` to see the result.
+    /// `wait()` to see the result. Once the child has exited it is a no-op,
+    /// unless the child led or joined a process group that still has
+    /// members: they get the signal.
     fn terminate<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
         if let Some(target) = child.target()? {
@@ -1174,8 +1182,11 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Forces the child process to exit (SIGKILL), and with it every process
-    /// in its process group when it leads one. If the child has already
-    /// exited, it is a no-op.
+    /// in its process group when it leads one. Once the child has exited it
+    /// is a no-op, unless the child led or joined a process group that still
+    /// has members: they are killed. A cancelled child that `try_wait()` still
+    /// reports running may be such a group, its leader gone and its members
+    /// not yet stopped.
     fn kill<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let child = this.downcast_ref_err::<Child>().into_anyhow_result()?;
         if let Some(target) = child.target()? {
@@ -1192,6 +1203,10 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// before waiting. This helps avoid deadlock: it ensures that the
     /// child does not block waiting for input from the parent, while
     /// the parent waits for the child to exit.
+    ///
+    /// A child leading its own process group whose `cancellation` was
+    /// cancelled is waited for as its group: the wait ends once every
+    /// member has gone or the stop sequence has ended.
     ///
     /// The wait ends the task instead if `ctx.cancellation.root` is
     /// cancelled meanwhile and no `intercept()` is in effect; the child is
@@ -1213,6 +1228,13 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// stream accessors remain callable after this returns a status, allowing pipe
     /// contents to be drained via child.stdout().read_to_string() etc.
     ///
+    /// A child leading its own process group whose `cancellation` was
+    /// cancelled reads as running until its whole group has gone: its leader
+    /// may have exited on the interrupt while processes it started are still
+    /// being stopped. Once a status has been returned, every later call
+    /// returns it too, even if a cancellation then starts stopping processes
+    /// left in the group; `wait()` lasts until that stop has ended.
+    ///
     /// Non-blocking by default; with `timeout_ms` it waits up to that long
     /// for the child to exit before returning `None`, a bounded wait for a
     /// loop that also watches a cancellation token.
@@ -1226,7 +1248,7 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
         if timeout_ms < 0 {
             anyhow::bail!("timeout_ms must not be negative: {timeout_ms}");
         }
-        let status = if timeout_ms == 0 {
+        let status = if timeout_ms == 0 || child.bound.reported() {
             let mut inner = child.inner.borrow_mut();
             let inner = inner
                 .as_mut()
@@ -1441,6 +1463,74 @@ t = task(implementation = _impl)
         std::fs::read_to_string(dir.path().join("out")).unwrap_or_default()
     }
 
+    /// A child is in the process group its command asked for: one of its own
+    /// with `process_group(0)`, else the CLI's.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_is_in_the_process_group_its_command_asked_for() {
+        let script = r#"echo $$ $(ps -o pgid= -p $$) > $1"#;
+        let ours = unsafe { libc::getpgrp() };
+        for (chain, own) in [("", false), (".process_group(0)", true)] {
+            let got = run_child(script, chain);
+            let ids: Vec<i32> = got.split_whitespace().map(|n| n.parse().unwrap()).collect();
+            let (pid, pgid) = (ids[0], ids[1]);
+            if own {
+                assert_eq!(pgid, pid, "{chain}: leads its own group");
+            } else {
+                assert_eq!(pgid, ours, "{chain}: stays in the CLI's group");
+            }
+        }
+    }
+
+    /// `kill()` after the child exited still reaches the process group it
+    /// led while that group has members: here a job the shell left behind.
+    #[cfg(unix)]
+    #[test]
+    fn kill_reaches_the_group_a_reaped_leader_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("job");
+        let path = path.display();
+        let result = crate::test::eval(&format!(
+            r#"
+def _gone(ctx, pid):
+    out = ctx.std.process.command("ps").args(["-o", "stat=", "-p", pid]).stdout("piped").stderr("null").spawn().wait_with_output()
+    stat = out.stdout.strip()
+    return stat == "" or stat.startswith("Z")
+
+def _impl(ctx):
+    child = ctx.std.process.command("sh").args(["-c", """sleep 30 & echo $! > $1.tmp; mv $1.tmp $1""", "sh", "{path}"]).process_group(0).spawn()
+    for _ in range(500):
+        if child.try_wait(timeout_ms = 20) != None:
+            break
+    job = ctx.std.fs.read_to_string("{path}").strip()
+    if _gone(ctx, job):
+        return 2
+    child.kill()
+    for _ in range(100):
+        if _gone(ctx, job):
+            return 0
+        ctx.std.process.command("sleep").args(["0.02"]).spawn().wait()
+    return 1
+
+t = task(implementation = _impl)
+"#
+        ))
+        .run_task(0)
+        .expect("run_task");
+        // A job the kill missed is still ours to clean up.
+        if result != Some(0)
+            && let Ok(job) = std::fs::read_to_string(dir.path().join("job"))
+        {
+            if let Ok(job) = job.trim().parse::<i32>() {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(job),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        }
+        assert_eq!(result, Some(0));
+    }
+
     /// An unmarked child reads no terminal: stdin is `/dev/null`, at its end
     /// at once.
     #[test]
@@ -1570,7 +1660,7 @@ t = task(implementation = _impl)
     /// may hold a credential.
     #[test]
     fn a_marker_names_only_the_executable() {
-        let cmd = Command::from_std(process::Command::new("/usr/bin/curl"), false);
+        let cmd = Command::from_std(process::Command::new("/usr/bin/curl"));
         cmd.inner
             .borrow_mut()
             .args(["--user", "me:s3cret", "https://example.com"]);
