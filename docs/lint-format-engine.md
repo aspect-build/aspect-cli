@@ -54,9 +54,12 @@ ruff = namespace(
   `@aspect//tools.axl` (the CLI's built-in pins, overridden by the
   repository's `.aspect/tools.lock.json`).
 - `srcs` selects the files the tool gets, as globs over git-root-relative
-  paths.
+  paths. Files marked generated in `.gitattributes` (`linguist-generated`,
+  `gitlab-generated`, `rules-lint-ignored`, `aspect-format-ignored`) are
+  never given to a tool.
 - `inputs` lists every other file the tool reads that can change its result:
-  config files, mostly. Matched across the whole repository.
+  config files, mostly. Matched across the whole repository, generated files
+  included.
 - `check` / `format` build the tool's arguments for a batch of files. They
   are pure: the engine owns processes, batching, parallelism and the cache.
 - `exit_codes` maps the exit codes that mean the tool worked to `"clean"` or
@@ -71,7 +74,10 @@ ruff = namespace(
 A module promises that a file's result depends only on the file's content,
 its path, the files matching `inputs`, and the tool. That is what lets the
 engine cache by file, split a run's findings by file, and batch files any way
-it likes. A tool with cross-file behaviour (`shellcheck -x` following
+it likes. A formatter also promises that its output is formatted: run again
+on it, the tool changes nothing. The engine records a rewritten file's new
+content as formatted, so a tool that would keep changing it is skipped where
+an uncached run would change it again. A tool with cross-file behaviour (`shellcheck -x` following
 `source`, type checkers, import resolution) either turns it off in its
 arguments or is not a per-file module.
 

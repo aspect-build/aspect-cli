@@ -1,11 +1,13 @@
 """Run `engine.axl` linters and formatters over work-tree files, caching per file.
 
 `runner.new(ctx, git_root, files, cache = True)` takes the repository's file
-index (`lib/git_files.axl`, git-root-relative, the whole repository) and
-returns a handle whose `format(formatter, paths)` runs one formatter over the
-given subset of it. Tools run with the git root as their working directory
-and git-root-relative paths, in batches of the module's `batch_size` (and
-under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
+index (`lib/git_files.axl`, git-root-relative, the whole repository, generated
+files included) and returns a handle whose `format(formatter, paths)` runs one
+formatter over the given subset of it. Generated files count toward a
+module's `inputs` but are never run on. Tools run with the git root as their
+working directory and git-root-relative paths, in batches of the module's
+`batch_size` (and under the OS argument limit),
+`ctx.std.env.available_parallelism()` at a time.
 
 A batch whose exit code the module declares is recorded in the result cache
 (`result_cache.axl`) under the module's tool key; any other exit code fails
@@ -24,7 +26,9 @@ load("../path_glob.axl", "match_any")
 _FILES_PLACEHOLDER = "{files}"
 
 ProcessResult = record(
-    # Exit code; -1 when the process ended on a signal.
+    # False for a command that never started (the task was cancelled first).
+    ran = bool,
+    # Exit code; -1 when the process ended on a signal or never ran.
     exit_code = int,
     stdout = str,
     stderr = str,
@@ -32,6 +36,8 @@ ProcessResult = record(
 
 BatchFailure = record(
     tool = str,
+    # Same meaning as `ProcessResult.ran` and `ProcessResult.exit_code`.
+    ran = bool,
     exit_code = int,
     files = list[str],
     stderr = str,
@@ -104,8 +110,8 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
 
     Output goes through files in a temporary directory, so a child never
     blocks on a full pipe while the others are polled. Once the task is
-    cancelled nothing new starts; a command that never started gets exit
-    code -1."""
+    cancelled nothing new starts; a command that never started gets
+    `ran = False`."""
     if not commands:
         return []
     results = [None] * len(commands)
@@ -135,6 +141,7 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
                 continue
             code = status.code
             results[i] = ProcessResult(
+                ran = True,
                 exit_code = -1 if code == None else code,
                 stdout = ctx.std.fs.read_to_string(out),
                 stderr = ctx.std.fs.read_to_string(err),
@@ -143,15 +150,17 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
         if not running and not pending:
             break
     ctx.std.fs.remove_dir_all(tmp)
-    return [r or ProcessResult(exit_code = -1, stdout = "", stderr = "not run: cancelled") for r in results]
+    return [r or ProcessResult(ran = False, exit_code = -1, stdout = "", stderr = "") for r in results]
 
 def _tail(text: str, lines: int = 20) -> str:
     return "\n".join(text.rstrip().split("\n")[-lines:])
 
 def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
-    """A runner over `files` (`git_files.File`s for the whole repository).
-    With `cache = False` every file runs and nothing is recorded."""
+    """A runner over `files` (`git_files.File`s for the whole repository,
+    from `git_files.index(..., generated = True)`). With `cache = False`
+    every file runs and nothing is recorded."""
     oids = {f.path: f.oid for f in files}
+    generated = {f.path: True for f in files if f.generated}
     resolver = tools.new(ctx)
     parallelism = max(ctx.std.env.available_parallelism(), 1)
 
@@ -173,7 +182,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
         """Run `formatter` over the files among `paths` its `srcs` match,
         skipping those whose current content is recorded as formatted, and
         record each formatted file's new content."""
-        matched = [p for p in select(paths, formatter.srcs) if p in oids]
+        matched = [p for p in select(paths, formatter.srcs) if p in oids and p not in generated]
         if not matched:
             return FormatRun(name = formatter.name, matched = 0, cached = 0, failures = [])
         store = result_cache.open(
@@ -194,6 +203,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
             if formatter.exit_codes.get(result.exit_code) == None:
                 failures.append(BatchFailure(
                     tool = formatter.name,
+                    ran = result.ran,
                     exit_code = result.exit_code,
                     files = group,
                     stderr = _tail(result.stderr or result.stdout),

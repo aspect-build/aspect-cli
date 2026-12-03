@@ -30,6 +30,7 @@ fakefmt = engine.formatter(
     name = "fakefmt",
     tool = engine.binary("fakefmt"),
     srcs = ["**/*.txt"],
+    inputs = ["**/fakefmt.cfg"],
     format = lambda files: files,
 )
 "#;
@@ -199,6 +200,29 @@ fn a_positional_folder_formats_the_files_under_it() {
 
     assert_exit(&repo.format_in("sub", &[".."], false), 0);
     assert_eq!(repo.calls(), ["a.txt"]);
+}
+
+#[test]
+fn a_generated_file_is_an_input_but_never_formatted() {
+    let repo = repo(FORMATTERS);
+    repo.write(
+        ".gitattributes",
+        "fakefmt.cfg linguist-generated\ngen.txt linguist-generated\n",
+    );
+    repo.write("fakefmt.cfg", "1\n");
+    repo.write("gen.txt", "gen  \n");
+    assert_exit(&repo.format(&["--scope=all"]), 0);
+    assert_eq!(repo.calls(), ["a.txt sub/b.txt"]);
+    assert_eq!(repo.read("gen.txt"), "gen  \n");
+
+    repo.write("fakefmt.cfg", "2\n");
+    assert_exit(&repo.format(&["--scope=all", "gen.txt", "a.txt"]), 0);
+    assert_eq!(
+        repo.calls(),
+        ["a.txt"],
+        "a changed input reruns the formatter"
+    );
+    assert_eq!(repo.read("gen.txt"), "gen  \n");
 }
 
 #[test]

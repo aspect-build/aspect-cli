@@ -9,9 +9,14 @@ The log lives at `<aspect cache dir>/results/v1/<tool key>.jsonl`. Each run
 that records anything appends one line, `{"e": [[path, oid, value], ...]}`, so
 concurrent runs never rewrite each other's data, and a line that fails to
 decode (a run killed mid-write) is skipped. When a log reaches
-`COMPACT_AFTER_LINES` lines, the run that opened it rewrites it as one line
-through a temporary file and a rename. `aspect gc` ages logs out by their
-modification time.
+`COMPACT_AFTER_LINES` lines, or does not end in a newline or cannot be read
+as text (a torn write, which the next append would otherwise join to its own
+line), the run that opened it rewrites it as one line through a temporary
+file and a rename. A compaction drops what other runs appended since it read
+the log: those files are run again later, so a lost entry costs time, never
+a wrong result. For the same reason a log that cannot be read or written
+(a full disk, `aspect gc` removing the directory mid-run) never fails the
+run. `aspect gc` ages logs out by their modification time.
 """
 
 load("@std//hash.axl", "sha256")
@@ -63,15 +68,18 @@ def _open(ctx: TaskContext, key: str, enabled: bool = True):
     root = ctx.std.env.aspect_cache_dir() + "/" + _LOG_DIR
     path = root + "/" + key + ".jsonl"
     entries = {}
-    lines = 0
+    compact = False
     if enabled:
         content = ctx.std.fs.try_read_to_string(path)
         if content:
             entries, lines = parse_log(content)
+            compact = lines >= COMPACT_AFTER_LINES or not content.endswith("\n")
 
             # A log is as fresh as its last use, which `aspect gc` ages by.
-            ctx.std.fs.touch(path)
-    state = {"pending": [], "compact": lines >= COMPACT_AFTER_LINES}
+            catch(ctx.std.fs.touch, path, types = [std.io.Error])
+        else:
+            _, compact = catch(ctx.std.fs.exists, path, types = [std.io.Error])
+    state = {"pending": [], "compact": compact == True}
 
     def get(file_path: str, oid: str):
         if not enabled:
@@ -85,19 +93,22 @@ def _open(ctx: TaskContext, key: str, enabled: bool = True):
     def flush() -> None:
         if not enabled or not (state["pending"] or state["compact"]):
             return
-        ctx.std.fs.create_dir_all(root)
+        pending = state["pending"]
+        state["pending"] = []
+        if catch(ctx.std.fs.create_dir_all, root, types = [std.io.Error])[0]:
+            return
         if state["compact"]:
+            state["compact"] = False
             everything = []
             for k, v in entries.items():
                 p, o = k.split("\n", 1)
                 everything.append([p, o, v])
             tmp = "%s.%s.tmp" % (path, random_hex(ctx, 8))
-            ctx.std.fs.write(tmp, encode_line(everything))
-            ctx.std.fs.rename(tmp, path)
-            state["compact"] = False
-        else:
-            ctx.std.fs.try_append(path, encode_line(state["pending"]))
-        state["pending"] = []
+            if (ctx.std.fs.try_append(tmp, encode_line(everything)) and
+                not catch(ctx.std.fs.rename, tmp, path, types = [std.io.Error])[0]):
+                return
+            catch(ctx.std.fs.remove_file, tmp, types = [std.io.Error])
+        ctx.std.fs.try_append(path, encode_line(pending))
 
     return struct(get = get, put = put, flush = flush, path = path)
 

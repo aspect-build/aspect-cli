@@ -4,7 +4,10 @@
 regular file under `cwd` that git tracks and that is still on disk, plus every
 untracked file `.gitignore` doesn't ignore. Submodules and symlinks are
 skipped, and so is any file with one of `GENERATED_ATTRIBUTES` set in
-`.gitattributes`. Paths are git-root-relative.
+`.gitattributes`, unless the call passes `generated = True`: then those files
+are listed too, with `File.generated` set, for a caller that must see every
+file content can depend on (a tool's config inputs) but act only on the
+others. Paths are git-root-relative.
 
 `oid` is what `git hash-object` gives for the file as it is on disk now. For a
 file whose index entry is current it comes straight from the index, so
@@ -42,6 +45,9 @@ File = record(
     path = str,
     # Git object id (blob hash) of the file's current content.
     oid = str,
+    # True when one of `GENERATED_ATTRIBUTES` is set on the file; only
+    # `index(..., generated = True)` lists such files.
+    generated = field(bool, default = False),
 )
 
 StageEntry = record(
@@ -145,12 +151,13 @@ def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] |
             oids[path] = oid
     return oids
 
-def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | None:
+def _index(ctx: TaskContext, git_root: str | None, cwd: str, generated: bool = False) -> list[File] | None:
     """The files under `cwd`, sorted by path (see the module docstring), or
-    None when `git_root` is unset or a git command fails."""
+    None when `git_root` is unset or a git command fails. With `generated`,
+    files marked generated are listed too, flagged `File.generated`."""
     if not git_root:
         return None
-    specs = ["--"] + listing_pathspecs(git_root, cwd)
+    specs = ["--"] + ([ls_files_pathspec(git_root, cwd)] if generated else listing_pathspecs(git_root, cwd))
     staged = _git_stdout(ctx, git_root, ["ls-files", "-z", "--stage"] + specs)
     untracked = _git_stdout(ctx, git_root, ["ls-files", "-z", "--others", "--exclude-standard"] + specs)
     deleted = _git_stdout(ctx, git_root, ["ls-files", "-z", "--deleted"] + specs)
@@ -167,7 +174,14 @@ def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | Non
     if hashed == None:
         return None
     known.update(hashed)
-    return [File(path = p, oid = known[p]) for p in sorted(known.keys())]
+    marked = {}
+    if generated:
+        kept = _git_stdout(ctx, git_root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"] + listing_pathspecs(git_root, cwd))
+        if kept == None:
+            return None
+        keep = {p: True for p in parse_ls_files(kept)}
+        marked = {p: True for p in known if p not in keep}
+    return [File(path = p, oid = known[p], generated = p in marked) for p in sorted(known.keys())]
 
 git_files = namespace(
     File = File,

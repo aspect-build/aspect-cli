@@ -387,19 +387,20 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
     formatter failed, else None."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
-    files = git_files.index(ctx, git_root, git_root) if git_root else None
+    files = git_files.index(ctx, git_root, git_root, generated = True) if git_root else None
     if files == None:
         return _emit_final(ph, 1, message = "The formatters from config.axl run on the files git lists, and `git ls-files` failed here. Run `aspect format` inside a git repository.")
+    formattable = [f.path for f in files if not f.generated]
     if scope == None:
         cwd = ctx.std.env.current_dir()
         prefix = "" if cwd == git_root else cwd[len(git_root) + 1:] + "/"
-        scope = [f.path for f in files if f.path.startswith(prefix)]
+        scope = [p for p in formattable if p.startswith(prefix)]
         if include_patterns:
             scope = [p for p in scope if match_any(include_patterns, p)]
         if exclude_patterns:
             scope = [p for p in scope if not match_any(exclude_patterns, p)]
     else:
-        scope = _expand_folders(scope, [f.path for f in files])
+        scope = _expand_folders(scope, formattable)
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache == "on")
     failures = []
     for formatter in native:
@@ -409,11 +410,21 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
         failures.extend(result.failures)
     if not failures:
         return None
+    not_run = {}
     for f in failures:
-        error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
+        if not f.ran:
+            not_run[f.tool] = not_run.get(f.tool, 0) + len(f.files)
+        elif f.exit_code == -1:
+            error(ctx.std, "%s ended on a signal on %s:\n%s" % (f.tool, pluralize(len(f.files), "file"), f.stderr))
+        else:
+            error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
+    for tool, n in not_run.items():
+        error(ctx.std, "%s did not run on %s: the task was cancelled." % (tool, pluralize(n, "file")))
+    codes = [f.exit_code for f in failures if f.exit_code > 0]
+    code = codes[0] if codes else 1
     data["format"]["formatter_error"] = True
-    data["format"]["formatter_error_code"] = failures[0].exit_code
-    return _emit_final(ph, failures[0].exit_code if failures[0].exit_code > 0 else 1)
+    data["format"]["formatter_error_code"] = code
+    return _emit_final(ph, code)
 
 def _build_bazel_formatter(ctx, ph, data):
     """Build `--formatter-target` and resolve how to run it.

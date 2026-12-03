@@ -73,11 +73,32 @@ def _test_result_cache_compacts(ctx):
     if len(lines) > 32:
         fail("log never compacted: %d lines" % len(lines))
 
+def _test_result_cache_repairs_a_torn_log(ctx):
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    store = result_cache.open(ctx, "k")
+    store.put("a", "1", 1)
+    store.flush()
+    ctx.std.fs.try_append(store.path, '{"e": [["b", "2", 1]')
+    store = result_cache.open(ctx, "k")
+    store.put("c", "3", 1)
+    store.flush()
+    _eq("rewritten without the torn line", ctx.std.fs.read_to_string(store.path), encode_line([["a", "1", 1], ["c", "3", 1]]))
+
+def _test_result_cache_write_failures_are_ignored(ctx):
+    cache = ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-")
+    ctx.std.fs.write(cache + "/results", "a file where the log directory goes")
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", cache)
+    store = result_cache.open(ctx, "k")
+    store.put("a", "1", 1)
+    store.flush()
+    _eq("nothing recorded", result_cache.open(ctx, "k").get("a", "1"), None)
+
 def _test_run_pool(ctx):
     cwd = ctx.std.fs.mkdtemp(prefix = "aspect-engine-pool-")
     commands = [["sh", "-c", "echo out%d; echo err%d >&2; exit %d" % (i, i, i)] for i in range(6)]
     results = testonly_run_pool(ctx, commands, cwd, 3)
     _eq("in order", [r.exit_code for r in results], [0, 1, 2, 3, 4, 5])
+    _eq("ran", [r.ran for r in results], [True] * 6)
     _eq("stdout", results[4].stdout, "out4\n")
     _eq("stderr", results[5].stderr, "err5\n")
     ctx.std.fs.write(cwd + "/marker", "")
@@ -102,6 +123,8 @@ _UNIT_TESTS = [
     _test_parse_log,
     _test_result_cache_roundtrip,
     _test_result_cache_compacts,
+    _test_result_cache_repairs_a_torn_log,
+    _test_result_cache_write_failures_are_ignored,
     _test_run_pool,
     _test_constructors_validate,
 ]
