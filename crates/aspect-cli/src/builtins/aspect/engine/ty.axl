@@ -24,13 +24,20 @@ project as its own configuration (`[tool.ty.src]` in `pyproject.toml`, or
 in a large repository. Strategies still apply: under `hold-the-line`, only
 findings on changed lines are kept.
 
+ty runs from the repository root, so every path option is relative to it.
+
+- `project` is the directory of the Python project (`--project`) when that
+  isn't the repository root, such as `python` for a `python/pyproject.toml`:
+  ty reads that project's configuration and checks only the files under it,
+  and `srcs` defaults to them.
 - `python` is the Python environment or interpreter ty resolves third-party
   imports from (`--python`), such as a `.venv` that `uv sync` builds from
-  `uv.lock`. ty finds `.venv` at the repository root on its own.
+  `uv.lock`. ty finds the project's `.venv` on its own.
 - `extra_search_paths` are more import roots (`--extra-search-path`), such as
   `bazel-bin` for generated modules.
-- `build` names Bazel targets to build first, such as `py_proto_library`
-  targets whose outputs the search paths hold.
+- `build` names Bazel targets to build before ty runs, such as
+  `py_proto_library` targets whose outputs the search paths hold; a cached
+  result needs no build.
 
 The environment and the generated files aren't tracked by git, so the
 result cache sees them through `inputs`: `uv.lock` and the other dependency
@@ -89,8 +96,10 @@ def parse(stdout: str, _stderr: str) -> list[dict]:
         })
     return out
 
-def _args(python: str, extra_search_paths: list[str]) -> list[str]:
+def _args(project: str, python: str, extra_search_paths: list[str]) -> list[str]:
     args = ["check", "--output-format=gitlab", "--no-progress"]
+    if project:
+        args += ["--project", project]
     if python:
         args += ["--python", python]
     for p in extra_search_paths:
@@ -98,19 +107,23 @@ def _args(python: str, extra_search_paths: list[str]) -> list[str]:
     return args
 
 def _linter(
+        project: str = "",
         python: str = "",
         extra_search_paths: list[str] = [],
         build: list[str] = [],
-        srcs: list[str] = SRCS,
+        srcs: list[str] | None = None,
         inputs: list[str] = INPUTS) -> engine.Linter:
     """ty over the project, from the pinned `ty` binary; `srcs` are the
-    files whose change runs it again."""
+    files whose change runs it again, by default `SRCS` under `project`."""
+    project = project.rstrip("/")
+    if srcs == None:
+        srcs = [project + "/" + s for s in SRCS] if project else SRCS
     return engine.linter(
         name = "ty",
         tool = engine.binary("ty"),
         srcs = srcs,
         inputs = inputs,
-        check = lambda _files: _args(python, extra_search_paths),
+        check = lambda _files: _args(project, python, extra_search_paths),
         parse = parse,
         exit_codes = {0: "clean", 1: "findings"},
         scope = engine.PROJECT,

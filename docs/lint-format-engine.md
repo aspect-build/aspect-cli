@@ -163,10 +163,11 @@ project-scoped module whose `check` would pass more than the engine's
 repository should leave the file list out and let the tool find the
 project's files, as `ty.axl` does.
 
-`build` names Bazel targets built before any linter runs, such as code
-generators whose outputs the tool reads (`bazel-bin` on a search path). The
-outputs aren't tracked by git, so list the generators' sources in `inputs`.
-A `build` target that fails to build fails the run.
+`build` names Bazel targets built just before the linter runs, such as code
+generators whose outputs the tool reads (`bazel-bin` on a search path), and
+not at all when its results all come from the cache. The outputs aren't
+tracked by git, so list the generators' sources in `inputs`. A `build` target
+that fails to build fails that linter, and the run.
 
 `@aspect//engine/ty.axl` is the built-in project-scoped module:
 
@@ -186,10 +187,13 @@ def config(ctx):
 
 ty is given no paths: it checks the project as its own configuration
 (`[tool.ty.src]`, `ty.toml`) and `.gitignore` describe it, while every file
-`srcs` matches keys the cached result. `python` is the environment ty
-resolves third-party imports from, such as a
-`.venv` that `uv sync` builds from `uv.lock` (ty finds a root `.venv` on its
-own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`, `.pyw` and
+`srcs` matches keys the cached result. ty runs from the repository root, so
+path options are relative to it. `project` names a Python project in a
+subdirectory (`--project`), such as `python` for `python/pyproject.toml`: ty
+reads its configuration and checks only its files, and `srcs` defaults to
+those. `python` is the environment ty resolves third-party imports from, such
+as a `.venv` that `uv sync` builds from `uv.lock` (ty finds the project's
+`.venv` on its own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`, `.pyw` and
 `.ipynb`), and `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
 requirements files, `.python-version`, and the `.gitignore` and `.ignore`
 files that decide what ty checks.

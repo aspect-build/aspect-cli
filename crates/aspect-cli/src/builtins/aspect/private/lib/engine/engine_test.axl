@@ -251,6 +251,10 @@ def _test_ty_parse(_ctx):
     _eq("argv", lint.check(["a.py"]), ["check", "--output-format=gitlab", "--no-progress", "--python", ".venv", "--extra-search-path", "bazel-bin"])
     _eq("every file ty checks", select(["a.py", "b.pyi", "c.pyw", "d.ipynb", "e.txt"], lint.srcs), ["a.py", "b.pyi", "c.pyw", "d.ipynb"])
     _eq("what decides which files ty checks", select(["sub/.gitignore", ".ignore", "sub/pyproject.toml"], lint.inputs), ["sub/.gitignore", ".ignore", "sub/pyproject.toml"])
+    sub = ty.linter(project = "python/")
+    _eq("project argv", sub.check([]), ["check", "--output-format=gitlab", "--no-progress", "--project", "python"])
+    _eq("project srcs", select(["python/a.py", "python/x/b.pyi", "a.py", "pythonic/c.py"], sub.srcs), ["python/a.py", "python/x/b.pyi"])
+    _eq("srcs given", ty.linter(project = "python", srcs = ["**/*.py"]).srcs, ["**/*.py"])
 
 def _test_default_scope(_ctx):
     _eq("default scope", shellcheck.linter.scope, engine.FILE)

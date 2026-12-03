@@ -3,7 +3,9 @@
 `runner.new(ctx, git_root, files, cache = "on", remote = None)` takes the
 repository's file index (`lib/git_files.axl`, git-root-relative, the whole
 repository) and returns a handle whose `format(formatter, paths)` runs one
-formatter, and `lint(linter, paths)` one linter, over the given subset of it.
+formatter, and `lint(linter, paths)` one linter, over the given subset of it;
+`will_run(linter, paths)` says whether `lint` would run the tool or answer
+from the cache.
 Tools run with the git root as their working directory
 and git-root-relative paths, in batches of the module's `batch_size` (and
 under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
@@ -438,8 +440,11 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             mismatches = sorted(mismatches),
         )
 
-    def _lint_project(linter, matched: list[str]) -> LintRun:
-        """One run over all of `matched`, cached as a whole.
+    def _project_lookup(linter, matched: list[str]) -> tuple:
+        """`(key, tree, store, recorded)` for a project-scoped run over
+        `matched`: the tool key, the digest of the files' paths and oids, the
+        local log of that tree's result, and the recorded result (from the
+        log, else from the remote cache, then kept in the log), or None.
 
         Each tree's result gets a log of its own, keyed by the tool key and
         the tree: a run reads only the result it needs, and the results of
@@ -459,6 +464,12 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 recorded = v
                 store.put(_PROJECT, tree, v)
                 store.flush()
+        return (key, tree, store, recorded)
+
+    def _lint_project(linter, matched: list[str]) -> LintRun:
+        """One run over all of `matched`, cached as a whole."""
+        key, tree, store, recorded = _project_lookup(linter, matched)
+        cached = enabled and key != None
         if recorded != None and not verify:
             return LintRun(name = linter.name, matched = len(matched), cached = len(matched), diagnostics = recorded, failures = [])
         argv = linter.check(_tool_files(linter.tool, matched))
@@ -491,6 +502,25 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             if remote and remote.upload and not remote.failed():
                 remote.put(remote_cache.file_key(key, _PROJECT, tree), found)
         return LintRun(name = linter.name, matched = len(matched), cached = 0, diagnostics = found, failures = [], mismatches = mismatches)
+
+    def will_run(linter, paths: list[str]) -> bool:
+        """Whether `lint(linter, paths)` runs the tool: some file it matches
+        has no recorded result, or the cache is off or verifying. A result
+        found remotely is kept in the local log, where `lint` reads it."""
+        matched = [p for p in select(paths, linter.srcs) if p in oids]
+        if not matched:
+            return False
+        if verify or not enabled:
+            return True
+        if linter.scope == PROJECT:
+            return _project_lookup(linter, matched)[3] == None
+        key = tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER]))
+        if key == None:
+            return True
+        store = result_cache.open(ctx, key)
+        found = _recorded(key, store, matched, _findings)
+        store.flush()
+        return len(found) < len(matched)
 
     def lint(linter, paths: list[str]) -> LintRun:
         """Run `linter` over the files among `paths` its `srcs` match, taking
@@ -561,7 +591,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             mismatches = sorted(mismatches),
         )
 
-    return struct(format = format, lint = lint)
+    return struct(format = format, lint = lint, will_run = will_run)
 
 runner = namespace(
     BatchFailure = BatchFailure,

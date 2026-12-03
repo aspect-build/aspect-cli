@@ -7,10 +7,14 @@ target that built, and a message for each that didn't.
 
 `targets.prepare(ctx, git_root, modules)` does both for the target tools of
 `modules` (`engine.linter` / `engine.formatter` values) under the task's
-bazelrc, and builds the linters' `build` targets, returning
-`(built, errors)`: `built` maps each tool label that built to
-`struct(runnable, identity)`, the shape `runner.new(built = ...)` takes, and
-`errors` each label, tool or `build` target, that didn't build to why.
+bazelrc, returning `(built, errors)`: `built` maps each label that built to
+`struct(runnable, identity)`, the shape `runner.new(built = ...)` takes.
+
+`targets.builder(ctx)` returns `build(labels) -> bool`, which builds a
+linter's `build` targets under the task's bazelrc, in one Bazel invocation
+per call, and says whether they built. A label that built once isn't built
+again; one whose build failed is, since a failed build doesn't say which of
+its labels failed.
 
 `targets.identity(ctx, git_root, runnable)` is the target's identity in the
 result cache: a digest of its label, `args`, environment, and the git object
@@ -161,34 +165,40 @@ def _identity(ctx: TaskContext, cwd: str, runnable) -> str | None:
 
 def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
     labels = []
-    extra = []
     for m in modules:
         label = getattr(m.tool, "label", None)
         if label and label not in labels:
             labels.append(label)
-        for b in getattr(m, "build", []):
-            if b not in extra:
-                extra.append(b)
-    if not labels and not extra:
+    if not labels:
         return ({}, {})
     rc, _ = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])
-    errors = {}
-    if extra:
-        status = ctx.bazel.build(rc = rc, directory = ctx.std.env.bazel_root_dir(), *extra).wait()
-        if not status.success:
-            for b in extra:
-                errors[b] = "the build failed"
+    result = _build(ctx, labels, rc)
     built = {}
-    if labels:
-        result = _build(ctx, labels, rc)
-        for label, r in result.runnables.items():
-            built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
-        errors.update(result.errors)
-    return (built, errors)
+    for label, r in result.runnables.items():
+        built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
+    return (built, result.errors)
+
+def _builder(ctx: TaskContext):
+    state = {"rc": None, "built": {}}
+
+    def build(labels: list[str]) -> bool:
+        todo = [l for l in labels if l not in state["built"]]
+        if not todo:
+            return True
+        if state["rc"] == None:
+            state["rc"] = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])[0]
+        if not ctx.bazel.build(rc = state["rc"], directory = ctx.std.env.bazel_root_dir(), *todo).wait().success:
+            return False
+        for l in todo:
+            state["built"][l] = True
+        return True
+
+    return build
 
 targets = namespace(
     Built = Built,
     build = _build,
+    builder = _builder,
     identity = _identity,
     prepare = _prepare,
 )

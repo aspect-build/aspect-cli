@@ -1,8 +1,9 @@
 //! `aspect lint` with a project-scoped linter (`scope = engine.PROJECT`):
 //! it runs once over every file its `srcs` match in the repository, whatever
 //! the change set, its findings are cached as one result until any of those
-//! files changes, and its `build` targets are built first (by basil, the fake
-//! Bazel, with a `/bin/sleep` standing in for the server).
+//! files changes, and its `build` targets are built just before it runs, when
+//! its result isn't cached (by basil, the fake Bazel, with a `/bin/sleep`
+//! standing in for the server).
 //!
 //! Spawns the real CLI in a scratch git repository.
 
@@ -43,17 +44,23 @@ def _parse(stdout, _stderr):
         })
     return out
 
-fakelint = engine.linter(
-    name = "fakelint",
-    tool = engine.binary("fakelint"),
-    srcs = ["**/*.txt"],
-    inputs = ["fakelint.cfg"],
-    check = lambda files: files,
-    parse = _parse,
-    scope = engine.PROJECT,
-    build = ["//gen:py"],
-)
+def _fakelint(name, build):
+    return engine.linter(
+        name = name,
+        tool = engine.binary("fakelint"),
+        srcs = ["**/*.txt"],
+        inputs = ["fakelint.cfg"],
+        check = lambda files: files,
+        parse = _parse,
+        scope = engine.PROJECT,
+        build = build,
+    )
+
+fakelint = _fakelint("fakelint", ["//gen:py"])
+other = _fakelint("other", ["//gen:other"])
 "#;
+
+const CONFIG: &str = "load(\"./fakelint.axl\", \"fakelint\", \"other\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n";
 
 fn git(root: &Path, args: &[&str]) {
     let status = Command::new("git")
@@ -90,11 +97,7 @@ fn repo() -> Repo {
     std::fs::create_dir_all(&aspect).unwrap();
     std::fs::write(root.join("MODULE.bazel"), "").unwrap();
     std::fs::write(aspect.join("fakelint.axl"), MODULE).unwrap();
-    std::fs::write(
-        aspect.join("config.axl"),
-        "load(\"./fakelint.axl\", \"fakelint\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n",
-    )
-    .unwrap();
+    std::fs::write(aspect.join("config.axl"), CONFIG).unwrap();
     let (os, cpu) = multitool_host();
     let sha256: String = Sha256::digest(FAKELINT)
         .iter()
@@ -141,6 +144,11 @@ impl Repo {
 
     /// `lint` from the directory `cwd`.
     fn lint_in(&self, cwd: &Path, args: &[&str], fail: bool) -> Output {
+        self.lint_with(cwd, args, fail, &[])
+    }
+
+    /// `lint_in` with more environment variables.
+    fn lint_with(&self, cwd: &Path, args: &[&str], fail: bool, env: &[(&str, &Path)]) -> Output {
         let _ = std::fs::remove_file(&self.log);
         let mut cmd = Command::new(aspect_cli());
         cmd.arg("lint")
@@ -174,6 +182,7 @@ impl Repo {
         if fail {
             cmd.env("FAKELINT_FAIL", "1");
         }
+        cmd.envs(env.iter().copied());
         cmd.output().expect("spawn aspect-cli")
     }
 
@@ -238,11 +247,66 @@ fn a_build_target_that_fails_fails_the_run() {
     let output = repo.lint(&["--bazel-flag=--scenario=nonzero_exit"], false);
     assert_exit(&output, 1);
     assert!(
-        text(&output).contains("//gen:py, which the linters need built first, didn't build"),
+        text(&output).contains("fakelint didn't run: its `build` targets (//gen:py) didn't build."),
         "{}",
         text(&output)
     );
     assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn a_cached_result_needs_no_build() {
+    let repo = repo();
+    assert_exit(&repo.lint(&[], false), 1);
+    // Building now would fail; the result comes from the cache instead, and
+    // a Bazel flag for the build that didn't happen is no cause for a warning.
+    let again = repo.lint(
+        &["--bazel-flag=--scenario=nonzero_exit", "--keep_going"],
+        false,
+    );
+    assert_exit(&again, 1);
+    assert!(!text(&again).contains("didn't build"), "{}", text(&again));
+    assert!(
+        !text(&again).contains("would have no effect"),
+        "{}",
+        text(&again)
+    );
+    assert!(
+        text(&again).contains("new.txt:1 · fakelint · todo — TODO new"),
+        "{}",
+        text(&again)
+    );
+}
+
+#[test]
+fn a_failed_build_fails_only_its_own_linter() {
+    let repo = repo();
+    std::fs::write(
+        repo.root.join(".aspect/config.axl"),
+        CONFIG.replace("[fakelint]", "[fakelint, other]"),
+    )
+    .unwrap();
+    // The first build fails, every later one succeeds.
+    let marker = repo.root.parent().unwrap().join("failed-once");
+    let output = repo.lint_with(
+        &repo.root,
+        &["--bazel-flag=--scenario=failed_action_once"],
+        false,
+        &[("BASIL_FAILED_ONCE", &marker)],
+    );
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains("fakelint didn't run: its `build` targets (//gen:py) didn't build."),
+        "{}",
+        text(&output)
+    );
+    assert!(
+        !text(&output).contains("other didn't run"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+    assert!(text(&output).contains("TODO new"), "{}", text(&output));
 }
 
 #[test]

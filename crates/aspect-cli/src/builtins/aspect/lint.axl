@@ -811,10 +811,12 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     way, since a finding on a changed line can come from a change anywhere,
     but reports what a per-file linter would: under a strategy that keeps
     every finding, those under the current directory.
-    Every linter's `build` targets, and its tool when that is a Bazel target,
-    build first. `diff_base` is the commit the change set was taken against,
-    if known, whose results the remote cache may hold. Returns whether any
-    linter failed to run."""
+
+    A linter's tool, when that is a Bazel target, builds before any linter
+    runs; its `build` targets build just before it runs, and not at all when
+    every result it needs is in the cache. `diff_base` is the commit the
+    change set was taken against, if known, whose results the remote cache
+    may hold. Returns whether any linter failed to run."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -849,20 +851,23 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
         else:
             scopes[linter.name] = everything if whole_tree[linter.name] else changed
 
-    # Targets of linters with files to lint build first.
+    # Tools that are Bazel targets build first, those with files to lint.
     built, tool_errors = targets.prepare(ctx, git_root, [l for l in native if select(scopes[l.name], l.srcs)])
     failed = False
-    tool_labels = [getattr(l.tool, "label", None) for l in native]
     for label, why in tool_errors.items():
-        if label in tool_labels:
-            error(ctx.std, "The lint tool %s can't run: %s" % (label, why))
-        else:
-            error(ctx.std, "%s, which the linters need built first, didn't build: %s" % (label, why))
+        error(ctx.std, "The lint tool %s can't run: %s" % (label, why))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [], built = built)
+    build_first = targets.builder(ctx)
     mismatches = []
     for linter in native:
         strategy = strategy_for(linter.name)
-        if [label for label in [getattr(linter.tool, "label", None)] + linter.build if label in tool_errors]:
+        if getattr(linter.tool, "label", None) in tool_errors:
+            lint_tools_run[linter.name] = True
+            failed_linters[linter.name] = True
+            failed = True
+            continue
+        if linter.build and run.will_run(linter, scopes[linter.name]) and not build_first(linter.build):
+            error(ctx.std, "%s didn't run: its `build` targets (%s) didn't build." % (linter.name, ", ".join(linter.build)))
             lint_tools_run[linter.name] = True
             failed_linters[linter.name] = True
             failed = True
@@ -880,6 +885,9 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             failed_linters[linter.name] = True
             failed = True
         mismatches.extend(["%s: %s" % (linter.name, p) for p in result.mismatches])
+    if [l for l in native if l.build]:
+        # Bazel flags are for `build` targets, which a cached run skips.
+        bazel_flags.disclaim_passthrough(ctx)
     if mismatches:
         error(ctx.std, "--result-cache=verify: %s whose recorded findings differ from a fresh run:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
         failed = True
