@@ -36,7 +36,9 @@ and optional configure, generate, fix, index, resolve and find hooks. It adds:
    | JS/TS | aspect-gazelle |
    | Kotlin | aspect-gazelle |
 
-   Stretch: buf, Java.
+   Stretch: buf, Java. `aspect-gazelle-runner/buf`, the one tier-1 case that needs buf
+   (rules_buf's plugin, which aspect-gazelle's runner builds in), fails until buf is
+   ported.
 
 2. **A stable AXL extension API** that ships independently of the CLI and tolerates
    version skew between the CLI and the rulesets that carry extensions.
@@ -722,7 +724,23 @@ fixed before the freeze, since version 1 is add-only:
 10. `ctx.targets.provide` is documented for files but works for any name.
 11. `orion.extract.json`, `yaml` and `toml` constructors exist without registered kinds.
 12. Symbols with a concrete label in another package, and deferred symbols resolved in
-    the declaring directory's scope, have no equivalent yet.
+    the declaring directory's scope, have no equivalent yet. The three cases that test
+    deferred symbols (`starzelle/imports-symbol-import`, `-cycle` and `-unresolved`)
+    wait on this design. A proposal, matching aspect-gazelle's semantics:
+    `ctx.targets.provide(provider, symbols)` takes, besides a file or target name of
+    the directory, an absolute label (a target of another package) or an `orion.Import`
+    (a deferred symbol: whatever the import resolves to, resolved in the declaring
+    directory's scope, with its `resolve` directives, the same for every importer).
+    The core resolves a deferred provider when `ctx.find` meets it (override, index,
+    then deferred providers again; an import cycle is a critical error naming the
+    chain), so `ctx.find` keeps returning labels; a single import ranks deferred
+    providers nearest first and falls through those that resolve to nothing, one
+    that resolves only to the importer resolves the import to nothing, and an
+    unresolved deferred import is reported with the caller's `unresolved` severity
+    unless the importing import is optional. Open: whether the resolution of a deferred
+    provider should be the core's fixed chain, as above and in aspect-gazelle, or the
+    declaring language's own `resolve` chain, which needs a scoped `RuleContext` and
+    recursion in AXL.
 
 ### Stability rules from version 1
 
