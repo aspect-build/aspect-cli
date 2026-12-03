@@ -6,12 +6,17 @@
 //! languages, `orion/parity/languages/`. A case language with no extension
 //! yet is left out, so the case runs with the languages that exist and its
 //! core behaviour still shows. Cases settled by Gazelle v2 also run with
-//! `visibility`, which v2's `gazelle_binary` always includes, first, and
-//! load every other language of the reference `gazelle` binary Orion has,
-//! disabled as the reference's `-lang` disables it: Gazelle's load fixer and
-//! kind table cover every language a binary has, whichever `-lang` enables.
-//! A case with a recorded reference skew keeps to its own languages, as the
-//! test binary that wrote its expected output had no others.
+//! `visibility`, which v2's `gazelle_binary` always includes, and load every
+//! other language of the reference `gazelle` binary Orion has, disabled as
+//! the reference's `-lang` disables it: Gazelle's load fixer and kind table
+//! cover every language a binary has, whichever `-lang` enables. Their
+//! languages run in the binary's order ([`LANGUAGES`] lists them so), which
+//! `-lang` does not change, whatever order the case names them in: a
+//! language sees only the rules of those before it, so a repository whose
+//! own binary runs `go` before `proto` gets no `go_proto_library` from it,
+//! but does from the reference. A case with a recorded reference skew keeps
+//! to its own languages, in its own order, as the test binary that wrote its
+//! expected output had no others.
 //!
 //! A case that enables `orion`, aspect-gazelle's host for extensions loaded
 //! from `ORION_EXTENSIONS_DIR`, runs after its other languages the ones its
@@ -59,7 +64,8 @@ use crate::corpus::Oracle;
 use crate::engine::{Engine, EngineInput, EngineOutput};
 
 /// Where each Orion language's extension lives, relative to `orion/`: the
-/// module directory, the file and the exported symbol.
+/// module directory, the file and the exported symbol. The languages of the
+/// reference `gazelle` binary come in its order.
 const LANGUAGES: &[(&str, &str, &str, &str)] = &[
     (
         "visibility",
@@ -418,6 +424,9 @@ impl OrionEngine {
             if !names.contains(l) {
                 names.push(l.clone());
             }
+        }
+        if input.reference == "gazelle-v2" && input.reference_skew.is_none() {
+            names.sort_by_key(|n| LANGUAGES.iter().position(|(l, ..)| l == n));
         }
         let enabled = names.clone();
         if input.reference == "gazelle-v2" && input.reference_skew.is_none() {

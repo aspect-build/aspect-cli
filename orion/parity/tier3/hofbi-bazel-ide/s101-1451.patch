@@ -1,0 +1,10 @@
+--- a/examples/py/tests/test_foo.py
++++ /dev/null
+@@ -1,7 +0,0 @@
+-"""Unit tests for example module."""
+-
+-from foo import add
+-
+-
+-def test_add() -> None:
+-    assert add(1, 2) == 3

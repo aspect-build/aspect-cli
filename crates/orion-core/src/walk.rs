@@ -975,9 +975,15 @@ pub struct WalkResult<C> {
 
 /// Configures a directory: given its parent's configuration (the root's for
 /// the root), its path, its BUILD file and walk configuration, returns its
-/// configuration and errors, or a fatal error.
-pub type Configure<'a, C> =
-    dyn FnMut(&C, &str, Option<&File>, &Arc<WalkConfig>) -> Result<(C, Vec<String>), String> + 'a;
+/// configuration, its errors and the messages to log as it is configured, or
+/// a fatal error.
+pub type Configure<'a, C> = dyn FnMut(
+        &C,
+        &str,
+        Option<&File>,
+        &Arc<WalkConfig>,
+    ) -> Result<(C, Vec<String>, Vec<String>), String>
+    + 'a;
 
 /// The walk of one run: the directory cache and what was visited, which
 /// [`Walker::walk`] fills and [`Walker::visit_rels`] extends.
@@ -1203,10 +1209,11 @@ impl<C: Clone> Walker<C> {
         }
         let contained_by_parent = info.file.is_none() && wc.update_only;
         let config = if !contained_by_parent && !self.visits.contains_key(rel) {
-            let (c, errs) = configure(parent, rel, info.file.as_ref(), &wc)?;
+            let (c, errs, log) = configure(parent, rel, info.file.as_ref(), &wc)?;
             if !errs.is_empty() {
                 self.errors.push(errs.join("\n"));
             }
+            self.log.extend(log);
             self.configured.push(rel.to_owned());
             c
         } else {
@@ -1306,7 +1313,7 @@ mod tests {
         .with_threads(threads);
         let rels: Vec<String> = rels.iter().map(|s| s.to_string()).collect();
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
-            Ok((rel.to_owned(), Vec::new()))
+            Ok((rel.to_owned(), Vec::new(), Vec::new()))
         };
         walk(cache, &String::new(), &rels, mode, &mut configure).unwrap()
     }
@@ -1502,7 +1509,7 @@ mod tests {
             bazel_starlark::Buildtools::default(),
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
-            Ok((rel.to_owned(), Vec::new()))
+            Ok((rel.to_owned(), Vec::new(), Vec::new()))
         };
         let mut w = Walker::new(cache, &["a".to_owned()]);
         let main = w
@@ -1599,7 +1606,7 @@ mod tests {
             bazel_starlark::Buildtools::default(),
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
-            Ok((rel.to_owned(), Vec::new()))
+            Ok((rel.to_owned(), Vec::new(), Vec::new()))
         };
         let mut w = Walker::new(cache, &[String::new()]);
         let mut visits = w

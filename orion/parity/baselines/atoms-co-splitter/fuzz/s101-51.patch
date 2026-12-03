@@ -1,0 +1,175 @@
+--- a/pkg/cluster/BUILD.bazel
++++ b/pkg/cluster/BUILD.bazel
+@@ -12,7 +12,6 @@
+         "//pkg/core",
+         "//pkg/model",
+         "//pkg/service/leader",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//log",
+--- a/pkg/core/BUILD.bazel
++++ b/pkg/core/BUILD.bazel
+@@ -13,7 +13,6 @@
+         "//pkg/model",
+         "//pkg/util/p2quantile",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//container",
+--- a/pkg/server/BUILD.bazel
++++ b/pkg/server/BUILD.bazel
+@@ -18,7 +18,6 @@
+         "//pkg/service/leader",
+         "//pkg/service/worker",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//contextx",
+         "@co_atoms_go_lib//log",
+--- a/pkg/service/consumer/BUILD.bazel
++++ b/pkg/service/consumer/BUILD.bazel
+@@ -13,7 +13,6 @@
+         "//pkg/model",
+         "//pkg/service/coordinator",
+         "//pkg/service/worker",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//contextx",
+--- a/pkg/service/coordinator/BUILD.bazel
++++ b/pkg/service/coordinator/BUILD.bazel
+@@ -17,7 +17,6 @@
+         "//pkg/util/sessionx",
+         "//pkg/util/uuidx",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//contextx",
+@@ -47,7 +46,6 @@
+         "//pkg/core",
+         "//pkg/model",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "//testing/prefab",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//testing/assertx",
+--- a/pkg/service/frontend/BUILD.bazel
++++ b/pkg/service/frontend/BUILD.bazel
+@@ -17,7 +17,6 @@
+         "//pkg/service/leader",
+         "//pkg/service/worker",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//contextx",
+--- a/pkg/service/leader/BUILD.bazel
++++ b/pkg/service/leader/BUILD.bazel
+@@ -15,7 +15,6 @@
+         "//pkg/storage",
+         "//pkg/util/sessionx",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//contextx",
+@@ -47,7 +46,6 @@
+         "//pkg/storage",
+         "//pkg/storage/memory",
+         "//proto/atoms/splitter:splitter_go_proto",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//testing/assertx",
+         "@co_atoms_go_lib_net_location//go/location",
+--- a/pkg/service/worker/BUILD.bazel
++++ b/pkg/service/worker/BUILD.bazel
+@@ -13,7 +13,6 @@
+         "//pkg/model",
+         "//pkg/service/coordinator",
+         "//pkg/service/leader",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//contextx",
+@@ -39,7 +38,6 @@
+         "//pkg/model",
+         "//pkg/service/coordinator",
+         "//pkg/service/leader",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib//chanx",
+         "@co_atoms_go_lib//net/grpcx",
+--- a/pkg/storage/raft/BUILD.bazel
++++ b/pkg/storage/raft/BUILD.bazel
+@@ -12,7 +12,6 @@
+         "//pkg/core",
+         "//pkg/model",
+         "//pkg/storage",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_lib//encoding/protox",
+         "@co_atoms_go_lib//log",
+         "@co_atoms_go_lib//metrics",
+@@ -27,7 +26,6 @@
+     deps = [
+         "//pkg/core",
+         "//pkg/model",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "//testing/prefab",
+         "@co_atoms_go_lib//encoding/protox",
+         "@com_github_hashicorp_raft//:raft",
+--- a/pkg/testing/leader/BUILD.bazel
++++ b/pkg/testing/leader/BUILD.bazel
+@@ -11,7 +11,6 @@
+     deps = [
+         "//pkg/model",
+         "//pkg/service/leader",
+-        "//proto/atoms/splitter/private:private_go_proto",
+         "@co_atoms_go_iox//:iox",
+         "@co_atoms_go_lib_net_session//go/session",
+     ],
+--- a/proto/atoms/splitter/private/BUILD.bazel
++++ b/proto/atoms/splitter/private/BUILD.bazel
+@@ -3,38 +3,14 @@
+ 
+ proto_library(
+     name = "private_proto",
+-    srcs = [
+-        "cluster.proto",
+-        "coordinator.proto",
+-        "leader.proto",
+-        "load.proto",
+-        "observer.proto",
+-        "operation.proto",
+-        "placement.proto",
+-        "state.proto",
+-    ],
++    srcs = ["util0.proto"],
+     strip_import_prefix = "/proto",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "//proto/atoms/splitter:splitter_proto",
+-        "@co_atoms_go_lib_net_location//proto/atoms/lib/net/location:location_proto",
+-        "@co_atoms_go_lib_net_session//proto/atoms/lib/net/session:session_proto",
+-        "@com_google_protobuf//:timestamp_proto",
+-    ],
+ )
+ 
+ go_proto_library(
+     name = "private_go_proto",
+-    compilers = [
+-        "@rules_go//proto:go_proto",
+-        "@rules_go//proto:go_grpc_v2",
+-    ],
+-    importpath = "go.atoms.co/splitter/pb/private",
++    importpath = "go.atoms.co/splitter/proto/atoms/splitter/private",
+     proto = ":private_proto",
+     visibility = ["//visibility:public"],
+-    deps = [
+-        "//proto/atoms/splitter:splitter_go_proto",
+-        "@co_atoms_go_lib_net_location//proto/atoms/lib/net/location:location_go_proto",
+-        "@co_atoms_go_lib_net_session//proto/atoms/lib/net/session:session_go_proto",
+-    ],
+ )

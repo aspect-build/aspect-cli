@@ -101,9 +101,11 @@ pub struct Options {
     /// Exit 1 when an error is reported.
     pub strict: bool,
     /// Fail the run, writing nothing, when the walk reports an error: a
-    /// BUILD file that cannot be read or parsed, an unknown directive, a
-    /// `map_kind` that cannot be looked up. aspect-gazelle's runner fails
-    /// so; Gazelle v2 fails only under `strict`.
+    /// BUILD file that cannot be read or parsed, a `map_kind` that cannot be
+    /// looked up. aspect-gazelle's runner fails so, stops at its removed
+    /// `gitignore` directive, and logs an unknown directive without failing,
+    /// as its Gazelle v1 core does; Gazelle v2 reports an unknown directive
+    /// as an error, and fails on errors only under `strict`.
     pub fail_on_walk_errors: bool,
     /// Allow destructive fixes.
     pub fix: bool,

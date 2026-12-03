@@ -388,7 +388,7 @@ fn only_the_given_directories_update_unless_recursive() {
 }
 
 #[test]
-fn errors_fail_only_under_strict_or_fail_on_walk_errors_and_a_failed_run_writes_nothing() {
+fn errors_fail_only_under_strict_or_as_aspect_gazelle_fails_and_a_failed_run_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(
@@ -417,14 +417,37 @@ fn errors_fail_only_under_strict_or_fail_on_walk_errors_and_a_failed_run_writes_
     );
     assert_eq!(out.exit_code, 1);
     assert!(!root.join("a/BUILD.bazel").exists());
-    let out = run(
-        &filegroup(),
-        &Options {
-            fail_on_walk_errors: true,
-            ..options(&root)
-        },
+
+    // aspect-gazelle's runner logs an unknown directive and goes on, fails on
+    // a walk error, and stops at its removed `gitignore` directive.
+    let aspect_gazelle = Options {
+        fail_on_walk_errors: true,
+        ..options(&root)
+    };
+    let out = run(&filegroup(), &aspect_gazelle);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("unknown directive: gazelle:no_such_directive"),
+        "{}",
+        out.stderr
     );
-    assert_eq!(out.exit_code, 1);
+    std::fs::remove_file(root.join("a/BUILD.bazel")).unwrap();
+    std::fs::create_dir_all(root.join("c")).unwrap();
+    std::fs::write(root.join("c/BUILD.bazel"), "filegroup(\n").unwrap();
+    let out = run(&filegroup(), &aspect_gazelle);
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert!(!root.join("a/BUILD.bazel").exists());
+    std::fs::remove_dir_all(root.join("c")).unwrap();
+    std::fs::write(root.join("BUILD.bazel"), "# gazelle:gitignore enabled\n").unwrap();
+    let out = run(&filegroup(), &aspect_gazelle);
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("the # gazelle:gitignore directive has been removed (found in //)"),
+        "{}",
+        out.stderr
+    );
     assert!(!root.join("a/BUILD.bazel").exists());
 }
 

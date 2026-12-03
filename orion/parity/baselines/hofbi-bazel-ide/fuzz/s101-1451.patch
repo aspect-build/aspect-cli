@@ -1,0 +1,10 @@
+--- a/examples/py/tests/BUILD.bazel
++++ b/examples/py/tests/BUILD.bazel
+@@ -2,7 +2,5 @@
+ 
+ py_test(
+     name = "test_foo",
+-    srcs = ["test_foo.py"],
+     imports = [".."],
+-    deps = ["//examples/py:foo"],
+ )

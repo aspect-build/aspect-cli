@@ -193,6 +193,10 @@ fn failed_call(root: &Path, e: orion_axl::CallbackError) -> Vec<Event> {
     events
 }
 
+/// The directive aspect-gazelle's runner refuses, pointing at its
+/// `--gitignore` flag.
+const REMOVED_GITIGNORE: &str = "gitignore";
+
 /// Writes events as Gazelle's error handler logs them and tracks failure.
 struct Reporter {
     prefix: String,
@@ -1525,7 +1529,10 @@ impl Base {
             lang: root_lang.clone(),
         };
         let threads = threads(options);
-        let known = langs.known_directives();
+        let mut known = langs.known_directives();
+        if options.fail_on_walk_errors {
+            known.insert(REMOVED_GITIGNORE.to_owned(), true);
+        }
         let cache = match options
             .prefetch
             .as_ref()
@@ -1623,23 +1630,40 @@ impl Session {
     }
 
     /// The core's configuration of directory `rel`: its parent's, plus its
-    /// own core directives, with errors for directives no reader knows.
+    /// own core directives, with its errors and what to log. A directive no
+    /// reader knows is an error, except under `fail_on_walk_errors` without
+    /// `strict`: aspect-gazelle's Gazelle v1 core logs it and goes on, failing
+    /// only under `-strict`. Under `fail_on_walk_errors`, the directive
+    /// [`REMOVED_GITIGNORE`] stops the run, as aspect-gazelle's runner does.
     fn configure_core(
         &self,
         parent: &Config,
         rel: &str,
         f: Option<&File>,
         wc: &Arc<WalkConfig>,
-    ) -> Result<(Config, Vec<String>), String> {
+    ) -> Result<(Config, Vec<String>, Vec<String>), String> {
         let mut c = parent.clone();
         c.walk = wc.clone();
         c.valid_build_file_names = wc.valid_build_file_names.clone();
         let mut errs = Vec::new();
+        let mut log = Vec::new();
         if let Some(f) = f {
-            errs.extend(crate::language::directive_errors(f, &self.known));
+            if self.options.fail_on_walk_errors
+                && f.directives.iter().any(|d| d.key == REMOVED_GITIGNORE)
+            {
+                return Err(format!(
+                    "the # gazelle:{REMOVED_GITIGNORE} directive has been removed (found in //{rel}). Use the --gitignore[=true|false] command-line flag instead (default: true)."
+                ));
+            }
+            let unknown = crate::language::directive_errors(f, &self.known);
+            if self.options.fail_on_walk_errors && !self.options.strict {
+                log.extend(unknown);
+            } else {
+                errs.extend(unknown);
+            }
             errs.extend(configure_core(&mut c, rel, &f.directives));
         }
-        Ok((c, errs))
+        Ok((c, errs, log))
     }
 
     /// Fills `d`'s own fields from the entries it carries over from the

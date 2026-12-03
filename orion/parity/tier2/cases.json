@@ -92,6 +92,15 @@
           "path": "pkl/private/BUILD.bazel",
           "input": "d94ac1283abffa53",
           "expected": "baselines/apple-rules_pkl/remove-rules/pkl/private/BUILD.bazel.patch"
+        },
+        {
+          "id": "apple-rules_pkl/fuzz/s101-508",
+          "mutation": "fuzz",
+          "path": "s101-508",
+          "input": "550d8ea977e016a0",
+          "expected": "baselines/apple-rules_pkl/fuzz/s101-508.patch",
+          "signature": "gazelle-v2: exit-code 0->1; file-missing; load-missing @bazel_skylib//:bzl_library.bzl; rule-missing bzl_library <- add-file:bzl:*.bzl",
+          "origin": "orion-parity fuzz --seed 101 --repo apple-rules_pkl --step 508"
         }
       ]
     },
@@ -309,6 +318,15 @@
           "path": "BUILD.bazel",
           "input": "c82c106ea16bf8ce",
           "expected": "baselines/aspect-build-rules_terser/remove-rules/BUILD.bazel.patch"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s101-1",
+          "mutation": "fuzz",
+          "path": "s101-1",
+          "input": "3005a119e290ec43",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s101-1.patch",
+          "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:gazelle:index",
+          "origin": "orion-parity fuzz --seed 101 --repo aspect-build-rules_terser --step 1"
         }
       ]
     },
@@ -681,6 +699,16 @@
           "path": "proto/atoms/splitter/private/BUILD.bazel",
           "input": "cdd284d5383a9640",
           "expected": "checked-in"
+        },
+        {
+          "id": "atoms-co-splitter/fuzz/s101-51",
+          "mutation": "fuzz",
+          "path": "s101-51",
+          "input": "bcd74b7275abdaa0",
+          "expected": "baselines/atoms-co-splitter/fuzz/s101-51.patch",
+          "signature": "gazelle-v2: exit-code 0->1 <- garbage:proto",
+          "origin": "orion-parity fuzz --seed 101 --repo atoms-co-splitter --step 51",
+          "accepted": "the reference's output varies between runs: under proto package mode, the empty util0.proto forms a second proto package whose rule name, private_proto, is the existing package's, and Gazelle builds the package list by Go map iteration, so either package's rule wins; Orion refuses to emit a rule twice"
         }
       ]
     },
@@ -1790,6 +1818,16 @@
           "path": "fastcdc/BUILD.bazel",
           "input": "656a528d06ba33d5",
           "expected": "checked-in"
+        },
+        {
+          "id": "buildbuddy-io-fastcdc2020/fuzz/s101-2320",
+          "mutation": "fuzz",
+          "path": "s101-2320",
+          "input": "2c76d1b96f25eb91",
+          "expected": "baselines/buildbuddy-io-fastcdc2020/fuzz/s101-2320.patch",
+          "signature": "gazelle-v2: attr-extra go_test data <- garbage:build",
+          "origin": "orion-parity fuzz --seed 101 --repo buildbuddy-io-fastcdc2020 --step 2320",
+          "note": "open: with the root BUILD file unparseable (so no prefix), the reference's new go_test lib_test has no data glob for testdata/, which Orion adds; the existing fastcdc_test keeps its glob in both"
         }
       ]
     },
@@ -3487,6 +3525,28 @@
           "path": "tools/platforms/smoke/BUILD.bazel",
           "input": "2797d748f4d54d5c",
           "expected": "baselines/geligeli-cpp_formatting/remove-rules/tools/platforms/smoke/BUILD.bazel.patch"
+        },
+        {
+          "id": "geligeli-cpp_formatting/fuzz/s101-48",
+          "mutation": "fuzz",
+          "path": "s101-48",
+          "input": "b8ee12582806e655",
+          "expected": "baselines/geligeli-cpp_formatting/fuzz/s101-48.patch",
+          "exit_code": 1,
+          "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps <- edit-imports:add:cc",
+          "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 48",
+          "note": "open: with cc_unresolved_deps error, gazelle_cc's unresolved include makes the reference exit 1 after writing every BUILD file, and that run writes deps on generated cc_proto_library rules as absolute labels (//code_browser:api_cc_proto) where a clean run writes :api_cc_proto; Orion's cc extension fail()s, so the run is critical and writes nothing"
+        },
+        {
+          "id": "geligeli-cpp_formatting/fuzz/s101-14",
+          "mutation": "fuzz",
+          "path": "s101-14",
+          "input": "f820aaa6de3af765",
+          "expected": "baselines/geligeli-cpp_formatting/fuzz/s101-14.patch",
+          "exit_code": 1,
+          "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; load-missing @rules_cc//cc:defs.bzl; rule-missing cc_library <- rename-file:cc:*.cpp->*.cpp",
+          "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 14",
+          "note": "open: same cause as s101-48 (the reference writes its output and exits 1 on gazelle_cc's unresolved include errors; Orion writes nothing)"
         }
       ]
     },
@@ -3890,6 +3950,16 @@
           "path": "examples/py/tests/BUILD.bazel",
           "input": "d09d5adfe652db48",
           "expected": "checked-in"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s101-1451",
+          "mutation": "fuzz",
+          "path": "s101-1451",
+          "input": "534fffcc0a43c40e",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s101-1451.patch",
+          "signature": "aspect-gazelle: load-missing //tools/pytest:defs.bzl; rule-missing py_test <- remove-file:python:test_*.py",
+          "origin": "orion-parity fuzz --seed 101 --repo hofbi-bazel-ide --step 1451",
+          "note": "open: aspect-gazelle's prebuilt vendors a rules_python plugin whose py_binary, py_library and py_test count imports as non-empty (kinds.json), so a py_test left with only imports stays; the python extension declares the Gazelle v2 plugin's non-empty attributes, without imports, and deletes it"
         }
       ]
     },
@@ -4726,6 +4796,26 @@
           "path": "pathz/BUILD.bazel",
           "input": "3a7bcbc35ecd5cc1",
           "expected": "baselines/openconfig-gnsi/remove-rules/pathz/BUILD.bazel.patch"
+        },
+        {
+          "id": "openconfig-gnsi/fuzz/s101-176",
+          "mutation": "fuzz",
+          "path": "s101-176",
+          "input": "c9035495424100e7",
+          "expected": "baselines/openconfig-gnsi/fuzz/s101-176.patch",
+          "signature": "gazelle-v2: attr-differs go_proto_library deps <- add-file:proto:*.proto",
+          "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 176",
+          "note": "open: under proto_import_prefix, a proto importing a proto of its own directory without the prefix gets the directory's own proto_library (:x_proto) in its go_proto_library deps from the reference; Orion leaves it out. Needs Gazelle v2 go resolveProto's handling of such an import checked"
+        },
+        {
+          "id": "openconfig-gnsi/fuzz/s101-196",
+          "mutation": "fuzz",
+          "path": "s101-196",
+          "input": "d33f37cead2f724f",
+          "expected": "baselines/openconfig-gnsi/fuzz/s101-196.patch",
+          "signature": "gazelle-v2: attr-missing go_proto_library deps <- add-file:proto:*.proto",
+          "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 196",
+          "note": "open: same cause as s101-176, with the importing proto in the same package as the imported one"
         }
       ]
     },
@@ -6597,6 +6687,24 @@
           "path": "pkg/rpm/BUILD.bazel",
           "input": "acf8957ef1f2500b",
           "expected": "baselines/rmohr-bazeldnf/remove-build-file/pkg/rpm/BUILD.bazel.patch"
+        },
+        {
+          "id": "rmohr-bazeldnf/fuzz/s101-91",
+          "mutation": "fuzz",
+          "path": "s101-91",
+          "input": "fa2f0cd19b58ee33",
+          "expected": "baselines/rmohr-bazeldnf/fuzz/s101-91.patch",
+          "signature": "gazelle-v2: attr-missing go_library embed; load-missing @rules_go//proto:def.bzl; rule-missing go_proto_library <- add-file:proto:*.proto",
+          "origin": "orion-parity fuzz --seed 101 --repo rmohr-bazeldnf --step 91"
+        },
+        {
+          "id": "rmohr-bazeldnf/fuzz/s101-664",
+          "mutation": "fuzz",
+          "path": "s101-664",
+          "input": "6f9e53c5906c4dca",
+          "expected": "baselines/rmohr-bazeldnf/fuzz/s101-664.patch",
+          "signature": "gazelle-v2: load-missing @rules_go//go:def.bzl; load-missing @rules_go//proto:def.bzl; rule-missing go_library; rule-missing go_proto_library <- add-package:proto:with-build",
+          "origin": "orion-parity fuzz --seed 101 --repo rmohr-bazeldnf --step 664"
         }
       ]
     },
@@ -9678,6 +9786,15 @@
           "path": "cargo_env/BUILD.bazel",
           "input": "409f963eaaa5720a",
           "expected": "baselines/zipline-cargo_env.bzl/remove-rules/cargo_env/BUILD.bazel.patch"
+        },
+        {
+          "id": "zipline-cargo_env.bzl/fuzz/s101-1676",
+          "mutation": "fuzz",
+          "path": "s101-1676",
+          "input": "c8d6bf7f899f0abe",
+          "expected": "baselines/zipline-cargo_env.bzl/fuzz/s101-1676.patch",
+          "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:aspect:default_visibility",
+          "origin": "orion-parity fuzz --seed 101 --repo zipline-cargo_env.bzl --step 1676"
         }
       ]
     }

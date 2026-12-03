@@ -127,13 +127,20 @@ def _generate(ctx: orion.GenerateContext) -> None:
 def _imports(ctx: orion.RuleContext, rule: orion.Rule) -> typing.Any:
     return orion.Indexed(imports = [orion.ImportSpec(LANG, "//%s:%s" % (ctx.rel, src)) for src in _attr_strings(rule, "srcs") or []])
 
-def _dep(ctx: orion.RuleContext, origin: typing.Any, imp: str) -> list[str]:
-    """The plugin's labels for loaded module `imp` of the rule `origin`."""
+def _origin(label: str) -> tuple:
+    """The repository and package of the rule `label` names, split as text: the plugin reads Gazelle's label of the rule, not its string, so a name `labels.parse` refuses, such as a non-ASCII one, still resolves."""
+    repo = ""
+    if label.startswith("@"):
+        repo, label = label.lstrip("@").split("//", 1)
+    return repo, label.removeprefix("//").split(":", 1)[0]
+
+def _dep(ctx: orion.RuleContext, origin: tuple, imp: str) -> list[str]:
+    """The plugin's labels for loaded module `imp` of the rule in repository and package `origin`."""
     err, label = labels.parse(imp)
     if err:
         print("%s: import of %r is invalid: %s" % (ctx.label, imp, err))
         return []
-    label = labels.abs(label, origin.repo, origin.pkg)
+    label = labels.abs(label, origin[0], origin[1])
     if label.repo == "bazel_tools":
         return [imp]
     if label.repo != "":
@@ -144,7 +151,7 @@ def _dep(ctx: orion.RuleContext, origin: typing.Any, imp: str) -> list[str]:
     return [ctx.relative(m.label) for m in found]
 
 def _resolve(ctx: orion.RuleContext, rule: orion.Rule) -> None:
-    _, origin = labels.parse(ctx.label)
+    origin = _origin(ctx.label)
     deps = []
     for imp in rule.private(IMPORTS_KEY, []):
         deps.extend(_dep(ctx, origin, imp))
