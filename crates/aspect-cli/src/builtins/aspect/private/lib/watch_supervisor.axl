@@ -4,6 +4,10 @@ load("@std//time.axl", "monotonic", "sleep_iter")
 load("./environment.axl", "warn")
 load("./watch_result.axl", "watch_result")
 
+# `build_finished`'s status for a child that exited and that the build left
+# unchanged, so it is not run again.
+EXITED_UNCHANGED = "unchanged since it exited, not rerun"
+
 def _stop_child(child) -> None:
     """Stop the child the way cancellation does: interrupt, then terminate,
     then kill its process group, with a grace between each, so a dev server
@@ -38,6 +42,13 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     connection deadline expires. Attachment, negotiation, initialization, or
     explicit fallback permanently selects process restarts, while an update
     failure retries with a fresh child.
+
+    A child that exited on its own is started again only by a successful build
+    that changed something it uses (its runfiles, default outputs or launch
+    state) or that follows a failed build, whatever its update mode. A build
+    that changed none of those keeps it stopped, so a program that writes into
+    the workspace does not rerun itself on its own edits. A child that never
+    started (no runnable, a failed spawn) starts on the next successful build.
     """
     state = {
         "child": None,
@@ -45,6 +56,8 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         # keeps running, as under ibazel, until the next restart or the
         # watch's end stops it.
         "exited_child": None,
+        # The child ended on its own, as opposed to never starting.
+        "exited": False,
         "pending": [],
         "pending_started_at": None,
         "protocol": None,
@@ -146,6 +159,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             close_pending()
             state["exited_child"] = child
             state["child"] = None
+            state["exited"] = True
             return status
         poll_candidates()
         return None
@@ -163,6 +177,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
 
         child = spawn(environment, stdin)
         state["child"] = child
+        state["exited"] = False
         if child == None:
             for candidate in candidates:
                 candidate.close()
@@ -194,8 +209,11 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             restart()
             return None
         if state["child"] == None:
-            if result.success:
-                restart()
+            if not result.success:
+                return None
+            if state["exited"] and _restart_outcome(result).action == watch_result.KEEP:
+                return EXITED_UNCHANGED
+            restart()
             return None
 
         protocol = state["protocol"]
@@ -249,6 +267,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     )
 
 watch_supervisor = namespace(
+    EXITED_UNCHANGED = EXITED_UNCHANGED,
     new = _new,
     watched_command = _watched_command,
 )

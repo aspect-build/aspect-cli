@@ -537,6 +537,65 @@ def _restart_waits_for_the_old_group(ctx):
     second_job = _wait_for_file(ctx, spawned[1])
     _eq("second job running", _running(ctx, second_job), True)
 
+def _exited(ctx, candidate_groups = [[]]):
+    """A supervisor whose first child ran and exited on its own."""
+    supervisor, spawner, factory_calls = _supervisor(ctx, [list(group) for group in candidate_groups])
+    supervisor.restart()
+    spawner.children[0].state["status"] = struct(code = 0)
+    supervisor.poll()
+    return supervisor, spawner, factory_calls
+
+def _test_exited_child_unchanged_build_does_not_rerun(ctx):
+    supervisor, spawner, _ = _exited(ctx)
+
+    _eq("unchanged build status", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {"unrelated.txt": {}})), watch_supervisor.EXITED_UNCHANGED)
+    _eq("unchanged build spawns nothing", len(spawner.calls), 1)
+    _eq("exited child has no status", supervisor.poll(), None)
+
+    _eq("still not rerun", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), watch_supervisor.EXITED_UNCHANGED)
+    _eq("second unchanged build spawns nothing", len(spawner.calls), 1)
+
+def _test_exited_child_reruns_on_relevant_changes(ctx):
+    for label, result in [
+        ("runfile change", watch_result.result(True, runfiles = {"_main/app.sh": {"is_source": True}}, sources = {})),
+        ("unknown runfiles", watch_result.result(True, runfiles = None, sources = None)),
+        ("output change", watch_result.result(True, outputs_changed = True, runfiles = {}, sources = {})),
+        ("launch change", watch_result.result(True, restart_required = True, runfiles = {}, sources = {})),
+        ("build after a failure", watch_result.result(True, changes_unknown = True, runfiles = {}, sources = {})),
+    ]:
+        supervisor, spawner, _ = _exited(ctx)
+        _eq(label + " status", supervisor.build_finished(result), None)
+        _eq(label + " reruns", len(spawner.calls), 2)
+
+def _test_exited_child_failed_build_does_not_rerun(ctx):
+    supervisor, spawner, _ = _exited(ctx)
+
+    _eq("failed build status", supervisor.build_finished(watch_result.result(False, sources = {})), None)
+    _eq("failed build spawns nothing", len(spawner.calls), 1)
+
+def _test_rerun_child_is_filtered_after_it_exits_again(ctx):
+    supervisor, spawner, _ = _exited(ctx, [[], []])
+    supervisor.build_finished(watch_result.result(True, runfiles = {"_main/app.sh": {}}, sources = {}))
+    _eq("relevant change reruns", len(spawner.calls), 2)
+
+    _eq("rerun child running", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), "unchanged")
+    spawner.children[1].state["status"] = struct(code = 1)
+    supervisor.poll()
+
+    _eq("exited again, unchanged", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), watch_supervisor.EXITED_UNCHANGED)
+    _eq("no third spawn", len(spawner.calls), 2)
+
+def _test_exited_protocol_child_is_filtered_too(ctx):
+    candidate = _candidate([(True, None)])
+    supervisor, spawner, _ = _exited(ctx, [[candidate], []])
+
+    _eq("protocol child unchanged status", supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {})), watch_supervisor.EXITED_UNCHANGED)
+    _eq("closed protocol gets no result", candidate.state["build_results"], [])
+    _eq("unchanged build spawns nothing", len(spawner.calls), 1)
+
+    supervisor.build_finished(watch_result.result(True, runfiles = {"_main/app.sh": {}}, sources = {}))
+    _eq("relevant change reruns protocol child", len(spawner.calls), 2)
+
 _UNIT_TESTS = [
     _test_late_connection_remains_available,
     _test_required_connection_timeout_fails_watch,
@@ -564,6 +623,11 @@ _UNIT_TESTS = [
     _test_restart_waits_for_the_old_group,
     _test_an_exited_childs_group_runs_until_the_restart_or_the_end,
     _test_restart_with_idle_hooks_waits_for_the_old_group,
+    _test_exited_child_unchanged_build_does_not_rerun,
+    _test_exited_child_reruns_on_relevant_changes,
+    _test_exited_child_failed_build_does_not_rerun,
+    _test_rerun_child_is_filtered_after_it_exits_again,
+    _test_exited_protocol_child_is_filtered_too,
 ]
 
 def _test_impl(ctx):
