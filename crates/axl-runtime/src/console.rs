@@ -107,11 +107,11 @@ pub enum Slot {
     /// `cancelled` (the run was cancelled, as by Ctrl+C or SIGTERM, before it
     /// concluded, and exited non-zero, whatever the code: `verb` is then
     /// `Cancelled`, `glyph` `⛔` and `shortcode` `:no_entry:`, and `full`
-    /// draws its `✗` in `verdict.cancelled`), `glyph`, `shortcode`,
-    /// `verb`, `highlight_style`, `highlight_reset`, `label`, `exit_code`,
-    /// `exit`, `elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`
-    /// (` — 🔨 Build 1.0s`), `plain_breakdown` (the same without phase
-    /// emojis), `timings` (` · Build 1.0s`) and `phases` (every recorded
+    /// draws `■`, the TUI's mark for it, in `verdict.cancelled`), `glyph`,
+    /// `shortcode`, `verb`, `highlight_style`, `highlight_reset`, `label`,
+    /// `exit_code`, `exit`, `elapsed`, `elapsed_ms`, `timing`, `conclusion`,
+    /// `breakdown` (` — 🔨 Build 1.0s`), `plain_breakdown` (the same without
+    /// phase emojis), `timings` (` · Build 1.0s`) and `phases` (every recorded
     /// phase, the synthetic `init` included: `name`, `title`, `emoji`,
     /// `description`, `duration`, `duration_ms`, `interrupted`).
     Verdict,
@@ -268,7 +268,7 @@ macro_rules! full_verdict_head {
     () => {
         concat!(
             "{% if cancelled %}",
-            styled!("verdict_cancelled_style", failure_glyph!()),
+            styled!("verdict_cancelled_style", cancelled_glyph!()),
             "{% elif verdict == 'failed' %}",
             styled!("verdict_failure_style", failure_glyph!()),
             "{% else %}",
@@ -320,10 +320,17 @@ macro_rules! success_glyph {
     };
 }
 
-/// A failed or interrupted verdict's glyph.
+/// A failed verdict's glyph.
 macro_rules! failure_glyph {
     () => {
         "✗"
+    };
+}
+
+/// A cancelled verdict's glyph, the mark the TUI draws a cancelled run with.
+macro_rules! cancelled_glyph {
+    () => {
+        "■"
     };
 }
 
@@ -1281,6 +1288,16 @@ mod tests {
         }
     }
 
+    /// A run that failed once it was cancelled, with the runtime's cancelled
+    /// verb, glyph and shortcode.
+    fn cancelled_verdict() -> JinjaValue {
+        minijinja::context! {
+            exit_code => 8, exit => " (exit 8)", cancelled => true,
+            verb => "Cancelled", glyph => "⛔", shortcode => ":no_entry:",
+            ..verdict(true)
+        }
+    }
+
     /// A `phase` render of the Build phase: its start, or with `continued` a
     /// later update to it.
     fn phase(text: &str, continued: bool) -> JinjaValue {
@@ -1498,18 +1515,11 @@ mod tests {
     /// shortcode.
     #[test]
     fn every_preset_calls_a_cancelled_run_cancelled() {
-        let cancelled = || {
-            minijinja::context! {
-                exit_code => 8, exit => " (exit 8)", cancelled => true,
-                verb => "Cancelled", glyph => "⛔", shortcode => ":no_entry:",
-                ..verdict(true)
-            }
-        };
         for (preset, want, outcome) in [
             (
                 "full",
-                "\n✗ Cancelled test task (exit 8) in 1.2s · 4 tests · Build 1.0s",
-                "✗ Cancelled",
+                "\n■ Cancelled test task (exit 8) in 1.2s · 4 tests · Build 1.0s",
+                "■ Cancelled",
             ),
             (
                 "emoji",
@@ -1530,13 +1540,14 @@ mod tests {
             for buildkite in [false, true] {
                 assert_eq!(
                     console(preset, &Overrides::default(), buildkite)
-                        .render(Slot::Verdict, cancelled()),
+                        .render(Slot::Verdict, cancelled_verdict()),
                     want,
                     "{preset} buildkite={buildkite}"
                 );
             }
             assert_eq!(
-                console(preset, &Overrides::default(), true).render(Slot::Outcome, cancelled()),
+                console(preset, &Overrides::default(), true)
+                    .render(Slot::Outcome, cancelled_verdict()),
                 outcome,
                 "{preset}'s outcome"
             );
@@ -1582,33 +1593,41 @@ mod tests {
                 styled("phase.text", "x")
             )
         );
-        let verdict_line = |failed: bool, cancelled: bool| {
-            let mut context = verdict(failed);
-            if cancelled {
-                context = minijinja::context! { cancelled => true, ..context };
-            }
-            c.render(Slot::Verdict, context)
-        };
+        let passed = c.render(Slot::Verdict, verdict(false));
         assert!(
-            verdict_line(false, false).starts_with(&format!(
+            passed.starts_with(&format!(
                 "\n{} {} ",
                 styled("verdict.success", "✓"),
                 styled("verdict.verb", "Passed")
             )),
-            "{:?}",
-            verdict_line(false, false)
+            "{passed:?}"
         );
+        let failed = c.render(Slot::Verdict, verdict(true));
         assert!(
-            verdict_line(true, false)
-                .starts_with(&format!("\n{} ", styled("verdict.failure", "✗"))),
-            "{:?}",
-            verdict_line(true, false)
+            failed.starts_with(&format!("\n{} ", styled("verdict.failure", "✗"))),
+            "{failed:?}"
         );
+        let cancelled = c.render(Slot::Verdict, cancelled_verdict());
         assert!(
-            verdict_line(true, true)
-                .starts_with(&format!("\n{} ", styled("verdict.cancelled", "✗"))),
-            "{:?}",
-            verdict_line(true, true)
+            cancelled.starts_with(&format!("\n{} ", styled("verdict.cancelled", "■"))),
+            "{cancelled:?}"
+        );
+        let buildkite = Host {
+            color: true,
+            buildkite: true,
+            ..Host::default()
+        };
+        assert_eq!(
+            Console::resolve("full", &Overrides::default(), task(), buildkite)
+                .unwrap()
+                .with_palette(&dark)
+                .render(Slot::Outcome, cancelled_verdict()),
+            format!(
+                "{} {}",
+                styled("verdict.cancelled", "■"),
+                styled("verdict.verb", "Cancelled")
+            ),
+            "the Buildkite outcome heading, as the TUI marks a cancelled run"
         );
         let plain = console("full", &Overrides::default(), false);
         assert_eq!(

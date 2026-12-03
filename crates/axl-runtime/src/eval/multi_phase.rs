@@ -1366,7 +1366,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         }
 
         let failed = matches!(exit_code, Some(code) if code != 0);
-        let plain_breakdown = render_phase_breakdown(&phases, timing, failed, false);
+        let plain_breakdown = render_phase_breakdown(&phases, timing, failed, cancelled, false);
         let context = minijinja::context! {
             verdict => verdict.name,
             cancelled => cancelled,
@@ -1382,7 +1382,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             elapsed_ms => elapsed.as_millis() as u64,
             timing => render_timing_segment(timing, elapsed),
             conclusion => conclusion,
-            breakdown => render_phase_breakdown(&phases, timing, failed, true),
+            breakdown => render_phase_breakdown(&phases, timing, failed, cancelled, true),
             timings => dotted(&plain_breakdown),
             plain_breakdown => plain_breakdown,
             phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
@@ -1469,7 +1469,7 @@ fn run_deferred<'v>(context: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) {
 ///
 ///   exit 0, !flagged       → Passed     (✓ in `full`, ✅ in `emoji`)
 ///   exit 0,  flagged       → Flagged    (✓ in `full`, ⚠️ in `emoji`)
-///   exit non-0, cancelled  → Cancelled  (✗ in `full`, ⛔ in `emoji`)
+///   exit non-0, cancelled  → Cancelled  (■ in `full`, ⛔ in `emoji`)
 ///   exit non-0             → Failed     (✗ in `full`, ❌ in `emoji`)
 ///
 /// A cancelled run keeps the `failed` name, so a template that branches on
@@ -1600,7 +1600,7 @@ fn format_duration(d: std::time::Duration) -> String {
 const INIT_PHASE_HIDE_THRESHOLD_MS: u128 = 50;
 
 /// Verbosity for the timing summary trailing the runtime's
-/// "✓ Passed" / "✓ Flagged" / "✗ Failed" line. Driven by the
+/// "✓ Passed" / "✓ Flagged" / "✗ Failed" / "■ Cancelled" line. Driven by the
 /// top-level `--task:timing-summary` CLI flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingMode {
@@ -1681,6 +1681,8 @@ fn dotted(breakdown: &str) -> String {
 /// `close_active_phase()` on `_impl` return) renders with a
 /// `(failed after <duration>)` suffix instead of a bare duration —
 /// it's the phase that was active when the task hit a non-zero exit.
+/// With `cancelled` too (the verdict reads `Cancelled`), the suffix is
+/// `(cancelled after <duration>)`, and `(cancelled)` in `Detailed`.
 /// On success or a non-failed exit, `interrupted` is treated as a
 /// normal completed entry.
 ///
@@ -1690,6 +1692,7 @@ fn render_phase_breakdown(
     phases: &[PhaseRecord],
     mode: TimingMode,
     failed: bool,
+    cancelled: bool,
     emoji: bool,
 ) -> String {
     if phases.is_empty() || mode == TimingMode::None || mode == TimingMode::Total {
@@ -1717,11 +1720,12 @@ fn render_phase_breakdown(
             format!("{} {}", p.emoji, name)
         }
     };
+    let ended = if cancelled { "cancelled" } else { "failed" };
     let format_phase = |p: &PhaseRecord| -> String {
         let label = phase_label(p);
         let dur = format_duration(p.duration);
         if failed && p.interrupted {
-            format!("{} (failed after {})", label, dur)
+            format!("{} ({} after {})", label, ended, dur)
         } else {
             format!("{} {}", label, dur)
         }
@@ -1752,9 +1756,9 @@ fn render_phase_breakdown(
                     p.description.as_str()
                 };
                 let failure_marker = if failed && p.interrupted {
-                    " (failed)"
+                    format!(" ({ended})")
                 } else {
-                    ""
+                    String::new()
                 };
                 let pad = name_w.saturating_sub(display_width(label));
                 out.push_str(&format!(
@@ -2055,11 +2059,11 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
     fn phase_breakdown_empty_for_none_and_total() {
         let phases = [phase("setup", "🔧", 2), phase("build", "🔨", 3)];
         assert_eq!(
-            render_phase_breakdown(&phases, TimingMode::None, false, true),
+            render_phase_breakdown(&phases, TimingMode::None, false, false, true),
             ""
         );
         assert_eq!(
-            render_phase_breakdown(&phases, TimingMode::Total, false, true),
+            render_phase_breakdown(&phases, TimingMode::Total, false, false, true),
             ""
         );
     }
@@ -2067,19 +2071,42 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
     #[test]
     fn phase_breakdown_without_emoji_keeps_bare_titles() {
         let phases = [phase("setup", "🔧", 2), phase("build", "🔨", 3)];
-        let short = render_phase_breakdown(&phases, TimingMode::Short, false, false);
+        let short = render_phase_breakdown(&phases, TimingMode::Short, false, false, false);
         assert!(short.starts_with(" — Setup "), "{short}");
         assert!(!short.contains('🔧') && !short.contains('🔨'), "{short}");
-        let detailed = render_phase_breakdown(&phases, TimingMode::Detailed, false, false);
+        let detailed = render_phase_breakdown(&phases, TimingMode::Detailed, false, false, false);
         let rows: Vec<&str> = detailed.lines().filter(|l| !l.is_empty()).collect();
         assert!(rows[0].trim_start().starts_with("Setup "), "{detailed}");
         assert!(rows[1].trim_start().starts_with("Build "), "{detailed}");
     }
 
+    /// The phase a task was in when it ended non-zero says how the task
+    /// ended: `failed`, or `cancelled` where the verdict reads `Cancelled`.
+    #[test]
+    fn phase_breakdown_names_how_the_interrupted_phase_ended() {
+        let build = PhaseRecord {
+            interrupted: true,
+            ..phase("build", "", 3)
+        };
+        let phases = [phase("setup", "", 2), build];
+        for (cancelled, ended) in [(false, "failed"), (true, "cancelled")] {
+            let short = render_phase_breakdown(&phases, TimingMode::Short, true, cancelled, false);
+            assert_eq!(short, format!(" — Setup 2.0s · Build ({ended} after 3.0s)"));
+            let detailed =
+                render_phase_breakdown(&phases, TimingMode::Detailed, true, cancelled, false);
+            let rows: Vec<&str> = detailed.lines().filter(|l| !l.is_empty()).collect();
+            assert!(rows[0].ends_with("setup desc"), "{detailed}");
+            assert!(
+                rows[1].ends_with(&format!("build desc ({ended})")),
+                "{detailed}"
+            );
+        }
+    }
+
     #[test]
     fn phase_breakdown_short_is_inline() {
         let phases = [phase("setup", "🔧", 2), phase("build", "🔨", 3)];
-        let out = render_phase_breakdown(&phases, TimingMode::Short, false, true);
+        let out = render_phase_breakdown(&phases, TimingMode::Short, false, false, true);
         assert!(out.starts_with(" — "), "Short form is inline; got: {out}");
         assert!(
             out.contains(" · "),
@@ -2125,6 +2152,7 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
         let out = render_phase_breakdown(
             &[phase("setup", "🔧", 2), phase("compute_digests", "", 1)],
             TimingMode::Detailed,
+            false,
             false,
             true,
         );
