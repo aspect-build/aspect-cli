@@ -16,11 +16,12 @@ use std::process::{Command, Output};
 
 /// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
 /// it is given and exits 1 when it printed any. Appends its arguments to
-/// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead, and with
-/// `$FAKELINT_STRAY` set it also reports a finding on `elsewhere.txt`, a
-/// file it wasn't given.
+/// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead, with
+/// `$FAKELINT_KILL` set it kills itself, and with `$FAKELINT_STRAY` set it
+/// also reports a finding on `elsewhere.txt`, a file it wasn't given.
 const FAKELINT: &[u8] = br#"#!/bin/sh
 if [ -n "$FAKELINT_FAIL" ]; then echo "boom" >&2; exit 3; fi
+if [ -n "$FAKELINT_KILL" ]; then kill -KILL $$; fi
 echo "$*" >> "$FAKELINT_LOG"
 if [ -n "$FAKELINT_STRAY" ]; then echo "elsewhere.txt:1:TODO stray"; fi
 grep -Hn TODO "$@" && exit 1
@@ -248,4 +249,21 @@ fn a_finding_on_no_file_of_its_batch_is_reported_again() {
         );
         assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"], "{run}");
     }
+}
+
+#[test]
+fn a_batch_without_an_exit_code_did_not_finish() {
+    let repo = repo();
+    let output = repo.lint(&["--strategy=soft"], &[("FAKELINT_KILL", "1")]);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains("fakelint did not finish on 3 files"),
+        "{}",
+        text(&output)
+    );
+    assert!(
+        !text(&output).contains("exited with code"),
+        "{}",
+        text(&output)
+    );
 }
