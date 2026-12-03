@@ -321,6 +321,8 @@ fn take() -> anyhow::Result<u64> {
 /// How long a forced release waits for the output order's locks and the
 /// screen's, and a suspend for the output order's: one replaying to a
 /// stalled stdout holds them, and the exit, or Ctrl+Z, must not wait it out.
+/// Every release and suspend also waits this long at most for the crash
+/// state's writers' lock, to withdraw its state ([`forget_for_crash`]).
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 /// Put back a screen still held: the terminal's modes, the main screen, the
@@ -328,10 +330,10 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 /// written to it. A no-op when none is held. Whether one was.
 ///
 /// Bounded unless the terminal itself stops taking output (the leave sequence
-/// and the mode restore wait on it), so the forced exit ends: the lock is
-/// waited on for `LOCK_WAIT`,
-/// and the replay, run without it, gives up on a destination that takes
-/// nothing for `STALL_LIMIT`. A frame still holding the lock after that (stuck
+/// and the mode restore wait on it), so the forced exit ends: the locks are
+/// waited on for `LOCK_WAIT`, and the crash state's writers' lock for another
+/// at most (about 1 s in all), and the replay, run without them, gives up on
+/// a destination that takes nothing for `STALL_LIMIT`. A frame still holding the lock after that (stuck
 /// in a write) gets the crash path's restore instead, with nothing replayed.
 pub fn release_all() -> bool {
     let deadline = Instant::now() + LOCK_WAIT;

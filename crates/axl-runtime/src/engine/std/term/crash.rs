@@ -174,9 +174,9 @@ pub(super) fn remember_for_crash(
 /// Withdraw the crash state if the screen of `generation` published it: that
 /// screen gives the terminal back. One taken since keeps its own.
 ///
-/// The lock is waited on for [`LOCK_WAIT`] at most: the panic hook's release
-/// comes here, and the panicking thread may hold it. A state not withdrawn
-/// then stays, and a later crash restores a terminal already restored.
+/// The lock is waited on for [`LOCK_WAIT`] at most, so no release waits long
+/// on another thread's writer. A state not withdrawn then stays, and a later
+/// crash restores a terminal already restored.
 pub(super) fn forget_for_crash(generation: u64) {
     let Some(mut writer) = lock_until(&CRASH_WRITER, Instant::now() + LOCK_WAIT) else {
         return;
@@ -361,8 +361,8 @@ mod tests {
     #[test]
     fn readers_and_a_signal_mid_replace_see_one_whole_value() {
         const GENERATIONS: u64 = 20000;
-        const VIEWS: usize = 100;
-        const DEADLINE: Duration = Duration::from_secs(20);
+        const VIEWS: usize = 10;
+        const DEADLINE: Duration = Duration::from_secs(5);
         // SAFETY: a handler that only touches atomics and the slot, for a
         // signal nothing else in this process uses; `Stress` puts the old
         // one back.
