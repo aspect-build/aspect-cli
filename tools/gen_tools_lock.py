@@ -560,7 +560,11 @@ def update(table, github):
     """`(table, failed, warnings)`: `table` with every tool's versions to add
     (`versions_to_add`) added, `{tool: reason}` for each tool that failed and
     so added nothing, and the warnings from checking listed versions
-    (`check_listed`)."""
+    (`check_listed`).
+
+    Any exception while updating one tool fails that tool alone, so a library
+    raising something this script didn't anticipate (a damaged archive, an
+    API change) can't stop the other tools' bumps."""
     failed = {}
     warnings = []
     for name, tool in sorted(TOOLS.items()):
@@ -576,6 +580,8 @@ def update(table, github):
                 table = add_versions(table, name, entries)
         except Error as e:
             failed[name] = str(e)
+        except Exception as e:
+            failed[name] = "unexpected %s: %s" % (type(e).__name__, e)
     return table, failed, warnings
 
 

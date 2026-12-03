@@ -5,9 +5,10 @@ their releases, which versions a run adds, asset selection, the append-only
 merge, the default, rendering and parsing, the summary and report, the
 hasher's checks of a downloaded asset (an archive read in the format its
 `type` or name gives, a zstd tar read through the `zstd` command, damaged
-archive metadata), a failed GitHub request, and a run in which one tool fails
-while the others are bumped. No network: releases are
-fixtures, and downloads are a stub or serve fixed bytes.
+archive metadata), a failed GitHub request, and runs in which one tool fails,
+with an expected error or an unexpected exception, while the others are
+bumped. No network: releases are fixtures, and downloads are a stub or serve
+fixed bytes.
 
 Run: python3 tools/gen_tools_lock_test.py
 """
@@ -594,6 +595,35 @@ class RunTest(unittest.TestCase):
         self.assertEqual(new["broken"], old["broken"])
         self.assertEqual(out, "- shfmt: 1.1.0 -> 1.2.0 (added 1.2.0)\n\n### Not bumped\n\n- broken: broken 1.1.0 has no linux/arm64 asset shfmt_v1.1.0_linux_arm64 in o/broken v1.1.0\n")
         self.assertIn("::error::broken not bumped: broken 1.1.0 has no linux/arm64 asset", err)
+
+    def test_an_unexpected_exception_fails_only_its_tool(self):
+        """An exception the generator doesn't anticipate, from any library it
+        calls, fails that tool like an `Error`, naming the exception's type."""
+        old = self.seed()
+
+        class Raising(FakeGitHub):
+            def releases(self, repo):
+                if repo == "o/broken":
+                    raise RuntimeError("surprise")
+                return super().releases(repo)
+
+        g.GitHub = lambda: Raising({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0"), shfmt("v0.9.0")]})
+        out, err = io.StringIO(), io.StringIO()
+        argv = sys.argv
+        sys.argv = ["gen_tools_lock.py", "--lock", str(self.lock)]
+        code = None
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                g.main()
+        except SystemExit as e:
+            code = e.code
+        finally:
+            sys.argv = argv
+        self.assertEqual(code, 1)
+        new = g.parse(self.lock.read_text())
+        self.assertEqual(list(new["shfmt"]["versions"]), ["0.9.0", "1.0.0", "1.1.0", "1.2.0"])
+        self.assertEqual(new["broken"], old["broken"])
+        self.assertIn("- broken: unexpected RuntimeError: surprise", out.getvalue())
 
     def test_a_failure_with_nothing_bumped_leaves_the_file_untouched(self):
         self.seed()
