@@ -70,7 +70,7 @@ use capture::{
     MAX_CAPTURED_BYTES, Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured,
     same_file,
 };
-use crash::{CRASH, install_panic_hook, remember_for_crash};
+use crash::{forget_for_crash, install_panic_hook, remember_for_crash};
 use dump::{
     DUMP_LINES, DUMP_WRITTEN, DUMPED, dump_output, dump_output_turned, dump_ready,
     older_lines_note, set_dump_mark,
@@ -286,13 +286,14 @@ fn take() -> anyhow::Result<u64> {
         });
     }
     install_panic_hook();
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
     remember_for_crash(
+        generation,
         tty.as_raw_fd(),
         &saved_termios,
         stdout.saved.as_raw_fd(),
         stderr.saved.as_raw_fd(),
     );
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
     axl_types::stream::set_terminal_input(suspend, resume);
     stop_with_the_screen();
     *held = Some(Held {
@@ -320,6 +321,8 @@ fn take() -> anyhow::Result<u64> {
 /// How long a forced release waits for the output order's locks and the
 /// screen's, and a suspend for the output order's: one replaying to a
 /// stalled stdout holds them, and the exit, or Ctrl+Z, must not wait it out.
+/// Every release and suspend also waits this long at most for the crash
+/// state's writers' lock, to withdraw its state ([`forget_for_crash`]).
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 /// Put back a screen still held: the terminal's modes, the main screen, the
@@ -327,10 +330,10 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 /// written to it. A no-op when none is held. Whether one was.
 ///
 /// Bounded unless the terminal itself stops taking output (the leave sequence
-/// and the mode restore wait on it), so the forced exit ends: the lock is
-/// waited on for `LOCK_WAIT`,
-/// and the replay, run without it, gives up on a destination that takes
-/// nothing for `STALL_LIMIT`. A frame still holding the lock after that (stuck
+/// and the mode restore wait on it), so the forced exit ends: the locks are
+/// waited on for `LOCK_WAIT`, and the crash state's writers' lock for another
+/// at most (about 1 s in all), and the replay, run without them, gives up on
+/// a destination that takes nothing for `STALL_LIMIT`. A frame still holding the lock after that (stuck
 /// in a write) gets the crash path's restore instead, with nothing replayed.
 pub fn release_all() -> bool {
     let deadline = Instant::now() + LOCK_WAIT;
@@ -382,7 +385,7 @@ pub(crate) fn suspend() -> bool {
         let _ = h.tty.write_all(wheel_restore());
         let _ = h.tty.flush();
         let _ = termios::tcsetattr(&h.tty, SetArg::TCSANOW, &h.saved_termios);
-        CRASH.store(std::ptr::null_mut(), Ordering::SeqCst);
+        forget_for_crash(h.generation);
         mark_captured(None);
         // What the capture read before now stays in its feed, for the screen.
         finishing = (h.stdout.take(), h.stderr.take());
@@ -554,6 +557,7 @@ pub(crate) fn resume() {
     }
     if let (Some(out), Some(err)) = (&h.stdout, &h.stderr) {
         remember_for_crash(
+            h.generation,
             h.tty.as_raw_fd(),
             &h.saved_termios,
             out.saved.as_raw_fd(),
@@ -617,7 +621,7 @@ fn release(
     WHEEL.store(WHEEL_UNTOUCHED, Ordering::SeqCst);
     // Keys typed but never read go too: the shell would run them.
     let _ = termios::tcsetattr(&held.tty, SetArg::TCSAFLUSH, &held.saved_termios);
-    CRASH.store(std::ptr::null_mut(), Ordering::SeqCst);
+    forget_for_crash(held.generation);
     mark_captured(None);
     let all_held = moving.holds(2);
     if let Some((max_lines, older)) = dump
