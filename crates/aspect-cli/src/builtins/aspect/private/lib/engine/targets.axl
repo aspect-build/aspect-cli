@@ -5,10 +5,22 @@ and fingerprinted for the result cache.
 `ctx.bazel.run_all` and returns a `targets.Built`: the `Runnable` of each
 target that built, and a message for each that didn't.
 
-`targets.prepare(ctx, git_root, modules)` does both for the target tools of
-`modules` (`engine.linter` / `engine.formatter` values) under the task's
-bazelrc, returning `(built, errors)`: `built` maps each label that built to
-`struct(runnable, identity)`, the shape `runner.new(built = ...)` takes.
+`targets.prepare(ctx, git_root, modules, identify = True)` does both for
+the target tools of `modules` (`engine.linter` / `engine.formatter` values)
+under the task's bazelrc, returning `(built, errors)`: `built` maps each
+label that built to `struct(runnable, identity)`, the shape
+`runner.new(built = ...)` takes. With `identify = False` (the result cache
+is off) the identity is None and nothing is hashed.
+
+`targets.run_env(ctx, git_root, runnable)` is the environment a target tool
+starts with on top of `bazel run`'s (`Runnable.command`'s `env`). It starts
+in the git root rather than in its runfiles, and the working-directory
+variables are the git root too, so what it does never depends on where the
+task was invoked from, which no cache key holds. `BAZEL_BINDIR` is `.`: a
+rules_js launcher started outside `bazel-out` exits 1 before the tool runs
+unless `BAZEL_BINDIR` is set, and `.` keeps it in the directory it started
+in. A target whose own `env` sets `BAZEL_BINDIR`, or that inherits a value
+the task's environment has, keeps that.
 
 `targets.identity(ctx, git_root, runnable)` is the target's identity in the
 result cache: a digest of its label, `args`, environment (the values of the
@@ -150,7 +162,15 @@ def _identity(ctx: TaskContext, cwd: str, runnable) -> str | None:
     }))
     return h.hexdigest()
 
-def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
+def _run_env(ctx: TaskContext, git_root: str, runnable) -> dict[str, str]:
+    env = {"BUILD_WORKING_DIRECTORY": git_root, "ASPECT_WORKING_DIRECTORY": git_root}
+    own = [kv[0] for kv in runnable.env]
+    inherited = "BAZEL_BINDIR" in runnable.inherited_env and ctx.std.env.var("BAZEL_BINDIR")
+    if "BAZEL_BINDIR" not in own and not inherited:
+        env["BAZEL_BINDIR"] = "."
+    return env
+
+def _prepare(ctx: TaskContext, git_root: str, modules: list, identify: bool = True) -> tuple:
     labels = []
     for m in modules:
         label = getattr(m.tool, "label", None)
@@ -162,7 +182,7 @@ def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
     result = _build(ctx, labels, rc)
     built = {}
     for label, r in result.runnables.items():
-        built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
+        built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r) if identify else None)
     return (built, result.errors)
 
 targets = namespace(
@@ -170,4 +190,5 @@ targets = namespace(
     build = _build,
     identity = _identity,
     prepare = _prepare,
+    run_env = _run_env,
 )

@@ -15,11 +15,13 @@ use std::process::{Child, Command, Output};
 
 /// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
 /// it is given, exits 1 when it printed any, appends its arguments to
-/// `$FAKELINT_LOG`, and writes its working directory and
-/// `$BUILD_WORKING_DIRECTORY` to `$FAKELINT_LOG.dirs`.
+/// `$FAKELINT_LOG`, writes its working directory and
+/// `$BUILD_WORKING_DIRECTORY` to `$FAKELINT_LOG.dirs`, and `$BAZEL_BINDIR`
+/// to `$FAKELINT_LOG.bindir`.
 const FAKELINT: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKELINT_LOG"
 printf '%s\n%s\n' "$(pwd -P)" "$BUILD_WORKING_DIRECTORY" > "$FAKELINT_LOG.dirs"
+printf '%s' "${BAZEL_BINDIR-unset}" > "$FAKELINT_LOG.bindir"
 grep -Hn TODO "$@" && exit 1
 exit 0
 "#;
@@ -54,10 +56,16 @@ fakelint = engine.linter(
 "#;
 
 fn fixture(rules: &str, fail: bool) -> String {
+    fixture_with_env(rules, fail, serde_json::json!({}))
+}
+
+/// [`fixture`] with the target's `RunEnvironmentInfo` set to `env`.
+fn fixture_with_env(rules: &str, fail: bool, env: serde_json::Value) -> String {
     serde_json::json!({
         "//tools:fakelint": {
             "executable": FAKELINT,
             "runfiles": {"_main/tools/rules.cfg": rules},
+            "env": env,
             "fail": fail,
         },
     })
@@ -167,6 +175,11 @@ impl Repo {
             .expect("spawn aspect-cli")
     }
 
+    /// The `BAZEL_BINDIR` the tool last ran with, or `unset`.
+    fn bindir(&self) -> String {
+        std::fs::read_to_string(self.dir().join("calls.log.bindir")).unwrap()
+    }
+
     /// The argument lists the tool was run with since the last `lint`.
     fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.log())
@@ -246,4 +259,20 @@ fn a_target_tool_runs_in_the_git_root_wherever_the_task_was_invoked() {
         .map(|d| std::fs::canonicalize(d).unwrap())
         .collect();
     assert_eq!(dirs, [root.clone(), root]);
+}
+
+#[test]
+fn a_target_tool_gets_bazel_bindir_unless_it_sets_its_own() {
+    let repo = repo();
+    assert_exit(&repo.lint(&fixture("v1", false)), 1);
+    assert_eq!(repo.bindir(), ".");
+
+    let own = fixture_with_env(
+        "v2",
+        false,
+        serde_json::json!({"BAZEL_BINDIR": "bazel-out/x/bin"}),
+    );
+    assert_exit(&repo.lint(&own), 1);
+    assert_eq!(repo.calls().len(), 1, "{:?}", repo.calls());
+    assert_eq!(repo.bindir(), "bazel-out/x/bin");
 }

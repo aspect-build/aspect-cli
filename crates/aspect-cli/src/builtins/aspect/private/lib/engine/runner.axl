@@ -29,6 +29,7 @@ load("@aspect//tools.axl", "tools")
 load("@std//time.axl", "sleep_iter")
 load("./remote_cache.axl", "remote_cache")
 load("./result_cache.axl", "result_cache")
+load("./targets.axl", "targets")
 load("../argv.axl", "chunk_args")
 load("../git_files.axl", "git_files")
 load("../path_glob.axl", "match_any")
@@ -280,12 +281,11 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
 
     def _command(tool, argv: list[str]):
         """What the pool runs for `argv` (the module's arguments). A target
-        starts in the git root with `bazel run`'s environment, its working
-        directory variables also the git root, so what it does never depends
-        on where the task was invoked from, which no cache key holds."""
+        starts in the git root with `bazel run`'s environment and
+        `targets.run_env`."""
         if hasattr(tool, "label"):
             r = built[tool.label].runnable
-            env = {"BUILD_WORKING_DIRECTORY": git_root, "ASPECT_WORKING_DIRECTORY": git_root}
+            env = targets.run_env(ctx, git_root, r)
             return lambda: r.command(args = argv, env = env, cwd = git_root)
         return [resolver.path(tool.name)] + argv
 

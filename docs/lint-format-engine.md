@@ -57,9 +57,9 @@ task's bazelrc. Each batch then starts the target in the git root, as a
 binary tool starts, with the environment `bazel run` gives it, the target's
 `args` first and the module's after, and absolute file paths, since a
 launcher may change directory. `BUILD_WORKING_DIRECTORY` is the git root
-too, wherever the task was invoked from. A launcher that expects `bazel
-run`'s working directory needs telling otherwise: a rules_js `js_binary`
-takes `env = {"BAZEL_BINDIR": "."}`, as rules_lint's formatter setup has it.
+too, wherever the task was invoked from, and `BAZEL_BINDIR` is `.` unless
+the target's `env` sets it, which a rules_js `js_binary` needs to run outside
+`bazel-out`.
 A finding whose path is relative to another directory is matched to the
 longest file of its batch it ends with. A target that fails to build fails
 the run.
@@ -125,7 +125,8 @@ ruff = namespace(
 
 - `tool` is `engine.binary(name)`: a pinned download resolved through
   `@aspect//tools.axl` (the CLI's built-in pins, overridden by the
-  repository's `.aspect/tools.lock.json`).
+  repository's `.aspect/tools.lock.json`), or `engine.target(label)`, a Bazel
+  target (see "Tools that are Bazel targets").
 - `srcs` selects the files the tool gets, as globs over git-root-relative
   paths.
 - `inputs` lists every other file the tool reads that can change its result:
@@ -151,9 +152,9 @@ arguments or is not a per-file module.
 ## The result cache
 
 Each linter or formatter has a **tool key**: a hash of the engine version,
-the module name and version, the tool's pinned digest, the host OS and
-architecture, the argument template, and the git object ids of every file
-matching `inputs`. A change to any of them starts a fresh set of results.
+the module name and version, the tool's pinned digest (for a target, its
+identity), the host OS and architecture, the argument template, and the git
+object ids of every file matching `inputs`. A change to any of them starts a fresh set of results.
 
 Under a tool key, a result is stored per `(path, oid)`, where `oid` is the git
 object id of the file's current content (`lib/git_files.axl`). Clean tracked

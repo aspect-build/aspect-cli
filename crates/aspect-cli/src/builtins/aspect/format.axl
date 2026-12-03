@@ -377,7 +377,7 @@ def _run_native_formatters(ctx, ph, native, scope, include_patterns, exclude_pat
             scope = [p for p in scope if not match_any(exclude_patterns, p)]
 
     # Tools that are Bazel targets build first, those with files to format.
-    built, tool_errors = targets.prepare(ctx, git_root, [f for f in native if select(scope, f.srcs)])
+    built, tool_errors = targets.prepare(ctx, git_root, [f for f in native if select(scope, f.srcs)], identify = ctx.args.result_cache != "off")
     if tool_errors:
         for label, why in tool_errors.items():
             error(ctx.std, "The formatter tool %s can't run: %s" % (label, why))
@@ -821,7 +821,7 @@ format = task(
         "formatters": args.custom(
             list[engine.Formatter],
             default = [],
-            description = "Formatters to run directly, as `engine.formatter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"format\"].args.formatters = [ruff.formatter, shfmt.formatter]`. Each runs as a pinned standalone binary on the files in scope, with no Bazel build, and a file whose current content it already formatted is skipped. With formatters set, `--formatter-target` runs too only when it is set on the command line, in config.axl or by a task alias. See docs/lint-format-engine.md.",
+            description = "Formatters to run directly, as `engine.formatter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"format\"].args.formatters = [ruff.formatter, shfmt.formatter]`. Each runs its tool, a pinned standalone binary or a Bazel target built first, on the files in scope, and a file whose current content it already formatted is skipped. With formatters set, `--formatter-target` runs too only when it is set on the command line, in config.axl or by a task alias. See docs/lint-format-engine.md.",
         ),
         "result_cache": args.string(
             default = "on",

@@ -12,7 +12,8 @@ def config(ctx):
 ```
 
 PMD 7 runs `pmd check` with SARIF output and without its incremental-analysis
-cache. `rulesets` are paths from the repository root, or PMD's built-in
+cache. Files are positional arguments, since `--dir` splits its values at
+commas. `rulesets` are paths from the repository root, or PMD's built-in
 `category/...` names; the files among them are inputs. A file PMD can't parse
 is reported as a `ProcessingError` finding on that file (PMD exits 5 then).
 Rules that resolve types across files need the auxiliary classpath, which
@@ -60,7 +61,7 @@ def _linter(target: str, rulesets: list[str], srcs: list[str] = SRCS) -> engine.
             "--no-cache",
             "--format=sarif",
             "--rulesets=" + ",".join(rulesets),
-            "--dir",
+            "--",
         ] + files,
         parse = parse,
         exit_codes = {0: "clean", 4: "findings", 5: "findings"},

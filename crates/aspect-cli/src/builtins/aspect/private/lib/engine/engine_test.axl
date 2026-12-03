@@ -206,7 +206,7 @@ def _test_pmd_parse(_ctx):
     ])
     lint = pmd.linter("//tools:pmd", rulesets = ["tools/pmd.xml", "category/java/errorprone.xml"])
     _eq("ruleset files are inputs", lint.inputs, ["tools/pmd.xml"])
-    _eq("argv", lint.check(["/r/A.java"]), ["check", "--no-progress", "--no-cache", "--format=sarif", "--rulesets=tools/pmd.xml,category/java/errorprone.xml", "--dir", "/r/A.java"])
+    _eq("argv", lint.check(["/r/A.java"]), ["check", "--no-progress", "--no-cache", "--format=sarif", "--rulesets=tools/pmd.xml,category/java/errorprone.xml", "--", "/r/A.java"])
 
 def _test_place(_ctx):
     group = ["src/a.rb", "lib/a.rb", "b.rb"]
@@ -283,6 +283,22 @@ def _test_identity(ctx):
         fail("identity: an inherited variable changed, the identity didn't")
     _eq("missing file", ident(base + ["_main/gone %s/gone" % bin]), None)
 
+def _test_run_env(ctx):
+    def bindir(own = [], inherited = []):
+        r = struct(env = own, inherited_env = inherited)
+        env = targets.run_env(ctx, "/repo", r)
+        _eq("working directory", (env["BUILD_WORKING_DIRECTORY"], env["ASPECT_WORKING_DIRECTORY"]), ("/repo", "/repo"))
+        return env.get("BAZEL_BINDIR")
+
+    _eq("default", bindir(), ".")
+    _eq("the target's own", bindir(own = [("BAZEL_BINDIR", "bazel-out/x/bin")]), None)
+    ctx.std.env.remove_var("BAZEL_BINDIR")
+    _eq("inherited, unset", bindir(inherited = ["BAZEL_BINDIR"]), ".")
+    ctx.std.env.set_var("BAZEL_BINDIR", "out")
+    _eq("inherited, set", bindir(inherited = ["BAZEL_BINDIR"]), None)
+    _eq("set, not inherited", bindir(), ".")
+    ctx.std.env.remove_var("BAZEL_BINDIR")
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -308,6 +324,7 @@ _UNIT_TESTS = [
     _test_target_tools,
     _test_parse_manifest,
     _test_identity,
+    _test_run_env,
 ]
 
 def _test_impl(ctx):
