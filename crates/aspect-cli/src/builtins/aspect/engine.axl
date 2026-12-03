@@ -6,7 +6,7 @@ A module describes one tool with `engine.linter(...)` or
 standalone binary pinned in the tools lockfiles, or `engine.target(label)`, a
 Bazel target built the way `bazel run` builds it. The engine owns everything
 else: listing files, batching, running processes in parallel and caching
-results per file.
+results per file, or per project for a project-scoped linter.
 See docs/lint-format-engine.md for the contract a module makes.
 """
 
@@ -36,6 +36,10 @@ Linter = record(
     exit_codes = dict[int, str],
     version = str,
     batch_size = int,
+    # FILE or PROJECT.
+    scope = field(str, default = "file"),
+    # Bazel targets built before the linter runs (generated sources it reads).
+    build = field(list[str], default = []),
 )
 
 Formatter = record(
@@ -54,6 +58,12 @@ Formatter = record(
 DEFAULT_BATCH_SIZE = 64
 
 _OUTCOMES = ("clean", "findings")
+
+# A linter's `scope`: FILE runs on batches and caches each file's findings;
+# PROJECT runs once over every file its `srcs` match in the repository, for
+# tools whose findings on a file depend on other files (type checkers).
+FILE = "file"
+PROJECT = "project"
 
 def _binary(name: str) -> Binary:
     """A tool pinned in the tools lockfiles, downloaded on first use."""
@@ -86,8 +96,11 @@ def _linter(
         inputs: list[str] = [],
         exit_codes: dict[int, str] = {0: "clean", 1: "findings"},
         version: str = "1",
-        batch_size: int = DEFAULT_BATCH_SIZE) -> Linter:
-    """A linter the engine runs on batches of files.
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        scope: str = FILE,
+        build: list[str] = []) -> Linter:
+    """A linter the engine runs on batches of files, or with
+    `scope = engine.PROJECT` on all of them at once.
 
     `check(files)` returns the tool's arguments for one batch. `parse` is
     `SARIF` when the tool prints SARIF on stdout, or a function
@@ -95,8 +108,18 @@ def _linter(
     `sarif_diagnostics` shape. `exit_codes` maps each exit code that means the
     tool ran to `"clean"` or `"findings"`; any other code is a tool failure.
     Bump `version` when a change to the module changes its results.
+
+    `scope = engine.PROJECT` runs the tool once over every file `srcs`
+    matches in the repository, whatever the change set, and caches that
+    run's findings as one result, keyed by every one of those files and
+    `inputs`. It is for tools whose findings on one file depend on others.
+    `build` names Bazel targets to build before the linter runs, such as
+    code generators whose outputs it reads; list their sources in `inputs`
+    so the cache sees a change to them.
     """
     _check_exit_codes(name, exit_codes)
+    if scope not in (FILE, PROJECT):
+        fail("%s: scope must be engine.FILE or engine.PROJECT, got %r" % (name, scope))
     if type(parse) == "string" and parse != SARIF:
         fail("%s: parse must be engine.SARIF or a function, got %r" % (name, parse))
     return Linter(
@@ -109,6 +132,8 @@ def _linter(
         exit_codes = exit_codes,
         version = version,
         batch_size = batch_size,
+        scope = scope,
+        build = build,
     )
 
 def _formatter(
@@ -140,8 +165,10 @@ def _formatter(
 
 engine = namespace(
     Binary = Binary,
+    FILE = FILE,
     Formatter = Formatter,
     Linter = Linter,
+    PROJECT = PROJECT,
     SARIF = SARIF,
     Target = Target,
     binary = _binary,

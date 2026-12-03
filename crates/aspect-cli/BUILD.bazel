@@ -578,6 +578,27 @@ rust_test(
 )
 
 rust_test(
+    name = "project_linter_test",
+    size = "medium",
+    srcs = ["tests/project_linter.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/project_linter.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "task_exit_test",
     srcs = ["tests/task_exit.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/task_exit.rs",

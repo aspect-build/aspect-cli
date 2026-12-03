@@ -140,8 +140,59 @@ A module promises that a file's result depends only on the file's content,
 its path, the files matching `inputs`, and the tool. That is what lets the
 engine cache by file, split a run's findings by file, and batch files any way
 it likes. A tool with cross-file behaviour (`shellcheck -x` following
-`source`, type checkers, import resolution) either turns it off in its
-arguments or is not a per-file module.
+`source`, import resolution) either turns it off in its arguments or is a
+project-scoped linter.
+
+### Project-scoped linters
+
+A type checker's findings on one file depend on the files it imports, so it
+can't be cached per file. `engine.linter(..., scope = engine.PROJECT)` runs
+the tool once over every file its `srcs` match in the repository, whatever
+the change set, and caches that run's findings as one result, keyed by every
+one of those files (path and oid) and the tool key. Any change to a matched
+file runs it again; an unchanged tree is a hit. Each tree's result is
+logged on its own, so a run reads only the one it needs and `aspect gc` ages
+out the rest. Strategies apply as usual: under `hold-the-line`, only findings
+on changed lines are kept, though the tool saw the whole project, and under a
+strategy that keeps every finding, only those under the current directory
+are.
+
+All the files go to one process, and a command line has a length limit. A
+project-scoped module whose `check` would pass more than the engine's
+128,000-character budget fails instead of running, so a module for a large
+repository should leave the file list out and let the tool find the
+project's files, as `ty.axl` does.
+
+`build` names Bazel targets built before any linter runs, such as code
+generators whose outputs the tool reads (`bazel-bin` on a search path). The
+outputs aren't tracked by git, so list the generators' sources in `inputs`.
+A `build` target that fails to build fails the run.
+
+`@aspect//engine/ty.axl` is the built-in project-scoped module:
+
+```python
+load("@aspect//engine/ty.axl", "ty")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [
+        ty.linter(
+            python = ".venv",
+            extra_search_paths = ["bazel-bin"],
+            build = ["//proto:py_proto"],
+            inputs = ty.INPUTS + ["**/*.proto"],
+        ),
+    ]
+```
+
+ty is given no paths: it checks the project as its own configuration
+(`[tool.ty.src]`, `ty.toml`) and `.gitignore` describe it, while every file
+`srcs` matches keys the cached result. `python` is the environment ty
+resolves third-party imports from, such as a
+`.venv` that `uv sync` builds from `uv.lock` (ty finds a root `.venv` on its
+own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`, `.pyw` and
+`.ipynb`), and `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
+requirements files, `.python-version`, and the `.gitignore` and `.ignore`
+files that decide what ty checks.
 
 ## The result cache
 

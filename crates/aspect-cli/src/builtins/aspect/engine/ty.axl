@@ -1,0 +1,124 @@
+"""ty (https://docs.astral.sh/ty) as an `aspect lint` linter over the whole
+Python project.
+
+```python
+load("@aspect//engine/ty.axl", "ty")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [
+        ty.linter(
+            python = ".venv",
+            extra_search_paths = ["bazel-bin"],
+            build = ["//proto:py_proto"],
+            inputs = ty.INPUTS + ["**/*.proto"],
+        ),
+    ]
+```
+
+A type checker's findings on one file depend on the files it imports, so ty
+runs once over the whole project (`engine.PROJECT`), with
+`--output-format=gitlab`, and its findings are cached as one result keyed by
+every file `srcs` matches and `inputs`. ty is given no paths: it checks the
+project as its own configuration (`[tool.ty.src]` in `pyproject.toml`, or
+`ty.toml`) and `.gitignore` describe it, which keeps the command line short
+in a large repository. Strategies still apply: under `hold-the-line`, only
+findings on changed lines are kept.
+
+- `python` is the Python environment or interpreter ty resolves third-party
+  imports from (`--python`), such as a `.venv` that `uv sync` builds from
+  `uv.lock`. ty finds `.venv` at the repository root on its own.
+- `extra_search_paths` are more import roots (`--extra-search-path`), such as
+  `bazel-bin` for generated modules.
+- `build` names Bazel targets to build first, such as `py_proto_library`
+  targets whose outputs the search paths hold.
+
+The environment and the generated files aren't tracked by git, so the
+result cache sees them through `inputs`: `uv.lock` and the other dependency
+files by default; add the sources of generated code (`**/*.proto`).
+`INPUTS` also holds ty's configuration and the `.gitignore` and `.ignore`
+files, which decide what ty checks.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+# Every file ty checks: Python sources, stubs and notebooks.
+SRCS = ["**/*.py", "**/*.pyi", "**/*.pyw", "**/*.ipynb"]
+
+INPUTS = [
+    "**/pyproject.toml",
+    "**/ty.toml",
+    "**/uv.lock",
+    "**/requirements*.txt",
+    "**/requirements*.in",
+    "**/.python-version",
+    # ty skips the files these ignore, tracked ones too.
+    "**/.gitignore",
+    "**/.ignore",
+]
+
+# GitLab Code Quality severities, as ty uses them.
+_SEVERITY = {
+    "blocker": "error",
+    "critical": "error",
+    "major": "error",
+    "minor": "warning",
+    "info": "info",
+}
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from ty's `gitlab` output."""
+    out = []
+    for d in json.try_decode(stdout or "[]", []) or []:
+        loc = d.get("location") or {}
+        pos = loc.get("positions") or {}
+        begin = (pos.get("begin") or {}).get("line") or 0
+        rule = d.get("check_name", "")
+        message = d.get("description", "")
+        if rule and message.startswith(rule + ": "):
+            message = message[len(rule) + 2:]
+        out.append({
+            "tool": "ty",
+            "file": loc.get("path", ""),
+            "line": begin,
+            "end_line": (pos.get("end") or {}).get("line") or begin,
+            "rule_id": rule,
+            "severity": _SEVERITY.get(d.get("severity", ""), "warning"),
+            "message": message,
+            "has_fix": False,
+            "related_files": [],
+        })
+    return out
+
+def _args(python: str, extra_search_paths: list[str]) -> list[str]:
+    args = ["check", "--output-format=gitlab", "--no-progress"]
+    if python:
+        args += ["--python", python]
+    for p in extra_search_paths:
+        args += ["--extra-search-path", p]
+    return args
+
+def _linter(
+        python: str = "",
+        extra_search_paths: list[str] = [],
+        build: list[str] = [],
+        srcs: list[str] = SRCS,
+        inputs: list[str] = INPUTS) -> engine.Linter:
+    """ty over the project, from the pinned `ty` binary; `srcs` are the
+    files whose change runs it again."""
+    return engine.linter(
+        name = "ty",
+        tool = engine.binary("ty"),
+        srcs = srcs,
+        inputs = inputs,
+        check = lambda _files: _args(python, extra_search_paths),
+        parse = parse,
+        exit_codes = {0: "clean", 1: "findings"},
+        scope = engine.PROJECT,
+        build = build,
+    )
+
+ty = namespace(
+    INPUTS = INPUTS,
+    SRCS = SRCS,
+    linter = _linter,
+)
