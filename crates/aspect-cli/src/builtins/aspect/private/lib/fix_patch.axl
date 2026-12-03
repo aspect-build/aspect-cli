@@ -604,9 +604,10 @@ def apply_fix_patch(
         program: str = "patch",
         say: typing.Callable[[str, str], None] | None = None,
         mkdtemp: typing.Callable[[], str] | None = None) -> str | None:
-    """Apply the fix patch at `patch` to the workspace `cwd` (the task's
-    directory unless given), as the module docstring says. Returns the
-    directory its rejected hunks are kept in, or None.
+    """Apply the fix patch at `patch` to the workspace `cwd` (the Bazel
+    workspace, `bazel_root_dir`, unless given), as the module docstring
+    says. A header names its file relative to it, as rules_lint writes
+    them. Returns the directory its rejected hunks are kept in, or None.
 
     - A relative `patch` (a lint output path) is taken in `cwd`.
     - `seen` lists the bytes of the patches applied already in this run: an
@@ -640,7 +641,7 @@ def apply_fix_patch(
       prints each WARNING and INFO line (`warn` and `info` unless given),
       and `mkdtemp` makes the copies' directory (`fs.mkdtemp` unless
       given)."""
-    cwd = cwd or ctx.std.env.current_dir()
+    cwd = cwd or ctx.std.env.bazel_root_dir()
     fs = ctx.std.fs
     if not patch.startswith("/"):
         patch = cwd + "/" + patch
