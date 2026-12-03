@@ -246,7 +246,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         ),
         kind = _KIND,
         data = data,
-        phase = phases.Phase(name = "archive", description = "Upload warming archive", emoji = "📦"),
+        phase = phases.Phase(name = "archive", description = "Upload warming archive", emoji = "📦", expanded = True),
     )
 
     archiver = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER") or _DEFAULT_WARMING_ARCHIVER

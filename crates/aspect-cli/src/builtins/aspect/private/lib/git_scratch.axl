@@ -20,15 +20,26 @@ GIT_TEST_ENV = {
 
 # Local config that rewrites porcelain `git diff` output; `lib/git_diff.axl`
 # documents what each key does. `true` as the external tool / textconv
-# command emits nothing, so an unguarded diff comes back empty.
+# command emits nothing, so an unguarded diff comes back empty, and a
+# one-byte `core.bigFileThreshold` makes every file binary.
 OUTPUT_REWRITING_DIFF_CONFIG = [
     ("diff.external", "true"),
     ("color.diff", "always"),
     ("color.ui", "always"),
     ("diff.noprefix", "true"),
     ("diff.mnemonicPrefix", "true"),
+    ("diff.srcPrefix", "x/"),
+    ("diff.dstPrefix", "y/"),
     ("diff.relative", "true"),
+    ("diff.context", "0"),
+    ("diff.interHunkContext", "5"),
     ("diff.scratch.textconv", "true"),
+    ("diff.algorithm", "histogram"),
+    ("diff.scratch.algorithm", "histogram"),
+    ("diff.indentHeuristic", "false"),
+    ("diff.submodule", "diff"),
+    ("diff.autoRefreshIndex", "false"),
+    ("core.bigFileThreshold", "1"),
 ]
 
 def git_run(ctx, cwd, args):

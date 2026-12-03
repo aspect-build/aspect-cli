@@ -5,13 +5,18 @@
 //! runs as any other: piped and copied, with no marker lines. A stdout
 //! nobody reads stalls neither stderr nor a screen taken meanwhile, and a
 //! screen's dump of the task's output is never spliced with a child's.
+//! What the CLI writes to stdout is never linked, while `print()` on
+//! stderr is, and a screen's dump links again only what `print()` linked.
 
 mod common;
+#[cfg(unix)]
+mod pty;
 
 use common::{aspect_cli, base_env};
 use std::process::{Command, Output, Stdio};
 
 const TASKS: &str = r#"
+load("@aspect//helpers.axl", "unlinked")
 load("@std//time.axl", "sleep")
 
 def _partial(ctx):
@@ -443,6 +448,35 @@ def _releasestall(ctx):
 takestall = task(implementation = _takestall, summary = "A screen taken while stdout takes nothing.")
 releasestall = task(implementation = _releasestall, summary = "A dump while a forwarder is stalled on stdout.")
 interactive = task(implementation = _interactive, summary = "An interactive child.")
+
+def _stdoutlinks(ctx):
+    ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
+    print("PRINT-LINE .aspect/tasks.axl")
+    return 0
+
+stdoutlinks = task(implementation = _stdoutlinks, summary = "A path written to stdout, then printed.")
+
+def _dumpunlinked(ctx):
+    screen = ctx.std.term.take()
+    screen.write("FRAME")
+    print("PRINT-LINE .aspect/tasks.axl")
+    print("UNLINKED-LINE " + unlinked(".aspect/tasks.axl"))
+    ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
+    ctx.std.io.stderr.write("STDERR-LINE .aspect/tasks.axl\n")
+    ctx.std.process.command("sh").args(["-c", "echo CHILD-LINE .aspect/tasks.axl >&2"]).spawn().wait()
+    ctx.std.process.command("sh").args(["-c", "printf 'caf\\303'; sleep .3; printf '\\251 \\033[3'; sleep .3; printf '1mred\\033[0m SPLIT-LINE .aspect/tasks.axl\\n'"]).stdout("inherit").spawn().wait()
+    screen.release(replay_stderr = False, dump_lines = 50)
+    return 0
+
+dumpunlinked = task(implementation = _dumpunlinked, summary = "Paths printed, unlinked, and written under a screen, then dumped.")
+
+def _writeunlinked(ctx):
+    ctx.std.io.stdout.write("OUT " + unlinked("a.txt") + "\n")
+    ctx.std.io.stderr.write("ERR " + unlinked("a.txt") + "\n")
+    print("PRINT " + unlinked("a.txt"))
+    return 0
+
+writeunlinked = task(implementation = _writeunlinked, summary = "Unlinked text written to each stream.")
 "#;
 
 /// Run `aspect <task>` in a scratch workspace with stdin and stdout not a
@@ -465,14 +499,10 @@ fn run(task: &str) -> (Output, String) {
         .stdin(Stdio::null())
         .output()
         .unwrap_or_else(|e| panic!("running `aspect {task}`: {e}"));
-    let log = std::fs::read_dir(&history)
-        .ok()
-        .and_then(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path().join("output.log"))
-                .find(|p| p.exists())
-        })
+    let log = common::history_entries(&history)
+        .into_iter()
+        .map(|e| e.join("output.log"))
+        .find(|p| p.exists())
         .map(|p| std::fs::read_to_string(p).expect("output.log"))
         .unwrap_or_default();
     (output, log)
@@ -620,7 +650,7 @@ fn on_a_pty_with(
     tempfile::TempDir,
 ) {
     use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
     let dir = tempfile::tempdir().expect("temp dir");
@@ -629,20 +659,7 @@ fn on_a_pty_with(
     std::fs::create_dir(&aspect).expect(".aspect");
     std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
 
-    let (mut master, mut slave) = (0, 0);
-    // SAFETY: openpty fills the two descriptors it returns.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty");
-    // SAFETY: both are ours from openpty.
-    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let (master, slave) = pty::openpty_cloexec();
     let tty = slave.as_raw_fd();
     let size = libc::winsize {
         ws_row: 40,
@@ -696,31 +713,57 @@ fn on_a_pty_with(
     let start = std::time::Instant::now();
     let (send, chunks) = std::sync::mpsc::channel();
     let mut screen = std::fs::File::from(master);
-    MASTERS
-        .lock()
-        .unwrap()
-        .insert(child.id(), screen.try_clone().expect("dup master"));
+    let pid = child.id();
+    let seq = MASTER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let kept = screen.try_clone().expect("dup master");
+    MASTERS.lock().unwrap().insert(pid, (seq, kept));
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = screen.read(&mut buf) {
             let _ = send.send((start.elapsed(), buf[..n].to_vec()));
         }
+        // End of file: the CLI and everything under it have closed the
+        // slave, so nothing is left to type into. Drop the master kept for
+        // `pty_master` (this one's, not a later CLI's that reused the pid),
+        // so the pty is freed with the test rather than with the binary.
+        let mut masters = MASTERS.lock().unwrap();
+        if masters.get(&pid).is_some_and(|(s, _)| *s == seq) {
+            masters.remove(&pid);
+        }
     });
     (child, chunks, dir)
 }
 
-/// The pty masters [`on_a_pty`] made, by the CLI's pid.
+/// The pty masters [`on_a_pty`] made, by the CLI's pid, each with the
+/// [`MASTER_SEQ`] it was made at, until its reader reaches end of file. A
+/// macOS host has 511 ptys, and every test binary running at once holds its
+/// own.
 #[cfg(unix)]
-static MASTERS: std::sync::Mutex<std::collections::BTreeMap<u32, std::fs::File>> =
+static MASTERS: std::sync::Mutex<std::collections::BTreeMap<u32, (u64, std::fs::File)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Tells one [`MASTERS`] entry from another of a reused pid.
+#[cfg(unix)]
+static MASTER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The master of the pty `child` (from [`on_a_pty`]) runs on, to type into
-/// or resize.
+/// or resize while it runs. Fails once the CLI and everything under it have
+/// closed the pty, as there is nothing left to type to.
 #[cfg(unix)]
 fn pty_master(child: &std::process::Child) -> std::fs::File {
-    MASTERS.lock().unwrap()[&child.id()]
-        .try_clone()
-        .expect("dup master")
+    // Cloned under the lock and checked after it is released, so a failing
+    // test does not poison `MASTERS` for every later one.
+    let master = MASTERS
+        .lock()
+        .unwrap()
+        .get(&child.id())
+        .map(|(_, master)| master.try_clone());
+    master.map(|m| m.expect("dup master")).unwrap_or_else(|| {
+        panic!(
+            "the CLI (pid {}) has already closed its terminal",
+            child.id()
+        )
+    })
 }
 
 /// Wait at most `secs` for `child`; on a timeout, fail with what it and its
@@ -761,6 +804,28 @@ fn wait_bounded(
     }
 }
 
+/// What is left of the terminal's output once the CLI on it has exited and
+/// nothing else holds the pty: every chunk up to the reader's end of file,
+/// at which [`on_a_pty`]'s reader thread ends and `chunks` disconnects. A
+/// loaded host can leave that thread unscheduled for long after the exit,
+/// so no fixed wait is enough; fails after 60s.
+#[cfg(unix)]
+fn rest_of_output(chunks: &std::sync::mpsc::Receiver<(std::time::Duration, Vec<u8>)>) -> Vec<u8> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut rest = Vec::new();
+    loop {
+        match chunks.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok((_, bytes)) => rest.extend(bytes),
+            Err(RecvTimeoutError::Disconnected) => return rest,
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "the terminal's output did not end within 60s of the exit:\n{}",
+                String::from_utf8_lossy(&rest)
+            ),
+        }
+    }
+}
+
 /// A FIFO in `dir`: its read end (not read until the caller does) and its
 /// write end, for a CLI's stdout nobody reads yet.
 #[cfg(unix)]
@@ -789,14 +854,10 @@ fn unread_fifo(dir: &std::path::Path) -> (std::fs::File, std::fs::File) {
 /// The task's `output.log` under a scratch workspace's history.
 #[cfg(unix)]
 fn output_log(dir: &std::path::Path) -> String {
-    std::fs::read_dir(dir.join("history"))
-        .ok()
-        .and_then(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path().join("output.log"))
-                .find(|p| p.exists())
-        })
+    common::history_entries(&dir.join("history"))
+        .into_iter()
+        .map(|e| e.join("output.log"))
+        .find(|p| p.exists())
         .map(|p| String::from_utf8_lossy(&std::fs::read(p).expect("output.log")).into_owned())
         .unwrap_or_default()
 }
@@ -927,15 +988,10 @@ fn a_stdout_nobody_reads_stalls_no_take_nor_stderr() {
 #[cfg(unix)]
 #[test]
 fn a_dump_is_never_spliced_with_a_childs_stderr() {
-    use std::time::Duration;
     for stdout in [None, Some(Stdio::null())] {
         let (mut child, chunks, _dir) = on_a_pty("dumpsplice", stdout);
         let status = wait_bounded(&mut child, 60, &chunks);
-        std::thread::sleep(Duration::from_millis(300));
-        let mut text = String::new();
-        for (_, bytes) in chunks.try_iter() {
-            text.push_str(&String::from_utf8_lossy(&bytes));
-        }
+        let text = String::from_utf8_lossy(&rest_of_output(&chunks)).into_owned();
         assert!(status.success(), "{status:?}");
         let torn = torn_lines(&text);
         assert!(
@@ -1072,10 +1128,7 @@ fn a_ctrl_z_dump_is_never_spliced_with_the_clis_lines() {
         std::thread::sleep(Duration::from_millis(300));
     }
     let status = wait_bounded(&mut child, 60, &chunks);
-    std::thread::sleep(Duration::from_millis(300));
-    for (_, bytes) in chunks.try_iter() {
-        text.push_str(&String::from_utf8_lossy(&bytes));
-    }
+    text.push_str(&String::from_utf8_lossy(&rest_of_output(&chunks)));
     assert!(status.success(), "{status:?}");
     let torn = torn_lines(&text);
     assert!(
@@ -1632,10 +1685,9 @@ fn a_screen_held_for_its_reader_is_not_in_the_recorded_duration() {
     let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, bytes)| bytes).collect();
     let text = plain(&String::from_utf8_lossy(&raw));
     assert!(status.success(), "{status:?}: {text:?}");
-    let record: serde_json::Value = std::fs::read_dir(dir.path().join("history"))
-        .expect("the history")
-        .flatten()
-        .find_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+    let record: serde_json::Value = common::history_entries(&dir.path().join("history"))
+        .into_iter()
+        .find_map(|e| std::fs::read_to_string(e.join("task.json")).ok())
         .map(|t| serde_json::from_str(&t).expect("task.json"))
         .expect("a task.json");
     let took = record["duration_ms"].as_u64().expect("duration_ms");
@@ -1660,10 +1712,9 @@ fn a_screen_polling_keys_while_it_works_keeps_its_time() {
     let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, bytes)| bytes).collect();
     let text = plain(&String::from_utf8_lossy(&raw));
     assert!(status.success(), "{status:?}: {text:?}");
-    let record: serde_json::Value = std::fs::read_dir(dir.path().join("history"))
-        .expect("the history")
-        .flatten()
-        .find_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
+    let record: serde_json::Value = common::history_entries(&dir.path().join("history"))
+        .into_iter()
+        .find_map(|e| std::fs::read_to_string(e.join("task.json")).ok())
         .map(|t| serde_json::from_str(&t).expect("task.json"))
         .expect("a task.json");
     let took = record["duration_ms"].as_u64().expect("duration_ms");
@@ -2125,4 +2176,143 @@ fn a_dump_never_erases_a_childs_unended_line() {
         written.contains("CLIHEAD-") && written.contains("-CLITAIL"),
         "{written:?}"
     );
+}
+
+/// `ctx.std.io.stdout.write` never links a path nor writes a URL beside
+/// it, on the terminal stderr is on (Terminal.app's, which writes the URL
+/// out) or in a file, while `print()` of the same path on stderr does both.
+#[cfg(unix)]
+#[test]
+fn stdout_is_never_linked_where_print_is() {
+    let env = [
+        ("TERM", "xterm-256color"),
+        ("TERM_PROGRAM", "Apple_Terminal"),
+        ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+    ];
+    let (mut child, chunks, _dir) = on_a_pty_with("stdoutlinks", None, &env);
+    let status = wait_bounded(&mut child, 60, &chunks);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "{status:?}: {text:?}");
+    let line = |tag: &str| {
+        text.split('\n')
+            .find(|l| l.contains(tag))
+            .unwrap_or_else(|| panic!("no {tag}: {text:?}"))
+            .trim_end_matches('\r')
+            .to_string()
+    };
+    let printed = line("PRINT-LINE");
+    assert!(
+        printed.contains("\x1b]8;;vscode://file/") && printed.contains("<"),
+        "print() links the path, its URL beside it: {printed:?}"
+    );
+    assert_eq!(line("STDOUT-LINE"), "STDOUT-LINE .aspect/tasks.axl");
+
+    let files = tempfile::tempdir().expect("temp dir");
+    let out = files.path().join("stdout.txt");
+    let stdout = std::fs::File::create(&out).expect("stdout file");
+    let (mut child, chunks, _dir) = on_a_pty_with("stdoutlinks", Some(Stdio::from(stdout)), &env);
+    let status = wait_bounded(&mut child, 60, &chunks);
+    assert!(status.success(), "{status:?}");
+    assert_eq!(
+        std::fs::read_to_string(&out).expect("stdout file"),
+        "STDOUT-LINE .aspect/tasks.axl\n"
+    );
+}
+
+/// A screen's dump leaves each line as linked as it was written: a path
+/// `print()`ed is linked again (its URL beside it on Terminal.app), as is
+/// a child's stderr, console output the dump links itself; one in
+/// `unlinked`, and what was written to stdout or with `ctx.std.io.stderr`,
+/// are not, a child's stdout written in parts that split a character and a
+/// colour included, which reads back whole. Neither of the task's files
+/// keeps a marker, so no reader of them shows one. The capture usually
+/// reads the child's parts apart, but nothing makes it; the split itself
+/// is pinned by `out`'s unit tests, which copy each part on its own.
+#[cfg(unix)]
+#[test]
+fn a_dump_links_print_and_console_output_only() {
+    for apple in [false, true] {
+        let mut env = vec![
+            ("TERM", "xterm-256color"),
+            ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+        ];
+        if apple {
+            env.push(("TERM_PROGRAM", "Apple_Terminal"));
+        }
+        let (mut child, chunks, dir) = on_a_pty_with("dumpunlinked", None, &env);
+        let status = wait_bounded(&mut child, 60, &chunks);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(status.success(), "{status:?}: {text:?}");
+        let dumped = &text[text.rfind("\x1b[?1049l").expect("the screen left")..];
+        let line = |tag: &str| {
+            dumped
+                .split('\n')
+                .find(|l| l.contains(tag))
+                .unwrap_or_else(|| panic!("apple={apple}: no {tag} dumped: {dumped:?}"))
+                .to_string()
+        };
+        // Its URL already written beside it where the copy was made, the
+        // dump leaves a printed line as it is on Terminal.app; the child's
+        // line, linked by none before, is linked by the dump on both.
+        for tag in ["PRINT-LINE", "CHILD-LINE"] {
+            let l = line(tag);
+            let linked = if apple {
+                l.contains("<")
+            } else {
+                l.contains("\x1b]8;;vscode://file/")
+            };
+            assert!(
+                linked && l.contains("vscode://file/"),
+                "apple={apple}: {tag} linked: {l:?}"
+            );
+        }
+        for tag in ["UNLINKED-LINE", "STDOUT-LINE", "STDERR-LINE"] {
+            let l = line(tag);
+            assert!(
+                !l.contains("vscode://") && !l.contains('\x1b'),
+                "apple={apple}: {tag} unlinked, unmarked: {l:?}"
+            );
+        }
+        let split = line("SPLIT-LINE");
+        assert!(
+            split.contains("caf\u{e9} \x1b[31mred\x1b[0m SPLIT-LINE .aspect/tasks.axl")
+                && !split.contains("vscode://"),
+            "apple={apple}: whole and unlinked: {split:?}"
+        );
+        let mut read = 0;
+        for entry in common::history_entries(&dir.path().join("history")) {
+            for name in ["output.log", "output.ansi"] {
+                if let Ok(kept) = std::fs::read(entry.join(name)) {
+                    let kept = String::from_utf8_lossy(&kept);
+                    assert!(!kept.contains("aspect:"), "a marker kept in {name}");
+                    assert!(
+                        kept.contains("SPLIT-LINE") == kept.contains("caf\u{e9} "),
+                        "the split write whole in {name}: {kept:?}"
+                    );
+                    read += 1;
+                }
+            }
+        }
+        assert!(read >= 2, "apple={apple}: the task's files read: {read}");
+    }
+}
+
+/// `unlinked` text written to stdout or stderr goes without its markers,
+/// as `print()`'s does.
+#[test]
+fn unlinked_text_is_written_without_its_markers() {
+    let (output, log) = run("writeunlinked");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "OUT a.txt\n");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("ERR a.txt\n") && err.contains("PRINT a.txt\n"),
+        "{err:?}"
+    );
+    assert!(!err.contains('\x1b'), "{err:?}");
+    assert!(!log.contains('\x1b'), "{log:?}");
 }

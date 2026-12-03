@@ -1,3 +1,4 @@
+use crate::engine::temp_console;
 use crate::errln;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -109,26 +110,27 @@ fn subscriber<T: Send + Clone>(
 /// Parent stdio handles (`Writable::Stdout`/`Stderr`/`ChildStdin`) get their
 /// underlying fd duplicated so cross-wiring (e.g. `stdout = ctx.std.io.stderr`)
 /// works and the original handle stays usable from Starlark. `Writable::File`
-/// is `try_clone`d for the same reason.
+/// is `try_clone`d for the same reason. A duplicated stdout or stderr is
+/// noted as an untracked writer (`axl_types::terminal::note_untracked_writer`):
+/// the child writes to the CLI's own stream unseen.
 pub fn writable_to_stdio(w: &Writable) -> io::Result<Stdio> {
     let closed = || io::Error::other("writable stream is closed");
     match w {
         Writable::Stdout(arc, _) => {
             let guard = arc.lock().unwrap();
-            let borrowed = guard.borrow();
-            let s = borrowed.as_ref().ok_or_else(closed)?;
+            let s = guard.as_ref().ok_or_else(closed)?;
+            axl_types::terminal::note_untracked_writer(1);
             dup_fd(s)
         }
         Writable::Stderr(arc, _) => {
             let guard = arc.lock().unwrap();
-            let borrowed = guard.borrow();
-            let s = borrowed.as_ref().ok_or_else(closed)?;
+            let s = guard.as_ref().ok_or_else(closed)?;
+            axl_types::terminal::note_untracked_writer(2);
             dup_fd(s)
         }
         Writable::ChildStdin(arc) => {
             let guard = arc.lock().unwrap();
-            let borrowed = guard.borrow();
-            let s = borrowed.as_ref().ok_or_else(closed)?;
+            let s = guard.as_ref().ok_or_else(closed)?;
             dup_fd(s)
         }
         Writable::File(arc) => {
@@ -861,6 +863,9 @@ struct Console {
     observations: Arc<Observations>,
     events: Option<std::sync::mpsc::Receiver<HeldLine>>,
     log: Option<std::path::PathBuf>,
+    /// What the console made of its raw log, for deciding whether a temp
+    /// one stays.
+    log_use: Option<bazel::console::LogUse>,
     /// The client's pid once spawned, 0 before. The console's stream ends
     /// when every writer has closed or, for a writer the client left behind,
     /// a quiet window after the client exits, and at most
@@ -946,6 +951,7 @@ impl Console {
         // The copy and the write under one turn of stderr's target.
         pipeline.shape.hold = Some(axl_types::terminal::hold_stderr);
         let log = pipeline.log.as_ref().map(|l| l.path().to_path_buf());
+        let log_use = pipeline.log_use.clone();
         let feed = pipeline.feed.clone();
         let notes = pipeline.notes.clone();
         let forwarder = Forwarder::spawn_reported(
@@ -979,7 +985,7 @@ impl Console {
                         .unwrap_or_else(|| crate::color::stdout_supports_color()),
                     // A stdout of its own is the program's output, not the
                     // console UI: shown as written even when nothing else is.
-                    copy: Some(crate::out::copy_only),
+                    copy: Some(crate::out::copy_unlinked),
                     hold: Some(axl_types::terminal::hold_stdout),
                     gate: Some(gate),
                     ..Default::default()
@@ -1009,6 +1015,7 @@ impl Console {
                 observations: pipeline.observations,
                 events: pipeline.events,
                 log,
+                log_use,
                 client,
                 abandon,
                 gone,
@@ -1085,6 +1092,16 @@ pub struct Build {
     /// Bazel's raw log, when the `output` processor changes what is shown.
     #[allocative(skip)]
     console_log: Option<std::path::PathBuf>,
+
+    /// What the console made of its raw log ([`bazel::console::LogUse`]).
+    #[allocative(skip)]
+    console_log_use: Option<bazel::console::LogUse>,
+
+    /// The temp folder of the raw log of a build in a task that keeps no
+    /// history, which `wait()` decides on and which is removed, if decided
+    /// to go, when the build is dropped.
+    #[allocative(skip)]
+    console_temp: Option<TempConsole>,
 
     /// Tells the console's gate the client is gone once `wait()` reaps it.
     #[allocative(skip)]
@@ -1301,10 +1318,23 @@ pub(crate) fn workspace_of(directory: Option<&str>) -> Option<PathBuf> {
 
 /// A fresh temp folder readable by this user alone, for a file there is no
 /// history folder for: an execution log holds command lines and environment
-/// variables, a raw console what a stage redacted. Left in place, as Bazel may
-/// upload an execution log after the client exits.
+/// variables, a raw console what a stage redacted. An execution log's is left
+/// in place, as Bazel may upload it after the client exits; a raw console's,
+/// in a task that keeps no history, unless its build needs it kept
+/// ([`temp_console`]).
 fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
     crate::engine::std::fs::create_temp_dir(&std::env::temp_dir(), prefix).ok()
+}
+
+/// A temp console folder ([`temp_console::TempLog`]), removed when dropped
+/// if decided to go.
+#[derive(Debug)]
+struct TempConsole(Arc<temp_console::TempLog>);
+
+impl Drop for TempConsole {
+    fn drop(&mut self) {
+        self.0.remove_if_decided();
+    }
 }
 
 /// A fresh path for an execution log there is no history folder for
@@ -1318,15 +1348,18 @@ fn private_temp_path() -> PathBuf {
 }
 
 /// This Bazel invocation's folder in the task invocation's history, created,
-/// or `None` when it cannot be, said once per run: a history that cannot be
-/// written never fails a build. Its logs go to the temp dir instead: the
-/// execution and workspace logs, where Bazel can still upload a recorded one,
-/// and the console's raw log. The profile is left to Bazel.
+/// or `None` when it cannot be, said once per run (or the task keeps none,
+/// quietly: `keep_history = False`): a history that cannot be
+/// written never fails a build. Its logs go to the temp dir instead, and stay
+/// there, as the warning says: the execution and workspace logs, where Bazel
+/// can still upload a recorded one, and the console's raw log. The profile is
+/// left to Bazel. A task that keeps none has its console's raw log removed
+/// at its end unless its build needs it ([`temp_console`]).
 fn history_dir(history: &History) -> Option<PathBuf> {
     history
         .next_bazel_dir()
         .inspect_err(|err| {
-            if history.first_failure() {
+            if !history.keeps_none() && history.first_failure() {
                 crate::diag::warn(&format!(
                     "could not create a history folder under {}: {err}. Builds' \
                      execution, workspace and console logs go to the temp dir instead, and \
@@ -1525,15 +1558,22 @@ impl Build {
         // The console's raw log stays there too, with the files of what its
         // stages folded beside it; without a folder, in a private temp one,
         // and with neither, none: never at a name another user could take.
+        // A task that keeps no history has `wait()` decide whether its temp
+        // folder stays ([`temp_console`]).
+        let mut console_temp = None;
         let console = console.map(|mut config| {
             config.relay_cap = bazel::console::report::relay_cap(&flags, verb);
             if config.keeps_log() {
-                config.log = history_dir
-                    .clone()
-                    .or_else(|| private_temp_dir("aspect-console-"))
-                    .map(|dir| {
-                        bazel::console::log::Place::At(dir.join(bazel::console::log::FILE_NAME))
-                    });
+                let dir = history_dir.clone().or_else(|| {
+                    private_temp_dir(temp_console::PREFIX).inspect(|dir| {
+                        if history.keeps_none() {
+                            console_temp = Some(TempConsole(temp_console::register(dir.clone())));
+                        }
+                    })
+                });
+                config.log = dir.map(|dir| {
+                    bazel::console::log::Place::At(dir.join(bazel::console::log::FILE_NAME))
+                });
             }
             config
         });
@@ -1751,6 +1791,7 @@ impl Build {
             &recorded_targets,
             &recorded_flags,
             history_dir.as_deref(),
+            Some(pid),
         );
 
         // The client pid ends the streams: the server outlives the invocation
@@ -1768,6 +1809,7 @@ impl Build {
             console_links_written,
             console_events,
             console_log,
+            console_log_use,
             console_feed,
             console_notes,
         ) = match console {
@@ -1784,11 +1826,12 @@ impl Build {
                     Some(console.links_written),
                     console.events,
                     console.log,
+                    console.log_use,
                     console.feed,
                     Some(console.notes),
                 )
             }
-            None => (None, None, None, None, None, None, None, None),
+            None => (None, None, None, None, None, None, None, None, None),
         };
         let build_event_stream =
             Unstarted::new(bes_file, pids.gate(), file_sinks, max_message_bytes);
@@ -2011,6 +2054,12 @@ impl Build {
             console_observations,
             console_links_written,
             console_log,
+            console_log_use: console_log_use.inspect(|used| {
+                if let Some(temp) = &console_temp {
+                    temp.0.set_use(used.clone());
+                }
+            }),
+            console_temp,
             console_gone,
             console_events: RefCell::new(console_events),
             hook_error: RefCell::new(None),
@@ -2093,6 +2142,15 @@ impl<'v> values::StarlarkValue<'v> for Build {
                 Some(path) => heap.alloc_str(&path.to_string_lossy()).to_value(),
                 None => Value::new_none(),
             }),
+            // Whether `output_log` stays once the task ends, for naming it:
+            // one in the history does; a temp one (a task that keeps no
+            // history) unless `wait()` found its build passed and its console
+            // hid nothing, named nothing itself and wrote it whole
+            // ([`bazel::console::LogUse::needed`]), which is removed then.
+            // False with no log.
+            "output_log_kept" => Some(Value::new_bool(
+                self.console_log.is_some() && self.console_temp.as_ref().is_none_or(|t| t.0.kept()),
+            )),
             // The client's exit code once `wait()` has it (the `output_end`
             // hooks run after), None before or for a signal.
             "exit_code" => Some(match self.exited.get() {
@@ -2111,6 +2169,7 @@ impl<'v> values::StarlarkValue<'v> for Build {
                 | "output_fatal_line"
                 | "output_idle_ms"
                 | "output_log"
+                | "output_log_kept"
                 | "exit_code"
         )
     }
@@ -2415,6 +2474,11 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
             build.release_frames_screen();
         })?;
         build.exited.set(status.code);
+        if let Some(temp) = &build.console_temp {
+            let used = build.console_log_use.as_ref();
+            temp.0
+                .decide(used.is_some_and(|u| u.needed() || !status.success));
+        }
         if let Some(console) = &console
             && build.console_observations.is_some()
             && !build.console_ended.replace(true)
@@ -2728,7 +2792,7 @@ impl Build {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     //! End-to-end coverage of `ctx.bazel.build` via the `basil` fake-bazel
     //! binary, selected per-test via `--scenario=<name>`.
 
@@ -2772,13 +2836,15 @@ mod tests {
     use axl_proto::tools::protos::ExecLogEntry;
     use prost::Message;
 
-    /// Serializes the tests that drive the execution log through basil.
+    /// Serializes the tests that drive the execution log through basil, and
+    /// those that set `BASIL_ARGV_LOG` (`output.rs`'s too).
     ///
     /// They set `BASIL_SERVER_PID`, which is process-wide, so running two at
     /// once would have one clobber the other's daemon stand-in and the loser
     /// would read a dead pid — which is a passing result for some of these tests
     /// and a failing one for others, i.e. flaky either way.
-    static EXECLOG_BASIL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(in crate::engine::bazel) static EXECLOG_BASIL: std::sync::Mutex<()> =
+        std::sync::Mutex::new(());
 
     /// How long the daemon stand-in lives.
     ///
@@ -4040,6 +4106,54 @@ Test = task(implementation = _impl)
         assert_only_records(history.path(), "nothing recorded");
     }
 
+    /// A task that keeps no history (`keep_history = False`) leaves nothing
+    /// in it, though it runs Bazel: no entry, no build's folder, no prune,
+    /// and `ctx.std.history.entry()` is None.
+    #[cfg(unix)]
+    #[test]
+    fn a_task_that_keeps_no_history_leaves_nothing_in_it() {
+        let history = tempfile::tempdir().unwrap();
+        run_task_with_history(
+            r#"
+def _impl(ctx):
+    if ctx.std.history.entry() != None: return 2
+    build = ctx.bazel.build(flags = ["//..."], stderr = None)
+    return 0 if build.wait().success else 1
+
+Test = task(implementation = _impl, keep_history = False)
+"#,
+            history.path(),
+        );
+        let left: Vec<_> = std::fs::read_dir(history.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A task keeps its entry by default, its record in it, which
+    /// `ctx.std.history.entry()` names while it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_task_keeps_its_entry_by_default() {
+        let history = tempfile::tempdir().unwrap();
+        run_task_with_history(
+            r#"
+def _impl(ctx):
+    entry = ctx.std.history.entry()
+    if entry == None: return 2
+    if not ctx.std.fs.exists(entry + "/task.json"): return 3
+    build = ctx.bazel.build(flags = ["//..."], stderr = None)
+    return 0 if build.wait().success else 1
+
+Test = task(implementation = _impl)
+"#,
+            history.path(),
+        );
+        let entry = only_invocation(history.path());
+        assert!(entry.join("task.json").is_file(), "{}", entry.display());
+    }
+
     /// Bazel refuses a second log format, so a caller's JSON or binary log
     /// leaves nothing recorded beside it.
     #[cfg(unix)]
@@ -4492,22 +4606,29 @@ Test = task(implementation = _impl)
         assert_eq!(exit.expect("run_task"), Some(0));
     }
 
+    /// The entries of the history at `history`, every workspace's, which
+    /// holds nothing else at its root but workspaces' folders and its
+    /// dotfiles.
+    #[cfg(unix)]
+    fn entries_of(history: &std::path::Path) -> Vec<std::path::PathBuf> {
+        for e in std::fs::read_dir(history).unwrap().map(|e| e.unwrap()) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let folder = name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit());
+            assert!(
+                name.starts_with('.') || (folder && e.file_type().unwrap().is_dir()),
+                "{name} at the history's root"
+            );
+        }
+        crate::engine::history::all_entries(history)
+    }
+
     /// Every task invocation entry under `history` holds its record and no
     /// build's files.
     #[cfg(unix)]
     fn assert_only_records(history: &std::path::Path, why: &str) {
-        for entry in std::fs::read_dir(history)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-        {
-            if entry
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with('.')
-            {
-                continue;
-            }
+        let entries = entries_of(history);
+        assert!(!entries.is_empty(), "{why}: no entry");
+        for entry in entries {
             let mut names: Vec<String> = std::fs::read_dir(&entry)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -4526,11 +4647,7 @@ Test = task(implementation = _impl)
     /// dotfiles.
     #[cfg(unix)]
     fn only_invocation(history: &std::path::Path) -> std::path::PathBuf {
-        let entries: Vec<_> = std::fs::read_dir(history)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-            .collect();
+        let entries = entries_of(history);
         assert_eq!(entries.len(), 1, "one task invocation: {entries:?}");
         entries.into_iter().next().unwrap()
     }

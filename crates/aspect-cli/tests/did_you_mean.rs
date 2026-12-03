@@ -122,23 +122,23 @@ fn a_feature_near_miss_is_suggested() {
 fn a_described_task_or_feature_near_miss_is_suggested() {
     assert_fails_with(
         &run("", &["describe", "chekc"]),
-        r#"no task or feature "chekc"; did you mean "check"? Run `aspect describe`"#,
+        r#"no command or feature "chekc"; did you mean "check"? Run `aspect describe`"#,
     );
     assert_fails_with(
         &run("", &["describe", "feature consle"]),
-        r#"no task or feature "feature consle"; did you mean "feature console"? Run `aspect describe`"#,
+        r#"no command or feature "feature consle"; did you mean "feature console"? Run `aspect describe`"#,
     );
     for bare in ["console", "consle"] {
         assert_fails_with(
             &run("", &["describe", bare]),
             &format!(
-                r#"no task or feature "{bare}"; did you mean "feature console"? Run `aspect describe`"#
+                r#"no command or feature "{bare}"; did you mean "feature console"? Run `aspect describe`"#
             ),
         );
     }
     assert_fails_with(
         &run("", &["describe", "nonesuch"]),
-        r#"no task or feature "nonesuch". Run `aspect describe`"#,
+        r#"no command or feature "nonesuch". Run `aspect describe`"#,
     );
 }
 
@@ -151,7 +151,7 @@ fn an_unknown_status_badge_fails_when_the_feature_loads() {
                 &["check"],
             ),
             &format!(
-                r#"{feature} status_badges: "pased" is not a badge; did you mean "passed"? Expected one of aborted, failed, passed, running, warning"#
+                r#"{feature} status_badges: "pased" is not a badge; did you mean "passed"? Expected one of aborted, cancelled, failed, passed, running, warning"#
             ),
         );
     }

@@ -7,7 +7,10 @@
 //! again as each Bazel invocation ends, and once more when the task ends,
 //! each time whole, through a temp file renamed over it, so a reader never
 //! sees half of one. Like everything in the entry it is readable by its user
-//! alone (`0600`).
+//! alone (`0600`). A task that runs Bazel again and again (`--watch`) keeps
+//! only its newest Bazel invocations: one whose folder it removes leaves the
+//! record as it goes, counted in what was dropped ([`DroppedBuilds`]), so
+//! the record stays as small over hours as over minutes.
 //!
 //! The command line is kept as it was typed (`argv`), since running it again
 //! needs it whole; whatever shows it (`ctx.std.history`, `aspect history`)
@@ -28,6 +31,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -92,14 +96,24 @@ pub struct TaskRecord {
     /// The error a task that failed outright ended with.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// Whether the run was cancelled (Ctrl+C, a signal, or AXL) by the time
+    /// its last terminal status update went out, or its body ended if none
+    /// did or a status surface was still open (`TaskInfo::cancelled_reading`),
+    /// whatever its exit code; a later cancel does not count. This is the raw
+    /// reading: `std::history`'s `outcome` reads a run as cancelled only when
+    /// it also exited non-zero.
     #[serde(default)]
     pub cancelled: bool,
     /// Results pages and the like (`ctx.std.history.link`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
-    /// Each Bazel invocation, in order.
+    /// Each Bazel invocation kept, in order (see [`dropped`](Self::dropped)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bazel: Vec<BazelRecord>,
+    /// The Bazel invocations dropped from [`bazel`](Self::bazel), the task
+    /// keeping only its newest ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<DroppedBuilds>,
     /// When a prune removed the entry's other files, RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evicted: Option<String>,
@@ -135,6 +149,11 @@ pub struct Link {
 /// One Bazel invocation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BazelRecord {
+    /// Its place among the task's Bazel invocations, from 1: the `n` of
+    /// `Bazel <n>` wherever one is shown, counting those dropped, so it is
+    /// not its index in the record.
+    #[serde(default)]
+    pub number: u32,
     /// The Bazel command (`build`, `test`).
     pub command: String,
     pub patterns: Vec<String>,
@@ -157,20 +176,138 @@ pub struct BazelRecord {
     /// What its build event stream said, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
+    /// The pid of the Bazel server it ran on, as read before it started (a
+    /// hint: a server replaced in between leaves the old one's), which says
+    /// which later builds' starts bound its upload (see
+    /// `history::trim_builds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_pid: Option<u32>,
+}
+
+/// The most target patterns [`DroppedBuilds::patterns`] keeps.
+const DROPPED_PATTERNS: usize = 20;
+
+/// The Bazel invocations a task dropped from its record, keeping only its
+/// newest ones (see `history::trim_builds`), as one: enough for the run's
+/// counts and the line that stands for them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DroppedBuilds {
+    /// How many.
+    pub builds: u32,
+    /// The lowest of their [`numbers`](BazelRecord::number).
+    pub first: u32,
+    /// The highest of their numbers.
+    pub last: u32,
+    /// When the first of them started, RFC 3339.
+    pub started: String,
+    /// How many ended other than with exit code 0: non-zero, by a signal,
+    /// or never got going.
+    pub failed: u32,
+    /// Their summaries' targets built, added up.
+    pub targets_built: u64,
+    /// Their summaries' targets failed, added up.
+    pub targets_failed: u64,
+    /// Their summaries' tests passed, added up.
+    pub tests_passed: u64,
+    /// Their summaries' tests failed, added up.
+    pub tests_failed: u64,
+    /// The target patterns they ran, each once, the first
+    /// [`DROPPED_PATTERNS`] of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<String>,
+    /// Their folders (`bazel/<n>`, by `n`) not yet seen gone: dropped first,
+    /// then removed, so one the process left behind is still known. The
+    /// history's own bookkeeping: not handed out to readers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removing: Vec<u32>,
+}
+
+impl DroppedBuilds {
+    /// Count `b` in, its folder numbered `folder` among those removing.
+    fn add(&mut self, b: &BazelRecord, folder: Option<u32>) {
+        if self.builds == 0 || b.number < self.first {
+            self.first = b.number;
+            self.started = b.started.clone();
+        }
+        self.last = self.last.max(b.number);
+        self.builds += 1;
+        let failed = match b.exit_code {
+            Some(code) => code != 0,
+            None => b.ended.is_some() || !b.error.is_empty(),
+        };
+        if failed {
+            self.failed += 1;
+        }
+        if let Some(s) = &b.summary {
+            self.add_summary(s);
+        }
+        for p in &b.patterns {
+            if self.patterns.len() < DROPPED_PATTERNS && !self.patterns.contains(p) {
+                self.patterns.push(p.clone());
+            }
+        }
+        if let Some(n) = folder
+            && !self.removing.contains(&n)
+        {
+            self.removing.push(n);
+        }
+    }
+
+    /// Add the counts of `s`, a dropped build's summary, in.
+    fn add_summary(&mut self, s: &Summary) {
+        self.targets_built += s.targets_built;
+        self.targets_failed += s.targets_failed;
+        self.tests_passed += s.tests_passed;
+        self.tests_failed += s.tests_failed;
+    }
+
+    /// Whether the build numbered `number`, not in the record, is among
+    /// these.
+    fn holds(&self, number: u32) -> bool {
+        self.first <= number && number <= self.last
+    }
+}
+
+impl BazelRecord {
+    /// Drop its failures' logs' paths, whose files are gone.
+    fn drop_logs(&mut self) {
+        if let Some(s) = self.summary.as_mut() {
+            for f in &mut s.failures {
+                f.logs.clear();
+            }
+        }
+    }
 }
 
 impl TaskRecord {
+    /// How many Bazel invocations the task ran, those dropped included: the
+    /// number of the last one.
+    pub fn builds_run(&self) -> u32 {
+        self.dropped.as_ref().map_or(0, |d| d.builds) + self.bazel.len() as u32
+    }
+
+    /// Drop the Bazel invocation numbered `number` from the record into
+    /// [`dropped`](Self::dropped), its folder, numbered `folder`, among
+    /// those to remove. Whether it was there.
+    pub fn drop_build(&mut self, number: u32, folder: Option<u32>) -> bool {
+        let Some(i) = self.bazel.iter().position(|b| b.number == number) else {
+            return false;
+        };
+        let b = self.bazel.remove(i);
+        self.dropped.get_or_insert_default().add(&b, folder);
+        true
+    }
+
     /// Forget the run's files: the command line redacted (as
-    /// [`redacted`](Self::redacted) shows it), the logs' paths dropped, the
-    /// time noted.
+    /// [`redacted`](Self::redacted) shows it), the logs' paths dropped, no
+    /// dropped build's folder left being removed, the time noted.
     pub fn evict(&mut self, at: SystemTime) {
         self.redact();
         for b in &mut self.bazel {
-            if let Some(s) = b.summary.as_mut() {
-                for f in &mut s.failures {
-                    f.logs.clear();
-                }
-            }
+            b.drop_logs();
+        }
+        if let Some(d) = self.dropped.as_mut() {
+            d.removing.clear();
         }
         self.evicted = Some(timestamp(at));
     }
@@ -494,6 +631,20 @@ impl RecordFile {
         }
     }
 
+    /// Change the record and write it, or, if it cannot be written, put
+    /// the record kept back as it was and say why. The change, its write
+    /// and its undoing hold the entry's lock and the record throughout, so
+    /// no other write carries it to disk meanwhile.
+    pub fn try_update(&self, f: impl FnOnce(&mut TaskRecord)) -> io::Result<()> {
+        with_entry_lock(self.dir(), || {
+            let mut record = self.record.lock().unwrap();
+            let before = record.clone();
+            f(&mut record);
+            self.save_locked(&mut record)
+                .inspect_err(|_| *record = before)
+        })
+    }
+
     /// A copy of the record as it stands.
     pub fn snapshot(&self) -> TaskRecord {
         self.record.lock().unwrap().clone()
@@ -502,7 +653,9 @@ impl RecordFile {
     /// The task's end: how long it ran (`duration`, its closing line's,
     /// which leaves out the screen held for its reader; `ended` is the start
     /// and that), how it ended (its error and closing line with any URL's
-    /// credentials stripped), the git details if they have come.
+    /// credentials stripped), the git details if they have come. Of the
+    /// dropped builds' folders still being removed
+    /// ([`DroppedBuilds::removing`]), those already gone are forgotten.
     pub fn end(
         &self,
         duration: Duration,
@@ -532,6 +685,11 @@ impl RecordFile {
             if git.is_some() {
                 r.git = git;
             }
+            if let Some(d) = r.dropped.as_mut() {
+                let entry = self.dir();
+                d.removing
+                    .retain(|&n| fs::symlink_metadata(super::history::bazel_dir(entry, n)).is_ok());
+            }
         });
     }
 
@@ -543,34 +701,44 @@ impl RecordFile {
     /// on) is scrubbed of the secrets, its log paths kept only for files
     /// still there.
     fn save(&self) -> io::Result<()> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        with_entry_lock(dir, || {
-            let mut record = self.record.lock().unwrap();
-            if record.evicted.is_none()
-                && let Some(evicted) = read(&self.path).and_then(|on_disk| on_disk.evicted)
-            {
-                record.evict(SystemTime::now());
-                record.evicted = Some(evicted);
-            }
-            if record.evicted.is_some() {
-                let text = scrub(
-                    &[record.error.clone(), record.conclusion.clone()],
-                    &self.secrets,
-                );
-                (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
-                // Only the paths the eviction took the files of: a build
-                // after it has logs of its own.
-                for b in &mut record.bazel {
-                    if let Some(s) = b.summary.as_mut() {
-                        for f in &mut s.failures {
-                            f.logs.retain(|log| dir.join(log).exists());
-                        }
+        with_entry_lock(self.dir(), || {
+            self.save_locked(&mut self.record.lock().unwrap())
+        })
+    }
+
+    /// The entry folder `task.json` is in.
+    fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// [`save`](Self::save)'s write of `record`, the entry's lock already
+    /// held.
+    fn save_locked(&self, record: &mut TaskRecord) -> io::Result<()> {
+        let dir = self.dir();
+        if record.evicted.is_none()
+            && let Some(evicted) = read(&self.path).and_then(|on_disk| on_disk.evicted)
+        {
+            record.evict(SystemTime::now());
+            record.evicted = Some(evicted);
+        }
+        if record.evicted.is_some() {
+            let text = scrub(
+                &[record.error.clone(), record.conclusion.clone()],
+                &self.secrets,
+            );
+            (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
+            // Only the paths the eviction took the files of: a build
+            // after it has logs of its own.
+            for b in &mut record.bazel {
+                if let Some(s) = b.summary.as_mut() {
+                    for f in &mut s.failures {
+                        f.logs.retain(|log| dir.join(log).exists());
                     }
                 }
             }
-            let text = serde_json::to_vec_pretty(&*record)?;
-            write_private(&self.path, &text)
-        })
+        }
+        let text = serde_json::to_vec_pretty(&*record)?;
+        write_private(&self.path, &text)
     }
 }
 
@@ -662,29 +830,35 @@ const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_COMMON_DIR",
 ];
 
-/// [`read_git`], each git command started from `git()`, less
-/// [`GIT_LOCAL_ENV_VARS`].
+/// `cmd`, a git command, made to run in the repository at `root` whatever
+/// the caller's environment names: less [`GIT_LOCAL_ENV_VARS`], with no
+/// optional locks (`git status` would otherwise take the index's lock to
+/// refresh it, and a `git commit` of the user's at once fail), stdin and
+/// stderr closed.
+pub(crate) fn git_in(mut cmd: Command, root: &Path) -> Command {
+    for var in GIT_LOCAL_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-C")
+        .arg(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
+/// What `git <args>`, started from `cmd` in `root` ([`git_in`]), wrote to
+/// stdout, trimmed (empty for nothing); None when it fails.
+pub(crate) fn git_output(cmd: Command, root: &Path, args: &[&str]) -> Option<String> {
+    let out = git_in(cmd, root).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// [`read_git`], each git command started from `git()` ([`git_output`]).
 fn read_git_with(root: &Path, tx: &mpsc::Sender<GitPart>, git: impl Fn() -> Command) {
-    let git = |args: &[&str]| -> Option<String> {
-        let mut cmd = git();
-        for var in GIT_LOCAL_ENV_VARS {
-            cmd.env_remove(var);
-        }
-        // No optional locks: `git status` would otherwise take the index's
-        // lock to refresh it, and a `git commit` of the user's at once fail.
-        let out = cmd
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    };
+    let git = |args: &[&str]| -> Option<String> { git_output(git(), root, args) };
     // The commit, then `HEAD`'s ref (`HEAD` itself when detached).
     let Some(head) = git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]) else {
         return;
@@ -711,7 +885,9 @@ fn read_git_with(root: &Path, tx: &mpsc::Sender<GitPart>, git: impl Fn() -> Comm
 #[derive(Debug)]
 pub struct BazelSlot {
     file: Arc<RecordFile>,
-    index: usize,
+    /// Its [`number`](BazelRecord::number): its record is found by it, its
+    /// place in the list changing as older ones are dropped.
+    number: u32,
     /// Its history folder, where the kept logs' indexes are.
     folder: Option<PathBuf>,
     /// The reader of its summary, joined once its stream is over.
@@ -719,22 +895,34 @@ pub struct BazelSlot {
     /// The sink keeping its logs, whose indexes the summary's failures are
     /// matched with: joined first.
     keep: Mutex<Option<JoinHandle<bazel::fanout::SinkOutcome>>>,
+    /// Whether [`summarize`](Self::summarize) has begun, or the build
+    /// [`failed`](Self::failed) to get going: no other call writes anything.
+    summarized: AtomicBool,
 }
 
 impl BazelSlot {
+    /// Add `record` to the record, numbered next.
     pub fn new(file: Arc<RecordFile>, record: BazelRecord, folder: Option<PathBuf>) -> Arc<Self> {
-        let mut index = 0;
+        let mut number = 0;
         file.update(|r| {
-            index = r.bazel.len();
-            r.bazel.push(record);
+            number = r.builds_run() + 1;
+            r.bazel.push(BazelRecord { number, ..record });
         });
         Arc::new(Self {
             file,
-            index,
+            number,
             folder,
             tally: Mutex::new(None),
             keep: Mutex::new(None),
+            summarized: AtomicBool::new(false),
         })
+    }
+
+    /// Whether [`summarize`](Self::summarize) has begun, or the build
+    /// [`failed`](Self::failed) to get going: no later call to either
+    /// writes anything, so the task need not hold the slot for its end.
+    pub fn is_summarized(&self) -> bool {
+        self.summarized.load(Ordering::SeqCst)
     }
 
     /// The sink keeping its logs, to join before matching failures with them.
@@ -751,7 +939,7 @@ impl BazelSlot {
     pub fn exited(&self, exit_code: Option<i32>, sink_invocation_id: String) {
         let now = timestamp(SystemTime::now());
         self.file.update(|r| {
-            if let Some(b) = r.bazel.get_mut(self.index)
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number)
                 && b.ended.is_none()
             {
                 b.ended = Some(now);
@@ -761,11 +949,13 @@ impl BazelSlot {
         });
     }
 
-    /// It failed to get going, for `reason`, and its client was stopped.
+    /// It failed to get going, for `reason`, and its client was stopped: no
+    /// summary will come.
     pub fn failed(&self, reason: &str) {
+        self.summarized.store(true, Ordering::SeqCst);
         let now = timestamp(SystemTime::now());
         self.file.update(|r| {
-            if let Some(b) = r.bazel.get_mut(self.index) {
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
                 b.ended = Some(now);
                 b.error = reason.to_owned();
             }
@@ -773,9 +963,10 @@ impl BazelSlot {
     }
 
     /// Its stream is over: the keep sink joined, then the summary, its
-    /// failures given the logs the history kept. With `only_if_done`, a
-    /// summary or a keep sink still at work is left (the task is ending
-    /// without waiting for the build).
+    /// failures given the logs the history kept; a build dropped from the
+    /// record meanwhile has its counts added to the dropped ones'. With
+    /// `only_if_done`, a summary or a keep sink still at work is left (the
+    /// task is ending without waiting for the build).
     pub fn summarize(&self, only_if_done: bool) {
         let mut tally = self.tally.lock().unwrap();
         let mut keep = self.keep.lock().unwrap();
@@ -785,6 +976,7 @@ impl BazelSlot {
         {
             return;
         }
+        self.summarized.store(true, Ordering::SeqCst);
         if let Some(keep) = keep.take() {
             let _ = keep.join();
         }
@@ -797,8 +989,10 @@ impl BazelSlot {
             attach_logs(&mut summary, folder);
         }
         self.file.update(|r| {
-            if let Some(b) = r.bazel.get_mut(self.index) {
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
                 b.summary = Some(summary);
+            } else if let Some(d) = r.dropped.as_mut().filter(|d| d.holds(self.number)) {
+                d.add_summary(&summary);
             }
         });
     }
@@ -807,7 +1001,10 @@ impl BazelSlot {
 /// Give each failure the logs its build's history folder kept for it, from
 /// the indexes there (`actions.json`, `testlogs.json`), as paths relative to
 /// the task's entry. An action's are matched by label and mnemonic in order,
-/// a test attempt's by label, run, shard and attempt.
+/// among the last build attempt's entries (`build_attempt`, the last being
+/// the index's `build_attempts`: a build Bazel restarted in place lists
+/// every attempt's); a test attempt's by label, run, shard and attempt, the
+/// last entry that matches.
 fn attach_logs(summary: &mut Summary, folder: &Path) {
     let Some(entry) = folder.parent().and_then(Path::parent) else {
         return;
@@ -826,22 +1023,43 @@ fn attach_logs(summary: &mut Summary, folder: &Path) {
             .and_then(|v| v.get(key).and_then(|a| a.as_array()).cloned())
             .unwrap_or_default()
     };
-    let mut actions: Vec<serde_json::Value> = index("actions.json", "actions")
+    let str_of =
+        |v: &serde_json::Value, k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or("").to_owned();
+    let mnemonic_of = |a: &serde_json::Value| match str_of(a, "mnemonic") {
+        m if m.is_empty() => "Action".to_owned(),
+        m => m,
+    };
+    // A build Bazel restarted in place lists every attempt's actions; the
+    // summary is its last, so only the last attempt's are matched, in
+    // order, as the summary lists its first failures when it cuts the list.
+    let attempt_of =
+        |a: &serde_json::Value| a.get("build_attempt").and_then(|n| n.as_u64()).unwrap_or(0);
+    let actions_index = fs::read(folder.join("actions.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let failed: Vec<serde_json::Value> = index("actions.json", "actions")
         .into_iter()
         .filter(|a| a.get("success").and_then(|s| s.as_bool()) == Some(false))
         .collect();
+    // The index says how many attempts there were: the last may have kept
+    // none of a key's failures (one that wrote no output).
+    let last = actions_index
+        .as_ref()
+        .and_then(|i| i.get("build_attempts"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or_else(|| failed.iter().map(attempt_of).max().unwrap_or(0));
+    let mut actions: Vec<serde_json::Value> = failed
+        .into_iter()
+        .filter(|a| attempt_of(a) == last)
+        .collect();
     let tests = index("testlogs.json", "tests");
-    let str_of =
-        |v: &serde_json::Value, k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or("").to_owned();
     let int_of = |v: &serde_json::Value, k: &str| v.get(k).and_then(|s| s.as_i64()).unwrap_or(0);
     for f in &mut summary.failures {
         match f.kind.as_str() {
             "action" => {
-                let at = actions.iter().position(|a| {
-                    str_of(a, "label") == f.label
-                        && (str_of(a, "mnemonic") == f.detail
-                            || (str_of(a, "mnemonic").is_empty() && f.detail == "Action"))
-                });
+                let at = actions
+                    .iter()
+                    .position(|a| str_of(a, "label") == f.label && mnemonic_of(a) == f.detail);
                 if let Some(at) = at {
                     let a = actions.remove(at);
                     for stream in ["stderr", "stdout"] {
@@ -855,7 +1073,8 @@ fn attach_logs(summary: &mut Summary, folder: &Path) {
                 let Some((run, shard, attempt)) = f.attempt else {
                     continue;
                 };
-                let found = tests.iter().find(|t| {
+                // The last attempt's, as the summary is.
+                let found = tests.iter().rev().find(|t| {
                     str_of(t, "label") == f.label
                         && int_of(t, "run") == run as i64
                         && int_of(t, "shard") == shard as i64
@@ -1155,6 +1374,7 @@ mod tests {
                         detail: "Genrule".into(),
                         attempt: None,
                         logs: s(&["bazel/2/actions/a.stderr", "bazel/1/gone.stderr"]),
+                        flaky: false,
                     }],
                     ..Default::default()
                 }),
@@ -1224,15 +1444,29 @@ mod tests {
                         detail: "Genrule".into(),
                         attempt: None,
                         logs: s(&["bazel/1/actions/a.stderr"]),
+                        flaky: false,
                     }],
                     ..Default::default()
                 }),
                 ..Default::default()
             }],
+            dropped: Some(DroppedBuilds {
+                builds: 1,
+                removing: vec![3],
+                ..Default::default()
+            }),
             ..Default::default()
         };
         record.evict(SystemTime::UNIX_EPOCH);
         assert!(record.argv_redacted && record.argv[1].contains("REDACTED"));
+        assert_eq!(
+            record
+                .dropped
+                .as_ref()
+                .map(|d| (d.builds, d.removing.len())),
+            Some((1, 0)),
+            "no dropped build's folder left being removed"
+        );
         assert!(
             record.bazel[0].summary.as_ref().unwrap().failures[0]
                 .logs
@@ -1270,6 +1504,7 @@ mod tests {
                 detail: detail.into(),
                 attempt,
                 logs: vec![],
+                flaky: false,
             };
         let mut summary = Summary {
             failures: vec![
@@ -1531,5 +1766,129 @@ mod tests {
             assert_eq!(read(file.path()).unwrap().git, want);
             drop(tx);
         }
+    }
+
+    /// A build Bazel restarted in place lists both attempts in each index,
+    /// oldest first; the summary is the last's, and so are its logs.
+    #[test]
+    fn a_restarted_builds_failures_get_the_last_attempts_logs() {
+        let entry = tempfile::tempdir().unwrap();
+        let folder = entry.path().join("bazel/1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("actions.json"),
+            serde_json::to_vec(&serde_json::json!({"actions": [
+                {"label": "//a", "mnemonic": "Genrule", "success": false, "stderr": "actions/a/Genrule-1.stderr", "build_attempt": 1},
+                {"label": "//a", "mnemonic": "Genrule", "success": false, "stderr": "actions/a/Genrule-2.stderr", "build_attempt": 2},
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("testlogs.json"),
+            serde_json::to_vec(&serde_json::json!({"tests": [
+                {"label": "//t", "run": 1, "shard": 1, "attempt": 1, "files": {"test.log": "testlogs/t/first"}},
+                {"label": "//t", "run": 1, "shard": 1, "attempt": 1, "files": {"test.log": "testlogs/t/retry"}},
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let failure =
+            |kind: &str, label: &str, detail: &str, attempt| bazel::bes::sink::summary::Failure {
+                kind: kind.into(),
+                label: label.into(),
+                detail: detail.into(),
+                attempt,
+                logs: vec![],
+                flaky: false,
+            };
+        let mut summary = Summary {
+            failures: vec![
+                failure("action", "//a", "Genrule", None),
+                failure("test", "//t", "attempt 1", Some((1, 1, 1))),
+            ],
+            ..Default::default()
+        };
+        attach_logs(&mut summary, &folder);
+        let logs: Vec<&Vec<String>> = summary.failures.iter().map(|f| &f.logs).collect();
+        assert_eq!(
+            logs,
+            [
+                &s(&["bazel/1/actions/a/Genrule-2.stderr"]),
+                &s(&["bazel/1/testlogs/t/retry"]),
+            ]
+        );
+    }
+
+    /// A summary cut at its failure cap lists a key's first failures, so they
+    /// get the first of its logs, not the last.
+    #[test]
+    fn a_cut_summarys_failures_get_their_own_logs() {
+        let entry = tempfile::tempdir().unwrap();
+        let folder = entry.path().join("bazel/1");
+        fs::create_dir_all(&folder).unwrap();
+        let actions: Vec<serde_json::Value> = (1..=3)
+            .map(|n| serde_json::json!({"label": "//x", "mnemonic": "CppCompile", "success": false, "stderr": format!("actions/x/CppCompile-{n}.stderr"), "build_attempt": 1}))
+            .collect();
+        fs::write(
+            folder.join("actions.json"),
+            serde_json::to_vec(&serde_json::json!({ "actions": actions })).unwrap(),
+        )
+        .unwrap();
+        let failure = || bazel::bes::sink::summary::Failure {
+            kind: "action".into(),
+            label: "//x".into(),
+            detail: "CppCompile".into(),
+            attempt: None,
+            logs: vec![],
+            flaky: false,
+        };
+        let mut summary = Summary {
+            failures: vec![failure(), failure()],
+            ..Default::default()
+        };
+        attach_logs(&mut summary, &folder);
+        let logs: Vec<&Vec<String>> = summary.failures.iter().map(|f| &f.logs).collect();
+        assert_eq!(
+            logs,
+            [
+                &s(&["bazel/1/actions/x/CppCompile-1.stderr"]),
+                &s(&["bazel/1/actions/x/CppCompile-2.stderr"]),
+            ]
+        );
+    }
+
+    /// The index's attempt count is the last attempt even when that attempt
+    /// kept no failure of a key: the earlier attempt's log is not its.
+    #[test]
+    fn a_last_attempt_that_kept_nothing_gets_no_earlier_log() {
+        let entry = tempfile::tempdir().unwrap();
+        let folder = entry.path().join("bazel/1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("actions.json"),
+            serde_json::to_vec(&serde_json::json!({"build_attempts": 2, "actions": [
+                {"label": "//a", "mnemonic": "Genrule", "success": false, "stderr": "actions/a/Genrule-1.stderr", "build_attempt": 1},
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut summary = Summary {
+            failures: vec![bazel::bes::sink::summary::Failure {
+                kind: "action".into(),
+                label: "//a".into(),
+                detail: "Genrule".into(),
+                attempt: None,
+                logs: vec![],
+                flaky: false,
+            }],
+            ..Default::default()
+        };
+        attach_logs(&mut summary, &folder);
+        assert!(
+            summary.failures[0].logs.is_empty(),
+            "{:?}",
+            summary.failures[0].logs
+        );
     }
 }

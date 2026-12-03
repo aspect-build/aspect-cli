@@ -35,7 +35,7 @@ pub fn expand_builtins(
 ) -> std::io::Result<Vec<(String, PathBuf)>> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     Ok(vec![(
-        "aspect".to_string(),
+        axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
         manifest_dir.join("src/builtins/aspect"),
     )])
 }
@@ -54,7 +54,10 @@ pub fn expand_builtins(
         })
         .collect();
     let aspect_dir = extract_aspect_builtins(&broot, &content_hash(&files), &files)?;
-    Ok(vec![("aspect".to_string(), aspect_dir)])
+    Ok(vec![(
+        axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
+        aspect_dir,
+    )])
 }
 
 /// A name for the tree `files` that changes whenever a path or its contents
@@ -365,6 +368,43 @@ mod tests {
         out.join("/")
     }
 
+    /// The loads a file makes, as the parser reads them: a `load(` in a
+    /// docstring, a string, a comment or AXL source a test writes out is
+    /// text, however its quotes are mixed or escaped.
+    #[test]
+    fn load_paths_come_from_the_parsed_file() {
+        let src = r##""""Docs.
+
+    load("@aspect//private/lib/doc.axl", "x")
+"""
+
+load("./real.axl", "y")
+
+_PROBE = """
+load("@aspect//private/lib/probe.axl", "z")
+"""
+_ONE_LINE = """load("@aspect//inline.axl")"""
+_IN_STRING = ['"""', "'''"]  # as `bazel_ignores.axl` matches triple quotes
+_ESCAPED = "\"\"\" load(\"@aspect//escaped.axl\")"
+_MIXED = '""" load("@aspect//mixed.axl") """'
+# load("@aspect//comment.axl") and a """ in a comment
+
+load(
+    "../multi.axl",
+    "w",
+)
+
+def _after():
+    return 1
+
+load("./after.axl", "v")
+"##;
+        assert_eq!(
+            load_paths("t.axl", src),
+            vec!["./real.axl", "../multi.axl", "./after.axl"]
+        );
+    }
+
     /// Within the @aspect builtin tree, every load must use its canonical
     /// *form*, which encodes the public/private boundary in the path syntax:
     ///
@@ -386,14 +426,6 @@ mod tests {
         use include_dir::{Dir, include_dir};
         static ASPECT_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/builtins/aspect");
 
-        // Real load(...) statements only — skip module docstrings (which may
-        // carry illustrative load() examples). A load line is one whose first
-        // non-space token is `load(` or that is a `"…"` string immediately
-        // following a `load(` opener; we approximate by scanning lines that
-        // start with `load("` plus the multi-line opener `load(` then a quoted
-        // path on the next non-blank line.
-        let load_re = regex_lite_load();
-
         let mut violations = Vec::new();
         for f in ASPECT_DIR.find("**/*.axl").unwrap() {
             let rel = f.path();
@@ -404,7 +436,7 @@ mod tests {
             let Some(contents) = f.as_file().and_then(|file| file.contents_utf8()) else {
                 continue;
             };
-            for path in load_re(contents) {
+            for path in load_paths(&rel.to_string_lossy(), contents) {
                 let want = canonical_form(&path, &file_dir);
                 if let Some(want) = want {
                     if want != path {
@@ -513,57 +545,19 @@ mod tests {
         }
     }
 
-    /// Tiny load-path extractor: returns the first quoted string of every
-    /// `load(...)` after a module docstring. Avoids a regex-crate dep.
-    fn regex_lite_load() -> impl Fn(&str) -> Vec<String> {
-        |contents: &str| {
-            let mut out = Vec::new();
-            let lines: Vec<&str> = contents.lines().collect();
-            let mut i = 0;
-            // skip leading blank lines
-            while i < lines.len() && lines[i].trim().is_empty() {
-                i += 1;
-            }
-            // skip a module docstring
-            if i < lines.len() {
-                let s = lines[i].trim_start();
-                for q in ["\"\"\"", "'''"] {
-                    if let Some(rest) = s.strip_prefix(q) {
-                        if rest.contains(q) {
-                            i += 1;
-                        } else {
-                            i += 1;
-                            while i < lines.len() && !lines[i].contains(q) {
-                                i += 1;
-                            }
-                            i += 1;
-                        }
-                        break;
-                    }
-                }
-            }
-            while i < lines.len() {
-                let trimmed = lines[i].trim_start();
-                if trimmed.starts_with("load(") {
-                    // path is the first "..." on this or the next non-blank line
-                    let mut j = i;
-                    let mut path: Option<String> = None;
-                    while j < lines.len() && j <= i + 1 {
-                        if let Some(start) = lines[j].find('"') {
-                            if let Some(end) = lines[j][start + 1..].find('"') {
-                                path = Some(lines[j][start + 1..start + 1 + end].to_string());
-                                break;
-                            }
-                        }
-                        j += 1;
-                    }
-                    if let Some(p) = path {
-                        out.push(p);
-                    }
-                }
-                i += 1;
-            }
-            out
-        }
+    /// The module of every `load` in `contents`, read off the parsed file
+    /// with the runtime's dialect, so only real loads count. Panics when the
+    /// file does not parse.
+    fn load_paths(path: &str, contents: &str) -> Vec<String> {
+        let ast = starlark::syntax::AstModule::parse(
+            path,
+            contents.to_owned(),
+            &axl_runtime::eval::api::dialect(),
+        )
+        .unwrap_or_else(|e| panic!("{path} does not parse: {e}"));
+        ast.loads()
+            .into_iter()
+            .map(|load| load.module_id.to_owned())
+            .collect()
     }
 }

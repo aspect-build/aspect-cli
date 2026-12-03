@@ -54,7 +54,7 @@ Task execution occurs when a user explicitly invokes a task (e.g., `aspect run <
 - `ctx.template` — template rendering
 - `ctx.traits[TraitType]` - the run's trait instance for any trait type: what configs wrote and features registered, created with its defaults if nothing has
 - `ctx.task` — task metadata (kind, friendly_kind, name, friendly_name, group, id)
-- `ctx.console` - the terminal layout the `Console` feature selected (`template_preset`, `buildkite`, `render(slot, **context)`)
+- `ctx.console` - the terminal layout the `Console` feature selected (`template_preset`, `buildkite`, `buildkite_groups`, `github_actions`, `github_groups`, `expand_groups`, `collapse_groups`, `open_group(slot, folded = True, id = "", **context)`, `render(slot, **context)`)
 
 Task execution is inherently non-deterministic. It interacts with the outside world — building code, fetching URLs, writing files, running processes. The determinism guarantee applies only to evaluation; execution is where real work happens.
 
@@ -74,7 +74,7 @@ def _impl(ctx: TaskContext) -> int:
 
 greet = task(
     group = ["utils"],             # CLI grouping: `aspect utils greet`
-    summary = "Say hello",         # one-liner shown in the task list
+    summary = "Say hello",         # one-liner shown in the command list
     description = """
 Say hello to someone. Defaults to the world.
 """,                               # extended text shown in --help
@@ -108,10 +108,19 @@ Use `name = "explicit-name"` to override the derived command name. Command names
 
 | Field | Where shown | Notes |
 |---|---|---|
-| `summary` | Task list and `--help` header | One line. Falls back to `"<name> task defined in <file>"`. |
+| `summary` | Command list (`aspect --help`, or its group's `--help`) and `--help` header | One line. Falls back to `"<name> task defined in <file>"`. |
+| `category` | Section of `aspect --help` | A known id (`build`, `code`, `workspace`, `account`, `ci`, `cli`) or a custom section title. Omitted: "Other commands". A task in a group is listed under its group and only votes toward the group's section. Aliases inherit it. |
 | `description` | `--help` header only | Extended prose. Replaces `summary` in `--help` when set. |
 | `friendly_kind` | Help section headings | Title Case. Auto-derived from the kind (`axl-add` → `Axl Add`). |
 | `show_task_options` | `--help` | Lists the `--task:*` flags under `Task Options`, plus the features footer. Set it on tasks that report to CI status surfaces; the flags are accepted either way. Default `False`. |
+
+A command group is a command but not a task: it exists because tasks name it in `group = [...]`. An optional `task_group(description = ..., category = ...)` declaration, exported from a task file or a `config.axl`, gives it a one-line description (shown beside it in `aspect --help` and atop `aspect <group> --help`) and a section; without a category it takes the one most of its tasks vote for. See [`docs/axl.md`](axl.md) §18.
+
+#### Other task fields
+
+| Field | Effect |
+|---|---|
+| `keep_history` | Whether a run keeps an entry in the task history (`aspect history`): its record, its output and its builds' files. Default `True`. With `False` the run writes nothing there and its builds' logs go to the temp dir; the `aspect history` tasks set it, as they only read the history. |
 
 #### CLI arguments
 
@@ -119,7 +128,7 @@ Argument types: `args.string()`, `args.int()`, `args.uint()`, `args.boolean()`, 
 
 `config_only = True` keeps a flag off the command line, leaving it settable from `config.axl` only — for a value a task reads but nobody should type. It cannot be combined with `required`, `short` or `long`, which name or demand a command-line spelling that no longer exists. `args.custom(type, ...)` is config-only by construction and takes no such parameter, and neither do the argv-shaped kinds (`positional`, `trailing_var_args`, `passthrough`), whose content comes from the command line.
 
-Reach for `config_only` over `args.custom` when the value is a list — a `custom` list default cannot be frozen at declaration time and silently resolves to `None` — or simply to keep the declared kind visible (`args.int(default = 3, config_only = True)` rather than `args.custom(int, default = 3)`), reserving `args.custom` for values the CLI genuinely cannot express. Note that a `config.axl` override is not value-checked: `values = [...]` constrains what the CLI accepts, so it has no effect on an arg only config can set.
+Reach for `config_only` over `args.custom` when the value is a list — a `custom` list default cannot be frozen at declaration time and silently resolves to `None` — or simply to keep the declared kind visible (`args.int(default = 3, config_only = True)` rather than `args.custom(int, default = 3)`), reserving `args.custom` for values the CLI genuinely cannot express. A `config.axl` assignment is checked against the arg as it happens: its type, `values = [...]` membership, a uint's sign, and an `args.custom` type, so a wrong value fails at the line that assigns it.
 
 `args.passthrough()` is how a task that wraps another tool accepts that tool's own flags without redeclaring them — the preferred way to pass a Bazel flag, with `--bazel-flag=` kept as the escape hatch for a flag that collides with one of the task's own: instead of failing an undeclared flag with "unexpected argument", the CLI collects it into the bucket for the slot it was typed in — `position = "pre_command"` for flags before the task name (where Bazel takes its startup options: `aspect --output_base=/tmp/o build`), `position = "post_command"` for flags after it (`aspect build --remote_download_all`). A task may declare one bucket per position, and each arrives as a `list[str]` in command-line order; the built-in Bazel tasks fold them into their startup and command flags respectively. Collected flags are forwarded verbatim — nothing is rewritten. A collected flag claims the token after it only when the bucket's `value_flags_from` sibling arg lists it as taking a separate value (`-c opt`); otherwise that token is left alone, because the arity of a flag nobody declared is unknowable. For the built-in Bazel tasks that list is generated from `bazel help` into `bazel/value_flags.axl` — the union across the latest patch of each supported Bazel major, so a repo pinned to an older Bazel gets the spellings its Bazel accepts — and is replaceable from `config.axl`. A bucket's `known_flags_from` sibling lists the tool's flags that take no value (for Bazel, `bazel/no_value_flags.axl`: booleans in both spellings and expansion flags); it does not change routing, but with `value_flags_from` it marks the spellings the bucket forwards, which no feature's bare `--<name>` flag may take.
 
@@ -147,7 +156,7 @@ A `.aspect/*.axl` file that does not load is tolerated rather than fatal. Task f
 
 Because the tolerance is per file, config execution happens even when a task file did not load. Three things follow. A config runs against a task registry that may be missing entries, so a config failure that accompanies a task-file failure is usually caused by it — `ctx.tasks["x"]` for an `x` whose file never loaded — and is reported as derived from it rather than as a second, independent problem (`ASPECT_DEBUG` prints the suppressed diagnostic). Mutations a config made before failing stay applied. And a config's side effects — a file it writes, a request it sends — can happen in a workspace whose task files did not all load.
 
-Four things are settled outside this per-file tolerance and so still fail every command. A `MODULE.aspect` that does not parse or cannot be read, read before any of it. A trait field a config left holding the wrong type, checked once every config has run. A task whose name collides with another task or with a reserved command name, judged while the CLI surface is built. And a deliberate `ctx.std.process.exit(code, message)` or a Ctrl-C, which end the run with that code whatever the command.
+Four things are settled outside this per-file tolerance and so still fail every command. A `MODULE.aspect` that does not parse or cannot be read, read before any of it. A trait field, or a task or feature arg, a config left holding the wrong type, checked once every config has run. A task whose name collides with another task or with a reserved command name, judged while the CLI surface is built. And a deliberate `ctx.std.process.exit(code, message)` or a Ctrl-C, which end the run with that code whatever the command.
 
 Whichever of those four ends the run, the files that failed before it are still reported first — for the `MODULE.aspect` case there are none to report, since it is read before any of them. An exit from a config additionally stops the configs after it: a config body has a `ctx` and can write files or send requests, and running more of them after an author's `exit()` would be doing the work that exit exists to prevent.
 

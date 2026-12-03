@@ -103,6 +103,10 @@ INTEGRATION_TEST_COMMON_SRCS = [
     "tests/common/mod.rs",
 ]
 
+# The pty helper the tests that run the CLI on a terminal share; it needs
+# `@crates//:libc`, which the other integration tests do not depend on.
+PTY_SRCS = ["tests/pty/mod.rs"]
+
 rust_test(
     name = "broken_pipe_test",
     srcs = ["tests/broken_pipe.rs"] + INTEGRATION_TEST_COMMON_SRCS,
@@ -172,7 +176,7 @@ rust_test(
     # Large, so a hang's HANG-DIAG (stacks take up to 40s a process) prints
     # before the timeout.
     size = "large",
-    srcs = ["tests/child_output.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    srcs = ["tests/child_output.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
     compile_data = glob(["tests/testdata/terminal/*.golden"]),
     crate_root = "tests/child_output.rs",
     data = [":aspect-cli"],
@@ -210,6 +214,22 @@ rust_test(
 )
 
 rust_test(
+    name = "history_browse_test",
+    srcs = ["tests/history_browse.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
+    crate_root = "tests/history_browse.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "did_you_mean_test",
     srcs = ["tests/did_you_mean.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/did_you_mean.rs",
@@ -219,6 +239,35 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "config_arg_types_test",
+    srcs = ["tests/config_arg_types.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/config_arg_types.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "help_commands_test",
+    srcs = ["tests/help_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/help_commands.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:serde_json",
         "@crates//:tempfile",
     ],
 )
@@ -382,10 +431,52 @@ rust_test(
     ],
 )
 
+# `aspect lint` and `aspect format` without a change set, against basil: a run
+# that needs one fails before the build and ends its Buildkite annotation with
+# the reason; `lint --strategy=hard` and `format --scope=all` build.
+rust_test(
+    name = "no_change_set_test",
+    size = "medium",
+    srcs = ["tests/no_change_set.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/no_change_set.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_test(
     name = "interrupt_test",
     srcs = ["tests/interrupt.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/interrupt.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "watch_test",
+    srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/watch.rs",
     data = [
         ":aspect-cli",
         "//crates/basil",
@@ -421,6 +512,7 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
+        "@crates//:serde_json",
         "@crates//:tempfile",
     ],
 )

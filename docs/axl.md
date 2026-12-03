@@ -228,7 +228,13 @@ on. A surface you wire without `phases` needs the same hook.
 and the task body. `ctx.hooks.pre_task(fn)` runs `fn(ctx)` before the body;
 `ctx.hooks.post_task(fn)` runs `fn(ctx, conclusion)` after it, however it
 ended: a return, an `exit`, or an error. `conclusion` is the runtime's
-`TaskConclusion` (`exit_code`, `text`, `flagged`, `message`). Order is
+`TaskConclusion` (`exit_code`, `text`, `flagged`, `message`, and `cancelled`:
+the run was cancelled before it concluded and failed, other than by an
+error, so the verdict reads `Cancelled`; "before it concluded" is before
+its last terminal status update went out through a phases handle, or
+before the body ended if none did or a status surface was still open, and
+a later cancel changes nothing).
+Order is
 pre-task hooks, body, post-task hooks, `ctx.defer` callbacks, bookend, each
 list in registration order. A pre-task hook that exits or fails stands in for
 the body, which never runs; post-task hooks still see that conclusion. A
@@ -410,10 +416,15 @@ seconds after the signal is ended at its next blocking call with exit 130 (143
 for SIGTERM): post-task hooks, `ctx.defer` callbacks and the bookend still run,
 and `catch` never swallows it. A second Ctrl+C ends everything at once.
 
-The whole vocabulary is seven names: `ctx.cancellation.root`,
+The whole vocabulary is eight names: `ctx.cancellation.root`,
 `ctx.cancellation.new()` (a token nothing cancels but you), `tok.child()`,
-`tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, and `cancellation =
-tok` on `command(...).spawn()` / `.status()` and `ctx.bazel.build/test`. Every
+`tok.cancel()`, `tok.cancelled`, `tok.wait(timeout_ms)`, `cancellation =
+tok` on `command(...).spawn()` / `.status()` and `ctx.bazel.build/test`, and
+`ctx.cancellation.exit_code`: the code a task that ends on its own terms
+after the root was cancelled returns to end as the default would, by the
+first signal's kind: 143 when that was SIGTERM or a hangup, 130 otherwise
+(Ctrl+C, or `root.cancel()` with no signal), None while the root is not
+cancelled. Every
 `std.process.Child` and `bazel.Build` carries its own token as
 `handle.cancellation`, a `child()` of the one it was spawned under, so
 `handle.cancellation.cancel()` stops that one process the appropriate way.
@@ -457,7 +468,8 @@ a bounded window to reach its backend.
 
 A child's streams the task does not set are the runtime's. Stdin is
 `/dev/null`; stdout and stderr are piped through the CLI, copied to the
-history's `output.log` and passed on. A child marked
+history's `output.log` (for a task that keeps one, any but one declared
+`task(keep_history = False)`) and passed on. A child marked
 `command(...).interactive(True)` gets the terminal instead, when there is one,
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the
@@ -466,3 +478,77 @@ for output worth keeping, `"null"`, or `"inherit"`) and leads its own group
 with `process_group(0)`, so a Ctrl+C on the CLI does not reach it. One
 backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
 waits a bounded time for it, and then it dies when it next writes.
+
+**§18 Commands and their help.** What you type is a command. Every command
+is a task you can program, except the built-in commands (`describe`,
+`feature`, `version`, `help`, and the `get` credential helper, which help
+does not list) and command groups, which are commands but not tasks: a
+group exists because tasks name it in `group = [...]`.
+
+`aspect --help` lists the commands by purpose: give a task a `category` and
+it is listed in that section. A known id (`build`, `code`, `workspace`,
+`account`, `ci`, `cli`) places it under its title, in that order; a known
+title or id in any case (`"CLI"`, `"Build & test"`) counts as that id. Any
+other string becomes a section of its own, titled with that string, after the
+known ones in order ignoring case. Spellings that differ only in case are
+one category everywhere (help sections, a group's majority, `aspect
+describe`), spelled as its first command by name spells it, with a warning
+naming the other spelling. Write the title without a trailing `:`,
+which the help adds; a category is one line of at most 40 characters, and
+"Other commands" is reserved. A command with no category is listed last,
+under "Other commands". An alias (`task.alias(...)`) takes its base task's
+category unless it gives its own.
+
+A task inside a group is listed under its group, so its category is only a
+vote toward the group's section. Declare a group with `task_group()` to give
+it a one-line description and a category, both optional. The declaration is
+picked up like a task (exported from a discovered task file, or named by a
+module's `use_task(...)`), and also when a `config.axl` exports it, which can
+then describe the group of the tasks it adds. Its name comes from its
+variable, and `group` names the group it sits in. A group's section is its
+declared category; without one, the category most of its tasks vote for, a
+tie going to the section listed first. A nested group's declared category
+votes for each of its tasks. Undeclared, a group is listed with its members
+alone.
+
+Help is cosmetic, so a declaration never stops a command. Declarations of
+one group come in four tiers: the repo's own (in `.aspect/` or a
+`config.axl`), then the user's `~/.aspect/config.axl`, then third-party
+modules', then the builtin `@aspect` ones, which are defaults. Each field
+(`description`, `category`) comes from the highest tier that sets it, so an
+empty field keeps the one below, and within that tier from the first
+declaration that sets it. When another declaration in that tier sets the
+field differently, a warning names both: setting the field in your repo or
+`~/.aspect/config.axl` settles a disagreement between modules, and two
+declarations in the repo itself should be one. A declaration that matches no group is ignored with a
+warning that names the closest group.
+
+```python
+deploy = task_group(
+    description = "Ship services to staging and production",
+    category = "Release",
+)
+
+canary = task(
+    group = ["deploy"],
+    summary = "Roll a canary out to one region",
+    implementation = _canary_impl,
+)
+
+lint_docs = task(
+    summary = "Lint the documentation",
+    category = "code",
+    implementation = _lint_docs_impl,
+)
+
+# Reword a builtin group; its category stays `account`.
+auth = task_group(description = "Sign in to our deployments")
+```
+
+`aspect --help` then lists `deploy` under `Release:` as
+`Ship services to staging and production · canary`, and `lint-docs` under
+`Code:`; `aspect help deploy` is `aspect deploy --help`. `aspect describe`
+reports each command's `category`, the built-in commands under `builtins`,
+and each group under `groups` with its `description`, its `commands` and the
+`category` help lists it under (`null` for a nested group, which is not
+listed at the top level); `aspect describe deploy` selects one group.

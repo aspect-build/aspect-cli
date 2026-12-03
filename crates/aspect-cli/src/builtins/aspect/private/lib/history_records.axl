@@ -1,0 +1,300 @@
+"""A task history run laid out as text: when it started (in local time,
+`when`; a record's stamps are UTC), its command line in two parts
+(`command_parts`), a line of it for a list (`list_lines`), both from its
+row (`history_query.row`), and the whole of a record (`show_lines`), for
+`aspect history` and the Dashboard's History screen; and the one reader of
+a run's files (`kept_reader`). What a run is, how it ended and how long it
+took is history_query.axl's.
+"""
+
+load("@std//time.axl", "local_offset_s")
+load("./history_query.axl", "history_query")
+load("./text.axl", "display_width", "printable")
+
+_stamp_ms = history_query.stamp_ms
+
+_MAX_FAILURES_SHOWN = 20
+
+def civil(day: int) -> tuple:
+    """The `(year, month, day)` of a day counted from 1970-01-01 (Howard
+    Hinnant's civil_from_days)."""
+    z = day + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return yoe + era * 400 + (1 if m <= 2 else 0), m, d
+
+def _two(n: int) -> str:
+    return ("0" if n < 10 else "") + str(n)
+
+def local_parts(ms: int, offset: int | None = None) -> tuple:
+    """A UTC instant `ms` in local time (`offset` seconds ahead of UTC, the
+    machine's zone's then by default): `(day, HH:MM, seconds, offset)`, `day`
+    counted from 1970-01-01."""
+    offset = local_offset_s(ms) if offset == None else offset
+    local = ms + offset * 1000
+    day = local // 86400000
+    second = (local % 86400000) // 1000
+    return day, _two(second // 3600) + ":" + _two(second // 60 % 60), second % 60, offset
+
+def when(stamp: str, offset: int | None = None) -> str:
+    """An RFC 3339 UTC time in local time (`offset` seconds ahead of UTC,
+    the machine's zone's then by default) with its offset, as `2026-11-27
+    21:10:55 -08:00`; a stamp that does not read, as it is."""
+    return when_ms(_stamp_ms(stamp), offset, stamp)
+
+def when_ms(ms: int | None, offset: int | None = None, unread: str = "") -> str:
+    """`when` of a time in ms since 1970 (a row's `started_ms`); `unread`
+    for one not known."""
+    if ms == None:
+        return unread
+    day, clock, seconds, offset = local_parts(ms, offset)
+    y, m, d = civil(day)
+    sign = "-" if offset < 0 else "+"
+    off = abs(offset) // 60
+    return "%d-%s-%s %s:%s %s%s:%s" % (y, _two(m), _two(d), clock, _two(seconds), sign, _two(off // 60), _two(off % 60))
+
+def unlinked_under(fs, root: str, path: str) -> bool:
+    """Whether `path`, where it is inside the task history (`root`), names
+    a file there through plain names and no symbolic link below `root`
+    (one planted in an entry could name a file outside it), looked at with
+    `fs` (`std.fs`), which does not follow them; a path outside the history
+    is not this one's to judge."""
+    root = root.rstrip("/")
+    if not root or not path.startswith(root + "/"):
+        return True
+    names = path[len(root) + 1:].split("/")
+    if [name for name in names if name in ("", ".", "..")]:
+        return False
+    at = root
+    for name in names:
+        at += "/" + name
+        found = fs.try_metadata(at)
+        if found == None or found.is_symlink:
+            return found == None
+        if not found.is_dir:
+            break
+    return True
+
+def kept_reader(fs, root: str):
+    """The one reader of a run's files in the task history (`root`):
+    `fs.try_read_tail(path, limit)`, None for a path there reached through
+    a symbolic link (`unlinked_under`), as for one that does not read."""
+    return lambda path, limit: fs.try_read_tail(path, limit) if unlinked_under(fs, root, path) else None
+
+def command_parts(row: dict) -> tuple:
+    """`(label, flags)`, a run's command line as typed after `aspect`,
+    redacted, in two, from its row (`history_query.row`): the task as typed
+    and the patterns its builds were given, each once, in order; then every
+    other word, in order (its flags and their values). A run that started
+    no build is all label."""
+    words = row["words"]
+    if not row["builds"]:
+        return (" ".join(words), [])
+    path = len([w for w in row["task"].split(" ") if w])
+    label = words[:path]
+    flags = []
+    left = list(row["patterns"])
+    for w in words[path:]:
+        if w in left:
+            left.remove(w)
+            label.append(w)
+        else:
+            flags.append(w)
+    return (" ".join(label), flags)
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * max(0, width - display_width(text))
+
+def _printable(line: str) -> str:
+    """`line` with every character that could drive a terminal or hide text
+    (controls, bidi overrides, zero-width marks) written as its escape, so a
+    recorded command line is shown rather than obeyed; a tab kept."""
+    return printable(line, keep = "\t")
+
+def list_lines(rows: list, places: list | None = None, offset: int | None = None) -> list:
+    """One line per run's row (`history_query.row`), in columns padded by
+    what each cell shows (its `_printable` text's width): its ID's start,
+    when it started in local time (`when`, `offset` as there), how it
+    ended, how long it took, where it ran when `places` says
+    (`history_query.places`), the task and its command line."""
+    lines = []
+    for i, r in enumerate(rows):
+        cells = [r["short_id"], when(r["started"], offset), r["outcome_text"], r["took"]]
+        if places != None:
+            cells.append(places[i])
+        lines.append([_printable(cell) for cell in cells + [r["task"], r["command"]]])
+    padded = len(lines[0]) - 1 if lines else 0
+    widths = [0] * padded
+    for line in lines:
+        for i in range(padded):
+            widths[i] = max(widths[i], display_width(line[i]))
+    return ["  ".join([_pad(line[i], widths[i]) for i in range(padded)] + [line[padded]]).rstrip() for line in lines]
+
+def _flaky(failure: dict) -> bool:
+    return bool(failure.get("flaky"))
+
+def _counted(counts: dict, key: str) -> bool:
+    """Whether `counts` has more than none of `key`."""
+    n = counts.get(key)
+    return type(n) == "int" and n > 0
+
+def _missing_reason(index) -> str:
+    """Why a build's failed test has no kept log, from the index of its
+    test logs (`testlogs.json`, a dict; False for none; None where it
+    cannot be told): with no index, the setting; with one, the one reason
+    its counts of what it could not keep give (`not_kept`), as the
+    counts are the build's, not the test's, only when they give just
+    one; else "" (none to say)."""
+    if index == False:
+        return "--history:test-logs=failed keeps a failure's"
+    missed = index.get("not_kept") if type(index) == "dict" and type(index.get("not_kept")) == "dict" else {}
+    remote, failed = _counted(missed, "not_local"), _counted(missed, "failed")
+    if remote and not failed:
+        return "not on this machine: only in the remote cache"
+    if failed and not remote:
+        return "it could not be kept"
+    return ""
+
+def builds_kept_text(builds_kept: int | None) -> str:
+    """Why a run's older builds were dropped: a task keeps only its newest
+    `builds_kept` builds (`std.history.builds_kept()`), unsaid where None."""
+    if builds_kept == None:
+        return "a task keeps only its newest builds"
+    return "a task keeps its newest %d builds" % builds_kept
+
+def dropped_text(dropped: dict, builds_kept: int | None = None) -> str:
+    """What a run's dropped builds (its record's `dropped`) were: after
+    their numbers (`dropped_span`), `dropped (14 builds, 3 failed): a task
+    keeps its newest 10 builds` (`builds_kept_text`); where they are no
+    run of numbers (one kept among them, its upload not yet proved over),
+    on its own, `12 builds dropped, up to Bazel 13 (3 failed): ...`."""
+    builds, failed = dropped.get("builds") or 0, dropped.get("failed") or 0
+    plural = "" if builds == 1 else "s"
+    why = builds_kept_text(builds_kept)
+    if dropped_span(dropped):
+        return "dropped (%d build%s%s): %s" % (builds, plural, ", %d failed" % failed if failed else "", why)
+    return "%d build%s dropped, up to Bazel %d%s: %s" % (builds, plural, dropped.get("last") or 0, " (%d failed)" % failed if failed else "", why)
+
+def dropped_span(dropped: dict) -> str:
+    """The numbers of a run's dropped builds where they run on with none
+    kept among them: `1-14`, or `3` for one; else ""."""
+    first, last = dropped.get("first") or 0, dropped.get("last") or 0
+    if last - first + 1 != (dropped.get("builds") or 0):
+        return ""
+    return str(first) if first == last else "%d-%d" % (first, last)
+
+def dropped_line(dropped: dict, builds_kept: int | None = None, width: int = 0) -> str:
+    """The line standing for a run's dropped builds: `Bazel <span>`, padded
+    to `width`, then `dropped_text`, or that text alone where they are no
+    run of numbers."""
+    span = dropped_span(dropped)
+    return (_label("Bazel " + span, width) if span else "") + dropped_text(dropped, builds_kept)
+
+def build_number(build: dict, n: int) -> int:
+    """The number of `build`, the `n`th (from 0) its record lists: its own
+    `number`, which counts the builds dropped before it."""
+    return build.get("number") or n + 1
+
+def _label(text: str, width: int) -> str:
+    """`text` padded to `width` columns, a space after it at least."""
+    return text + " " * max(1, width - len(text))
+
+def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None) -> list:
+    """One run, whole, from its row (`history_query.row`) and its builds'
+    record, its times local (`when`, `offset` as there), its builds' counts
+    in all where it ran more than one, each line safe to draw
+    (`_printable`). A flaky test's failed attempt is
+    marked `~`; a failed test attempt without a kept log says why, where
+    `indexed` (given a build, the index of its test logs the history kept,
+    `testlogs.json`, a dict, False for none or None where that cannot be
+    told, asked once a build) tells (`_missing_reason`): with no index,
+    not kept by the setting; with one, the one reason its counts of what
+    it could not keep give (`not_kept`): not on this machine to copy (a
+    remote cache's), or a copy that failed; else only that it was not
+    kept. Each build is shown by its number (`build_number`), the builds
+    the task dropped, keeping only its newest `builds_kept` (its record's
+    `dropped`), as one line before them (`dropped_line`); the builds' text
+    lines up after the widest number."""
+    r = history_query.row(record, 0)
+    lines = [
+        "Task      %s (%s)" % (r["task"], r["name"]),
+        "ID        %s" % r["id"],
+        "Command   %s" % r["command"],
+    ]
+    ended = [p for p in [r["outcome_text"], r["took"], r["conclusion"], r["error"]] if p]
+    lines.append("Started   %s · %s" % (when(r["started"], offset), " · ".join(ended)))
+    where = r["cwd"]
+    if r["commit"] != None:
+        where += " · %s%s%s" % (r["branch"] + "@" if r["branch"] else "", r["commit"][:12], " (dirty)" if r["dirty"] else "")
+    lines.append("Where     %s" % where)
+    for link in r["links"]:
+        lines.append("Link      %s: %s" % (link["label"], link["url"]))
+    counts = r["counts"]
+    if counts["builds"] > 1:
+        lines.append("Builds    %d · targets %d built, %d failed · tests %d passed, %d failed" % (
+            counts["builds"],
+            counts["targets_built"],
+            counts["targets_failed"],
+            counts["tests_passed"],
+            counts["tests_failed"],
+        ))
+    dir = r["dir"]
+    builds = record.get("bazel", []) or []
+    dropped = r["dropped"]
+    labels = ["Bazel %d" % build_number(b, n) for n, b in enumerate(builds)] + (["Bazel " + dropped_span(dropped)] if dropped and dropped_span(dropped) else [])
+    width = max([10] + [len(label) + 1 for label in labels])
+    indent = " " * width
+    if dropped:
+        lines.append(dropped_line(dropped, builds_kept, width))
+    for n, build in enumerate(builds):
+        head = " ".join([build.get("command", "")] + build.get("patterns", []))
+        code = build.get("exit_code")
+        if code != None:
+            head += " · exit %d" % code
+        elif build.get("error"):
+            head += " · " + build["error"]
+        elif build.get("ended"):
+            head += " · ended by a signal"
+        elif r["outcome"] in ("running", "abandoned"):
+            head += " · " + r["outcome"]
+        else:
+            head += " · not waited for"
+        lines.append(_label("Bazel %d" % build_number(build, n), width) + head)
+        summary = build.get("summary")
+        if not summary:
+            continue
+        lines.append(indent + "targets %d built, %d failed, %d skipped · tests %d passed, %d failed" % (
+            summary.get("targets_built", 0),
+            summary.get("targets_failed", 0),
+            summary.get("targets_skipped", 0),
+            summary.get("tests_passed", 0),
+            summary.get("tests_failed", 0),
+        ))
+        failures = summary.get("failures", [])
+
+        # Why a failed test's log is missing, once a build: its index read
+        # only where a listed failure needs it.
+        missing = None
+        if indexed != None and [f for f in failures[:_MAX_FAILURES_SHOWN] if f.get("kind") == "test" and not f.get("logs")]:
+            missing = _missing_reason(indexed(build))
+        for f in failures[:_MAX_FAILURES_SHOWN]:
+            mark = "~" if _flaky(f) else "✗"
+            lines.append(indent + "%s %s%s%s" % (mark, f.get("label", ""), ("  " + f["detail"]) if f.get("detail") else "", "  flaky, passed on a later attempt" if _flaky(f) else ""))
+            logs = f.get("logs", [])
+            for log in logs:
+                lines.append(indent + "    %s/%s" % (dir, log))
+            if f.get("kind") == "test" and not logs:
+                lines.append(indent + "    test log not kept in the history" + ((" (%s)" % missing) if missing else ""))
+        more = len(failures) - _MAX_FAILURES_SHOWN + summary.get("failures_not_listed", 0)
+        if more > 0:
+            lines.append(indent + "… %d more" % more)
+    if r["evicted"]:
+        lines.append("Files     removed %s; only this record is kept" % when_ms(r["evicted_ms"], offset, record["evicted"]))
+    else:
+        lines.append("Files     %s" % dir)
+    return [_printable(line) for line in lines]

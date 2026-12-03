@@ -1,7 +1,10 @@
 """The Dashboard's frame (`render`): its header, the build panes, the tabs
-and their rows."""
+and their rows; a past run's from the task history as the live one's, under
+a header of its own (`past_header`); and the History screen's
+(`render_history`)."""
 
 load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
+load("@aspect//feature/dashboard/history.axl", "dashboard_history")
 load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
@@ -27,6 +30,7 @@ _fit = term_text.fit
 _link = term_text.link
 _mark_cells = term_text.mark_cells
 _text_width = term_text.text_width
+_thousands = term_text.thousands
 _wrap_line = term_text.wrap_line
 _wrap_words = term_text.wrap_words
 _drawn_width = term_text.drawn_width
@@ -58,15 +62,17 @@ _phase_status = dashboard_actions.phase_status
 _running_actions = dashboard_actions.running_actions
 _slowest_rows = dashboard_actions.slowest_rows
 _slowest_title = dashboard_actions.slowest_title
-_target_rows = dashboard_actions.target_rows
+_count_rows = dashboard_actions.count_rows
 _test_progress = dashboard_actions.test_progress
 _tests_cached_text = dashboard_actions.tests_cached_text
 _tests_text = dashboard_actions.tests_text
 _console_row = dashboard_log.console_row
 _FILTER_TITLES = dashboard_log.FILTER_TITLES
+_clock = dashboard_log.clock
 _piece_links = dashboard_log.piece_links
 _search_bar = dashboard_log.search_bar
-_folding = dashboard_log.folding
+_folded_view = dashboard_log.folded_view
+_held = dashboard_log.held
 _shown_lines = dashboard_log.shown_lines
 _BUILD_TABS = dashboard_view.BUILD_TABS
 _listed_position = dashboard_view.listed_position
@@ -78,6 +84,7 @@ _panes_shown = dashboard_view.panes_shown
 _picked_build = dashboard_view.picked_build
 _shown_tips = dashboard_view.shown_tips
 _tips_count = dashboard_view.tips_count
+_editor_link = dashboard_pointer.editor_link
 _hover_colour = dashboard_pointer.hover_colour
 _peek_paint = dashboard_pointer.peek_paint
 _peek_pieces = dashboard_pointer.peek_pieces
@@ -87,8 +94,27 @@ _link_at = dashboard_pointer.link_at
 _link_marks = dashboard_pointer.link_marks
 _link_spans = dashboard_pointer.link_spans
 _selection_rows = dashboard_pointer.selection_rows
+_fit_ranked = dashboard_keys.fit_ranked
 _help_rows = dashboard_keys.help_rows
 _keys_row = dashboard_keys.keys_row
+_box_title = dashboard_history.box_title
+_ctrl_c_note = dashboard_history.ctrl_c_note
+_CUT_STREAM = dashboard_history.CUT_STREAM
+_damaged_text = dashboard_history.damaged_text
+_empty_text = dashboard_history.empty_text
+_history_bar = dashboard_history.history_bar
+_history_header = dashboard_history.header_text
+_history_open = dashboard_history.history_open
+_history_records = dashboard_history.history_records
+_history_rows = dashboard_history.history_rows
+_history_keys_labels = dashboard_history.keys_labels
+_live_words = dashboard_history.live_words
+_page_rows = dashboard_history.page_rows
+_past_header = dashboard_history.past_header
+_past_note = dashboard_history.past_note
+_past_running = dashboard_history.past_running
+_table_rows = dashboard_history.table_rows
+_warned = dashboard_history.warned
 
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
@@ -320,12 +346,16 @@ def _box_bottom(width: int) -> str:
     return _c("border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
 
 def build_row(build: dict, cols: int) -> str:
-    """A folded build's row: its verdict, command, its actions (the
-    Actions headline, `2 ran · 15 cache hits (88%)`, from its
-    `BuildMetrics`, its first form that fits, as the headline sheds;
-    else the last count Bazel drew), failures and time, muted but for the
-    counts' colours."""
-    mark = (_c("verdict.success") + "✓") if build["ok"] else (_c("verdict.failure") + "✗")
+    """A folded build's row: its verdict (◌ for a past run's build that was
+    still going), command, its actions (the Actions headline, `2 ran · 15
+    cache hits (88%)`, from its `BuildMetrics`, its first form that fits, as
+    the headline sheds; else the last count Bazel drew), failures and time,
+    muted but for the counts' colours."""
+    if build.get("running"):
+        # A past run's build still going when its record was read: neither.
+        mark = _c("muted") + "◌"
+    else:
+        mark = (_c("verdict.success") + "✓") if build["ok"] else (_c("verdict.failure") + "✗")
     rest = []
     if build["failed"]:
         rest.append(_c("error") + _counts("✗%d", build["failed"]) + _RESET + _c("muted"))
@@ -341,7 +371,20 @@ def build_row(build: dict, cols: int) -> str:
 def _header(state: dict, cols: int, bar: bool) -> str:
     """The header: the task, how long it has run, and at its right end the
     first of `phase_status` that fits whole (`bar` whether the bar is
-    drawn, which then has the count)."""
+    drawn, which then has the count). A past run's (`past_header`) in the
+    history's colours (`history_bar`), the mode first so it never passes
+    for the live one, and the live build's state on the right, in words."""
+    if state.get("past") != None:
+        # The live build's state beside it where the screen has room for
+        # both; a narrower one keeps the past run's whole.
+        shown = "" if (state.get("browser") or {}).get("standalone") or cols < 80 else _live_words(state)
+        title = _past_header(state, cols - (_text_width(shown) + 2 if shown else 0))
+        title = _fit(title, min(_text_width(title), cols)).rstrip(" ")
+        if _text_width(title) < cols:
+            title += " "
+        room = max(0, cols - _text_width(title))
+        right = shown + " " if shown and _text_width(shown) <= room - 2 else ""
+        return _history_bar() + title + " " * max(0, room - _text_width(right)) + right + _RESET
     spin = _SPINNER[state["frames"] % len(_SPINNER)] if not state["ended"] else ("✔" if state.get("verdict", True) else "✗")
     took = _elapsed(state["now_ms"] - state.get("task_start_ms", state["start_ms"]))
     title = " %s aspect %s · %s " % (spin, state["task"], took)
@@ -399,14 +442,16 @@ def _top(state: dict, cols: int, rows: int) -> list:
         return out
 
     # The builds that ended, a row each, the newest last, the older
-    # counted; not the one whose panes are open.
+    # counted with those the run dropped; not the one whose panes are open.
     open_panes = _panes_shown(state)
     folded = list(state.get("builds", []))
     if open_panes and not state.get("building") and folded:
         folded = folded[:-1]
-    if len(folded) > _MAX_FOLDED:
-        out.append(_c("muted") + _fit(_counts(" +%d earlier", (len(folded) - _MAX_FOLDED + 1)), cols) + _RESET)
-        folded = folded[len(folded) - _MAX_FOLDED + 1:]
+    dropped = state.get("builds_dropped", 0)
+    if len(folded) > _MAX_FOLDED or dropped:
+        keep = min(len(folded), _MAX_FOLDED - 1)
+        out.append(_c("muted") + _fit(_counts(" +%d earlier", len(folded) - keep + dropped), cols) + _RESET)
+        folded = folded[len(folded) - keep:]
     state["folded_at"] = len(out)
     for b in folded:
         out.append(build_row(b, cols))
@@ -441,28 +486,54 @@ def _top(state: dict, cols: int, rows: int) -> list:
     finished = (older or state["ended"]) and not actions and bool(view.get("slowest") or view.get("critical"))
     if finished:
         actions = _slowest_rows(view)
+    past = state.get("past") != None
+    past_links = {}
+    running_note = _past_running(state) if past else ""
+    if past:
+        # The history keeps the build's profile (the one picked, `view`), not
+        # a replay of its timings: the note wrapped, the profile's path cut
+        # from its left so
+        # its file's name shows, linked whole. One still running elsewhere
+        # has neither yet.
+        inner = max(1, cols - _results_width(cols) - 4)
+        actions = [running_note] if running_note else [piece for piece, _ in _wrap_line("Action timings aren't replayed for past runs", inner)]
+        profile = "" if running_note else view.get("profile_path", "")
+        if profile:
+            actions.append("Bazel's profile:")
+            shown = profile if _text_width(profile) <= inner else "…" + _tail(profile, inner - 1)
+            url = _editor_link(state, profile)
+            if url != None:
+                past_links[len(actions)] = [[0, len(shown), url]]
+            actions.append(shown)
     right_w = _results_width(cols)
     left_w = cols - right_w
     c = view["counts"]
     built_n, targets_failed, targets_blocked = _target_counts(view)
-    failed = _c("error") if targets_failed else ""
-    tests_failed = _c("error") if c["tests_failed"] else ""
+
+    # What went well green and what failed red, where they count any.
+    built = (_c("success") + _counts("%d built", built_n) + _RESET) if built_n else _counts("%d built", built_n)
+    failed = (_c("error") + _counts("%d failed", targets_failed) + _RESET) if targets_failed else _counts("%d failed", targets_failed)
     blocked_text_ = (_counts(", %d blocked", targets_blocked)) if targets_blocked else ""
     summary = [
-        _counts("Targets  %d configured", c["configured"]),
-        _counts("         %s%d built%s, %s%d failed%s%s", (_c("success"), built_n, _RESET, failed, targets_failed, _RESET, blocked_text_)),
+        _counts("Targets  %d analyzed", c["configured"]),
+        "         " + built + ", " + failed + blocked_text_,
     ] + (["Tests    " + _tests_words(c)] if _has_tests(c) else [])
     wide = max([_text_width(_plain(r)) for r in summary]) <= right_w - 4
     if not wide:
-        # Narrow: the failures first, as what matters is what failed.
-        summary = _target_rows(failed, targets_failed, built_n, targets_blocked, c["configured"], right_w - 4) + ([
-            "Tests   " + " ".join([p for p in [
-                _counts("%s✗%d%s", (tests_failed, c["tests_failed"], _RESET)) if c["tests_failed"] else "",
-                _counts("%s✓%d%s", (_c("success"), c["tests_passed"], _RESET)) if c["tests_passed"] or not (c["tests_failed"] or c.get("tests_flaky") or c.get("tests_skipped")) else "",
-                _counts("%s~%d%s", (_c("warning"), c["tests_flaky"], _RESET)) if c.get("tests_flaky") else "",
-                _counts("⊘%d", c["tests_skipped"]) if c.get("tests_skipped") else "",
-            ] if p]) + _tests_cached_text(c),
-        ] if _has_tests(c) else [])
+        # Narrow: the failures first, as what matters is what failed, in
+        # words as the wide rows have them, flowed onto more rows; a part
+        # of none left out but what was analysed.
+        targets = [("error", targets_failed, "failed"), ("success", built_n, "built"), ("", targets_blocked, "blocked")]
+        summary = _count_rows("Targets", [t for t in targets if t[1]] + [("", c["configured"], "analyzed")], right_w - 4)
+        if _has_tests(c):
+            tests = [("error", c["tests_failed"], "failed")] if c["tests_failed"] else []
+            if c["tests_passed"] or not (c["tests_failed"] or c.get("tests_flaky") or c.get("tests_skipped")):
+                tests.append(("success", c["tests_passed"], "passed"))
+            if c.get("tests_flaky"):
+                tests.append(("warning", c["tests_flaky"], "flaky"))
+            if c.get("tests_skipped"):
+                tests.append(("", c["tests_skipped"], "skipped"))
+            summary += _count_rows("Tests", tests, right_w - 4, _tests_cached_text(c))
 
     # As tall as the most Results rows there can be, for the whole build;
     # the list scrolls in it (`actions_scroll`, the wheel over it), and
@@ -482,16 +553,21 @@ def _top(state: dict, cols: int, rows: int) -> list:
         else:
             # Too narrow for one row: running on one, pending under it.
             tests_rows = [indent + part for part in tests_now.split(" · ")]
+    if running_note:
+        # Its counts are not in yet.
+        summary = [running_note]
+    if state.get("stream_cut"):
+        # A past run's kept events stopped short: its counts are partial.
+        summary.append(_c("warning") + _CUT_STREAM + _RESET)
 
-    # The build's actions, one unit with the bar's, its glyphs their keys;
-    # the critical path.
+    # The build's actions, one unit with the bar's. The critical path is
+    # Metrics' alone.
     lead = "Actions  " if wide else "Actions "
     split = _action_split(view)
-    critical = (("Critical path %s" if wide else "Crit %s") % view["critical"]) if view.get("critical") else None
 
     # The actions get every row the pane has free; too many for it (a short
-    # terminal): the critical path goes first, then the actions fold to
-    # fewer rows, then the tests' running rows.
+    # terminal): the actions fold to fewer rows, then the tests' running
+    # rows go.
     most = max(1, pane - len(summary) - len(tests_rows))
 
     # Too narrow for a part beside the lead (40 columns): the lead on a
@@ -503,21 +579,19 @@ def _top(state: dict, cols: int, rows: int) -> list:
         actions_rows = _action_results(split, room_now, rows_now, memory = None if split["final"] or view.get("older") else _actions_memory(state, room_now, rows_now, pane))
         if apart and actions_rows:
             actions_rows = [""] + actions_rows
-        wanted = len(summary) + len(actions_rows) + len(tests_rows) + (1 if critical != None else 0)
+        wanted = len(summary) + len(actions_rows) + len(tests_rows)
         if wanted <= pane:
             break
-        if critical != None:
-            critical = None
-        elif most > 1:
+        if most > 1:
             most -= 1
         elif tests_rows:
             tests_rows = []
         else:
             break
-    rest = tests_rows + [(("Actions" if apart else lead) if i == 0 else (" " if apart else " " * len(lead))) + row for i, row in enumerate(actions_rows)] + ([critical] if critical != None else [])
+    rest = tests_rows + [(("Actions" if apart else lead) if i == 0 else (" " if apart else " " * len(lead))) + row for i, row in enumerate(actions_rows)]
     summary = (summary + rest)[:pane]
 
-    listed, edge = scrolled_rows(actions, pane, state.get("actions_scroll", 0), 0 if finished else running)
+    listed, edge = scrolled_rows(actions, pane, state.get("actions_scroll", 0), 0 if finished or past else running)
     state["actions_scroll"] = min(state.get("actions_scroll", 0), max(0, len(actions) - pane))
     actions = listed
     results = "Results"
@@ -527,6 +601,8 @@ def _top(state: dict, cols: int, rows: int) -> list:
     head = "Running (%d of %d started)" % (running, started) if started > running else "Running (%d)" % running
     if finished or older:
         head = _slowest_title(view)
+    if past:
+        head = "Action timings"
     out.append(_box_top(head, left_w) + _box_top(results, right_w))
 
     # Where the list is, for the wheel over it.
@@ -540,6 +616,9 @@ def _top(state: dict, cols: int, rows: int) -> list:
         s_cell = _c("border") + "│ " + _RESET + s + " " * max(0, right_w - 4 - visible) + _c("border") + " │" + _RESET
         if visible > right_w - 4:
             s_cell = _box_row(_plain(s), right_w)
+        if past:
+            out.append(_box_row(a, left_w, lambda text: _c("muted") + text + _RESET, edge = edge[i] if edge else None, links = past_links.get(i)) + s_cell)
+            continue
         colour = (lambda text: _c("muted") + text + _RESET) if a == _NOTHING_RAN else _aged(a)
         out.append(_box_row(_action_row(a, left_w - 4), left_w, colour, edge = edge[i] if edge else None) + s_cell)
     out.append(_box_bottom(left_w) + _box_bottom(right_w))
@@ -548,8 +627,8 @@ def _top(state: dict, cols: int, rows: int) -> list:
 
 # The Results rows a build may come to have past its targets and tests: the
 # tests running and pending (one or two where the Tests row has no room for
-# them), its actions (as many as its free rows hold: ran, the cache hits,
-# the rest, what runs and is pending) and the critical path.
+# them) and its actions (as many as its free rows hold: the evaluated lead,
+# ran, the cache hits, the rest, what runs and is pending).
 _OPTIONAL_RESULTS = 7
 
 def _actions_memory(state: dict, room: int, rows: int, pane: int) -> dict:
@@ -620,11 +699,21 @@ def console_height(state: dict, cols: int, rows: int) -> int:
     keys that scroll by one."""
     return max(1, rows - len(_top(state, cols, rows)) - 3)
 
+def page_of(state: dict, cols: int, rows: int) -> int:
+    """How far the paging keys move on what is shown, `cols` by `rows`: the
+    History screen's runs (`page_rows`), else the console's lines."""
+    if _history_open(state):
+        return _page_rows(rows)
+    return console_height(state, cols, rows)
+
 def render(state: dict, cols: int, rows: int) -> str:
     """The whole screen for `state`, `cols` by `rows`, as one string: `_top`,
     then the console pane (the console or a log, scrolled, or the keys while
     `?` shows them) and the search bar, or the keys row while it is closed,
-    the keys shown or the countdown running."""
+    the keys shown or the countdown running. The History screen while it is
+    open (`render_history`)."""
+    if _history_open(state):
+        return render_history(state, cols, rows)
     out = _top(state, cols, rows)
 
     # Which console rows hold which folded line: none but the console's.
@@ -733,8 +822,13 @@ def render(state: dict, cols: int, rows: int) -> str:
             search["anchored_view"] = True
     search["centre"] = False
     up = len(log) - end
-    held = search["back"] >= 0 and search["pattern"] != None and search["mode"] == "jump" and view == None
-    where = ("on the match, J to follow" if held else "following") if scroll == 0 else "%d line%s up" % (up, "" if up == 1 else "s")
+    held = _held(state) and view == None
+    following = "following"
+    if state.get("past") != None:
+        # A past run's Console read back from its output is a replay; its
+        # record in words, or a kept log, is not.
+        following = "replay" if state.get("replayed") and view == None else ""
+    where = ("on the match, J to follow" if held else following) if scroll == 0 else "%d line%s up" % (up, "" if up == 1 else "s")
     if state.get("unseen") and view == None:
         errors = state.get("unseen_errors", 0)
         where += _counts(" · %d new%s, J to follow", (state["unseen"], (_counts(" (%d error%s)", (errors, "" if errors == 1 else "s"))) if errors else ""))
@@ -758,7 +852,7 @@ def render(state: dict, cols: int, rows: int) -> str:
         out.append(_box_top(title, cols))
     else:
         # The tab names the console; its status follows.
-        status = title.removeprefix("Console").lstrip(" ·")
+        status = title.removeprefix("Console").strip(" ·")
         out.append(tab_top(state, status, cols, len(out)))
     state["pane"] = (len(out), len(out) + log_h - 1)
     line_links = {} if state.get("help") else state.get("line_links", {})
@@ -818,7 +912,7 @@ def render(state: dict, cols: int, rows: int) -> str:
     state["page_h"] = log_h
 
     # Which of the folded view's lines each row is, for a click on a fold.
-    folded_view = view == None and not state.get("help") and _folding(state) and state.get("fold_seen", 0) == len(state.get("log", [])) and bool(state.get("folded"))
+    folded_view = view == None and not state.get("help") and _folded_view(state)
     first = len(out)
     for i in range(log_h):
         if folded_view and i < len(drawn_at):
@@ -836,6 +930,84 @@ def render(state: dict, cols: int, rows: int) -> str:
         out.append(keys_line(state, cols))
 
     return _frame_of(state, out, rows, cols)
+
+def draw_now(state: dict) -> None:
+    """Write the whole screen for `state` to its screen now, between keys,
+    for a key that takes a while (opening a past run) to show what it is
+    doing first; the next frame is written whatever it is."""
+    screen = state.get("screen")
+    if screen == None:
+        return
+    cols, rows = screen.size()
+    screen.write(render(state, cols, rows))
+    state["drawn"] = None
+
+def render_history(state: dict, cols: int, rows: int) -> str:
+    """The History screen, `cols` by `rows`: a header (how many runs the
+    history keeps, and how the live build is doing, `header_text`), the
+    live build's row then the runs in a box under what it lists
+    (`box_title`), in columns (`table_rows`), the chosen one in reverse
+    video, what of the history it leaves out under it (`damaged_text`), and
+    the keys (`keys_labels`, as many as fit, `? keys` and the version kept),
+    or what the last one did; the `?` overlay over the box."""
+    b = state["browser"]
+    records = _history_records(state)
+    rows_shown = _history_rows(state)
+    height = _page_rows(rows)
+    top = min(b["top"], b["selected"])
+    if b["selected"] >= top + height:
+        top = b["selected"] - height + 1
+    top = max(0, min(top, max(0, len(rows_shown) - height)))
+    b["top"] = top
+    out = [_history_bar() + _fit(_history_header(state, cols), cols) + _RESET]
+    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols))
+    w = cols - 4
+    body = []
+    if state.get("help"):
+        lines = _help_rows(state)
+        help_top = max(0, min(state.get("help_top", 0), max(0, len(lines) - height)))
+        state["help_top"] = help_top
+        body = [_fit(l, w) for l in lines[help_top:help_top + height]]
+    elif not records and not (b["census"] or {}).get("runs"):
+        body = [
+            _fit("No runs yet. Builds and tests you run appear here.", w),
+            _c("muted") + _fit("History folder: " + b["history"].root(), w) + _RESET,
+        ]
+    else:
+        body = _table_rows(state, rows_shown[top:top + height], w, b["selected"] - top)
+        if not records:
+            body.append(_c("muted") + _fit(_empty_text(state), w) + _RESET)
+    edge = None if state.get("help") else scrollbar(len(rows_shown), height, max(0, len(rows_shown) - top - height))
+    for i in range(height):
+        drawn = body[i] if i < len(body) else " " * w
+        out.append(_c("border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("border") + " │" + _RESET))
+    damaged = _damaged_text(state, cols - 5)
+    if damaged:
+        note = " %s " % damaged
+        out.append(_c("border") + "└─" + _RESET + _c("muted") + note + _RESET + _c("border") + "─" * max(0, cols - 3 - _text_width(note)) + "┘" + _RESET)
+    else:
+        out.append(_box_bottom(cols))
+    out.append(_versioned(state, cols, _history_keys_row))
+
+    # Nothing of the run's screen to click on here.
+    state["tab_row"] = None
+    state["actions_at"] = None
+    state["row_lines"] = {}
+    state["pane"] = (2, 1 + height)
+    return _frame_of(state, out, rows, cols)
+
+def _history_keys_row(state: dict, cols: int) -> str:
+    """The History screen's keys row, `cols` wide: what a first Ctrl+C or
+    the last key said, or the overlay's own keys, else its labels as many
+    as fit, the least wanted dropped first (`fit_ranked`)."""
+    said = state.get("note") if state.get("note") and (state.get("note_until") == None or _clock(state) < state["note_until"]) else ""
+    if _ctrl_c_note(state):
+        return _warned(_fit(" " + _ctrl_c_note(state), cols))
+    if state.get("help"):
+        return _fit(" ↑↓ scroll · any other key closes", cols)
+    if said:
+        return _fit(" " + said, cols)
+    return _fit_ranked(_history_keys_labels(state), cols)
 
 # A heading in the Metrics and Details tabs.
 
@@ -923,10 +1095,31 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     lead = rest - _text_width(info) - (1 if info else 0)
     return text + _c("border") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("border") + "─" if info else _c("border")) + "┐" + _RESET
 
+def _targets_configured(build_metrics) -> int:
+    """The targets Bazel configured for the build, as its `Analyzed N
+    targets (…, T targets configured)` line counts them:
+    `target_metrics.targets_configured_not_including_aspects`. Its
+    `targets_configured` also counts each aspect applied and the workspace
+    status where Bazel evaluated it again (`SkyframeBuildView`'s progress
+    receiver counts every action lookup key it evaluates), so it reads one
+    or more past Bazel's line; it stands in only where the other is
+    missing."""
+    metrics = bes_get(build_metrics, "target_metrics")
+    targets = bes_get(metrics, "targets_configured_not_including_aspects", None)
+    if targets == None:
+        targets = bes_get(metrics, "targets_configured", 0)
+    return targets or 0
+
 def metrics_lines(state: dict, width: int = 0) -> list:
     """The Metrics tab, `width` cells wide where given: the build's
     actions (`action_lines`), tests (what a cache served from their
-    results), targets, timing and memory."""
+    results), targets (those analysed for the patterns, as Bazel's
+    `Analyzed N targets` counts them from its `TargetConfigured` events;
+    with `BuildMetrics`, every target configured for the build, from all
+    repositories and once per configuration (`_targets_configured`), and
+    the packages loaded (`package_metrics.packages_loaded`, one over
+    Bazel's line on Bazel 7 where it loads `//external` from `WORKSPACE`);
+    then built, failed and blocked), timing and memory."""
     c = state["counts"]
     bm = state.get("inv", {}).get("build_metrics")
     out = _action_lines(state, width)
@@ -937,10 +1130,13 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     built_n, _, blocked = _target_counts(state)
     shown, _ = _failure_counts(state)
     out += ["", _c("heading") + "Targets" + _RESET]
-    out.append(_row_of("configured", c["configured"]))
-    out.append(_row_of("built", built_n))
-    out.append(_row_of("failures", shown))
-    out.append(_row_of("blocked", blocked))
+    out.append(_row_of("analyzed", _thousands(c["configured"])))
+    if bm != None:
+        out.append(_row_of("configured", _thousands(_targets_configured(bm))))
+        out.append(_row_of("packages loaded", _thousands(bes_get(bes_get(bm, "package_metrics"), "packages_loaded", 0) or 0)))
+    out.append(_row_of("built", _thousands(built_n)))
+    out.append(_row_of("failures", _thousands(shown)))
+    out.append(_row_of("blocked", _thousands(blocked)))
     timing = bes_get(bm, "timing_metrics")
     out += ["", _c("heading") + "Time" + _RESET]
 
@@ -1114,7 +1310,8 @@ def details_lines(state: dict, width: int = 0) -> list:
 def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     """`out` with the main pane showing the Failures, Metrics or Details
     tab, and the keys row under it. The failures as their list, chosen with
-    ↑↓, Enter showing one's log; the others scrolled with ↑↓."""
+    ↑↓, Enter showing one's log; the others scrolled with ↑↓. A past run
+    with nothing for them says why (`past_note`)."""
     tab = state.get("tab", "console")
     log_h = max(1, rows - len(out) - 3)
     width = cols - 4
@@ -1122,10 +1319,13 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
         lines = tips_lines(state, width)
         title = "↑↓ choose · s silence on this machine" if _shown_tips(state) else ""
     elif not _built(state):
-        lines = [_c("muted") + "No build yet" + _RESET]
+        lines = [_c("muted") + (_past_note(state) or "No build yet") + _RESET]
         title = ""
     elif tab == "failures":
         lines = (action_rows if state.get("list") == "actions" else failure_rows)(state, log_h, width)
+        if not lines and _past_note(state):
+            # A past run still going elsewhere: its failures are not in yet.
+            lines = [_c("muted") + _past_note(state) + _RESET]
         title = "Actions with output · ↑↓ choose · Enter show its log" if state.get("list") == "actions" else "↑↓ choose · Enter log · ^O " + ("one" if state.get("expand_failures") else "all")
     else:
         view = _build_view(state)
@@ -1166,13 +1366,18 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
 
 def keys_line(state: dict, cols: int) -> str:
     """The bottom row: the keys (`keys_row`), and at its right end the CLI's
-    version, when it leaves the keys room (60 cells, as many as fit at
-    once in that much)."""
+    version (`_versioned`)."""
+    return _versioned(state, cols, _keys_row)
+
+def _versioned(state: dict, cols: int, row) -> str:
+    """A keys row (`row(state, width)`, muted), and at its right end the
+    CLI's version, when it leaves the keys room (60 cells, as many as fit
+    at once in that much)."""
     version = state.get("cli_version", "")
     tag = (" aspect " + version + " ") if version else ""
     if not tag or cols - len(tag) < 60:
-        return _c("muted") + _keys_row(state, cols) + _RESET
-    return _c("muted") + _keys_row(state, cols - len(tag)) + _RESET + _c("subtle") + tag + _RESET
+        return _c("muted") + row(state, cols) + _RESET
+    return _c("muted") + row(state, cols - len(tag)) + _RESET + _c("subtle") + tag + _RESET
 
 def _clear_wraps(state: dict) -> None:
     """Forget the frame before's wrapped rows, which rows go on from the
@@ -1237,6 +1442,8 @@ dashboard_render = namespace(
     testonly_action_rows = action_rows,
     testonly_build_row = build_row,
     console_height = console_height,
+    draw_now = draw_now,
+    page_of = page_of,
     testonly_failure_rows = failure_rows,
     testonly_headed_row = headed_row,
     testonly_details_lines = details_lines,

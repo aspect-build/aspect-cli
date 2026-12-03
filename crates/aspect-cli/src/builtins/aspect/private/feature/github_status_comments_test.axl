@@ -649,17 +649,17 @@ def _check_status_badges():
     _eq(
         "a near miss is suggested",
         status_badge_errors("C", {"pased": "x"}),
-        ['C status_badges: "pased" is not a badge; did you mean "passed"? Expected one of aborted, failed, passed, running, warning'],
+        ['C status_badges: "pased" is not a badge; did you mean "passed"? Expected one of aborted, cancelled, failed, passed, running, warning'],
     )
     _eq(
         "a far miss is refused alone",
         status_badge_errors("C", {"skipped": "x"}),
-        ['C status_badges: "skipped" is not a badge; expected one of aborted, failed, passed, running, warning'],
+        ['C status_badges: "skipped" is not a badge; expected one of aborted, cancelled, failed, passed, running, warning'],
     )
     _eq(
         "a short key gets no suggestion",
         status_badge_errors("C", {"ok": "x"}),
-        ['C status_badges: "ok" is not a badge; expected one of aborted, failed, passed, running, warning'],
+        ['C status_badges: "ok" is not a badge; expected one of aborted, cancelled, failed, passed, running, warning'],
     )
     _eq("not a dict", status_badge_errors("C", ["x"]), ["C status_badges must be a dict, got [\"x\"]"])
 
@@ -2029,6 +2029,23 @@ def _check_footer(ctx):
     _eq("repro command rendered", "\naspect lint -- //...\n" in body, True)
     _eq("install page named once", body.count("[aspect.build/go/install]"), 1)
 
+def _check_cancelled_entry():
+    """A failed or aborted entry whose run was cancelled shows its verdict as
+    cancelled: the ⛔ badge key, `cancelled` result text and the warning
+    severity. One that passed, or failed with no cancel, is unchanged."""
+    for status in ["failed", "aborted"]:
+        e = _entry("build", "build-task", "build-gha", "bazel_results", status, make_build_passed(), 1000)
+        e["cancelled"] = True
+        prepared = prepare_for_render([e])[0]
+        _eq("cancelled %s: badge" % status, prepared["_badge_key"], "cancelled")
+        _eq("cancelled %s: result" % status, prepared["_result_text"], "cancelled")
+        _eq("cancelled %s: severity" % status, prepared["_severity"], "warning")
+    failed = prepare_for_render([_entry("build", "build-task", "build-gha", "bazel_results", "failed", make_build_passed(), 1000)])[0]
+    _eq("failed, no cancel: badge", failed["_badge_key"], "failed")
+    passed = _entry("build", "build-task", "build-gha", "bazel_results", "passed", make_build_passed(), 1000)
+    passed["cancelled"] = True
+    _eq("passed, cancelled: badge", prepare_for_render([passed])[0]["_badge_key"], "passed")
+
 def _test_impl(ctx):
     _eq(
         "status-comment base roles are prs.write only (job-link role gated to GHA)",
@@ -2042,6 +2059,7 @@ def _test_impl(ctx):
     _check_repro_dedup_consecutive_headings(ctx)
     _check_format_http_failure_detail()
     _check_status_badges()
+    _check_cancelled_entry()
     _check_lease_held()
     _check_retry_terminal_post()
     _check_terminal_post_deadline_s()

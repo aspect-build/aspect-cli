@@ -1,0 +1,41 @@
+"""The descriptions and help categories of the builtin command groups."""
+
+auth = task_group(
+    description = "Sign in and manage credentials",
+    category = "account",
+)
+
+axl = task_group(
+    description = "Manage AXL dependencies",
+    category = "cli",
+)
+
+cache = task_group(
+    description = "Query the remote cache",
+    category = "build",
+)
+
+ci = task_group(
+    description = "Steps for CI runners",
+    category = "ci",
+)
+
+github = task_group(
+    description = "Use the Aspect GitHub App",
+    category = "account",
+)
+
+history = task_group(
+    description = "Past runs and their logs",
+    category = "cli",
+)
+
+setup = task_group(
+    description = "Set up Bazel and this workspace",
+    category = "workspace",
+)
+
+worktree = task_group(
+    description = "Isolated checkouts for parallel work",
+    category = "workspace",
+)

@@ -62,6 +62,8 @@ pub struct Stats {
     /// file while open; and which kinds' files are open, least recently
     /// written first, at most [`max_open_groups`].
     pending: Mutex<(Vec<Pending>, std::collections::VecDeque<usize>)>,
+    /// Set once the console has ended ([`Stats::finish_groups`]).
+    ended: std::sync::atomic::AtomicBool,
 }
 
 /// The most collapsed kinds' files held open at once: a quarter of the
@@ -185,14 +187,21 @@ impl Stats {
         }
     }
 
+    /// Whether the console has ended, its summary written.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
     /// Records hidden, bodies included.
     pub fn hidden(&self) -> u64 {
         self.hidden.load(Ordering::Relaxed)
     }
 
     /// Give each kind that hid something its final file name, most hidden
-    /// first. Once, at the end of the console.
+    /// first, and note that the console has ended ([`Stats::ended`]). Once,
+    /// at the end of the console.
     pub(crate) fn finish_groups(&self) {
+        self.ended.store(true, Ordering::SeqCst);
         let Some(log) = self.groups.lock().unwrap().clone() else {
             return;
         };

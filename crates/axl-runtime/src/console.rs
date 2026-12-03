@@ -1,9 +1,9 @@
 //! The terminal status surface: the lines Aspect itself prints around a task.
 //!
-//! Seven slots cover them, `banner`, `header`, `phase`, `progress`,
-//! `verdict`, `section` and `tip`, each a Jinja2 template rendered with the
-//! context documented on [`Slot`]. The runtime renders `banner`, `header` and
-//! `verdict`; AXL renders the rest through `ctx.console.render(...)` (see
+//! Eight slots cover them, `banner`, `header`, `phase`, `progress`,
+//! `verdict`, `outcome`, `section` and `tip`, each a Jinja2 template rendered
+//! with the context documented on [`Slot`]. The runtime renders `banner`,
+//! `header`, `verdict` and `outcome`; AXL renders the rest through `ctx.console.render(...)` (see
 //! `lib/lifecycle.axl` and `lib/tips.axl`). Bazel's own output, `warn()` / `error()` diagnostics
 //! and stdout never pass through here.
 //!
@@ -33,8 +33,9 @@
 //!
 //! - An override that fails to render falls back to the selected preset's
 //!   template for that slot, with one warning per slot.
-//! - On Buildkite, `header`, `phase`, `verdict` and `section` open log
-//!   sections. The section marker is printed for them, leading whitespace is
+//! - Where Buildkite sections open ([`Console::buildkite_groups`]: on
+//!   Buildkite, unless the `Console` feature turned them off), `header`,
+//!   `phase`, `outcome` and `section` open log sections. The section marker is printed for them, leading whitespace is
 //!   dropped so it is never untitled, and a blank render is replaced by the
 //!   preset's text (or `emoji`'s for a preset with emojis, `full`'s for one
 //!   without), so collapsing and the failing-phase expansion survive every
@@ -57,11 +58,12 @@
 //! Overrides are compiled when the console is resolved, so a syntax error fails
 //! the run before the task starts rather than mid-task.
 //!
-//! A console never reads the process: whether it colors, whether it opens
-//! Buildkite sections, whether a coding agent runs it and the environment's
-//! verbose level come from the
-//! [`Host`] it is built with, which a run takes from its [`Env`]
-//! ([`Host::of`]) and a test spells out.
+//! A console never reads the process: whether it colors, which CI host it is
+//! on, whether a coding agent runs it and the environment's verbose level
+//! come from the [`Host`] it is built with,
+//! which a run takes from its [`Env`] ([`Host::of`]) and a test spells out.
+//! Whether it folds the log into that host's sections or groups also takes
+//! the `Console` feature's switches ([`Console::with_log_groups`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
@@ -74,8 +76,9 @@ use crate::suggest;
 
 /// One line-shaped piece of the terminal surface.
 ///
-/// Every slot's context also carries `buildkite` (bool) and `task`
-/// (`kind`, `group`, `name`, `path`). Where a slot has `highlight_style`, it
+/// Every slot's context also carries `buildkite` (bool: whether Buildkite
+/// sections open, [`Console::buildkite_groups`], so false under
+/// `buildkite_groups = False`) and `task` (`kind`, `group`, `name`, `path`). Where a slot has `highlight_style`, it
 /// is the ANSI escape that opens the line's highlight and `highlight_reset`
 /// the one that closes it; both are empty when color is off. Every slot also
 /// gets a `<role>_style` key for each of [`LAYOUT_ROLES`], a `.` in the role
@@ -90,7 +93,8 @@ pub enum Slot {
     Banner,
     /// Opening line. Context: `label`, `highlight_style`, `highlight_reset`.
     Header,
-    /// A phase entry (off Buildkite) or a phase's section (on Buildkite).
+    /// A phase entry, or a phase's section where Buildkite sections open
+    /// ([`Console::buildkite_groups`]).
     /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
     /// `text`, `continued` (an update to the phase already shown, rather
     /// than its start).
@@ -99,20 +103,32 @@ pub enum Slot {
     /// `highlight_style`, `highlight_reset` when the update names its phase.
     Progress,
     /// Closing line, styled in the verdict's color. Context: `verdict`
-    /// (`passed` | `flagged` | `failed`), `cancelled` (the run was
-    /// interrupted: exit 130, which `full` shows as `✗ Cancelled … (exit
-    /// 130)` in `verdict.cancelled`, on Buildkite too; the other presets
-    /// show it as a failure), `glyph`, `shortcode`, `verb`, `highlight_style`,
-    /// `highlight_reset`, `label`, `exit_code`, `exit`, `elapsed`,
-    /// `elapsed_ms`, `timing`, `conclusion`, `breakdown` (` — 🔨 Build 1.0s`),
-    /// `plain_breakdown` (the same without phase emojis), `timings`
-    /// (` · Build 1.0s`) and `phases` (every recorded phase, the synthetic
-    /// `init` included: `name`, `title`, `emoji`, `description`, `duration`,
-    /// `duration_ms`, `interrupted`).
+    /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
+    /// `cancelled` (the run was cancelled, as by Ctrl+C or SIGTERM, before it
+    /// concluded, and exited non-zero, whatever the code: `verb` is then
+    /// `Cancelled`, `glyph` `⛔` and `shortcode` `:no_entry:`, and `full`
+    /// draws its `✗` in `verdict.cancelled`), `glyph`, `shortcode`,
+    /// `verb`, `highlight_style`, `highlight_reset`, `label`, `exit_code`,
+    /// `exit`, `elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`
+    /// (` — 🔨 Build 1.0s`), `plain_breakdown` (the same without phase
+    /// emojis), `timings` (` · Build 1.0s`) and `phases` (every recorded
+    /// phase, the synthetic `init` included: `name`, `title`, `emoji`,
+    /// `description`, `duration`, `duration_ms`, `interrupted`).
     Verdict,
-    /// A Buildkite log section a task or feature opens itself, such as the
-    /// Workflows runner metadata; only printed on Buildkite. Context: `icon`
-    /// (a Buildkite emoji shortcode, or empty), `title`.
+    /// The heading of the log group everything after the task's own code
+    /// prints in (its exit message, the post-task hooks and defers, a hard
+    /// error, the verdict line), printed only where Buildkite sections open
+    /// ([`Console::open_outcome_group`]): `✓ Passed`. The outcome is settled
+    /// by then, since nothing after the task's code can change it. Context:
+    /// the verdict's (see `verdict`) but its timing: `verdict`, `cancelled`,
+    /// `glyph`, `shortcode`, `verb`, `highlight_style`, `highlight_reset`,
+    /// `label`, `exit_code`, `exit`, `conclusion`.
+    Outcome,
+    /// The title of a log group a task or feature opens itself
+    /// (`ctx.console.open_group("section", ...)`), such as the Workflows
+    /// runner metadata's; rendered only where Buildkite sections open, as a
+    /// GitHub Actions group takes `title` as it is. Context: `icon` (a
+    /// Buildkite emoji shortcode, or empty), `title`.
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
     /// render prints neither. Context: `id`, `severity` (`warning`,
@@ -123,12 +139,13 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 7] = [
+    pub const ALL: [Slot; 8] = [
         Slot::Banner,
         Slot::Header,
         Slot::Phase,
         Slot::Progress,
         Slot::Verdict,
+        Slot::Outcome,
         Slot::Section,
         Slot::Tip,
     ];
@@ -140,6 +157,7 @@ impl Slot {
             Slot::Phase => "phase",
             Slot::Progress => "progress",
             Slot::Verdict => "verdict",
+            Slot::Outcome => "outcome",
             Slot::Section => "section",
             Slot::Tip => "tip",
         }
@@ -152,7 +170,7 @@ impl Slot {
     fn opens_buildkite_section(self) -> bool {
         matches!(
             self,
-            Slot::Header | Slot::Phase | Slot::Verdict | Slot::Section
+            Slot::Header | Slot::Phase | Slot::Outcome | Slot::Section
         )
     }
 
@@ -185,6 +203,7 @@ pub struct Preset {
     phase: &'static str,
     progress: &'static str,
     verdict: &'static str,
+    outcome: &'static str,
     section: &'static str,
     tip: &'static str,
 }
@@ -197,19 +216,20 @@ impl Preset {
             Slot::Phase => self.phase,
             Slot::Progress => self.progress,
             Slot::Verdict => self.verdict,
+            Slot::Outcome => self.outcome,
             Slot::Section => self.section,
             Slot::Tip => self.tip,
         }
     }
 }
 
-/// The verdict after its leading `→ ` (off Buildkite) and its icon, up to the
-/// phase breakdown.
+/// The verdict after its leading `→ ` and its icon, up to the phase
+/// breakdown.
 macro_rules! verdict_text {
     () => {
         concat!(
             "{{ highlight_style }}{{ verb }}{{ highlight_reset }} ",
-            "{% if buildkite %}· {% endif %}{{ label }}{{ exit }}{{ timing }}",
+            "{{ label }}{{ exit }}{{ timing }}",
             "{% if conclusion %} · {{ conclusion }}{% endif %}",
         )
     };
@@ -234,10 +254,28 @@ macro_rules! header_text {
     };
 }
 
-/// The verdict's icon: its glyph off Buildkite, its emoji shortcode on it.
+/// The verdict's icon: its glyph, or its emoji shortcode in a Buildkite
+/// section title (the `outcome` slot), where Buildkite draws it.
 macro_rules! verdict_icon {
     () => {
         "{{ shortcode if buildkite else glyph }} "
+    };
+}
+
+/// The `full` layout's verdict glyph and verb, `✓ Passed`, in the verdict's
+/// roles: the verdict line's start and the whole `outcome` heading.
+macro_rules! full_verdict_head {
+    () => {
+        concat!(
+            "{% if cancelled %}",
+            styled!("verdict_cancelled_style", failure_glyph!()),
+            "{% elif verdict == 'failed' %}",
+            styled!("verdict_failure_style", failure_glyph!()),
+            "{% else %}",
+            styled!("verdict_success_style", success_glyph!()),
+            "{% endif %} ",
+            styled!("verdict_verb_style", "{{ verb }}"),
+        )
     };
 }
 
@@ -356,28 +394,19 @@ const FULL: Preset = Preset {
     ),
     progress: update_line!(),
     verdict: concat!(
-        "{% if not buildkite %}\n{% endif %}",
-        "{% if cancelled %}",
-        styled!("verdict_cancelled_style", failure_glyph!()),
-        "{% elif verdict == 'failed' %}",
-        styled!("verdict_failure_style", failure_glyph!()),
-        "{% else %}",
-        styled!("verdict_success_style", success_glyph!()),
-        "{% endif %} ",
-        styled!(
-            "verdict_verb_style",
-            "{% if cancelled %}Cancelled{% else %}{{ verb }}{% endif %}"
-        ),
+        "\n",
+        full_verdict_head!(),
         " {{ label }}{% if exit_code %} (exit {{ exit_code }}){% endif %}{{ timing }}",
         "{% if conclusion %} · {{ conclusion }}{% endif %}{{ timings }}",
     ),
+    outcome: full_verdict_head!(),
     section: "{{ title }}",
     tip: tip_line!(""),
 };
 
 /// The lines Aspect printed before `full` dropped its emojis, and a blank
 /// Buildkite section's last fallback for a preset with them. On Buildkite,
-/// as under every preset, a phase that runs Bazel and the verdict now open
+/// as under every preset, a phase that runs Bazel and the outcome now open
 /// expanded (`+++`); the markers are the runtime's, not the templates'.
 ///
 /// Off Buildkite a phase line is set off by a blank line and its emoji sits
@@ -397,11 +426,10 @@ const EMOJI: Preset = Preset {
         "{{ title }}{{ highlight_reset }}{% if text %} · {{ text }}{% endif %}",
     ),
     progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
-    verdict: concat!(
-        "{% if not buildkite %}\n→ {% endif %}",
+    verdict: concat!("\n→ {{ glyph }} ", verdict_text!(), "{{ breakdown }}"),
+    outcome: concat!(
         verdict_icon!(),
-        verdict_text!(),
-        "{{ breakdown }}"
+        "{{ highlight_style }}{{ verb }}{{ highlight_reset }}"
     ),
     section: "{% if icon %}{{ icon }} {% endif %}{{ title }}",
     tip: tip_line!("{{ emoji }} "),
@@ -415,11 +443,8 @@ const COMPACT: Preset = Preset {
     header: "",
     phase: "",
     progress: "",
-    verdict: concat!(
-        "{% if not buildkite %}→ {% endif %}",
-        verdict_icon!(),
-        verdict_text!()
-    ),
+    verdict: concat!("→ {{ glyph }} ", verdict_text!()),
+    outcome: EMOJI.outcome,
     section: "",
     tip: FULL.tip,
 };
@@ -439,7 +464,8 @@ const AGENT: Preset = Preset {
         "{% if text %} · {{ text }}{% endif %}{% endif %}",
     ),
     progress: "",
-    verdict: concat!("{% if not buildkite %}→ {% endif %}", verdict_text!()),
+    verdict: concat!("→ ", verdict_text!()),
+    outcome: "{{ highlight_style }}{{ verb }}{{ highlight_reset }}",
     section: "{{ title }}",
     tip: FULL.tip,
 };
@@ -453,6 +479,7 @@ const SILENT: Preset = Preset {
     phase: "",
     progress: "",
     verdict: "",
+    outcome: "",
     section: "",
     tip: EMOJI.tip,
 };
@@ -635,8 +662,12 @@ pub struct Host {
     /// renders it, agrees with AXL's own stderr lines.
     pub color: bool,
     /// Whether the run is on Buildkite, where the section slots open log
-    /// sections.
+    /// sections unless [`Console::with_log_groups`] turns them off.
     pub buildkite: bool,
+    /// Whether the run is on GitHub Actions ([`crate::ci::github_actions_from`]),
+    /// where each phase not shown expanded opens a log group once
+    /// [`Console::with_log_groups`] turns them on.
+    pub github_actions: bool,
     /// Whether a coding agent runs the process ([`crate::agent`]), so the
     /// base preset is [`AGENT_PRESET`] when nothing chooses one.
     pub coding_agent: bool,
@@ -647,13 +678,14 @@ pub struct Host {
 
 impl Host {
     /// The host of the run `env` describes: its stderr color, its Buildkite
-    /// snapshot, whether a coding agent runs it and the verbose level its
-    /// environment sets, all resolved once for the run (the process's own, or
-    /// a test harness's). Fails on an invalid `ASPECT_VERBOSE`.
+    /// and GitHub Actions snapshots, whether a coding agent runs it and the
+    /// verbose level its environment sets, all resolved once for the run (the process's own, or a test
+    /// harness's). Fails on an invalid `ASPECT_VERBOSE`.
     pub fn of(env: &Env) -> Result<Host, String> {
         Ok(Host {
             color: env.stream_color.stderr,
             buildkite: env.buildkite,
+            github_actions: env.github_actions,
             coding_agent: env.coding_agent,
             verbose: env.verbose.clone()?,
         })
@@ -675,6 +707,42 @@ pub struct Console {
     /// The `<role>_style` keys and `reset` every slot's context gets; see
     /// [`Console::with_palette`].
     styles: BTreeMap<String, String>,
+    /// The log group that is open and whether the task's own code has ended;
+    /// see [`Console::open_group`].
+    groups: Mutex<Groups>,
+    /// The phase ids shown expanded and collapsed whatever their
+    /// `Phase.expanded` says; see [`Console::with_group_overrides`].
+    expand_groups: BTreeSet<String>,
+    collapse_groups: BTreeSet<String>,
+    /// Whether Buildkite sections and GitHub Actions groups open on their
+    /// host; see [`Console::with_log_groups`].
+    log_groups: LogGroups,
+    /// The `Console` feature's `expand_last_phase_group_on_failure`: `None` for
+    /// `auto`; see [`Console::expand_last_phase_group_on_failure`].
+    expand_last_phase_group_on_failure: Option<bool>,
+}
+
+/// The log groups a task has opened so far.
+#[derive(Debug, Default)]
+struct Groups {
+    /// The open group, by its id and its plain title and text (`<title> ·
+    /// <text>`, its GitHub Actions title), whatever the layout renders around
+    /// them on Buildkite. `None` before the first, and on GitHub Actions once
+    /// a shown phase or the task's end has ended the last.
+    open: Option<String>,
+    /// The task's own code has ended ([`Console::open_outcome_group`]), so
+    /// no group opens any more.
+    ended: bool,
+}
+
+/// Which hosts' log folding a console keeps: Buildkite's sections unless the
+/// `Console` feature turns them off, GitHub Actions' groups only when it
+/// turns them on, since GitHub shows every closed group collapsed and has no
+/// way to open one.
+#[derive(Debug, Clone, Copy)]
+struct LogGroups {
+    buildkite: bool,
+    github: bool,
 }
 
 impl std::fmt::Debug for Preset {
@@ -742,7 +810,74 @@ impl Console {
             warned: Mutex::new(HashSet::new()),
             warnings: Vec::new(),
             styles: layout_styles(None),
+            groups: Mutex::new(Groups::default()),
+            log_groups: LogGroups {
+                buildkite: true,
+                github: false,
+            },
+            expand_groups: BTreeSet::new(),
+            collapse_groups: BTreeSet::new(),
+            expand_last_phase_group_on_failure: None,
         }
+    }
+
+    /// This console with Buildkite's log sections and GitHub Actions' log
+    /// groups each on or off for its own host. Off, the console lays out as in
+    /// a plain log there; [`Console::buildkite`] and [`Console::github_actions`]
+    /// still say which host the run is on.
+    pub fn with_log_groups(mut self, buildkite: bool, github: bool) -> Console {
+        self.log_groups = LogGroups { buildkite, github };
+        self
+    }
+
+    /// This console with the `Console` feature's
+    /// `expand_last_phase_group_on_failure`: `Some` for `true` or `false`, `None` for
+    /// `auto` ([`Console::expand_last_phase_group_on_failure`]).
+    pub fn with_expand_last_phase_group_on_failure(mut self, expand: Option<bool>) -> Console {
+        self.expand_last_phase_group_on_failure = expand;
+        self
+    }
+
+    /// Whether a failed task (a hard error or a non-zero exit) shows its last
+    /// phase's log group expanded ([`Console::open_outcome_group`]): on
+    /// Buildkite, `^^^ +++` re-opens the section the task ended in; on GitHub
+    /// Actions that group is left unclosed, which GitHub shows expanded when
+    /// the step fails. `auto` is on
+    /// for Buildkite, whose marker only changes the display, and off for
+    /// GitHub Actions, where an unclosed group takes in whatever the step runs
+    /// next, so the task must end its step and its failure fail the step.
+    /// Asked only where that host's groups are on
+    /// ([`Console::buildkite_groups`], [`Console::github_groups`]).
+    pub fn expand_last_phase_group_on_failure(&self) -> bool {
+        self.expand_last_phase_group_on_failure
+            .unwrap_or(self.host.buildkite)
+    }
+
+    /// This console with the phase ids the `Console` feature's
+    /// `expand_groups` and `collapse_groups` name, which override a phase's
+    /// own `Phase.expanded` ([`Console::expand_groups`],
+    /// [`Console::collapse_groups`]).
+    pub fn with_group_overrides(
+        mut self,
+        expand: BTreeSet<String>,
+        collapse: BTreeSet<String>,
+    ) -> Console {
+        self.expand_groups = expand;
+        self.collapse_groups = collapse;
+        self
+    }
+
+    /// The phase ids shown expanded whatever their `Phase.expanded` says: an
+    /// expanded section on Buildkite, no group on GitHub Actions.
+    pub fn expand_groups(&self) -> &BTreeSet<String> {
+        &self.expand_groups
+    }
+
+    /// The phase ids shown collapsed whatever their `Phase.expanded` says,
+    /// over [`Console::expand_groups`] too: a collapsed section on Buildkite,
+    /// a group on GitHub Actions.
+    pub fn collapse_groups(&self) -> &BTreeSet<String> {
+        &self.collapse_groups
     }
 
     /// This console with [`LAYOUT_ROLES`] styled from `palette`, when the
@@ -772,9 +907,117 @@ impl Console {
         self.preset.name
     }
 
-    /// Whether the section slots open Buildkite log sections ([`Host::buildkite`]).
+    /// Whether the run is on Buildkite ([`Host::buildkite`]).
     pub fn buildkite(&self) -> bool {
         self.host.buildkite
+    }
+
+    /// Whether the section slots open Buildkite log sections: on Buildkite,
+    /// unless [`Console::with_log_groups`] turned them off.
+    pub fn buildkite_groups(&self) -> bool {
+        self.host.buildkite && self.log_groups.buildkite
+    }
+
+    /// Whether the run is on GitHub Actions ([`Host::github_actions`]).
+    pub fn github_actions(&self) -> bool {
+        self.host.github_actions
+    }
+
+    /// Whether a task's phases that are not shown expanded open GitHub Actions
+    /// log groups: on GitHub Actions, where [`Console::with_log_groups`]
+    /// turned them on. Never on Buildkite: a `GITHUB_ACTIONS` an agent's
+    /// environment carries does not make its log GitHub's.
+    pub fn github_groups(&self) -> bool {
+        self.host.github_actions && self.log_groups.github && !self.host.buildkite
+    }
+
+    /// Open a log group, folded or shown, titled by `slot` (`phase` or
+    /// `section`) rendered with `context`, and return whether a title printed
+    /// for it, so the caller does not print the same text again. One group is
+    /// open at a time, as GitHub's do not nest; it runs to the next. A group
+    /// of the same `id` (a phase's name) and the same `title` and `text` still
+    /// open is kept, so a phase continues the one opened for it ahead of time
+    /// (`ph.open_setup_group()`); another phase, or a layout that renders
+    /// every phase alike, still opens its own.
+    ///
+    /// - Where Buildkite sections open ([`Console::buildkite_groups`]): a
+    ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
+    /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
+    ///   open group ends; a folded one opens `::group::<title> · <text>`
+    ///   from the context's `title` and `text`, a shown one prints nothing,
+    ///   GitHub showing what is not in a group.
+    ///
+    /// Nothing opens elsewhere, or once the task's own code has ended
+    /// ([`Console::open_outcome_group`]).
+    pub fn open_group(&self, slot: Slot, folded: bool, id: &str, context: JinjaValue) -> bool {
+        let mut groups = self.groups.lock().expect("log groups");
+        if groups.ended {
+            return false;
+        }
+        let title = github_group_title(&context);
+        let key = format!("{id}\n{title}");
+        if self.buildkite_groups() {
+            if groups.open.as_deref() != Some(key.as_str()) {
+                let marker = if folded { "---" } else { "+++" };
+                crate::errln!("{marker} {}", self.render(slot, context));
+                groups.open = Some(key);
+            }
+            return true;
+        }
+        if !self.github_groups() {
+            return false;
+        }
+        if !folded {
+            end_github_group(&mut groups);
+            return false;
+        }
+        if groups.open.as_deref() == Some(key.as_str()) {
+            return true;
+        }
+        let escaped = title
+            .replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        // Ending the open group and opening this one are one write, so no
+        // other writer's line lands between them, outside both.
+        let end = if groups.open.take().is_some() {
+            "::endgroup::\n"
+        } else {
+            ""
+        };
+        github_command(&format!("{end}::group::{escaped}"), &title);
+        groups.open = Some(key);
+        true
+    }
+
+    /// The task's own code has ended: start the log group everything after
+    /// it prints in, its exit message, post-task hooks, defers, hard error
+    /// and verdict line, and open no other group from here. `context` is the
+    /// `outcome` slot's. Where the task failed on its own and its last group
+    /// shows expanded ([`Console::expand_last_phase_group_on_failure`],
+    /// `expand_last`), that group is shown first.
+    ///
+    /// - On Buildkite: `^^^ +++` re-opens the section the task ended in when
+    ///   `expand_last`, as it applies to the current section; then a `+++`
+    ///   section titled by the `outcome` slot, `✓ Passed`.
+    /// - On GitHub Actions: the last group ends, so what follows is in view,
+    ///   unless `expand_last` leaves it open to the step's end, which GitHub
+    ///   shows expanded as the step fails; what follows then prints in it.
+    pub fn open_outcome_group(&self, expand_last: bool, context: JinjaValue) {
+        let mut groups = self.groups.lock().expect("log groups");
+        if groups.ended {
+            return;
+        }
+        groups.ended = true;
+        if self.buildkite_groups() {
+            if expand_last {
+                crate::errln!("^^^ +++");
+            }
+            crate::errln!("+++ {}", self.render(Slot::Outcome, context));
+            groups.open = None;
+        } else if !expand_last {
+            end_github_group(&mut groups);
+        }
     }
 
     /// Whether the console lines carry ANSI color ([`Host::color`]).
@@ -794,12 +1037,14 @@ impl Console {
     }
 
     /// Render `slot` with `context`, plus the shared `buildkite` and `task`
-    /// keys. Returns `""` for a slot the layout leaves blank, except where
-    /// Buildkite needs the line to open a section.
+    /// keys; `buildkite` is whether the section slots open Buildkite sections
+    /// ([`Console::buildkite_groups`]), which is what picks their layout.
+    /// Returns `""` for a slot the layout leaves blank, except where Buildkite
+    /// needs the line to open a section.
     pub fn render(&self, slot: Slot, context: JinjaValue) -> String {
         let context = minijinja::value::merge_maps([
             minijinja::context! {
-                buildkite => self.host.buildkite,
+                buildkite => self.buildkite_groups(),
                 task => JinjaValue::from_serialize(&self.task),
                 ..context
             },
@@ -812,7 +1057,7 @@ impl Console {
                 render_builtin(self.preset, slot, &context)
             }),
         };
-        if self.host.buildkite && slot.opens_buildkite_section() {
+        if self.buildkite_groups() && slot.opens_buildkite_section() {
             return self.section_title(slot, &rendered, &context);
         }
         rendered
@@ -852,24 +1097,60 @@ impl Console {
     }
 
     /// Print `slot` to stderr, unless it renders blank, its URLs and paths
-    /// linked as `print()`'s are (the banner's docs URL). On Buildkite a
-    /// section slot opens a collapsed (`---`) section; see
-    /// [`Console::emit_section`] for another marker.
+    /// linked as `print()`'s are (the banner's docs URL). Where Buildkite
+    /// sections open ([`Console::buildkite_groups`]) a section slot, the
+    /// header, opens a collapsed (`---`) section.
     pub fn emit(&self, slot: Slot, context: JinjaValue) {
-        if self.host.buildkite && slot.opens_buildkite_section() {
-            return self.emit_section("---", slot, context);
-        }
         let text = self.render(slot, context);
-        if !text.is_empty() {
+        if self.buildkite_groups() && slot.opens_buildkite_section() {
+            crate::errln!("--- {text}");
+        } else if !text.is_empty() {
             crate::errln!("{}", crate::out::linked(&text));
         }
     }
+}
 
-    /// Print `slot` as a Buildkite section: `marker`, then the rendered text.
-    pub fn emit_section(&self, marker: &str, slot: Slot, context: JinjaValue) {
-        let text = self.render(slot, context);
-        crate::errln!("{marker} {text}");
+/// End the GitHub Actions log group `groups` has open, if any.
+fn end_github_group(groups: &mut Groups) {
+    if groups.open.take().is_some() {
+        github_command("::endgroup::", "");
     }
+}
+
+/// A GitHub Actions group's title from a `phase` or `section` context:
+/// `<title> · <text>`, or the title alone without text, the text without its
+/// ANSI escapes, which GitHub prints as they are in a group title.
+fn github_group_title(context: &JinjaValue) -> String {
+    let field = |key: &str| {
+        context
+            .get_attr(key)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let title = field("title");
+    let text = field("text");
+    let text = String::from_utf8_lossy(&bazel::console::ansi::strip(text.as_bytes())).into_owned();
+    if text.is_empty() {
+        title
+    } else {
+        format!("{title} · {text}")
+    }
+}
+
+/// Write the GitHub Actions workflow command `command` to stderr on a line of
+/// its own: GitHub reads a command only at the start of a line, so the line
+/// is ended first where stderr may be mid-line (a partial write of the CLI's,
+/// or a child given stderr itself), under the same turn as the write. The
+/// task's recorded output gets `recorded` as a line instead (a group's
+/// title, which stands in for its phase's heading), or nothing when empty.
+fn github_command(command: &str, recorded: &str) {
+    let recorded = if recorded.is_empty() {
+        String::new()
+    } else {
+        format!("{recorded}\n")
+    };
+    let _ = crate::out::write_ci_command(2, format!("{command}\n").as_bytes(), recorded.as_bytes());
 }
 
 /// The `<role>_style` key of each of [`LAYOUT_ROLES`] and `reset`, from
@@ -1061,8 +1342,13 @@ mod tests {
             "🔨 <s>Build<r> · Building"
         );
         assert_eq!(
+            c.render(Slot::Outcome, verdict(false)),
+            ":white_check_mark: Passed"
+        );
+        assert_eq!(
             c.render(Slot::Verdict, verdict(false)),
-            ":white_check_mark: Passed · test task in 1.2s · 4 tests — 🔨 Build 1.0s"
+            "\n→ ✅ Passed test task in 1.2s · 4 tests — 🔨 Build 1.0s",
+            "the verdict is a plain line under the outcome's section"
         );
     }
 
@@ -1182,34 +1468,63 @@ mod tests {
             c.render(Slot::Progress, text("Uploading results")),
             "▹ Uploading results"
         );
+        assert_eq!(c.render(Slot::Outcome, verdict(false)), "✓ Passed");
+        assert_eq!(c.render(Slot::Outcome, verdict(true)), "✗ Failed");
         assert_eq!(
             c.render(Slot::Verdict, verdict(false)),
-            "✓ Passed test task in 1.2s · 4 tests · Build 1.0s"
+            "\n✓ Passed test task in 1.2s · 4 tests · Build 1.0s",
+            "the verdict is a plain line under the outcome's section"
         );
     }
 
-    /// An interrupted run (exit 130) is `Cancelled` under `full`, on a
-    /// terminal and on Buildkite; the other presets still call it a failure.
+    /// A cancelled run that failed reads `Cancelled` under every preset, on a
+    /// terminal and on Buildkite, with the runtime's cancelled verb, glyph and
+    /// shortcode.
     #[test]
-    fn full_calls_an_interrupted_run_cancelled() {
+    fn every_preset_calls_a_cancelled_run_cancelled() {
         let cancelled = || {
             minijinja::context! {
-                exit_code => 130, exit => " (exit 130)", cancelled => true,
+                exit_code => 8, exit => " (exit 8)", cancelled => true,
+                verb => "Cancelled", glyph => "⛔", shortcode => ":no_entry:",
                 ..verdict(true)
             }
         };
-        assert_eq!(
-            console("full", &Overrides::default(), false).render(Slot::Verdict, cancelled()),
-            "\n✗ Cancelled test task (exit 130) in 1.2s · 4 tests · Build 1.0s"
-        );
-        assert_eq!(
-            console("full", &Overrides::default(), true).render(Slot::Verdict, cancelled()),
-            "✗ Cancelled test task (exit 130) in 1.2s · 4 tests · Build 1.0s"
-        );
-        assert_eq!(
-            console("emoji", &Overrides::default(), false).render(Slot::Verdict, cancelled()),
-            "\n→ ❌ Failed test task (exit 130) in 1.2s · 4 tests — 🔨 Build 1.0s"
-        );
+        for (preset, want, outcome) in [
+            (
+                "full",
+                "\n✗ Cancelled test task (exit 8) in 1.2s · 4 tests · Build 1.0s",
+                "✗ Cancelled",
+            ),
+            (
+                "emoji",
+                "\n→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
+                ":no_entry: Cancelled",
+            ),
+            (
+                "compact",
+                "→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests",
+                ":no_entry: Cancelled",
+            ),
+            (
+                "agent",
+                "→ Cancelled test task (exit 8) in 1.2s · 4 tests",
+                "Cancelled",
+            ),
+        ] {
+            for buildkite in [false, true] {
+                assert_eq!(
+                    console(preset, &Overrides::default(), buildkite)
+                        .render(Slot::Verdict, cancelled()),
+                    want,
+                    "{preset} buildkite={buildkite}"
+                );
+            }
+            assert_eq!(
+                console(preset, &Overrides::default(), true).render(Slot::Outcome, cancelled()),
+                outcome,
+                "{preset}'s outcome"
+            );
+        }
     }
 
     /// Each part of `full` takes its own role, and a role the theme leaves
@@ -1316,7 +1631,11 @@ mod tests {
         let bk = console("compact", &Overrides::default(), true);
         assert_eq!(
             bk.render(Slot::Verdict, verdict(false)),
-            ":white_check_mark: Passed · test task in 1.2s · 4 tests"
+            "→ ✅ Passed test task in 1.2s · 4 tests"
+        );
+        assert_eq!(
+            bk.render(Slot::Outcome, verdict(false)),
+            ":white_check_mark: Passed"
         );
     }
 
@@ -1333,8 +1652,9 @@ mod tests {
         let bk = console("agent", &Overrides::default(), true);
         assert_eq!(
             bk.render(Slot::Verdict, verdict(false)),
-            "Passed · test task in 1.2s · 4 tests"
+            "→ Passed test task in 1.2s · 4 tests"
         );
+        assert_eq!(bk.render(Slot::Outcome, verdict(false)), "Passed");
         assert_eq!(
             bk.render(Slot::Header, header()),
             "<c>Running<r> test task",
@@ -1652,7 +1972,7 @@ mod tests {
     fn a_near_miss_slot_or_preset_is_suggested() {
         let slot = |name: &str| Overrides::default().set(name, "x".into()).unwrap_err();
         assert!(
-            slot("verdcit").ends_with(r#""verdcit" is not a slot; did you mean "verdict"? Expected one of banner, header, phase, progress, verdict, section, tip"#),
+            slot("verdcit").ends_with(r#""verdcit" is not a slot; did you mean "verdict"? Expected one of banner, header, phase, progress, verdict, outcome, section, tip"#),
             "{}",
             slot("verdcit")
         );

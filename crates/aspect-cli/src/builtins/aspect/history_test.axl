@@ -1,12 +1,20 @@
-"""Unit tests for history.axl: how `aspect history` words and lays out a
-record. Reading the records is `ctx.std.history`'s, covered by the
-runtime's tests.
+"""Unit tests for history_query.axl, what the task history shows (the
+query, a run's row and outcome, the empty state, a run by ID, the
+workspaces), and history_records.axl, how `aspect history` lays it out.
+Reading the records is `ctx.std.history`'s, covered by the runtime's
+tests.
 
 Run with:
   aspect dev test-history
 """
 
-load("@aspect//history.axl", "command", "list_lines", "outcome", "show_lines", "took", "when")
+load("@aspect//history.axl", "testonly_options")
+load("./private/lib/history_query.axl", "history_query")
+load("./private/lib/history_records.axl", "command_parts", "list_lines", "show_lines", "when")
+
+command = history_query.command
+outcome = history_query.outcome_text
+took = history_query.took
 
 def _eq(label, got, want):
     if got != want:
@@ -21,33 +29,52 @@ def _record(**kw):
         "started": "2026-11-21T15:39:39.143Z",
         "duration_ms": 6300,
         "exit_code": 0,
+        "outcome": "ok",
         "dir": "/h/20261121T153939143Z-0123",
     }
     record.update(kw)
     return record
 
+_HISTORY = struct(ALL = "*")
+
+def _row(**kw):
+    """The row of `_record(**kw)`, as lists lay it out."""
+    return history_query.row(_record(**kw), 0)
+
 def _test_outcome(_ctx):
     for want, record in [
         ("ok", _record()),
-        ("exit 3", _record(exit_code = 3)),
-        ("error", _record(error = "boom", exit_code = None)),
-        ("cancelled", _record(cancelled = True, exit_code = 8)),
-        ("running", _record(status = "running")),
-        ("abandoned", _record(status = "abandoned")),
+        ("exit 3", _record(exit_code = 3, outcome = "failed")),
+        ("error", _record(error = "boom", exit_code = None, outcome = "error")),
+        ("cancelled", _record(cancelled = True, exit_code = 8, outcome = "cancelled")),
+        ("running", _record(status = "running", outcome = "running")),
+        ("abandoned", _record(status = "abandoned", outcome = "abandoned")),
     ]:
         _eq("outcome " + want, outcome(record), want)
 
 def _test_formats(_ctx):
-    _eq("when", when("2026-11-21T15:39:39.143Z"), "2026-11-21 15:39:39Z")
+    _eq("when, in local time with its offset", when("2026-11-21T15:39:39.143Z", -8 * 3600), "2026-11-21 07:39:39 -08:00")
+    _eq("across midnight, east of UTC", when("2026-12-31T22:30:00.000Z", 5 * 3600 + 1800), "2027-01-01 04:00:00 +05:30")
+    _eq("a stamp that does not read, as it is", when("soon", 0), "soon")
     for ms, want in [(850, "850ms"), (12345, "12.3s"), (245000, "4m05s"), (None, "")]:
         _eq("took %r" % ms, took({"duration_ms": ms} if ms != None else {}), want)
     _eq("the program is aspect", command(_record()), "aspect build //...")
+    split = command_parts(_row(argv = ["aspect", "build", "--keep_going", "//a:b", "--config=ci", "//c"], bazel = [{"patterns": ["//a:b", "//c"]}, {"patterns": ["//c"]}]))
+    _eq("the task and its patterns, then the flags", split, ("build //a:b //c", ["--keep_going", "--config=ci"]))
+    _eq("a run with no build is all label", command_parts(_row(argv = ["aspect", "worktree", "list", "--all"], task = {"id": "x", "kind": "list", "group": ["worktree"]})), ("worktree list --all", []))
 
 def _test_list_lines(_ctx):
-    lines = list_lines([_record(), _record(task = {"id": "fedcba98", "kind": "list", "group": ["worktree"]}, argv = ["aspect", "worktree", "list"], exit_code = 1)])
+    lines = list_lines([_row(), _row(task = {"id": "fedcba98", "kind": "list", "group": ["worktree"]}, argv = ["aspect", "worktree", "list"], exit_code = 1, outcome = "failed")])
     _eq("columns line up", lines[0].index("ok"), lines[1].index("exit 1"))
+    escaped = list_lines([_row(task = {"id": "a\x1b[0m", "kind": "build", "group": []}), _row(task = {"id": "bbbbbbbb", "kind": "build", "group": []})], offset = 0)
+    _eq("columns line up past an escaped cell", escaped[0].index("2026"), escaped[1].index("2026"))
     _eq("the id's start", lines[1][:8], "fedcba98")
     _eq("the task, as typed", "worktree list" in lines[1], True)
+    hostile = list_lines([_row(argv = ["aspect", "run", "//t", "--", "--msg=one\ntwo\x1b[2J\u009b"])])[0]
+    _eq("a recorded line break, escape or C1 control is shown, not drawn", ("\n" in hostile, "\x1b" in hostile, "\u009b" in hostile, "one\\u000atwo" in hostile), (False, False, False, True))
+    trojan = list_lines([_row(argv = ["aspect", "run", "x\u202eabc\u200b"])])[0]
+    _eq("so are a bidi override and a zero-width mark", ("\u202e" in trojan, "\u200b" in trojan), (False, False))
+    _eq("and so in a run's own lines", [l for l in show_lines(_record(argv = ["aspect", "x\ny"])) if "\n" in l], [])
 
 def _test_show_lines(_ctx):
     record = _record(
@@ -62,7 +89,11 @@ def _test_show_lines(_ctx):
                 "summary": {
                     "targets_built": 3,
                     "targets_failed": 1,
-                    "failures": [{"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/1/actions/a/b/Genrule-1.stderr"]}],
+                    "failures": [
+                        {"kind": "action", "label": "//a:b", "detail": "Genrule", "logs": ["bazel/1/actions/a/b/Genrule-1.stderr"]},
+                        {"kind": "test", "label": "//t:flaky", "detail": "attempt 1", "flaky": True, "logs": ["bazel/1/testlogs/t/flaky/test.log"]},
+                        {"kind": "test", "label": "//t:fail", "detail": "attempt 1"},
+                    ],
                     "failures_not_listed": 0,
                 },
             },
@@ -71,26 +102,307 @@ def _test_show_lines(_ctx):
             {"command": "build", "patterns": [], "ended": "z", "error": "could not bind a stream"},
         ],
     )
-    text = "\n".join(show_lines(record))
+    text = "\n".join(show_lines(record, 0))
     for want in [
         "main@a01a395e90ed (dirty)",
         "Link      Build Results: https://app.example.com/i/1",
         "Bazel 1   build //... · exit 1",
         "targets 3 built, 1 failed",
         "✗ //a:b  Genrule",
+        "~ //t:flaky  attempt 1  flaky, passed on a later attempt",
+        "✗ //t:fail  attempt 1",
+        "test log not kept in the history",
+        "Started   2026-11-21 15:39:39 +00:00",
         "/h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr",
         "Bazel 2   test · ended by a signal",
         "Bazel 3   test · not waited for",
         "Bazel 4   build · could not bind a stream",
         "Files     /h/20261121T153939143Z-0123",
+        "Builds    4 · targets 3 built, 1 failed · tests 0 passed, 0 failed",
     ]:
         if want not in text:
             fail("show_lines: %r missing from:\n%s" % (want, text))
-    evicted = "\n".join(show_lines(_record(evicted = "2026-11-22T00:00:00.000Z")))
-    if "Files     removed 2026-11-22 00:00:00Z" not in evicted:
+    for index, want in [
+        (False, "test log not kept in the history (--history:test-logs=failed keeps a failure's)"),
+        ({"not_kept": {"not_local": 1, "failed": 0}}, "test log not kept in the history (not on this machine: only in the remote cache)"),
+        ({"not_kept": {"not_local": 0, "failed": 1}}, "test log not kept in the history (it could not be kept)"),
+        ({"not_kept": {"not_local": 0, "failed": 0}}, "test log not kept in the history\n"),
+        ({"not_kept": {"not_local": 1, "failed": 1}}, "test log not kept in the history\n"),
+        (None, "test log not kept in the history\n"),
+        ({}, "test log not kept in the history\n"),
+    ]:
+        said = "\n".join(show_lines(record, 0, indexed = lambda build: index)) + "\n"
+        if want not in said:
+            fail("show_lines: with the index %r, %r missing from:\n%s" % (index, want, said))
+    asked = []
+    twice = dict(record, bazel = [dict(record["bazel"][0], summary = dict(record["bazel"][0]["summary"], failures = record["bazel"][0]["summary"]["failures"] + [{"kind": "test", "label": "//t:other", "detail": "attempt 1"}]))])
+    show_lines(twice, 0, indexed = lambda build: asked.append(build) or False)
+    if len(asked) != 1:
+        fail("show_lines: the index read once a build, not %d times" % len(asked))
+    evicted = "\n".join(show_lines(_record(evicted = "2026-11-22T00:00:00.000Z"), 0))
+    if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)
 
+    # A long task's dropped builds stand as one line before the rest, which
+    # go by their own numbers, the text after them lined up past the widest;
+    # the run's counts take the dropped ones in.
+    first = dict(record["bazel"][0], number = 15)
+    long = dict(record, bazel = [first, {"number": 16, "command": "test", "patterns": [], "ended": "y"}], dropped = {
+        "builds": 14,
+        "first": 1,
+        "last": 14,
+        "failed": 3,
+        "targets_built": 5,
+        "tests_failed": 2,
+        "patterns": ["//old/..."],
+    })
+    text = "\n".join(show_lines(long, 0, builds_kept = 10)) + "\n"
+    for want in [
+        "Builds    16 · targets 8 built, 1 failed · tests 0 passed, 2 failed\n",
+        "Bazel 1-14 dropped (14 builds, 3 failed): a task keeps its newest 10 builds\nBazel 15   build //... · exit 1\n           targets 3 built",
+        "           ✗ //a:b  Genrule\n               /h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr\n",
+        "Bazel 16   test · ended by a signal\n",
+    ]:
+        if want not in text:
+            fail("show_lines: a long task's builds, %r missing from:\n%s" % (want, text))
+    _eq("a dropped build's patterns are the run's", _row(bazel = long["bazel"], dropped = long["dropped"])["patterns"], ["//old/...", "//..."])
+    one = "\n".join(show_lines(dict(long, dropped = dict(long["dropped"], builds = 1, first = 3, last = 3, failed = 0))))
+    if "Bazel 3   dropped (1 build): a task keeps only its newest builds\n" not in one + "\n":
+        fail("show_lines: one dropped build, unnumbered why:\n" + one)
+    apart = "\n".join(show_lines(dict(long, dropped = dict(long["dropped"], builds = 12, last = 13)), 0, builds_kept = 10)) + "\n"
+    if "Builds    14 · " not in apart or "\n12 builds dropped, up to Bazel 13 (3 failed): a task keeps its newest 10 builds\nBazel 15  " not in apart:
+        fail("show_lines: dropped builds with one kept among them, no range:\n" + apart)
+    wide = "\n".join(show_lines(dict(long, bazel = [dict(first, number = 1000)]), 0)) + "\n"
+    if "Bazel 1000 build //... · exit 1\n           targets 3 built" not in wide:
+        fail("show_lines: a four-digit build's text lines up:\n" + wide)
+
+def _args(**kw):
+    """`aspect history list`'s args, its defaults under `kw`."""
+    a = {"all_tasks": False, "kind": "", "builds": False, "outcome": "all", "branch": "", "workspace": "", "limit": 20}
+    a.update(kw)
+    return struct(**a)
+
+def _query(default, **kw):
+    """`history_query.query` for `aspect history list`'s args under `kw`."""
+    return history_query.query(_HISTORY, default, **testonly_options(_args(**kw)))
+
+def _test_query(ctx):
+    """The default listing unless `--all-tasks`, `--kind` or `--builds`
+    replaces it; `--outcome` and `--branch` on top of any; the workspace
+    this one, a directory, or every one. The default itself is
+    `ctx.std.history.default_filter`'s, empty names left out."""
+    default = ctx.std.history.default_filter()
+    _eq("the runtime's default", default, {"builds": True})
+    _eq("named tasks", ctx.std.history.default_filter(tasks = ["deploy", "", " "]), {"tasks": ["deploy"]})
+    _eq("only empty names", ctx.std.history.default_filter(tasks = [""]), {"builds": True})
+    plain = {"outcome": None, "branch": None, "workspace": None, "limit": 20}
+    _eq("by default", _query(default), default | plain)
+    _eq("--all-tasks", _query(default, all_tasks = True), plain)
+    _eq("--kind", _query(default, kind = "test"), {"kind": "test", "builds": False} | plain)
+    _eq("--kind as typed", _query(default, kind = "worktree add"), {"kind": "worktree add", "builds": False} | plain)
+    _eq("--builds over named tasks", _query({"tasks": ["deploy"]}, builds = True), {"kind": None, "builds": True} | plain)
+    _eq("--outcome and --branch on the default", _query(default, outcome = "failed", branch = "main"), default | plain | {"outcome": "failed", "branch": "main"})
+    for given, want in [("", None), (".", None), ("/ws/b", "/ws/b"), ("all", "*"), ("*", "*"), ("./all", "./all")]:
+        _eq("--workspace=%s" % given, _query(default, workspace = given)["workspace"], want)
+    _eq("asked: the default alone", history_query.asked(), False)
+    _eq("asked: a branch", history_query.asked(branch = "main"), True)
+
+def _test_outcome_rule(_ctx):
+    """The runtime's outcome when a record has one; else the same rule,
+    a cancel naming only a failed run."""
+    _eq("the runtime's word, whatever the rest says", history_query.outcome({"outcome": "cancelled", "exit_code": 0}), "cancelled")
+    for want, record in [
+        ("ok", {"status": "ended", "exit_code": 0}),
+        ("ok", {"status": "ended", "exit_code": 0, "cancelled": True}),
+        ("cancelled", {"status": "ended", "exit_code": 8, "cancelled": True}),
+        ("failed", {"status": "ended", "exit_code": 3}),
+        ("error", {"status": "ended", "error": "boom"}),
+        ("running", {"status": "running"}),
+        ("abandoned", {"status": "abandoned"}),
+    ]:
+        _eq("outcome of %r" % record, history_query.outcome(record), want)
+    _eq("all of them listed", sorted(history_query.OUTCOMES), sorted(["ok", "failed", "error", "cancelled", "running", "abandoned"]))
+
+def _test_row(_ctx):
+    """A run as a list shows it: its task as typed and the rest of its
+    command line, how it ended, its times, and its workspace's root and
+    repository from the workspaces by folder."""
+    start = history_query.stamp_ms("2026-11-21T15:39:39.143Z")
+    folders = history_query.by_folder([{"dir": "/h/ws1", "root": "/ws", "name": "ws", "repo": "/ws/.git"}])
+    row = history_query.row(_record(
+        task = {"id": "0123456789abcdef", "kind": "add", "group": ["worktree"]},
+        argv = ["aspect", "worktree", "add", "--create=main"],
+        exit_code = 8,
+        cancelled = True,
+        outcome = "cancelled",
+        git = {"commit": "abc", "branch": "main"},
+        dir = "/h/ws1/20261121T153939143Z-0123",
+        workspace = "/ws/e2e",
+    ), start + 60000, folders)
+    _eq("who", (row["id"], row["short_id"], row["task"], row["words"], row["args"], row["command"]), ("0123456789abcdef", "01234567", "worktree add", ["worktree", "add", "--create=main"], ["--create=main"], "aspect worktree add --create=main"))
+    _eq("how it ended", (row["outcome"], row["outcome_text"], row["exit_code"], row["cancelled"]), ("cancelled", "cancelled", 8, True))
+    _eq("when", (row["started_ms"], row["duration_ms"], row["took"], row["age_ms"]), (start, 6300, "6.3s", 60000))
+    _eq("where", (row["branch"], row["workspace"], row["workspace_name"], row["bazel_workspace"], row["sub"], row["repo"], row["builds"], row["evicted"]), ("main", "/ws", "ws", "/ws/e2e", "e2e", "/ws/.git", False, False))
+    _eq("patterns, each once", history_query.row(_record(bazel = [{"patterns": ["//a", "//b"]}, {"patterns": ["//b"]}]), 0)["patterns"], ["//a", "//b"])
+    going = history_query.row(_record(status = "running", outcome = "running", duration_ms = None), start + 125000)
+    _eq("a run still going: its time so far", (going["duration_ms"], going["took"]), (125000, "2m05s…"))
+    _eq("no workspaces: the record's own", (going["workspace"], going["bazel_workspace"], going["sub"]), ("/repo", "/repo", ""))
+    _eq("a failed run's words", history_query.row(_record(exit_code = 3, outcome = "failed"), start)["outcome_text"], "exit 3")
+    full = history_query.row(_record(
+        conclusion = "2 targets failed",
+        error = "boom",
+        ended = "2026-11-21T15:39:45.443Z",
+        evicted = "2026-11-22T00:00:00.000Z",
+        git = {"commit": "a01a395e90ed3685", "branch": "main", "dirty": True},
+        links = [{"label": "Build Results", "url": "https://app.example.com/i/1"}],
+        bazel = [
+            {"patterns": ["//a"], "summary": {"targets_failed": 2, "tests_failed": 1}},
+            {"patterns": [], "summary": {"targets_failed": 1}},
+            {"patterns": []},
+        ],
+    ), start)
+    _eq("what a renderer needs from the row alone", (
+        full["name"],
+        full["conclusion"],
+        full["error"],
+        full["ended_ms"] - start,
+        full["evicted_ms"] != None,
+        full["commit"],
+        full["dirty"],
+        full["cwd"],
+        full["links"],
+        full["counts"],
+    ), (
+        "build-a-b",
+        "2 targets failed",
+        "boom",
+        6300,
+        True,
+        "a01a395e90ed3685",
+        True,
+        "/repo",
+        [{"label": "Build Results", "url": "https://app.example.com/i/1"}],
+        {"builds": 3, "targets_built": 0, "targets_failed": 3, "tests_passed": 0, "tests_failed": 1},
+    ))
+    bare = history_query.row(_record(), start)
+    _eq("none of those told", (bare["evicted_ms"], bare["ended_ms"], bare["commit"], bare["links"], bare["counts"]), (None, None, None, [], {"builds": 0, "targets_built": 0, "targets_failed": 0, "tests_passed": 0, "tests_failed": 0}))
+    built = history_query.row(_record(bazel = [{"summary": {"targets_built": 5, "tests_passed": 2}}, {"summary": {"targets_built": 1, "targets_failed": 1}}]), start)["counts"]
+    _eq("what was built and passed too", (built["targets_built"], built["targets_failed"], built["tests_passed"]), (6, 1, 2))
+
+def _test_places(_ctx):
+    """Where runs ran, for a list's workspace column: every workspace's list
+    names each workspace and the Bazel sub-workspace under it; one
+    workspace's names its sub-workspaces when its runs came from more than
+    one; else no column."""
+    folders = history_query.by_folder([{"dir": "/h/p", "root": "/proj", "name": "proj"}, {"dir": "/h/q", "root": "/q", "name": "q"}])
+    rows = [
+        history_query.row(_record(dir = "/h/p/e1", workspace = "/proj/e2e"), 0, folders),
+        history_query.row(_record(dir = "/h/p/e2", workspace = "/proj"), 0, folders),
+        history_query.row(_record(dir = "/h/q/e3", workspace = "/q"), 0, folders),
+    ]
+    _eq("every workspace", history_query.places(rows, True), ["proj/e2e", "proj", "q"])
+    _eq("sub-workspaces of one", history_query.places(rows[:2], False), ["e2e", "."])
+    _eq("one run in a sub-workspace alone keeps the column", history_query.places(rows[:1], False), ["e2e"])
+    _eq("one Bazel workspace: none", history_query.places(rows[1:2], False), None)
+    lines = list_lines(rows[:2], history_query.places(rows[:2], False), offset = 0)
+    _eq("a column for it, lined up", (" e2e " in lines[0], " .  " in lines[1], lines[0].index("build")), (True, True, lines[1].index("build")))
+
+def _test_empty(_ctx):
+    """An empty list says what it was asked for, and, when the default
+    listing hid runs, how many `--all-tasks` lists, as data and as a line."""
+    builds = {"builds": True}
+    hid = history_query.empty(builds, 5, "/ws")
+    _eq("the default hid some", (hid["reason"], hid["hidden"], hid["hint"], hid["shown"]), ("hidden", 5, "--all-tasks lists 5 runs", "runs that started Bazel"))
+    _eq("its line", hid["text"], "No runs that started Bazel in /ws; --all-tasks lists 5 runs.")
+    _eq("one", history_query.empty(builds, 1, "/ws")["text"], "No runs that started Bazel in /ws; --all-tasks lists 1 run.")
+    _eq("named tasks", history_query.empty({"tasks": ["build", "deploy"]}, 2, "/ws")["text"], "No runs of build, deploy in /ws; --all-tasks lists 2 runs.")
+    _eq("none at all", (history_query.empty(builds, 0, "/ws")["reason"], history_query.empty(builds, 0, "/ws")["text"]), ("none", "No runs in /ws."))
+    _eq("every task asked", history_query.empty(builds, 0, "any workspace", all_tasks = True)["text"], "No runs in any workspace.")
+    matched = history_query.empty(builds, 5, "/ws", asked = True)
+    _eq("a filter asked", (matched["reason"], matched["hint"], matched["text"]), ("match", None, "No runs match in /ws."))
+    deploy = {"tasks": ["deploy"]}
+    _eq("a task no run anywhere is a run of", history_query.empty(deploy, 2, "/ws", unseen = ["deploy"])["text"], "No runs of deploy in /ws (no run of deploy anywhere); --all-tasks lists 2 runs.")
+    _eq("nor here at all", history_query.empty(deploy, 0, "/ws", unseen = ["deploy"])["text"], "No runs in /ws (no run of deploy anywhere).")
+    _eq("not said for a filter", history_query.empty(deploy, 2, "/ws", asked = True, unseen = ["deploy"])["text"], "No runs match in /ws.")
+    _eq("what was asked, in words", history_query.empty(deploy, 2, "this workspace", asked = True, asked_what = "failed %s")["text"], "No failed runs of deploy in this workspace.")
+    for kw, want in [
+        ({"outcome": "cancelled"}, "No cancelled runs that started Bazel in /ws."),
+        ({"kind": "test"}, "No runs of test in /ws."),
+        ({"builds": True, "branch": "main"}, "No runs that started Bazel on main in /ws."),
+        ({"kind": "worktree add", "outcome": "failed"}, "No failed runs of worktree add in /ws."),
+        ({"branch": "fix%d"}, "No runs that started Bazel on fix%d in /ws."),
+        ({"branch": "feature/50%-off"}, "No runs that started Bazel on feature/50%-off in /ws."),
+        ({"kind": "50%s"}, "No runs of 50%s in /ws."),
+        ({"kind": "a%%b", "branch": "%s"}, "No runs of a%%b on %s in /ws."),
+    ]:
+        _eq("the CLI's filters, in words: %r" % kw, history_query.empty(builds, 5, "/ws", asked = True, asked_what = history_query.asked_words(**kw))["text"], want)
+    for kw, want in [
+        ({"branch": "fix%d"}, "No runs on fix%d in /ws."),
+        ({"outcome": "failed"}, "No failed runs in /ws."),
+        ({"kind": "test"}, "No runs of test in /ws."),
+    ]:
+        _eq("every task's, filtered: %r" % kw, history_query.empty(builds, 5, "/ws", all_tasks = True, asked = True, asked_what = history_query.asked_words(**kw))["text"], want)
+    _eq("every task's failed, on a screen", history_query.empty(deploy, 2, "this workspace", all_tasks = True, asked = True, asked_what = "failed %s")["text"], "No failed runs in this workspace.")
+    _eq("no anywhere in every workspace's", history_query.empty(deploy, 2, "any workspace", unseen = ["deploy"], every = True)["text"], "No runs of deploy in any workspace; --all-tasks lists 2 runs.")
+    _eq("a screen's keys for the hint", history_query.empty(builds, 3, "this workspace", hint = "f twice shows all %s")["text"], "No runs that started Bazel in this workspace; f twice shows all 3 runs.")
+
+def _test_resolve(_ctx):
+    """A run named by its ID, the start of one or its folder: found, or why
+    not, with the line the CLI prints."""
+    got = {
+        "0123": _record(),
+        "01": {"ambiguous": True, "matches": ["0123", "0145"]},
+        "09": {"dir": "/h/09", "newer": True, "cli_version": "2099.1.0"},
+        "08": {"dir": "/h/08", "unreadable": True},
+    }
+    history = struct(get = lambda id: got.get(id), root = lambda: "/h")
+    _eq("found", history_query.resolve(history, "0123")["found"], "record")
+    _eq("none", history_query.resolve(history, "77")["error"], "no run 77 in the history at /h.")
+    several = history_query.resolve(history, "01")
+    _eq("ambiguous", (several["found"], several["matches"], several["error"]), ("ambiguous", ["0123", "0145"], "01 is the start of 2 runs' IDs; give more of one: 0123, 0145"))
+    _eq("newer", history_query.resolve(history, "09")["error"], "run 09 was written by a newer aspect (2099.1.0); upgrade to read it · files: /h/09")
+    _eq("unreadable", history_query.resolve(history, "08")["found"], "unreadable")
+    _eq("no ID", (history_query.resolve(history, "")["found"], history_query.resolve(history, " ")["error"]), ("empty", "give a run's task ID, or the start of one"))
+    many = ["0" + str(n) for n in range(100, 113)]
+    got["0"] = {"ambiguous": True, "matches": many}
+    _eq("at most ten named", history_query.resolve(history, "0")["error"], "0 is the start of 13 runs' IDs; give more of one: " + ", ".join(many[:10]) + " …and 3 more")
+
+def _test_workspaces(_ctx):
+    """Each workspace with how a list names it and whether its root is
+    gone, only a repository's when asked."""
+    kept = [
+        {"dir": "/h/a", "root": "/ws/alpha", "repo": "/r/.git", "gone": False},
+        {"dir": "/h/b", "root": "/gone/beta", "gone": True},
+        {"dir": "/h/d", "root": "/other/alpha", "gone": False},
+        {"dir": "/h/c", "gone": False},
+    ]
+    asked = []
+
+    def listed(repo = None):
+        asked.append(repo)
+        return kept
+
+    got = history_query.workspaces(struct(workspaces = listed), repo = "/r")
+    asked_dirs = []
+
+    def only(repo = None, dirs = None):
+        asked_dirs.append(dirs)
+        return [w for w in kept if w["dir"] in dirs]
+
+    some = history_query.workspaces(struct(workspaces = only), dirs = history_query.folders_of([{"dir": "/h/a/e1"}, {"dir": "/h/a/e2"}, {"dir": "/h/d/e3"}]))
+    _eq("only the folders the runs came from, each once", (asked_dirs, [w["name"] for w in some]), ([["/h/a", "/h/d"]], ["ws/alpha", "other/alpha"]))
+    _eq("the repository asked", asked, ["/r"])
+    _eq("named apart, gone as the runtime says", [(w["name"], w["gone"]) for w in got], [("ws/alpha", False), ("beta", True), ("other/alpha", False), ("", False)])
+    _eq("by folder", sorted(history_query.by_folder(got).keys()), ["/h/a", "/h/b", "/h/c", "/h/d"])
+
 _UNIT_TESTS = [
+    _test_query,
+    _test_outcome_rule,
+    _test_row,
+    _test_places,
+    _test_empty,
+    _test_resolve,
+    _test_workspaces,
     _test_outcome,
     _test_formats,
     _test_list_lines,
@@ -100,7 +412,7 @@ _UNIT_TESTS = [
 def _test_impl(ctx):
     for t in _UNIT_TESTS:
         t(ctx)
-    print("history.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    print("history_test.axl: OK (%d tests)" % len(_UNIT_TESTS))
     return 0
 
 history_tests = task(

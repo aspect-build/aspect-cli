@@ -29,7 +29,7 @@ load(
     bazel_init_data = "init_data",
 )
 load("./repro_commands.axl", "patch_download_cmd")
-load("./result_text.axl", "emoji_for_status")
+load("./result_text.axl", "cancelled_in", "emoji_for_status")
 load("./text.axl", "pluralize")
 
 # Re-exported so a config can patch the shared summary template from any kind.
@@ -460,6 +460,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
             gazelle_summary_title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
+            cancelled = cancelled_in(render_ctx),
         ),
         "summary": summary_text,
         "text": details_text,

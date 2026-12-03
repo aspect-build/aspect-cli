@@ -1,9 +1,9 @@
  ⠋ aspect build · 12s
 ┌─ Running (2) ────┐┌─ Results ────────┐
-│ Compilin…a.cc 3s ││ Targets ✗0 ✓0/0  │
-│ Linking …:bin 1s ││ Actions          │
-│                  ││  3 unclassified  │
-│                  ││  ─ 2 running     │
+│ Compilin…a.cc 3s ││ Targets          │
+│ Linking …:bin 1s ││  0 analyzed      │
+│                  ││ Actions          │
+│                  ││  3 of 9          │
 └──────────────────┘└──────────────────┘
 ┌─ Console ──────────────── following ─┐
 │ le                                   │

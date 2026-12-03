@@ -22,7 +22,6 @@ exit 1
 
 ✗ //ov:c  Proc · exit 1 · ov/BUILD.bazel:2:4
 0 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //ov:d  Proc · exit 2 · ov/BUILD.bazel:6:4
   │ same line

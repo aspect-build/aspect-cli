@@ -1,8 +1,8 @@
  ⠋ aspect build · 12s                                                           3 of 9 actions done
 ┌─ Running (2) ─────────────────────────────────────────────┐┌─ Results ───────────────────────────┐
-│ Compiling src/a.cc; 3s                                    ││ Targets  0 configured               │
+│ Compiling src/a.cc; 3s                                    ││ Targets  0 analyzed                 │
 │ Linking //app:bin; 1s                                     ││          0 built, 0 failed          │
-│                                                           ││ Actions  3 unclassified             │
+│                                                           ││ Actions  3 of 9 evaluated           │
 └───────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
 ┌─ Console  Failures  Metrics  Details  Tips ────────────────────────────────────────── following ─┐
 │ Building...                                                                                      ┃

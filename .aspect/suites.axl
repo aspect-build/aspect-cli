@@ -1,0 +1,17 @@
+"""`aspect dev axl-suites`: the `aspect dev test-*` suites, for tools/run-axl-suites.sh."""
+
+def _impl(ctx: TaskContext) -> int:
+    described = ctx.std.process.command(ctx.std.env.current_exe()).args(["describe"]).stdout("piped").stderr("inherit").spawn().wait_with_output()
+    if described.status.code != 0:
+        return described.status.code
+    for entry in json.decode(described.stdout)["commands"]:
+        words = entry["command"].split(" ")
+        if len(words) == 3 and words[1] == "dev" and words[2].startswith("test-"):
+            ctx.std.io.stdout.write(words[2] + "\n")
+    return 0
+
+axl_suites = task(
+    group = ["dev"],
+    summary = "List the `aspect dev test-*` suites, one per line, from `aspect describe`.",
+    implementation = _impl,
+)

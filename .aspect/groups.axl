@@ -1,0 +1,21 @@
+"""This repo's own command groups, listed in `aspect --help` under one section."""
+
+dev = task_group(
+    description = "Development and test suites",
+    category = "aspect-cli tests",
+)
+
+tests = task_group(
+    description = "The AXL test runner",
+    category = "aspect-cli tests",
+)
+
+demo = task_group(
+    description = "A template demo",
+    category = "aspect-cli tests",
+)
+
+user = task_group(
+    description = "User-task fixtures",
+    category = "aspect-cli tests",
+)

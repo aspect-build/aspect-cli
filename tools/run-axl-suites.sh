@@ -2,7 +2,7 @@
 #
 # Run every `aspect dev test-*` suite.
 #
-# The suites are discovered from `aspect dev --help` rather than listed, so a
+# The suites are discovered from `aspect describe` rather than listed, so a
 # newly registered suite is covered the moment it exists. Both CI pipelines
 # call this; it replaced a pair of hand-maintained allowlists that had drifted
 # to the point where 30 of 44 suites ran nowhere.
@@ -16,8 +16,10 @@
 # far, by the seconds in SUITE_SECONDS (a suite not listed counts as
 # DEFAULT_SECONDS). A handful take a minute or more where most take seconds,
 # so dealing them by count alone lets two land in one shard and decide CI's
-# wall time. The seconds are rough, from CI runs, and need only rank the slow
-# suites; a name there that no longer exists is skipped.
+# wall time. The seconds are a suite's wall time in a CI run's log, CLI
+# startup and colour rerun included, so they need refreshing when a suite
+# grows; a name there that no longer exists is skipped. test-dashboard, the
+# longest, gets a shard nearly to itself.
 #
 # The suites whose assertions on what is lit only mean something in colour
 # (`COLOUR_SUITES`) run a second time with CLICOLOR_FORCE=1, in the shard that
@@ -39,28 +41,32 @@ TOTAL="${BASH_REMATCH[2]}"
 SUITES="$(mktemp)"
 trap 'rm -f "$SUITES"' EXIT
 
-# `dev --help` is plain when stdout is not a TTY, but CLICOLOR_FORCE=1 makes it
-# emit SGR escapes that would hide the `Tasks:` header from the match below.
-# There is no machine-readable task listing to use instead.
-"$ASPECT" dev --help |
-    sed $'s/\x1b\[[0-9;]*[a-zA-Z]//g' |
-    awk '/^Tasks:/ { in_tasks = 1; next } in_tasks && /^  test-/ { print $1 }' >"$SUITES"
+# `aspect dev axl-suites` (.aspect/suites.axl) reads `aspect describe` and
+# prints the tasks directly in `dev` named `test-*`, one per line: the JSON is
+# parsed by the CLI itself, so this needs nothing the agents may lack, and
+# neither a group nor a task nested deeper can match.
+"$ASPECT" dev axl-suites >"$SUITES"
 
-# Rough seconds per suite on a CI runner, colour reruns included. A table
-# rather than an associative array, which macOS's bash 3.2 lacks.
+# Seconds per suite on a CI runner (main, 2026-12-02), colour reruns and CLI
+# startup included. A table rather than an associative array, which macOS's
+# bash 3.2 lacks.
 SUITE_SECONDS='
-test-dashboard 158
-test-cache-selection 90
-test-github-features 82
-test-gitlab-features 67
-test-worktree 62
-test-dashboard-actions 60
-test-failure-replay 46
-test-gc 27
-test-fix-patch 19
+test-dashboard 360
+test-dashboard-history 122
+test-cache-selection 101
+test-github-features 92
+test-gitlab-features 74
+test-worktree 67
+test-dashboard-actions 64
+test-failure-replay 60
+test-gc 31
+test-path-glob 21
+test-fix-patch 20
+test-github-detect 18
 test-output-bases 16
+test-build-metadata 15
 '
-DEFAULT_SECONDS=8
+DEFAULT_SECONDS=10
 
 count="$(wc -l <"$SUITES" | tr -d ' ')"
 if [[ "$count" -eq 0 ]]; then

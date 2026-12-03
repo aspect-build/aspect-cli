@@ -14,7 +14,6 @@ exit 1
   │ gen broke
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-4
 0 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //sp:api  Check · exit 2 · sp/BUILD.bazel:3:4
   │ api broke

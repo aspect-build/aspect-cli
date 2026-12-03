@@ -28,7 +28,6 @@ exit 1
 ✗ //two:longline  Genrule · exit 1 · two/BUILD.bazel:3:8
 … and 4 more failures · aspect history show t-replay
 0 built, 10 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //two:nolabel  CcLike · exit 2 · two/BUILD.bazel:7:8
   │ first anon

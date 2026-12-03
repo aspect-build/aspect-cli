@@ -6,27 +6,11 @@ load("@aspect//bazel.axl", "bazel_invocation")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "results")
 load("./private/lib/repro_commands.axl", "repro_flavor_args")
+load("./private/lib/watch.axl", "watch")
 
-def _impl(ctx: TaskContext) -> int | TaskConclusion:
-    # High-level invocation handle: resolves targets, the flag → rc pipeline,
-    # BES sinks, the trait's rc_flags hooks, and the retry budget once into an
-    # immutable record. Deployment endpoints/auth are injected by the Deployment
-    # feature through the trait (see `feature/deployment.axl`). The whole flow is
-    # visible below as thin verbs over the handle.
-    bz = bazel_invocation.build(ctx)
-    rs = results.build(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
-        ctx,
-        data,
-        status,
-        command = command,
-        targets = targets,
-    ))
-
-    # Surface init + health checks (rc already active); also seeds the resolved
-    # BES facts the Aspect Web UI link is keyed on.
-    rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
-    bz.start()  # --cancel
-
+def _run_build(bz, rs):
+    """Run one complete Bazel build, retries included. Returns the last
+    attempt's status."""
     w = None
     for i in bz.attempts:  # `i` is the single source of truth for the attempt index
         rs.attempt(i, prior = w)
@@ -40,10 +24,56 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             break
 
     bz.finish(w)  # BES summary + build_end + code coercion
-    return rs.conclude(w, bz.targets)
+    return w
+
+def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
+
+    # First, so the bazelrc the invocation prints lands in its Setup group.
+    rs = results.build(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
+        ctx,
+        data,
+        status,
+        command = command,
+        targets = targets,
+    ))
+
+    # High-level invocation handle: resolves targets, the flag → rc pipeline,
+    # BES sinks, the trait's rc_flags hooks, and the retry budget once into an
+    # immutable record. Deployment endpoints/auth are injected by the Deployment
+    # feature through the trait (see `feature/deployment.axl`). The whole flow is
+    # visible below as thin verbs over the handle.
+    bz = bazel_invocation.build(ctx)
+
+    # Surface init + health checks (rc already active); also seeds the resolved
+    # BES facts the Aspect Web UI link is keyed on.
+    rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
+
+    # Watch before the first build so edits made during it aren't missed.
+    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
+    bz.start()  # --cancel
+
+    if not ctx.args.watch:
+        return rs.conclude(_run_build(bz, rs), bz.targets)
+
+    first = rs.conclude(_run_build(bz, rs), bz.targets, final = False)
+
+    def rerun():
+        return rs.rerun(lambda: rs.conclude(_run_build(bz, rs), bz.targets, final = False))
+
+    # Rebuilds per change until Ctrl-C, the session's normal ending, which
+    # concludes with the last build's result.
+    return watch.loop(ws, rerun, last = first)
 
 build = task(
-    args = bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
+    args = {
+        "watch": args.boolean(
+            default = False,
+            description = "Stay running after the first build, watching the workspace and rebuilding all requested targets after each settled batch of changes. Stop with Ctrl-C; the task ends with the last build's result. Restart it after editing a Bazel rc file.",
+        ),
+    } | bazel_invocation.targets_arg("build") | bazel_invocation.args("the build") | repro_flavor_args(),
+    category = "build",
     show_task_options = True,
     summary = "Build Bazel targets. Wraps `bazel build` with retries, remote cache/BES wiring, and CI status reporting.",
     implementation = _impl,

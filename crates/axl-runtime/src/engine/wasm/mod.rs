@@ -5,7 +5,6 @@ mod memory;
 mod types;
 
 use starlark::environment::GlobalsBuilder;
-use starlark::values::FrozenValue;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 
 use allocative::Allocative;
@@ -20,7 +19,6 @@ use starlark::starlark_simple_value;
 use starlark::values::NoSerialize;
 use starlark::values::ProvidesStaticType;
 use starlark::values::Value;
-use starlark::values::ValueLike;
 use starlark::values::dict::UnpackDictEntries;
 use starlark::values::list::UnpackList;
 use starlark::values::{self, starlark_value};
@@ -30,6 +28,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use host::WasmStoreCtx;
+
+use crate::engine::frozen_handler::require_frozen_handler;
 
 #[starlark_module]
 pub fn register_wasm_types(globals: &mut GlobalsBuilder) {
@@ -42,23 +42,11 @@ pub fn register_wasm_types(globals: &mut GlobalsBuilder) {
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<wasm.Wasm>")]
-pub struct Wasm {
-    /// Frozen TaskContext for passing to host functions.
-    /// This is a FrozenValue (not OwnedFrozenValue) because the heap is kept
-    /// alive by the AxlStore during task execution.
-    #[allocative(skip)]
-    context: Option<FrozenValue>,
-}
+pub struct Wasm;
 
 impl Wasm {
     pub fn new() -> Self {
-        Self { context: None }
-    }
-
-    pub fn with_context(context: FrozenValue) -> Self {
-        Self {
-            context: Some(context),
-        }
+        Self
     }
 }
 
@@ -89,8 +77,10 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     ///   Keys are host paths, values are guest paths.
     /// * `inherit_stdio` - Whether to inherit stdin/stdout/stderr from the host (default: true)
     /// * `imports` - Host function imports, organized by module name and function name.
-    ///   **Important:** Host functions must be imported from a loaded module via `load()`,
-    ///   not defined in the same file. This ensures they are frozen and can be safely
+    ///   **Important:** a host function must come from a `.axl` file that has finished
+    ///   loading (a value bound at its top level), or be a native global: load it from
+    ///   another file, or instantiate inside a task or `config`. A def, lambda or partial
+    ///   made while a task or `config` runs is refused. Only a frozen function can be
     ///   stored in the WASM runtime.
     ///
     /// # Returns
@@ -101,7 +91,7 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     ///
     /// ```starlark
     /// # In host_funcs.axl:
-    /// def get_term_size(ctx, memory) -> tuple[int, int]:
+    /// def get_term_size(ctx: None, memory: wasm.Memory | None) -> tuple[int, int]:
     ///     return (80, 24)
     ///
     /// # In main.axl:
@@ -125,8 +115,9 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
     /// # Host Function Signature
     ///
     /// Host functions receive two injected arguments followed by WASM arguments:
-    /// - `ctx` - Task context (currently `None`, reserved for future use)
-    /// - `memory` - WASM memory access (currently `None`, reserved for future use)
+    /// - `ctx` - always `None`, reserved for future use
+    /// - `memory` - the instance's exported `memory` as a `wasm.Memory`, or `None` when
+    ///   the module exports none
     /// - Additional arguments correspond to the WASM function signature
     ///
     /// Return values are converted back to WASM types. Use tuples for multi-value returns.
@@ -145,12 +136,7 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
             'v,
         >,
     ) -> anyhow::Result<instance::Instance> {
-        // Extract frozen context from the Wasm object
-        let wasm = this
-            .downcast_ref::<Wasm>()
-            .ok_or_else(|| anyhow::anyhow!("expected Wasm"))?;
-        let frozen_context = wasm.context;
-
+        let _ = this;
         let mut wasi = wasmi_wasi::WasiCtxBuilder::new();
 
         if inherit_stdio {
@@ -184,10 +170,10 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
 
         if has_imports {
             // Use host function path with WasmStoreCtx
-            instantiate_with_imports(wasi_ctx, &bytes, imports, frozen_context)
+            instantiate_with_imports(wasi_ctx, &bytes, imports)
         } else {
             // Use simple path (also uses WasmStoreCtx for consistency)
-            instantiate_simple(wasi_ctx, &bytes, frozen_context)
+            instantiate_simple(wasi_ctx, &bytes)
         }
     }
 }
@@ -198,15 +184,12 @@ pub(crate) fn wasm_methods(registry: &mut MethodsBuilder) {
 fn instantiate_simple(
     wasi: wasmi_wasi::WasiCtx,
     bytes: &[u8],
-    frozen_context: Option<FrozenValue>,
 ) -> anyhow::Result<instance::Instance> {
     let mut config = wasmi::Config::default();
     config.compilation_mode(wasmi::CompilationMode::Eager);
     let engine = wasmi::Engine::new(&config);
 
-    // Create store context with frozen TaskContext
-    let mut store_ctx = WasmStoreCtx::new(wasi);
-    store_ctx.set_frozen_context(frozen_context);
+    let store_ctx = WasmStoreCtx::new(wasi);
     let mut store = wasmi::Store::new(&engine, store_ctx);
 
     let module = wasmi::Module::new(store.engine(), bytes)?;
@@ -223,42 +206,20 @@ fn instantiate_simple(
     })
 }
 
-/// Require that a value is a frozen function (imported via `load()`).
-///
-/// Host functions must be defined in a separate file and imported via `load()`.
-/// This ensures they are frozen and can be safely stored in `'static` context.
-fn require_frozen_function(
-    value: Value<'_>,
-    module_name: &str,
-    func_name: &str,
-) -> anyhow::Result<FrozenValue> {
-    value.unpack_frozen().ok_or_else(|| {
-        anyhow::anyhow!(
-            "host function '{}.{}' must be imported from a loaded module (via load()), \
-             not defined in the same file as the task.",
-            module_name,
-            func_name
-        )
-    })
-}
-
 /// Instantiation with host function imports.
 ///
-/// Host functions must be imported from a loaded module (via `load()`).
-/// This ensures they are frozen and can be safely stored in `'static` context.
+/// Each host function must pass [`require_frozen_handler`], so it can be
+/// stored in the `'static` store context.
 fn instantiate_with_imports<'v>(
     wasi: wasmi_wasi::WasiCtx,
     bytes: &[u8],
     imports: HostImports<'v>,
-    frozen_context: Option<FrozenValue>,
 ) -> anyhow::Result<instance::Instance> {
     let mut config = wasmi::Config::default();
     config.compilation_mode(wasmi::CompilationMode::Eager);
     let engine = wasmi::Engine::new(&config);
 
-    // Create store context with frozen TaskContext
     let mut store_ctx = WasmStoreCtx::new(wasi);
-    store_ctx.set_frozen_context(frozen_context);
 
     // Collect host function names for linker registration
     let mut func_keys: Vec<(String, String)> = Vec::new();
@@ -266,8 +227,10 @@ fn instantiate_with_imports<'v>(
     // Validate and register host functions
     for (module_name, funcs) in imports.entries {
         for (func_name, func_value) in funcs.entries {
-            // Require that the function is frozen (imported via load())
-            let frozen = require_frozen_function(func_value, &module_name, &func_name)?;
+            let frozen = require_frozen_handler(
+                &format!("host function `{module_name}.{func_name}`"),
+                func_value,
+            )?;
 
             // Register in the store context
             store_ctx.register_func(module_name.clone(), func_name.clone(), frozen);

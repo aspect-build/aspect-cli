@@ -95,6 +95,31 @@ pub fn test_history_dir() -> std::path::PathBuf {
     run_dir().join("history")
 }
 
+/// The entries of the task history at `root`, one per run kept, in every
+/// workspace's folder (named by its root's MD5, in hex), in no order.
+#[allow(dead_code)]
+pub fn history_entries(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let dirs = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    dirs(root)
+        .into_iter()
+        .filter(|f| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .flat_map(|f| dirs(&f))
+        .collect()
+}
+
 /// `HOME` as the test process had it before [`isolate_writes`] gave the
 /// tests a scratch one: for the tools a test runs itself (cargo), not for a
 /// CLI under test.
@@ -161,7 +186,8 @@ pub fn isolate_writes() {
 /// (`TERM`), and none of the developer's `COLORTERM`, `NO_COLOR`, or the
 /// variables that say which terminal or session it is (hyperlinks, SSH).
 /// `PATH` stays. `HOME`, the task history and the CLI's cache are the test
-/// run's own folders ([`isolate_writes`]).
+/// run's own folders ([`isolate_writes`]), as is basil's `install_base`
+/// (`BASIL_INSTALL_BASE`, `run_dir()/basil-install`).
 #[allow(dead_code)]
 pub fn base_env() -> std::collections::HashMap<String, String> {
     hang_diag::watch_for_hangs();
@@ -184,6 +210,7 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         "ASPECT_",
         "BASIL_",
         "BUILDKITE_",
+        "CI_",
         "CIRCLE",
         "GITHUB_",
         "GITLAB_",
@@ -202,11 +229,22 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     // background sets its own.
     env.insert("COLORFGBG".into(), "15;0".into());
     env.insert("TERM".into(), "xterm-256color".into());
-    // Every task keeps a record in the task history: the test's own, not the
-    // user's. A test that reads the history names its own after this.
+    // A task that keeps a history (any but `keep_history = False`) writes
+    // its record to the test's own, not the user's. A test that reads the history names
+    // its own after this.
     env.insert(
         "ASPECT_HISTORY_DIR".into(),
         test_history_dir().to_string_lossy().into_owned(),
+    );
+    // basil's `info install_base`, which a task that materializes aspects
+    // writes under (`run`, `gazelle`, delivery): the test run's own, shared,
+    // since those files are content-hashed and written atomically.
+    env.insert(
+        "BASIL_INSTALL_BASE".into(),
+        run_dir()
+            .join("basil-install")
+            .to_string_lossy()
+            .into_owned(),
     );
     if let Some(cache) = std::env::var_os("ASPECT_CLI_CACHE") {
         env.insert(

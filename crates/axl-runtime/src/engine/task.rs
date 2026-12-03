@@ -29,6 +29,7 @@ use starlark::values::typing::StarlarkCallableParamSpec;
 
 use super::arg::Arg;
 use super::arguments::Arguments;
+use super::category;
 use super::names::{to_command_name, to_display_name, validate_arg_name, validate_command_name};
 use super::store::Env;
 use super::task_context::TaskContext;
@@ -42,12 +43,20 @@ pub trait TaskLike<'v> {
     fn summary(&self) -> &String;
     /// Extended description shown only in `--help`, after the summary. Empty means omit.
     fn description(&self) -> &String;
+    /// Which section of `aspect --help` lists the task (the `category=`
+    /// kwarg), as [`category::normalize`] stores it: a known category id or
+    /// a section title of its own. Empty means uncategorised. A task in a
+    /// group is listed under its group, and this counts toward the group's.
+    fn category(&self) -> &String;
     /// The task kind's display label (Title-Cased kind, or the `friendly_kind=`
     /// kwarg). Distinct from the per-invocation display name set at runtime.
     fn friendly_kind(&self) -> String;
     /// Whether `--help` lists the `--task:*` flags and the features footer
     /// (the `show_task_options=` kwarg). The flags parse either way.
     fn show_task_options(&self) -> bool;
+    /// Whether a run keeps an entry in the task history (the
+    /// `keep_history=` kwarg).
+    fn keep_history(&self) -> bool;
     fn group(&self) -> &Vec<String>;
     /// The task kind — the command being run (e.g. `build`, `test`, `lint`),
     /// derived from the snake_case export variable (or the `kind=` kwarg).
@@ -132,8 +141,10 @@ pub struct Task<'v> {
     pub(super) args: SmallMap<String, Arg>,
     pub(super) summary: String,
     pub(super) description: String,
+    pub(super) category: String,
     pub(super) friendly_kind: RefCell<String>,
     pub(super) show_task_options: bool,
+    pub(super) keep_history: bool,
     pub(super) group: Vec<String>,
     pub(super) kind: RefCell<String>,
     pub(super) path: PathBuf,
@@ -182,14 +193,16 @@ impl<'v> Task<'v> {
         let frozen = frozen_value
             .downcast_ref::<FrozenTask>()
             .expect("from_frozen called with non-FrozenTask value");
-        let overrides = heap.alloc(Arguments::with_schema(frozen.args.keys().cloned()));
+        let overrides = heap.alloc(Arguments::with_schema(&frozen.args));
         Task {
             r#impl: frozen.r#impl.to_value(),
             args: frozen.args.clone(),
             summary: frozen.summary.clone(),
             description: frozen.description.clone(),
+            category: frozen.category.clone(),
             friendly_kind: RefCell::new(frozen.friendly_kind.clone()),
             show_task_options: frozen.show_task_options,
+            keep_history: frozen.keep_history,
             group: frozen.group.clone(),
             kind: RefCell::new(frozen.kind.clone()),
             path: frozen.path.clone(),
@@ -208,11 +221,17 @@ impl<'v> TaskLike<'v> for Task<'v> {
     fn description(&self) -> &String {
         &self.description
     }
+    fn category(&self) -> &String {
+        &self.category
+    }
     fn friendly_kind(&self) -> String {
         self.friendly_kind.borrow().clone()
     }
     fn show_task_options(&self) -> bool {
         self.show_task_options
+    }
+    fn keep_history(&self) -> bool {
+        self.keep_history
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -291,8 +310,10 @@ impl<'v> values::Freeze for Task<'v> {
             r#impl: frozen_impl,
             summary: self.summary,
             description: self.description,
+            category: self.category,
             friendly_kind: self.friendly_kind.into_inner(),
             show_task_options: self.show_task_options,
+            keep_history: self.keep_history,
             group: self.group,
             kind: self.kind.into_inner(),
             path: self.path,
@@ -309,8 +330,10 @@ pub struct FrozenTask {
     pub(super) args: SmallMap<String, Arg>,
     pub(super) summary: String,
     pub(super) description: String,
+    pub(super) category: String,
     pub(super) friendly_kind: String,
     pub(super) show_task_options: bool,
+    pub(super) keep_history: bool,
     pub(super) group: Vec<String>,
     pub(super) kind: String,
     pub(super) path: PathBuf,
@@ -354,11 +377,17 @@ impl<'v> TaskLike<'v> for FrozenTask {
     fn description(&self) -> &String {
         &self.description
     }
+    fn category(&self) -> &String {
+        &self.category
+    }
     fn friendly_kind(&self) -> String {
         self.friendly_kind.clone()
     }
     fn show_task_options(&self) -> bool {
         self.show_task_options
+    }
+    fn keep_history(&self) -> bool {
+        self.keep_history
     }
     fn group(&self) -> &Vec<String> {
         &self.group
@@ -392,10 +421,12 @@ impl StarlarkCallableParamSpec for TaskImpl {
     }
 }
 
-/// Validate `kind`/`group` and resolve `friendly_kind` per the rules shared by
-/// `task()` and `task.alias(...)`.
+/// Validate `kind`/`group`, normalize `category` and resolve `friendly_kind`
+/// per the rules shared by `task()` and `task.alias(...)`. Returns the
+/// `friendly_kind` and the category.
 ///
 /// - `group` length is capped at `MAX_TASK_GROUPS`.
+/// - `category` follows [`category::normalize`].
 /// - `kind`, when non-empty, must match `[a-z][a-z0-9-]*`. An empty `kind`
 ///   defers naming to `export_as` (which fills from the variable name).
 /// - Each `group` element must match the same pattern as `kind`.
@@ -409,8 +440,10 @@ fn resolve_task_metadata(
     context: &str,
     kind: &str,
     group: &[String],
+    category: &str,
     friendly_kind: String,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, String)> {
+    let category = category::normalize(category, context).map_err(|e| anyhow::anyhow!(e))?;
     if group.len() > MAX_TASK_GROUPS {
         return Err(anyhow::anyhow!(
             "{} cannot have more than {} group levels",
@@ -424,20 +457,23 @@ fn resolve_task_metadata(
     for g in group {
         validate_command_name(g, "group").map_err(|e| anyhow::anyhow!(e))?;
     }
-    Ok(if !friendly_kind.is_empty() {
+    let friendly_kind = if !friendly_kind.is_empty() {
         friendly_kind
     } else if !kind.is_empty() {
         to_display_name(kind)
     } else {
         String::new()
-    })
+    };
+    Ok((friendly_kind, category))
 }
 
 /// Build a fresh `Task<'v>` that aliases `base`. The alias shares the base's
 /// `implementation` callable and `show_task_options` setting
-/// (all properties of the shared implementation) and inherits nothing else —
-/// `kind`, `group`, `summary`, `description`, and `friendly_kind` come from
-/// the alias's own kwargs. An empty `kind` defers naming to `export_as`.
+/// (all properties of the shared implementation), and its `category` unless
+/// `category` is given (`Some("")` makes it uncategorised). It inherits
+/// nothing else: `kind`, `group`, `summary`, `description` and
+/// `friendly_kind` come from the alias's own kwargs. An empty `kind` defers
+/// naming to `export_as`.
 ///
 /// `defaults` may overlay new defaults onto any arg present on `base`; see
 /// `Arg::with_default` for the per-variant validation rules.
@@ -446,12 +482,15 @@ fn build_alias<'v>(
     defaults: UnpackDictEntries<String, Value<'v>>,
     summary: String,
     description: String,
+    category: Option<String>,
     friendly_kind: String,
     group: Vec<String>,
     kind: String,
     eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
 ) -> anyhow::Result<Task<'v>> {
-    let friendly_kind = resolve_task_metadata("task.alias", &kind, &group, friendly_kind)?;
+    let category = category.unwrap_or_else(|| base.category().clone());
+    let (friendly_kind, category) =
+        resolve_task_metadata("task.alias", &kind, &group, &category, friendly_kind)?;
 
     let mut overlaid = base.args().clone();
     for (k, v) in defaults.entries {
@@ -463,7 +502,7 @@ fn build_alias<'v>(
                 crate::suggest::did_you_mean(&k, overlaid.keys().map(String::as_str)),
             ));
         };
-        let next = existing.with_default(&k, v, eval.heap())?;
+        let next = existing.with_default(&k, v)?;
         overlaid.insert(k, next);
     }
 
@@ -479,16 +518,16 @@ fn build_alias<'v>(
         (false, _) => format!("{}\n\n{}", description, alias_hint),
     };
 
-    let overrides = eval
-        .heap()
-        .alloc(Arguments::with_schema(overlaid.keys().cloned()));
+    let overrides = eval.heap().alloc(Arguments::with_schema(&overlaid));
     Ok(Task {
         args: overlaid,
         r#impl: base.implementation(),
         summary,
         description,
+        category,
         friendly_kind: RefCell::new(friendly_kind),
         show_task_options: base.show_task_options(),
+        keep_history: base.keep_history(),
         group,
         kind: RefCell::new(kind),
         path: Env::current_script_path(eval)?,
@@ -505,7 +544,8 @@ fn task_methods(builder: &mut MethodsBuilder) {
     /// overridden defaults for one or more of its args. The base task is
     /// undisturbed — both commands coexist, and a CLI flag still wins over the
     /// alias's default (so `aspect buildifier --formatter-target=X` overrides
-    /// the alias default).
+    /// the alias default). It is listed in the base task's `category` unless
+    /// it gives its own (`category = ""` for none).
     ///
     /// ## Naming
     ///
@@ -544,6 +584,7 @@ fn task_methods(builder: &mut MethodsBuilder) {
         defaults: UnpackDictEntries<String, Value<'v>>,
         #[starlark(require = named, default = String::new())] summary: String,
         #[starlark(require = named, default = String::new())] description: String,
+        #[starlark(require = named)] category: Option<String>,
         #[starlark(require = named, default = String::new())] friendly_kind: String,
         #[starlark(require = named, default = UnpackList::default())] group: UnpackList<String>,
         #[starlark(require = named, default = String::new())] kind: String,
@@ -560,6 +601,7 @@ fn task_methods(builder: &mut MethodsBuilder) {
             defaults,
             summary,
             description,
+            category,
             friendly_kind,
             group.items,
             kind,
@@ -603,10 +645,22 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///
     /// - `summary` — one-liner shown in the task list; falls back to `"<name> task defined in <file>"`.
     /// - `description` — extended prose shown in `--help` (replaces summary in that view).
+    /// - `category`: the section of `aspect --help` that lists the command. A known id
+    ///   (`build`, `code`, `workspace`, `account`, `ci`, `cli`), or a known title or id in
+    ///   any case, places it under that section's title in a fixed order; any other string
+    ///   becomes a section of its own, titled with that string, after the known ones in
+    ///   order ignoring case. One line of at most 40 characters, with no trailing `:` (the
+    ///   help adds it); "Other commands" is reserved. Omitted, the command is listed last,
+    ///   under "Other commands". A task inside a group is listed under its group, and its
+    ///   category is a vote toward the group's; see `task_group`.
     /// - `friendly_kind` — Title Case label for help section headings; auto-derived from the kind.
     /// - `show_task_options` — list the `--task:*` flags (a `Task Options` section) and the
     ///   features footer in `--help`. Set it on tasks that report to CI status surfaces, where
     ///   naming the invocation matters. The flags are accepted either way; default `False`.
+    /// - `keep_history`: whether a run keeps an entry in the task history (`aspect
+    ///   history`): its record, output and builds' files; default `True`. With `False` the
+    ///   run writes nothing there, its builds' logs going to the temp dir. A task that
+    ///   only reads the history sets it `False`, as the `aspect history` tasks do.
     ///
     /// ## Traits
     ///
@@ -631,6 +685,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// greet = task(
     ///     group = ["utils"],
     ///     summary = "Say hello",
+    ///     category = "Utilities",
     ///     implementation = _impl,
     ///     args = {
     ///         "recipient": args.string(default = "world", description = "Who to greet"),
@@ -648,14 +703,17 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         args: values::dict::UnpackDictEntries<String, Value<'v>>,
         #[starlark(require = named, default = String::new())] summary: String,
         #[starlark(require = named, default = String::new())] description: String,
+        #[starlark(require = named, default = String::new())] category: String,
         #[starlark(require = named, default = String::new())] friendly_kind: String,
         #[starlark(require = named, default = UnpackList::default())] group: UnpackList<String>,
         #[starlark(require = named, default = String::new())] kind: String,
         #[starlark(require = named)] traits: Option<Value<'v>>,
         #[starlark(require = named, default = false)] show_task_options: bool,
+        #[starlark(require = named, default = true)] keep_history: bool,
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Task<'v>> {
-        let friendly_kind = resolve_task_metadata("task", &kind, &group.items, friendly_kind)?;
+        let (friendly_kind, category) =
+            resolve_task_metadata("task", &kind, &group.items, &category, friendly_kind)?;
 
         // Parse and validate args.
         let mut args_ = SmallMap::new();
@@ -697,16 +755,16 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             return Err(anyhow::anyhow!("{}", TRAITS_REMOVED));
         }
 
-        let overrides = eval
-            .heap()
-            .alloc(Arguments::with_schema(args_.keys().cloned()));
+        let overrides = eval.heap().alloc(Arguments::with_schema(&args_));
         Ok(Task {
             args: args_,
             r#impl: implementation.0,
             summary,
             description,
+            category,
             friendly_kind: RefCell::new(friendly_kind),
             show_task_options,
+            keep_history,
             group: group.items,
             kind: RefCell::new(kind),
             path: Env::current_script_path(eval)?,
@@ -772,6 +830,66 @@ reporting_alias = reporting.alias()
         assert!(shown("reporting"));
         assert!(!shown("plain_alias"));
         assert!(shown("reporting_alias"));
+    }
+
+    #[test]
+    fn category_is_normalized_and_inherited_by_aliases() {
+        let category = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+built = task(implementation = _impl, category = "build")
+custom = task(implementation = _impl, category = "Release")
+built_alias = built.alias()
+moved_alias = built.alias(category = "code")
+cleared_alias = built.alias(category = "")
+titled = task(implementation = _impl, category = "CLI")
+"#,
+            )
+            .with_value(symbol, |v| {
+                super::try_as_task(v).expect("a task").category().clone()
+            })
+        };
+        assert_eq!(category("plain"), "");
+        assert_eq!(category("built"), "build");
+        assert_eq!(category("custom"), "Release");
+        assert_eq!(category("built_alias"), "build");
+        assert_eq!(category("moved_alias"), "code");
+        assert_eq!(category("cleared_alias"), "");
+        assert_eq!(category("titled"), "cli");
+    }
+
+    #[test]
+    fn a_category_ending_in_a_colon_is_rejected() {
+        assert_eval_err_contains(
+            r#"t = task(implementation = _impl, category = "Release:")"#,
+            "cannot end with ':'",
+        );
+        assert_eval_err_contains(
+            r#"t = task(implementation = _impl, category = " Release")"#,
+            "leading or trailing whitespace",
+        );
+    }
+
+    #[test]
+    fn keep_history_defaults_on_and_is_inherited_by_aliases() {
+        let kept = |symbol: &str| {
+            eval_snippet(
+                r#"
+plain = task(implementation = _impl)
+declined = task(implementation = _impl, keep_history = False)
+plain_alias = plain.alias()
+declined_alias = declined.alias()
+"#,
+            )
+            .with_value(symbol, |v| {
+                super::try_as_task(v).expect("a task").keep_history()
+            })
+        };
+        assert!(kept("plain"));
+        assert!(!kept("declined"));
+        assert!(kept("plain_alias"));
+        assert!(!kept("declined_alias"));
     }
 
     #[test]

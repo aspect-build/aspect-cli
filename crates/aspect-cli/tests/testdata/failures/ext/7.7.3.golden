@@ -27,7 +27,6 @@ ERROR: Traceback (most recent call last):
   │ …
   │ Error in fail: ext macro refuses y
 0 built, 3 failed, 3 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ @@ext~//q:x  loading · ${OUTPUT_BASE}/external/ext~/q/BUILD.bazel:1:8
   │ its package has an error

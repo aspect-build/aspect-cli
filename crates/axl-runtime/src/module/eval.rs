@@ -72,12 +72,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = String::new())] strip_prefix: String,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        if name == AXL_ROOT_MODULE_NAME {
-            anyhow::bail!(
-                "axl_archive_dep name {:?} not allowed.",
-                AXL_ROOT_MODULE_NAME
-            );
-        }
+        refuse_reserved_dep_name("axl_archive_dep", &name)?;
         validate_module_name(&name)?;
 
         if !dev {
@@ -120,9 +115,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named, default = false)] auto_use_tasks: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
-        if name == AXL_ROOT_MODULE_NAME {
-            anyhow::bail!("axl_local_dep name {:?} not allowed.", AXL_ROOT_MODULE_NAME);
-        }
+        refuse_reserved_dep_name("axl_local_dep", &name)?;
         validate_module_name(&name)?;
 
         let store = Mod::from_eval(eval)?;
@@ -219,6 +212,9 @@ pub const AXL_MODULE_FILE: &str = "MODULE.aspect";
 
 pub const AXL_ROOT_MODULE_NAME: &str = "root";
 
+/// The module the CLI's builtins load as (`@aspect//…`).
+pub const AXL_BUILTIN_MODULE_NAME: &str = "aspect";
+
 pub const AXL_USER_MODULE_NAME: &str = "user";
 
 pub const AXL_SCRIPT_EXTENSION: &str = "axl";
@@ -255,6 +251,21 @@ pub fn get_globals() -> Globals {
         .with(crate::engine::builtins::register_json)
         .with(register_globals)
         .build()
+}
+
+/// Refuse a dependency named after a module the CLI itself provides: `root`,
+/// the workspace, or `aspect`, the builtins, which a dependency would
+/// otherwise replace whole.
+fn refuse_reserved_dep_name(rule: &str, name: &str) -> anyhow::Result<()> {
+    if name == AXL_ROOT_MODULE_NAME {
+        anyhow::bail!("{rule} name {name:?} not allowed.");
+    }
+    if name == AXL_BUILTIN_MODULE_NAME {
+        anyhow::bail!(
+            "{rule} name {name:?} not allowed: it is reserved for the Aspect CLI's builtins (`@aspect//...`)."
+        );
+    }
+    Ok(())
 }
 
 /// Evaluator for MODULE.aspect
@@ -320,5 +331,43 @@ impl ModEvaluator {
         }
 
         Ok(r#mod)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Evaluate `module_aspect` as a workspace's MODULE.aspect.
+    fn evaluate(module_aspect: &str) -> Result<Mod, EvalError> {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("dep")).expect("dep dir");
+        std::fs::write(dir.path().join(AXL_MODULE_FILE), module_aspect).expect("MODULE.aspect");
+        ModEvaluator::new(dir.path().to_path_buf())
+            .evaluate(AXL_ROOT_MODULE_NAME.to_string(), dir.path().to_path_buf())
+    }
+
+    /// A dependency cannot take the name of the workspace or the builtins.
+    #[test]
+    fn reserved_dep_names_are_refused() {
+        for rule in [
+            r#"axl_local_dep(name = "{name}", path = "dep")"#,
+            r#"axl_archive_dep(name = "{name}", urls = ["https://x/a.tar.gz"], dev = True)"#,
+        ] {
+            for name in [AXL_ROOT_MODULE_NAME, AXL_BUILTIN_MODULE_NAME] {
+                let err = evaluate(&rule.replace("{name}", name))
+                    .expect_err("a reserved name is refused");
+                assert!(
+                    format!("{err:?}").contains("not allowed"),
+                    "{rule} {name}: {err:?}"
+                );
+            }
+        }
+        let err = evaluate(r#"axl_local_dep(name = "aspect", path = "dep")"#).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("reserved for the Aspect CLI's builtins"),
+            "{err:?}"
+        );
+        assert!(evaluate(r#"axl_local_dep(name = "mine", path = "dep")"#).is_ok());
     }
 }

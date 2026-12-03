@@ -217,19 +217,23 @@ Each cell says whether each pipeline stage runs:
 Failure modes
 -------------
 
-  --mode=selective --track-state=false            hard fail() at startup
+  --mode=selective --track-state=false            concludes the surface,
+                                                  then exit 1 at startup
   --track-state=true and the state backend is
     not configured or unreachable, or read-only
     without --dry-run                             error + exit 1 at startup
   --track-state=true with --commit-sha unset and
     no CI env var exposing one (GITHUB_SHA,
-    BUILDKITE_COMMIT, CIRCLE_SHA1, CI_COMMIT_SHA) hard fail() at startup
+    BUILDKITE_COMMIT, CIRCLE_SHA1, CI_COMMIT_SHA) concludes the surface,
+                                                  then exit 1 at startup
     (deliveryd v1 keys state by commit-sha, the
     other backends record it; --track-state=false skips
     the check)
   --force-target / ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS
     contains a label not in the resolved
-    delivery set (from --query / positional)      hard fail() at startup
+    delivery set (from --query / positional)      concludes the surface,
+                                                  then exit 1, once the
+                                                  query has resolved
   No --remote_cache configured (most modes)       graceful return 1 with error
   No --remote_cache configured for the
     --mode=always --dry-run --track-state=false   prints NOTE; continues
@@ -940,10 +944,11 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
                 kind = "delivery_results",
                 data = data,
                 phase = phases.Phase(
-                    name = "build_retry_" + str(attempt + 1),
+                    name = phases.retry_phase_name("build", attempt + 1),
                     description = "Retry attempt — Build delivery targets",
                     emoji = "🔨",
                     expanded = True,
+                    retry_of = "build",
                 ),
             )
 
@@ -1015,7 +1020,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
         ),
         kind = "delivery_results",
         data = data,
-        phase = phases.Phase(name = "checksum", description = "Checksum delivery digests", emoji = "💯"),
+        phase = phases.Phase(name = "checksum", description = "Checksum delivery digests", emoji = "💯", expanded = True),
     )
     _t_phase2 = time.monotonic()
     log_path = _GRPC_LOG_PATH.format(ctx.task.name)
@@ -1621,7 +1626,7 @@ def _delivery_impl(ctx):
     if mode == "selective" and not track_state:
         msg = "--mode=selective requires --track-state=true. Change detection cannot decide what to deliver without persisted state. Either use --track-state=true (the default), or switch to --mode=always to deliver without change detection (combine with --dry-run for a preview)."
         _emit_final(ph, exit_code = 1)
-        fail(msg)
+        ctx.std.process.exit(1, msg)
 
     # phase 1/2 runs whenever digests are needed (recorded or previewed).
     phase_1_2_runs = track_state or dry_run
@@ -1639,7 +1644,7 @@ def _delivery_impl(ctx):
     if not commit_sha and track_state:
         msg = "Could not determine commit SHA. Pass --commit-sha=<sha>, or run on a CI host that exposes GITHUB_SHA, BUILDKITE_COMMIT, CIRCLE_SHA1, or CI_COMMIT_SHA."
         _emit_final(ph, exit_code = 1)
-        fail(msg)
+        ctx.std.process.exit(1, msg)
     if not commit_sha:
         commit_sha = "-"
     build_url = ctx.args.build_url or resolve_build_url(ctx) or "-"
@@ -1734,7 +1739,7 @@ def _delivery_impl(ctx):
         ),
         kind = "delivery_results",
         data = data,
-        phase = phases.Phase(name = "resolve", description = "Resolve targets to deliver", emoji = "🎯"),
+        phase = phases.Phase(name = "resolve", description = "Resolve targets to deliver", emoji = "🎯", expanded = True),
         subject = query_expr,
     )
 
@@ -1799,13 +1804,14 @@ def _delivery_impl(ctx):
         info(ctx.std, "No targets to deliver")
         return _emit_final(ph, exit_code = 0)
 
-    # Hard-fail on forced labels not in the resolved set: force-target only
-    # flips change detection, it doesn't add labels — catches typos at startup.
+    # Refuse forced labels not in the resolved set: force-target only flips
+    # change detection, it doesn't add labels, so this catches typos before
+    # anything is delivered.
     unmatched_forced = [t for t in forced_targets if t not in targets]
     if unmatched_forced:
         msg = "--force-target / ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS labels not in the resolved delivery set: " + ", ".join(unmatched_forced) + ". Force-target re-delivers labels already selected by --query or positional args; it does not add new labels. Either fix the typo or update --query / positional targets to include them."
         _emit_final(ph, exit_code = 1)
-        fail(msg)
+        ctx.std.process.exit(1, msg)
 
     _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, redact_flags(rc.expand(command = "build")), targets, forced_targets, mode, dry_run, track_state)
 
@@ -1952,7 +1958,7 @@ def _delivery_impl(ctx):
         ),
         kind = "delivery_results",
         data = data,
-        phase = phases.Phase(name = "deliver", description = "Deliver targets", emoji = "🚚"),
+        phase = phases.Phase(name = "deliver", description = "Deliver targets", emoji = "🚚", expanded = True),
     )
 
     if delivery_targets and skip_delivery_build:
@@ -2464,6 +2470,7 @@ delivery = task(
     show_task_options = True,
     kind = "delivery",
     summary = "Build and deliver binary targets. Targets are built with stamping; change detection skips targets whose outputs were already delivered.",
+    category = "build",
     description = """Build and deliver binary targets. Targets are built with stamping; change detection skips targets whose outputs were already delivered, unless forced: by default a target's latest delivery, or any delivery of its digest under `delivery:once_per_digest`.
 
 Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, and elsewhere in Aspect's delivery API, authenticated with `aspect auth login` or ASPECT_API_TOKEN. See """ + CLI_DELIVERY_STATE_URL + ".",

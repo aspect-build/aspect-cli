@@ -1,0 +1,363 @@
+//! `aspect --help` lists the commands by category, from the `category` each
+//! task declares and the `task_group()` declarations, builtin and the repo's
+//! own alike; `aspect describe` reports the same.
+//!
+//! Spawns the real CLI so the help reaches the user as it would in a repo.
+
+mod common;
+
+use common::{aspect_cli, base_env};
+use std::process::{Command, Output};
+
+const TASKS: &str = r#"
+def _impl(ctx):
+    return 0
+
+deploy = task_group(
+    description = "Ship services",
+    category = "Release",
+)
+
+canary = task(
+    group = ["deploy"],
+    summary = "Roll out a canary.",
+    implementation = _impl,
+)
+
+lint_docs = task(
+    summary = "Lint the docs.",
+    category = "code",
+    implementation = _impl,
+)
+
+scratch = task(
+    summary = "Uncategorised.",
+    implementation = _impl,
+)
+"#;
+
+/// Run `aspect <args>` in a scratch workspace holding `tasks.axl`, under an
+/// empty `$HOME` and the locale `lc_all`.
+fn run(args: &[&str], lc_all: &str) -> Output {
+    run_with(&[], args, lc_all)
+}
+
+/// [`run`], with `files` (name, content) added to `.aspect/`.
+fn run_with(files: &[(&str, &str)], args: &[&str], lc_all: &str) -> Output {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
+    for (name, content) in files {
+        std::fs::write(aspect.join(name), content).expect(name);
+    }
+    let mut env = base_env();
+    for var in ["LANG", "LC_ALL", "LC_CTYPE"] {
+        env.remove(var);
+    }
+    let output = Command::new(aspect_cli())
+        .args(args)
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(env)
+        .env("LC_ALL", lc_all)
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("HOME", dir.path().join("home"))
+        .output()
+        .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
+    dir.close().expect("removing temp dir");
+    output
+}
+
+fn stdout(output: &Output) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn root_help_lists_builtin_and_repo_commands_by_category() {
+    let help = stdout(&run(&["--help"], "en_US.UTF-8"));
+    for section in [
+        "Usage: aspect <COMMAND>\n\nBuild & test:\n",
+        // One name column for every section, set by `output-bases`; each
+        // group's members follow its own description.
+        "Code:\n  format        ",
+        "  lint-docs     Lint the docs.\n",
+        "Account:\n  auth          Sign in and manage credentials · configure, login, logout, remove, status, use\n  github        Use the Aspect GitHub App · token\n",
+        "Release:\n  deploy        Ship services · canary\n",
+        "Other commands:\n  scratch       Uncategorised.\n\nOptions:",
+        // `help` closes CLI, the last known section.
+        "Print this message or the help of the given command\n\nRelease:",
+    ] {
+        assert!(help.contains(section), "want {section:?} in:\n{help}");
+    }
+    let order: Vec<usize> = [
+        "Build & test:",
+        "Code:",
+        "Workspace:",
+        "Account:",
+        "CI:",
+        "CLI:",
+        "Release:",
+        "Other commands:",
+    ]
+    .iter()
+    .map(|title| {
+        help.find(title)
+            .unwrap_or_else(|| panic!("{title} in:\n{help}"))
+    })
+    .collect();
+    assert!(order.is_sorted(), "sections out of order:\n{help}");
+}
+
+#[test]
+fn a_non_utf8_locale_draws_in_ascii() {
+    let help = stdout(&run(&["--help"], "C"));
+    assert!(
+        help.contains("  deploy        Ship services - canary\n"),
+        "{help}"
+    );
+    assert!(!help.contains(" · "), "{help}");
+}
+
+#[test]
+fn group_help_leads_with_the_declared_description() {
+    let help = stdout(&run(&["deploy", "--help"], "en_US.UTF-8"));
+    assert!(
+        help.contains(
+            "Ship services\n\nUsage: aspect deploy <COMMAND>\n\nCommands:\n  canary  Roll out a canary.\n"
+        ),
+        "{help}"
+    );
+}
+
+#[test]
+fn describe_reports_categories_and_group_declarations() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&run(&["describe"], "en_US.UTF-8"))).expect("JSON");
+    let command = |name: &str| {
+        doc["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["command"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {doc}"))
+    };
+    assert_eq!(command("aspect lint-docs")["category"], "code");
+    assert_eq!(
+        command("aspect scratch")["category"],
+        serde_json::Value::Null
+    );
+    let group = |name: &str| {
+        doc["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["command"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {doc}"))
+    };
+    assert_eq!(
+        group("aspect deploy"),
+        serde_json::json!({
+            "command": "aspect deploy",
+            "path": ["deploy"],
+            "description": "Ship services",
+            "category": "Release",
+            "commands": ["aspect deploy canary"],
+        })
+    );
+    assert_eq!(group("aspect worktree")["category"], "workspace");
+}
+
+#[test]
+fn an_unknown_command_is_called_a_command() {
+    let output = run(&["canray"], "en_US.UTF-8");
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("error: unrecognized command 'canray'\n\nUsage: aspect <COMMAND>\n"),
+        "{err}"
+    );
+    let output = run(&["deploy", "canray"], "en_US.UTF-8");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains(
+            "error: unrecognized command 'canray'\n\n  tip: a similar command exists: 'canary'\n\nUsage: aspect deploy <COMMAND>"
+        ),
+        "{err}"
+    );
+}
+
+/// Piped help is drawn 100 columns wide, the long summaries wrapped.
+#[test]
+fn piped_help_fits_100_columns() {
+    let help = stdout(&run(&["--help"], "en_US.UTF-8"));
+    let list = &help[help.find("Usage:").unwrap()..help.find("\nOptions:").unwrap()];
+    for line in list.lines() {
+        assert!(line.chars().count() <= 100, "{line:?} in:\n{help}");
+    }
+}
+
+/// A repo describing a builtin group overrides what it says, field by field,
+/// and never breaks a command.
+#[test]
+fn a_repo_declaration_overrides_a_builtin_group() {
+    let groups = [(
+        "groups.axl",
+        r#"auth = task_group(description = "Our own words")"#,
+    )];
+    let help = stdout(&run_with(&groups, &["--help"], "en_US.UTF-8"));
+    assert!(
+        help.contains("Account:\n  auth          Our own words · configure,"),
+        "{help}"
+    );
+    for args in [
+        &["version"][..],
+        &["describe"],
+        &["scratch"],
+        &["auth", "--help"],
+    ] {
+        let output = run_with(&groups, args, "en_US.UTF-8");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "aspect {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_config_declares_the_group_of_the_tasks_it_adds() {
+    let config = r#"
+def _impl(ctx):
+    return 0
+
+added = task(group = ["extra"], summary = "Added by config.", implementation = _impl)
+
+extra = task_group(description = "Added in config", category = "ci")
+
+def config(ctx):
+    ctx.tasks.add(added)
+"#;
+    let help = stdout(&run_with(
+        &[("config.axl", config)],
+        &["--help"],
+        "en_US.UTF-8",
+    ));
+    let ci = &help[help.find("\nCI:\n").expect("a CI section")..];
+    let line = ci
+        .lines()
+        .find(|l| l.starts_with("  extra "))
+        .unwrap_or_else(|| panic!("extra under CI in:\n{help}"));
+    assert!(
+        line.contains("Added in config") && line.ends_with("· added"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_declaration_matching_no_group_warns_with_a_near_miss() {
+    let output = run_with(
+        &[("groups.axl", r#"deplyo = task_group(description = "Typo")"#)],
+        &["--help"],
+        "en_US.UTF-8",
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(r#"task_group "deplyo" in .aspect/groups.axl matches no command group; did you mean "deploy"?"#),
+        "{err}"
+    );
+}
+
+#[test]
+fn help_names_a_command_to_show_the_help_of() {
+    assert_eq!(
+        stdout(&run(&["help", "deploy"], "en_US.UTF-8")),
+        stdout(&run(&["deploy", "--help"], "en_US.UTF-8"))
+    );
+    assert_eq!(
+        stdout(&run(&["help", "deploy", "canary"], "en_US.UTF-8")),
+        stdout(&run(&["deploy", "canary", "--help"], "en_US.UTF-8"))
+    );
+    assert!(stdout(&run(&["help", "feature"], "en_US.UTF-8")).contains("console"));
+    let output = run(&["help", "deploy", "canray"], "en_US.UTF-8");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "error: unrecognized command 'canray'\n\n  tip: a similar command exists: 'canary'"
+        ),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn describe_selects_a_group() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&run(&["describe", "deploy"], "en_US.UTF-8"))).expect("JSON");
+    assert_eq!(doc["description"], "Ship services");
+    assert_eq!(doc["commands"], serde_json::json!(["aspect deploy canary"]));
+    let output = run(&["describe", "deplyo"], "en_US.UTF-8");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains(r#"no command or feature "deplyo"; did you mean "deploy"?"#),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A bare `aspect` or `aspect <group>` prints its help to stdout, where help
+/// is measured, keeping the "no command" exit code.
+#[test]
+fn bare_command_help_goes_to_stdout() {
+    for (args, usage) in [
+        (&[][..], "Usage: aspect <COMMAND>"),
+        (&["deploy"][..], "Usage: aspect deploy <COMMAND>"),
+    ] {
+        let output = run(args, "en_US.UTF-8");
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{err}");
+        assert!(
+            out.contains(usage),
+            "stdout of `aspect {}`:\n{out}",
+            args.join(" ")
+        );
+        assert!(
+            !err.contains("Usage:"),
+            "stderr of `aspect {}`:\n{err}",
+            args.join(" ")
+        );
+    }
+}
+
+#[test]
+fn describe_selects_a_builtin() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&stdout(&run(&["describe", "version"], "en_US.UTF-8"))).expect("JSON");
+    assert_eq!(
+        doc,
+        serde_json::json!({"command": "aspect version", "summary": "Print version", "category": "cli"})
+    );
+}
+
+#[test]
+fn a_non_utf8_locale_draws_the_banner_dash_in_ascii() {
+    let help = stdout(&run(&["--help"], "C"));
+    assert!(
+        help.lines().next().unwrap().contains(" - https://"),
+        "{help}"
+    );
+    assert!(help.lines().next().unwrap().is_ascii(), "{help}");
+}

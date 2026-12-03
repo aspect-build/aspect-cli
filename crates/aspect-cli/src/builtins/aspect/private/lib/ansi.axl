@@ -36,15 +36,17 @@ def _style(text: str, code: str, enabled: bool = True) -> str:
     return sgr + text + _RESET if sgr else text
 
 # Around text `print()` never links (`unlinked`): APC strings, which the
-# runtime's linker takes out, and a terminal ignores.
+# runtime's writers take out, and a terminal ignores.
 _UNLINKED_START = "\x1b_aspect:unlinked\x1b\\"
 _UNLINKED_END = "\x1b_aspect:/unlinked\x1b\\"
 
 def _unlinked(text: str) -> str:
     """`text` that `print()` never links: a path that is a word to type
     (`.aspect/config.axl` in a hint), not a place to open; URLs in it too.
-    The markers are invisible and go when printed; `strip` takes them out
-    of text bound anywhere else."""
+    The markers are invisible, and `print()` and `std.io.stdout` and
+    `stderr` drop them; `strip` takes them out of text bound anywhere else
+    (a file, a check run's body). Public as `@aspect//helpers.axl`'s
+    `unlinked`."""
     return _UNLINKED_START + text + _UNLINKED_END
 
 def _strip(text: str) -> str:

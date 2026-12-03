@@ -7,6 +7,7 @@ Run with:
   aspect dev test-delivery-api
 """
 
+load("./aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
 load("./delivery_api.axl", "delivery_api")
 load("./delivery_state.axl", "delivery_state")
 
@@ -153,6 +154,11 @@ def _test_lost_credential_names_the_fix(ctx):
     _eq("names the fix", err != None and "aspect auth login" in err.message, True)
     _eq("a credential's token", delivery_api.access_token(struct(access_token = "t")), "t")
 
+def _test_refused_keychain_names_its_own_fix(ctx):
+    # Logging in would fail the same way, so the error does not send the user there.
+    err, _ = catch(delivery_api.access_token, None, True)
+    _eq("names the Keychain's fix", err != None and err.message.endswith(KEYCHAIN_REFUSED_REASON + "."), True)
+
 def _test_event_ids_are_unique_and_well_formed(ctx):
     new_id = delivery_api.event_ids("0123456789abcdef0123456789abcdef")
     ids = [new_id() for _ in range(3)]
@@ -293,6 +299,7 @@ _UNIT_TESTS = [
     _test_record_retries_with_the_same_event_id,
     _test_internal_server_error_is_retried,
     _test_lost_credential_names_the_fix,
+    _test_refused_keychain_names_its_own_fix,
     _test_event_ids_are_unique_and_well_formed,
     _test_retry_pause_heartbeats,
     _test_failing_credential_is_retried,

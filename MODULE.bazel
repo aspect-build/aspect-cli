@@ -74,12 +74,38 @@ crate.annotation(
 
 inject_repo(crate, "zstd")
 
+# The AXL interpreter, its parser and the highlighter a peek runs, optimized
+# in every compilation mode, as Cargo.toml's `[profile.dev.package.*]` does
+# for `cargo build`. Unoptimized, every CLI start parses and evaluates the
+# task files several times slower, which CI's `-c dbg` CLI
+# (`.aspect/bootstrap.sh`) pays on every invocation. Level 3 rather than
+# Cargo's 2 because a crate's flags follow the compilation mode's, so this
+# level is also the one `-c opt` gets.
+crate.annotation(
+    crate = "starlark_map",
+    rustc_flags = ["-Copt-level=3"],
+)
+crate.annotation(
+    crate = "starlark_syntax",
+    rustc_flags = ["-Copt-level=3"],
+)
+crate.annotation(
+    crate = "syntect",
+    rustc_flags = ["-Copt-level=3"],
+)
+crate.annotation(
+    crate = "fancy-regex",
+    rustc_flags = ["-Copt-level=3"],
+)
+
 # Patches to crates.io releases, one patches/<crate>+<version>.patch per crate.
 # Cargo builds get the same patches from `cargo patch-crate`.
 crate.annotation(
     crate = "starlark",
     patch_args = ["-p1"],
     patches = ["//patches:starlark+0.14.2.patch"],
+    # Optimized in every compilation mode; see starlark_map's above.
+    rustc_flags = ["-Copt-level=3"],
 )
 
 # The parser generator the build script of //crates/tree-sitter-typescript-orion

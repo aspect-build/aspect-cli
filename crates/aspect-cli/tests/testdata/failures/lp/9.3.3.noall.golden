@@ -5,7 +5,6 @@ ERROR: held nolabel
 ERROR: held default
 ERROR: held withlabel
 4 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.noall.console
-All of it: aspect history show t-replay
 --- Failures tab
 ! held twolabels
 ! held nolabel

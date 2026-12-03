@@ -31,20 +31,26 @@ const BAZEL_BOUNDARY_FILES: &[&str] = &[
 ];
 
 /// Walk ancestors of `start` and return the deepest one containing any of
-/// `markers`, skipping any ancestor equal to `except`. A Bazel boundary file
-/// counts only if it is not a directory; see [`BAZEL_BOUNDARY_FILES`].
+/// `markers`, skipping any ancestor that is `except`, as given or with its
+/// symbolic links resolved: an ancestor walked up from the current directory
+/// spells it physically, while `$HOME` may go through a link. A Bazel
+/// boundary file counts only if it is not a directory; see
+/// [`BAZEL_BOUNDARY_FILES`].
 ///
 /// `except` guards against the user-level `~/.aspect/version.axl` being mistaken
 /// for a project boundary: it shares the [`AXL_VERSION_AXL_REL`] path with a
-/// project marker but must only supply config, never define the root.
+/// project marker but must only supply config, never define the root. The
+/// CLI's `axl_runtime::project_root` excepts it the same way, and the two
+/// must agree.
 fn find_ancestor_with_any(
     start: &Path,
     markers: &[&str],
     except: Option<&Path>,
 ) -> Option<PathBuf> {
+    let resolved = except.and_then(|e| std::fs::canonicalize(e).ok());
     start
         .ancestors()
-        .filter(|dir| except != Some(*dir))
+        .filter(|dir| except != Some(*dir) && resolved.as_deref() != Some(*dir))
         .find(|dir| markers.iter().any(|m| marks(&dir.join(m), m)))
         .map(Path::to_path_buf)
 }
@@ -766,6 +772,23 @@ version(
         std::fs::create_dir_all(&cwd).unwrap();
 
         assert_eq!(resolve_root(&cwd, Some(home.path())), repo);
+    }
+
+    /// `$HOME` given through a symbolic link is still home, though the walk
+    /// spells it physically: a plain folder under it has no root of its own.
+    #[cfg(unix)]
+    #[test]
+    fn root_ignores_home_version_axl_through_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        write_version_axl(home.path(), "9.9.9");
+        let physical = std::fs::canonicalize(home.path()).unwrap();
+        let cwd = physical.join("plain");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("home");
+        std::os::unix::fs::symlink(home.path(), &link).unwrap();
+
+        assert_eq!(resolve_root(&cwd, Some(&link)), cwd);
     }
 
     /// A directory named like a Bazel boundary file marks no root, as Bazel's

@@ -326,8 +326,8 @@ fn clap_rendered_help_survives_an_unparsable_script() {
         "expected a version on stdout"
     );
 
-    // A bare `aspect` prints the same help, but keeps Clap's "no command"
-    // exit code; what matters is that it is not the AXL failure's.
+    // A bare `aspect` prints the same help, to stdout, but keeps Clap's "no
+    // command" exit code; what matters is that it is not the AXL failure's.
     let bare = run_in_workspace(&[("policy.axl", UNPARSABLE_SCRIPT)], &[]);
     assert_eq!(
         bare.status.code(),
@@ -336,9 +336,10 @@ fn clap_rendered_help_survives_an_unparsable_script() {
         stderr(&bare)
     );
     assert!(
-        stderr(&bare).contains("warning:") && stderr(&bare).contains("Tasks:"),
-        "expected the warning and the help:\n{}",
-        stderr(&bare)
+        stderr(&bare).contains("warning:") && stdout(&bare).contains("Usage: aspect <COMMAND>"),
+        "expected the warning and the help:\n{}{}",
+        stderr(&bare),
+        stdout(&bare)
     );
 
     // A bare `aspect <group>` with no leaf is the same Clap error, one level
@@ -355,8 +356,9 @@ fn clap_rendered_help_survives_an_unparsable_script() {
             "`aspect {group}` must still report the broken file:\n{stderr}"
         );
         assert!(
-            stderr.contains(&format!("aspect {group}")),
-            "`aspect {group}` must print the group’s help:\n{stderr}"
+            stdout(&output).contains(&format!("Usage: aspect {group} <COMMAND>")),
+            "`aspect {group}` must print the group’s help to stdout:\n{}",
+            stdout(&output)
         );
         assert_no_doubled_error_prefix(&stderr);
     }

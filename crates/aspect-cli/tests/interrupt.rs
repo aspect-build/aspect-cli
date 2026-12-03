@@ -17,12 +17,20 @@
 //! one whose Bazel client a SIGINT reached on its own (exit 8, with no build
 //! event to say so), and one whose Bazel server is lost mid-build, its event
 //! stream ending without a BuildFinished, as a disconnect.
+//!
+//! The verdict reads `Cancelled` for a run that failed, whatever its exit
+//! code, after a cancel that came before its last terminal status update
+//! went out (or before its body ended, if none did or a status surface was
+//! still open); `Failed` for one that failed with no cancel, exit 130
+//! included, by an error, or was cancelled only afterwards; and `Passed` for
+//! a cancelled run that exits 0. The task history, the post-task hooks'
+//! conclusion and the status surfaces agree.
 
 #![cfg(unix)]
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -50,7 +58,7 @@ fn kill_tree(pid: u32) {
 
 /// A fixture task running in a scratch workspace.
 struct Run {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     child: Child,
     /// Stderr's lines, read on a thread, so a wait for one has a deadline.
     stderr: Receiver<String>,
@@ -62,21 +70,27 @@ impl Run {
     /// Start `task` from `source` and wait for its `ready` line. The line may
     /// carry `pid=<n>`, the child the task spawned.
     fn start(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::null(), false)
+        Self::launch(source, task, Stdio::null(), false, false)
+    }
+
+    /// [`Run::start`] with basil as Bazel and the temp dir the run's own
+    /// `tmp` ([`Run::temp_consoles`]).
+    fn start_building(source: &str, task: &str) -> Self {
+        Self::launch(source, task, Stdio::null(), false, true)
     }
 
     /// As [`Run::start`], with SIGHUP inherited ignored, as `nohup` starts a
     /// program.
     fn start_ignoring_hangup(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::null(), true)
+        Self::launch(source, task, Stdio::null(), true, false)
     }
 
     /// [`Run::start`] with stdin an open pipe nothing ever writes to.
     fn start_with_stdin(source: &str, task: &str) -> Self {
-        Self::launch(source, task, Stdio::piped(), false)
+        Self::launch(source, task, Stdio::piped(), false, false)
     }
 
-    fn launch(source: &str, task: &str, stdin: Stdio, ignore_hangup: bool) -> Self {
+    fn launch(source: &str, task: &str, stdin: Stdio, ignore_hangup: bool, building: bool) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
         let aspect = dir.path().join(".aspect");
@@ -93,18 +107,24 @@ impl Run {
                 });
             }
         }
-        let mut child = command
+        command
             .arg(task)
             .current_dir(dir.path())
+            .env_clear()
+            .envs(base_env());
+        if building {
+            std::fs::create_dir(dir.path().join("tmp")).expect("tmp");
+            command
+                .env("BAZEL_REAL", basil_bin())
+                .env("TMPDIR", dir.path().join("tmp"));
+        }
+        let mut child = command
             .env(
                 "ASPECT_CREDENTIALS_FILE",
                 dir.path().join("credentials.json"),
             )
             .env("DO_NOT_TRACK", "1")
-            .env_remove("ASPECT_DEBUG")
-            .env_remove("CI")
-            .env_remove("BUILDKITE")
-            .env_remove("GITHUB_ACTIONS")
+            .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
             .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -147,7 +167,7 @@ impl Run {
         }
         assert!(seen.contains("ready"), "the fixture exited early:\n{seen}");
         Self {
-            _dir: dir,
+            dir,
             child,
             stderr,
             seen,
@@ -173,6 +193,30 @@ impl Run {
     /// Read the rest of stderr and reap the CLI, within [`END_WITHIN`]: past
     /// it, say what the CLI and its children were doing, kill them, and fail.
     fn finish(mut self) -> (ExitStatus, String) {
+        self.drain()
+    }
+
+    /// [`Run::finish`], with the temp console folders the run left in its
+    /// own temp dir ([`Run::start_building`]).
+    fn finish_with_temp_consoles(mut self) -> (ExitStatus, String, Vec<String>) {
+        let (status, stderr) = self.drain();
+        let left = std::fs::read_dir(self.dir.path().join("tmp"))
+            .expect("the run's tmp")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("aspect-console-"))
+            .collect();
+        (status, stderr, left)
+    }
+
+    /// [`Run::finish`], with the record the task history kept of the run.
+    fn finish_recorded(mut self) -> (ExitStatus, String, task_record::TaskRecord) {
+        let (status, stderr) = self.drain();
+        let record = the_record(self.dir.path());
+        (status, stderr, record)
+    }
+
+    fn drain(&mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + END_WITHIN;
         let mut rest = String::new();
         loop {
@@ -328,6 +372,10 @@ ignores = task(summary = "Test fixture.", implementation = _impl)
     );
     assert!(stderr.contains("ERROR: terminated"), "{stderr}");
     assert_default_ending(&stderr, 143);
+    assert!(
+        stderr.contains("\n✗ Cancelled ignores task (exit 143) "),
+        "{stderr}"
+    );
 }
 
 /// The `run --watch` shape (PR #1540): the child leads its own process group,
@@ -612,9 +660,482 @@ owner = task(summary = "Test fixture.", implementation = _impl)
 "#;
     let run = Run::start(OWNER, "owner");
     run.signal(libc::SIGINT);
-    let (status, stderr) = run.finish();
+    let (status, stderr, record) = run.finish_recorded();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert!(stderr.contains("child ended with signal 2"), "{stderr}");
+    assert!(stderr.contains("\n✓ Passed owner task "), "{stderr}");
+    assert_eq!((record.exit_code, record.cancelled), (Some(0), true));
+}
+
+/// A task that exits 130 with no cancel failed: only a cancel makes a run
+/// read `Cancelled`, whatever its code.
+#[test]
+fn exit_130_without_a_cancel_reads_failed() {
+    const EXITS: &str = r#"
+def _impl(ctx):
+    print("ready")
+    return 130
+
+exits = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = Run::start(EXITS, "exits").finish_recorded();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Failed exits task (exit 130) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(130), false));
+}
+
+/// A run cancelled before its body ends that fails reads `Cancelled` in
+/// every console preset, each in its own style.
+#[test]
+fn every_preset_reads_a_cancelled_failure_as_cancelled() {
+    const QUITS: &str = r#"
+def _impl(ctx):
+    ctx.cancellation.root.cancel()
+    return 8
+
+quits = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
+    std::fs::write(dir.path().join(".aspect").join("fixture.axl"), QUITS).expect("fixture");
+    for (preset, want) in [
+        ("full", "\n✗ Cancelled quits task (exit 8) "),
+        ("emoji", "\n→ ⛔ Cancelled quits task (exit 8) "),
+        ("compact", "→ ⛔ Cancelled quits task (exit 8) "),
+        ("agent", "→ Cancelled quits task (exit 8) "),
+    ] {
+        let output = Command::new(aspect_cli())
+            .args(["quits", &format!("--console:template-preset={preset}")])
+            .current_dir(dir.path())
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+            .env(
+                "ASPECT_CREDENTIALS_FILE",
+                dir.path().join("credentials.json"),
+            )
+            .env("DO_NOT_TRACK", "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("running the fixture");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(8), "{preset}: {stderr}");
+        assert!(stderr.contains(want), "{preset}: {stderr}");
+    }
+}
+
+/// Runs `aspect <args>` with `source` as a workspace task file and a
+/// `config.axl` whose `Phases` handler prints each terminal status update,
+/// as a status surface would see it, and whose `config(ctx)` also runs
+/// `config_body`. Returns the exit, stderr and the run's history record.
+fn run_observed(
+    source: &str,
+    args: &[&str],
+    config_body: &str,
+) -> (ExitStatus, String, task_record::TaskRecord) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("fixture.axl"), source).expect("fixture");
+    std::fs::write(
+        aspect.join("config.axl"),
+        format!(
+            r#"load("@aspect//private/lib/lifecycle.axl", "Phases")
+load("@aspect//traits.axl", "DeliveryTrait")
+
+def _surface(ctx, update):
+    if update.final:
+        print("surface final=%s cancelled=%s" % (update.status, update.cancelled))
+
+def config(ctx):
+    ctx.traits[Phases].task_update.append(_surface)
+{config_body}"#
+        ),
+    )
+    .expect("config.axl");
+    let output = Command::new(aspect_cli())
+        .args(args)
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env(
+            "ASPECT_CREDENTIALS_FILE",
+            dir.path().join("credentials.json"),
+        )
+        .env("DO_NOT_TRACK", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("running the fixture");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status, stderr, the_record(dir.path()))
+}
+
+/// A task that concludes failed through its phases handle and is then
+/// cancelled before it returns reads `Failed` everywhere: the surfaces get
+/// one terminal update, not cancelled, and the verdict, the history record
+/// and the post-task hooks agree.
+#[test]
+fn a_cancel_after_the_terminal_update_leaves_a_failure_failed() {
+    const LATE: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    ph = phases.new(ctx, {})
+    conclusion = ph.update("failed", "build failed", final = True, exit_code = 1)
+    ctx.cancellation.root.cancel()
+    return conclusion
+
+late = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = run_observed(LATE, &["late"], "");
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("surface final=").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("surface final=failed cancelled=False"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("hook saw cancelled=False"), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Failed late task (exit 1) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(1), false));
+}
+
+/// A task cancelled before it sends its terminal update, which then fails,
+/// reads `Cancelled` everywhere.
+#[test]
+fn a_cancel_before_the_terminal_update_reads_cancelled_everywhere() {
+    const EARLY: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    ph = phases.new(ctx, {})
+    ctx.cancellation.root.cancel()
+    return ph.update("failed", "build interrupted", final = True, exit_code = 8)
+
+early = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = run_observed(EARLY, &["early"], "");
+    assert_eq!(status.code(), Some(8), "{stderr}");
+    assert_eq!(stderr.matches("surface final=").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("surface final=failed cancelled=True"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Cancelled early task (exit 8) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
+}
+
+/// Two phases handles, as a task that builds then tests: the first concludes
+/// failed before Ctrl+C, the second after it. Each surface gets the reading
+/// at its own update, and the run reads `Cancelled` by the last one.
+#[test]
+fn each_terminal_update_carries_its_own_reading_and_the_last_decides() {
+    const TWO: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    phases.new(ctx, {}).update("failed", "build failed", final = True, exit_code = 1)
+    ctx.cancellation.root.cancel()
+    return phases.new(ctx, {}).update("failed", "test interrupted", final = True, exit_code = 8)
+
+two = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = run_observed(TWO, &["two"], "");
+    assert_eq!(status.code(), Some(8), "{stderr}");
+    let finals: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("surface final="))
+        .collect();
+    assert_eq!(
+        finals,
+        [
+            "surface final=failed cancelled=False",
+            "surface final=failed cancelled=True"
+        ],
+        "{stderr}"
+    );
+    assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Cancelled two task (exit 8) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
+}
+
+/// `delivery` concludes its status surface and writes its manifest, firing
+/// `delivery_manifest`, even when it refuses arguments it cannot run with,
+/// after `delivery_start` has fired, and then exits, so a run cancelled
+/// first reads `Cancelled` on that surface, in the verdict and in the task
+/// history alike. Two refusals come at startup, the third once the targets
+/// have resolved.
+#[test]
+fn a_delivery_refusal_concludes_its_surface_and_manifest() {
+    let refusals: [(&[&str], &str); 3] = [
+        (
+            &["--mode=selective", "--track-state=false"],
+            "--mode=selective requires --track-state=true",
+        ),
+        (&["--track-state=true"], "Could not determine commit SHA"),
+        (
+            &[
+                "--mode=always",
+                "--dry-run",
+                "--track-state=false",
+                "--force-target=//:b",
+                "//:a",
+            ],
+            "labels not in the resolved delivery set: //:b",
+        ),
+    ];
+    for (flags, refusal) in refusals {
+        for cancel in [false, true] {
+            let out = tempfile::tempdir().expect("temp dir");
+            let manifest = out.path().join("manifest.json");
+            let mut config = String::from(concat!(
+                "    ctx.traits[DeliveryTrait].delivery_start = lambda: print(\"delivery_start fired\")\n",
+                "    ctx.traits[DeliveryTrait].delivery_manifest = lambda m: print(\"delivery_manifest fired\")\n",
+            ));
+            if cancel {
+                config.push_str("    ctx.hooks.pre_task(lambda c: c.cancellation.root.cancel())\n");
+            }
+            let manifest_flag = format!("--manifest-file={}", manifest.display());
+            let mut args = vec!["delivery", manifest_flag.as_str()];
+            args.extend_from_slice(flags);
+            let (status, stderr, record) = run_observed("", &args, &config);
+            let case = format!("{flags:?} cancel={cancel}");
+            assert_eq!(status.code(), Some(1), "{case}: {stderr}");
+            let started = stderr.find("delivery_start fired");
+            let refused = stderr.find(refusal);
+            assert!(
+                matches!((started, refused), (Some(s), Some(r)) if s < r),
+                "{case}: delivery_start before the refusal: {stderr}"
+            );
+            assert!(
+                stderr.contains("delivery_manifest fired"),
+                "{case}: {stderr}"
+            );
+            assert!(manifest.is_file(), "{case}: no manifest: {stderr}");
+            let finals: Vec<&str> = stderr
+                .lines()
+                .filter(|l| l.starts_with("surface final="))
+                .collect();
+            let want = format!(
+                "surface final=failed cancelled={}",
+                if cancel { "True" } else { "False" }
+            );
+            assert_eq!(finals, [want.as_str()], "{case}: {stderr}");
+            let verb = if cancel { "Cancelled" } else { "Failed" };
+            assert!(
+                stderr.contains(&format!("\n✗ {verb} delivery")),
+                "{case}: {stderr}"
+            );
+            assert_eq!(
+                (record.exit_code, record.cancelled),
+                (Some(1), cancel),
+                "{case}: {stderr}"
+            );
+            assert!(record.error.is_empty(), "{case}: {record:?}");
+        }
+    }
+}
+
+/// A terminal update sent again on one handle, after a cancel, carries the
+/// reading at its own dispatch, and the run reads as that last update did.
+#[test]
+fn a_repeat_terminal_update_decides_as_the_last_one() {
+    const AGAIN: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    ph = phases.new(ctx, {})
+    ph.update("failed", "build failed", final = True, exit_code = 1)
+    ctx.cancellation.root.cancel()
+    return ph.update("failed", "interrupted", final = True, exit_code = 8)
+
+again = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = run_observed(AGAIN, &["again"], "");
+    assert_eq!(status.code(), Some(8), "{stderr}");
+    let finals: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("surface final="))
+        .collect();
+    assert_eq!(
+        finals,
+        [
+            "surface final=failed cancelled=False",
+            "surface final=failed cancelled=True"
+        ],
+        "{stderr}"
+    );
+    assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Cancelled again task (exit 8) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
+}
+
+/// A task whose second phases handle is still open when the body ends,
+/// after a cancel, reads as the same task with one handle does: the
+/// post-task hook concludes the open surface with the reading the verdict
+/// and the history take.
+#[test]
+fn an_open_second_surface_reads_as_one_handle_does() {
+    const TWO_OPEN: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    phases.new(ctx, {}).update("failed", "build failed", final = True, exit_code = 1)
+    phases.new(ctx, {}).update("running", "testing", kind = "bazel_results")
+    ctx.cancellation.root.cancel()
+    return 8
+
+twoopen = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    const ONE_OPEN: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    phases.new(ctx, {}).update("running", "testing", kind = "bazel_results")
+    ctx.cancellation.root.cancel()
+    return 8
+
+oneopen = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = run_observed(TWO_OPEN, &["twoopen"], "");
+    assert_eq!(status.code(), Some(8), "{stderr}");
+    let finals: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("surface final="))
+        .collect();
+    assert_eq!(
+        finals,
+        [
+            "surface final=failed cancelled=False",
+            "surface final=failed cancelled=True"
+        ],
+        "{stderr}"
+    );
+    assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Cancelled twoopen task (exit 8) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
+
+    let (status, stderr, record) = run_observed(ONE_OPEN, &["oneopen"], "");
+    assert_eq!(status.code(), Some(8), "{stderr}");
+    let finals: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("surface final="))
+        .collect();
+    assert_eq!(finals, ["surface final=failed cancelled=True"], "{stderr}");
+    assert!(stderr.contains("hook saw cancelled=True"), "{stderr}");
+    assert!(
+        stderr.contains("\n✗ Cancelled oneopen task (exit 8) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(8), true));
+}
+
+/// An error that ends a cancelled run is an error: the history records it
+/// so, and the post-task hooks and surfaces do not call it cancelled.
+#[test]
+fn an_error_after_a_cancel_is_not_cancelled() {
+    const BOOM: &str = r#"
+load("@aspect//private/lib/lifecycle.axl", "phases")
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s" % outcome.cancelled)
+
+def _impl(ctx):
+    ctx.hooks.post_task(_report)
+    ph = phases.new(ctx, {})
+    ph.update("running", "working", kind = "bazel_results")
+    ctx.cancellation.root.cancel()
+    fail("boom")
+
+boom = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = run_observed(BOOM, &["boom"], "");
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("hook saw cancelled=False"), "{stderr}");
+    assert!(
+        stderr.contains("surface final=failed cancelled=False"),
+        "{stderr}"
+    );
+    assert!(!record.error.is_empty(), "{record:?}");
+}
+
+/// A run that failed on its own and is cancelled only once its body ended,
+/// by a post-task hook and a defer, reads `Failed` in the verdict, the
+/// history record and the conclusion later post-task hooks see.
+#[test]
+fn a_cancel_after_the_body_ends_leaves_a_failure_failed() {
+    const LATE: &str = r#"
+def _cancel(ctx, outcome):
+    ctx.cancellation.root.cancel()
+
+def _report(ctx, outcome):
+    print("hook saw cancelled=%s, root=%s" % (outcome.cancelled, ctx.cancellation.root.cancelled))
+
+def _impl(ctx):
+    ctx.hooks.post_task(_cancel)
+    ctx.hooks.post_task(_report)
+    ctx.defer(ctx.cancellation.root.cancel)
+    print("ready")
+    return 1
+
+late = task(summary = "Test fixture.", implementation = _impl)
+"#;
+    let (status, stderr, record) = Run::start(LATE, "late").finish_recorded();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("hook saw cancelled=False, root=True"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("\n✗ Failed late task (exit 1) "),
+        "{stderr}"
+    );
+    assert_eq!((record.exit_code, record.cancelled), (Some(1), false));
 }
 
 /// The `run --watch` ending: Ctrl+C ends the supervisor's loop, which stops
@@ -767,11 +1288,7 @@ fn scenario(name: &str) -> String {
 
 /// The record of the one run the history in `root` holds.
 fn the_record(root: &Path) -> task_record::TaskRecord {
-    let runs: Vec<PathBuf> = std::fs::read_dir(root.join("history"))
-        .expect("the history")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-        .collect();
+    let runs: Vec<PathBuf> = common::history_entries(&root.join("history"));
     assert_eq!(runs.len(), 1, "one run: {runs:?}");
     task_record::read(&runs[0].join(task_record::FILE_NAME)).expect("its record")
 }
@@ -883,8 +1400,8 @@ impl Watched {
 }
 
 /// Ctrl+C mid-build: Bazel ends its stream with BuildFinished(INTERRUPTED)
-/// and exits 8, and the history records the run as cancelled and
-/// interrupted, not as a disconnect.
+/// and exits 8, the verdict reads `Cancelled`, and the history records the
+/// run as cancelled and interrupted, not as a disconnect.
 #[test]
 fn a_build_ctrl_c_stops_is_recorded_as_interrupted() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -893,6 +1410,10 @@ fn a_build_ctrl_c_stops_is_recorded_as_interrupted() {
     run.signal(libc::SIGINT);
     let (status, seen) = run.finish();
     assert_eq!(status.code(), Some(8), "{seen}");
+    assert!(
+        seen.contains("\n✗ Cancelled build task (exit 8) "),
+        "{seen}"
+    );
     let record = the_record(dir.path());
     assert_eq!(
         (
@@ -907,7 +1428,8 @@ fn a_build_ctrl_c_stops_is_recorded_as_interrupted() {
 
 /// A SIGINT that reaches the Bazel client alone, before its stream starts:
 /// no build event says what happened, the client's exit 8 does, and the
-/// history records the run as interrupted, though not cancelled.
+/// history records the run as interrupted, though not cancelled, so the
+/// verdict reads `Failed`.
 #[test]
 fn a_bazel_client_interrupted_on_its_own_is_recorded_as_interrupted() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -922,6 +1444,7 @@ fn a_bazel_client_interrupted_on_its_own_is_recorded_as_interrupted() {
     assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
     let (status, seen) = run.finish();
     assert_eq!(status.code(), Some(8), "{seen}");
+    assert!(seen.contains("\n✗ Failed build task (exit 8) "), "{seen}");
     let record = the_record(dir.path());
     assert_eq!(
         (
@@ -974,22 +1497,151 @@ hooked = task(summary = "Test fixture.", implementation = _impl)
 #[test]
 fn a_signal_during_a_post_task_hook_leaves_the_outcome_alone() {
     let run = Run::start(HOOKED, "hooked");
-    let given = run._dir.path().to_path_buf();
-    let here = std::fs::canonicalize(&given).expect("canonical");
     run.signal(libc::SIGINT);
-    let (status, stderr) = run.finish();
+    let (status, stderr, record) = run.finish_recorded();
     assert_eq!(status.code(), Some(0), "{stderr}");
-    let record = std::fs::read_dir(common::test_history_dir())
-        .expect("the test's history")
-        .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("task.json")).ok())
-        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .find(|t| {
-            t["cwd"].as_str().is_some_and(|c| {
-                std::path::Path::new(c) == here || std::path::Path::new(c) == given
-            })
-        })
-        .unwrap_or_else(|| panic!("no record for {here:?}"));
-    assert_eq!(record["exit_code"], 0, "{record}");
-    assert_eq!(record["cancelled"], false, "{record}");
+    assert_eq!(
+        (record.exit_code, record.cancelled),
+        (Some(0), false),
+        "{stderr}"
+    );
+}
+
+/// A task without history whose build passed with nothing hidden has its
+/// temp console folder removed however the run ends: cancelled by Ctrl+C or
+/// SIGTERM, which its end still runs for, or by the second Ctrl+C, the
+/// backstop that exits without ending the task. A build the signal cut off
+/// did not pass, so its folder stays.
+#[test]
+fn a_signal_leaves_no_temp_console_of_a_passed_build() {
+    const PASSED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=success"])
+    build.wait()
+    if build.output_log_kept: fail("a passing build's temp log is kept")
+    print("ready")
+    for _tick in sleep_iter(50):
+        if ctx.args.stops and ctx.cancellation.root.cancelled:
+            return 1
+    return 0
+
+passed = task(summary = "Test fixture.", implementation = _impl, keep_history = False, args = {"stops": args.boolean(default = True)})
+"#;
+    for (signals, stops, code) in [
+        (&[libc::SIGINT][..], true, 1),
+        (&[libc::SIGTERM][..], true, 1),
+        (&[libc::SIGINT, libc::SIGINT][..], false, 130),
+    ] {
+        let source = PASSED.replace(
+            "default = True",
+            if stops {
+                "default = True"
+            } else {
+                "default = False"
+            },
+        );
+        let run = Run::start_building(&source, "passed");
+        for (i, &signal) in signals.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            run.signal(signal);
+        }
+        let (status, stderr, left) = run.finish_with_temp_consoles();
+        assert_eq!(status.code(), Some(code), "{signals:?}: {stderr}");
+        if !stops {
+            assert!(
+                stderr.contains("exiting with code 130"),
+                "the backstop: {stderr}"
+            );
+        }
+        assert_eq!(left, Vec::<String>::new(), "{signals:?}: {stderr}");
+    }
+}
+
+/// A build a Ctrl+C interrupted, which Bazel ends with exit 8, failed, so
+/// `wait()` keeps its temp console folder: its raw log may hold what went
+/// wrong.
+#[test]
+fn a_build_a_ctrl_c_interrupted_keeps_its_temp_console() {
+    const CUT: &str = r#"
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"])
+    print("ready")
+    build.wait()
+    return 0
+
+cut = task(summary = "Test fixture.", implementation = _impl, keep_history = False)
+"#;
+    let run = Run::start_building(CUT, "cut");
+    run.signal(libc::SIGINT);
+    let (_status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(left.len(), 1, "{stderr}");
+}
+
+/// The backstop exits without ending the task. A build still running when
+/// it fires (bound to a token of its own, so the first Ctrl+C does not stop
+/// it, under a body that ignores the cancel) keeps its temp console folder,
+/// and the backstop names its raw log, the one line that points at it.
+#[test]
+fn the_backstop_names_the_raw_log_of_a_build_it_cut_off() {
+    const RUNNING: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=stderr_after_interrupt"], cancellation = ctx.cancellation.new())
+    print("ready")
+    for _tick in sleep_iter(50):
+        pass
+    return 0
+
+running = task(summary = "Test fixture.", implementation = _impl, keep_history = False)
+"#;
+    let run = Run::start_building(RUNNING, "running");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal(libc::SIGINT);
+    let (status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert_eq!(left.len(), 1, "kept: {stderr}");
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with("Bazel's raw log: "))
+        .unwrap_or_else(|| panic!("no raw log named: {stderr}"));
+    assert!(
+        line.contains(&left[0]) && line.ends_with("/console.log"),
+        "{line}"
+    );
+}
+
+/// A build the body never waited for that stopped before the backstop fired
+/// (here while a post-task hook ignores the cancel) is no build cut off: its
+/// folder goes as a normal end's would, and nothing is named.
+#[test]
+fn the_backstop_removes_the_folder_of_a_build_that_had_stopped() {
+    const STOPPED: &str = r#"
+load("@std//time.axl", "sleep_iter")
+
+def _busy(ctx, outcome):
+    print("ready")
+    for _tick in sleep_iter(50):
+        pass
+
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=success"])
+    ctx.hooks.post_task(_busy)
+    return 0
+
+stopped = task(summary = "Test fixture.", implementation = _impl, keep_history = False)
+"#;
+    let run = Run::start_building(STOPPED, "stopped");
+    run.signal(libc::SIGINT);
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal(libc::SIGINT);
+    let (status, stderr, left) = run.finish_with_temp_consoles();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert_eq!(left, Vec::<String>::new(), "{stderr}");
+    assert!(!stderr.contains("raw log"), "{stderr}");
 }

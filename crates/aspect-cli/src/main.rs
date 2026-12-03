@@ -1,6 +1,7 @@
 mod builtins;
 mod cli_metrics;
 mod cmd;
+mod command_list;
 mod console_exporter;
 mod crash_handler;
 mod credential_helper;
@@ -220,9 +221,13 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         let cli_version = cargo_pkg_short_version();
 
         ModuleEnv::with(|env| -> Result<ExitCode, anyhow::Error> {
-            // Never dropped: freeing every loaded file's frozen heap costs ~9ms
-            // per command. They hold only what module-level code built, which
-            // has no `ctx` and so owns no file or child; process exit releases
+            // Never dropped, and this is required for memory safety: gRPC
+            // dispatch and wasm host functions hold bare `FrozenValue`s from
+            // loaded files, so the loader must outlive every server and wasm
+            // instance (see `axl_runtime::engine::frozen_handler`). It is also
+            // cheaper: freeing every loaded file's frozen heap costs ~9ms per
+            // command. They hold only what module-level code built, which has
+            // no `ctx` and so owns no file or child; process exit releases
             // them. The task heap, which can, is still dropped.
             let loader = std::mem::ManuallyDrop::new(
                 Loader::new(
@@ -273,6 +278,8 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             let cmd = Cmd {
                 tasks: mpe.tasks(),
                 features: mpe.features(),
+                groups: mpe.task_groups(),
+                layout: command_list::Layout::of_process(),
                 aspect_root: &aspect_root,
                 modules: &modules,
             };
@@ -285,12 +292,20 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 .map_err(|err| unloadable.reporting(err.into()))?;
             // Finalize the surface (this is what injects `--help`) so routing
             // sees every flag Clap knows, then let the selected task collect the
-            // flags Clap would reject — see `Cmd::route_unrecognized_flags`.
+            // flags Clap would reject (see `Cmd::route_unrecognized_flags`).
             // Nothing to route means argv comes back verbatim, so a task that
-            // forwards nothing still gets Clap's parse error.
+            // forwards nothing still gets Clap's parse error. Building it in
+            // full here means the parse only recomputes names `build()`
+            // already set, so the help and error paths below render the same
+            // surface after it. That relies on `Cmd::build` giving the root
+            // `.bin_name("aspect")`: without one, the parse would take it from
+            // argv[0].
             root_cmd.build();
-            let mut cmd_for_help = root_cmd.clone();
             let argv = cmd.route_unrecognized_flags(&root_cmd, std::env::args_os().collect());
+            let typed: Vec<String> = argv
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
 
             let parsed = root_cmd.try_get_matches_from_mut(argv);
             cli_step.finish();
@@ -302,7 +317,21 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     // needs a task definition, so they still run degraded.
                     if is_display_only(&err) {
                         unloadable.warn();
-                        err.print().ok();
+                        // A bare `aspect` or `aspect <group>` is help asked
+                        // for implicitly: print it to stdout, the stream the
+                        // help layout is measured on, rather than where Clap
+                        // sends it, keeping Clap's exit code.
+                        if err.kind()
+                            == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            && let cmd::HelpFor::Show(help) = cmd::help_for(
+                                &root_cmd,
+                                &cmd::typed_command_path(&root_cmd, &typed),
+                            )
+                        {
+                            help.print().ok();
+                        } else {
+                            err.print().ok();
+                        }
                         return Ok(ExitCode::from(err.exit_code() as u8));
                     }
                     // Any other parse error was judged against a surface built
@@ -312,6 +341,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     if let Some(err) = unloadable.into_error() {
                         return Err(err);
                     }
+                    let err = cmd::reword_unrecognized_command(err, &root_cmd);
                     err.print().ok();
                     return Ok(ExitCode::from(err.exit_code() as u8));
                 }
@@ -333,8 +363,29 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     return Ok(ExitCode::SUCCESS);
                 }
                 Some(cmd::HELP_COMMAND) => {
-                    cmd_for_help.print_help()?;
-                    return Ok(ExitCode::SUCCESS);
+                    let path: Vec<String> = matches
+                        .subcommand_matches(cmd::HELP_COMMAND)
+                        .and_then(|m| m.get_many::<String>(cmd::HELP_PATH_ARG))
+                        .map(|names| names.cloned().collect())
+                        .unwrap_or_default();
+                    if path.is_empty() {
+                        root_cmd.print_help()?;
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    match cmd::help_for(&root_cmd, &path) {
+                        cmd::HelpFor::Show(err) => {
+                            err.print().ok();
+                            return Ok(ExitCode::from(err.exit_code() as u8));
+                        }
+                        cmd::HelpFor::Routed(routed) => {
+                            if let Some(feature) = routed.subcommand_matches(cmd::FEATURE_COMMAND) {
+                                let name = feature.get_one::<String>("name").map(String::as_str);
+                                return Ok(cmd.print_feature_help(&cli_version, name));
+                            }
+                            root_cmd.print_help()?;
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                    }
                 }
                 Some(cmd::DESCRIBE_COMMAND) => {
                     let task = matches
@@ -353,7 +404,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 _ => {}
             }
 
-            if let Err(err) = cmd.feature_flag_conflict(&mut cmd_for_help, &matches) {
+            if let Err(err) = cmd.feature_flag_conflict(&mut root_cmd, &matches) {
                 err.print().ok();
                 return Ok(ExitCode::from(err.exit_code() as u8));
             }
@@ -449,6 +500,9 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         Ok(result) => result,
         Err(err) => {
             axl_runtime::engine::release_terminal();
+            // Only reached where a panic unwinds; a release build aborts on
+            // one, leaving its temp console folders to `aspect gc`.
+            axl_runtime::engine::temp_console::end();
             panic!("{:?}", err)
         }
     };
@@ -699,7 +753,7 @@ fn cost_of_losing(role: AxlFileRole) -> &'static str {
 /// Whether `subcommand` reports the CLI's own identity rather than anything
 /// AXL defines, and so may run against a workspace that did not fully load.
 fn runs_without_tasks(subcommand: Option<&str>) -> bool {
-    subcommand.is_some_and(|name| cmd::IDENTITY_COMMANDS.contains(&name))
+    subcommand.is_some_and(cmd::is_identity_command)
 }
 
 /// Whether Clap stopped to render help or the version rather than to reject
@@ -877,12 +931,18 @@ fn install_signal_watcher() {
                 }
             }
         };
+        // The task does not end, so remove what its end would have, but for
+        // the raw logs of the builds still running, named once stopped.
+        let cut_off = axl_runtime::engine::temp_console::cut_off();
         let killed = signals.kill_all(signals.on_ci());
         if killed > 0 {
             errln!("aspect-cli: killed {killed} child process(es) that were still running");
         }
         axl_runtime::engine::release_terminal();
         axl_runtime::engine::finish_forwarders();
+        for log in axl_runtime::engine::temp_console::name_cut_off(cut_off) {
+            errln!("Bazel's raw log: {}", log.display());
+        }
         errln!("aspect-cli: exiting with code {}", kind.exit_code());
         std::process::exit(i32::from(kind.exit_code()));
     });

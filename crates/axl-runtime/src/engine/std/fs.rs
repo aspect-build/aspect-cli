@@ -99,7 +99,8 @@ starlark_simple_value!(FrozenDirEntry);
 /// A file's metadata. `dev` and `ino` (None off Unix) say which file it is:
 /// two paths with the same pair are one file, whatever their spelling (case,
 /// Unicode normalization, a hard link). `mode` is its permission bits, such
-/// as `0o644` (None off Unix), what `set_permissions` takes.
+/// as `0o644` (None off Unix), what `set_permissions` takes. `uid` is its
+/// owner's user ID (None off Unix), to compare with `std.env.uid()`.
 pub struct Metadata<'v> {
     is_dir: values::Value<'v>,
     is_file: values::Value<'v>,
@@ -113,6 +114,7 @@ pub struct Metadata<'v> {
     dev: values::Value<'v>,
     ino: values::Value<'v>,
     mode: values::Value<'v>,
+    uid: values::Value<'v>,
 }
 
 #[starlark_value(type = "fs.Metadata")]
@@ -131,6 +133,7 @@ impl<'v> values::StarlarkValue<'v> for Metadata<'v> {
             "dev" => Some(self.dev),
             "ino" => Some(self.ino),
             "mode" => Some(self.mode),
+            "uid" => Some(self.uid),
             _ => None,
         }
     }
@@ -148,6 +151,7 @@ impl<'v> values::StarlarkValue<'v> for Metadata<'v> {
             "dev".into(),
             "ino".into(),
             "mode".into(),
+            "uid".into(),
         ]
     }
 }
@@ -173,6 +177,7 @@ pub struct FrozenMetadata {
     dev: values::FrozenValue,
     ino: values::FrozenValue,
     mode: values::FrozenValue,
+    uid: values::FrozenValue,
 }
 
 #[starlark_value(type = "fs.Metadata")]
@@ -196,6 +201,7 @@ impl<'v> values::Freeze for Metadata<'v> {
             dev: freezer.freeze(self.dev)?,
             ino: freezer.freeze(self.ino)?,
             mode: freezer.freeze(self.mode)?,
+            uid: freezer.freeze(self.uid)?,
         })
     }
 }
@@ -615,7 +621,10 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         Ok(marshal_metadata(&m, heap))
     }
 
-    /// Returns an iterator over the entries within a directory.
+    /// Returns the entries within a directory.
+    ///
+    /// An entry that goes away while the directory is read is left out, as
+    /// is one whose name is not UTF-8, which no path given back could open.
     ///
     /// This function will return an error in the following situations, but is not limited to just these cases:
     /// - The provided path doesn’t exist.
@@ -626,20 +635,18 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: values::StringValue,
         heap: Heap<'v>,
     ) -> anyhow::Result<ValueOfUnchecked<'v, UnpackList<DirEntry<'v>>>> {
-        let metadata = io(fs::read_dir(path.as_str()))?;
+        let entries = io(fs::read_dir(path.as_str()))?;
+        let mut result = Vec::new();
+        for (name, file_type) in readable_entries(entries)? {
+            result.push(DirEntry {
+                path: heap.alloc_str(&name),
+                is_dir: heap.alloc(file_type.is_dir()),
+                is_file: heap.alloc(file_type.is_file()),
+                is_symlink: heap.alloc(file_type.is_symlink()),
+            });
+        }
         Ok(heap
-            .alloc_typed_unchecked(values::list::AllocList(metadata.map(|entry| {
-                let entry = entry.unwrap();
-                let file_type = entry.file_type().unwrap();
-                DirEntry {
-                    path: heap.alloc_str(entry.file_name().to_str().unwrap()),
-                    // TODO: implement a filetype and expose that.
-                    is_dir: heap.alloc(file_type.is_dir()),
-                    is_file: heap.alloc(file_type.is_file()),
-                    is_symlink: heap.alloc(file_type.is_symlink()),
-                }
-                // TODO: return a iterator of DirEntry type.
-            })))
+            .alloc_typed_unchecked(values::list::AllocList(result))
             .cast())
     }
 
@@ -660,23 +667,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
             Err(err) => return Err(IoError::from(err).into()),
         };
         let mut result = Vec::new();
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(IoError::from(err).into()),
-            };
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(IoError::from(err).into()),
-            };
-            let path = entry.file_name();
-            let Some(path) = path.to_str() else {
-                continue;
-            };
+        for (name, file_type) in readable_entries(entries)? {
             result.push(DirEntry {
-                path: heap.alloc_str(path),
+                path: heap.alloc_str(&name),
                 is_dir: heap.alloc(file_type.is_dir()),
                 is_file: heap.alloc(file_type.is_file()),
                 is_symlink: heap.alloc(file_type.is_symlink()),
@@ -1107,6 +1100,28 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     }
 }
 
+/// The entries of `entries` with their types, past one that went away while
+/// it was read and one whose name is not UTF-8; another error is raised.
+fn readable_entries(entries: fs::ReadDir) -> anyhow::Result<Vec<(String, fs::FileType)>> {
+    let mut result = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(IoError::from(err).into()),
+        };
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(IoError::from(err).into()),
+        };
+        if let Ok(name) = entry.file_name().into_string() {
+            result.push((name, file_type));
+        }
+    }
+    Ok(result)
+}
+
 fn marshal_metadata<'v>(m: &fs::Metadata, heap: Heap<'v>) -> Metadata<'v> {
     let file_type = m.file_type();
     let modified = match m.modified() {
@@ -1146,12 +1161,20 @@ fn marshal_metadata<'v>(m: &fs::Metadata, heap: Heap<'v>) -> Metadata<'v> {
     #[cfg(not(unix))]
     let mode = heap.alloc(NoneType);
     #[cfg(unix)]
-    let (dev, ino) = {
+    let (dev, ino, uid) = {
         use std::os::unix::fs::MetadataExt;
-        (heap.alloc(m.dev()), heap.alloc(m.ino()))
+        (
+            heap.alloc(m.dev()),
+            heap.alloc(m.ino()),
+            heap.alloc(m.uid()),
+        )
     };
     #[cfg(not(unix))]
-    let (dev, ino) = (heap.alloc(NoneType), heap.alloc(NoneType));
+    let (dev, ino, uid) = (
+        heap.alloc(NoneType),
+        heap.alloc(NoneType),
+        heap.alloc(NoneType),
+    );
     Metadata {
         is_dir: heap.alloc(file_type.is_dir()),
         is_file: heap.alloc(file_type.is_file()),
@@ -1165,6 +1188,7 @@ fn marshal_metadata<'v>(m: &fs::Metadata, heap: Heap<'v>) -> Metadata<'v> {
         dev,
         ino,
         mode,
+        uid,
     }
 }
 
@@ -1226,6 +1250,39 @@ mod tests {
             "past max_bytes"
         );
         assert!(super::read_lines(&dir.path().join("gone"), 1, 1, 1 << 20).is_err());
+    }
+
+    /// `read_dir` lists every entry with a UTF-8 name.
+    #[test]
+    fn readable_entries_lists_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), "").unwrap();
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        let mut got: Vec<(String, bool)> =
+            super::readable_entries(std::fs::read_dir(dir.path()).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|(name, t)| (name, t.is_dir()))
+                .collect();
+        got.sort();
+        assert_eq!(got, [("d".to_string(), true), ("f".to_string(), false)]);
+    }
+
+    /// A name that is not UTF-8 (which Linux allows and macOS does not) is
+    /// left out rather than failing the read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn readable_entries_leaves_out_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ok"), "").unwrap();
+        std::fs::write(dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff")), "").unwrap();
+        let got: Vec<String> = super::readable_entries(std::fs::read_dir(dir.path()).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(got, ["ok"]);
     }
 
     #[test]

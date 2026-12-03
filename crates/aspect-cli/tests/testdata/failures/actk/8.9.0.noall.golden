@@ -18,7 +18,6 @@ exit 1
   │ stdout only text
   log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stdout-6
 0 built, 5 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.noall.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //actk:loc  Genrule · exit 7 · actk/BUILD.bazel:3:8
   │ local action broke

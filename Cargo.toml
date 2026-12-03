@@ -41,7 +41,8 @@ strip = false
 opt-level = 3
 
 # The AXL interpreter, optimized in debug builds too: a full-screen feature
-# runs per key and per frame in it, too slowly unoptimized.
+# runs per key and per frame in it, too slowly unoptimized. MODULE.bazel's
+# crate annotations do the same for Bazel builds.
 [profile.dev.package.starlark]
 opt-level = 2
 

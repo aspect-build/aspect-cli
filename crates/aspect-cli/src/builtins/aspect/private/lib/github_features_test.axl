@@ -4,7 +4,7 @@ Sibling of `gitlab_features_test.axl`: exercises the mapping functions the
 feature exposes as public test hooks, without standing up auth, the check-runs
 API, or the render pipeline.
 
-  * `conclusion_for(status, final)` — Aspect task status → GitHub check-run
+  * `conclusion_for(status, final, cancelled)`: Aspect task status → GitHub check-run
     conclusion, or "" when the update lands none.
   * `registration_request(...)` — the orphan-cleanup register body, keyed by
     the CI host's run identity; `None` when a required field is missing.
@@ -354,6 +354,8 @@ def _impl(ctx):
     creds = struct(access_token = "aspect-tok") if contribute_status else None
     fields["aspect"] = struct(auth = struct(
         credentials = lambda **_kwargs: creds,
+        keychain_refused = lambda: False,
+        list = lambda required = True: [],
         aspect_cloud_api_url = _ASPECT_API,
         aspect_cloud_deployment = "fixture",
     ))
@@ -492,6 +494,8 @@ def _test_status_comment_coordination(ctx):
     _assert_uncoordinated_comment("opted out", result)
 
 _STATUS_CHECK_PROBE = """
+load("@aspect//private/lib/lifecycle.axl", "phases")
+load("@aspect//private/lib/lint_results.axl", lint_init_data = "init_data")
 load("@aspect//traits.axl", "Phases", "TaskUpdate")
 
 _API = "https://ghes.example.mil/api/v3/repos/fixture/repo/"
@@ -519,17 +523,31 @@ def _impl(ctx):
     fields["http"] = lambda: struct(**{m: (lambda m = m: lambda **kwargs: _send(m, **kwargs))() for m in ["get", "post", "patch"]})
     fields["aspect"] = struct(auth = struct(
         credentials = lambda **_kwargs: None,
+        keychain_refused = lambda: False,
+        list = lambda required = True: [],
         aspect_cloud_api_url = "https://api.aspect.build",
         aspect_cloud_deployment = "fixture",
     ))
     proxy = struct(**fields)
+
+    # Written last, after the post-task hooks, so any update they send counts.
+    ctx.defer(lambda: ctx.std.fs.write("result.json", json.encode({"calls": calls})))
+    if ctx.std.env.var("PROBE_MODE") == "lint_then_cancel":
+        # A lint task concludes failed through its phases handle, with one
+        # finding to annotate, and is cancelled before it returns.
+        data = lint_init_data()
+        data["lint"]["diagnostics"] = [{"file": "a.py", "line": 3, "severity": "error", "message": "bad", "rule_id": "R1"}]
+        ph = phases.new(proxy, data)
+        ph.update("running", "linting", kind = "lint_results")
+        conclusion = ph.update("failed", "Lint failed", kind = "lint_results", final = True, exit_code = 1)
+        ctx.cancellation.root.cancel()
+        return conclusion
     for update in [
         TaskUpdate(kind = "bazel_results", status = "running", priority = True),
-        TaskUpdate(kind = "bazel_results", status = "aborted", priority = True, final = True, conclusion = "canceled"),
+        TaskUpdate(kind = "bazel_results", status = "aborted", priority = True, final = True, cancelled = True, conclusion = "canceled"),
     ]:
         for handler in ctx.traits[Phases].task_update:
             handler(proxy, update)
-    ctx.std.fs.write("result.json", json.encode({"calls": calls}))
     return 0
 
 probe = task(kind = "probe", summary = "Drive status-check updates.", implementation = _impl)
@@ -547,12 +565,9 @@ def config(ctx):
         ctx.features[f].enabled = False
 """
 
-def _test_status_check_cancellation(ctx):
-    """A check run created with `ASPECT_GITHUB_TOKEN` is concluded by the
-    task's own `aborted` final update, the one a canceled task emits, so a
-    graceful cancel never leaves it in progress. Nothing goes to Aspect:
-    without a mint there is no installation proof, so no orphan-cleanup
-    registration (the probe fails on any non-Enterprise URL)."""
+def _run_status_check_probe(ctx, mode = ""):
+    """Run the status-check probe on a GHES runner with `PROBE_MODE=mode`
+    and return the HTTP calls it made."""
     root = ctx.std.fs.mkdtemp(prefix = "github-status-checks-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(root))
     ctx.std.fs.create_dir_all(root + "/.aspect")
@@ -564,14 +579,33 @@ def _test_status_check_cancellation(ctx):
         cmd = cmd.env(name, None)
     for name, value in _GHES_RUNNER_ENV.items():
         cmd = cmd.env(name, value)
+    cmd = cmd.env("PROBE_MODE", mode)
     output = cmd.stdout("piped").stderr("piped").spawn().wait_with_output()
-    if not output.status.success:
+    if mode == "" and not output.status.success:
         fail(output.stdout + output.stderr)
-    calls = json.decode(ctx.std.fs.read_to_string(root + "/result.json"))["calls"]
+    return json.decode(ctx.std.fs.read_to_string(root + "/result.json"))["calls"]
+
+def _test_status_check_cancellation(ctx):
+    """A check run created with `ASPECT_GITHUB_TOKEN` is concluded by the
+    task's own `aborted` final update, the one a canceled task emits, as
+    `cancelled`, so a graceful cancel never leaves it in progress. Nothing
+    goes to Aspect: without a mint there is no installation proof, so no
+    orphan-cleanup registration (the probe fails on any non-Enterprise URL).
+
+    A lint task that concluded failed and is cancelled only afterwards keeps
+    its one `failure` conclusion, with its findings annotated once: the
+    terminal update fixed how the run reads, so nothing is sent again."""
+    calls = _run_status_check_probe(ctx)
     creates = [c for c in calls if c["method"] == "post"]
-    _eq("canceled check — created in progress", [c["data"].get("status") for c in creates], ["in_progress"])
+    _eq("canceled check - created in progress", [c["data"].get("status") for c in creates], ["in_progress"])
     concluded = [c["data"]["conclusion"] for c in calls if c["method"] == "patch" and c["data"].get("conclusion")]
-    _eq("canceled check — concluded by the task", concluded, ["failure"])
+    _eq("canceled check - concluded by the task", concluded, ["cancelled"])
+
+    calls = _run_status_check_probe(ctx, mode = "lint_then_cancel")
+    patches = [c["data"] for c in calls if c["method"] == "patch" and c["data"]]
+    _eq("cancel after the final - one conclusion", [p["conclusion"] for p in patches if p.get("conclusion")], ["failure"])
+    annotated = [p["output"]["annotations"] for p in patches if (p.get("output") or {}).get("annotations")]
+    _eq("cancel after the final - annotated once", [len(a) for a in annotated], [1])
 
 def _rows_by_job(body):
     return {e["job"]: e["status"] for e in parse_state(body)["entries"]}
@@ -714,6 +748,10 @@ def _test_impl(ctx):
     _eq("terminal passed", conclusion_for("passed", True), "success")
     _eq("terminal failed", conclusion_for("failed", True), "failure")
     _eq("terminal aborted", conclusion_for("aborted", True), "failure")
+    _eq("terminal aborted, cancelled", conclusion_for("aborted", True, True), "cancelled")
+    _eq("terminal failed, cancelled", conclusion_for("failed", True, True), "cancelled")
+    _eq("terminal passed, cancelled", conclusion_for("passed", True, True), "success")
+    _eq("live failing, cancelled", conclusion_for("failing", False, True), "failure")
 
     # `neutral`, not `failure`: a task that ran with non-fatal findings
     # shouldn't block a PR.

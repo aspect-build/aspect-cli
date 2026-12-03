@@ -257,8 +257,14 @@ impl Command {
                 if !set {
                     match which {
                         0 => cmd.stdin(Stdio::inherit()),
-                        1 => cmd.stdout(Stdio::inherit()),
-                        _ => cmd.stderr(Stdio::inherit()),
+                        1 => {
+                            axl_types::terminal::note_untracked_writer(1);
+                            cmd.stdout(Stdio::inherit())
+                        }
+                        _ => {
+                            axl_types::terminal::note_untracked_writer(2);
+                            cmd.stderr(Stdio::inherit())
+                        }
                     };
                 }
             }
@@ -575,6 +581,7 @@ fn forward(
         // capture, which copies it: then this forwarder does not.
         let mut captured = false;
         let show = |bytes: &[u8]| crate::engine::std::term::write_std_unit(stderr, bytes);
+        let fd = if stderr { 2 } else { 1 };
         loop {
             match pipe.read(&mut buf) {
                 Ok(0) => break,
@@ -600,7 +607,7 @@ fn forward(
                             && let Some(end) = whole
                             && !captured
                         {
-                            crate::out::copy_only(&line[..end]);
+                            crate::out::copy_std(fd, &line[..end]);
                             copied = true;
                         }
                         fed
@@ -622,7 +629,7 @@ fn forward(
                     };
                     if let Some(end) = whole {
                         if !captured && !copied {
-                            crate::out::copy_only(&line[..end]);
+                            crate::out::copy_std(fd, &line[..end]);
                         }
                         captured = false;
                         line.drain(..end);
@@ -641,7 +648,7 @@ fn forward(
             let fed = crate::engine::std::term::forwarding(stderr, || {
                 let fed = crate::engine::std::term::feed_screen(stderr, &ended, shown);
                 if fed && !captured {
-                    crate::out::copy_only(&ended);
+                    crate::out::copy_std(fd, &ended);
                 }
                 fed
             });
@@ -649,7 +656,7 @@ fn forward(
                 captured |= into_capture;
             }
             if !fed && !captured {
-                crate::out::copy_only(&ended);
+                crate::out::copy_std(fd, &ended);
             }
         }
     });
@@ -673,7 +680,9 @@ impl<'v> values::StarlarkValue<'v> for Command {
 /// Resolve a `stdout`/`stderr` argument to a [`Stdio`]. Accepts the mode
 /// strings `"null"`/`"piped"`/`"inherit"`, or a writable file stream from
 /// `fs.create(...)` — whose owned file is taken and handed to the child so its
-/// output lands directly on disk. `field` names the caller for error messages.
+/// output lands directly on disk. `field` names the caller for error messages;
+/// an inherited stdout or stderr is noted as an untracked writer
+/// ([`axl_types::terminal::note_untracked_writer`]).
 pub(crate) fn stdio_from<'v>(
     io: Either<values::StringValue<'v>, stream::Writable>,
     field: &str,
@@ -682,7 +691,14 @@ pub(crate) fn stdio_from<'v>(
         Either::Left(mode) => match mode.as_str() {
             "null" => Ok(Stdio::null()),
             "piped" => Ok(Stdio::piped()),
-            "inherit" => Ok(Stdio::inherit()),
+            "inherit" => {
+                match field {
+                    "stdout" => axl_types::terminal::note_untracked_writer(1),
+                    "stderr" => axl_types::terminal::note_untracked_writer(2),
+                    _ => {}
+                }
+                Ok(Stdio::inherit())
+            }
             other => Err(anyhow!("invalid {field} type {other}")),
         },
         Either::Right(stream::Writable::File(file)) => {

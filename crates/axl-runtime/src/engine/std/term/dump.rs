@@ -127,11 +127,14 @@ pub(super) fn dump_output_turned(max_lines: usize, older: &str, held: bool) -> b
     let relink = crate::out::terminal_links();
     let as_text = crate::out::links_as_text();
     let before = crate::out::links_written();
+    // `text` marks its `unlinked` text, stdout's included: the re-link
+    // leaves it as it was written, and every line goes without the marks.
     let out = dump_text(&String::from_utf8_lossy(&text), max_lines, older, |line| {
         if relink && !(as_text && line.contains("://")) {
             crate::out::linked(line)
         } else {
-            line.to_string()
+            String::from_utf8_lossy(&bazel::console::links::strip_unlinked(line.as_bytes()))
+                .into_owned()
         }
     });
     DUMP_WRITTEN.fetch_add(crate::out::links_written() - before, Ordering::SeqCst);

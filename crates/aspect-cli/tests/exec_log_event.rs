@@ -48,7 +48,7 @@
 mod common;
 
 use common::{aspect_cli, base_env, basil_bin};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -212,6 +212,9 @@ def config(ctx: ConfigContext):
 /// lets the cases run in parallel.
 struct Case {
     dir: tempfile::TempDir,
+    /// The CLI's temp dir, outside the workspace a `run --watch` watches, so
+    /// what a killed `run --watch` leaves there goes with the case.
+    tmp: tempfile::TempDir,
     daemon: Child,
 }
 
@@ -243,7 +246,8 @@ impl Case {
             .arg("600")
             .spawn()
             .expect("spawning the daemon stand-in");
-        Self { dir, daemon }
+        let tmp = tempfile::tempdir().expect("temp dir");
+        Self { dir, tmp, daemon }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -255,6 +259,7 @@ impl Case {
             .envs(base_env())
             .env("BAZEL_REAL", basil_bin())
             .env("BASIL_SERVER_PID", self.daemon.id().to_string())
+            .env("TMPDIR", self.tmp.path())
             .env("BASIL_EXECLOG_PUMP_HANDSHAKE", root.join("pumped"))
             .env("BASIL_ARGV_LOG", root.join(ARGV_LOG))
             .env("ASPECT_CREDENTIALS_FILE", root.join("credentials.json"))
@@ -485,12 +490,20 @@ fn the_run_watch_task_dispatches_every_entry() {
 
 #[test]
 fn the_lint_task_dispatches_every_entry() {
-    assert_site("lint", &["lint", "//..."], None, false, "lint");
+    // No change set here (no git base), and hold-the-line fails without one.
+    assert_site(
+        "lint",
+        &["lint", "--strategy=hard", "//..."],
+        None,
+        false,
+        "lint",
+    );
 }
 
 #[test]
 fn the_format_task_dispatches_every_entry() {
-    assert_site("format", &["format"], None, false, "build");
+    // No change set here (no git base), and `--scope=changed` fails without one.
+    assert_site("format", &["format", "--scope=all"], None, false, "build");
 }
 
 #[test]
@@ -990,6 +1003,77 @@ fn a_task_id_already_in_the_history_is_refused() {
         stderr.contains("already used by an earlier run") && stderr.contains(id),
         "{stderr}"
     );
+}
+
+/// A task that keeps no history is not checked against it: an ID an earlier
+/// kept run used is no clash, since the task makes no entry under it.
+#[test]
+fn a_task_without_history_may_reuse_a_kept_runs_task_id() {
+    let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
+    std::fs::write(
+        case.dir.path().join(".aspect/own.axl"),
+        "def _impl(ctx):\n    return 0\n\nown = task(implementation = _impl, summary = \"x\", keep_history = False)\n",
+    )
+    .expect("own.axl");
+    let flag = "--task:id=9a9c7d0e-1111-4222-8333-444455556666";
+    let first = case.raw(&["build", flag, "//..."]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = case.raw(&["own", flag]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+}
+
+/// The builtin `build` and a repo's own task that builds each keep their
+/// record in the task history by default; one that sets `keep_history =
+/// False` keeps nothing there, and its failure summary names no `aspect
+/// history show`.
+#[test]
+fn every_task_keeps_a_history_unless_it_declines() {
+    let case = Case::new("execlog_beyond_capacity", Fixture::default(), None);
+    let history = case.dir.path().join(HISTORY);
+    let entries = || -> Vec<PathBuf> { common::history_entries(&history) };
+    let task = |name: &str, kwarg: &str| {
+        format!(
+            "def _impl(ctx):\n    return 0 if ctx.bazel.build(\"//...\").wait().success else 1\n\n{name} = task(implementation = _impl, summary = \"x\"{kwarg})\n"
+        )
+    };
+    std::fs::write(
+        case.dir.path().join(".aspect/own.axl"),
+        task("own", ", keep_history = False") + &task("kept", ""),
+    )
+    .expect("own.axl");
+
+    let own = case.raw(&["own"]);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(entries(), Vec::<PathBuf>::new(), "a task that declines");
+    assert!(!stderr.contains("aspect history show"), "{stderr}");
+
+    for (args, kind) in [(&["build", "//..."][..], "build"), (&["kept"][..], "kept")] {
+        let before = entries().len();
+        let out = case.raw(args);
+        assert!(
+            out.status.success(),
+            "{kind}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let now = entries();
+        assert_eq!(now.len(), before + 1, "{kind}: one more entry");
+        let recorded = now.iter().any(|dir| {
+            std::fs::read_to_string(dir.join("task.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|r| r["task"]["kind"] == kind)
+        });
+        assert!(recorded, "{kind}: a task.json naming it in {now:?}");
+    }
 }
 
 /// The caller's own binary execution log, beside a hook: Bazel takes one log

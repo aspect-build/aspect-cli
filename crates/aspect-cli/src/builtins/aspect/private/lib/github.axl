@@ -31,9 +31,9 @@ Token and host:
 load("@std//base64.axl", "base64")
 load("@std//time.axl", "time")
 load("./ansi.axl", "ansi")
-load("./aspect_cloud_api.axl", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
+load("./aspect_cloud_api.axl", "EXPIRED_LOGIN_REASON", "KEYCHAIN_REFUSED_REASON", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_login_expired", "aspect_cloud_url")
 load("./environment.axl", "detail", "info", "warn")
-load("./git_diff.axl", "run_git_diff")
+load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff")
 load("./gitlab_detect.axl", "detect_gitlab_mr_base_sha", "is_gitlab_synthesized_merge_pipeline")
 load("./http_headers.axl", "retryable_status")
 load("./links.axl", "CI_API_TOKEN_URL", "CLI_LOGIN_URL", "GITHUB_APP_LINK_URL")
@@ -298,6 +298,7 @@ def with_job_link_role(env, base_roles):
 _AUTH_KIND_NO_OWNER_REPO = "no-owner-repo"
 _AUTH_KIND_NO_CREDENTIALS = "no-credentials"  # CI without ASPECT_API_TOKEN
 _AUTH_KIND_NOT_LOGGED_IN = "not-logged-in"  # local without `aspect auth login`
+_AUTH_KIND_KEYCHAIN_REFUSED = "keychain-refused"  # a macOS Keychain this run cannot open
 _AUTH_KIND_TRANSPORT_ERROR = "aspect-api-transport-error"
 _AUTH_KIND_BAD_RESPONSE = "aspect-api-bad-response"
 _AUTH_KIND_EXPIRED = "credentials-expired"
@@ -320,14 +321,21 @@ def _set_auth_reason(_reason, kind, msg):
         _reason["kind"] = kind
         _reason["reason"] = msg
 
-def _classify_missing_credentials(ctx):
-    """`(kind, msg)` for missing credentials. The kind discriminates CI
-    (fix: `ASPECT_API_TOKEN`) from local (`aspect auth login`).
+def _classify_missing_credentials(ctx, profile = None):
+    """`(kind, msg)` for missing credentials, read as `profile`. The kind
+    discriminates CI (fix: `ASPECT_API_TOKEN`) from local (`aspect auth
+    login`), and both from a stored login that expired and could not be
+    refreshed, and from a macOS Keychain this run cannot open, where logging
+    in would not help.
 
     GHA fix is the aspect-build/setup-aspect action (pipes the token via
     stdin so the secret never lands in `GITHUB_ENV`); other CIs use raw
     `ASPECT_API_TOKEN` (no equivalent action yet).
     """
+    if ctx.aspect.auth.keychain_refused():
+        return _AUTH_KIND_KEYCHAIN_REFUSED, KEYCHAIN_REFUSED_REASON
+    if aspect_cloud_login_expired(ctx, profile):
+        return _AUTH_KIND_EXPIRED, EXPIRED_LOGIN_REASON
     setup_url = CI_API_TOKEN_URL
     if ctx.std.env.var("GITHUB_ACTIONS"):
         msg = "no Aspect credentials — use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
@@ -513,9 +521,9 @@ def _authenticate(ctx, owner, repo, profile = None, roles = None, _reason = None
         ))
         return None
 
-    creds = aspect_cloud_credentials(ctx, profile = profile)
+    creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
-        kind, msg = _classify_missing_credentials(ctx)
+        kind, msg = _classify_missing_credentials(ctx, profile)
         _set_auth_reason(_reason, kind, msg)
         if kind == _AUTH_KIND_NO_CREDENTIALS:
             _emit_aspect_api_token_tip(ctx)
@@ -629,13 +637,15 @@ def _status_comment_contribute(ctx, request, profile = None):
     Returns a result dict:
       `{"success": True, "state": {...}, "should_post": bool,
         "comment_id": str, "post_grant_run": str, "next_eligible_epoch_s": int}`
-    on a 2xx, else `{"success": False, "error": str, "status": int}`. Never
-    raises — transport errors and non-2xx responses come back as
-    `success=False` so the caller can fall back to local coordination.
+    on a 2xx, else `{"success": False, "error": str, "status": int}`.
+    Transport errors, non-2xx responses and a missing, expired or
+    Keychain-refused login come back as `success=False` so the caller can fall
+    back to local coordination; a credential that fails to resolve otherwise
+    still ends the task (see `aspect_cloud_credentials`).
     """
-    creds = aspect_cloud_credentials(ctx, profile = profile)
+    creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
-        _, msg = _classify_missing_credentials(ctx)
+        _, msg = _classify_missing_credentials(ctx, profile)
         return {"success": False, "error": msg, "status": 0}
 
     err, resp = ctx.http().post(
@@ -679,12 +689,14 @@ def _status_check_register(ctx, request, profile = None):
     installation_proof, owner, repo, run_id, run_attempt, head_sha,
     check_run_id, name, final}`.
 
-    Best-effort and never raising: retries up to `_REGISTER_ATTEMPTS` times on a
-    transport error or non-2xx (idempotent upsert, safe to repeat), then returns
-    `{"success": bool, "status": int}`. A miss just widens the sweep's job; the
-    caller never blocks on it.
+    Best-effort: retries up to `_REGISTER_ATTEMPTS` times on a transport error
+    or non-2xx (idempotent upsert, safe to repeat), then returns
+    `{"success": bool, "status": int}`, as it does for a missing, expired or
+    Keychain-refused login. A miss just widens the sweep's job; the caller
+    never blocks on it. A credential that fails to resolve otherwise still ends
+    the task (see `aspect_cloud_credentials`).
     """
-    creds = aspect_cloud_credentials(ctx, profile = profile)
+    creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
         return {"success": False, "status": 0}
 
@@ -771,9 +783,11 @@ def _post_budget(ctx, request):
     the current window's budget DOWN; seeds the fresh value after a window roll);
     `desired_cadence_s` to `record_cadence`. `request` is `{installation_id,
     installation_proof, remaining, reset}` + optional `limit` (the proof comes
-    from the token mint; see the server's RequestSchema). Never raises — a
-    failure just leaves the prior budget/cadence in place."""
-    creds = aspect_cloud_credentials(ctx)
+    from the token mint; see the server's RequestSchema). A failed request, or
+    a missing, expired or Keychain-refused login, leaves the prior
+    budget/cadence in place; a credential that fails to resolve otherwise
+    still ends the task (see `aspect_cloud_credentials`)."""
+    creds = aspect_cloud_credentials(ctx, required = False)
     if not creds:
         return
 
@@ -1414,10 +1428,9 @@ def _try_local_git_diff_from_base_sha(ctx, line_level, base_sha, head = "HEAD", 
             entry["hunk_lines"] = _widen_lines(entry["lines"], _HUNK_CONTEXT_LINES)
         return {"files": parsed, "skipped": [], "source": source, "unscoped": False}
 
-    out = run_git_diff(ctx, cwd, "--diff-filter=d", "--name-only", base_sha, *head_args)
-    if not out.status.success:
+    names = git_diff_names(ctx, cwd, "--diff-filter=d", base_sha, *head_args)
+    if names == None:
         return None
-    names = [f for f in out.stdout.strip().split("\n") if f]
     return {"files": names, "skipped": [], "source": source, "unscoped": False}
 
 def local_git_diff_for_test(ctx, line_level, base_sha, cwd):
@@ -1458,8 +1471,9 @@ def _parse_local_diff_output(output):
     PR Files API's `additions`/`deletions`.
 
     `---`/`+++` are headers only between a `diff --git` line and the file's
-    first hunk; inside a hunk they are removed/added content. Deleted files
-    (`+++ /dev/null`) are omitted.
+    first hunk; inside a hunk they are removed/added content. `file` comes
+    from the `+++` header through `patch_header_path`, so a name git quotes
+    is given as it is on disk. Deleted files (`+++ /dev/null`) are omitted.
     """
     files = []
     current_file = None
@@ -1470,8 +1484,9 @@ def _parse_local_diff_output(output):
             in_header = True
         elif in_header and line.startswith("+++ "):
             in_header = False
-            if line.startswith("+++ b/"):
-                current_file = {"file": line.removeprefix("+++ b/"), "lines": [], "additions": 0, "deletions": 0}
+            path = patch_header_path(line.removeprefix("+++ "))
+            if path.startswith("b/"):
+                current_file = {"file": path.removeprefix("b/"), "lines": [], "additions": 0, "deletions": 0}
                 files.append(current_file)
         elif line.startswith("@@ ") and current_file != None:
             # Parse positionally — the trailing section heading is free-form
@@ -1594,7 +1609,9 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
     then `origin/main`.
 
     On total failure returns `{files: None, unscoped: True, source: <reason>}`
-    rather than raising; callers WARN and degrade to `--scope=all`.
+    rather than raising; each caller decides what that means (format fails,
+    lint fails unless every strategy in effect keeps every finding, gazelle
+    updates the whole repository).
 
     Returns:
       {
@@ -1666,13 +1683,13 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
         return local
 
     # (6) PR Files API — only when steps 1-5 failed AND a PR context is
-    # detectable; otherwise degrade to `--scope=all`.
+    # detectable.
     pr, _ = detect_github_pr(ctx.std)
     if pr:
         auth_reason = {}
         token, fallback, token_class = _preferred_token_pair(ctx, pr["owner"], pr["repo"], roles = ["prs.read"], _reason = auth_reason)
         if not token:
-            warn(ctx.std, "%s and the GitHub PR Files API fallback can't authenticate (%s). Degrading to --scope=all." % (
+            warn(ctx.std, "%s and the GitHub PR Files API fallback can't authenticate (%s)." % (
                 _local_diff_exhausted_prefix(diff_base_source),
                 auth_reason.get("reason", "unknown"),
             ))
@@ -1728,7 +1745,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
 
                 # `modified` +0/-0 → stale diff cache; local git already
                 # exhausted (step 4). Visible-broken entries are a canary
-                # for silently-omitted ones, so degrade to --scope=all
+                # for silently-omitted ones, so report no change set
                 # rather than ship a partial list.
                 if suspects:
                     suspect_count = pluralize(len(suspects), "entry", plural = "entries")
@@ -1737,8 +1754,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                                    "%s\n" +
                                    "This usually means GitHub's PR diff cache is stale (common after a rebase). " +
                                    "Push an empty commit (`git commit --allow-empty -m 'refresh PR diff' && git push`) " +
-                                   "or rebase onto the current base branch to force a refresh. " +
-                                   "Degrading to --scope=all.") % (
+                                   "or rebase onto the current base branch to force a refresh.") % (
                         suspect_count,
                         pr["owner"],
                         pr["repo"],
@@ -1748,7 +1764,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                     return {
                         "files": None,
                         "skipped": skipped,
-                        "source": "GitHub PR Files API returned %s on %s/%s#%d; degraded to --scope=all" % (
+                        "source": "GitHub PR Files API returned %s on %s/%s#%d" % (
                             suspect_count,
                             pr["owner"],
                             pr["repo"],
@@ -1764,12 +1780,12 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 )
                 return {"files": files, "skipped": skipped, "source": source, "unscoped": False}
 
-            warn(ctx.std, "%s and the GitHub PR Files API call failed too (%s). Degrading to --scope=all." % (
+            warn(ctx.std, "%s and the GitHub PR Files API call failed too (%s)." % (
                 _local_diff_exhausted_prefix(diff_base_source),
                 result.get("error", "unknown"),
             ))
 
-    # (6) Unscoped degradation — every path exhausted.
+    # Every path exhausted: no change set.
     return {
         "files": None,
         "skipped": [],
@@ -1778,8 +1794,14 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
     }
 
 def print_changed_files_listing(ctx, detect_result):
-    """Print the diagnostic listing for a `detect_changed_files` result,
-    so lint and format render changed files identically.
+    """Print `changed_files_listing_lines` for a `detect_changed_files`
+    result, so lint, format and gazelle render changed files identically."""
+    for line in changed_files_listing_lines(detect_result, ctx.std.io.stderr.color):
+        print(line)
+
+def changed_files_listing_lines(detect_result: dict, color: bool) -> list:
+    """The diagnostic listing's lines for a `detect_changed_files` result,
+    in colour with `color`.
 
     Format:
 
@@ -1794,13 +1816,15 @@ def print_changed_files_listing(ctx, detect_result):
     entries surface inline.
 
     Handles both `detect_changed_files` shapes (line_level=True dicts with
-    counts; False bare filenames, no brackets). When `unscoped`, prints
-    only the source line (caller emits the degraded-mode WARNING)."""
+    counts; False bare filenames, no brackets). When `unscoped`, only the
+    source line (the caller says what it does without a change set).
+
+    Paths print `unlinked`: the list can run to hundreds of rows of data to
+    read, and a link on every row (its URL written beside it in
+    Terminal.app) buries it."""
     if detect_result.get("unscoped"):
-        print("Scope detection unavailable: %s" % detect_result["source"])
-        return
-    print("Detecting changed files via %s" % detect_result["source"])
-    color = ctx.std.io.stderr.color
+        return ["Scope detection unavailable: %s" % detect_result["source"]]
+    lines = ["Detecting changed files via %s" % detect_result["source"]]
     green = ansi.code(ansi.SUCCESS, color)
     red = ansi.code(ansi.ERROR, color)
     reset = ansi.RESET if color else ""
@@ -1838,8 +1862,9 @@ def print_changed_files_listing(ctx, detect_result):
         }]
 
     def _fmt_row(row):
+        path = ansi.unlinked(row["file"])
         if not row["_counts_known"]:
-            return "  " + row["file"]
+            return "  " + path
         adds = row["additions"]
         dels = row["deletions"]
         kind = row["_kind"]
@@ -1849,7 +1874,7 @@ def print_changed_files_listing(ctx, detect_result):
             bracket = "[%s-%d%s]" % (red, dels, reset)
         else:
             bracket = "[%s+%d%s / %s-%d%s]" % (green, adds, reset, red, dels, reset)
-        return "  %s %s (%s)" % (row["file"], bracket, kind)
+        return "  %s %s (%s)" % (path, bracket, kind)
 
     rows = []
     for e in detect_result["files"]:
@@ -1858,11 +1883,11 @@ def print_changed_files_listing(ctx, detect_result):
         rows.extend(_entry_to_rows(e))
     rows = sorted(rows, key = lambda r: r["file"])
     if rows:
-        print("Changed files:")
-        for r in rows:
-            print(_fmt_row(r))
+        lines.append("Changed files:")
+        lines.extend([_fmt_row(r) for r in rows])
     else:
-        print("No changed files detected.")
+        lines.append("No changed files detected.")
+    return lines
 
 def _extract_host(url):
     """Extract host from a git remote URL (SSH or HTTPS).
@@ -2243,6 +2268,11 @@ def _status_checks_neutral(ctx, token, owner, repo, check_run_id, output = None,
     with non-fatal findings" (lint warnings, format diffs, delivery warns).
     UI: gray dot, no red ❌."""
     return complete_check_run(ctx, token, owner, repo, check_run_id, conclusion = "neutral", output = output, api_base = api_base)
+
+def _status_checks_conclude_cancelled(ctx, token, owner, repo, check_run_id, output = None, api_base = None):
+    """Complete with `conclusion = "cancelled"`, for a run cancelled (Ctrl+C,
+    a signal, or AXL) that failed: the verdict reads `Cancelled`."""
+    return complete_check_run(ctx, token, owner, repo, check_run_id, conclusion = "cancelled", output = output, api_base = api_base)
 
 # Artifact upload/delete (GitHub Actions Twirp API)
 
@@ -2661,6 +2691,7 @@ github = struct(
         complete = _status_checks_complete,
         fail = _status_checks_fail,
         neutral = _status_checks_neutral,
+        conclude_cancelled = _status_checks_conclude_cancelled,
     ),
     upload_artifact = _upload_artifact,
     delete_artifact = _delete_artifact,

@@ -1,6 +1,6 @@
-"""Unit tests for the pure string builders in `auth.axl` — every line
-`auth status` and `auth configure` render, built where it can be asserted on
-rather than printed.
+"""Unit tests for the string builders in `auth.axl` — every line `auth status`
+and `auth configure` render, built where it can be asserted on rather than
+printed. The few that read `ctx.aspect.auth` get `auth_fakes.fake_auth`.
 
 A struct-based fake summary substitutes for a real `DeploymentSummary` (only the
 fields these helpers read are set). The `print`-driven `_print_deployment` /
@@ -11,7 +11,8 @@ Run with:
   aspect dev test-auth
 """
 
-load("@aspect//auth.axl", "aspect_cloud_heading", "default_marker_line", "identity", "login_command", "login_options", "login_target_label", "organization_label", "shadowed_warning", "status_line", "use_command")
+load("@aspect//auth.axl", "aspect_cloud_heading", "configured_report", "default_marker_line", "identity", "login_command", "login_options", "login_target_label", "organization_label", "shadowed_warning", "status_line", "use_command")
+load("./private/lib/auth_fakes.axl", "fake_auth")
 
 def _eq(label, got, want):
     if got != want:
@@ -29,7 +30,8 @@ def _summary(
         bes = "",
         exec = "",
         results_url = "",
-        api_token_env = "ASPECT_API_TOKEN_GCP"):
+        api_token_env = "ASPECT_API_TOKEN_GCP",
+        token_endpoint_problem = ""):
     return struct(
         name = name,
         builtin = builtin,
@@ -43,6 +45,7 @@ def _summary(
         results_url = results_url,
         api_token_env = api_token_env,
         exec = exec,
+        token_endpoint_problem = token_endpoint_problem,
     )
 
 def _test_identity(_):
@@ -204,8 +207,28 @@ def _test_organization_label(_):
     # not repeated in parentheses.
     _eq("id only → id once", organization_label(_org(name = "0b1c-2d3e")), "0b1c-2d3e")
 
+def _test_configured_report(_):
+    rows = [
+        _summary(name = "gcp", token_endpoint_problem = "no usable token endpoint"),
+        _summary(name = "aspect-cloud", builtin = True),
+    ]
+    ctx = lambda refused: struct(aspect = struct(auth = fake_auth(rows = rows, keychain_refused = refused)))
+
+    # A Keychain this run cannot open still reports what was recorded.
+    for refused in [False, True]:
+        report = configured_report(ctx(refused), "gcp")
+        _eq("deployment line (refused=%s)" % refused, report.line, "Configured deployment 'gcp'.")
+        _eq("not Aspect Cloud (refused=%s)" % refused, report.aspect_cloud, False)
+        _eq("token endpoint problem (refused=%s)" % refused, report.token_endpoint_problem, "no usable token endpoint")
+        cloud = configured_report(ctx(refused), "aspect-cloud")
+        _eq("Aspect Cloud line (refused=%s)" % refused, cloud.line, "Configured remote cache and BES for Aspect Cloud.")
+        _eq("no problem (refused=%s)" % refused, cloud.token_endpoint_problem, "")
+        _eq("keychain refused (refused=%s)" % refused, report.keychain_refused, refused)
+    _eq("unrecorded name", configured_report(ctx(False), "other").line, "Configured deployment 'other'.")
+
 _UNIT_TESTS = [
     _test_aspect_cloud_heading,
+    _test_configured_report,
     _test_default_marker_line,
     _test_identity,
     _test_login_command,

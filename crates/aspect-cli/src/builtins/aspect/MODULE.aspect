@@ -19,7 +19,7 @@ use_task("wrapper.axl", "tools_bazel_wrapper")
 use_task("init.axl", "init")
 use_task("mcp.axl", "mcp")
 use_task("gc.axl", "gc")
-use_task("history.axl", "history_list", "history_show")
+use_task("history.axl", "history_list", "history_show", "history_browse")
 use_task(
     "worktree.axl",
     "add",
@@ -35,6 +35,17 @@ use_task("workspace_data.axl", "workspace_data")
 use_task("warming.axl", "warming")
 use_task("runner_metadata.axl", "runner_metadata")
 use_task("runner_health_check.axl", "runner_health_check")
+use_task(
+    "groups.axl",
+    "auth",
+    "axl",
+    "cache",
+    "ci",
+    "github",
+    "history",
+    "setup",
+    "worktree",
+)
 
 use_feature("feature/artifacts.axl", "ArtifactUpload")
 use_feature("feature/bazel_flags.axl", "BazelFlags")

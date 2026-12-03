@@ -1,6 +1,7 @@
 """The Dashboard's Console tab: the task's lines with their kinds and folds
-(`add_lines`), the search over them, and what it leaves in the scrollback
-(`replay_lines`, `report_lines`)."""
+(`add_lines`), the search over them, where it is kept while a view or
+another tab covers it (`cover_console`), and what it leaves in the
+scrollback (`replay_lines`, `report_lines`)."""
 
 load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
 load("../../private/lib/failure_records.axl", "failure_records")
@@ -125,8 +126,7 @@ def shown_lines(state: dict) -> list:
     view = state["view"]
     if view != None:
         return console_lines(state, view["lines"])
-    if folding(state) and state.get("fold_seen", 0) == len(state.get("log", [])) and state.get("folded"):
-        # The folded view, when it is of the lines kept (`add_lines`).
+    if folded_view(state):
         return state["folded"]
     log, kinds = state.get("log", []), state.get("kinds")
     early = state.get("early")
@@ -474,12 +474,178 @@ def folded_to_lines(state: dict, scroll: int) -> int:
     row = max(0, min(len(src) - 1, len(src) - 1 - scroll))
     return max(0, len(state.get("log", [])) - 1 - src[row])
 
-def folding(state: dict) -> bool:
-    """Whether the console shows its folded view: every line shown (`e`
-    on all, no search filtering nor jumping), not opened with Ctrl+O, and
-    not a log."""
+def _folds(state: dict) -> bool:
+    """Whether the console's own lines are folded where they are shown:
+    every line shown (`e` on all, no search filtering nor jumping), not
+    opened with Ctrl+O."""
     search = state["search"]
-    return state.get("view") == None and state["filter"] == "all" and search["pattern"] == None and not state.get("unfolded")
+    return state["filter"] == "all" and search["pattern"] == None and not state.get("unfolded")
+
+def folded_view(state: dict) -> bool:
+    """Whether the Console's own lines are drawn as the folded view where
+    shown: folded (`_folds`), the view built from every line kept
+    (`add_lines`)."""
+    return _folds(state) and state.get("fold_seen", 0) == len(state.get("log", [])) and bool(state.get("folded"))
+
+def folding(state: dict) -> bool:
+    """Whether the console shows its folded view: folded (`_folds`), and
+    not a log."""
+    return state.get("view") == None and _folds(state)
+
+def held(state: dict) -> bool:
+    """Whether the search holds the view on its current match: a match
+    jumped to, which new lines do not scroll away until `J` follows."""
+    search = state["search"]
+    return search["back"] >= 0 and search["mode"] == "jump" and search["pattern"] != None
+
+def _console_place(state: dict) -> dict:
+    """Where the Console's own lines are, all counted from the newest one
+    shown: scrolled `scroll` up (0 following), on the match `back` up (-1
+    none), `held` there by it, `unseen` new lines (`unseen_errors` errors)
+    below; and what decides which lines it lists (`lines`: the `e` filter
+    and a filtering search) and which match it is on (`match`)."""
+    search = state["search"]
+    match = (search["query"], search["case"], search["word"], search["mode"])
+    filtering = search["mode"] == "filter" and search["pattern"] != None
+    return dict(
+        scroll = state["scroll"],
+        back = search["back"],
+        held = held(state),
+        anchored_view = search.get("anchored_view", False),
+        unseen = state.get("unseen", 0),
+        unseen_errors = state.get("unseen_errors", 0),
+        lines = (state["filter"], match if filtering else None),
+        match = match,
+    )
+
+def _every_line(place: dict) -> bool:
+    """Whether the Console at `place` lists every line it keeps (`e` on
+    all, no search filtering), folded or not."""
+    return place["lines"] == ("all", None)
+
+def _row_sources(state: dict) -> list | None:
+    """Each row's line in `log` (`fold_src`) where the Console's own lines
+    are drawn folded (`folded_view`); None where each line is a row."""
+    return state.get("fold_src", []) if folded_view(state) else None
+
+def _line_at(state: dict, scroll: int) -> int:
+    """The line drawn `scroll` rows up from the newest, every line listed,
+    as its number since the console began (`log_base` on): the last of a
+    fold for its count's row."""
+    src = _row_sources(state)
+    rows = len(src) if src != None else len(state["log"])
+    row = max(0, rows - 1 - scroll)
+    return state.get("log_base", 0) + (src[row] if src != None and src else row)
+
+def _row_of(state: dict, line: int) -> tuple:
+    """`(rows, source)` for the row drawing `line` (numbered as `_line_at`
+    numbers it), every line listed: how many rows are below it, and the
+    newest line it draws, in `log` (later than `line` for a fold's count
+    row that took more lines since). A line folded under an `INFO: From` is
+    drawn by its count's row; one no longer kept, past the top."""
+    at = line - state.get("log_base", 0)
+    src = _row_sources(state)
+    if src == None:
+        return (max(0, len(state["log"]) - 1 - at), at)
+    for row, source in enumerate(src):
+        if source >= at:
+            return (len(src) - 1 - row, source)
+    return (0, at)
+
+def _scroll_to(state: dict, line: int) -> int:
+    """How many rows up from the newest the row drawing `line` is
+    (`_row_of`)."""
+    return _row_of(state, line)[0]
+
+def _new_since(state: dict, line: int) -> tuple:
+    """`(rows, errors)`: the rows drawing the lines after `line` (numbered
+    as `_line_at` numbers it), every line listed (a fold's count row that
+    took some of them among them), and how many of those lines are
+    errors."""
+    at = line - state.get("log_base", 0)
+    below, source = _row_of(state, line)
+    kinds = state.get("kinds") or []
+    return (below + (1 if source > at else 0), len([k for k in kinds[max(0, at + 1):] if k == "error"]))
+
+def _shape(state: dict) -> tuple:
+    """What lays the Console's rows out on the screen: its size, wrapping,
+    zoom and the build panes."""
+    return (state.get("last_size"), state.get("wrap", True), state.get("zoom", False), state.get("panes"))
+
+def _moved(place: dict, shown: int, errors: int) -> dict:
+    """`place` kept on its lines as `shown` more (`errors` of them errors)
+    arrive under it: scrolled up, it counts them; a match jumped to holds
+    it, even one near the newest line, until `J` follows again."""
+    scroll, back, unseen, unseen_errors = place["scroll"], place["back"], place["unseen"], place["unseen_errors"]
+    if scroll > 0:
+        scroll += shown
+        unseen += shown
+        unseen_errors += errors
+    if back >= 0:
+        back += shown
+        if scroll == 0 and place["held"]:
+            scroll = shown
+            unseen += shown
+    return dict(place, scroll = scroll, back = back, unseen = unseen, unseen_errors = unseen_errors)
+
+def _put_place(state: dict, place: dict, on_match: bool) -> None:
+    """The Console's own lines shown at `place`; on its match too when
+    `on_match`."""
+    state["scroll"] = place["scroll"]
+    state["unseen"] = place["unseen"]
+    state["unseen_errors"] = place["unseen_errors"]
+    if on_match:
+        state["search"]["back"] = place["back"]
+        state["search"]["anchored_view"] = place["anchored_view"]
+
+def cover_console(state: dict) -> None:
+    """Keep where the Console's own lines are (`_console_place`) in
+    `console_under` as a view or another tab covers them, for `add_lines`
+    to keep on the same lines and `uncover_console` to show again. Listing
+    every line, the bottom line, the match and the newest line are kept as
+    numbers since the console began (`line`, `match_line`, `newest`), which
+    no new line, trim or fold moves; and the screen's `_shape`, for
+    `uncover_console` to centre a match again only when it changed."""
+    place = _console_place(state)
+    if _every_line(place):
+        base = state.get("log_base", 0)
+        place["line"] = _line_at(state, place["scroll"]) if place["scroll"] > 0 or place["held"] else None
+        place["match_line"] = base + len(state["log"]) - 1 - place["back"] if place["back"] >= 0 else None
+        place["newest"] = base + len(state["log"]) - 1
+        place["unseen_at"] = (place["unseen"], place["unseen_errors"])
+    place["shape"] = _shape(state)
+    state["console_under"] = place
+
+def uncover_console(state: dict) -> None:
+    """Show the Console's own lines where `cover_console` kept them, its
+    bottom line and match found again in its rows as they are now drawn,
+    folded or not, the lines that came since counted in those rows
+    (`_new_since`) when it is not following: following the newest instead
+    when nothing was kept, or
+    when `e` or a filtering search changed which lines it lists meanwhile;
+    off its match when the search changed, and centred on it again by
+    `render` when the screen changed shape (`_shape`), which may have moved
+    it out of sight."""
+    place = state.get("console_under")
+    state["console_under"] = None
+    now = _console_place(state)
+    if place == None or place["lines"] != now["lines"]:
+        place = dict(now, scroll = 0, back = -1, anchored_view = False, unseen = 0, unseen_errors = 0)
+    elif _every_line(place):
+        back = -1
+        if place["match_line"] != None:
+            back = state.get("log_base", 0) + len(state["log"]) - 1 - place["match_line"]
+            back = back if back < len(state["log"]) else -1
+        scroll, unseen, unseen_errors = 0, 0, 0
+        if place["line"] != None:
+            scroll = _scroll_to(state, place["line"])
+            rows, errors = _new_since(state, place["newest"])
+            unseen, unseen_errors = place["unseen_at"][0] + rows, place["unseen_at"][1] + errors
+        place = dict(place, scroll = scroll, back = back, unseen = unseen, unseen_errors = unseen_errors)
+    on_match = place["match"] == now["match"]
+    _put_place(state, place, on_match)
+    if on_match and place["back"] >= 0 and place.get("shape") != _shape(state):
+        state["search"]["centre"] = True
 
 def _kinds_of(lines: list, colours, cli: bool) -> tuple:
     """`(kinds, own)` of lines no feed gave them for, read as the feed
@@ -506,7 +672,8 @@ def add_lines(state: dict, lines: list, links: list | None = None, colours: list
     `dropped`), Bazel's closing block from where it starts (`_CLOSING`),
     Bazel's cache tally read (`cache_hits`). Scrolled up, the console stays
     on the lines it shows, counting the new ones and the errors among them
-    (`unseen`, `unseen_errors`); a log being viewed does not move. Counted
+    (`unseen`, `unseen_errors`), as it does under a view or another tab
+    (`cover_console`); a log being viewed does not move. Counted
     from the end, the current match and where the bar opened move with them,
     the latter in lines the `e` filter shows, as a search that jumps lists
     them. `colours` are the lines as written, colour kept (the same text),
@@ -565,32 +732,18 @@ def add_lines(state: dict, lines: list, links: list | None = None, colours: list
         if plain.startswith("INFO: Elapsed time:") and "Critical Path: " in plain:
             state["critical"] = plain.partition("Critical Path: ")[2].strip().split(" ")[0]
 
-    if folding(state):
+    if _folds(state):
         # Folded, a line under an `INFO: From` adds no row.
         shown = len(state["folded"]) - folded_before
 
-    # The console parked under another tab, scrolled up: held where it was.
-    parked = state.get("parked", {}).get("console")
-    if parked != None and parked[0] == None and parked[2] > 0:
-        state["parked"]["console"] = (parked[0], parked[1], parked[2] + shown)
     if state["view"] == None and state.get("tab", "console") == "console":
         search = state["search"]
-        held = search["back"] >= 0 and search["mode"] == "jump" and search["pattern"] != None
         if search["open"] and search.get("anchored"):
             search["origin"] += unsearched
             search["origin_rows"] = search.get("origin_rows", 0) + (len(state["folded"]) - folded_before if state.get("folded") != None else unsearched)
-        if state["scroll"] > 0:
-            state["scroll"] += shown
-            state["unseen"] += shown
-            state["unseen_errors"] = state.get("unseen_errors", 0) + shown_errors
-        if search["back"] >= 0:
-            search["back"] += shown
-
-            # A match jumped to holds the view, even one near the newest
-            # line, until `J` follows again.
-            if state["scroll"] == 0 and held:
-                state["scroll"] = shown
-                state["unseen"] += shown
+        _put_place(state, _moved(_console_place(state), shown, shown_errors), True)
+    elif state.get("console_under") != None:
+        state["console_under"] = _moved(state["console_under"], shown, shown_errors)
     over = len(state["log"]) - _MAX_LOG
     if state.get("log_size", 0) > _MAX_LOG_SIZE:
         # Long lines: as many of the oldest as bring the text a tenth under
@@ -652,16 +805,17 @@ def _clock(state: dict) -> int:
     clock = state.get("clock")
     return clock() if clock != None else state.get("now_ms", 0)
 
-def replay_lines(state: dict, tty: bool) -> list:
+def replay_lines(state: dict, tty: bool, kept: bool = True) -> list:
     """The console as the screen showed it, for the scrollback once the
     screen is gone: every line it kept, Bazel's labels coloured on a
     terminal, the CLI's own as it wrote them (unmarked), after a line
-    counting the oldest it did not keep; not what the task wrote before the
+    counting the oldest it did not keep, with where the rest is when the
+    run is `kept` in the history; not what the task wrote before the
     screen was taken (`seeded`), which the main screen shows already."""
     out = []
     not_kept = state.get("dropped", 0) - state.get("seed_trimmed", 0)
     if not_kept > 0:
-        out.append(_counts("… %d older lines not kept: aspect history show for all of it", not_kept))
+        out.append(_counts("… %d older lines not kept" + (": aspect history show for all of it" if kept else ""), not_kept))
     for line in state["log"][state.get("seeded", 0):]:
         out.append(state.get("colour_of", {}).get(line, line) if tty else line)
     return out
@@ -697,17 +851,20 @@ def report_lines(state: dict, task_id: str, tty: bool, replayed: bool = False, l
             out.append("  %s~%s %s  %s%s" % (yellow, reset, rec["label"], _failure_detail(state, rec, flaky_note = False), ("  " + path) if path else ""))
     for label, url in results_pages(state["bes_base"], state["bazel_uuid"], state["update"]):
         out.append("%s: %s" % (label, _link(url, url) if tty else url))
-    return out + _failure_summary(state, task_id, tty, state.get("log_path", ""), linked, excerpt, state["cols"], state.get("bazel_exit"), max_entries = max_entries)
+    return out + _failure_summary(state, task_id, tty, state.get("log_path", ""), linked, excerpt, state["cols"], state.get("bazel_exit"), max_entries = max_entries, log_named = state.get("log_kept", True))
 
 dashboard_log = namespace(
     add_lines = add_lines,
     clock = _clock,
+    cover_console = cover_console,
     testonly_console_lines = console_lines,
     console_row = _console_row,
     FILTER_TITLES = _FILTER_TITLES,
     FILTERS = _FILTERS,
     folded_to_lines = folded_to_lines,
+    folded_view = folded_view,
     folding = folding,
+    held = held,
     MAX_LOG = _MAX_LOG,
     new_search = new_search,
     testonly_paste_text = paste_text,
@@ -723,4 +880,5 @@ dashboard_log = namespace(
     shown_lines = shown_lines,
     step_match = step_match,
     toggle_fold = toggle_fold,
+    uncover_console = uncover_console,
 )

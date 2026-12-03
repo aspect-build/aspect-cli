@@ -25,6 +25,9 @@ pub(crate) struct Outcome {
     pub(crate) text: String,
     /// Why the task ended, printed on its own line before the bookend.
     pub(crate) message: Option<String>,
+    /// An error ended the body ([`Self::from_error`]); the task history
+    /// records it as `error`, never `cancelled`.
+    pub(crate) errored: bool,
 }
 
 /// How the body stopped.
@@ -60,6 +63,7 @@ impl Outcome {
                 flagged: tc.flagged,
                 text: tc.text.clone(),
                 message: tc.message.clone(),
+                errored: false,
             }
         } else {
             Self {
@@ -67,6 +71,7 @@ impl Outcome {
                 flagged: false,
                 text: String::new(),
                 message: None,
+                errored: false,
             }
         }
     }
@@ -77,6 +82,7 @@ impl Outcome {
             flagged: false,
             text: String::new(),
             message: exit.message.clone(),
+            errored: false,
         }
     }
 
@@ -88,16 +94,37 @@ impl Outcome {
             flagged: false,
             text: String::new(),
             message: Some(err.without_diagnostic().to_string()),
+            errored: true,
         }
     }
 
-    /// The `TaskConclusion` handed to post-task hooks.
-    pub(crate) fn to_conclusion(&self) -> TaskConclusion {
+    /// Whether the run reads as cancelled: it was cancelled
+    /// (`root_cancelled`, `TaskInfo::cancelled_reading`: the reading its last
+    /// terminal status update went out with, or the token as the body ended
+    /// if none did or a status surface was still open) and it failed,
+    /// whatever the exit code, other than by an error. A cancelled run that
+    /// exits 0 passed. The verdict and the post-task hooks' conclusion apply
+    /// this copy of the rule; the task history stores the raw reading and
+    /// `std::history`'s `outcome_of` applies its own.
+    ///
+    /// An error raised after a terminal status update cannot retract what
+    /// that update told its surfaces: one that went out cancelled still
+    /// says so, while this reads false and the history says `error`. So a
+    /// builtin task that refuses to go on after its terminal update ends
+    /// with `ctx.std.process.exit`, never `fail`.
+    pub(crate) fn cancelled(&self, root_cancelled: bool) -> bool {
+        root_cancelled && !self.errored && matches!(self.exit_code, Some(code) if code != 0)
+    }
+
+    /// The `TaskConclusion` handed to post-task hooks; `root_cancelled` is
+    /// as for [`Self::cancelled`].
+    pub(crate) fn to_conclusion(&self, root_cancelled: bool) -> TaskConclusion {
         TaskConclusion {
             exit_code: i32::from(self.exit_code.unwrap_or(0)),
             text: self.text.clone(),
             flagged: self.flagged,
             message: self.message.clone(),
+            cancelled: self.cancelled(root_cancelled),
         }
     }
 
@@ -131,7 +158,34 @@ mod tests {
             flagged,
             text: String::new(),
             message: Some("why".to_string()),
+            errored: false,
         }
+    }
+
+    /// A run reads as cancelled only when its root was cancelled and it
+    /// failed, whatever the code.
+    #[test]
+    fn cancelled_needs_a_cancel_and_a_failure() {
+        assert!(outcome(Some(8), false).cancelled(true));
+        assert!(outcome(Some(143), false).cancelled(true));
+        assert!(!outcome(Some(0), false).cancelled(true));
+        assert!(!outcome(None, false).cancelled(true));
+        assert!(!outcome(Some(130), false).cancelled(false));
+        assert!(outcome(Some(8), false).to_conclusion(true).cancelled);
+        assert!(!outcome(Some(0), false).to_conclusion(true).cancelled);
+    }
+
+    /// An error that ends a cancelled run is an error, as the task history
+    /// records it, not a cancel.
+    #[test]
+    fn an_error_is_never_cancelled() {
+        let err = crate::test::eval("fail('boom')")
+            .check()
+            .expect_err("fail() errors");
+        let errored = Outcome::from_error(&err);
+        assert!(errored.errored);
+        assert!(!errored.cancelled(true));
+        assert!(!errored.to_conclusion(true).cancelled);
     }
 
     fn from_return_of(expr: &str) -> Outcome {
@@ -159,6 +213,7 @@ mod tests {
                 flagged: true,
                 text: "t".to_string(),
                 message: Some("m".to_string()),
+                errored: false,
             }
         );
     }
@@ -172,6 +227,7 @@ mod tests {
                 flagged: false,
                 text: String::new(),
                 message: None,
+                errored: false,
             }
         );
     }
@@ -191,6 +247,7 @@ mod tests {
                 flagged: false,
                 text: String::new(),
                 message: Some("stop".to_string()),
+                errored: false,
             }
         );
     }

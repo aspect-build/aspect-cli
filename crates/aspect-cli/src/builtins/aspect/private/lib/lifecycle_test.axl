@@ -1,18 +1,15 @@
 """Tests for `lib/lifecycle.axl`.
 
-Buildkite phase-section expansion — `bk_phase_section_marker` +
-`publish_expanded_phases`, the logic deciding whether a phase's BK section
-header is emitted expanded (`+++`) or collapsed (`---`):
+Log group folding - `phase_folded`, whether a phase's log group is folded
+(a `---` Buildkite section, a GitHub Actions group) or shown (`+++`, no
+group), against a stub console whose `expand_groups` / `collapse_groups`
+stand in for the Console feature's:
 
-  - `Phase.expanded = True` → `+++`.
-  - A `--buildkite-annotations:expand-phase` entry (published via
-    `publish_expanded_phases`) → `+++`, matched on the phase id.
-  - Neither → `---`.
-  - The two are a union: config can force a phase open, but cannot force one
-    that the producer marked `expanded = True` back to collapsed.
-
-These exercise real `ctx.std.env` (no env-mocking layer in AXL), so the
-subtest snapshots and restores the channel env var it touches.
+  - `Phase.expanded = True` → shown, else folded.
+  - An `expand_groups` entry → shown, matched on the phase id.
+  - A `collapse_groups` entry → folded, over both of those.
+  - Either list matches a retry (`Phase.retry_of`) of the phase it names,
+    and not a phase whose id merely looks like a retry's.
 
 Surface auto-close — the post-task hook `phases.new` registers, run against a
 fake `ctx` whose `Phases` handler records every update and whose `hooks`
@@ -25,53 +22,38 @@ Run with:
 
 load("./lifecycle.axl", "Phase", "Phases", "phases")
 
-_ENV_KEY = "ASPECT_BK_EXPANDED_PHASES"
-
 def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _test_marker(ctx):
-    prior = ctx.std.env.var(_ENV_KEY)
-    ctx.std.env.remove_var(_ENV_KEY)
+def _test_marker(_ctx):
+    def marker(phase, expand = [], collapse = []):
+        stub = struct(console = struct(expand_groups = expand, collapse_groups = collapse))
+        return "---" if phases.phase_folded(stub, phase) else "+++"
 
     build = Phase(name = "build")
     test = Phase(name = "test")
     build_expanded = Phase(name = "build", expanded = True)
 
-    # No config, no Phase.expanded → collapsed.
-    _eq("default collapsed", phases.bk_phase_section_marker(ctx, build), "---")
+    _eq("default collapsed", marker(build), "---")
+    _eq("Phase.expanded → expanded", marker(build_expanded), "+++")
+    _eq("expand_groups match → expanded", marker(build, expand = ["build"]), "+++")
+    _eq("expand_groups miss → collapsed", marker(test, expand = ["build"]), "---")
+    _eq("collapse_groups over Phase.expanded", marker(build_expanded, collapse = ["build"]), "---")
+    _eq("collapse_groups over expand_groups", marker(build, expand = ["build"], collapse = ["build"]), "---")
+    _eq("collapse_groups miss leaves Phase.expanded", marker(build_expanded, collapse = ["test"]), "+++")
+    retry = Phase(name = phases.retry_phase_name("build", 2), expanded = True, retry_of = "build")
+    _eq("a retry is collapsed with its phase", marker(retry, collapse = ["build"]), "---")
+    _eq("a retry is expanded with its phase", marker(Phase(name = "build_retry_3", retry_of = "build"), expand = ["build"]), "+++")
+    _eq("a name merely like a retry's", marker(Phase(name = "upload_retry_1", expanded = True), collapse = ["upload"]), "+++")
 
-    # Phase.expanded wins on its own.
-    _eq("Phase.expanded → expanded", phases.bk_phase_section_marker(ctx, build_expanded), "+++")
-
-    # Config names the phase → expanded; an unnamed phase stays collapsed.
-    phases.publish_expanded_phases(ctx, ["build"])
-    _eq("config match → expanded", phases.bk_phase_section_marker(ctx, build), "+++")
-    _eq("config miss → collapsed", phases.bk_phase_section_marker(ctx, test), "---")
-
-    # Whitespace around configured ids is tolerated.
-    phases.publish_expanded_phases(ctx, [" build ", "test"])
-    _eq("config whitespace tolerated", phases.bk_phase_section_marker(ctx, build), "+++")
-    _eq("config second entry matches", phases.bk_phase_section_marker(ctx, test), "+++")
-
-    # Empty list clears the channel → back to Phase.expanded only.
-    phases.publish_expanded_phases(ctx, [])
-    _eq("cleared config → collapsed", phases.bk_phase_section_marker(ctx, build), "---")
-    _eq("cleared config, Phase.expanded still wins", phases.bk_phase_section_marker(ctx, build_expanded), "+++")
-
-    if prior == None:
-        ctx.std.env.remove_var(_ENV_KEY)
-    else:
-        ctx.std.env.set_var(_ENV_KEY, prior)
-
-def _fake_task_ctx(cancelled = False):
+def _fake_task_ctx(cancelled = False, updates = None):
     """A `ctx` with only what `phases.new` and an update without a phase or
-    stream touch: a `Phases` handler list that records updates, `hooks` that
-    capture the post-task registration, and a root cancellation token the
-    close hook reads (`cancelled` says whether the run was cancelled).
-    Returns `(ctx, updates, hooks)`."""
-    updates = []
+    stream touch: a `Phases` handler list that records updates into
+    `updates` (a fresh list unless given), `hooks` that capture the
+    post-task registration, and a root cancellation token (`cancelled` says
+    whether it is cancelled). Returns `(ctx, updates, hooks)`."""
+    updates = [] if updates == None else updates
     hooks = []
     ctx = struct(
         traits = {Phases: struct(task_update = [lambda _c, u: updates.append(u)], repro_fix_suggestion = [])},
@@ -79,6 +61,11 @@ def _fake_task_ctx(cancelled = False):
         cancellation = struct(root = struct(cancelled = cancelled)),
     )
     return ctx, updates, hooks
+
+def _cancelled_conclusion(exit_code, cancelled):
+    """The conclusion the runtime hands post-task hooks, with its `cancelled`
+    reading, which a `TaskConclusion` built in AXL never sets."""
+    return struct(exit_code = exit_code, flagged = False, message = None, text = "", cancelled = cancelled)
 
 def _close_after(open_kind, conclusion_before_close, outcome, cancelled = False):
     """Drive one handle: open the surface under `open_kind` (unless None),
@@ -115,9 +102,21 @@ def _test_close_surface(_ctx):
     _eq("early failure: data is the handle's", updates[-1].data, {"k": "v"})
 
     # Ended by a cancel with nothing to say: failed, and the body says why.
-    updates = _close_after("lint_results", None, TaskConclusion(exit_code = 130), cancelled = True)
+    updates = _close_after("lint_results", None, _cancelled_conclusion(130, True), cancelled = True)
     _eq("cancelled: status", updates[-1].status, "failed")
     _eq("cancelled: body", updates[-1].progress.body, "Cancelled")
+    _eq("cancelled: marked", updates[-1].cancelled, True)
+
+    # A cancelled run that still exits 0 passed, as its verdict says.
+    updates = _close_after("lint_results", None, _cancelled_conclusion(0, False), cancelled = True)
+    _eq("cancelled pass: status", updates[-1].status, "passed")
+    _eq("cancelled pass: body", updates[-1].progress.body, "Passed")
+
+    # A run that failed on its own, cancelled only once its body ended (by a
+    # post-task hook or defer), closes failed: the hook reads the runtime's
+    # reading, not the live token.
+    updates = _close_after("lint_results", None, _cancelled_conclusion(1, False), cancelled = True)
+    _eq("cancelled after the body: body", updates[-1].progress.body, "Failed")
 
     # A flagged pass closes as a warning, matching the bookend's verdict.
     updates = _close_after("format_results", None, TaskConclusion(exit_code = 0, flagged = True, text = "reformatted 2 files"))
@@ -130,10 +129,66 @@ def _test_close_surface(_ctx):
     _eq("silent pass: fallback body", updates[-1].progress.body, "Passed")
     _eq("silent pass: empty conclusion", updates[-1].conclusion, "")
 
+def _test_cancelled_final(_ctx):
+    # A terminal failed or aborted update sent once the root is cancelled is
+    # marked; a pass, a live update, or one with no cancel is not.
+    for status, final, cancelled, want in [
+        ("failed", True, True, True),
+        ("aborted", True, True, True),
+        ("passed", True, True, False),
+        ("failing", False, True, False),
+        ("failed", True, False, False),
+    ]:
+        ctx, updates, _hooks = _fake_task_ctx(cancelled = cancelled)
+        ph = phases.new(ctx, {})
+        ph.update(status, phases.ProgressStyles(body = "x"), final = final, exit_code = 1)
+        _eq("%s final=%s root cancelled=%s" % (status, final, cancelled), updates[-1].cancelled, want)
+
+    # After the terminal update the post-task hook sends nothing more,
+    # whatever the runtime's reading.
+    ctx, updates, hooks = _fake_task_ctx()
+    ph = phases.new(ctx, {})
+    ph.update("running", phases.ProgressStyles(body = "x"), kind = "bazel_results")
+    ph.update("failed", phases.ProgressStyles(body = "done"), kind = "bazel_results", final = True, exit_code = 1)
+    hooks[0](ctx, _cancelled_conclusion(1, True))
+    _eq("after the final: one final", [(u.final, u.cancelled) for u in updates], [(False, False), (True, False)])
+
+    # Two handles: each terminal update carries the reading at its own
+    # dispatch, to its own surface.
+    updates = []
+    before, _, _ = _fake_task_ctx(updates = updates)
+    after, _, _ = _fake_task_ctx(cancelled = True, updates = updates)
+    phases.new(before, {}).update("failed", phases.ProgressStyles(body = "build"), final = True, exit_code = 1)
+    phases.new(after, {}).update("failed", phases.ProgressStyles(body = "test"), final = True, exit_code = 8)
+    _eq("two handles: each its own reading", [(u.progress.body, u.cancelled) for u in updates], [("build", False), ("test", True)])
+
+    # A pre-built terminal update (`ph.dispatch`) is marked the same way, a
+    # copy with every other field as the producer set it.
+    sent = phases.Update(
+        progress = phases.ProgressStyles(body = "b", stream = "s", short = "t"),
+        status = "aborted",
+        kind = "bazel_results",
+        priority = True,
+        subject = "//...",
+        phase_change = True,
+        final = True,
+        conclusion = "Interrupted",
+        data = {"k": "v"},
+    )
+    fields = ["cancelled", "conclusion", "data", "final", "kind", "phase_change", "priority", "progress", "status", "subject"]
+    _eq("every TaskUpdate field is set here", sorted(dir(sent)), fields)
+    ctx, updates, _hooks = _fake_task_ctx(cancelled = True)
+    phases.new(ctx, {}).dispatch(sent)
+    _eq("dispatched aborted final, cancelled", updates[-1].cancelled, True)
+    for name in fields:
+        if name != "cancelled":
+            _eq("dispatched final keeps " + name, getattr(updates[-1], name), getattr(sent, name))
+
 def _test_impl(ctx):
     _test_marker(ctx)
     _test_close_surface(ctx)
-    print("lifecycle.axl: OK (2 sections)")
+    _test_cancelled_final(ctx)
+    print("lifecycle.axl: OK (3 sections)")
     return 0
 
 lifecycle_tests = task(

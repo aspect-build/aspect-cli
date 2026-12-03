@@ -16,7 +16,7 @@ mod common;
 
 use common::{aspect_cli, base_env, basil_bin};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -345,9 +345,15 @@ fn the_console_feature_makes_the_build_console_easier_to_read() {
         .lines()
         .find(|l| l.contains(" · Bazel's raw log: "))
         .unwrap_or_else(|| panic!("no summary:\n{stderr}"));
+    let pointer = "INFO: Full logs and results: aspect history show ";
+    assert_eq!(
+        stderr.matches(pointer).count(),
+        1,
+        "where the whole run is kept, once:\n{stderr}"
+    );
     assert!(
-        stderr.contains(&format!("{summary}\nAll of it: aspect history show ")),
-        "where the rest is, after it:\n{stderr}"
+        stderr.find(pointer) > stderr.find(summary),
+        "after the summary:\n{stderr}"
     );
     assert!(
         stderr
@@ -389,7 +395,7 @@ fn the_users_own_curses_choice_decides_the_output() {
         "curses kept for an agent that asked:\n{stderr}"
     );
     let (_dir, stderr) = noisy_build(
-        &["--bazel-flag=--curses=no", "--console:profile=human"],
+        &["--bazel-flag=--curses=no", "--console:bazel-view=human"],
         &[],
     );
     assert!(!stderr.contains("\x1b[1A"), "{stderr}");
@@ -414,7 +420,10 @@ fn an_agent_gets_the_agent_profile() {
 /// the defaults still apply.
 #[test]
 fn a_bad_console_setting_warns_instead_of_failing() {
-    let (_dir, stderr) = noisy_build(&["--console:disable=bogus", "--console:drop=("], &[]);
+    let (_dir, stderr) = noisy_build(
+        &["--console:disable-stage=bogus", "--console:drop-matches=("],
+        &[],
+    );
     assert!(
         stderr.contains("unknown console stage \"bogus\" is ignored"),
         "{stderr}"
@@ -474,7 +483,7 @@ fn tips_and_drops_follow_their_settings() {
     let (_dir, stderr) = noisy_build(
         &[
             "--tips:silence=server-crash",
-            "--console:drop=indicated that a canonical",
+            "--console:drop-matches=indicated that a canonical",
         ],
         &[],
     );
@@ -651,6 +660,160 @@ cancelled = task(implementation = _impl)
     );
 }
 
+/// The temp console folders a run left in `tmp`.
+fn temp_consoles(tmp: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(tmp)
+        .expect("tmp")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("aspect-console-")
+        })
+        .collect()
+}
+
+/// `aspect <task> <args>` in a fresh workspace holding `source`, its temp dir
+/// a scratch `tmp` of its own: the output, and the temp console folders left.
+fn run_in_scratch_tmp(
+    source: &str,
+    task: &str,
+    args: &[&str],
+) -> (std::process::Output, Vec<PathBuf>, tempfile::TempDir) {
+    let dir = workspace("fixture.axl", |_| source.to_string());
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir(&tmp).expect("tmp");
+    let out = aspect(dir.path(), task)
+        .args(args)
+        .env("TMPDIR", &tmp)
+        .output()
+        .expect("running aspect");
+    let left = temp_consoles(&tmp);
+    (out, left, dir)
+}
+
+/// A task that keeps no history has its build's raw console log in a temp
+/// folder it reads while it runs, a post-task hook included. A build that
+/// passed with nothing hidden has it removed when the task ends, however the
+/// task ends (passing, failing, with an error), and named nowhere; one that
+/// failed, or whose console hid lines, keeps it and names it as a kept log is.
+#[test]
+fn a_task_without_history_keeps_a_temp_console_only_when_it_is_needed() {
+    const PLAIN: &str = r#"
+def _impl(ctx):
+    build = ctx.bazel.build(flags = ["--scenario=" + ctx.args.scenario])
+    build.wait()
+    log = build.output_log
+    if log == None or "/aspect-console-" not in log or not ctx.std.fs.exists(log):
+        return 9
+
+    def _read(ctx, outcome):
+        ctx.std.fs.read_to_string(log)
+        print("HOOK READ %s" % ctx.std.fs.exists(log))
+
+    ctx.hooks.post_task(_read)
+    if ctx.args.ending == "error":
+        fail("boom")
+    return 3 if ctx.args.ending == "failure" else 0
+
+plain = task(implementation = _impl, summary = "x", keep_history = False, args = {
+    "scenario": args.string(default = "success"),
+    "ending": args.string(default = "ok"),
+})
+"#;
+    for (scenario, ending, kept) in [
+        ("success", "ok", false),
+        ("success", "failure", false),
+        ("success", "error", false),
+        ("nonzero_exit", "ok", true),
+        ("stderr_chatter", "ok", true),
+    ] {
+        let case = format!("{scenario}/{ending}");
+        let (out, left, _dir) = run_in_scratch_tmp(
+            PLAIN,
+            "plain",
+            &[
+                &format!("--scenario={scenario}"),
+                &format!("--ending={ending}"),
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let want = match ending {
+            "ok" => Some(0),
+            "failure" => Some(3),
+            _ => None,
+        };
+        match want {
+            Some(code) => assert_eq!(out.status.code(), Some(code), "{case}: {stderr}"),
+            None => assert!(
+                !out.status.success() && stderr.contains("boom"),
+                "{case}: {stderr}"
+            ),
+        }
+        assert!(
+            stderr.contains("HOOK READ True"),
+            "{case}: a post-task hook reads the log: {stderr}"
+        );
+        if kept {
+            assert_eq!(left.len(), 1, "{case}: {stderr}");
+            let named = format!("Bazel's raw log: {}", left[0].join("console.log").display());
+            assert!(stderr.contains(&named), "{case}: names {named}: {stderr}");
+        } else {
+            assert_eq!(left, Vec::<PathBuf>::new(), "{case}: {stderr}");
+            assert!(!stderr.contains("raw log"), "{case}: {stderr}");
+        }
+    }
+}
+
+/// A build never waited for is never decided on: at the end of the task its
+/// temp console folder goes unless its console named the log or hid lines,
+/// as nothing else pointed at it.
+#[test]
+fn a_build_never_waited_for_leaves_no_temp_console() {
+    const UNWAITED: &str = r#"
+def _impl(ctx):
+    ctx.bazel.build(flags = ["--scenario=success"])
+    return 0
+
+unwaited = task(implementation = _impl, summary = "x", keep_history = False)
+"#;
+    let (out, left, _dir) = run_in_scratch_tmp(UNWAITED, "unwaited", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(left, Vec::<PathBuf>::new(), "{stderr}");
+}
+
+/// A task that keeps a history whose build folder cannot be made (a file
+/// where the history's `bazel` folder goes) writes its raw log to a temp
+/// folder, says so, names it, and leaves it there, with its record's
+/// `aspect history show`.
+#[test]
+fn an_unwritable_history_keeps_and_names_its_temp_console() {
+    const BLOCKED: &str = r#"
+def _impl(ctx):
+    ctx.std.fs.write(ctx.std.history.entry() + "/bazel", "in the way")
+    build = ctx.bazel.build(flags = ["--scenario=nonzero_exit"])
+    build.wait()
+    if not build.output_log_kept: return 9
+    return 0
+
+blocked = task(implementation = _impl, summary = "x")
+"#;
+    let (out, left, _dir) = run_in_scratch_tmp(BLOCKED, "blocked", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("could not create a history folder"),
+        "{stderr}"
+    );
+    assert_eq!(left.len(), 1, "kept: {stderr}");
+    let named = format!("Bazel's raw log: {}", left[0].join("console.log").display());
+    assert!(stderr.contains(&named), "names {named}: {stderr}");
+    assert!(stderr.contains("aspect history show "), "{stderr}");
+}
+
 /// One build both captures its console and keeps its logs: the console's
 /// raw log and the kept logs' indexes share its history folder.
 #[test]
@@ -684,10 +847,8 @@ both = task(implementation = _impl)
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let entries: Vec<_> = std::fs::read_dir(dir.path().join("history"))
-        .expect("history")
-        .flatten()
-        .map(|e| e.path())
+    let entries: Vec<_> = common::history_entries(&dir.path().join("history"))
+        .into_iter()
         .filter(|p| p.join("bazel/1").is_dir())
         .collect();
     assert_eq!(entries.len(), 1, "{entries:?}");
@@ -703,5 +864,56 @@ both = task(implementation = _impl)
         invocation
             .join("actions/pkg/broken/Genrule-1.stderr")
             .is_file()
+    );
+}
+
+/// On GitHub Actions with `github_groups` a failed build's output, its
+/// failure summary included, is in view: the Build phase runs Bazel, so it
+/// shows expanded and opens no group, and the Setup group before it ends
+/// first.
+#[test]
+fn a_failed_builds_output_is_in_view_on_github() {
+    let dir = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=nonzero_exit")
+"#
+        .to_string()
+    });
+    let out = aspect(dir.path(), "build")
+        .arg("--console:github-groups")
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    // GitHub Actions renders colour, so the lines carry SGR sequences.
+    let mut plain = String::with_capacity(stderr.len());
+    let mut rest = &*stderr;
+    while let Some(at) = rest.find("\x1b[") {
+        plain.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        rest = &after[after.find('m').map_or(after.len(), |m| m + 1)..];
+    }
+    plain.push_str(rest);
+    let stderr = plain;
+    let lines: Vec<&str> = stderr.lines().collect();
+    let at = |line: &str| {
+        lines
+            .iter()
+            .position(|l| l.starts_with(line))
+            .unwrap_or_else(|| panic!("{line:?} in:\n{stderr}"))
+    };
+    let setup = at("::group::Setup · ");
+    let end = lines.iter().rposition(|l| *l == "::endgroup::").unwrap();
+    assert!(setup < end, "{stderr}");
+    assert!(at("▸ Build") > end, "{stderr}");
+    assert!(at("── Failures (1) ──") > end, "{stderr}");
+    assert!(!stderr.contains("::group::Build"), "{stderr}");
+    assert_eq!(
+        stderr.matches("::group::").count(),
+        stderr.matches("::endgroup::").count(),
+        "every group ends: {stderr}"
     );
 }

@@ -26,7 +26,6 @@ exit 1
 
 ✗ //sig:s6  Genrule · aborted · sig/BUILD.bazel:1:9
 0 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //sig:s11  Genrule · segmentation fault · sig/BUILD.bazel:1:9
   │ dying by 11

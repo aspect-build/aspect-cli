@@ -4,6 +4,8 @@ Aspect-CLI ships with six built-in tasks that drive Bazel for the most common CI
 
 > Looking for *how* to add a task or extend an existing one? See [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
+Every command is a task you can program, except the built-in commands (`describe`, `feature`, `version`, `help`, and the unlisted `get` credential helper) and command groups, which are commands but not tasks. `aspect --help` lists the commands by the `category` each task declares; the builtin command groups get their descriptions and categories from the `task_group()` declarations in [`groups.axl`](groups.axl), which a repo's own declaration of the same group overrides. See [`docs/axl.md`](../../../../../docs/axl.md) §18.
+
 ## Quick reference
 
 | Task            | Verb / target            | Primary command surface                                     | `task_update.kind`   |
@@ -11,8 +13,9 @@ Aspect-CLI ships with six built-in tasks that drive Bazel for the most common CI
 | [build](#build) | `bazel build`            | `aspect build [-- //... -//experimental/...]`               | `bazel_results`      |
 | [test](#test)   | `bazel test`             | `aspect test [-- //... -//experimental/...]`                | `bazel_results`      |
 | [lint](#lint)   | `bazel build` + lint aspects | `aspect lint --aspect=//tools/lint:linters.bzl%shellcheck`  | `lint_results`       |
-| [format](#format) | `bazel run` of a `format_multirun` | `aspect format [--scope=changed\|all]`                       | `format_results`     |
+| [format](#format) | `bazel run` of a `format_multirun` | `aspect format [--scope=changed\|git\|all]`                  | `format_results`     |
 | [gazelle](#gazelle) | `bazel run` of a `gazelle()` / `aspect_gazelle()` target | `aspect gazelle [--check]`                                   | `gazelle_results`    |
+| [run](run.axl)  | `bazel build` + run the binary | `aspect run //pkg:bin [-- args]`                            | `bazel_results`      |
 | [delivery](#delivery) | Multi-phase delivery flow | `aspect delivery //pkg/foo:release //pkg/bar:release`        | `delivery_results`   |
 
 Every task:
@@ -111,7 +114,7 @@ Strategies (`--strategy=`):
 | `hard`          | any error or linter-process failure                                                   |
 | `soft`          | nothing (diagnostics still rendered)                                                  |
 
-Per-linter strategy — `--linter-strategy=<linter>=<strategy>` overrides `--strategy` for one linter; repeat it for more. Linter names are the rules_lint names listed under 🧹 Linters (`ruff` matches `AspectRulesLintRuff`), case-insensitively, and the override applies to that linter's findings, patches, suggestions, and process failures. A malformed entry, an unknown strategy name, or two entries naming one linter fails before the build, and a linter that produced no output this run is noted under 🧹 Linters. When change detection fails, `hold-the-line` and `hold-the-file` overrides fall back to `hard` along with the run. The Strategy row shows the overrides that differ from `--strategy`, e.g. `hold-the-line (ruff: hard)`.
+Per-linter strategy — `--linter-strategy=<linter>=<strategy>` overrides `--strategy` for one linter; repeat it for more. Linter names are the rules_lint names listed under 🧹 Linters (`ruff` matches `AspectRulesLintRuff`), case-insensitively, and the override applies to that linter's findings, patches, suggestions, and process failures. A malformed entry, an unknown strategy name, or two entries naming one linter fails before the build, and a linter that produced no output this run is noted under 🧹 Linters. When change detection fails, a run whose `--strategy` or any override is `hold-the-line` or `hold-the-file` fails before the build; `hard` and `soft` don't need the changed files. The Strategy row shows the overrides that differ from `--strategy`, e.g. `hold-the-line (ruff: hard)`.
 
 ```python
 def config(ctx: ConfigContext):
@@ -133,11 +136,12 @@ Renderer: `lint_results`. Body has by-severity counts, by-tool counts, per-sever
 
 ## format
 
-[`format.axl`](format.axl) · build a formatter target, run it on the changed file list, diff before-and-after.
+[`format.axl`](format.axl) · build a formatter target, run it on the changed files (or every file git knows about), diff before-and-after.
 
 ```sh
 aspect format                                                        # changed scope (default)
-aspect format --scope=all                                            # whole tree
+aspect format --scope=git                                            # every file git tracks or doesn't ignore
+aspect format --scope=all                                            # formatter walks the tree itself
 aspect format --formatter-target=@buildifier_prebuilt//buildifier    # buildifier-only
 aspect format --include-pattern='**/*.bzl'                           # only bzl files
 aspect format --exclude-pattern='vendor/**'                          # skip vendor
@@ -145,7 +149,9 @@ aspect format --severity=warn                                        # warn but 
 aspect format --upload-format-diff                                   # upload `format.patch`
 ```
 
-Verdict comes from a `git diff` between the pre-format and post-format working tree (after applying `--include-pattern` and `--exclude-pattern`). Non-empty diff + `--severity=fail` → exit 1; `--severity=warn` → exit 0 with status=warning; `--severity=info` → exit 0 with status=passed. The formatter binary's own non-zero exit fails the task regardless of `--severity`.
+Verdict comes from a `git diff` between the pre-format and post-format working tree (after applying `--include-pattern` and `--exclude-pattern`). Under `--scope=git` an untracked file the formatter rewrote counts too, found by comparing git object ids; it has no hunks in `format.patch`. Non-empty diff + `--severity=fail` → exit 1; `--severity=warn` → exit 0 with status=warning; `--severity=info` → exit 0 with status=passed. The formatter binary's own non-zero exit fails the task regardless of `--severity`.
+
+`--scope=changed` fails, before building the formatter, when the changed files can't be determined, for example in a shallow clone without the base commit: pass `--merge-base=<sha>` (or fetch the one you passed), make `--base-ref` available locally, or choose `--scope=git` or `--scope=all`. `--scope=git` fails outside a git work tree, also before the build, and a run with nothing to format never builds. The check run and annotation give the reason.
 
 Renderer: `format_results`. The check-run / annotation summary shows the formatter-target label in the title (e.g. `Format //tools/format · 3 files need formatting`); the body lists affected files with a `aspect format` repro command and (when `--upload-format-diff`) a download link to the captured patch.
 
@@ -287,9 +293,9 @@ The session can then run `aspect worktree release` itself. Without the `SessionS
 
 ## history
 
-[`history.axl`](history.axl) · `aspect history list` and `aspect history show <id>`: the tasks run on this machine, from the record each run keeps in the task history (`task.json`), read through `ctx.std.history`. Every task gets a record when it starts: its command line, where it ran (directory, git branch and commit), how it ended, and each Bazel invocation with the counts and failures from its build event stream, each failure pointing at the logs `History` kept for it. Command lines are shown redacted: the header and env-passthrough rules of the build event stream, and any flag declared `args.string(secret = True)`. Every run also keeps its whole output, its secret flag values redacted: `output.log` as plain text and `output.ansi` with its colour. A build without a console processor (a task's `ctx.bazel.build` without `output =`) writes to the terminal directly and is not kept, nor is what `bazel run`'s program writes. A run's output and its builds' files are its files, under the history's size budget. When the budget removes a run's files, its record stays, its command line redacted on disk; records alone are kept for 90 days, 5,000 at most. A run that kept no files keeps its command line as typed (readable by its user alone) until its record goes.
+[`history.axl`](history.axl) · `aspect history list`, `aspect history show <id>` and `aspect history browse`: the tasks run on this machine, from the record each run keeps in the task history (`task.json`), read through `ctx.std.history`. Every task gets a record when it starts, a repo's own in `.aspect/` included, unless it is declared with `task(keep_history = False)`, as the `aspect history` tasks are. The history keeps one folder per Aspect workspace (the root `config.axl` and the tasks hang off, `std.env.aspect_root_dir()`: the closest `MODULE.aspect` or `.aspect/version.axl`, else the Bazel workspace), so a Bazel sub-workspace's runs go with the rest; the folder is named by the MD5 of the workspace root's resolved path. A run outside any workspace goes in the folder of the directory it ran in. Each folder's `workspace.json` names it: `root`, `created`, `"workspace": false` outside any workspace, and, for a workspace or directory in a git repository, `repo`, its common git directory, the same for a clone and its worktrees, and `origin`, its `remote.origin.url` with any user information left out (an ssh URL's bare user name kept). git runs only when these are missing, when the repository is gone or its `config` changed (so a git command that writes `config`, such as deleting a branch, setting an upstream, `git switch` to a remote branch or `git submodule sync`, has the next task ask git once), a day after git could not tell (`"repo": null` and `checked`), or when where the checkout's `.git` leads changed (`git_link`: a `.git` file's contents or a `.git` directory's resolved path, links followed), as when a worktree is pointed at another repository; no time on `.git` counts. A workspace no longer in a git checkout loses `repo`, `origin`, `checked` and `git_link`, without asking git. The record holds its command line, where it ran (directory, git branch and commit), how it ended, and each Bazel invocation with the counts and failures from its build event stream, each failure pointing at the logs `History` kept for it. Command lines are shown redacted: the header and env-passthrough rules of the build event stream, and any flag declared `args.string(secret = True)`. Each such run also keeps its whole output, its secret flag values redacted: `output.log` as plain text and `output.ansi` with its colour. A build without a console processor (a task's `ctx.bazel.build` without `output =`) writes to the terminal directly and is not kept, nor is what `bazel run`'s program writes. A run's output and its builds' files are its files, under the history's size budget. A task that runs Bazel many times (a `--watch` session) keeps only its newest 10 Bazel invocations, their files (`bazel/<n>/`) and their records, however long it runs: an older one leaves its run's record once its upload is over, then its files go, the record summing up those it dropped (`dropped`: how many, their numbers, how many failed, their counts), which `aspect history show` lists as one line before the rest (`Bazel 1-14 dropped (14 builds)`). A long session also prunes the rest of the history as it goes: every build starts a prune unless one ran within `Retention::every` (10 minutes), never touching its own entry. When the budget removes a run's files, its record stays, its command line redacted on disk; records alone are kept for 90 days, 5,000 at most in each workspace and 20,000 in all. `aspect gc` removes a workspace's folder once the workspace is gone and its newest run is 90 days old, as after a deleted worktree; one on a volume not mounted stays until it is back (the mount point its root was under is noted in `workspace.json`, `mount`). A folder is renamed aside before it goes and put back if a run came into it meanwhile. A run that kept no files keeps its command line as typed (readable by its user alone) until its record goes.
 
-`list` filters by task kind, outcome (`ok`, `failed`, `error`, `cancelled`, `running`, `abandoned`) and git branch. Each record from `ctx.std.history` names its builds' kept event streams (`build_events`), which `bazel.build_events.read(path)` replays as the same `BuildEvent` values a live build yields, so code written for a build's events reads an earlier build's.
+`list` lists the Aspect workspace you are in, another with `--workspace=<dir>` (a directory in it, however spelled, resolved as the CLI finds its own root), or every one with `--workspace=all` (or `*`, the runtime's own `ctx.std.history.ALL`; a directory named `all` is `./all`), each line then naming its workspace, and its Bazel sub-workspace where one applies (`proj/e2e`); one workspace's list with any run in a Bazel sub-workspace names each run's (`e2e`, `.` for the workspace's own root). By default it lists the runs that started Bazel, or, when `config.axl` names tasks (`ctx.features[History].args.default_tasks = ["build", "test", "deploy"]`, each as typed after `aspect`), the runs of those; `--all-tasks` lists every run, and `--kind` (a task as typed, or its kind) or `--builds` (runs that started Bazel) lists those instead. An empty list says why, and how many runs `--all-tasks` lists, and names a default task no run anywhere is a run of. It also filters by outcome (`ok`, `failed`, `error`, `cancelled`, `running`, `abandoned`) and git branch. `show` finds a run by its ID, or the start of one, in any workspace, and names the runs a start several IDs share. `list` and `show` print times in local time (their `--output=json`, as the record has them, in UTC) and nothing around what they show, and say when a newer aspect wrote a run they cannot read. Each record from `ctx.std.history` names its builds' kept event streams (`build_events`), which `bazel.build_events.read(path)` replays as the same `BuildEvent` values a live build yields, so code written for a build's events reads an earlier build's. `ctx.std.history.read_output(record)` reads a run's output back as it was shown (its `output.ansi`), each line as a live build's `output_feed()` gives it, None when the run kept no console, and fails when one was kept but cannot be opened or read (the History screen then opens the run with why in its Console), `census()` counts the runs kept (`census(since = record["dir"])` only those from the newest down to that run), and `builds_kept()` gives how many of a task's newest Bazel invocations it keeps (each build carries its `number`, which counts the dropped ones). `list` and `census` read the current run's workspace unless given a directory (`workspace = <dir>`, resolved to its workspace as the CLI finds its own) or `ctx.std.history.ALL` (`"*"`) for every one (the CLI's word `all` is refused unless it names a directory); `census` also gives the root it read (`workspace`); `list(kind = ...)` takes a task as typed or its kind, and `list(tasks = [...])` keeps the runs of those tasks; `default_filter(tasks = [...])` gives the `list` arguments for the default listing (`history_settings.default_filter(ctx)` passes the History feature's `default_tasks`); `get(id)` gives `{"ambiguous": True, "matches": [...]}` for a start several IDs share; and `workspaces(repo = None, dirs = None)` lists each workspace's `workspace.json` (only the folders `dirs` names, read alone, when given), with its folder, its newest run and when that started, the one used most recently first, `repo` naming any checkout of a repository or its common git directory. What a list shows is [`private/lib/history_query.axl`](private/lib/history_query.axl)'s, which `aspect history` and the History screen both lay out: `query` (the `list` arguments for a workspace, the default listing, `--kind`, `--builds`, `--all-tasks`, an outcome, a branch and a limit), `row` (a run's ID, task as typed, command line, outcome, conclusion and error, times, build and failure counts, results pages, branch, commit and dirtiness, its Aspect workspace and the Bazel workspace it ran in, repository, and when its files were pruned), `places` (the workspace column: each workspace's name in every workspace's list, `proj/e2e` for a Bazel sub-workspace; the sub-workspace, `e2e`, in one workspace's list with any run in one), `outcome` (as the runtime decides it: `ok`, `failed`, `error`, `cancelled`, `running`, `abandoned`), `empty` (what an empty list says, a default task no run anywhere is a run of, and how to list what the default hid, `--all-tasks` or a screen's keys), `resolve` (a run by its ID, the start of one or its folder, ambiguity included) and `workspaces` (each with its name, told apart from the others', and whether its root is gone, by the runtime's rule). `browse` is the `Dashboard`'s History screen on its own (`h` on the dashboard opens it too): the default listing's runs, in the current workspace, `f` and `w` widening it; Enter opens a run as the dashboard showed it, read back from those files. `aspect history`'s own runs are not kept, nor is anything of a task declared with `keep_history = False`: `ctx.std.history.entry()` is None, the failure summary names no `aspect history show`, and its builds' logs go to the temp dir. A build's raw console log there (`aspect-console-*`) stays when the build failed or its console hid lines, named the log itself or cut it short, named as a kept log is; otherwise, and for a build never waited for whose console needed nothing, it is removed when the task ends and named nowhere (`build.output_log_kept`). A task with its own `bazel.output.processor` and no failure summary has its console name the log, so it keeps the folder on every build. `aspect gc` removes your own a week old. A task ID (`--task:id`) is checked against the history only for a task that keeps one.
 
 ---
 
@@ -305,16 +311,59 @@ The session can then run `aspect worktree release` itself. Without the `SessionS
 | `BuildkiteAnnotations`   | [feature/buildkite_annotations.axl](feature/buildkite_annotations.axl)     | `enabled = True` (default); requires `BUILDKITE` env    | Posts `buildkite-agent annotate --scope=job` annotations with a leading task pill. |
 | `ArtifactUpload`         | [feature/artifacts.axl](feature/artifacts.axl)                             | `args.upload_*` flags per-task                          | Uploads testlogs / build-failure logs / profile / BEP / execlog to the host CI; registers each URL via `artifacts.append`. |
 | `Dashboard`              | [feature/dashboard.axl](feature/dashboard.axl)                             | `--dashboard` (off by default); a terminal only, never CI or a coding agent | `build`, `test`, `lint`, `gazelle` and `format` in a live dashboard from their start: the task's console, each build's running actions and results (folded to a row once it ends), tabs for failures (logs, attempts, a peek at the source), metrics and the invocation's details; on exit the console and a summary go to the scrollback. Its colours come from the theme. |
-| `History`                | [feature/history.axl](feature/history.axl)                                 | `args.action_logs` / `args.test_logs`                    | Keeps builds' action logs and test logs (hard-linked), failed ones' by default, in the task history, with an index beside each (`actions.json`, `testlogs.json`). |
+| `History`                | [feature/history.axl](feature/history.axl)                                 | `args.action_logs` / `args.test_logs` / `args.default_tasks` | Keeps builds' action logs and test logs (hard-linked), failed ones' by default, in the task history, with an index beside each (`actions.json`, `testlogs.json`). `default_tasks` names the tasks whose runs `aspect history list` and the History screen show by default (else the runs that started Bazel). |
 | `WorktreePool`           | [feature/worktree_pool.axl](feature/worktree_pool.axl)                     | `args.max_slots` / `args.abandoned_grace_hours` / `args.max_idle_days` | Sizes the `aspect worktree` pool: the advisory slot limit, how long a stopped session's slot is kept before another `add` takes it back, and how long a free slot may go unused before `add` or `prune` deletes it. |
 | `BuildEvents`            | [feature/build_events.axl](feature/build_events.axl)                       | Always on; `args.max_retries` / `retry_min_delay` / `retry_max_buffer_bytes` / `timeout` / `max_event_bytes` | Retries, replay buffer and upload deadline for every BES backend the CLI streams to, and the size every event of a build streamed to one is held to (a failed action's command line is cut to fit). |
 | `Telemetry`              | [feature/telemetry.axl](feature/telemetry.axl)                             | `ctx.telemetry.exporters.add(...)` in config            | OTLP traces / logs / metrics export. |
-| `Console`                | [feature/console.axl](feature/console.axl)                                 | `enabled = True` (default); every task, and every `ctx.bazel.build` / `ctx.bazel.test` that redirects neither stdout nor stderr | Lays out the lines Aspect prints around a task (`--console:template-preset`, `templates`, `task_presets`, `task_templates`), and processes Bazel's stderr: relative paths, collapsed similar warnings, recapped errors, folded runs of repeated lines, and tips for failures it recognizes (tip rules, `@aspect//bazel/console_tips.axl`), with a raw log of the console (Bazel's stderr, and its stdout when both go to one file) and a file per collapsed kind. `--console:profile=agent` (auto-detected) shows plain lines without progress; `--console:enabled=false` puts Aspect's lines back in the `full` layout and leaves stderr inherited unless another feature adds stages of its own. |
+| `Console`                | [feature/console.axl](feature/console.axl)                                 | `enabled = True` (default); every task, and every `ctx.bazel.build` / `ctx.bazel.test` that redirects neither stdout nor stderr | Lays out the lines Aspect prints around a task (`--console:template-preset`, `templates`, `task_presets`, `task_templates`), and processes Bazel's stderr: relative paths, collapsed similar warnings, recapped errors, folded runs of repeated lines, and tips for failures it recognizes (tip rules, `@aspect//bazel/console_tips.axl`), with a raw log of the console (Bazel's stderr, and its stdout when both go to one file) and a file per collapsed kind. `--console:bazel-view=agent` (auto-detected) shows Bazel's console as plain lines without progress; `--console:enabled=false` puts Aspect's lines back in the `full` layout and leaves stderr inherited unless another feature adds stages of its own. |
 | `Tips`                   | [feature/tips.axl](feature/tips.axl)                                       | `enabled = True` (default)                              | Collects per-task tips and surfaces them on the terminal, check-runs, and PR comments. Disable or silence ids via `ctx.features[Tips]` in config. |
 
 Every feature takes `--<name>:enabled[=true|false]` on every task (`ctx.features[X].enabled` in `config.axl` sets its default), and the bare `--<name>` is its short form: `aspect build //... --console=false` is `--console:enabled=false`, and `--notify` alone turns `Notify` on. Both override `config.axl`; giving both with different values is an error. A feature has no short form where the bare flag already belongs to something else: `Deployment`, whose `--deployment` picks the deployment; any feature on a task with an arg of the same name; and a feature named like a Bazel flag on the tasks that forward it to Bazel (a `Profile` feature leaves `aspect build --profile=p.json` to Bazel), or on every task for a Bazel startup option (`--quiet`). `aspect feature <name>` lists the short form beside `--<name>:enabled` and names the commands it is left to; `aspect describe 'feature <name>'` reports them as `shorthand_unavailable_on`.
 
 `GithubStatusChecks` and `BuildkiteAnnotations` delegate per-kind rendering through [`lib/check_dispatch.axl`](lib/check_dispatch.axl) so adding a new task kind is a single dispatch-table entry rather than an N×2 update. `GithubStatusComments` aggregates *across* tasks (one PR comment per run); `GithubLintComments` posts at the diagnostic-anchor level inside the PR's Files Changed view.
+
+### File links
+
+On a terminal, `print()` and the CLI's own lines on stderr link the URLs they
+name and the paths to files that exist, as Bazel's console is linked: a click
+opens the file in your editor at the line. In Terminal.app, which shows no
+such link, the URL is written beside the path. A coding agent, a CI job and
+`TERM=dumb` get plain text. What a link opens, and where that is set, is the
+`Console` feature's `file_hyperlink_format`.
+
+What a task writes with `ctx.std.io.stdout.write` or
+`ctx.std.io.stderr.write` is never linked, nor is what the CLI or Bazel
+writes to stdout, in the scrollback `--dashboard` leaves too. A child's
+output merged onto the terminal (as under `--dashboard`, where stdout and
+stderr are one) is console output: plain when first written, and linked
+in that scrollback like the rest of the console.
+
+To switch file links off (URLs stay links), set `none` in one of these. The
+first of these that is set wins, ahead of the repository's
+`.aspect/config.json` and any `config.axl`:
+
+- `--console:file-hyperlink-format=none` on the command line;
+- `ASPECT_FILE_HYPERLINK_FORMAT=none` in your environment;
+- `"editor": "none"` in `~/.aspect/config.json`.
+
+To leave a path in a `print()` unlinked, wrap it in `unlinked` from
+`@aspect//helpers.axl`. Use it for a long list of paths, where a link on
+every row is noise (the built-in `Changed files:` listing does), or for a
+path that is data rather than a place to open, such as a file name to type
+in a hint. `print()` never links it, in the `--dashboard` scrollback too.
+It adds invisible markers, which `print()` and `ctx.std.io.stdout` and
+`stderr` drop; other sinks keep them (`ctx.std.fs.write`, a file or a
+child's stdin, a tip's or a comment's body, JSON), so use it only for
+terminal text.
+
+```python
+load("@aspect//helpers.axl", "unlinked")
+
+def _impl(ctx: TaskContext) -> int:
+    for path in ["src/a.cc", "src/b.cc"]:
+        print("  " + unlinked(path))
+    return 0
+```
 
 ### Dashboard
 
@@ -334,30 +383,36 @@ What it shows:
 - **Build panes**, while a build runs (`p` folds and opens them; each ended
   build folds to a row; in Metrics or Details, `<`/`>` picks the build the
   bar, Results and those tabs show):
-  - a bar of the build's actions, one glyph per kind, its label the
-    progress alone, `3,830 of 8,563+ actions` while it runs and `8,590
-    actions` at its end (`53 of 60 actions` where it stopped short), from
-    Bazel's own count;
+  - a bar of the build's progress, solid: Bazel's done count `█` in the
+    theme's progress colour, the rest of its total `░` muted (the glyphs
+    alone tell them apart without colour), its label `3,830 of 8,563+
+    actions` while it runs and `8,590 actions` at its end (`53 of 60
+    actions` where it stopped short);
   - the actions running now, yellow past a minute and red past five, then
     the slowest once the build has ended;
-  - Results: targets, tests (`7 passed (5 cached)`, running and pending), the
-    actions under a headline, `R ran · H cache hits (P%)`, P the cache hit
-    rate, hits ÷ (ran + hits) (`~` while the action cache is estimated), with
-    what runs and is pending under it while the build runs, then `█ ok · ╳
-    failed`, a row for each cache kind with hits (`▒ action cache`, `▓ disk
-    cache`, `▓ remote cache`, their counts in one column), `○ up to date` or
-    `○ skipped`, `░ internal` and `N unclassified` (no glyph; `┈` on the bar),
-    adding up to Bazel's own count, and the critical path. The `○` actions are
-    `up to date` where the build succeeded or failed only its tests, `skipped`
-    once anything else failed, since they can then hold actions whose input
-    failed. `?` explains every glyph.
+  - Results: targets (`192 analyzed`, as Bazel's `Analyzed N targets` counts
+    them; Metrics adds every target configured for the build), tests (`7
+    passed (5 cached)`, running and pending), and the actions: `N
+    evaluated`, Bazel's own count of the actions it evaluated (`N of T
+    evaluated` while it is short of Bazel's total: live, or where the build
+    stopped early), then what Bazel measured, `R ran · H cache hits (P%)` (P
+    the cache hit rate, hits ÷ (ran + hits), live of the hits seen so far),
+    `36 ok · 1 failed`, a row for each cache kind with hits (`action cache`,
+    `disk cache`, `remote cache`, their counts in one column), `internal`,
+    and at the end `N evaluated only`, what Bazel evaluated but neither ran,
+    took from a cache, nor counted internal (unchanged, blocked by a
+    failure, or made by an identical action); while it runs, what runs and
+    is pending. No part has a glyph; what went well (built, passed, ok) is
+    green and what failed red in all three groups, where they count any. `?`
+    explains every word.
 - **Tabs**, numbered: Console (the task's whole output, colours kept, each
   successful action's output folded to a count), Failures (one row per
   entry of the failure summary, its excerpt under it; Enter opens its log,
   `]`/`[` steps the rows, `}`/`{` the attempts, shards and runs; `a` lists
   the actions that wrote output), Metrics (each kind of action with what
   makes it up a level in: runners, the action cache's misses, internal
-  mnemonics), Details (the invocation as the Aspect Web UI's Details tab
+  mnemonics; targets, tests and timings, the critical path among them),
+  Details (the invocation as the Aspect Web UI's Details tab
   lays it out: status, times, directories, workspace status, the explicit
   command line, and the parsed startup and command options an rc file or
   the CLI gave, not those Bazel set itself; secrets redacted), and
@@ -375,7 +430,20 @@ whole screen. A click on a path peeks at the file, `o` opens it in your editor
 (`editor` in `~/.aspect/config.json`, or `--console:file-hyperlink-format`)
 and `O` picks another; a drag selects and copies; `m` gives the mouse back to
 the terminal
-(`--dashboard:mouse=false`). `q` or Ctrl+C cancels the build.
+(`--dashboard:mouse=false`). `q` twice (the first asks; Esc keeps the build) or
+Ctrl+C cancels the build; once it has ended, `q` leaves.
+
+`h` opens the History screen: the live build first, then the runs the task
+history keeps that started Bazel in this workspace (or those of the
+`History` feature's `default_tasks`), newest first (`f` cycles builds,
+failed builds and all runs, `e` failed builds only; `w` this workspace or
+every one). Enter
+opens a run as the dashboard showed it, read back from the build events and
+output the history kept, its failures' logs the history's own copies; `q`
+goes back to the list, and the list's Esc back to the live build, which goes
+on meanwhile. While browsing, a second Ctrl+C cancels the live build, and a
+task that ends keeps the screen up until you are back on it, whatever
+`stay` says. `aspect history browse` is the same screen on its own.
 
 When the task ends the screen stays up until `q`, Enter or Esc
 (`--dashboard:stay=always`, the default); `failure` counts down ten seconds

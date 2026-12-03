@@ -111,6 +111,12 @@ _MAX_FLAKY_LISTED = 20
 # recaps; the rest are counted.
 _SUMMARY_MAX = RECAP_MAX
 
+def _cancelled(state: dict) -> bool:
+    """Whether the run was cancelled: the live one while it is
+    (`cancelling`), a past one as its record says (`cancelled`, which a
+    replay sets)."""
+    return bool(state.get("cancelling") or state.get("cancelled"))
+
 def summary_counts(state: dict) -> str:
     """The failure summary's counts: targets built, failed and blocked,
     tests passed, failed, flaky and skipped, after `interrupted · ` where
@@ -119,7 +125,7 @@ def summary_counts(state: dict) -> str:
     c = state["counts"]
     built_n, targets_failed, targets_blocked = target_counts(state)
     inv = state.get("inv") or {}
-    interrupted = _build_outcome(inv) == "interrupted" or bool(state.get("cancelling"))
+    interrupted = _build_outcome(inv) == "interrupted" or _cancelled(state)
     return _counts("%s%d built, %d failed%s · %d %s passed, %d failed%s%s", (
         "interrupted · " if interrupted else "",
         built_n,
@@ -376,7 +382,7 @@ def failure_entries(state: dict) -> dict:
     until the failures, the root causes or the failed targets change."""
     fails = state["fails"]
     causes = state.get("root_causes") or {}
-    key = (len(fails), len(causes), len(state["counts"]["failed_labels"]), state.get("bazel_exit"), bool(state.get("building")), bool(state.get("cancelling")))
+    key = (len(fails), len(causes), len(state["counts"]["failed_labels"]), state.get("bazel_exit"), bool(state.get("building")), _cancelled(state))
     cached = state.get("entries_cache")
     if cached != None and cached[0] == key:
         return cached[1]
@@ -417,7 +423,7 @@ def failure_entries(state: dict) -> dict:
     # `INTERRUPTED`.
     code = state.get("bazel_exit")
     inv = state.get("inv") or {}
-    interrupted = _build_outcome(inv) == "interrupted" or (inv.get("build_finished") == None and bool(state.get("cancelling")) and code == exit_codes.INTERRUPTED)
+    interrupted = _build_outcome(inv) == "interrupted" or (inv.get("build_finished") == None and _cancelled(state) and code == exit_codes.INTERRUPTED)
     if not state.get("building") and interrupted:
         if code == None:
             code = bes_get(bes_get(inv.get("build_finished"), "exit_code"), "code", None)
@@ -556,7 +562,13 @@ def _last_words(state: dict) -> list:
         words = [l for l in tail if not l.startswith(("[", "INFO: ", "WARNING: ", "Loading", "Analyzing", "Computing", "Starting local Bazel server", "Extracting Bazel installation", "  "))]
     return words[-_EXCERPT_LINES:]
 
-def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None) -> list:
+def history_id(task_ctx) -> str:
+    """The task ID `aspect history show` takes for this run: its own, when
+    the history keeps an entry of it (`std.history.entry()`), else `""`,
+    which names no `aspect history show`."""
+    return task_ctx.task.id if task_ctx.std.history.entry() else ""
+
+def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True) -> list:
     """The end of a build's console, the same with the Dashboard or without:
     a `── Failures (N) ──` rule when anything failed, then an entry for each
     failure Bazel's build events report (`failure_entries`, its heading and
@@ -588,11 +600,15 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
 
     Past `max_entries` entries (`_SUMMARY_MAX` when None), and as many of
     Bazel's other errors, `… and N more failures · aspect history show
-    <id>`; then the counts, Bazel's raw log (`log_path`), and where
-    the rest is. Every line goes through `linked` (`ctx.std.io.linked`)
-    when given, so its paths are links as the CLI's own lines on that
-    terminal are. The `mono` theme (`NO_COLOR` too) draws `x` and `|` for
-    `✗` and `│`."""
+    <id>`; then the counts and Bazel's raw log (`log_path`, unless not
+    `log_named`: `build.output_log_kept` false, a temp log removed when the
+    task ends). A `task_id` of `""`, a run the history keeps no entry of
+    (`ctx.std.history.entry()`), names no `aspect history show`. Where the
+    whole run is kept is said once, as the task ends, by the Console
+    feature, not after each build. Every line goes through `linked`
+    (`ctx.std.io.linked`) when given, so its paths are links as the CLI's
+    own lines on that terminal are. The `mono` theme (`NO_COLOR` too) draws
+    `x` and `|` for `✗` and `│`."""
     max_entries = max_entries or _SUMMARY_MAX
     bold = _c("strong") if tty else ""
     red = _c("error") if tty else ""
@@ -602,6 +618,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     ascii = theme.info()["name"] == "mono"
     cross = "x" if ascii else "✗"
     bar = "|" if ascii else "│"
+    show = (" · aspect history show %s" % task_id) if task_id else ""
     state = dict(state, log_path = log_path or state.get("log_path", ""), building = False, excerpt = excerpt or state.get("excerpt"), excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, bazel_exit = bazel_exit if bazel_exit != None else state.get("bazel_exit"))
     found = failure_entries(state)
     entries = [e for e in found["entries"] if counted(e)]
@@ -655,7 +672,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
         for root in sorted(found["unlisted"].keys()):
             out.append("○ " + root + " " + blocked_line(found["unlisted"][root]).strip()[2:])
         if total > len(listed):
-            out.append(_counts("… and %d more failure", total - len(listed)) + ("" if total - len(listed) == 1 else "s") + " · aspect history show %s" % task_id)
+            out.append(_counts("… and %d more failure", total - len(listed)) + ("" if total - len(listed) == 1 else "s") + show)
     others = _console_ties(state)["others"]
     if others:
         if out:
@@ -668,7 +685,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
             if i < _EXCERPTED:
                 quote(*excerpt_rows(lines[1:], [(max(0, k - 1), n) for k, n in gaps], after_shown = True))
         if len(others) > max_entries:
-            out.append(_counts("… and %d more", len(others) - max_entries) + " · aspect history show %s" % task_id)
+            out.append(_counts("… and %d more", len(others) - max_entries) + show)
     for e in halted:
         if out:
             out.append("")
@@ -679,13 +696,13 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     froms_not_kept = (state.get("collected_errors") or {}).get("froms_not_kept", 0) or 0
     if froms_not_kept:
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
-    raw = (" · Bazel's raw log: " + log_path) if log_path else ""
+    raw = (" · Bazel's raw log: " + log_path) if log_path and log_named else ""
     out.append(summary_counts(state) + raw)
-    out.append("All of it: aspect history show %s" % task_id)
     return [linked(l) for l in out] if linked else out
 
 failures = namespace(
     counted = counted,
+    history_id = history_id,
     FLAKY_NOTE = FLAKY_NOTE,
     entry_text = entry_text,
     excerpt_rows = excerpt_rows,

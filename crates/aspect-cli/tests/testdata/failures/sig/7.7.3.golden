@@ -26,7 +26,6 @@ exit 1
 
 ✗ //sig:s5  Genrule · trace/breakpoint trap · sig/BUILD.bazel:1:9
 0 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //sig:s31  Genrule · bad system call · sig/BUILD.bazel:1:9
   │ dying by 31

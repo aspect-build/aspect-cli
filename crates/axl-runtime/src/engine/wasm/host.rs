@@ -13,8 +13,9 @@
 //! 3. The pending call is processed with full access to Memory and Evaluator
 //! 4. WASM execution resumes with the return values via `ResumableCall`
 //!
-//! This design is completely safe - no `unsafe` code is needed because:
-//! - `FrozenValue` is `'static` and `Copy`
+//! This design needs no `unsafe` code because:
+//! - `FrozenValue` is `'static` and `Copy` (its heap is the loader's to keep alive;
+//!   see [`crate::engine::frozen_handler`])
 //! - The trampoline returns ownership to Callable::invoke before calling Starlark
 //! - Memory access works because we have owned `Arc<Mutex<Store>>`
 
@@ -45,15 +46,13 @@ pub struct PendingHostCall {
 /// All fields are `'static` - no lifetime parameters needed.
 /// This is the data type used for `wasmi::Store<WasmStoreCtx>`.
 ///
-/// Note: The frozen context is a `FrozenValue` (not `OwnedFrozenValue`) because
-/// the heap is kept alive by the `OwnedFrozenValue` in `execute_task_with_args`.
+/// Host functions are bare `FrozenValue`s that do not own their heaps; the
+/// loader keeps those alive (see [`crate::engine::frozen_handler`]).
 pub struct WasmStoreCtx {
     /// WASI context for system calls
     pub wasi: WasiCtx,
     /// Host functions indexed by (module, name)
     pub host_funcs: HashMap<(String, String), FrozenValue>,
-    /// Frozen TaskContext for host function access
-    pub frozen_context: Option<FrozenValue>,
     /// Pending host function call for trampoline pattern
     pub pending_call: Option<PendingHostCall>,
 }
@@ -64,20 +63,8 @@ impl WasmStoreCtx {
         Self {
             wasi,
             host_funcs: HashMap::new(),
-            frozen_context: None,
             pending_call: None,
         }
-    }
-
-    /// Set the frozen TaskContext.
-    /// The heap is kept alive by OwnedFrozenValue in execute_task_with_args.
-    pub fn set_frozen_context(&mut self, context: Option<FrozenValue>) {
-        self.frozen_context = context;
-    }
-
-    /// Get the frozen TaskContext value (if set).
-    pub fn frozen_context(&self) -> Option<FrozenValue> {
-        self.frozen_context
     }
 
     /// Register a host function.

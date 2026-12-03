@@ -73,9 +73,10 @@ load(
     "print_repro_and_fix",
     "repro_prefix",
 )
-load("./result_text.axl", "emoji_for_status")
+load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
 load("./tips.axl", "decorate_tip")
+load("./watch.axl", "watch")
 
 # Max unique failed-target labels to keep detail for (entries are small).
 MAX_FAILED_ACTIONS = 25
@@ -1461,7 +1462,7 @@ TITLE_TEMPLATE = (
     "{% if state %}{% if icon or task_kind or subject %} · {% endif %}{{ state }}{% endif %}"
 )
 
-def title_vars(status, state, target_pattern = "", task_kind = "", state_detail = ""):
+def title_vars(status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False):
     """Template variables for a `title` override.
 
     `state` is the per-kind verdict clause the renderer computed (e.g. "Passed",
@@ -1476,15 +1477,16 @@ def title_vars(status, state, target_pattern = "", task_kind = "", state_detail 
     `state_detail or state` gets the right clause for all of them.
     """
     return {
-        "icon": emoji_for_status(status),
+        "icon": emoji_for_status(verdict_status(status, cancelled)),
         "task_kind": task_kind,
         "subject": truncate_for_title(target_pattern, SUBJECT_TITLE_MAX) if target_pattern else "",
         "state": state,
         "state_detail": state_detail,
         "status": status,
+        "cancelled": cancelled,
     }
 
-def compose_title(ctx, template, status, state, target_pattern = "", task_kind = "", state_detail = ""):
+def compose_title(ctx, template, status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False):
     """Render a check-run / annotation title, honoring a `title` override.
 
     Never returns "". A title is the one field every surface needs — GitHub's
@@ -1503,7 +1505,7 @@ def compose_title(ctx, template, status, state, target_pattern = "", task_kind =
     Truncated to `_TITLE_MAX_LEN` after rendering: an override that ignores the
     caps still can't produce a title GitHub would reject.
     """
-    data = title_vars(status, state, target_pattern = target_pattern, task_kind = task_kind, state_detail = state_detail)
+    data = title_vars(status, state, target_pattern = target_pattern, task_kind = task_kind, state_detail = state_detail, cancelled = cancelled)
     text = render_title_or_fallback(ctx, template or TITLE_TEMPLATE, data).strip()
     if not text:
         if template:
@@ -2818,6 +2820,7 @@ STATUS_ICONS = {
     "failing": "⚠️",
     "warning": "⚠️",
     "aborted": "🔥",
+    "cancelled": "⛔",
     "running": "🔄",
 }
 
@@ -2827,6 +2830,7 @@ STATUS_LABELS = {
     "failing": "Failing...",
     "warning": "Flagged",
     "aborted": "Aborted",
+    "cancelled": "Cancelled",
     "running": "Running...",
 }
 
@@ -2962,7 +2966,8 @@ def build_invocation_rows(ctx, data, render_ctx, status, links = None, run_date 
         return {"icon": icon, "value": value}
 
     # Row 1: status · date · elapsed.
-    row1 = [_item(STATUS_ICONS.get(status, "🔄"), STATUS_LABELS.get(status, "Running"))]
+    shown = verdict_status(status, cancelled_in(render_ctx))
+    row1 = [_item(STATUS_ICONS.get(shown, "🔄"), STATUS_LABELS.get(shown, "Running"))]
 
     if run_date:
         row1.append(_item("📅", run_date))
@@ -3813,8 +3818,8 @@ def build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_
         # A BES viewer the build reports to that is not the Aspect UI — only set
         # when it differs, so a layout can offer it without duplicating the link.
         "bes_url": distinct_bes_url(links, data),
-        "status_icon": STATUS_ICONS.get(status, "🔄"),
-        "status_label": STATUS_LABELS.get(status, "Running"),
+        "status_icon": STATUS_ICONS.get(verdict_status(status, cancelled_in(render_ctx)), "🔄"),
+        "status_label": STATUS_LABELS.get(verdict_status(status, cancelled_in(render_ctx)), "Running"),
         "elapsed_text": format_elapsed_with_phases(ctx, status),
         "state": compute_invocation_state(data, status),
         "verdict_counts": invocation_state_counts(data, status),
@@ -4524,8 +4529,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
 
         # Mirror of the addressable keys `build_summary_data` exposes, so one
         # template can be written against either slot. See the note there.
-        "status_icon": STATUS_ICONS.get(status, "🔄"),
-        "status_label": STATUS_LABELS.get(status, "Running"),
+        "status_icon": STATUS_ICONS.get(verdict_status(status, cancelled_in(render_ctx)), "🔄"),
+        "status_label": STATUS_LABELS.get(verdict_status(status, cancelled_in(render_ctx)), "Running"),
         "bes_url": distinct_bes_url(links, data),
         "verdict_counts": invocation_state_counts(data, status),
         "cached_tests_sentence": cached_tests_sentence(data),
@@ -5075,6 +5080,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
             target_pattern = target_pattern,
             task_kind = task_kind,
             state_detail = invocation_state_counts(data, status),
+            cancelled = cancelled_in(render_ctx),
         ),
         "summary": summary_text,
         "text": details_text,
@@ -5252,23 +5258,32 @@ def _results_new(ctx, command, report_uploader = None):
     The handle's own post-task hook closes the surface if the task ends before
     `conclude()` runs.
 
+    The handle opens the Setup log group as it is made
+    (`ph.open_setup_group()`), for the bazelrc the task resolves before
+    `setup()`; make it only in a task that then sends its `setup` phase. What
+    resolving the invocation prints lands in that group; an error it raises
+    prints in the runtime's outcome group, after it.
+
     `report_uploader(data, status, command, targets)` uploads the structured
     report; the task layer supplies it, because `artifacts.axl` imports this
     module and calling it from here would be a cycle. `conclude()` invokes it
     before the terminal dispatch so the rendered body can link the artifact.
     """
     ph = phases.new(ctx, init_data())
+    ph.open_setup_group()
     data = ph.data
     bb_root = usable_bb_clientd_root(ctx.std)
 
     # first: next emit bypasses the surface throttle (priority).
     # last_monotonic: monotonic seconds at the last emit (0 → first tick emits).
     # attempts: count of spawned attempts (human-numbered). label: current
-    # spawn-phase body, reused by `invocation()`'s link re-emit.
+    # spawn-phase body, reused by `invocation()`'s link re-emit. rerun: count
+    # of `--watch` runs after the first.
     m = {
         "first": True,
         "last_monotonic": 0.0,
         "attempts": 0,
+        "rerun": 0,
         "label": "",
         "bazel_streams_bes": False,
         "results_url": "",
@@ -5298,10 +5313,30 @@ def _results_new(ctx, command, report_uploader = None):
         data["aspect_results_url"] = results_url
         ph.setup_surface(" ".join(targets), "bazel_results")
 
+    def _fresh_data():
+        """Swap in fresh `data`, keeping the surface open and the BES facts
+        `setup` resolved."""
+        ph.reset(init_data())
+        data["bes_streamed_by_bazel"] = m["bazel_streams_bes"]
+        data["aspect_results_url"] = m["results_url"]
+        m["first"] = True
+
+    def rerun(run):
+        """Run the next `--watch` run, `run()`, from fresh `data`, and return
+        what it returns. Its attempts open phases of their own, `rebuild_<n>`
+        or `retest_<n>` (as `run --watch` names its rebuilds), so a hook can
+        tell the runs apart. A rerun Ctrl-C stops as it starts Bazel closes on
+        the run before's `data` (`watch.rerun`)."""
+        m["rerun"] += 1
+        return watch.rerun(ph, _fresh_data, run)
+
     def attempt(index, prior = None):
         m["attempts"] = index + 1
+        run_phase = command
+        if m["rerun"]:
+            run_phase = "%s_%d" % ("retest" if command == "test" else "rebuild", m["rerun"])
         if index == 0:
-            phase_id = command
+            phase_id = run_phase
             m["label"] = "Spawning bazel " + command + "..."
             phase_cli = "Spawning bazel " + command
             phase_desc = "Run bazel tests" if command == "test" else "Build bazel targets"
@@ -5311,12 +5346,9 @@ def _results_new(ctx, command, report_uploader = None):
             # ran human attempt `index`.
             prior_code = exit_code_of(prior) if prior != None else 1
             prior_attempts = archive_bazel_attempt(data, index, prior_code)
-            ph.reset(init_data())
+            _fresh_data()
             data["bazel_attempts"] = prior_attempts
-            data["bes_streamed_by_bazel"] = m["bazel_streams_bes"]
-            data["aspect_results_url"] = m["results_url"]
-            m["first"] = True
-            phase_id = command + "_retry_" + str(index + 1)
+            phase_id = phases.retry_phase_name(run_phase, index + 1)
             m["label"] = "Retrying bazel " + command + "... (attempt " + str(index + 1) + ")"
             phase_cli = "Retrying bazel " + command + " (attempt " + str(index + 1) + ")"
             phase_desc = "Retry attempt — " + ("Run bazel tests" if command == "test" else "Build bazel targets")
@@ -5330,6 +5362,7 @@ def _results_new(ctx, command, report_uploader = None):
                 description = phase_desc,
                 emoji = "🧪" if command == "test" else "🔨",
                 expanded = True,
+                retry_of = run_phase if index > 0 else "",
             ),
         )
 
@@ -5357,7 +5390,11 @@ def _results_new(ctx, command, report_uploader = None):
         )
         _emit(_pick_status(command, data, had_failure = had_failure, terminal = False), priority = m["first"])
 
-    def conclude(w, targets):
+    def conclude(w, targets, final: bool = True):
+        """Render the verdict, repro commands and fix suggestions for `w`.
+        `final = False` concludes one `--watch` run: the surface stays open
+        for the next, and the post-task hook closes it."""
+
         # BuildStatus.code is None when a signal ended the client; key the
         # verdict off the reliable `success` bool and take the code a shell
         # would report.
@@ -5415,7 +5452,7 @@ def _results_new(ctx, command, report_uploader = None):
         ph.dispatch(phases.Update(
             kind = "bazel_results",
             status = final_status,
-            final = True,
+            final = final,
             conclusion = bookend,
             data = data,
             progress = _live_progress(data, command, final_status),
@@ -5433,6 +5470,7 @@ def _results_new(ctx, command, report_uploader = None):
         attempt = attempt,
         invocation = invocation,
         process = process,
+        rerun = rerun,
         conclude = conclude,
     )
 

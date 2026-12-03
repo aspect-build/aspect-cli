@@ -49,10 +49,15 @@ _DEFAULT_PORTS = {
 # and assumes TLS gRPC when the scheme is omitted.
 _DEFAULT_SCHEME = "grpcs"
 
-def can_authenticate(ctx, deployment) -> bool:
+def can_authenticate(ctx, deployment, required: bool = False) -> bool:
     """Whether this machine holds a credential for `deployment`: its API-token
     variable is set, or someone logged in. Takes anything carrying `name` and
     `api_token_env` — a `DeploymentSummary` or a `DeploymentEndpoints`.
+
+    A macOS Keychain no one can let the CLI into reads as no login, with a
+    warning, unless `required`: then it ends the task, without a traceback, with
+    a message saying how to let the CLI in. A caller whose answer outlives the
+    run (an rc it writes) passes `required`.
 
     Asked before wiring an endpoint that nobody named. Bazel treats a credential
     helper that cannot produce a token as fatal, not as a reason to build
@@ -61,7 +66,7 @@ def can_authenticate(ctx, deployment) -> bool:
     default. A named endpoint is the caller's to insist on."""
     if deployment.api_token_env and ctx.std.env.var(deployment.api_token_env):
         return True
-    return any([row.logged_in for row in ctx.aspect.auth.list() if row.name == deployment.name])
+    return any([row.logged_in for row in ctx.aspect.auth.list(required = required) if row.name == deployment.name])
 
 def _split_endpoint(uri: str) -> tuple:
     """Split an endpoint URI into its `(scheme, host, port)`.
@@ -191,12 +196,16 @@ def resolve_aspect_bearer(ctx, what: str, uri: str = "") -> str:
 
     Returns `"Bearer <jwt>"`, or `""` if the user is not authenticated (never
     logged in, or an expired session that cannot be refreshed). In the
-    unauthenticated case a warning is printed; the caller proceeds without auth.
+    unauthenticated case a warning is printed, unless the Keychain refused the
+    read, whose own warning has spoken; the caller proceeds without auth.
     """
     deployment = ctx.aspect.auth.deployment_for_host(endpoint_host(uri)) if uri else None
 
     creds = ctx.aspect.auth.credentials(deployment = deployment, required = False)
     if creds == None or not creds.access_token:
-        warn(ctx.std, _NOT_AUTHENTICATED_MSG % (what, login_hint(deployment)))
+        # A Keychain no one can let the CLI into has had its own warning, and
+        # logging in would fail the same way.
+        if not ctx.aspect.auth.keychain_refused():
+            warn(ctx.std, _NOT_AUTHENTICATED_MSG % (what, login_hint(deployment)))
         return ""
     return "Bearer " + creds.access_token

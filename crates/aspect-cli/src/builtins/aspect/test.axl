@@ -6,6 +6,7 @@ load("@aspect//bazel.axl", "BazelTrait", "bazel_invocation", "exit_code_of")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "results")
 load("./private/lib/repro_commands.axl", "repro_flavor_args")
+load("./private/lib/watch.axl", "watch")
 
 # Where `--combined_report=lcov` writes the merged LCOV report, relative to
 # `bazel info output_path`. Bazel has no flag to redirect this, so
@@ -70,26 +71,9 @@ def _run_coverage_tool(ctx, bin, raw_args, report_path):
             " (continuing; tool failure does not fail the test task)\n",
         )
 
-def _impl(ctx: TaskContext) -> int | TaskConclusion:
-    # Coverage flags must land BEFORE the invocation handle resolves the rc, so
-    # append to the trait here (the constructor folds `extra_flags` into the rc).
-    if ctx.args.coverage:
-        bazel_trait = ctx.traits[BazelTrait]
-        bazel_trait.extra_flags.append("--collect_code_coverage")
-        bazel_trait.extra_flags.append("--combined_report=lcov")
-
-    bz = bazel_invocation.test(ctx)
-    rs = results.test(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
-        ctx,
-        data,
-        status,
-        command = command,
-        targets = targets,
-    ))
-
-    rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
-    bz.start()
-
+def _run_tests(bz, rs):
+    """Run one complete Bazel test invocation, retries included. Returns the
+    last attempt's status."""
     w = None
     for i in bz.attempts:
         rs.attempt(i, prior = w)
@@ -103,8 +87,11 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             break
 
     bz.finish(w)
-    conclusion = rs.conclude(w, bz.targets)
+    return w
 
+def _finish_coverage(ctx):
+    """With `--coverage`, copy the combined LCOV report to `--coverage-report`
+    and hand it to `--coverage-tool`, once per test invocation."""
     if ctx.args.coverage:
         report_path = _resolve_report(ctx)
         if not report_path:
@@ -119,11 +106,54 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 # matter which one the tool reads.
                 _run_coverage_tool(ctx, ctx.args.coverage_tool, ctx.args.coverage_tool_args, report_path)
 
-    return conclusion
+def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
+
+    # Coverage flags must land BEFORE the invocation handle resolves the rc, so
+    # append to the trait here (the constructor folds `extra_flags` into the rc).
+    if ctx.args.coverage:
+        bazel_trait = ctx.traits[BazelTrait]
+        bazel_trait.extra_flags.append("--collect_code_coverage")
+        bazel_trait.extra_flags.append("--combined_report=lcov")
+
+    # First, so the bazelrc the invocation prints lands in its Setup group.
+    rs = results.test(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
+        ctx,
+        data,
+        status,
+        command = command,
+        targets = targets,
+    ))
+    bz = bazel_invocation.test(ctx)
+
+    rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
+
+    # Watch before the first run so edits made during it aren't missed.
+    ws = watch.new(ctx, rc = bz.rc) if ctx.args.watch else None
+    bz.start()
+
+    def run(final):
+        conclusion = rs.conclude(_run_tests(bz, rs), bz.targets, final = final)
+        _finish_coverage(ctx)
+        return conclusion
+
+    if not ctx.args.watch:
+        return run(final = True)
+
+    first = run(final = False)
+
+    def rerun():
+        return rs.rerun(lambda: run(final = False))
+
+    # Reruns per change until Ctrl-C, the session's normal ending, which
+    # concludes with the last run's result.
+    return watch.loop(ws, rerun, last = first)
 
 test = task(
     show_task_options = True,
     summary = "Run Bazel tests. Wraps `bazel test` with retries, remote cache/BES wiring, and CI status reporting.",
+    category = "build",
     description = "Run Bazel tests. Wraps `bazel test` with retries, remote cache/BES wiring, and CI status reporting.\n\nSee also: `aspect cache diff` lists only the test targets affected by the current working tree, and can run them via its --exec flag.",
     args = {
         "coverage": args.boolean(
@@ -141,6 +171,10 @@ test = task(
         "coverage_tool_args": args.string_list(
             long = "coverage-tool-arg",
             description = "Argument forwarded to --coverage-tool. Repeat the flag to pass multiple. The `{report}` (or `{lcov}`) placeholder is replaced with the absolute path of the merged LCOV report. Example: `--coverage-tool=codecov --coverage-tool-arg=-f --coverage-tool-arg={report}`.",
+        ),
+        "watch": args.boolean(
+            default = False,
+            description = "Stay running after the first test invocation, watching the workspace and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("test") | bazel_invocation.args("the test invocation") | repro_flavor_args(),
     implementation = _impl,

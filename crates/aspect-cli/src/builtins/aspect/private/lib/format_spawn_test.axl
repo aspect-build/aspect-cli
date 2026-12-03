@@ -1,6 +1,6 @@
 """Unit tests for `lib/format_spawn.axl`."""
 
-load("./format_spawn.axl", "compute_spawn_args")
+load("./format_spawn.axl", "compute_spawn_args", "run_batches")
 
 def _eq(label, got, want):
     if got != want:
@@ -55,7 +55,38 @@ def _test_tree_walk_only(_ctx):
         ["-r", "."],
     )
 
+def _recorder(fail_on = []):
+    """A `run` for `run_batches` that records each argv and fails a call
+    whose argv holds any of `fail_on`."""
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        return struct(success = not [a for a in argv if a in fail_on], argv = argv)
+
+    return calls, run
+
+def _test_run_batches_splits_under_the_budget(_ctx):
+    calls, run = _recorder()
+    status = run_batches(["--fix"], ["aaaa", "bbbb", "cccc"], ["-r", "."], run, budget = 10)
+    _eq("calls", calls, [["--fix", "aaaa", "bbbb"], ["--fix", "cccc"]])
+    _eq("success", status.success, True)
+
+def _test_run_batches_runs_every_batch_and_returns_the_first_failure(_ctx):
+    calls, run = _recorder(fail_on = ["a", "c"])
+    status = run_batches([], ["a", "b", "c"], [], run, budget = 1)
+    _eq("calls", calls, [["a"], ["b"], ["c"]])
+    _eq("first failure", status.argv, ["a"])
+
+def _test_run_batches_without_files_walks_the_tree(_ctx):
+    calls, run = _recorder()
+    run_batches(["--fix"], [], ["-r", "."], run)
+    _eq("calls", calls, [["--fix", "-r", "."]])
+
 _UNIT_TESTS = [
+    _test_run_batches_splits_under_the_budget,
+    _test_run_batches_runs_every_batch_and_returns_the_first_failure,
+    _test_run_batches_without_files_walks_the_tree,
     _test_files_present_emits_formatter_args_then_files,
     _test_files_present_ignores_tree_walk_args,
     _test_no_files_appends_tree_walk_args,

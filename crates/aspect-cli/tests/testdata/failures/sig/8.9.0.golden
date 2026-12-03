@@ -26,7 +26,6 @@ exit 1
 
 ✗ //sig:s31  Genrule · bad system call · sig/BUILD.bazel:1:9
 0 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //sig:s10  Genrule · user defined signal 1 · sig/BUILD.bazel:1:9
   │ dying by 10

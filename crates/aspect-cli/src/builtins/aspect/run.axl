@@ -1,6 +1,7 @@
 """A default 'run' task that builds a target with `bazel build` and runs the resulting binary."""
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "start_bazel")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "conclusion", "init_data", "process_event", "usable_bb_clientd_root")
@@ -64,14 +65,14 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
     if execution_log_path != None:
         execution_log.append(bazel.execution_log.file(path = execution_log_path))
 
-    runs = ctx.bazel.run_all(
+    runs = start_bazel(ctx, "bazel build " + target, lambda: ctx.bazel.run_all(
         [target],
         build_events = build_events,
         rc = rc,
         announce_version = announce_version,
         announce_command = announce_command,
         execution_log = execution_log or False,
-    )
+    ))
 
     bb_root = usable_bb_clientd_root(ctx.std)
     for _tick in sleep_iter(BES_DRAIN_TICK_MS):
@@ -117,7 +118,7 @@ def _spawn_target(ctx: TaskContext, ph, runnable, target: str, forward_args: lis
             stream = "Running %s" % target,
         ),
         kind = "bazel_results",
-        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀"),
+        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
 
     # The user's own program, run as Bazel would: the CLI's stdin, stdout
@@ -212,10 +213,12 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
 
     def on_batch(batch):
         cycle[0] += 1
-        ph.reset(init_data())
         detector.begin_build()
         supervisor.build_started()
-        build_result = _build_once(
+
+        # Ctrl-C as the rebuild starts Bazel ends the session as one between
+        # rebuilds does, its surfaces closing on the build before's data.
+        cancelled, build_result = catch(lambda: watch.rerun(ph, lambda: ph.reset(init_data()), lambda: _build_once(
             ctx,
             ph,
             target,
@@ -230,7 +233,9 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
             ),
             "Rebuilding %s" % target,
             execution_log_path = detector.execution_log_path,
-        )
+        )), types = [BazelSpawnCancelled])
+        if cancelled:
+            return
         build_status = build_result.status
         current[0] = build_result.runnable
         # Deliberately no drain: bazel writes its outputs outside the
@@ -293,6 +298,8 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
     )
 
 def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.watch:
+        watch.refuse_in_ci(ctx)
     bazel_trait = ctx.traits[BazelTrait]
 
     target = ctx.args.target[0]
@@ -368,14 +375,14 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     # Build for running: the runtime captures what `bazel run` would set up
     # (executable, `args` attribute, `RunEnvironmentInfo`) and materializes the
     # runfiles tree from the manifest, without touching any build option.
-    runs = ctx.bazel.run_all(
+    runs = start_bazel(ctx, "bazel build " + target, lambda: ctx.bazel.run_all(
         [target],
         build_events = build_events,
         execution_log = xl.sinks or False,
         rc = rc,
         announce_version = announce_version,
         announce_command = announce_command,
-    )
+    ))
 
     bb_root = usable_bb_clientd_root(ctx.std)
     for _tick in sleep_iter(BES_DRAIN_TICK_MS):
@@ -420,7 +427,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
             stream = "Running %s" % target,
         ),
         kind = "bazel_results",
-        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀"),
+        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
 
     # The user's own program, run as Bazel would: the CLI's stdin, stdout
@@ -438,6 +445,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
 run = task(
     show_task_options = True,
     summary = "Build a target with bazel and run the resulting binary.",
+    category = "build",
     args = {
         "target": args.positional(
             minimum = 1,
@@ -461,7 +469,7 @@ run = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and rebuilding the target after each settled batch of changes. Targets tagged `ibazel_notify_changes` receive ibazel notifications. Otherwise, targets that connect to the incremental build protocol receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Windows does not support IBP and falls back to process restarts. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A failed rebuild leaves the current process running. Stop with Ctrl-C." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
+            description = "Stay running after the first build, watching the workspace and rebuilding the target after each settled batch of changes. Targets tagged `ibazel_notify_changes` receive ibazel notifications. Otherwise, targets that connect to the incremental build protocol receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Windows does not support IBP and falls back to process restarts. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A failed rebuild leaves the current process running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
         ),
     } | bazel_flags.args("the build") | bazel_announce.args("the build") | bes_args(),
     implementation = _run_impl,

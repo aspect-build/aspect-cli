@@ -44,8 +44,8 @@ config supplies (which is also how GitHub Enterprise Server works; see
 Comment shape is precomputed in AXL; the Jinja2 template is a pure
 renderer. `_prepare_for_render` decorates each entry with:
   - `_severity`     "error"|"warning"|"info"|"success" - a status lookup, for templates.
-  - `_badge_key`    "failed"|"warning"|"running"|"passed"|"aborted" - keys
-                    into `status_badges[...]`.
+  - `_badge_key`    "failed"|"warning"|"running"|"passed"|"aborted"|"cancelled"
+                    - keys into `status_badges[...]`.
   - `_links_text`   Multi-link Markdown for the Links cell (omits unset URLs).
   - `_elapsed_text` The row's elapsed time.
   - `_result_text`  Kind-specific Result cell text.
@@ -121,7 +121,7 @@ load(
     "usage_footer",
 )
 load("../private/lib/repro_commands.axl", "dedup_and_attribute", "rehydrate_commands")
-load("../private/lib/result_text.axl", "severity_for_status")
+load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets")
 load("../private/lib/text.axl", "did_you_mean_then")
 load(
@@ -306,6 +306,8 @@ def absorb_duplicate_states(survivor, duplicates):
 #   "running" — in flight, no warning
 #   "passed"  — terminal clean
 #   "aborted" — Bazel exited INTERRUPTED (8); an OOM is "failed"
+#   "cancelled" - a cancelled run that failed (the entry's `cancelled`), as
+#               its verdict reads `Cancelled`
 # Emoji-only, prefixed to the task row (`✅ build-gha [build]`), effectively
 # replacing the per-kind icon. The row still carries its outcome in words through
 # `_result_text`, so the emoji is not the only signal.
@@ -315,6 +317,7 @@ _DEFAULT_STATUS_BADGES = {
     "warning": "⚠️",
     "failed": "❌",
     "aborted": "🔥",
+    "cancelled": "⛔",
 }
 
 # Rows sort by (job, kind, name) so positions stay stable across PATCHes;
@@ -424,8 +427,16 @@ _STATUS_BADGE_KEY = {
     "aborted": "aborted",
 }
 
+def _verdict_of(entry):
+    """The entry's status as its verdict shows it (`verdict_status`):
+    `cancelled` for a failed or aborted entry whose run was cancelled."""
+    return verdict_status(entry.get("status", "running"), entry.get("cancelled", False))
+
 def _badge_key_for(entry):
-    return _STATUS_BADGE_KEY.get(entry.get("status", "running"), "running")
+    verdict = _verdict_of(entry)
+    if verdict == "cancelled":
+        return verdict
+    return _STATUS_BADGE_KEY.get(verdict, "running")
 
 # ─── Cell formatters ──────────────────────────────────────────────────────────
 
@@ -602,6 +613,7 @@ def _result_cell_text(entry):
     `_with_failed_phase`). Otherwise the text is composed from `progress.body`.
 
     Layout per status:
+      cancelled (`_verdict_of`)     - `cancelled`
       aborted                       — `aborted (reason)?`
       failed (with failed_in_phase) — `failed in <phase> · <body>?`
       failed (no phase prefix)      — `<body or "failed">`
@@ -610,6 +622,8 @@ def _result_cell_text(entry):
     Elapsed is rendered separately. Kind-agnostic — composition lives in
     each producer's `_body_text`."""
     status = entry.get("status", "running")
+    if _verdict_of(entry) == "cancelled":
+        return "cancelled"
     if status == "aborted":
         text = "aborted"
         if entry.get("abort_reason"):
@@ -652,7 +666,7 @@ def _prepare_for_render(entries):
     positions stay stable across PATCHes. `_severity` is a pure status
     lookup exposed for templates."""
     for e in entries:
-        e["_severity"] = severity_for_status(e.get("status", "running"))
+        e["_severity"] = severity_for_status(_verdict_of(e))
         e["_badge_key"] = _badge_key_for(e)
         e["_links_text"] = _links_cell_text(e)
         e["_elapsed_text"] = _elapsed_text(e)
@@ -1658,6 +1672,7 @@ def _github_status_comments(ctx: FeatureContext):
             "job": job_name,
             "run_attempt": run_attempt,
             "status": _state.get("_status", "running"),
+            "cancelled": _state.get("_cancelled", False),
             "ci_run_url": link_url,
             "ci_host_label": host["label"],
             "ci_host_icon": host["icon"],
@@ -2238,6 +2253,7 @@ def _github_status_comments(ctx: FeatureContext):
             _init(ctx)
 
         _state["_status"] = update.status
+        _state["_cancelled"] = update.cancelled
 
         # Latch progress only when set, so a quiet-tick (empty) update
         # doesn't wipe the prior in-flight text.
@@ -2542,8 +2558,9 @@ GithubStatusComments = feature(
             default = {},
             description = "Override badge_key -> badge mapping merged over defaults " +
                           "(failed='❌', warning='⚠️', running='🔄', passed='✅', " +
-                          "aborted='🔥'). Keys are badge keys, not task statuses: a task " +
-                          "still running but already failing takes the `failed` badge. Any " +
+                          "aborted='🔥', cancelled='⛔'). Keys are badge keys, not task statuses: a task " +
+                          "still running but already failing takes the `failed` badge, and a " +
+                          "cancelled run that failed the `cancelled` one. Any " +
                           "other key fails when the feature loads.",
         ),
     } | template_presets.args(),

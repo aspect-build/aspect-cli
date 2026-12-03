@@ -12,7 +12,7 @@ use starlark::values::{self, starlark_value};
 ///
 /// # Example
 /// ```starlark
-/// def get_value(ctx_mem: tuple[TaskContext, wasm.Memory]) -> wasm.i32:
+/// def get_value(ctx: None, memory: wasm.Memory | None) -> wasm.i32:
 ///     return 42
 /// ```
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -30,7 +30,7 @@ starlark_simple_value!(WasmI32);
 ///
 /// # Example
 /// ```starlark
-/// def get_large_value(ctx_mem: tuple[TaskContext, wasm.Memory]) -> wasm.i64:
+/// def get_large_value(ctx: None, memory: wasm.Memory | None) -> wasm.i64:
 ///     return 9223372036854775807
 /// ```
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -48,7 +48,7 @@ starlark_simple_value!(WasmI64);
 ///
 /// # Example
 /// ```starlark
-/// def get_float(ctx_mem: tuple[TaskContext, wasm.Memory]) -> wasm.f32:
+/// def get_float(ctx: None, memory: wasm.Memory | None) -> wasm.f32:
 ///     return 3.14
 /// ```
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
@@ -66,7 +66,7 @@ starlark_simple_value!(WasmF32);
 ///
 /// # Example
 /// ```starlark
-/// def get_double(ctx_mem: tuple[TaskContext, wasm.Memory]) -> wasm.f64:
+/// def get_double(ctx: None, memory: wasm.Memory | None) -> wasm.f64:
 ///     return 3.14159265358979
 /// ```
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]

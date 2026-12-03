@@ -1,15 +1,21 @@
 """Tests for `lib/git_diff.axl`.
 
-Each case runs against a scratch repo whose local config rewrites porcelain
-`git diff` output (`OUTPUT_REWRITING_DIFF_CONFIG`), from a subdirectory, and
-checks the output shapes callers rely on: a plain unified patch with `a/` /
-`b/` headers and no ANSI, and git-root-relative `--name-only` paths.
+Each case runs against a scratch repo whose local config rewrites
+porcelain `git diff` output (`OUTPUT_REWRITING_DIFF_CONFIG`), from a
+subdirectory, and checks the output shapes callers rely on: a plain
+unified patch with `a/` / `b/` headers, three lines of context and no
+ANSI, a summary format with no patch, and git-root-relative `--name-only`
+paths, which `git_diff_names` gives unquoted, and patch headers that
+`patch_header_path` reads as the same names. Pathspecs match literally
+whatever the environment's pathspec settings, and a git that predates
+`--indent-heuristic` still diffs. A pure case covers `patch_header_path`
+on hand-written input.
 
 Run with:
   aspect dev test-git-diff
 """
 
-load("./git_diff.axl", "run_git_diff")
+load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff")
 load("./git_scratch.axl", "git_run", "write_output_rewriting_diff_config")
 
 def _scratch_repo(ctx):
@@ -36,11 +42,18 @@ def _diff_ok(ctx, cwd, *args):
 def _test_patch(ctx):
     repo = _scratch_repo(ctx)
     out = _diff_ok(ctx, repo + "/sub", "HEAD")
-    for want in ["--- a/sub/f.txt\n", "+++ b/sub/f.txt\n", "\n+b\n", "--- a/top.txt\n", "+++ b/top.txt\n", "\n+y\n"]:
+    for want in ["--- a/sub/f.txt\n", "+++ b/sub/f.txt\n", "\n a\n+b\n", "--- a/top.txt\n", "+++ b/top.txt\n", "\n+y\n"]:
         if want not in out:
             fail("patch — missing %r in:\n%s" % (want, out))
     if "\x1b" in out:
         fail("patch — contains ANSI escapes:\n%r" % out)
+    ctx.std.fs.remove_dir_all(repo)
+
+def _test_numstat_has_no_patch(ctx):
+    repo = _scratch_repo(ctx)
+    out = _diff_ok(ctx, repo, "--numstat", "HEAD")
+    if out != "1\t0\tsub/f.txt\n1\t0\ttop.txt\n":
+        fail("numstat - got %r, want only the two numstat lines" % out)
     ctx.std.fs.remove_dir_all(repo)
 
 def _test_name_only(ctx):
@@ -51,16 +64,143 @@ def _test_name_only(ctx):
         fail("name-only — got %r, want git-root-relative [sub/f.txt, top.txt]" % got)
     ctx.std.fs.remove_dir_all(repo)
 
+def _test_names_verbatim(ctx):
+    """Paths `--name-only` would C-quote come back as they are on disk, so
+    they match paths from other git listings."""
+    repo = _scratch_repo(ctx)
+    names = ["caf\u00e9.txt", "q\"uote.txt", "back\\slash.txt"]
+    for name in names:
+        ctx.std.fs.write(repo + "/sub/" + name, "a\n")
+    git_run(ctx, repo, ["add", "."])
+    git_run(ctx, repo, ["commit", "-q", "-m", "names"])
+    for name in names:
+        ctx.std.fs.write(repo + "/sub/" + name, "b\n")
+    got = sorted(git_diff_names(ctx, repo + "/sub", "HEAD") or [])
+    want = sorted(["sub/" + n for n in names])
+    if got != want:
+        fail("names: got %r, want %r" % (got, want))
+    if git_diff_names(ctx, repo, "not-a-revision") != None:
+        fail("names: a failing `git diff` should give None")
+    ctx.std.fs.remove_dir_all(repo)
+
+def _test_pathspecs_are_literal(ctx):
+    """A pathspec holding glob characters matches only the path it names,
+    not the edited `f.txt` its glob matches, under a `GIT_ICASE_PATHSPECS`
+    that git refuses with literal pathspecs."""
+    repo = _scratch_repo(ctx)
+    ctx.std.fs.write(repo + "/sub/[f].txt", "a\n")
+    git_run(ctx, repo, ["add", "."])
+    git_run(ctx, repo, ["commit", "-q", "-m", "glob"])
+    ctx.std.fs.write(repo + "/sub/[f].txt", "b\n")
+    ctx.std.fs.write(repo + "/sub/f.txt", "b\n")
+    prior = ctx.std.env.var("GIT_ICASE_PATHSPECS")
+    ctx.std.env.set_var("GIT_ICASE_PATHSPECS", "1")
+    out = _diff_ok(ctx, repo + "/sub", "--name-only", "HEAD", "--", "[f].txt")
+    if prior == None:
+        ctx.std.env.remove_var("GIT_ICASE_PATHSPECS")
+    else:
+        ctx.std.env.set_var("GIT_ICASE_PATHSPECS", prior)
+    if out != "sub/[f].txt\n":
+        fail("literal pathspec: got %r, want only sub/[f].txt" % out)
+    ctx.std.fs.remove_dir_all(repo)
+
+def _test_git_before_2_11(ctx):
+    """A `git` first on `PATH` that refuses the options git 2.11 added, as
+    an older git does, still diffs: the indent heuristic is set by config,
+    which an older git ignores."""
+    real = ctx.std.process.which("git")
+    shim = ctx.std.fs.mkdtemp(prefix = "axl-git-diff-shim-")
+    ctx.std.fs.write(shim + "/git", """#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    --indent-heuristic|--no-indent-heuristic) echo "error: unknown option" >&2; exit 129 ;;
+  esac
+done
+exec "%s" "$@"
+""" % real)
+    ctx.std.fs.set_permissions(shim + "/git", 0o755)
+    repo = _scratch_repo(ctx)
+    prior = ctx.std.env.var("PATH")
+    ctx.std.env.set_var("PATH", shim + ":" + prior)
+    out = run_git_diff(ctx, repo, "--name-only", "HEAD")
+    ctx.std.env.set_var("PATH", prior)
+    if not out.status.success or out.stdout != "sub/f.txt\ntop.txt\n":
+        fail("git before 2.11: got %r (%s)" % (out.stdout, out.stderr.strip()))
+    ctx.std.fs.remove_dir_all(repo)
+    ctx.std.fs.remove_dir_all(shim)
+
 def _test_failure_is_reported(ctx):
     repo = _scratch_repo(ctx)
     if run_git_diff(ctx, repo, "not-a-revision").status.success:
         fail("failure — `git diff not-a-revision` should exit non-zero")
     ctx.std.fs.remove_dir_all(repo)
 
+def _test_header_paths_match_names(ctx):
+    """Each `+++` header of a patch, through `patch_header_path`, gives the
+    name `git_diff_names` lists, under the default `core.quotePath`. Names
+    that aren't UTF-8 can't be spelled in AXL, so a patch `git apply --cached`
+    reads adds them, one ending in a cut-short sequence and one lone byte.
+    The added files share no content with the edited ones, so a host's
+    `diff.renames=copies` finds no copy, whose diff would have no headers."""
+    repo = _scratch_repo(ctx)
+    git_run(ctx, repo, ["config", "core.quotePath", "true"])
+    names = ["sub/caf\u00e9.txt", "sub/q\"uote.txt", "sub/back\\slash.txt", "sub/tab\there.txt", "sub/sp ace.txt", "sub/\U0001f600.txt", "sub/ctl" + chr(1) + chr(127) + ".txt"]
+    for name in names:
+        ctx.std.fs.write(repo + "/" + name, "new\n")
+    git_run(ctx, repo, ["add", "."])
+    patch = ""
+    for quoted in [r'"sub/cut\342\202.txt"', r'"sub/lone\351.txt"']:
+        a, b = '"a/' + quoted[1:], '"b/' + quoted[1:]
+        patch += "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1 @@\n+new\n" % (a, b, b)
+    ctx.std.fs.write(repo + "/new.patch", patch)
+    git_run(ctx, repo, ["apply", "--cached", "new.patch"])
+    ctx.std.fs.remove_file(repo + "/new.patch")
+    git_run(ctx, repo, ["commit", "-q", "-m", "names"])
+    git_run(ctx, repo, ["commit", "-q", "--allow-empty", "-m", "empty"])
+    out = _diff_ok(ctx, repo, "--unified=0", "HEAD~2", "HEAD")
+    got = sorted([patch_header_path(line.removeprefix("+++ ")).removeprefix("b/") for line in out.split("\n") if line.startswith("+++ ")])
+    listed = sorted(git_diff_names(ctx, repo, "HEAD~2", "HEAD") or [])
+    want = sorted(names + ["sub/f.txt", "top.txt", "sub/cut\ufffd.txt", "sub/lone\ufffd.txt"])
+    if listed != want:
+        fail("header paths: git_diff_names gave %r, want %r" % (listed, want))
+    if got != want:
+        fail("header paths: got %r, want %r" % (got, want))
+    ctx.std.fs.remove_dir_all(repo)
+
+def _test_patch_header_path(_ctx):
+    """Header fields as `run_git_diff` has git write them, against the path
+    on disk. A raw string drops the backslash of a `\\"`, so fields holding
+    one are spelled with escapes."""
+    cases = [
+        ("b/plain.txt", "b/plain.txt"),
+        ("/dev/null", "/dev/null"),
+        ("b/sp ace.txt\t", "b/sp ace.txt"),
+        ("b/end space \t", "b/end space "),
+        ("b/caf\u00e9 \U0001f600.bzl\t", "b/caf\u00e9 \U0001f600.bzl"),
+        ('"b/caf\u00e9 \\"q\\".bzl"' + "\t", 'b/caf\u00e9 "q".bzl'),
+        ('"b/q\\"uote.bzl"', 'b/q"uote.bzl'),
+        (r'"b/back\\slash.bzl"', r"b/back\slash.bzl"),
+        (r'"b/lit\\303\\251"', r"b/lit\303\251"),
+        (r'"b/end\\"', "b/end\\"),
+        (r'"b/\a\b\t\n\v\f\r"', "b/" + "".join([chr(c) for c in [7, 8, 9, 10, 11, 12, 13]])),
+        (r'"b/tab\t+x y"' + "\t", "b/tab\t+x y"),
+        (r'"b/ctl\001x\033\177"', "b/ctl" + chr(1) + "x" + chr(27) + chr(127)),
+    ]
+    for field, want in cases:
+        got = patch_header_path(field)
+        if got != want:
+            fail("patch_header_path(%r): got %r, want %r" % (field, got, want))
+
 _TESTS = [
     _test_patch,
+    _test_numstat_has_no_patch,
     _test_name_only,
+    _test_names_verbatim,
+    _test_pathspecs_are_literal,
+    _test_git_before_2_11,
     _test_failure_is_reported,
+    _test_header_paths_match_names,
+    _test_patch_header_path,
 ]
 
 def _test_impl(ctx):

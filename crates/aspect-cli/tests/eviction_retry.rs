@@ -84,11 +84,7 @@ fn invocations(root: &Path, verb: &str) -> Vec<String> {
 
 /// The `bazel/<n>` folders of the one task invocation in the history.
 fn bazel_folders(history: &Path) -> Vec<PathBuf> {
-    let invocations: Vec<PathBuf> = std::fs::read_dir(history)
-        .expect("the history")
-        .map(|e| e.expect("entry").path())
-        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
-        .collect();
+    let invocations = common::history_entries(history);
     assert_eq!(invocations.len(), 1, "one task invocation: {invocations:?}");
     let mut folders: Vec<PathBuf> = std::fs::read_dir(invocations[0].join("bazel"))
         .expect("its bazel folder")
@@ -120,6 +116,13 @@ fn an_eviction_is_retried_as_an_invocation_of_its_own() {
         "{stderr}"
     );
     assert!(stderr.contains("build_end=0"), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("INFO: Full logs and results: aspect history show ")
+            .count(),
+        1,
+        "where the whole run is kept, once for both attempts:\n{stderr}"
+    );
     assert_eq!(
         bazel_folders(&dir.path().join("history")).len(),
         2,

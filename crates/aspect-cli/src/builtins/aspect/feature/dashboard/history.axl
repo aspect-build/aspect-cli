@@ -1,0 +1,1332 @@
+"""The Dashboard's History screen (`h`, and `aspect history browse`): the
+runs the task history keeps (`new_browser`, `history_records`), laid out in
+columns (`table_rows`), and a past one read back from the history
+(`past_run`) and shown in the live run's place (`show_past`), as the
+dashboard showed it: its builds replayed from the events the history kept,
+its failures' logs the history's own copies inside its entry
+(`use_kept_logs`, `_within`), the Console its output as shown, under a
+header of its own (`past_header`). dashboard/render.axl draws the screen
+(`render_history`); dashboard/keys.axl reads its keys.
+
+While a past run is shown, the live one waits aside (`live`), and every
+hook changes it there (`on_live`, dashboard/state.axl). While browsing,
+Ctrl+C is a key (`set_interrupts`): a first says what a second does
+(`ctrl_c_note`).
+"""
+
+load("@aspect//feature/dashboard/actions.axl", "dashboard_actions")
+load("@aspect//feature/dashboard/log.axl", "dashboard_log")
+load("@aspect//feature/dashboard/state.axl", "dashboard_state")
+load("@std//time.axl", "monotonic", "now_ms")
+load("../../private/lib/failure_records.axl", "failure_records")
+load("../../private/lib/history_query.axl", "history_query")
+load("../../private/lib/history_records.axl", "build_number", "civil", "command_parts", "dropped_line", "local_parts", "show_lines", "unlinked_under")
+load("../../private/lib/results_pages.axl", "results_pages")
+load("../../private/lib/term_text.axl", "term_text")
+load("../../private/lib/text.axl", "printable")
+
+_c = term_text.c
+_fit = term_text.fit
+_middle = term_text.middle
+_tail = term_text.tail
+_RESET = term_text.RESET
+_text_width = term_text.text_width
+_thousands = term_text.thousands
+_bazel_line = failure_records.bazel_line
+_progress_counts = failure_records.progress_counts
+_SPINNER = dashboard_actions.SPINNER
+_add_lines = dashboard_log.add_lines
+_MAX_LOG = dashboard_log.MAX_LOG
+_new_search = dashboard_log.new_search
+_NOTE_MS = dashboard_log.NOTE_MS
+_refold = dashboard_log.refold
+_say_note = dashboard_log.say_note
+_end_build = dashboard_state.end_build
+_live_of = dashboard_state.live_of
+_new_build = dashboard_state.new_build
+_new_run = dashboard_state.new_run
+_new_state = dashboard_state.new_state
+_on_run = dashboard_state.on_run
+_run_of = dashboard_state.run_of
+_show_run = dashboard_state.show_run
+_take_event = dashboard_state.take_event
+_use_context = dashboard_state.use_context
+_duration = history_query.duration
+_outcome = history_query.outcome
+_stamp_ms = history_query.stamp_ms
+
+# How many runs the screen lists, and the filters `f` cycles through.
+_LIMIT = 500
+
+_FILTERS = ["builds", "failed builds", "all runs"]
+
+# How long a first Ctrl+C while browsing waits for a second.
+_CTRL_C_MS = 2000
+
+def new_browser(history, exclude: str = "", standalone: bool = False, workspace: str = "", default: dict | None = None) -> dict:
+    """What the History screen keeps: `history` (`ctx.std.history`), the
+    run it leaves out (`exclude`, the live task's ID, listed first as the
+    live build), whether it is the whole screen (`standalone`, no live run
+    to go back to), the workspace it was opened in (`workspace`, its root,
+    "" outside one), whose runs it lists first, and the `list` arguments of
+    its first filter (`default`, `history_settings.default_filter`'s: the
+    runs that started Bazel unless `config.axl` names tasks); each filter's
+    name on the screen (`labels`: `builds`, `failed builds`, `all runs`, or
+    the tasks' names, `failed` and `all runs`)."""
+    default = default or {"builds": True}
+    tasks = default.get("tasks")
+    labels = {
+        "builds": ", ".join(tasks) if tasks else "builds",
+        "failed builds": "failed" if tasks else "failed builds",
+        "all runs": "all runs",
+    }
+    return {
+        "history": history,
+        "exclude": exclude,
+        "standalone": standalone,
+        "workspace": workspace,
+        "default": default,
+        "labels": labels,
+        "here": workspace != "",
+        "filter": _FILTERS[0],
+        "records": None,
+        "selected": 0,
+        "chosen": None,
+        "top": 0,
+        "reading": "",
+        "census": None,
+        "folders": {},
+        "rows": {},
+        "scope_runs": 0,
+        "unseen": [],
+        "live_record": None,
+        "now_ms": 0,
+    }
+
+def standalone_state(ctx, screen, default: dict | None = None) -> dict:
+    """The state of `aspect history browse` on `screen`, from its task's
+    `ctx`: a run of its own that never builds, the task's context taken
+    (`use_context`), the screen's own clock for its notes, and a History
+    screen of its own, the whole screen (`standalone`), opened in the
+    workspace the task runs in, its first filter `default` (as
+    `new_browser` takes it)."""
+    state = _new_state(task = "history browse", screen = screen, mouse = True, excerpt = ctx.std.excerpt, clock = lambda: int(monotonic() * 1000))
+    _use_context(state, ctx)
+    state["browser"] = new_browser(ctx.std.history, exclude = ctx.task.id, standalone = True, workspace = workspace_of(ctx.std), default = default)
+    return state
+
+def history_records(state: dict) -> list:
+    """The runs the History screen lists, by its filter and workspace, read
+    once each time it opens or they change, the chosen one kept chosen when
+    it is still listed, though newer runs came above it. The history is read
+    whole once (`census()`), and the counts and the filters answer from
+    that read; read with them, the time now and the live run's own record,
+    which has a row of its own, and the workspaces by folder of the runs
+    listed alone (`history_query.workspaces`), for the rows' names. Outside a workspace,
+    and with `w` widening it, every workspace's runs are listed
+    (`history.ALL`); the counts are always every workspace's. An empty list
+    reads how many runs its scope keeps and the default tasks no run is a
+    run of anywhere, for what it says (`empty_text`)."""
+    b = state["browser"]
+    history = b["history"]
+    if b["records"] == None:
+        b["now_ms"] = now_ms()
+        b["census"] = history.census(workspace = history.ALL)
+        if not b["standalone"] and b["exclude"]:
+            live = b["history"].get(b["exclude"])
+
+            # Only a record that reads, not a newer or damaged one's folder.
+            b["live_record"] = live if live and not live.get("newer") and not live.get("unreadable") else None
+        kwargs = history_query.query(
+            history,
+            b["default"],
+            workspace = b["workspace"] if b["here"] and b["workspace"] else history_query.ALL,
+            all_tasks = b["filter"] == "all runs",
+            outcome = "failed" if b["filter"] == "failed builds" else "all",
+            limit = _LIMIT + 1,
+        )
+        listed = history.list(**kwargs)
+        b["records"] = [r for r in listed if r.get("task", {}).get("id") != b["exclude"]][:_LIMIT]
+        shown = b["records"] + ([b["live_record"]] if b.get("live_record") != None else [])
+        b["folders"] = history_query.by_folder(history_query.workspaces(history, read = state.get("read"), dirs = history_query.folders_of(shown)))
+        b["rows"] = {}
+        if not b["records"]:
+            b["scope_runs"] = history.census(workspace = kwargs["workspace"]).get("runs", 0)
+            b["unseen"] = history_query.unseen_tasks(history, b["default"], history_query.ALL) if b["filter"] == "builds" else []
+        ids = [row_id(r) for r in history_rows(state)]
+        b["selected"] = ids.index(b["chosen"]) if b["chosen"] in ids else min(b["selected"], max(0, len(ids) - 1))
+    rows = history_rows(state)
+    b["chosen"] = row_id(rows[b["selected"]]) if rows else None
+    return b["records"]
+
+def history_rows(state: dict) -> list:
+    """The History screen's rows: the live build first (None) when there is
+    one to go back to, then the runs listed."""
+    b = state["browser"]
+    return ([None] if not b["standalone"] else []) + (b["records"] or [])
+
+def row_id(row: dict | None) -> str:
+    """A row's ID: `live` for the live build's, else its run's task ID."""
+    return "live" if row == None else row.get("task", {}).get("id", "")
+
+def _set_filter(state: dict, shown: str) -> None:
+    b = state["browser"]
+    b["filter"] = shown
+    b["records"] = None
+    b["selected"] = 0
+    b["chosen"] = None
+
+def cycle_filter(state: dict) -> None:
+    """`f`: the next filter (builds, failed builds, all runs), from the top."""
+    shown = state["browser"]["filter"]
+    _set_filter(state, _FILTERS[(_FILTERS.index(shown) + 1) % len(_FILTERS)])
+
+def toggle_failed(state: dict) -> None:
+    """`e`: failed builds only, as the Dashboard's `e` shows errors, and
+    back to builds."""
+    _set_filter(state, "builds" if state["browser"]["filter"] == "failed builds" else "failed builds")
+
+def toggle_workspace(state: dict) -> bool:
+    """`w`: this workspace's runs, or every workspace's; whether there is a
+    workspace to toggle (none outside one)."""
+    b = state["browser"]
+    if not b["workspace"]:
+        return False
+    b["here"] = not b["here"]
+    b["records"] = None
+    return True
+
+def filter_note(state: dict) -> str:
+    """What `f` says it did, and what it shows next: `failed builds · f: all
+    runs`, the note pattern of the History screen's keys."""
+    b = state["browser"]
+    shown = b["filter"]
+    return "%s · f: %s" % (b["labels"][shown], b["labels"][_FILTERS[(_FILTERS.index(shown) + 1) % len(_FILTERS)]])
+
+def failed_note(state: dict) -> str:
+    """What `e` says it did, and how to go back."""
+    labels = state["browser"]["labels"]
+    if state["browser"]["filter"] == "failed builds":
+        return "%s · e: %s" % (labels["failed builds"], labels["builds"])
+    return "%s · e: %s only" % (labels["builds"], labels["failed builds"])
+
+def workspace_note(state: dict) -> str:
+    """What `w` says it did, and how to go back."""
+    return "this workspace · w: every workspace" if state["browser"]["here"] else "every workspace · w: this one"
+
+def open_history(state: dict, back: bool = False) -> None:
+    """Show the History screen, the history read anew and the first row
+    chosen; `back` from a past run, the run it showed still chosen and the
+    list from the same read. While the live build runs, Ctrl+C is a key
+    here (`set_interrupts`), so it never cancels the build unseen."""
+    if state.get("browser") == None:
+        return
+    state["browser"]["records"] = None
+    if not back:
+        state["browser"]["census"] = None
+        state["browser"]["chosen"] = None
+        state["browser"]["selected"] = 0
+    state["mode"] = "history"
+    state["help"] = False
+    state["select"] = None
+    set_interrupts(state)
+
+def history_open(state: dict) -> bool:
+    """Whether the History screen is shown."""
+    return state.get("mode") == "history"
+
+def browsing(state: dict) -> bool:
+    """Whether the History screen or a past run is shown."""
+    return history_open(state) or state.get("past") != None
+
+def set_interrupts(state: dict) -> None:
+    """Ctrl+C a key while browsing, a signal again on the live screen of a
+    build still running (not on the finished screen, `holding`, which reads
+    it as a key itself)."""
+    screen = state.get("screen")
+    if screen != None and not state.get("holding") and not state["browser"]["standalone"]:
+        screen.interrupts(not browsing(state))
+
+def ctrl_c_note(state: dict) -> str:
+    """While a first Ctrl+C on a browsing screen waits for a second, what
+    the keys row says (`warned` draws it); else ""."""
+    at = state.get("ctrl_c_ms")
+    if at == None or int(monotonic() * 1000) - at > _CTRL_C_MS:
+        return ""
+    if _live_of(state)["cancelling"]:
+        return "cancelling the live build · Ctrl+C again forces it"
+    return "Ctrl+C again cancels the live build · Esc back to it"
+
+def warned(row: str, again: str = "Ctrl+C again") -> str:
+    """A keys row saying what a second press does, in the warning colour,
+    the press (`again`) bold."""
+    bold = _c("strong") + again + _RESET + _c("warning")
+    return _c("warning") + row.replace(again, bold) + _RESET
+
+def keys_labels(state: dict) -> list:
+    """The History screen's keys row's labels in reading order, each with
+    how likely it is wanted (`(label, rank)`, 0 the most), for the row to
+    drop the least likely first (`fit_ranked`); with no runs at all, only
+    how to leave. The box title says what is shown, so `f` and `w` say only
+    what they do."""
+    b = state["browser"]
+    leave = ("q quit", 1) if b["standalone"] else ("Esc live", 1)
+    if not b["records"] and not (b["census"] or {}).get("runs"):
+        return [leave]
+    parts = [("↑↓ choose", 4), ("Enter open", 0), ("f show", 2)]
+    if b["workspace"]:
+        parts.append(("w where", 3))
+    return parts + [leave]
+
+def page_rows(rows: int) -> int:
+    """How many runs the History screen lists at once, `rows` tall."""
+    return max(1, rows - 4)
+
+def header_text(state: dict, cols: int = 1 << 30) -> str:
+    """The History screen's header, `cols` wide at most: how many runs the
+    history keeps, and, with a live run to go back to, how it is doing
+    (`live_words`), the count the first to go where both do not fit."""
+    b = state["browser"]
+    runs = (b["census"] or {}).get("runs", len(b["records"] or []))
+    kept = " · %s run%s kept" % (_thousands(runs), "" if runs == 1 else "s")
+    live = "" if b["standalone"] else " · " + live_words(state)
+    if live and _text_width(" aspect history" + kept + live) > cols:
+        kept = ""
+    return " aspect history" + kept + live
+
+def box_title(state: dict, width: int = 1 << 30) -> str:
+    """The list's box title in `width` cells: what it shows, where, and how
+    many (`(500 newest)` at the limit, `(23 + live)` with the live build's
+    row); `Runs · ` the first to go where it does not fit."""
+    b = state["browser"]
+    n = len(b["records"] or [])
+    where = (" · this workspace" if b["here"] else " · every workspace") if b["workspace"] else ""
+    count = ("%s newest" % _thousands(n)) if n >= _LIMIT else _thousands(n)
+    if not b["standalone"]:
+        count += " + live"
+    title = "%s%s (%s)" % (b["labels"][b["filter"]], where, count)
+    if b["reading"]:
+        title += " · reading " + b["reading"] + "…"
+    return title if _text_width("Runs · " + title) > width else "Runs · " + title
+
+# How the screen says to list the runs its default filter hid, `%s` how
+# many: `f` twice cycles past failed ones to all runs.
+_KEY_HINT = "f twice shows all %s"
+
+def empty_text(state: dict) -> str:
+    """What the list says with no run to show, as `history_query.empty`
+    says it, its hint the screen's keys (`_KEY_HINT`): its filter's runs
+    none here, how many all runs would list, and a default task no run
+    anywhere is a run of; under the live build's row, no earlier one."""
+    b = state["browser"]
+    every = not (b["here"] and b["workspace"])
+    said = history_query.empty(
+        b["default"],
+        b["scope_runs"],
+        "any workspace" if every else "this workspace",
+        all_tasks = b["filter"] == "all runs",
+        asked = b["filter"] == "failed builds",
+        asked_what = "failed %s",
+        unseen = b["unseen"],
+        hint = _KEY_HINT,
+        every = every,
+    )["text"]
+    return said if b["standalone"] else said.replace("No ", "No earlier ", 1)
+
+def damaged_text(state: dict, width: int = 1 << 30) -> str:
+    """What of the history the list leaves out, and why, for under it, in
+    `width` cells at most: records a newer CLI wrote, folders without a
+    record (a run starting, or one stopped before it wrote one) and
+    records that do not read; each part whole, all in a shorter form where
+    they do not fit (`3 from a newer aspect`), the last of those left out
+    until the rest do; "" for none."""
+    census = state["browser"]["census"] or {}
+    parts = []
+    n = census.get("newer", 0)
+    if n:
+        parts.append(("%s run%s from a newer aspect, not listed (upgrade to read %s)" % (_thousands(n), "" if n == 1 else "s", "it" if n == 1 else "them"), "%s from a newer aspect" % _thousands(n)))
+    n = census.get("without_record", 0)
+    if n:
+        parts.append(("%s folder%s without a record (a run starting, or stopped before writing one)" % (_thousands(n), "" if n == 1 else "s"), "%s without a record" % _thousands(n)))
+    n = census.get("unreadable", 0)
+    if n:
+        parts.append(("%s record%s unreadable" % (_thousands(n), "" if n == 1 else "s"), "%s unreadable" % _thousands(n)))
+    whole = " · ".join([long for long, _ in parts])
+    if _text_width(whole) <= width:
+        return whole
+    short = [brief for _, brief in parts]
+    for _ in range(len(parts)):
+        if _text_width(" · ".join(short)) <= width:
+            break
+        short.pop()
+    return " · ".join(short)
+
+def _live_status(state: dict) -> tuple:
+    """The live run's state, `(text, role)`, the one form for its row's
+    status and the headers: `⠹ 4/14` while it builds (`⠹ running` before
+    Bazel counts), `■ cancelling`, and once it ended `✓ passed` or `✗ exit
+    1`."""
+    live = _live_of(state)
+    if live["cancelling"] and not live["ended"]:
+        return ("■ cancelling", "warning")
+    if live["ended"]:
+        if live.get("verdict", True):
+            return ("✓ passed", "success")
+        code = live.get("exit_code")
+        return ("✗ exit %d" % code if code != None else "✗ failed", "error")
+    line = _bazel_line(live["progress"][0]) if live.get("progress") else ""
+    counts = _progress_counts(line) if line else None
+    spin = _SPINNER[state["frames"] % len(_SPINNER)]
+    return (spin + " " + ("%s/%s" % (_thousands(counts[0]), _thousands(counts[1])) if counts else "running"), "accent")
+
+def _live_most(state: dict) -> str:
+    """The widest the live run's status comes to while it builds as far as
+    Bazel has counted (`⠹ 14/14` for `⠹ 4/14`), for its column's width;
+    else its status."""
+    status = _live_status(state)[0]
+    live = _live_of(state)
+    line = _bazel_line(live["progress"][0]) if live.get("progress") and not live["ended"] and not live["cancelling"] else ""
+    counts = _progress_counts(line) if line else None
+    if not counts:
+        return status
+    total = _thousands(counts[1])
+    return status.partition(" ")[0] + " %s/%s" % (total, total)
+
+def live_words(state: dict) -> str:
+    """The live run in a header: `live ⠹ 4/14`, `live ✗ exit 1`, `live ✓
+    passed` (`_live_status`)."""
+    return "live " + _live_status(state)[0]
+
+def history_bar() -> str:
+    """The status bar's style over the history: the theme's `status_bar`,
+    in its `accent` colour, so a past run never passes for the live one,
+    though a theme restyles either."""
+    return _c("status_bar") + _c("accent")
+
+_WEEKDAYS = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+def ago(ms: int | None, now: int, short: bool = False) -> str:
+    """When a run started, `ms` (ms since 1970, a row's `started_ms`), as
+    the local clock tells it from
+    `now` (ms since 1970): `just now`, `8m ago`, `16:36` earlier today,
+    `Fri 16:36` the six days before, `Nov 3 16:36` this year, else
+    `2025-11-03`, never more than `_WHEN_MOST`; `short`, as few cells as
+    say it, never more than `_SHORT_WHEN_MOST` (`now`, `8m`, `3h`, `2d` to
+    `99d`, then months to `23mo`, then years: `2y`). A start not known (a
+    stamp that did not read) is `?`; a start after `now` (a clock set back)
+    reads `now` short."""
+    if ms == None:
+        return "?"
+    since = now - ms
+    if short and since < 0:
+        return "now"
+    if short:
+        days = since // 86400000
+        if days >= 730:
+            return "%dy" % (days // 365)
+        if days >= 100:
+            return "%dmo" % (days * 12 // 365)
+        for unit, word in ((86400000, "d"), (3600000, "h"), (60000, "m")):
+            if since >= unit:
+                return "%d%s" % (since // unit, word)
+        return "now"
+    if since >= 0 and since < 60000:
+        return "just now"
+    if since >= 0 and since < 3600000:
+        return "%dm ago" % (since // 60000)
+    day, clock, _, _ = local_parts(ms)
+    today = local_parts(now)[0]
+    if day == today:
+        return clock
+    if today - 7 < day and day < today:
+        return _WEEKDAYS[day % 7] + " " + clock
+    y, m, d = civil(day)
+    if y == civil(today)[0]:
+        return "%s %d %s" % (_MONTHS[m - 1], d, clock)
+    return "%d-%s%d-%s%d" % (y, "0" if m < 10 else "", m, "0" if d < 10 else "", d)
+
+def _span_ms(started, ended) -> int | None:
+    """The milliseconds from one record timestamp to another, or None
+    without both."""
+    a = _stamp_ms(started or "")
+    b = _stamp_ms(ended or "")
+    return b - a if a != None and b != None and b >= a else None
+
+def _status_text(row: dict) -> tuple:
+    """A run's status column and its role, from its row
+    (`history_query.row`): its `outcome_text` after a glyph, `✔ ok`,
+    `✗ exit 1`, `✗ error`, `■ cancelled`, `◌ running`."""
+    ended = row["outcome"]
+    if ended == "ok":
+        return "✔ " + row["outcome_text"], "success"
+    if ended in ("cancelled", "abandoned"):
+        return "■ " + row["outcome_text"], "warning"
+    if ended == "running":
+        return "◌ " + row["outcome_text"], "accent"
+    return "✗ " + row["outcome_text"], "error"
+
+def _shortened(label: str, level: int) -> str:
+    """`label` with each target's package shortened in the middle: at
+    `level` 1 its last folder kept (`//examples/dashboard:demo` →
+    `//…/dashboard:demo`), at 2 as few as still name it (`//…:demo`;
+    `_with_folders`); a target's name is never cut here."""
+    return _with_folders(label, 1 if level == 1 else 0)
+
+# Target names that name no one target, kept with a folder before them.
+_EVERY_TARGET = ("all", "*", "all-targets")
+
+def _target_parts(word: str):
+    """A label's word as `(head, folders, name, least)` where it names
+    targets (`//…`, `@repo//…`, `@@repo//…`): what comes before its package
+    (`//`, `@repo//`), the package's folders, the name after them (`:demo`;
+    for a recursive pattern `/...`, `/...:all`; for a package alone its
+    last folder, `/bar`, the target it names), and the fewest folders that
+    keep it meaning something (one before `/...` or a name that names no
+    one target, `:all`, `:*`); None for any other word."""
+    slashes = word.find("//")
+    if slashes < 0 or (slashes > 0 and not word.startswith("@")):
+        return None
+    head = word[:slashes + 2]
+    package, colon, name = word[slashes + 2:].partition(":")
+    folders = [f for f in package.split("/") if f]
+    if colon:
+        if folders and folders[-1] == "...":
+            return (head, folders[:-1], "/..." + colon + name, 1)
+        return (head, folders, colon + name, 1 if name in _EVERY_TARGET else 0)
+    if not folders:
+        return None
+    if folders[-1] == "...":
+        return (head, folders[:-1], "/...", 1)
+    return (head, folders[:-1], "/" + folders[-1], 0)
+
+def _with_folders(label: str, kept: int) -> str:
+    """`label` with each target's package shortened in the middle to its
+    last `kept` folders (`//services/payments/api:image` at 2 →
+    `//…/payments/api:image`; at 0, `//…:image`; `@repo//…` keeping its
+    repository), never fewer than keep it meaning something
+    (`//…/dashboard/...`, `//…/dashboard:all`, `//…/bar` for `//foo/bar`);
+    a package no longer than that, and a target's name, left whole."""
+    words = []
+    for w in label.split(" "):
+        parts = _target_parts(w)
+        if parts:
+            head, folders, name, least = parts
+            keep = max(kept, least)
+            if len(folders) > keep:
+                w = head + "…" + "".join(["/" + f for f in folders[len(folders) - keep:]]) + name
+        words.append(w)
+    return " ".join(words)
+
+def _label_forms(label: str) -> list:
+    """`label`'s forms from whole to its packages' folders as few as still
+    name each target (`_with_folders`), each once, the most kept first."""
+    most = max([len(_target_parts(w)[1]) for w in label.split(" ") if _target_parts(w)] or [0])
+    forms = []
+    for kept in range(most, -1, -1):
+        form = _with_folders(label, kept)
+        if form not in forms:
+            forms.append(form)
+    return forms
+
+def command_cell(label: str, flags: list, width: int) -> str:
+    """A run's command in `width` cells, the label (the task and its
+    targets, `command_parts`) the last to be cut: as many of its flags as
+    fit after it, a `<REDACTED>` one dropped first and the others from the
+    end, ` …` for those dropped; then its packages shortened in the
+    middle, as many folders kept as fit (`_label_forms`), never a target's
+    name while a package can still shrink, ` …` after it where that fits
+    too; then its last targets dropped whole, ` …` for them, while its
+    first is left after the task; else cut, ending in `…` straight after
+    what is left, so a cut never reads as dropped words."""
+    kept = list(flags)
+    if _text_width(" ".join([label] + kept)) <= width:
+        return " ".join([label] + kept)
+    for _ in range(len(flags)):
+        redacted = [i for i, f in enumerate(kept) if "<REDACTED>" in f]
+        kept.pop(redacted[-1] if redacted else len(kept) - 1)
+        if kept and _text_width(" ".join([label] + kept + ["…"])) <= width:
+            return " ".join([label] + kept + ["…"])
+    forms = _label_forms(label)
+    for text in forms:
+        if _text_width(text) <= width:
+            return text + " …" if flags and _text_width(text + " …") <= width else text
+    words = forms[-1].split(" ")
+    targets = [i for i, w in enumerate(words) if _target_parts(w)]
+    for n in range(len(words) - 1, targets[0] if targets else len(words), -1):
+        if _text_width(" ".join(words[:n]) + " …") <= width:
+            return " ".join(words[:n]) + " …"
+    cut = _fit(forms[-1], width).rstrip(" ")
+    return cut[:-2] + "…" if cut.endswith(" …") else cut
+
+def _cut_apart(names: list, width: int) -> dict:
+    """Each of `names` in at most `width` cells, those that differ kept
+    apart: whole where it fits, else cut from the left (its end, which
+    tells it apart, kept), else in the middle, else from the right; cut
+    from the left where none keeps them all apart."""
+    distinct = [n for i, n in enumerate(names) if n not in names[:i]]
+    cuts = [
+        lambda n: "…" + _tail(n, width - 1),
+        lambda n: _middle(n, width).rstrip(" "),
+        lambda n: _fit(n, width).rstrip(" "),
+    ]
+    for cut in cuts:
+        shown = {n: n if _text_width(n) <= width else cut(n) for n in distinct}
+        if len(set(shown.values())) == len(distinct):
+            return shown
+    return {n: n if _text_width(n) <= width else cuts[0](n) for n in distinct}
+
+# The columns' widths: "when" as wide as a row's comes to be as it ages
+# (`Nov 27 16:36`; short, `23mo`), the others at least the widest each comes
+# to hold (`4m05s`, an ID), so a column never comes and goes nor moves as
+# the clock does; with a run going (the live build, or one elsewhere), its
+# time so far up to an hour (`59m59s…`), and the live build's counts as
+# far as Bazel has counted (`⠹ 14/14` for `⠹ 4/14`, `_live_most`). The
+# workspace column at most `_WORKSPACE_CAP` (more where the row has room
+# to spare), at least `_WORKSPACE_LEAST` before it goes.
+_WHEN_MOST = 12
+
+_SHORT_WHEN_MOST = 4
+
+_TOOK_LEAST = 5
+
+_TOOK_GOING = 7
+
+_ID_WIDTH = 8
+
+_WORKSPACE_CAP = 20
+
+_WORKSPACE_LEAST = 10
+
+def _row_of(b: dict, record: dict, now: int) -> dict:
+    """`record`'s row (`history_query.row`) at `now`, read once for the list
+    read at that time (`rows`, which a read empties) rather than for every
+    frame that draws it."""
+    key = (record.get("dir", ""), now)
+    if key not in b["rows"]:
+        b["rows"][key] = history_query.row(record, now, b["folders"])
+    return b["rows"][key]
+
+def _row_cells(state: dict, row, now: int) -> dict:
+    """A list row's cells, unpadded: the live build's (`row` None) or a
+    run's: its status, its glyph alone and role, when it started (and in
+    short, `when_short`), how long it took (so far, `8.1s…`, for one still
+    going elsewhere), its workspace, its command's label and flags (each
+    safe to draw), its ID (`pruned` for one whose files a prune removed,
+    `live`), whether it is dimmed (pruned)."""
+    b = state["browser"]
+    if row == None:
+        rec = b.get("live_record")
+        r = _row_of(b, rec, now) if rec != None else None
+        live = _live_of(state)
+        status, role = _live_status(state)
+        label, flags = command_parts(r) if r != None else (live.get("task", ""), [])
+        started = r["started_ms"] if r != None else None
+        return dict(
+            status = status,
+            most = _live_most(state),
+            role = role,
+            when = ago(started, now) if started != None else "just now",
+            when_short = ago(started, now, short = True) if started != None else "now",
+            took = _duration(max(0, live["now_ms"] - live.get("task_start_ms", live["start_ms"]))),
+            label = printable(label, keep = "\t"),
+            flags = [printable(f, keep = "\t") for f in flags],
+            id = "live",
+            dim = False,
+        )
+    r = _row_of(b, row, now)
+    status, role = _status_text(r)
+    label, flags = command_parts(r)
+    return dict(
+        status = status,
+        most = status,
+        role = role,
+        when = ago(r["started_ms"], now),
+        when_short = ago(r["started_ms"], now, short = True),
+        took = r["took"],
+        label = printable(label, keep = "\t"),
+        flags = [printable(f, keep = "\t") for f in flags],
+        id = "pruned" if r["evicted"] else r["short_id"],
+        dim = r["evicted"],
+    )
+
+def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
+    """`rows` (`history_rows`' visible ones) drawn in columns `width` wide,
+    the `chosen`th in reverse video alone. Status and when always; the
+    workspace (muted) while the list is not this workspace's alone; the
+    command; the duration and the ID (muted, `live` on the live build's
+    row). A column is as wide as the widest it comes to hold
+    (`_WHEN_MOST`...), so none comes and goes nor moves as rows age. The
+    command's label is the last thing cut: a row's flags go first
+    (`command_cell`), then the ID column, then the duration, then the
+    workspace shortened to `_WORKSPACE_LEAST` (names kept apart,
+    `_cut_apart`), then status and when as short as they say it (a glyph,
+    `5m`) to keep it, then it gone, until every label fits with its last
+    folder and name whole; a longer package is shortened in its middle
+    (`command_cell`), so one long label takes no column from the others.
+    With "when" as wide as it comes to be, the plan, the room the command
+    and the workspace's name share, and a row's columns and command as
+    drawn never move with the clock. With the status and age short, a
+    row's command is its label alone (the task as typed and its builds'
+    patterns, `command_parts`), ` …` for the flags where it fits, the room
+    going to the workspace's name, then the labels whole. The command
+    column is as wide as its widest command, the ID beside it."""
+    b = state["browser"]
+    now = b["now_ms"]
+    cells = [_row_cells(state, r, now) for r in rows]
+    if not cells:
+        return []
+    recs = [r if r != None else b.get("live_record") for r in rows]
+    known = [_row_of(b, r, now) for r in recs if r != None]
+    placed = history_query.places(known, every = not (b["here"] and b["workspace"]))
+    at = 0
+    for c, rec in zip(cells, recs):
+        c["workspace"] = ""
+        if rec != None:
+            c["workspace"] = placed[at] if placed != None else ""
+            at += 1
+    widest = lambda key: max([_text_width(c[key]) for c in cells])
+    ws_full = widest("workspace") if placed != None else 0
+    going = [r for r in rows if r == None or _outcome(r) == "running"]
+    took_w = max(_TOOK_LEAST, _TOOK_GOING if going else 0, widest("took")) if widest("took") or going else 0
+
+    # Wide enough for every label with its last folder and name whole.
+    label_w = max([_text_width(_shortened(c["label"], 1)) for c in cells])
+    ws_cap = min(ws_full, _WORKSPACE_CAP)
+    plans = [
+        dict(id = True, took = True, ws = ws_cap, short = False),
+        dict(id = False, took = True, ws = ws_cap, short = False),
+        dict(id = False, took = False, ws = ws_cap, short = False),
+        dict(id = False, took = False, ws = min(ws_full, _WORKSPACE_LEAST), short = False),
+        dict(id = False, took = False, ws = min(ws_full, _WORKSPACE_LEAST), short = True),
+        dict(id = False, took = False, ws = 0, short = False),
+        dict(id = False, took = False, ws = 0, short = True),
+    ]
+
+    def others(plan):
+        # The cells beside the command, each with its separator.
+        status_w = 1 if plan["short"] else widest("most")
+        when_w = max(_SHORT_WHEN_MOST, widest("when_short")) if plan["short"] else max(_WHEN_MOST, widest("when"))
+        ws = [plan["ws"]] if plan["ws"] else []
+        return [status_w, when_w] + ([took_w] if plan["took"] and took_w else []) + ws + ([_ID_WIDTH] if plan["id"] else [])
+
+    def room(plan):
+        widths = others(plan)
+        used = 0
+        for w in widths:
+            used += w + 2
+        return width - used
+
+    # The first plan that keeps every label's last folder and name whole.
+    plan = plans[-1]
+    for p in plans:
+        if room(p) >= label_w:
+            plan = p
+            break
+
+    spare = room(plan)
+    if plan["ws"] and plan["ws"] < ws_full and spare > label_w:
+        # Room past what the labels need: the workspace's name longer,
+        # before a label's folders or flags come back.
+        plan = dict(plan, ws = min(ws_full, plan["ws"] + spare - label_w))
+        spare = room(plan)
+    status_w, when_w = others(plan)[0], others(plan)[1]
+
+    # With the status and age short, no flags: ` …` says they went, where
+    # it fits. The room they leave goes to the workspace's name, then the
+    # labels whole.
+    kept = lambda c: (["…"] if c["flags"] else []) if plan["short"] else c["flags"]
+    command_w = max(1, min(spare, max([_text_width(" ".join([c["label"]] + kept(c))) for c in cells])))
+    shown = _cut_apart([c["workspace"] for c in cells], plan["ws"]) if plan["ws"] else {}
+    out = []
+    for i, c in enumerate(cells):
+        status = c["status"].partition(" ")[0] if plan["short"] else c["status"]
+        when = c["when_short"] if plan["short"] else c["when"]
+        pieces = [(_fit(status, status_w), c["role"]), (_fit(when, when_w), "")]
+        if plan["took"] and took_w:
+            pieces.append((_fit(c["took"], took_w), ""))
+        if plan["ws"]:
+            pieces.append((_fit(shown[c["workspace"]], plan["ws"]), "muted"))
+        pieces.append((_fit(command_cell(c["label"], kept(c), command_w), command_w), ""))
+        if plan["id"]:
+            pieces.append((_fit(c["id"], _ID_WIDTH), "accent" if c["id"] == "live" else "muted"))
+        joined = "  ".join([p for p, _ in pieces])
+        plain = _fit(joined, width)
+        if i == chosen:
+            out.append(_c("active") + plain + _RESET)
+        elif c["dim"]:
+            out.append(_c("muted") + plain + _RESET)
+        elif _text_width(joined) > width:
+            out.append(plain)
+        else:
+            drawn = "  ".join([(_c(role) + p + _RESET) if role else p for p, role in pieces])
+            out.append(drawn + " " * (width - _text_width(joined)))
+    return out
+
+def workspace_of(std) -> str:
+    """A directory of the workspace the task runs in, for the screen to read
+    that workspace's runs (`std.env.bazel_root_dir()`, which `list` resolves
+    to its Aspect workspace, the history's key), or "" outside any."""
+    return std.env.bazel_root_dir() if std.env.in_bazel_workspace() else ""
+
+def _fresh_view(state: dict) -> None:
+    """The UI as a newly shown run starts: its console, following it,
+    nothing open, its folds drawn for the mouse as it is; the filter, zoom,
+    wrap, the mouse and what Ctrl+O shows kept."""
+    state.update(
+        scroll = 0,
+        view = None,
+        views = [],
+        parked = {},
+        console_under = None,
+        tab = "console",
+        tab_scroll = 0,
+        focus = "console",
+        search = _new_search(),
+        selected = 0,
+        picked = 0,
+        picked_build = None,
+        panes = None,
+        unseen = 0,
+        unseen_errors = 0,
+        help = False,
+        list = "failures",
+        select = None,
+        stepped = None,
+        actions_scroll = 0,
+        tip_selected = 0,
+    )
+    _refold(state)
+
+def _read_error(message: str, entry: str) -> str:
+    """Why a run's file did not read, as short as says it: `message` (the
+    runtime's `cannot read <path>: <why> (os error N)`) with the file named
+    within its `entry`, and neither the `cannot read` the note already says
+    nor the error's number."""
+    if entry:
+        message = message.replace(entry + "/", "")
+    message = message.removeprefix("cannot read ")
+    if message.endswith(")") and " (os error " in message:
+        message = message[:message.rindex(" (os error ")]
+    return message
+
+def show_past(state: dict, record: dict) -> None:
+    """Read `record` back and show it, the live run (when it is the one
+    shown) kept aside in `live`; the list drawn first saying what is being
+    read (`state["draw"]`, where a screen is held), as a big build takes a
+    moment. One that cannot be read (a file of it gone strange) leaves the
+    list up, saying why (a file of its entry named from there, so the
+    reason fits), and the live task going on."""
+    b = state["browser"]
+    id = record.get("task", {}).get("id", "")[:8]
+    if state.get("draw") != None:
+        b["reading"] = id
+        state["draw"]()
+    err, run = catch(past_run, state, record)
+    b["reading"] = ""
+    if err:
+        _say_note(state, "cannot open %s: %s" % (id, _read_error(err.message, record.get("dir", ""))), _NOTE_MS)
+        return
+    if state.get("live") == None and state.get("past") == None:
+        state["live"] = _run_of(state)
+    _show_run(state, run)
+    _fresh_view(state)
+    state["mode"] = "run"
+    set_interrupts(state)
+
+def show_live(state: dict) -> None:
+    """Show the live run again, if a past one is shown in its place."""
+    if state.get("live") != None:
+        _show_run(state, state["live"])
+        state["live"] = None
+        _fresh_view(state)
+    state["mode"] = "run"
+    state["ctrl_c_ms"] = None
+    set_interrupts(state)
+
+def ctrl_c(state: dict) -> bool:
+    """Ctrl+C while browsing: standalone, it leaves (whether it does).
+    During a live build, the first says what a second does (`ctrl_c_note`),
+    and a second within `_CTRL_C_MS` interrupts the live build as a Ctrl+C
+    on its own screen would (`screen.interrupt()`) and shows it; while it
+    is already cancelling, that second one is the repeat that forces it to
+    stop, and shows it too. Once the live task has ended (or its finished
+    screen is held), it goes back to the live screen, where Ctrl+C
+    leaves."""
+    if state["browser"]["standalone"]:
+        return True
+    live = _live_of(state)
+    if live["ended"] or state.get("holding"):
+        show_live(state)
+        return False
+    if not ctrl_c_note(state):
+        state["ctrl_c_ms"] = int(monotonic() * 1000)
+        return False
+    live["cancelling"] = True
+    show_live(state)
+    if state.get("screen") != None:
+        state["screen"].interrupt()
+    return False
+
+def _within(dir: str, rel, fs = None) -> str | None:
+    """`dir` + `/` + `rel`, a path a record names inside its entry (`dir`):
+    None for one that is not a string, or not plain names (empty, absolute,
+    a `.` or a `..` in it), or, with `fs` (`std.fs`) to look, reaches its
+    file through a symbolic link, so a record cannot show a file outside
+    its run's."""
+    if type(rel) != "string" or [name for name in rel.split("/") if name in ("", ".", "..")]:
+        return None
+    if fs != None and not unlinked_under(fs, dir, dir + "/" + rel):
+        return None
+    return dir + "/" + rel
+
+def _is_test_log(name: str) -> bool:
+    """Whether a kept file `name` is a `test.log`: as kept, or numbered
+    (`test.2.log`) where another test's took the name."""
+    if name == "test.log":
+        return True
+    middle = name.removeprefix("test.").removesuffix(".log")
+    return name.startswith("test.") and name.endswith(".log") and middle.isdigit()
+
+# The most of a build's `actions.json` read; a longer one is not used.
+_MAX_INDEX_BYTES = 8 << 20
+
+def _summary_failures(build: dict) -> list:
+    """The failures a build's record summed up, each a dict; none for a
+    summary that is not one."""
+    summary = build.get("summary")
+    failures = summary.get("failures") if type(summary) == "dict" else None
+    return [f for f in failures if type(f) == "dict"] if type(failures) == "list" else []
+
+def _kept_files(dir: str, logs, kind: str, fs = None) -> list:
+    """A summary failure's `logs` as `(name, "kept:<path>")` files inside its
+    entry `dir` (`_within`, looking with `fs`; any other left out), a test's
+    `test.log` alone, as the live record has."""
+    files = []
+    for log in (logs if type(logs) == "list" else []):
+        path = _within(dir, log, fs)
+        if path == None:
+            continue
+        name = path.rpartition("/")[2]
+        if kind != "test" or _is_test_log(name):
+            files.append((name, "kept:" + path))
+    return files
+
+def _summary_records(dir: str, build: dict, fs = None) -> list:
+    """Failure records from a build's summary in its record, for a build
+    whose event stream was cut short before them: each a past run's, its
+    logs the history's copies inside its entry `dir` (`_kept_files`,
+    looking with `fs`)."""
+    out = []
+    for f in _summary_failures(build):
+        kind = "test" if f.get("kind") == "test" else "action"
+        attempt = f.get("attempt") if type(f.get("attempt")) == "list" and len(f["attempt"]) == 3 else [1, 1, 1]
+        record = {
+            "kind": kind,
+            "label": str(f.get("label", "")),
+            "detail": str(f.get("detail", "") or ("attempt %d" % attempt[2] if kind == "test" else "Action")),
+            "files": _kept_files(dir, f.get("logs"), kind, fs),
+            "output": "",
+            "config": "",
+            "success": False,
+            "past": True,
+            "indexed": True,
+        }
+        if kind == "test":
+            record.update(run = attempt[0], shard = attempt[1], attempt = attempt[2])
+        out.append(record)
+    return out
+
+def _attempt_of(entry: dict) -> int:
+    """An `actions.json` entry's `build_attempt`, 0 for one it has not or
+    gives as anything but a whole number."""
+    n = entry.get("build_attempt", 0)
+    if type(n) == "string" and n.isdigit():
+        return int(n)
+    return n if type(n) == "int" else 0
+
+def use_kept_logs(state: dict, dir: str, build: dict, actions: list = [], folder: str = "", attempts: int | None = None, indexed: dict = {}) -> None:
+    """Point each failure of a past run's `build` at the logs the history
+    kept for it (its summary's, inside its entry `dir`, `_kept_files`),
+    matched by label and the action's mnemonic or the test attempt, in
+    order, a failure that kept none holding its place; `_within` looks with
+    the state's `fs`, where it has one. Point each action
+    that wrote output at the logs its build's `actions.json` lists
+    (`actions`, its entries; `folder`, where it is, each log inside it,
+    `_within`), those that succeeded, matched by label and mnemonic in
+    order, among the build's last attempt's entries (`build_attempt`, when
+    Bazel restarted it; the last is `attempts`, the index's
+    `build_attempts`, when it says). Mark every record as the past's
+    (`past`), and whether the history kept an index of its kind's logs
+    (`indexed`, by kind)."""
+    kept = {}
+    for f in _summary_failures(build):
+        attempt = f.get("attempt")
+        key = (f.get("kind", ""), f.get("label", ""), tuple(attempt) if type(attempt) == "list" and attempt else f.get("detail", ""))
+        kept.setdefault(key, []).append(_kept_files(dir, f.get("logs"), f.get("kind", ""), state.get("fs")))
+    for record in state["fails"]:
+        record["past"] = True
+        record["indexed"] = indexed.get(record["kind"], False)
+        what = (record["run"], record["shard"], record["attempt"]) if record["kind"] == "test" else record["detail"]
+        logs = kept.get((record["kind"], record["label"], what))
+        mine = logs.pop(0) if logs else []
+        if mine:
+            record["files"] = mine
+
+    # The index lists every attempt of a build Bazel restarted in place,
+    # and the run shows its last.
+    actions = [a for a in actions if type(a) == "dict"]
+    last = attempts if attempts != None else max([_attempt_of(a) for a in actions] or [0])
+    listed = {}
+    for a in actions:
+        # Outputs are of actions that succeeded; a failure's log is its own.
+        if a.get("success") == False or _attempt_of(a) != last:
+            continue
+        key = (str(a.get("label", "")), str(a.get("mnemonic", "") or "Action"))
+        listed.setdefault(key, []).append(a)
+    for record in state["outputs"]:
+        record["past"] = True
+        entries = listed.get((record["label"], record["detail"]))
+        a = entries.pop(0) if entries else None
+        if a:
+            files = [(name, "kept:" + _within(folder, a[name])) for name in ("stderr", "stdout") if _within(folder, a.get(name), state.get("fs")) != None]
+            if files:
+                record["files"] = files
+
+# What a past run's build whose kept event stream was cut short says.
+CUT_STREAM = "event stream ended early"
+
+def _replay_build(s: dict, record: dict, build: dict, events: str, stream) -> None:
+    """One of a past run's Bazel invocations into `s`, as the live screen
+    took it: its kept `events`, opened as `stream`
+    (`bazel.build_events.read`, `take_event`), its failures pointed at the
+    history's copies of their logs (`use_kept_logs`), Bazel's raw log the
+    history's copy beside them (`console.log`), its profile there
+    (`profile_path`) and its exit code (`bazel_exit`), then folded to a row
+    (`end_build`), timed by its record; one whose stream was cut short says
+    so on its row, and one still being written is in progress."""
+    _new_build(s, 0)
+    s["building"] = True
+    s["stream_cut"] = False
+    s["in_progress"] = False
+    s["build_command"] = build.get("command", "")
+    for event in stream:
+        _take_event(s, event)
+    folder = events.rpartition("/")[0]
+    got = s["read"](folder + "/actions.json", _MAX_INDEX_BYTES)
+    index = json.try_decode(got[0], None) if got != None and got[1] == 0 else None
+    index = index if type(index) == "dict" else {}
+    actions = index.get("actions") if type(index.get("actions")) == "list" else []
+    attempts = index.get("build_attempts") if type(index.get("build_attempts")) == "int" else None
+
+    # Which kinds the history was keeping logs of, so a failure without one
+    # does not name a flag that was already on.
+    indexed = {
+        "action": s["read"](folder + "/actions.json", 0) != None,
+        "test": s["read"](folder + "/testlogs.json", 0) != None,
+    }
+    use_kept_logs(s, record.get("dir", ""), build, actions = actions, folder = folder, attempts = attempts, indexed = indexed)
+    if not stream.complete and _outcome(record) == "running" and build.get("ended") == None:
+        # Still being written: what it has so far.
+        s["in_progress"] = True
+    elif not stream.complete:
+        # Cut short before its failures came, the record's summary of them.
+        s["stream_cut"] = True
+        if not s["fails"]:
+            s["fails"] = _summary_records(record.get("dir", ""), build, s.get("fs"))
+    code = build.get("exit_code")
+    s["build_failed"] = code not in (None, 0)
+    s["bazel_exit"] = code if type(code) == "int" else None
+    console = folder + "/console.log"
+    s["log_path"] = console if s["read"](console, 0) != None else ""
+    profile = folder + "/command.profile.gz"
+    s["profile_path"] = profile if s["read"](profile, 0) != None else ""
+
+    # As the record says it ended, for the failure summary's interrupted
+    # mark; not `cancelling`, which the keys row reads as the live run's.
+    s["cancelled"] = bool(record.get("cancelled"))
+    s["pages"] = results_pages(s["bes_base"], s["bazel_uuid"], {})
+    span = _span_ms(build.get("started"), build.get("ended"))
+    _end_build(s, span if span != None else 0)
+    if s.get("stream_cut"):
+        s["builds"][-1]["outcome"] = CUT_STREAM
+    elif s.get("in_progress"):
+        s["builds"][-1]["outcome"] = "in progress"
+        s["builds"][-1]["running"] = True
+
+def _size_text(n: int) -> str:
+    """A size in bytes as `12.3 MiB`, `40 KiB` or `512 bytes`."""
+    if n >= 1 << 20:
+        tenths = n * 10 // (1 << 20)
+        return "%d.%d MiB" % (tenths // 10, tenths % 10)
+    if n >= 1 << 10:
+        return "%d KiB" % (n // (1 << 10))
+    return "%d bytes" % n
+
+# The most of a past run's output read back: what the console keeps without
+# trimming it (`add_lines`), with the line naming the older ones.
+_REPLAY_LINES = _MAX_LOG - _MAX_LOG // 10 - 1
+
+def _dropped_line(dropped: dict, show: str, builds_kept: int | None) -> str:
+    """The line standing for a run's dropped builds (its record's
+    `dropped`), as `aspect history show` words it (`dropped_line`), for
+    `show` to list them."""
+    return "%s · %s" % (dropped_line(dropped, builds_kept), show)
+
+# The most of a `task.json` read back (`_removed_since`): a long `--watch`
+# run's record keeps its newest builds, each a few KiB at most.
+_MAX_RECORD_BYTES = 8 << 20
+
+def _removed_since(state: dict, record: dict, number: int) -> tuple:
+    """How `record`'s build numbered `number` has gone since `record` was
+    read, as its `task.json` says now, and with what: ("pruned", its
+    `evicted`) where a prune took the whole entry's files, ("dropped", the
+    record as it is now) where the task dropped it, keeping only its newest
+    builds, or ("", None) for neither."""
+    got = state["read"](record.get("dir", "") + "/task.json", _MAX_RECORD_BYTES) if record.get("dir") else None
+    now = json.try_decode(got[0], None) if got != None and got[1] == 0 else None
+    if type(now) != "dict":
+        return ("", None)
+    if now.get("evicted"):
+        return ("pruned", now["evicted"])
+    builds = now.get("bazel")
+    dropped = now.get("dropped")
+    if type(builds) != "list" or type(dropped) != "dict":
+        return ("", None)
+    listed = [build_number(b, n) for n, b in enumerate(builds) if type(b) == "dict"]
+    return ("dropped", now) if number not in listed and number <= (dropped.get("last") or 0) else ("", None)
+
+def past_run(state: dict, record: dict) -> dict:
+    """The run of a history `record` (`ctx.std.history`), read back as the
+    dashboard showed it: each Bazel invocation that kept its build events
+    (`bazel.build_events.read`) folded to a row as the live screen folds a
+    build that ended (`_replay_build`), its failures' logs the history's own
+    copies (a log it did not keep is not looked for in the output tree,
+    which may hold a later build's); and the Console the task's whole output
+    as it was shown (its `output.ansi`, through `ctx.std.history.read_output`,
+    the newest `_REPLAY_LINES`, a line first naming what older output was
+    left out; `replayed`), or, kept but unreadable (a mode-000 file, a
+    folder), why in its place, the rest of the run shown as ever. A run that
+    started no build has a line of its record first, and one whose task
+    dropped its older builds, keeping only its newest (`builds_kept`,
+    `use_context`'s), a line standing for those (`_dropped_line`), counting
+    one whose build events went between their check and their opening if
+    its record now says the task dropped it (it is still running), a line
+    saying so if it now says a prune took the run's files, and saying why
+    for any other that did not open; its folded builds count the dropped
+    ones as earlier (`builds_dropped`), one replayed and then dropped once. One whose files a prune removed, or
+    that went since the list was read, shows its record in words
+    (`show_lines`, as `aspect history show` does). Ended, its time
+    from its start to its last build's end (else its duration), its results
+    pages those it linked as well as the ones its last build named."""
+    id = record.get("task", {}).get("id", "")
+    show = "aspect history show " + id[:8]
+    gone = bool(record.get("dir")) and state["read"](record["dir"] + "/task.json", 0) == None
+
+    def kept(path):
+        return path if path and state["read"](path, 0) != None else None
+
+    builds = [(build_number(b, n), b, kept(b.get("build_events"))) for n, b in enumerate(record.get("bazel", []))]
+    builds = [(n, b, events) for n, b, events in builds if events]
+    output, unreadable = None, ""
+    if not gone and not record.get("evicted"):
+        err, output = catch(lambda: state["browser"]["history"].read_output(record, limit = _REPLAY_LINES))
+        if err:
+            unreadable = _read_error(err.message, record.get("dir", "")).removeprefix("output.ansi: ")
+
+    r = history_query.row(record, now_ms())
+
+    def read(s):
+        s["files_gone"] = gone
+        if r["evicted"]:
+            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(r["evicted_ms"], now_ms()), show), ""] + show_lines(record, builds_kept = state.get("builds_kept")), cli = True)
+            return
+        if gone:
+            _add_lines(s, ["This run's files were removed since the list was read · " + show, ""] + show_lines(record, builds_kept = state.get("builds_kept")), cli = True)
+            return
+        if not r["builds"]:
+            _add_lines(s, [" · ".join([p for p in [command_parts(r)[0], r["outcome_text"], r["took"], show] if p])], cli = True)
+
+        # Each stream opened only as it is replayed: one file open at a time.
+        dropped, unopened, pruned, replayed, now = r["dropped"], [], None, [], None
+        for n, build, events in builds:
+            err, stream = catch(lambda: bazel.build_events.read(events))
+            if not err:
+                _replay_build(s, record, build, events, stream)
+                replayed.append(n)
+                continue
+            how, what = ("pruned", pruned) if pruned else _removed_since(state, record, n)
+            if how == "dropped":
+                now = what
+                dropped = now["dropped"]
+            elif how == "pruned":
+                pruned = what
+            else:
+                why = _read_error(err.message, record.get("dir", "")).removeprefix("the build events at ")
+                unopened.append("build events of Bazel %d could not be read: %s · %s" % (n, why, show))
+        if dropped:
+            # A build replayed and then dropped is a row already.
+            listed = [build_number(b, i) for i, b in enumerate(now["bazel"]) if type(b) == "dict"] if now else []
+            again = [n for n in replayed if now and n not in listed and n <= (dropped.get("last") or 0)]
+            s["builds_dropped"] = s.get("builds_dropped", 0) + (dropped.get("builds") or 0) - len(again)
+            _add_lines(s, [_dropped_line(dropped, show, state.get("builds_kept"))], cli = True)
+        if pruned:
+            _add_lines(s, ["This run's files were removed (pruned %s) · %s" % (ago(_stamp_ms(pruned), now_ms()), show)], cli = True)
+        if unopened:
+            _add_lines(s, unopened, cli = True)
+        if unreadable:
+            _add_lines(s, ["console could not be read: %s · %s" % (unreadable, show)], cli = True)
+            return
+        if output == None:
+            _add_lines(s, ["console not kept for this run · " + show], cli = True)
+            return
+        older = []
+        if output["dropped_bytes"]:
+            older.append(_size_text(output["dropped_bytes"]) + " of older output")
+        if output["dropped"]:
+            older.append("%s older lines" % _thousands(output["dropped"]))
+        if older:
+            _add_lines(s, [" and ".join(older) + ": " + show], cli = True)
+        lines = output["lines"]
+        _add_lines(s, [l["text"] for l in lines], [l["links"] for l in lines], [l["colour"] for l in lines])
+        s["replayed"] = True
+
+    run = _on_run(state, _new_run(task = history_query.task_name(record), phase = "History"), read)
+    pages = list(run["pages"])
+    for link in record.get("links", []):
+        page = (link.get("label", ""), link.get("url", ""))
+        if page[1] and page[1] not in [url for _, url in pages]:
+            pages.append(page)
+    recorded = record.get("bazel") or [{}]
+    span = _span_ms(record.get("started"), recorded[-1].get("ended"))
+    run.update(
+        ended = True,
+        progress = [],
+        start_ms = 0,
+        task_start_ms = 0,
+        now_ms = span if span != None else (record.get("duration_ms") or 0),
+        pages = pages,
+        past = record,
+        verdict = _outcome(record) == "ok",
+    )
+    return run
+
+def past_note(state: dict) -> str:
+    """What a past run's build tabs say when it has nothing for them: one
+    whose files a prune removed or that went since the list was read, one
+    still running elsewhere, one that started no build; "" for a run with
+    builds, or no past run."""
+    rec = state.get("past")
+    if rec == None:
+        return ""
+    now = (state.get("browser") or {}).get("now_ms") or now_ms()
+    r = history_query.row(rec, now)
+    if r["evicted"]:
+        return "Files removed (pruned %s)" % ago(r["evicted_ms"], now)
+    if state.get("files_gone"):
+        return "Files removed since the list was read"
+    if _outcome(rec) == "running":
+        return "Still running (as of %s); counts and failures appear when it ends" % local_parts(now)[1]
+    if not rec.get("bazel") and not rec.get("dropped"):
+        return "This run started no build"
+    return ""
+
+def past_running(state: dict) -> str:
+    """`Still running (as of HH:MM)` for a past run still going elsewhere,
+    for the panes whose counts and profile it has not got yet; else ""."""
+    rec = state.get("past")
+    if rec == None or _outcome(rec) != "running":
+        return ""
+    now = (state.get("browser") or {}).get("now_ms") or now_ms()
+    return "Still running (as of %s)" % local_parts(now)[1]
+
+def past_header(state: dict, cols: int = 1 << 30) -> str:
+    """A past run's header, `cols` wide at most, the mode first so it never
+    passes for the live one, then the run's glyph: `History · ✗ build
+    //examples/dashboard:demo · exit 1 · 3.3s · 7m ago · proj/e2e`, where
+    it ran last (`history_query.places`), a run recorded while it ran
+    saying as of when the list was read, a cut event stream saying so. Too
+    narrow, its command's flags go first (`command_cell`), then where it
+    ran, the age, the cut stream's note and the duration, in that order,
+    before the command's label is shortened as the list shortens one; and
+    how it ended (the glyph says it too) before a target's name is cut. A
+    start that does not read has no age."""
+    rec = state["past"]
+    b = state.get("browser") or {}
+    now = b.get("now_ms") or now_ms()
+    r = history_query.row(rec, now, b.get("folders"))
+    status, _ = _status_text(r)
+    mark, _, ended = status.partition(" ")
+    kept = ["running, as of " + local_parts(now)[1] if ended == "running" else ended]
+    optional = []
+    if r["took"] and r["outcome"] != "running":
+        optional.append(("took", r["took"]))
+    if [b for b in state.get("builds", []) if b.get("outcome") == CUT_STREAM]:
+        optional.append(("cut", CUT_STREAM))
+    if r["started_ms"] != None:
+        optional.append(("age", ago(r["started_ms"], now)))
+    optional.append(("where", history_query.places([r], True)[0]))
+    label, flags = command_parts(r)
+    label = printable(label, keep = "\t")
+    flags = [printable(f, keep = "\t") for f in flags]
+
+    def text(cmd, parts):
+        return " History · %s %s · %s" % (mark, cmd, " · ".join(kept + [p for _, p in parts]))
+
+    # Where it ran first, then the age, the cut stream's note and the
+    # duration, until the label fits whole; else none of them, the label
+    # shortened, while its targets' names fit; else how it ended too.
+    order = ["where", "age", "cut", "took"]
+    for drop in range(len(order) + 1):
+        parts = [p for p in optional if p[0] not in order[:drop]]
+        room = cols - _text_width(text("", parts))
+        if room >= _text_width(label):
+            return text(command_cell(label, flags, max(1, room)), parts)
+    if room >= _text_width(_shortened(label, 2)):
+        return text(command_cell(label, flags, max(1, room)), [])
+    bare = " History · %s " % mark
+    return bare + command_cell(label, flags, max(1, cols - _text_width(bare)))
+
+dashboard_history = namespace(
+    ago = ago,
+    box_title = box_title,
+    browsing = browsing,
+    command_cell = command_cell,
+    ctrl_c = ctrl_c,
+    ctrl_c_note = ctrl_c_note,
+    CUT_STREAM = CUT_STREAM,
+    cycle_filter = cycle_filter,
+    damaged_text = damaged_text,
+    empty_text = empty_text,
+    failed_note = failed_note,
+    filter_note = filter_note,
+    header_text = header_text,
+    history_bar = history_bar,
+    history_open = history_open,
+    history_records = history_records,
+    history_rows = history_rows,
+    keys_labels = keys_labels,
+    live_words = live_words,
+    new_browser = new_browser,
+    open_history = open_history,
+    page_rows = page_rows,
+    past_header = past_header,
+    past_note = past_note,
+    past_running = past_running,
+    past_run = past_run,
+    row_id = row_id,
+    show_live = show_live,
+    show_past = show_past,
+    standalone_state = standalone_state,
+    table_rows = table_rows,
+    toggle_failed = toggle_failed,
+    toggle_workspace = toggle_workspace,
+    testonly_use_kept_logs = use_kept_logs,
+    testonly_cut_apart = _cut_apart,
+    testonly_label_forms = _label_forms,
+    testonly_within = _within,
+    warned = warned,
+    workspace_note = workspace_note,
+    workspace_of = workspace_of,
+)

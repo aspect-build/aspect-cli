@@ -13,9 +13,10 @@ load("@aspect//feature/dashboard/keys.axl", "dashboard_keys")
 load("@aspect//feature/dashboard/log.axl", "dashboard_log")
 load("@aspect//feature/dashboard/pointer.axl", "dashboard_pointer")
 load("@aspect//feature/dashboard/render.axl", "dashboard_render")
+load("@aspect//feature/dashboard/state.axl", "dashboard_state")
 load("@aspect//feature/dashboard/testing.axl", "dashboard_testing")
 load("@aspect//feature/dashboard/view.axl", "dashboard_view")
-load("@aspect//feature/dashboard.axl", "end_build", "fold_build", "frame", "new_build", "new_state", "refusal", "testonly_hold", "testonly_post")
+load("@aspect//feature/dashboard.axl", "frame", "refusal", "testonly_hold", "testonly_post")
 load("@std//theme.axl", "theme")
 load("../private/lib/agent.axl", "shell_quote")
 load("../private/lib/console_settings.axl", "console_settings")
@@ -26,6 +27,10 @@ load("../private/lib/term_text.axl", "term_text")
 load("../private/lib/test_theme.axl", "test_theme")
 
 _NO_ENV = dashboard_testing.NO_ENV
+end_build = dashboard_state.end_build
+fold_build = dashboard_state.fold_build
+new_build = dashboard_state.new_build
+new_state = dashboard_state.new_state
 _visible = dashboard_testing.visible
 _eq = dashboard_testing.eq
 _screen = dashboard_testing.screen
@@ -274,6 +279,240 @@ def _hold_burst(ctx):
         _eq("%s: every key taken, the zoom" % name, (keys, bool(st.get("zoom"))), ([], zoomed))
         _eq("%s: each wait reading" % name, all(waits) and len(waits) > 0, True)
 
+def _console_kept(ctx):
+    """Esc from a file opened by a click on a link in the Console shows the
+    Console as it was: scrolled back, on the same lines, the lines that
+    came meanwhile counted (a folded block's rows as drawn); following,
+    the newest; held on a match, the same match, centred on it again
+    only when the screen changed shape meanwhile. Another tab over it, a
+    failure's log opened with `]` and a crumb's click back keep it the
+    same way, and neither the cap trimming the oldest lines nor its folds
+    changing meanwhile moves its bottom line. When `e` changed which lines
+    it lists meanwhile, it follows the newest instead."""
+    tmp = ctx.std.fs.mkdtemp()
+    src = tmp + "/a.rs"
+    ctx.std.fs.write(src, "fn a() {}\n" * 20)
+    url = "cursor://file" + src + ":3"
+    lines = ["line %d%s see a.rs:3" % (i, " hit" if i == 70 else "") for i in range(100)]
+    ansi = ctx.std.re.compile(ANSI)
+
+    def console(scroll, log = lines, **kw):
+        st = _screen(ctx, [], ansi = ansi, fs = ctx.std.fs, syntax = None, page_h = 10, env = _NO_ENV, io = struct(editor_target = lambda u: (src, 3) if u == url else None, editor = lambda: ("cursor", "Cursor"), editors = lambda: []), line_links = {line: [[len(line) - 6, len(line), url]] for line in log if line.endswith("a.rs:3")}, **kw)
+        add_lines(st, log, kinds = [""] * len(log), own = [not line.startswith("under ") for line in log])
+        st["scroll"] = scroll
+        render(st, 100, 24)
+        return st
+
+    def plain(row):
+        return _visible(ansi.replace(row, ""))
+
+    def pane(st, cols = 100):
+        # Its rows without the scrollbar, which moves as the lines change.
+        render(st, cols, 24)
+        return [plain(r).rstrip("\r")[:-1] for r in st["frame"][st["pane"][0]:st["pane"][1] + 1]]
+
+    def bottom(st):
+        # The pane's bottom line, without the mark a current match has.
+        return pane(st)[-1][1:].strip()
+
+    def click(st, row, col):
+        st["last_press"] = None
+        on_key(st, "mouse-press:%d:%d" % (col, row), 10)
+        on_key(st, "mouse-release:%d:%d" % (col, row), 10)
+
+    def find(st, query):
+        on_key(st, "/", 10)
+        for c in query.elems():
+            on_key(st, c, 10)
+        on_key(st, "enter", 10)
+
+    def click_link(st):
+        rows = [i for i, r in enumerate(st["frame"]) if st["pane"][0] <= i and i <= st["pane"][1] and "a.rs:3" in plain(r)]
+        row = rows[len(rows) // 2]
+        col = plain(st["frame"][row]).find("a.rs:3")
+        _eq("a link under the click", link_at(st["frame"][row], col), url)
+        click(st, row, col)
+        _eq("the file shown", (st["view"] or {}).get("title"), "a.rs:3")
+
+    came = ["INFO: From Executing genrule //a:b:", "out 1", "out 2", "ERROR: a/BUILD:1:1: boom", "new 1"]
+
+    back = console(30)
+    before = pane(back)
+    click_link(back)
+    on_key(back, "j", 10)
+    on_key(back, "esc", 10)
+    _eq("scrolled back: the same lines", (back["view"], back["scroll"], pane(back)), (None, 30, before))
+
+    live = console(30)
+    before = pane(live)
+    click_link(live)
+    add_lines(live, came)
+    on_key(live, "esc", 10)
+    shown = console(30)
+    add_lines(shown, came)
+    _eq("scrolled back, lines came: the same lines, them counted as had it stayed shown", (pane(live), live["scroll"], live["unseen"], live["unseen_errors"]), (before, shown["scroll"], shown["unseen"], shown["unseen_errors"]))
+    if "4 new (2 errors), J to follow" not in plain(render(live, 100, 24)):
+        fail("render: the lines that came while the file was open are counted")
+
+    following = console(0)
+    click_link(following)
+    add_lines(following, came)
+    on_key(following, "esc", 10)
+    _eq("following: still following, the newest shown", (following["scroll"], following["unseen"], pane(following)[-1].strip(" │┃")), (0, 0, "new 1"))
+
+    held = console(0)
+    find(held, "hit")
+    at = (held["scroll"], held["search"]["back"])
+    before = pane(held)
+    click_link(held)
+    add_lines(held, came)
+    on_key(held, "esc", 10)
+    _eq("on a match: the same match, the same lines", (held["scroll"], held["search"]["back"], pane(held)), (at[0] + len(came), at[1] + len(came), before))
+    _eq("the match is the line it was", held["log"][len(held["log"]) - 1 - held["search"]["back"]], "line 70 hit see a.rs:3")
+
+    tabbed = console(30)
+    before = pane(tabbed)
+    on_key(tabbed, "2", 10)
+    add_lines(tabbed, came)
+    on_key(tabbed, "1", 10)
+    _eq("under another tab: the same lines, the new ones counted", (pane(tabbed), tabbed["unseen"]), (before, 4))
+    click_link(tabbed)
+    on_key(tabbed, "2", 10)
+    add_lines(tabbed, ["new 2"])
+    on_key(tabbed, "1", 10)
+    on_key(tabbed, "esc", 10)
+    _eq("a file open over it, under another tab: the same lines", (pane(tabbed), tabbed["unseen"]), (before, 5))
+
+    filtered = console(30)
+    click_link(filtered)
+    on_key(filtered, "e", 10)
+    add_lines(filtered, came)
+    on_key(filtered, "esc", 10)
+    _eq("e while the file was open: following the lines it now lists, none unseen", (filtered["scroll"], filtered["unseen"], filtered["unseen_errors"]), (0, 0, 0))
+
+    # Folded: 8 lines under an `INFO: From` drawn as a count's row. The
+    # bottom line kept whatever unfolds or folds it meanwhile.
+    folds = lines[:90] + ["INFO: From Executing genrule //f:g:"] + ["under %d" % i for i in range(8)] + lines[90:]
+    folded = console(4, folds)
+    _eq("folded", (len(folded["folded"]) < len(folds), [r for r in pane(folded) if "… +" in r] != [], bottom(folded)), (True, True, "line 95 see a.rs:3"))
+    click_link(folded)
+    find(folded, "fn")
+    on_key(folded, "esc", 10)
+    _eq("a jump search in the file unfolds it: the same bottom line, off any match", (bottom(folded), folded["search"]["back"]), ("line 95 see a.rs:3", -1))
+    unheld = console(0, folds)
+    find(unheld, "line 9")
+    before = bottom(unheld)
+    click_link(unheld)
+    on_key(unheld, "/", 10)
+    on_key(unheld, "esc", 10)
+    on_key(unheld, "esc", 10)
+    _eq("a held search cleared in the file folds it again: the same bottom line", (bottom(unheld), unheld["search"]["back"]), (before, -1))
+    opened = console(4, folds)
+    fold_row = [i for i, r in enumerate(opened["frame"]) if "… +" in plain(r)][0]
+    click(opened, fold_row, 10)
+    _eq("a fold opened by a click", len(opened.get("fold_open", {})), 1)
+    before = bottom(opened)
+    click_link(opened)
+    on_key(opened, "ctrl-o", 10)
+    on_key(opened, "ctrl-o", 10)
+    on_key(opened, "esc", 10)
+    _eq("Ctrl+O twice in the file folds every one again: the bottom line's fold's count at the bottom", (before, bottom(opened).startswith("… +8 lines")), ("under 6", True))
+    arrived = console(4, folds)
+    before = pane(arrived)
+    click_link(arrived)
+    fold = ["INFO: From Executing genrule //h:i:", "under x", "under y"]
+    add_lines(arrived, fold)
+    on_key(arrived, "esc", 10)
+    shown = console(4, folds)
+    add_lines(shown, fold)
+    _eq("a fold came meanwhile: the same rows, counted as had it stayed shown", (pane(arrived), arrived["scroll"], arrived["unseen"]), (before, shown["scroll"], shown["unseen"]))
+
+    # The lines that came counted in the rows drawn on the way back: 8
+    # lines, 3 rows folded (an `INFO: From`, its count, a line of Bazel's),
+    # unfolded by Ctrl+O in the file; and folded again by a held search
+    # cleared there.
+    eight = ["INFO: From Executing genrule //h:i:"] + ["under n%d" % i for i in range(6)] + ["INFO: Found 1 target..."]
+    unfolding = console(5, folds)
+    click_link(unfolding)
+    add_lines(unfolding, eight)
+    on_key(unfolding, "ctrl-o", 10)
+    on_key(unfolding, "esc", 10)
+    _eq("unfolded meanwhile: the 8 lines counted", (unfolding["unseen"], unfolding["unseen_errors"]), (8, 0))
+    refolding = console(0, folds)
+    find(refolding, "line 9")
+    click_link(refolding)
+    add_lines(refolding, eight)
+    on_key(refolding, "/", 10)
+    on_key(refolding, "esc", 10)
+    on_key(refolding, "esc", 10)
+    _eq("folded again meanwhile: the 3 rows counted, and scrolled over", (refolding["unseen"], refolding["scroll"]), (3, 3))
+
+    # A jump search typed while another tab is shown: an unfolded Console
+    # keeps its rows.
+    searched = console(5)
+    before = pane(searched)
+    on_key(searched, "2", 10)
+    find(searched, "line 7")
+    on_key(searched, "1", 10)
+    _eq("a search on another tab: the same rows", pane(searched), before)
+
+    # A held match scrolled out of sight stays out of sight on the way back,
+    # the screen's shape unchanged; the screen narrower meanwhile, centred
+    # on it again, its long line wrapped to more rows.
+    away = console(0)
+    find(away, "hit")
+    for _ in range(3):
+        render(away, 100, 24)
+        on_key(away, "pagedown", 10)
+    before = pane(away)
+    _eq("the match out of sight", [r for r in before if "line 70 hit" in r], [])
+    click_link(away)
+    on_key(away, "esc", 10)
+    _eq("a held match out of sight: the same rows", pane(away), before)
+    on_key(away, "2", 10)
+    on_key(away, "1", 10)
+    _eq("and through another tab", pane(away), before)
+    long = ["line %d%s %s see a.rs:3" % (i, " hit" if i == 70 else "", "x" * 120) for i in range(100)]
+    resized = console(0, long)
+    find(resized, "hit")
+    click_link(resized)
+    render(resized, 44, 24)
+    on_key(resized, "esc", 10)
+    _eq("the match in sight at the new width", [r for r in pane(resized, 44) if "line 70 hit" in r] != [], True)
+
+    # The cap trimming the oldest lines while the file is open: the same
+    # lines, as had it stayed shown.
+    many = ["line %d see a.rs:3" % i for i in range(3000)]
+    more = ["more %d" % i for i in range(17500)]
+    trimmed = console(30, many)
+    before = pane(trimmed)
+    click_link(trimmed)
+    add_lines(trimmed, more, kinds = [""] * len(more), own = [False] * len(more))
+    on_key(trimmed, "esc", 10)
+    _eq("the cap trimmed lines meanwhile: the same lines", (trimmed["dropped"] > 0, pane(trimmed)), (True, before))
+
+    # `]` shows a failure's log in Failures; Esc to the list, Esc to the
+    # Console, as it was, the lines that came meanwhile counted.
+    rec = {"kind": "action", "label": "//a:b", "detail": "Genrule", "files": [], "output": "", "success": False}
+    stepped = console(30, fails = [rec], read = lambda p, n: None)
+    before = pane(stepped)
+    on_key(stepped, "]", 10)
+    _eq("] shows the log in Failures", (stepped["tab"], (stepped["view"] or {}).get("record", {}).get("label")), ("failures", "//a:b"))
+    add_lines(stepped, came)
+    on_key(stepped, "esc", 10)
+    on_key(stepped, "esc", 10)
+    _eq("back from the log and the list: the same lines, the new ones counted", (stepped["tab"], pane(stepped), stepped["unseen"]), ("console", before, 4))
+
+    # The Console's crumb clicked from the file: as it was.
+    crumbed = console(30)
+    before = pane(crumbed)
+    click_link(crumbed)
+    render(crumbed, 100, 24)
+    crumb = [a for a, b, t in crumbed["tab_spans"] if t == ("crumb", 0)]
+    _eq("the Console's crumb", len(crumb), 1)
+    click(crumbed, crumbed["tab_row"], crumb[0])
+    _eq("its click: the same lines", (crumbed["view"], pane(crumbed)), (None, before))
+
 def _details(ctx):
     """The Details tab, laid out as the Web UI lays out an invocation's
     details: the rows its events hold and no other, the explicit command
@@ -496,6 +735,7 @@ def _cancelled_release(ctx):
             std = struct(
                 io = struct(stdin = struct(is_tty = True), stderr = struct(is_tty = False, write = lambda text, copy = True: written.append(text)), linked = lambda path, text = None: text or path),
                 term = struct(dump_output = lambda max_lines = 0, older = "": True),
+                history = struct(entry = lambda: "/h/t-1"),
                 excerpt = None,
             ),
         )
@@ -791,6 +1031,38 @@ def _impl(ctx: TaskContext) -> int:
     on_key(rooted, "q", 10)
     on_key(rooted, "q", 10)
     _eq("q cancels the run's root once, no SIGINT", (len(cancelled), len(interrupted)), (1, 1))
+
+    # A first q during a build asks, for two seconds; a second in them
+    # cancels. Esc keeps the build, as do any other key and the time
+    # running out. Once the task has ended, q leaves at once.
+    asked = []
+    confirm = _screen(ctx, ["x"], cancellation = struct(root = struct(cancel = lambda: asked.append(1))))
+    on_key(confirm, "q", 10)
+    row = keys_row(confirm, 120)
+    _eq("a first q only asks", (len(asked), confirm["cancelling"], _visible(row).strip()), (0, False, "q again cancels the build · Esc keeps it"))
+    _eq("in the warning colour, q again bold", (_role("warning") in row, _role("strong") + "q again" in row), (True, True))
+    _eq("shorter where the whole would be cut", _visible(keys_row(confirm, 40)).strip(), "q again cancels · Esc keeps it")
+    on_key(confirm, "q", 10)
+    _eq("a second cancels", (len(asked), confirm["cancelling"]), (1, True))
+    kept = _screen(ctx, ["x"], cancellation = struct(root = struct(cancel = lambda: asked.append(1))))
+    kept["tab"] = "metrics"
+    on_key(kept, "q", 10)
+    on_key(kept, "esc", 10)
+    _eq("Esc keeps the build, and only that", (len(asked), "q again" in keys_row(kept, 120), kept["tab"]), (1, False, "metrics"))
+    on_key(kept, "q", 10)
+    on_key(kept, "j", 10)
+    on_key(kept, "q", 10)
+    _eq("any other key keeps it too, the next q asking again", (len(asked), "q again" in keys_row(kept, 120)), (1, True))
+    kept["now_ms"] += 2001
+    _eq("the question goes after two seconds", "q again" in keys_row(kept, 120), False)
+    on_key(kept, "q", 10)
+    _eq("a q after it asks again", (len(asked), kept["cancelling"]), (1, False))
+    ending = _screen(ctx, ["x"], cancellation = struct(root = struct(cancel = lambda: asked.append(1))))
+    on_key(ending, "q", 10)
+    ending["ended"] = True
+    _eq("a build that ends after a first q asks no more", ("q again" in keys_row(ending, 120), on_key(ending, "esc", 10), len(asked)), (False, True, 1))
+    done = _screen(ctx, ["x"], ended = True, building = False, cancellation = struct(root = struct(cancel = lambda: asked.append(1))))
+    _eq("the finished screen: q leaves at once", (on_key(done, "q", 10), len(asked), "q again" in keys_row(done, 120)), (True, 1, False))
 
     # The search bar: typed into live, a regex, toggles, Enter keeps, Esc clears.
     find = {"scroll": 4, "filter": "all", "search": new_search(), "fails": [], "selected": 0, "focus": "console", "view": None, "re": ctx.std.re, "cancelling": False, "ended": False, "log": [
@@ -1215,10 +1487,10 @@ def _impl(ctx: TaskContext) -> int:
     add_lines(kept, ["INFO: 1,204 processes: 1,000 remote cache hit, 3 disk cache hit, 200 internal, 1 darwin-sandbox."])
     _eq("the cache tally is read", kept["cache"], (1003, 1004))
 
-    # The Actions rows count actions, one unit with the bar's: what ran
-    # and what a cache served from the execution log while the build runs,
-    # the rest of the done count unclassified; the tests' cache hits from
-    # their results, in Bazel's word.
+    # The Actions rows count actions, one unit with the bar's: what Bazel
+    # evaluated, then what ran and what a cache served from the execution
+    # log while the build runs, then what runs and is pending; the tests'
+    # cache hits from their results, in Bazel's word.
     count_spawn(kept["counts"], struct(cache_hit = True, runner = "remote cache hit", outputs = [struct(type = 1)]))
     count_spawn(kept["counts"], struct(cache_hit = False, runner = "darwin-sandbox", outputs = [struct(type = 2)]))
     count_event(kept["counts"], "test_result", struct(label = "//t:a"), struct(cached_locally = True, execution_info = None))
@@ -1227,7 +1499,7 @@ def _impl(ctx: TaskContext) -> int:
         count_event(kept["counts"], "test_summary", struct(label = label), struct(overall_status = "passed"))
     kept["progress"] = ["[5 / 9] 2 actions running"]
     drawn = _visible(render(kept, 140, 30))
-    for want in ["Actions  1 ran · 1 cache hit (50%)", "         ─ 2 running · 2 pending", "         █ 1 ok", "         ▓ 1 remote cache", "         3 unclassified", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
+    for want in ["Actions  5 of 9 evaluated", "         1 ran · 1 cache hit (50%)", "         1 ok", "         1 remote cache", "         2 running · 2 pending", "Tests    2 passed (1 cached) ", " 5 of 9 actions"]:
         if want not in drawn:
             fail("render: %r should be drawn:\n%s" % (want, drawn))
     _eq("no spawns row in Results", ("spawns" in drawn, "test runs" in drawn, "Cached " in drawn), (False, False, False))
@@ -1235,12 +1507,12 @@ def _impl(ctx: TaskContext) -> int:
     many["counts"].update(spawns = 1452, spawn_hits = 58, test_runs = 1500, test_cached = 1200, configured = 12345, built = 12000)
     many["counts"]["log_kinds"] = {"ran": 1394, "disk": 58, "remote": 0}
     shown = _visible(render(many, 140, 30))
-    _eq("counts with thousands separators", ["12,345 configured" in shown, "12,000 built" in shown], [True, True])
-    _eq("whole counts, what runs and is pending too", ["1,394 ran · 58 cache hits (4%)" in shown, "▓ 58 disk cache" in shown, "2,378 unclassified" in shown and "─ 16 running" in shown and "4,717 pending" in shown], [True, True, True])
+    _eq("counts with thousands separators", ["12,345 analyzed" in shown, "12,000 built" in shown], [True, True])
+    _eq("whole counts, what runs and is pending too", ["3,830 of 8,563 evaluated" in shown, "1,394 ran · 58 cache hits" in shown, "58 disk cache" in shown, "16 running" in shown and "4,717 pending" in shown, "unclassified" in shown], [True, True, True, True, False])
     many["counts"].update(test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 9, tests_failed = 6)
     _eq("the Tests row's cached count", "Tests    9 passed, 6 failed (9 cached)" in _visible(render(many, 140, 30)), True)
     _eq("no part there is none of", ("Tests    9 passed (9 cached)  " in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)), "0 failed" in _visible(render(dict(many, counts = dict(many["counts"], tests_failed = 0)), 140, 30)).split("Tests")[1].split("\n")[0]), (True, False))
-    _eq("narrow, the same", "Tests   ✗6 ✓9 (9 cached)" in _visible(render(many, 76, 30)), True)
+    _eq("narrow, in words too, flowed", ("Tests   6 failed" in _visible(render(many, 76, 30)), "         9 passed (9 cached)" in _visible(render(many, 76, 30))), (True, True))
 
     # The finished test targets every run of which a cache gave, counted.
     for got, want in [((0, 0), ""), ((0, 7), ""), ((1, 300), " (1 cached)"), ((300, 300), " (300 cached)"), ((9, 3), " (3 cached)")]:
@@ -1268,7 +1540,7 @@ def _impl(ctx: TaskContext) -> int:
     grown = _screen(ctx, ["x"], progress = ["[30 / 41] 3 / 4 tests; 1 action running", "    Testing //t:ok2; 0s darwin-sandbox"])
     grown["counts"].update(testing = True, tests_passed = 4, test_targets = {"//t:ok%d" % i: True for i in range(6)})
     _eq("a total smaller than what is done", test_progress(grown), (1, 0))
-    _eq("no `0 pending` drawn", _visible(tests_text(test_progress(grown))), "─ 1 running")
+    _eq("no `0 pending` drawn", _visible(tests_text(test_progress(grown))), "1 running")
     for rows in [["Testing //t:ok2; 0s"], ["[30 / 41] 1 action running", "    Testing //t:ok2; 0s darwin-sandbox"], []]:
         quiet = dict(grown, progress = rows)
         _eq("no total from Bazel, no pending: %r" % rows, (test_progress(quiet) or (0, None))[1], None)
@@ -1280,10 +1552,10 @@ def _impl(ctx: TaskContext) -> int:
     t = _screen(ctx, ["x"], progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:s (shard 1 of 3); 2s darwin-sandbox", "    Testing //t:s (shard 2 of 3); 2s darwin-sandbox", "    Testing //t:r (run 2 of 3); 1s darwin-sandbox", "    Testing //t:a; 0s darwin-sandbox", "    Compiling x.cc; 1s darwin-sandbox"])
     t["counts"].update(testing = True, tests_passed = 2, tests_failed = 1, test_targets = {"//t:%d" % i: True for i in range(9)})
     _eq("running and pending", test_progress(t), (3, 3))
-    _eq("in words", _visible(tests_text(test_progress(t))), "─ 3 running · 3 pending")
+    _eq("in words", _visible(tests_text(test_progress(t))), "3 running · 3 pending")
     drawn = [r.partition("││ ")[2].rstrip(" │\r") for r in _visible(render(t, 140, 30)).split("\n") if "││ " in r]
     at = [i for i, r in enumerate(drawn) if r.startswith("Tests")][0]
-    _eq("on a row under Tests", drawn[at:at + 2], ["Tests    2 passed, 1 failed", "         ─ 3 running · 3 pending"])
+    _eq("on a row under Tests", drawn[at:at + 2], ["Tests    2 passed, 1 failed", "         3 running · 3 pending"])
     _eq("while it analyses, no pending", test_progress(dict(t, progress = ["Analyzing: 9 targets (1 packages loaded)", "[40 / 52] 4 actions running", "    Testing //t:a; 0s darwin-sandbox"])), (1, None))
     _eq("not a test build", test_progress(dict(t, counts = dict(t["counts"], testing = False))), None)
     _eq("nothing at the end", test_progress(dict(t, building = False)), None)
@@ -1291,7 +1563,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("a target with its result in is not running", test_progress(dict(t, counts = dict(t["counts"], tests_passed = 3, test_finished = {"//t:a": True}))), (2, 3))
     _eq("a scheduled one waits", test_progress(dict(t, progress = ["[40 / 52] 3 / 9 tests; 4 actions running", "    Testing //t:a; 0s darwin-sandbox", "    [Sched] Testing //t:b; 2s"])), (1, 5))
     metrics = "\n".join([_visible(l) for l in metrics_lines(kept)])
-    if "      darwin-sandbox      1\n" not in metrics or "  ▓ remote cache          1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
+    if "    darwin-sandbox        1\n" not in metrics or "  remote cache            1\n" not in metrics or "remote cache hit" in metrics or "spawns" in metrics:
         fail("metrics: actions by the execution log:\n" + metrics)
     for line, want in [
         ("INFO: 1 process: 1 internal.", (0, 0)),
@@ -1615,7 +1887,8 @@ def _impl(ctx: TaskContext) -> int:
     # What the scrollback keeps: Bazel's closing block as it wrote it, then
     # the failure summary the plain console prints too: each failure with
     # what its own log says and the history's copy of that log, the counts,
-    # the raw log, where the rest is.
+    # the raw log. Where the whole run is kept is said once, as the task
+    # ends, not here.
     done = _screen(ctx, [], log_path = "/out/console.log", bes_base = "", bazel_uuid = "", update = {}, read = lambda p, n: None, exec_root = "", output_dirs = {}, last_attempts = {})
     add_lines(done, ["ERROR: //a:b failed", "a.cc:1: error: no x", "INFO: Elapsed time: 3.1s, Critical Path: 2.9s", "ERROR: Build did NOT complete successfully"])
     done["fails"] = [{"kind": "action", "label": "//a:b", "detail": "CppCompile", "files": [("stderr", "file:///gone")], "output": "bazel-out/a.o", "success": False, "exit_code": 1}]
@@ -1629,7 +1902,6 @@ def _impl(ctx: TaskContext) -> int:
         "  │ a.cc:1: error: no x",
         "  log /history/CppCompile-1.stderr",
         "0 built, 1 failed · 0 tests passed, 0 failed · Bazel's raw log: /out/console.log",
-        "All of it: aspect history show t-1",
     ])
     _eq("no Failed list of its own", [l for l in report if l.startswith("Failed") or l.startswith("Bazel's errors")], [])
 
@@ -1650,7 +1922,7 @@ def _impl(ctx: TaskContext) -> int:
     tested = dict(kinds, fails = kinds["fails"] + [{"kind": "test", "label": "//t:log", "detail": "attempt 1", "run": 1, "shard": 1, "attempt": 1, "config": "", "status": "failed", "duration_ms": 0, "files": [("test.log", ("file:///out/t/log/test.log", False))]}])
     linked = failure_summary(tested, "t-9", True, "/h/console.log", lambda l: seen.append(l) or "<" + l + ">")
     _eq("each line linked", (len(seen), all([l.startswith("<") and l.endswith(">") for l in linked])), (len(linked), True))
-    _eq("the raw log a bare path", seen[-2].endswith("Bazel's raw log: /h/console.log"), True)
+    _eq("the raw log a bare path", seen[-1].endswith("Bazel's raw log: /h/console.log"), True)
     _eq("through report_lines too", report_lines(dict(tested, log_path = "/h/console.log", closing = [], closing_tail = [], bes_base = "", bazel_uuid = "", update = {}), "t-9", True, linked = lambda l: "L")[-1], "L")
 
     # At 60 columns, 17 failures: every tab, the shown one whole
@@ -1702,7 +1974,7 @@ def _impl(ctx: TaskContext) -> int:
         _t("//t:remote", "/nowhere", files = [("test.log", "bytestream://cache/blobs/abc/12")]),
     ], test_counts = {("//t:s", ""): (1, 3)}, spread = {})
     got = [_visible(l) for l in failure_summary(tests, "t-7", False, excerpt = ctx.std.excerpt)]
-    _eq("test entries", got[:-2], [
+    _eq("test entries", got[:-1], [
         "── Failures (5) ──",
         "✗ //t:fails  test · failed 1 of 1 attempt · 0.4s",
         "  │ assertion failed: want 2 got 3",
@@ -1864,10 +2136,14 @@ def _impl(ctx: TaskContext) -> int:
 
     # A passing run: the counts line alone, no rule.
     passing = dict(kinds, fails = [], counts = dict(new_counts(), built = 3), root_causes = {})
-    _eq("a passing run", [_visible(l) for l in failure_summary(passing, "t-9", False, "/h/console.log")], ["3 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /h/console.log", "All of it: aspect history show t-9"])
+    _eq("a passing run", [_visible(l) for l in failure_summary(passing, "t-9", False, "/h/console.log")], ["3 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /h/console.log"])
+
+    _eq("a raw log removed when the task ends is not named", [_visible(l) for l in failure_summary(passing, "t-9", False, "/h/console.log", log_named = False)], ["3 built, 0 failed · 0 tests passed, 0 failed"])
+    _eq("nor through report_lines", [_visible(l) for l in report_lines(dict(passing, log_path = "/h/console.log", log_kept = False, closing = [], closing_tail = [], bes_base = "", bazel_uuid = "", update = {}), "t-9", False)][-1:], ["3 built, 0 failed · 0 tests passed, 0 failed"])
 
     many = dict(done, fails = [dict(done["fails"][0], label = "//a:b%d" % i) for i in range(14)], kept_errors = None)
     _eq("capped, counted", [l for l in report_lines(many, "t-1", False) if l.startswith("──")], ["── Failures (first 10 of 14) ──"])
+    _eq("the rest counted, with no aspect history show for a run with no entry", [l for l in report_lines(many, "", False) if "more failure" in l or "history show" in l], ["… and 4 more failures"])
     _eq("under the Dashboard too, by --console:recap-max", [l for l in report_lines(many, "t-1", False, max_entries = 4) if l.startswith("──")], ["── Failures (first 4 of 14) ──"])
     stopped = dict(done, inv = {"build_finished": struct(exit_code = struct(name = "INTERRUPTED", code = 8))}, cancelling = False)
     _eq("an interrupted build's counts say so", [l for l in report_lines(stopped, "t-3", False) if " built, " in l][0].startswith("interrupted · "), True)
@@ -1955,13 +2231,14 @@ def _impl(ctx: TaskContext) -> int:
     _eq("flaky drawn as such", (rows[0].startswith(_role("warning") + "~"), "flaky, passed on a later attempt" in rows[0]), (True, True))
     _eq("a timeout says how long", "test · timed out after 4.0s" in rows[1], True)
 
-    # The finished screen's slowest actions and critical path.
+    # The finished screen's slowest actions; the critical path in Metrics.
     timed = _screen(ctx, [], task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, pages = [], ended = False)
     note_progress(timed, ["[1 / 3] 2 actions running", "    Compiling a.cc; 3s local", "    Linking b; 1s local"])
     note_progress(timed, ["[2 / 3] 1 action running", "    Compiling a.cc; 9s local"])
     add_lines(timed, ["INFO: Elapsed time: 12.0s, Critical Path: 9.2s"])
     _eq("the slowest, not the critical path", slowest_rows(timed), ["Compiling a.cc; 9s", "Linking b; 1s"])
-    _eq("the critical path in the Results pane", "Critical path 9.2s" in _visible(render(dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = []), 120, 30)), True)
+    done = dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, frames = 0, progress = [], pages = [])
+    _eq("the critical path in Metrics alone, not Results", ("Critical path" in _visible(render(done, 120, 30)), "critical path 9.2s" in " ".join([" ".join(_visible(l).split()) for l in metrics_lines(done)])), (False, True))
     timed.update(ended = True, progress = [])
     _eq("shown once the build is done", "Slowest" in _visible(render(timed, 100, 30)), True)
     for i in range(8):
@@ -2786,6 +3063,13 @@ def _impl(ctx: TaskContext) -> int:
     add_lines(seeded, ["INFO: from bazel"])
     _eq("the replay starts after the seed", replay_lines(seeded, False), ["INFO: from bazel"])
 
+    # The oldest lines counted, and where the rest is only for a run the
+    # history keeps.
+    trimmed = _screen(ctx, [], dropped = 3)
+    add_lines(trimmed, ["INFO: kept"])
+    _eq("a kept run's replay names aspect history show", replay_lines(trimmed, False)[0], "… 3 older lines not kept: aspect history show for all of it")
+    _eq("one with no entry does not", replay_lines(trimmed, False, kept = False)[0], "… 3 older lines not kept")
+
     # Before any build: the header names the task's phase, no progress row
     # and no build panes, the build tabs muted and saying so.
     early = _screen(ctx, [], building = False, task = "lint")
@@ -2835,6 +3119,27 @@ def _impl(ctx: TaskContext) -> int:
     _eq("never before the first", picked_build(many_builds), 0)
     on_key(many_builds, ">", 10)
     _eq("> the next", picked_build(many_builds), 1)
+
+    # A long session keeps only its newest builds (`builds_kept`): the
+    # older ones are counted as earlier and in a picked build's number, and
+    # a build picked stays picked as older ones go.
+    long = _screen(ctx, ["x"], building = True, task = "lint", builds_kept = 2)
+    for i in range(5):
+        new_build(long, i * 1000)
+        fold_build(long, i * 1000 + 500)
+    long["building"] = False
+    _eq("the newest kept, the rest counted", (len(long["builds"]), long["builds_dropped"]), (2, 3))
+    rows = _visible(render(long, 100, 24)).split("\n")
+    _eq("counted as earlier above the kept rows", (rows[1].strip(), rows[2].startswith(" "), rows[3].startswith(" ")), ("+3 earlier", True, True))
+    long["tab"] = "metrics"
+    _eq("numbered as the history numbers it", crumbs(long), ["5 of 5"])
+    new_build(long, 9000)
+    long["building"] = True
+    on_key(long, "<", 10)
+    _eq("an older build picked while the next runs", crumbs(long), ["5 of 6"])
+    fold_build(long, 9500)
+    long["building"] = False
+    _eq("still picked once that one folds", (crumbs(long), long["builds_dropped"]), (["5 of 6"], 4))
 
     # An older build picked: the links row and the left pane, both click
     # targets, are its own (its results pages, its slowest), never the
@@ -3142,6 +3447,7 @@ def _impl(ctx: TaskContext) -> int:
     _narrow_failure_rows(ctx)
     _frame_order(ctx)
     _hold_burst(ctx)
+    _console_kept(ctx)
     _details(ctx)
     _cancelled_release(ctx)
     print("dashboard_test.axl: OK")

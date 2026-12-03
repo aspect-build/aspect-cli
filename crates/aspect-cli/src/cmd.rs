@@ -2,8 +2,12 @@
 //!
 //! Public surface:
 //!
-//! * [`Cmd`] — value-passing input. Holds task & feature trait objects plus
-//!   filesystem context. `build()` produces the Clap [`Command`].
+//! * [`Cmd`]: value-passing input. Holds task & feature trait objects, the
+//!   `task_group()` declarations, the help [`Layout`], and filesystem
+//!   context. `build()` produces the Clap [`Command`]; its help lists every
+//!   command by category (see [`crate::command_list`]), the AXL tasks and
+//!   groups together with the binary's own [`BUILTIN_COMMANDS`], and warns
+//!   about the declarations [`GroupIndex`] sets aside.
 //!   `route_unrecognized_flags()` pre-processes argv so flags the selected task
 //!   does not declare reach its `args.passthrough()` buckets instead of failing
 //!   the parse. `feature_flag_conflict()`, which `main` calls before
@@ -17,6 +21,12 @@
 //!   per-feature help block section). Each task's
 //!   `--help` lists its config-only args apart from its flags, and
 //!   `print_describe()` reports them for tasks and features as `config_args`.
+//! * [`reword_unrecognized_command`]: Clap's rejection of an unknown
+//!   command name, worded in commands rather than subcommands.
+//!   [`help_for`] renders `aspect help <command>` as `aspect <command>
+//!   --help`, rejecting an unknown name the same way.
+//!   [`is_identity_command`] names the built-ins that may run against a
+//!   workspace that did not fully load.
 //! * [`Dispatch`] — carries `task_id`, `task_name`, `task_friendly_name`, `task_uuid`, and the parsed
 //!   matches. `task_args(...)` and `feature_args(...)` produce the merged
 //!   runtime [`Arguments`] for a given task or feature.
@@ -38,9 +48,12 @@ use axl_runtime::engine::arguments::Arguments;
 use axl_runtime::engine::feature::FeatureLike;
 use axl_runtime::engine::names::to_display_name;
 use axl_runtime::engine::task::{MAX_TASK_GROUPS, TaskLike};
+use axl_runtime::engine::task_group::TaskGroupInfo;
 use axl_runtime::engine::task_map::task_key;
 use axl_runtime::eval::TimingMode;
-use axl_runtime::module::Mod;
+use axl_runtime::module::{
+    AXL_BUILTIN_MODULE_NAME, AXL_ROOT_MODULE_NAME, AXL_USER_MODULE_NAME, Mod,
+};
 use axl_runtime::suggest;
 use clap::builder::{PossibleValuesParser, Resettable, StyledStr};
 use clap::parser::ValueSource;
@@ -51,6 +64,8 @@ use starlark::values::none::NoneType;
 use starlark::values::{Heap, Value, ValueLike};
 use thiserror::Error;
 
+use crate::command_list::{self, Glyphs, Layout, Row};
+
 const TASK_ID_KEY: &str = "@@@$'__AXL_TASK_ID__'$@@@";
 /// `aspect feature [<name>]`: routed to the feature-help renderer in `main`.
 pub const FEATURE_COMMAND: &str = "feature";
@@ -58,24 +73,97 @@ pub const FEATURE_COMMAND: &str = "feature";
 pub const DESCRIBE_COMMAND: &str = "describe";
 /// `aspect version`: routed to the version printer in `main`.
 pub const VERSION_COMMAND: &str = "version";
-/// `aspect help`: routed to the root-help renderer in `main`.
+/// `aspect help [<command>...]`: routed to [`help_for`] in `main`.
 pub const HELP_COMMAND: &str = "help";
-/// The commands that report the CLI's own identity rather than anything AXL
-/// defines, which is what lets them run against a workspace that did not fully
-/// load (see `Unloadable` in `main.rs`). The hidden subcommands registered for
-/// them below and the arms `main` routes them through both read this list, so
-/// the three cannot drift apart.
-pub const IDENTITY_COMMANDS: &[&str] = &[VERSION_COMMAND, HELP_COMMAND];
-/// Top-level command names `main` intercepts before task parsing; a top-level
-/// task of any of these kinds would be unreachable, so it is rejected at build
-/// time (see `Tree::insert`). Reachable when nested under a group.
-const RESERVED_TOP_LEVEL_COMMANDS: &[&str] = &[
-    FEATURE_COMMAND,
-    DESCRIBE_COMMAND,
-    crate::credential_helper::GET_COMMAND,
+/// The id of `aspect help`'s trailing command path.
+pub const HELP_PATH_ARG: &str = "command";
+/// A command the binary provides itself rather than a task.
+struct BuiltinCommand {
+    name: &'static str,
+    /// Its description in help; empty for one help does not list.
+    about: &'static str,
+    /// The `aspect --help` category, as a task's `category` would name it.
+    category: &'static str,
+    /// Whether help and `aspect describe` list it.
+    listed: bool,
+    /// Whether it reports the CLI's own identity rather than anything AXL
+    /// defines, which is what lets it run against a workspace that did not
+    /// fully load (see `Unloadable` in `main.rs`).
+    identity: bool,
+    /// Whether `main` intercepts it before task parsing, so a top-level task
+    /// of that kind would be unreachable and is rejected at build time (see
+    /// `Tree::insert`); nested under a group it is reachable. The others are
+    /// clap subcommands, which a top-level task conflicts with instead.
+    reserved: bool,
+}
+
+/// The binary's own commands. Their clap subcommands take `about` from here,
+/// the root help and `aspect describe` list them by `category` beside the
+/// tasks, and `main` asks [`is_identity_command`], so none of these can drift
+/// from the others.
+const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
+    BuiltinCommand {
+        name: DESCRIBE_COMMAND,
+        about: "Print the resolved command, flag and feature surface as JSON",
+        category: "cli",
+        listed: true,
+        identity: false,
+        reserved: true,
+    },
+    BuiltinCommand {
+        name: FEATURE_COMMAND,
+        about: "List features and their flags",
+        category: "cli",
+        listed: true,
+        identity: false,
+        reserved: true,
+    },
+    BuiltinCommand {
+        name: VERSION_COMMAND,
+        about: "Print version",
+        category: "cli",
+        listed: true,
+        identity: true,
+        reserved: false,
+    },
+    BuiltinCommand {
+        name: HELP_COMMAND,
+        about: "Print this message or the help of the given command",
+        category: "cli",
+        listed: true,
+        identity: true,
+        reserved: false,
+    },
+    BuiltinCommand {
+        name: crate::credential_helper::GET_COMMAND,
+        about: "",
+        category: "",
+        listed: false,
+        identity: false,
+        reserved: true,
+    },
 ];
-const TASK_COMMAND_DISPLAY_ORDER: usize = 0;
-const TASK_GROUP_DISPLAY_ORDER: usize = 1;
+
+fn builtin_about(name: &str) -> &'static str {
+    BUILTIN_COMMANDS
+        .iter()
+        .find(|b| b.name == name)
+        .map_or("", |b| b.about)
+}
+
+/// Whether `name` is a built-in command that reports the CLI's own identity
+/// (`version`, `help`) and so may run against a workspace that did not fully
+/// load.
+pub fn is_identity_command(name: &str) -> bool {
+    BUILTIN_COMMANDS
+        .iter()
+        .any(|b| b.identity && b.name == name)
+}
+
+/// The listed built-in commands.
+fn listed_builtins() -> impl Iterator<Item = &'static BuiltinCommand> {
+    BUILTIN_COMMANDS.iter().filter(|b| b.listed)
+}
 
 #[derive(Error, Debug)]
 pub enum CmdError {
@@ -101,6 +189,10 @@ pub enum CmdError {
 pub struct Cmd<'a, 'v> {
     pub tasks: Vec<&'v dyn TaskLike<'v>>,
     pub features: Vec<&'v dyn FeatureLike<'v>>,
+    /// The `task_group()` declarations; see [`GroupIndex`].
+    pub groups: Vec<TaskGroupInfo>,
+    /// The width and glyphs command lists in help are drawn with.
+    pub layout: Layout,
     pub aspect_root: &'a Path,
     pub modules: &'a [Mod],
 }
@@ -125,7 +217,18 @@ pub struct Dispatch {
 
 impl<'a, 'v> Cmd<'a, 'v> {
     /// Build the full root Clap command (`aspect`) with all task subcommands.
+    ///
+    /// Its help, and each group's, is drawn by [`crate::command_list`] into
+    /// `after_help` rather than by clap's `{subcommands}`, which knows nothing
+    /// of categories; every subcommand stays registered for parsing. A
+    /// `task_group()` declaration [`GroupIndex`] sets aside or cannot match
+    /// is a warning, never an error.
     pub fn build(&self, version: &str) -> Result<Command, CmdError> {
+        let (groups, warnings) =
+            GroupIndex::new(&self.tasks, &self.groups, self.aspect_root, self.modules);
+        for warning in &warnings {
+            diag::warn(warning);
+        }
         let reserved = shorthand_reserved(&self.tasks, &self.features);
         let feature_blocks: Vec<FeatureBlock> = self
             .features
@@ -133,7 +236,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
             .filter_map(|f| feature_block(*f, &reserved))
             .collect();
 
-        let cli_header = banner::line(version);
+        let cli_header = self.layout.glyphs.banner(banner::line(version));
 
         let mut tree = Tree::default();
         for (idx, task) in self.tasks.iter().enumerate() {
@@ -142,12 +245,23 @@ impl<'a, 'v> Cmd<'a, 'v> {
             tree.insert(*task, &label, task_cmd)?;
         }
 
-        let group_section = group_section(&tree.group_rows());
+        let mut rows = tree.rows(&[], &groups);
+        rows.extend(listed_builtins().map(|b| Row {
+            name: b.name.to_owned(),
+            about: b.about.to_owned(),
+            members: None,
+            category: b.category.to_owned(),
+        }));
+        let command_sections = command_list::render_sections(
+            &command_list::sections(rows),
+            &self.layout,
+            &|role, text| help_style(role, text),
+        );
         let root = Command::new("aspect")
             .styles(clap_styles(&help_palette()))
             .bin_name("aspect")
             .about("Aspect's programmable task runner built on top of Bazel\n{ Correct, Fast, Usable } -- Choose three")
-            .subcommand_value_name("TASK|GROUP|COMMAND")
+            .override_usage(command_usage(&[]))
             .disable_help_subcommand(true)
             // Display only; `version` stays the bare number for AXL and telemetry.
             .version(cargo_pkg_display_version())
@@ -166,8 +280,8 @@ impl<'a, 'v> Cmd<'a, 'v> {
                 // help flag (otherwise `feature --help` renders clap's own
                 // help) and accept a no-op
                 // `-h`/`--help` so it falls through to our renderer instead.
-                Command::new("feature")
-                    .about("List features and show a feature's flags")
+                Command::new(FEATURE_COMMAND)
+                    .about(builtin_about(FEATURE_COMMAND))
                     .hide(true)
                     .disable_help_flag(true)
                     .arg(
@@ -190,13 +304,13 @@ impl<'a, 'v> Cmd<'a, 'v> {
                 // surface in one call, so it defaults to JSON rather than
                 // requiring the flag to be known up front.
                 Command::new(DESCRIBE_COMMAND)
-                    .about("Print the resolved task, flag and feature surface as JSON")
+                    .about(builtin_about(DESCRIBE_COMMAND))
                     .hide(true)
                     .arg(
                         ClapArg::new("task")
-                            .value_name("TASK")
+                            .value_name("COMMAND")
                             .required(false)
-                            .help("Describe one task in full, e.g. `aspect describe 'cache diff'`, or one feature, e.g. `aspect describe 'feature console'`. Omit for the index."),
+                            .help("Describe one command in full, e.g. `aspect describe 'cache diff'`, or one feature, e.g. `aspect describe 'feature console'`. Omit for the index."),
                     )
                     .arg(
                         ClapArg::new("output")
@@ -210,26 +324,29 @@ impl<'a, 'v> Cmd<'a, 'v> {
             )
             .subcommand(
                 Command::new(VERSION_COMMAND)
-                    .about("Print version")
+                    .about(builtin_about(VERSION_COMMAND))
                     .hide(true),
             )
             .subcommand(
+                // `main` renders `aspect help <command>` as
+                // `aspect <command> --help`; see `help_for`.
                 Command::new(HELP_COMMAND)
-                    .about("Print this message or the help of the given subcommand(s)")
-                    .hide(true),
+                    .about(builtin_about(HELP_COMMAND))
+                    .hide(true)
+                    .arg(
+                        ClapArg::new(HELP_PATH_ARG)
+                            .value_name("COMMAND")
+                            .num_args(0..)
+                            .help("The command or command group to show the help of"),
+                    ),
             )
+            .after_help(command_sections)
             .help_template(format!(
-                "{cli_header}\n\n{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{tasks}\n{{subcommands}}{group_section}\n{commands}\n  {describe}  Print the resolved task, flag and feature surface as JSON\n  {feature}   List features and their flags\n  {version_cmd}   Print version\n  {help}      Print this message or the help of the given subcommand(s)\n\n{options}\n{{options}}",
-                tasks = help_style("title", "Tasks:"),
-                commands = help_style("title", "Commands:"),
-                describe = help_style("strong", "describe"),
-                feature = help_style("strong", "feature"),
-                version_cmd = help_style("strong", "version"),
-                help = help_style("strong", "help"),
+                "{cli_header}\n\n{{about-with-newline}}\n{{usage-heading}} {{usage}}{{after-help}}\n\n{options}\n{{options}}",
                 options = help_style("title", "Options:"),
             ));
 
-        tree.attach(root, version)
+        tree.attach(root, version, &[], &groups, &self.layout)
     }
 
     /// Walk the parsed matches to the deepest subcommand and extract task ids + uuids.
@@ -414,32 +531,41 @@ impl<'a, 'v> Cmd<'a, 'v> {
     }
 
     /// Print the resolved surface as JSON (`aspect describe`): the index, or
-    /// with `task` set, one task (`'cache diff'`) or one feature
+    /// with `task` set, one task (`'cache diff'`), one command group
+    /// (`'cache'`), one built-in command (`'version'`) or one feature
     /// (`'feature console'`).
     ///
     /// Pretty-printed rather than compact: the output is read far more often
     /// than it is piped into another program, and diffs of it are useful.
     pub fn print_describe(&self, version: &str, task: Option<&str>) -> ExitCode {
+        // `build` has already reported the warnings.
+        let (groups, _) =
+            GroupIndex::new(&self.tasks, &self.groups, self.aspect_root, self.modules);
         let doc = match task {
-            None => describe_index(version, &self.tasks, &self.features),
+            None => describe_index(version, &self.tasks, &self.features, &groups),
             Some(name) => {
                 let full = describe_json(
                     version,
                     &self.tasks,
                     &self.features,
+                    &groups,
                     self.aspect_root,
                     self.modules,
                 );
-                match select_task(&full, name).or_else(|| select_feature(&full, name)) {
+                match select_task(&full, name)
+                    .or_else(|| select_group(&full, name))
+                    .or_else(|| select_builtin(&full, name))
+                    .or_else(|| select_feature(&full, name))
+                {
                     Some(t) => t,
                     None => {
                         let want = name.trim().trim_start_matches("aspect ").trim();
                         let rest = "Run `aspect describe` for the list of commands and features.";
                         match describe_suggestion(&full, want) {
                             Some(c) => errln!(
-                                "error: no task or feature {name:?}; did you mean {c:?}? {rest}"
+                                "error: no command or feature {name:?}; did you mean {c:?}? {rest}"
                             ),
-                            None => errln!("error: no task or feature {name:?}. {rest}"),
+                            None => errln!("error: no command or feature {name:?}. {rest}"),
                         }
                         return ExitCode::FAILURE;
                     }
@@ -476,7 +602,12 @@ impl<'a, 'v> Cmd<'a, 'v> {
             None => {
                 out!(
                     "{}",
-                    render_feature_list(version, &blocks, color::stdout_supports_color())
+                    render_feature_list(
+                        version,
+                        &blocks,
+                        color::stdout_supports_color(),
+                        &self.layout.glyphs,
+                    )
                 );
                 ExitCode::SUCCESS
             }
@@ -490,6 +621,7 @@ impl<'a, 'v> Cmd<'a, 'v> {
                         &coverage,
                         self.aspect_root,
                         self.modules,
+                        &self.layout.glyphs,
                     )
                     .print_help()
                     .ok();
@@ -807,8 +939,26 @@ fn arg_to_clap(scope: Scope<'_>, name: &str, arg: &Arg) -> ClapArg {
 
 // Apply a config.axl override to the just-built ClapArg: sets the default
 // (shown in help unless empty) and drops `required` (the user has supplied the
-// value, just not on the CLI).
+// value, just not on the CLI). An int wider than the flag's 32 bits is not set
+// as the default, which Clap would refuse to parse; help names it in the
+// flag's text instead of the schema default it hides, and `merge_args` layers
+// the override on either way.
 fn with_override(mut clap_arg: ClapArg, arg: &Arg, override_strings: &[String]) -> ClapArg {
+    let fits_flag = |v: &String| match arg {
+        Arg::Int { .. } | Arg::IntList { .. } => v.parse::<i32>().is_ok(),
+        Arg::UInt { .. } | Arg::UIntList { .. } => v.parse::<u32>().is_ok(),
+        _ => true,
+    };
+    if !override_strings.iter().all(fits_flag) {
+        let help = clap_arg
+            .get_help()
+            .map(|h| format!("{h} "))
+            .unwrap_or_default();
+        return clap_arg
+            .hide_default_value(true)
+            .help(format!("{help}[default: {}]", override_strings.join(" ")))
+            .required(false);
+    }
     clap_arg = match arg {
         Arg::StringList { .. }
         | Arg::BooleanList { .. }
@@ -1882,11 +2032,17 @@ fn override_as_default(arg: &Arg, over: &[String]) -> serde_json::Value {
     }
 }
 
-/// Every runnable command with its summary, and nothing else.
+/// Every runnable command with its summary and category, every command group
+/// (see [`describe_groups`]), the built-in commands (see
+/// [`describe_builtins`]), and nothing else. A command's `category` is the
+/// one its task declares, `null` when none; a command inside a group is
+/// listed in help under its group, so its own category is only a vote toward
+/// the group's.
 fn describe_index(
     version: &str,
     tasks: &[&dyn TaskLike<'_>],
     features: &[&dyn FeatureLike<'_>],
+    groups: &GroupIndex,
 ) -> serde_json::Value {
     use serde_json::json;
 
@@ -1898,6 +2054,7 @@ fn describe_index(
             json!({
                 "command": format!("aspect {}", path.join(" ")),
                 "summary": task.summary(),
+                "category": json_category(&groups.fold(task.category())),
             })
         })
         .collect();
@@ -1906,6 +2063,8 @@ fn describe_index(
     json!({
         "aspect_cli_version": version,
         "commands": commands,
+        "groups": describe_groups(groups, None),
+        "builtins": describe_builtins(),
         "features": features.iter().map(|f| f.name()).collect::<Vec<_>>(),
         "next": {
             "task_detail": "aspect describe '<command without the leading `aspect `>' — e.g. aspect describe 'cache diff'",
@@ -1915,14 +2074,75 @@ fn describe_index(
     })
 }
 
-/// Every name `aspect describe <name>` accepts in a full [`describe_json`]
-/// document: each task's command path without the leading `aspect `, and
-/// `feature <name>` for each feature.
-fn describe_commands(full: &serde_json::Value) -> Vec<String> {
-    let tasks = full["tasks"]
-        .as_array()
+/// A category for JSON: `null` when empty.
+fn json_category(category: &str) -> serde_json::Value {
+    if category.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::from(category)
+    }
+}
+
+/// The built-in commands help lists, as `aspect describe` reports them: each
+/// one's `command`, `summary` and `category`; `aspect describe <name>`
+/// selects one.
+fn describe_builtins() -> serde_json::Value {
+    listed_builtins()
+        .map(|b| {
+            serde_json::json!({
+                "command": format!("aspect {}", b.name),
+                "summary": b.about,
+                "category": json_category(b.category),
+            })
+        })
+        .collect()
+}
+
+/// Every command group, sorted by path, as `aspect describe` reports it: its
+/// `command` and `path`, the `description` its `task_group()` declarations
+/// give (empty when none), the commands directly in it, and the `category`
+/// `aspect --help` lists it under (see [`GroupIndex`]), `null` when none. A
+/// nested group's `category` is `null`: only top-level commands are sorted
+/// into sections, and a nested group's declared category counts toward its
+/// parent's instead. With `labels` (the workspace root and modules) it also
+/// reports the declaration that won, `defined_in`, `null` when undeclared.
+fn describe_groups(groups: &GroupIndex, labels: Option<(&Path, &[Mod])>) -> serde_json::Value {
+    use serde_json::json;
+
+    groups
+        .paths()
         .into_iter()
-        .flatten()
+        .map(|path| {
+            let category = if path.len() == 1 {
+                json_category(&groups.category(&path))
+            } else {
+                serde_json::Value::Null
+            };
+            let mut described = json!({
+                "command": format!("aspect {}", path.join(" ")),
+                "path": path,
+                "description": groups.description(&path),
+                "category": category,
+                "commands": groups.member_commands(&path),
+            });
+            if let Some((aspect_root, modules)) = labels {
+                described["defined_in"] = groups
+                    .defined_in(&path)
+                    .map(|file| json!(defined_in_label(file, aspect_root, modules)))
+                    .unwrap_or(serde_json::Value::Null);
+            }
+            described
+        })
+        .collect()
+}
+
+/// Every name `aspect describe <name>` accepts in a full [`describe_json`]
+/// document: each task's, command group's and built-in command's path
+/// without the leading `aspect `, and `feature <name>` for each feature.
+fn describe_commands(full: &serde_json::Value) -> Vec<String> {
+    let tasks = ["tasks", "groups", "builtins"]
+        .iter()
+        .flat_map(|key| full[key].as_array().into_iter().flatten())
         .filter_map(|t| {
             Some(
                 t["command"]
@@ -1981,6 +2201,28 @@ fn select_task(full: &serde_json::Value, name: &str) -> Option<serde_json::Value
     })
 }
 
+/// Pull one command group out of a full [`describe_json`] document by its
+/// command path, with or without the leading `aspect `.
+fn select_group(full: &serde_json::Value, name: &str) -> Option<serde_json::Value> {
+    select_entry(&full["groups"], name)
+}
+
+/// Pull one built-in command out of a full [`describe_json`] document by
+/// its name, with or without the leading `aspect `.
+fn select_builtin(full: &serde_json::Value, name: &str) -> Option<serde_json::Value> {
+    select_entry(&full["builtins"], name)
+}
+
+/// The entry of `entries` (a `describe_json` array) whose `command` is
+/// `name`, with or without the leading `aspect `.
+fn select_entry(entries: &serde_json::Value, name: &str) -> Option<serde_json::Value> {
+    let want = name.trim().trim_start_matches("aspect ").trim();
+    entries.as_array()?.iter().find_map(|e| {
+        let cmd = e["command"].as_str()?;
+        (cmd.trim_start_matches("aspect ") == want).then(|| e.clone())
+    })
+}
+
 /// Pull one feature out of a full [`describe_json`] document by the command
 /// that shows its help, `feature <name>` (with or without the leading
 /// `aspect `). No task path starts with `feature`: the builtin command holds
@@ -1999,7 +2241,11 @@ fn select_feature(full: &serde_json::Value, name: &str) -> Option<serde_json::Va
 }
 
 /// The full resolved surface as JSON: every task reachable in this repo, the
-/// flags each accepts, and the feature flags accepted everywhere. Each task and
+/// flags each accepts, every command group (see [`describe_groups`]), the
+/// built-in commands (see [`describe_builtins`]), and the feature flags
+/// accepted everywhere. A task's `category` is the one it declares, `null`
+/// when none; a task inside a group is listed in help under its group, so
+/// its own category is only a vote toward the group's. Each task and
 /// feature also lists, as `config_args`, the args only `.aspect/config.axl` can
 /// set (see [`describe_config_arg`]); they are kept out of `args` / `flags` so
 /// every entry there stays something a caller can type. A feature's
@@ -2013,6 +2259,7 @@ fn describe_json(
     version: &str,
     tasks: &[&dyn TaskLike<'_>],
     features: &[&dyn FeatureLike<'_>],
+    groups: &GroupIndex,
     aspect_root: &Path,
     modules: &[Mod],
 ) -> serde_json::Value {
@@ -2048,6 +2295,7 @@ fn describe_json(
                 "name": kind,
                 "summary": task.summary(),
                 "description": task.description(),
+                "category": json_category(&groups.fold(task.category())),
                 "defined_in": defined_in_label(task.path(), aspect_root, modules),
                 "args": args,
                 "config_args": task
@@ -2104,6 +2352,8 @@ fn describe_json(
     json!({
         "aspect_cli_version": version,
         "tasks": described_tasks,
+        "groups": describe_groups(groups, Some((aspect_root, modules))),
+        "builtins": describe_builtins(),
         "features": described_features,
     })
 }
@@ -2116,6 +2366,7 @@ fn render_feature_list(
     version: &str,
     blocks: &[(&dyn FeatureLike<'_>, FeatureBlock)],
     color: bool,
+    glyphs: &Glyphs,
 ) -> String {
     let width = blocks
         .iter()
@@ -2129,7 +2380,7 @@ fn render_feature_list(
     };
     let mut out = format!(
         "{}\n\n{}\n",
-        banner::line_colored(version, palette.as_deref()),
+        glyphs.banner(banner::line_colored(version, palette.as_deref())),
         paint("title", "Features:")
     );
     for (feat, _) in blocks {
@@ -2163,6 +2414,7 @@ fn render_feature_detail(
     coverage: &(Option<String>, Vec<String>),
     aspect_root: &Path,
     modules: &[Mod],
+    glyphs: &Glyphs,
 ) -> Command {
     let context = format!(
         "\x1b[3m{}\x1b[0m feature defined in \x1b[3m{}\x1b[0m",
@@ -2188,7 +2440,7 @@ fn render_feature_detail(
         .before_help(about)
         .help_template(format!(
             "{}\n\n{{before-help}}{{all-args}}{{after-help}}",
-            banner::line(version)
+            glyphs.banner(banner::line(version))
         ));
     if let Some(section) = config_args_section(
         &feature_config_setter(feat),
@@ -2330,7 +2582,7 @@ fn task_option_args() -> [ClapArg; 5] {
             .long("task:id")
             .value_name("UUID")
             .value_parser(parse_task_uuid)
-            .help("A UUID uniquely identifying this task invocation. Auto-generated if not set."),
+            .help("A UUID uniquely identifying this task invocation. Auto-generated if not set. A task that keeps a history (any but one declared `task(keep_history = False)`) refuses one an earlier run in it used."),
         ClapArg::new("task:timing-summary")
             .long("task:timing-summary")
             .value_name("LEVEL")
@@ -2392,21 +2644,17 @@ fn task_command(
         Some(format!("{}\n\n{}", body, context_line))
     };
 
-    let mut cmd = Command::new(kind)
-        .about(about)
-        .display_order(TASK_COMMAND_DISPLAY_ORDER)
-        .disable_help_flag(true)
-        .arg(
-            ClapArg::new(TASK_ID_KEY)
-                .long(TASK_ID_KEY)
-                .hide(true)
-                .hide_default_value(true)
-                .hide_short_help(true)
-                .hide_possible_values(true)
-                .hide_long_help(true)
-                .value_parser(value_parser!(usize))
-                .default_value(index.to_string()),
-        );
+    let mut cmd = Command::new(kind).about(about).disable_help_flag(true).arg(
+        ClapArg::new(TASK_ID_KEY)
+            .long(TASK_ID_KEY)
+            .hide(true)
+            .hide_default_value(true)
+            .hide_short_help(true)
+            .hide_possible_values(true)
+            .hide_long_help(true)
+            .value_parser(value_parser!(usize))
+            .default_value(index.to_string()),
+    );
 
     let overrides = stringify_overrides(task.overrides());
     let heading = format!("{} Options", display);
@@ -2531,10 +2779,273 @@ fn passthrough_notes(task: &dyn TaskLike<'_>) -> Vec<String> {
 
 // ── Subgroup tree ──────────────────────────────────────────────────────────
 
+/// Whose a `task_group()` declaration is, lowest first; see
+/// [`TaskGroupInfo::module`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupTier {
+    /// The builtin `@aspect` module.
+    Builtin = 0,
+    /// A third-party module.
+    Module = 1,
+    /// The user's own `~/.aspect/config.axl`.
+    User = 2,
+    /// The repo: its `.aspect/` files and configs.
+    Repo = 3,
+}
+
+impl GroupTier {
+    fn of(decl: &TaskGroupInfo) -> GroupTier {
+        match decl.module.as_str() {
+            AXL_ROOT_MODULE_NAME => GroupTier::Repo,
+            AXL_USER_MODULE_NAME => GroupTier::User,
+            AXL_BUILTIN_MODULE_NAME => GroupTier::Builtin,
+            _ => GroupTier::Module,
+        }
+    }
+}
+
+/// The command groups the tasks form, and what their `task_group()`
+/// declarations say about them.
+///
+/// A declaration matches the group at its path. Several may match one group,
+/// from four tiers ([`GroupTier`]): the repo over the user's own config over
+/// third-party modules over the builtin `@aspect` module, whose declarations
+/// are defaults. Each field (`description`, `category`) comes from the
+/// highest tier that sets it, and within that tier from its first
+/// declaration that does. When another declaration in that tier sets the
+/// field differently, [`Self::new`] returns a warning naming both: a repo
+/// contradicting itself is told to keep one, a module disagreement to set
+/// the field in the repo or the user's config, which then settles it. A declaration that matches
+/// no group is a warning too. Help is cosmetic, so none of this ever fails a
+/// command.
+///
+/// Custom categories are spelled once, here, by [`command_list::Spellings`],
+/// from the categories in effect (every task's and the winning
+/// declarations'), so the majority below, the help sections and `aspect
+/// describe` all see one spelling; [`Self::fold`] spells any other category the same way.
+///
+/// A group's category is its declared one; else the one most of the tasks
+/// under it (at any depth) vote for, a tie going to the section listed first
+/// (see [`command_list::majority`]). A task votes the declared category of
+/// the outermost group between it and the counted group that declares one,
+/// else its own: a nested group's declared category speaks for its tasks.
+struct GroupIndex {
+    declared: HashMap<Vec<String>, TaskGroupInfo>,
+    /// Each task's group path, kind and category, spelled.
+    tasks: Vec<(Vec<String>, String, String)>,
+    spellings: command_list::Spellings,
+}
+
+impl GroupIndex {
+    fn new(
+        tasks: &[&dyn TaskLike<'_>],
+        declarations: &[TaskGroupInfo],
+        aspect_root: &Path,
+        modules: &[Mod],
+    ) -> (Self, Vec<String>) {
+        let label = |decl: &TaskGroupInfo| defined_in_label(&decl.defined_in, aspect_root, modules);
+        // Who declared it, as a warning names them: a module by its name, a
+        // repo or user file by its path; files when both are in one module.
+        let names = |a: &TaskGroupInfo, b: &TaskGroupInfo| {
+            let who = |d: &TaskGroupInfo| match GroupTier::of(d) {
+                GroupTier::Builtin | GroupTier::Module => format!("@{}", d.module),
+                GroupTier::User | GroupTier::Repo => label(d),
+            };
+            match (who(a), who(b)) {
+                (x, y) if x == y => (label(a), label(b)),
+                pair => pair,
+            }
+        };
+
+        let mut warnings = vec![];
+        // Per path and tier, the declarations in discovery order.
+        let mut by_path: BTreeMap<Vec<String>, [Vec<&TaskGroupInfo>; 4]> = BTreeMap::new();
+        for decl in declarations {
+            by_path.entry(decl.path.clone()).or_default()[GroupTier::of(decl) as usize].push(decl);
+        }
+        let mut index = GroupIndex {
+            declared: HashMap::new(),
+            tasks: tasks
+                .iter()
+                .map(|t| (t.group().clone(), t.kind(), t.category().clone()))
+                .collect(),
+            spellings: command_list::Spellings::default(),
+        };
+        let paths = index.paths();
+        for (path, tiers) in by_path {
+            let shown = path.join(" ");
+            // Highest tier first.
+            let ranked: Vec<(GroupTier, &[&TaskGroupInfo])> = [
+                GroupTier::Repo,
+                GroupTier::User,
+                GroupTier::Module,
+                GroupTier::Builtin,
+            ]
+            .into_iter()
+            .map(|t| (t, tiers[t as usize].as_slice()))
+            .filter(|(_, decls)| !decls.is_empty())
+            .collect();
+            let top = ranked[0].1[0];
+            if !paths.contains(&path) {
+                let candidates: Vec<String> = paths.iter().map(|p| p.join(" ")).collect();
+                warnings.push(format!(
+                    "task_group {shown:?} in {} matches no command group{}",
+                    label(top),
+                    suggest::did_you_mean(&shown, candidates.iter().map(String::as_str)),
+                ));
+                continue;
+            }
+            let mut field = |name: &str, get: fn(&TaskGroupInfo) -> &String| -> String {
+                let Some((tier, decls)) = ranked
+                    .iter()
+                    .find(|(_, decls)| decls.iter().any(|d| !get(d).is_empty()))
+                else {
+                    return String::new();
+                };
+                let mut set = decls.iter().filter(|d| !get(d).is_empty());
+                let first = set.next().expect("the tier sets the field");
+                if let Some(other) = set.find(|d| get(d) != get(first)) {
+                    let (a, b) = names(first, other);
+                    warnings.push(if *tier == GroupTier::Repo {
+                        format!(
+                            "command group {shown:?}: {name} is declared in both {a} and {b}; \
+                             using {a}. Keep one."
+                        )
+                    } else {
+                        format!(
+                            "command group {shown:?}: {name} is declared by {a} and {b}; \
+                             using {a}. Set it in your repo or ~/.aspect/config.axl to choose."
+                        )
+                    });
+                }
+                get(first).clone()
+            };
+            let description = field("description", |d| &d.description);
+            let category = field("category", |d| &d.category);
+            let merged = TaskGroupInfo {
+                path: path.clone(),
+                description,
+                category,
+                defined_in: top.defined_in.clone(),
+                module: top.module.clone(),
+            };
+            index.declared.insert(path, merged);
+        }
+
+        // Spell the categories in effect: every task's and the winning
+        // declarations', none that matched no group or lost to a higher tier.
+        let commands = |path: &[String]| path.join(" ");
+        let named: Vec<(String, String)> = index
+            .tasks
+            .iter()
+            .map(|(group, kind, category)| {
+                (
+                    commands(&[group.as_slice(), std::slice::from_ref(kind)].concat()),
+                    category.clone(),
+                )
+            })
+            .chain(
+                index
+                    .declared
+                    .values()
+                    .map(|d| (commands(&d.path), d.category.clone())),
+            )
+            .collect();
+        let (spellings, spelling_warnings) =
+            command_list::Spellings::new(named.iter().map(|(c, k)| (c.as_str(), k.as_str())));
+        warnings.extend(spelling_warnings);
+        for (_, _, category) in &mut index.tasks {
+            *category = spellings.fold(category);
+        }
+        for decl in index.declared.values_mut() {
+            decl.category = spellings.fold(&decl.category);
+        }
+        index.spellings = spellings;
+        (index, warnings)
+    }
+
+    /// `category` spelled as the help spells it (see
+    /// [`command_list::Spellings`]).
+    fn fold(&self, category: &str) -> String {
+        self.spellings.fold(category)
+    }
+
+    /// Every group path the tasks form, sorted.
+    fn paths(&self) -> Vec<Vec<String>> {
+        let mut paths: Vec<Vec<String>> = self
+            .tasks
+            .iter()
+            .flat_map(|(group, _, _)| (1..=group.len()).map(|n| group[..n].to_vec()))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    fn description(&self, path: &[String]) -> &str {
+        self.declared
+            .get(path)
+            .map_or("", |d| d.description.as_str())
+    }
+
+    fn defined_in(&self, path: &[String]) -> Option<&Path> {
+        self.declared.get(path).map(|d| d.defined_in.as_path())
+    }
+
+    fn declared_category(&self, path: &[String]) -> &str {
+        self.declared.get(path).map_or("", |d| d.category.as_str())
+    }
+
+    fn category(&self, path: &[String]) -> String {
+        let declared = self.declared_category(path);
+        if !declared.is_empty() {
+            return declared.to_owned();
+        }
+        let votes = self
+            .tasks
+            .iter()
+            .filter(|(group, _, _)| group.starts_with(path))
+            .map(|(group, _, own)| {
+                (path.len() + 1..=group.len())
+                    .map(|n| self.declared_category(&group[..n]))
+                    .find(|c| !c.is_empty())
+                    .unwrap_or(own)
+            });
+        command_list::majority(votes).unwrap_or_default()
+    }
+
+    /// The commands directly in the group at `path`, tasks and nested
+    /// groups together, each as `aspect …`, in the order its help lists
+    /// them: by name.
+    fn member_commands(&self, path: &[String]) -> Vec<String> {
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|(group, _, _)| group == path)
+            .map(|(group, kind, _)| [group.as_slice(), std::slice::from_ref(kind)].concat());
+        let nested = self
+            .paths()
+            .into_iter()
+            .filter(|p| p.len() == path.len() + 1 && p.starts_with(path));
+        let mut members: Vec<Vec<String>> = tasks.chain(nested).collect();
+        members.sort_by(|a, b| a.last().cmp(&b.last()));
+        members
+            .into_iter()
+            .map(|words| format!("aspect {}", words.join(" ")))
+            .collect()
+    }
+}
+
+/// A task's clap command, and the category it declares.
+struct TaskEntry {
+    cmd: Command,
+    category: String,
+}
+
 #[derive(Default)]
 struct Tree {
     subgroups: BTreeMap<String, Tree>,
-    tasks: BTreeMap<String, Command>,
+    tasks: BTreeMap<String, TaskEntry>,
     /// Where each task and subgroup was first defined: the label of the task
     /// that created it.
     labels: BTreeMap<String, String>,
@@ -2558,14 +3069,22 @@ impl Tree {
         // `main` routes these top-level commands before task parsing, so a
         // top-level task of the same kind would never run. Reject it rather than
         // let it silently disappear; nested under a group it is reachable.
-        if group.is_empty() && RESERVED_TOP_LEVEL_COMMANDS.contains(&task.kind().as_str()) {
+        if group.is_empty()
+            && BUILTIN_COMMANDS
+                .iter()
+                .any(|b| b.reserved && b.name == task.kind())
+        {
             return Err(CmdError::ReservedName(
                 task.kind(),
                 label.to_owned(),
                 task.kind(),
             ));
         }
-        self.insert_at(&task.kind(), &group[..], &group[..], label, cmd)
+        let entry = TaskEntry {
+            cmd,
+            category: task.category().clone(),
+        };
+        self.insert_at(&task.kind(), &group[..], &group[..], label, entry)
     }
 
     fn insert_at(
@@ -2574,7 +3093,7 @@ impl Tree {
         full_group: &[String],
         remaining: &[String],
         label: &str,
-        cmd: Command,
+        entry: TaskEntry,
     ) -> Result<(), CmdError> {
         let existing = |key: &str| {
             let what = if self.tasks.contains_key(key) {
@@ -2596,7 +3115,7 @@ impl Tree {
                     existing(name),
                 ));
             }
-            self.tasks.insert(name.to_owned(), cmd);
+            self.tasks.insert(name.to_owned(), entry);
             self.labels.insert(name.to_owned(), label.to_owned());
             return Ok(());
         }
@@ -2613,53 +3132,83 @@ impl Tree {
             .entry(head.clone())
             .or_insert_with(|| label.to_owned());
         let sub = self.subgroups.entry(head.clone()).or_default();
-        sub.insert_at(name, full_group, &remaining[1..], label, cmd)
+        sub.insert_at(name, full_group, &remaining[1..], label, entry)
     }
 
-    /// What each subgroup contains, as a comma-joined list of its task kinds
-    /// and nested group names. A group has no summary of its own to show, and
-    /// "auth task group" tells a reader nothing about whether the command they
-    /// want is inside — listing the members does.
-    fn group_rows(&self) -> Vec<(String, String)> {
-        self.subgroups
-            .iter()
-            .map(|(name, sub)| (name.clone(), sub.member_list()))
+    /// One row per task and subgroup of the group at `path`, unsorted. A
+    /// subgroup's row shows its description, when declared, and its members:
+    /// a group has no summary, and its members are what tell a reader whether
+    /// the command they want is inside.
+    fn rows(&self, path: &[String], groups: &GroupIndex) -> Vec<Row> {
+        let tasks = self.tasks.iter().map(|(name, entry)| Row {
+            name: name.clone(),
+            about: entry
+                .cmd
+                .get_about()
+                .map(|about| about.ansi().to_string())
+                .unwrap_or_default(),
+            members: None,
+            category: groups.fold(&entry.category),
+        });
+        let subgroups = self.subgroups.iter().map(|(name, sub)| {
+            let sub_path = [path, std::slice::from_ref(name)].concat();
+            Row {
+                name: name.clone(),
+                about: groups.description(&sub_path).to_owned(),
+                members: Some(sub.members()),
+                category: groups.category(&sub_path),
+            }
+        });
+        tasks.chain(subgroups).collect()
+    }
+
+    /// The group's task kinds, then its nested groups' names.
+    fn members(&self) -> Vec<String> {
+        self.tasks
+            .keys()
+            .chain(self.subgroups.keys())
+            .cloned()
             .collect()
     }
 
-    fn member_list(&self) -> String {
-        let mut members: Vec<String> = self.tasks.keys().cloned().collect();
-        members.extend(self.subgroups.keys().map(|g| format!("{g}/")));
-        elide(&members, MEMBER_LIST_WIDTH)
-    }
-
-    fn attach(self, mut root: Command, version: &str) -> Result<Command, CmdError> {
-        // Subgroups (rendered hidden, with their own help template).
-        let header = banner::line(version);
+    /// Register this tree's groups and tasks under `root`, the command at
+    /// `path`. Each group is hidden from clap's own listing and carries a help
+    /// of its own: its description (or its member list, undeclared), then its
+    /// commands flat under one [`command_list::COMMANDS_TITLE`] section.
+    fn attach(
+        self,
+        mut root: Command,
+        version: &str,
+        path: &[String],
+        groups: &GroupIndex,
+        layout: &Layout,
+    ) -> Result<Command, CmdError> {
+        let header = layout.glyphs.banner(banner::line(version));
         for (name, sub) in self.subgroups {
-            let sub_rows = sub.group_rows();
-            let about = format!("\x1b[3m{}\x1b[0m: {}", name, sub.member_list());
-            let mut template =
-                format!("{header}\n\n{{about-with-newline}}\n{{usage-heading}} {{usage}}");
-            if !sub.tasks.is_empty() {
-                template.push_str(&format!(
-                    "\n\n{}\n{{subcommands}}",
-                    help_style("title", "Tasks:")
-                ));
-            }
-            template.push_str(&group_section(&sub_rows));
+            let sub_path = [path, std::slice::from_ref(&name)].concat();
+            let description = groups.description(&sub_path);
+            let about = if description.is_empty() {
+                format!(
+                    "\x1b[3m{}\x1b[0m: {}",
+                    name,
+                    command_list::elide(&sub.members(), MEMBER_LIST_WIDTH, layout.glyphs.ellipsis)
+                )
+            } else {
+                description.to_owned()
+            };
+            let mut rows = sub.rows(&sub_path, groups);
+            command_list::sort_rows(&mut rows);
             let template = format!(
-                "{}\n\n{}\n{{options}}",
-                template.trim_end(),
+                "{header}\n\n{{about-with-newline}}\n{{usage-heading}} {{usage}}{{after-help}}\n\n{}\n{{options}}",
                 help_style("title", "Options:")
             );
             let mut subcmd = Command::new(name.clone())
-                .subcommand_value_name("TASK|GROUP")
+                .override_usage(command_usage(&sub_path))
                 .about(about)
-                .display_order(TASK_GROUP_DISPLAY_ORDER)
+                .after_help(render_rows(command_list::COMMANDS_TITLE, &rows, layout))
                 .hide(true)
                 .help_template(template);
-            subcmd = sub.attach(subcmd, version)?;
+            subcmd = sub.attach(subcmd, version, &sub_path, groups, layout)?;
             if root.find_subcommand(&name).is_some() {
                 return Err(CmdError::NameConflict(
                     name,
@@ -2671,7 +3220,7 @@ impl Tree {
             root = root.subcommand(subcmd);
         }
         // Leaf task subcommands.
-        for (name, subcmd) in self.tasks {
+        for (name, entry) in self.tasks {
             if root.find_subcommand(&name).is_some() {
                 return Err(CmdError::NameConflict(
                     name,
@@ -2680,7 +3229,7 @@ impl Tree {
                     "a builtin command".to_owned(),
                 ));
             }
-            root = root.subcommand(subcmd);
+            root = root.subcommand(entry.cmd);
         }
         if root.get_subcommands().next().is_some() {
             root = root.arg_required_else_help(true);
@@ -2689,39 +3238,21 @@ impl Tree {
     }
 }
 
-/// Width budget for a group's member list before it is elided.
+/// Width budget for an undeclared group's member list atop its own help.
 const MEMBER_LIST_WIDTH: usize = 58;
 
-/// Join `items`, trimming to `width` and appending `…` plus the count dropped.
-fn elide(items: &[String], width: usize) -> String {
-    let mut out = String::new();
-    for (i, item) in items.iter().enumerate() {
-        let sep = if i == 0 { "" } else { ", " };
-        if !out.is_empty() && out.len() + sep.len() + item.len() > width {
-            return format!("{out}, … (+{} more)", items.len() - i);
-        }
-        out.push_str(sep);
-        out.push_str(item);
-    }
-    out
+/// One section of a command list, in the help palette.
+fn render_rows(title: &str, rows: &[Row], layout: &Layout) -> String {
+    command_list::render_section(title, rows, layout, &|role, text| help_style(role, text))
 }
 
-fn group_section(rows: &[(String, String)]) -> String {
-    if rows.is_empty() {
-        return String::new();
-    }
-    let max_len = rows.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
-    let mut s = format!("\n\n{}\n", help_style("title", "Task Groups:"));
-    for (name, members) in rows {
-        let pad = " ".repeat(max_len - name.len() + 2);
-        s.push_str(&format!(
-            "  {}{}{}\n",
-            help_style("strong", name),
-            pad,
-            members
-        ));
-    }
-    s
+/// The usage line of the command at `path`: `aspect <COMMAND>`, or
+/// `aspect auth <COMMAND>` for a group.
+fn command_usage(path: &[String]) -> String {
+    let words: Vec<&str> = std::iter::once("aspect")
+        .chain(path.iter().map(String::as_str))
+        .collect();
+    format!("{} <COMMAND>", help_style("strong", &words.join(" ")))
 }
 
 /// `text` in `role` of [`help_palette`], for help clap writes: it strips
@@ -2811,6 +3342,107 @@ fn clap_styles(palette: &aspect_theme::Palette) -> clap::builder::Styles {
 
 // ── Misc helpers ───────────────────────────────────────────────────────────
 
+/// The command path `typed` (argv, the binary first) selects under `root`:
+/// its words that each name a subcommand of the one before, flags skipped,
+/// up to the first that names none. What a bare `aspect <group>` is asking
+/// the help of.
+pub fn typed_command_path(root: &Command, typed: &[String]) -> Vec<String> {
+    let mut path = vec![];
+    let mut cur = root;
+    for token in typed.iter().skip(1).filter(|t| !t.starts_with('-')) {
+        match cur.find_subcommand(token) {
+            Some(sub) => {
+                path.push(token.clone());
+                cur = sub;
+            }
+            None => break,
+        }
+    }
+    path
+}
+
+/// What `aspect help <path>` shows.
+pub enum HelpFor {
+    /// Help, or the rejection of a path naming no command, to print and exit
+    /// with.
+    Show(clap::Error),
+    /// The path names a command whose `--help` `main` routes itself
+    /// (`feature`); these are its matches.
+    Routed(ArgMatches),
+}
+
+/// `aspect help <path>`: whatever `aspect <path> --help` shows, parsed by
+/// `root`, with an unknown name rejected as [`reword_unrecognized_command`]
+/// words it.
+pub fn help_for(root: &Command, path: &[String]) -> HelpFor {
+    let argv = std::iter::once("aspect")
+        .chain(path.iter().map(String::as_str))
+        .chain(std::iter::once("--help"));
+    match root.clone().try_get_matches_from(argv) {
+        Ok(matches) => HelpFor::Routed(matches),
+        Err(err) => HelpFor::Show(reword_unrecognized_command(err, root)),
+    }
+}
+
+/// Clap's rejection of an unknown command name, reworded from "subcommand" to
+/// "command", the word the help uses. Built from the error's own context (the
+/// name, clap's suggestions and its usage line) in clap's layout and styles;
+/// any other error comes back unchanged. `cmd` lends the styles and colour
+/// choice.
+pub fn reword_unrecognized_command(err: clap::Error, cmd: &Command) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    use std::fmt::Write as _;
+
+    if err.kind() != ErrorKind::InvalidSubcommand {
+        return err;
+    }
+    let Some(ContextValue::String(name)) = err.get(ContextKind::InvalidSubcommand) else {
+        return err;
+    };
+    let styles = cmd.get_styles();
+    let (valid, invalid, literal) = (
+        styles.get_valid(),
+        styles.get_invalid(),
+        styles.get_literal(),
+    );
+    let quoted = |s: &str| format!("'{valid}{s}{valid:#}'");
+    let mut msg = format!("unrecognized command '{invalid}{name}{invalid:#}'");
+    let similar = match err.get(ContextKind::SuggestedSubcommand) {
+        Some(ContextValue::String(one)) => vec![one.clone()],
+        Some(ContextValue::Strings(many)) => many.clone(),
+        _ => vec![],
+    };
+    if !similar.is_empty() {
+        let lead = if similar.len() == 1 {
+            "a similar command exists"
+        } else {
+            "some similar commands exist"
+        };
+        let list: Vec<String> = similar.iter().map(|s| quoted(s)).collect();
+        let _ = write!(
+            msg,
+            "\n\n  {valid}tip:{valid:#} {lead}: {}",
+            list.join(", ")
+        );
+    }
+    if let Some(ContextValue::StyledStrs(tips)) = err.get(ContextKind::Suggested) {
+        if similar.is_empty() {
+            msg.push('\n');
+        }
+        for tip in tips {
+            let _ = write!(msg, "\n  {valid}tip:{valid:#} {}", tip.ansi());
+        }
+    }
+    if let Some(ContextValue::StyledStr(usage)) = err.get(ContextKind::Usage) {
+        let _ = write!(msg, "\n\n{}", usage.ansi());
+    }
+    let _ = writeln!(
+        msg,
+        "\n\nFor more information, try '{literal}--help{literal:#}'."
+    );
+    clap::Error::raw(ErrorKind::InvalidSubcommand, msg).with_cmd(cmd)
+}
+
 /// Warn that a task has no `summary`, which will become required.
 fn warn_missing_summary(kind: &str, defined_in: &str) {
     diag::warn(&format!(
@@ -2826,16 +3458,38 @@ fn needs_summary_warning(summary: &str, defined_in: &str) -> bool {
     summary.is_empty() && !defined_in.starts_with('@')
 }
 
+/// The module (other than the root) whose files include `path`, if any.
+fn module_of<'m>(path: &Path, modules: &'m [Mod]) -> Option<&'m Mod> {
+    modules
+        .iter()
+        .find(|m| !m.is_root() && path.starts_with(&m.root))
+}
+
+/// `path` as help and `aspect describe` name it: `@<module>//<file>` in a
+/// module, relative to the workspace's `.aspect` root in the repo, and
+/// `~/...` under the home directory (the user's own `config.axl`).
 fn defined_in_label(path: &Path, aspect_root: &Path, modules: &[Mod]) -> String {
-    for r#mod in modules {
-        if r#mod.is_root() || !path.starts_with(&r#mod.root) {
-            continue;
-        }
+    label_under_home(path, aspect_root, modules, dirs::home_dir().as_deref())
+}
+
+/// [`defined_in_label`] with the home directory `home`.
+fn label_under_home(
+    path: &Path,
+    aspect_root: &Path,
+    modules: &[Mod],
+    home: Option<&Path>,
+) -> String {
+    if let Some(r#mod) = module_of(path, modules) {
         let rel = path.strip_prefix(&r#mod.root).unwrap_or(path);
         return format!("@{}//{}", r#mod.name, rel.display());
     }
-    let rel = path.strip_prefix(aspect_root).unwrap_or(path);
-    format!("{}", rel.display())
+    if let Ok(rel) = path.strip_prefix(aspect_root) {
+        return rel.display().to_string();
+    }
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rel) => format!("~/{}", rel.display()),
+        None => path.display().to_string(),
+    }
 }
 
 fn deepest_subcommand(matches: &ArgMatches) -> Option<&ArgMatches> {
@@ -2932,6 +3586,7 @@ mod tests {
     use axl_runtime::engine::arg::Arg;
     use starlark::collections::SmallMap;
     use starlark::values::FrozenValue;
+    use starlark::values::typing::TypeCompiled;
     use std::path::PathBuf;
     use std::sync::OnceLock;
 
@@ -2946,6 +3601,7 @@ mod tests {
         args: SmallMap<String, Arg>,
         path: PathBuf,
         summary: String,
+        category: String,
         show_task_options: bool,
     }
 
@@ -2959,11 +3615,17 @@ mod tests {
         fn description(&self) -> &String {
             empty_string()
         }
+        fn category(&self) -> &String {
+            &self.category
+        }
         fn friendly_kind(&self) -> String {
             String::new()
         }
         fn show_task_options(&self) -> bool {
             self.show_task_options
+        }
+        fn keep_history(&self) -> bool {
+            true
         }
         fn group(&self) -> &Vec<String> {
             &self.group
@@ -2982,6 +3644,11 @@ mod tests {
         }
     }
 
+    /// A [`GroupIndex`] of `tasks` with no `task_group()` declarations.
+    fn no_groups(tasks: &[&dyn TaskLike<'_>]) -> GroupIndex {
+        GroupIndex::new(tasks, &[], Path::new("/repo"), &[]).0
+    }
+
     /// Summary is non-empty so `Cmd::build` doesn't warn in every test.
     fn stub_task(name: &str, group: &[&str], args: SmallMap<String, Arg>) -> StubTask {
         StubTask {
@@ -2990,6 +3657,7 @@ mod tests {
             args,
             path: PathBuf::from("/repo/tasks/test.axl"),
             summary: format!("Stub {name} task."),
+            category: String::new(),
             show_task_options: false,
         }
     }
@@ -3111,6 +3779,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         assert!(root.find_subcommand("greet").is_some());
@@ -3125,11 +3795,645 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let dev = root.find_subcommand("dev").expect("dev group present");
         assert!(dev.find_subcommand("a").is_some());
         assert!(dev.find_subcommand("b").is_some());
+    }
+
+    // ── Command list in help ───────────────────────────────────────────────
+
+    fn categorised(name: &str, group: &[&str], category: &str) -> StubTask {
+        StubTask {
+            category: category.to_owned(),
+            ..stub_task(name, group, SmallMap::new())
+        }
+    }
+
+    fn declared(path: &[&str], description: &str, category: &str) -> TaskGroupInfo {
+        declared_in("/repo/.aspect/groups.axl", path, description, category)
+    }
+
+    /// A declaration in `file`, whose module follows from where it is:
+    /// `/mods/<name>/…` is that module's, `/home/me/…` the user's, anything
+    /// else the repo's.
+    fn declared_in(file: &str, path: &[&str], description: &str, category: &str) -> TaskGroupInfo {
+        let module = match file.strip_prefix("/mods/") {
+            Some(rest) => rest.split('/').next().unwrap().to_owned(),
+            None if file.starts_with("/home/me/") => AXL_USER_MODULE_NAME.to_owned(),
+            None => AXL_ROOT_MODULE_NAME.to_owned(),
+        };
+        TaskGroupInfo {
+            path: path.iter().map(|s| s.to_string()).collect(),
+            description: description.to_owned(),
+            category: category.to_owned(),
+            defined_in: PathBuf::from(file),
+            module,
+        }
+    }
+
+    /// The builtin module, rooted at `/mods/aspect`: a declaration in it is
+    /// `@aspect//…`.
+    fn builtin_module() -> Vec<Mod> {
+        vec![Mod::new(
+            PathBuf::from("/mods/aspect"),
+            "aspect".to_owned(),
+            PathBuf::from("/mods/aspect"),
+        )]
+    }
+
+    fn build_with<'v>(tasks: Vec<&'v dyn TaskLike<'v>>, groups: Vec<TaskGroupInfo>) -> Command {
+        build_at(tasks, groups, Layout::PIPED)
+    }
+
+    fn build_at<'v>(
+        tasks: Vec<&'v dyn TaskLike<'v>>,
+        groups: Vec<TaskGroupInfo>,
+        layout: Layout,
+    ) -> Command {
+        let cmd = Cmd {
+            tasks,
+            features: vec![],
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+            groups,
+            layout,
+        };
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        root
+    }
+
+    /// The root help from the usage line to the options, which is all the
+    /// command list owns.
+    fn command_list_of(root: &mut Command) -> String {
+        let help = root.render_help().to_string();
+        let start = help.find("Usage:").expect("usage line");
+        let end = help.find("\nOptions:").expect("options");
+        help[start..end].trim_end().to_owned()
+    }
+
+    #[test]
+    fn root_help_lists_commands_by_category() {
+        let build = categorised("build", &[], "build");
+        let lint = categorised("lint", &[], "code");
+        let ship = categorised("ship", &[], "Release");
+        let audit = categorised("audit", &[], "Compliance");
+        let misc = categorised("misc", &[], "");
+        // Two `ci` votes to one `build`: the majority wins.
+        let warm = categorised("warm", &["runner"], "ci");
+        let meta = categorised("meta", &["runner"], "ci");
+        let probe = categorised("probe", &["runner"], "build");
+        // One `cli` vote to one `build`: the tie goes to `build`, listed first.
+        let a = categorised("a", &["tie"], "cli");
+        let b = categorised("b", &["tie"], "build");
+        // Declared `account` beats the members' `ci`.
+        let login = categorised("login", &["auth"], "ci");
+        let mut root = build_with(
+            vec![
+                &build, &lint, &ship, &audit, &misc, &warm, &meta, &probe, &a, &b, &login,
+            ],
+            vec![declared(&["auth"], "Sign in", "account")],
+        );
+        assert_eq!(
+            command_list_of(&mut root),
+            "Usage: aspect <COMMAND>\n\
+             \n\
+             Build & test:\n\
+             \x20 build     Stub build task.\n\
+             \x20 tie       a, b\n\
+             \n\
+             Code:\n\
+             \x20 lint      Stub lint task.\n\
+             \n\
+             Account:\n\
+             \x20 auth      Sign in · login\n\
+             \n\
+             CI:\n\
+             \x20 runner    meta, probe, warm\n\
+             \n\
+             CLI:\n\
+             \x20 describe  Print the resolved command, flag and feature surface as JSON\n\
+             \x20 feature   List features and their flags\n\
+             \x20 version   Print version\n\
+             \x20 help      Print this message or the help of the given command\n\
+             \n\
+             Compliance:\n\
+             \x20 audit     Stub audit task.\n\
+             \n\
+             Release:\n\
+             \x20 ship      Stub ship task.\n\
+             \n\
+             Other commands:\n\
+             \x20 misc      Stub misc task."
+        );
+    }
+
+    #[test]
+    fn an_undeclared_uncategorised_group_lists_its_members_under_other_commands() {
+        let t = stub_task("query", &["dev"], SmallMap::new());
+        let mut root = build_with(vec![&t], vec![]);
+        let list = command_list_of(&mut root);
+        assert!(
+            list.ends_with("Other commands:\n  dev       query"),
+            "{list}"
+        );
+    }
+
+    #[test]
+    fn group_help_shows_its_description_and_lists_its_commands_flat() {
+        let login = categorised("login", &["auth"], "account");
+        let token = categorised("token", &["auth", "github"], "ci");
+        let mut root = build_with(
+            vec![&login, &token],
+            vec![
+                declared(&["auth"], "Sign in and manage credentials", "account"),
+                declared(&["auth", "github"], "GitHub App tokens", ""),
+            ],
+        );
+        let auth = root.find_subcommand_mut("auth").expect("auth group");
+        let help = auth.render_help().to_string();
+        assert!(
+            help.contains(
+                "Sign in and manage credentials\n\n\
+                 Usage: aspect auth <COMMAND>\n\n\
+                 Commands:\n\
+                 \x20 github  GitHub App tokens · token\n\
+                 \x20 login   Stub login task.\n"
+            ),
+            "{help}"
+        );
+        let github = auth.find_subcommand_mut("github").expect("nested group");
+        let help = github.render_help().to_string();
+        assert!(
+            help.contains("GitHub App tokens\n\nUsage: aspect auth github <COMMAND>"),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn an_undeclared_group_help_leads_with_its_members() {
+        let t = stub_task("query", &["dev"], SmallMap::new());
+        let mut root = build_with(vec![&t], vec![]);
+        let dev = root.find_subcommand_mut("dev").expect("dev group");
+        let help = dev.render_help().to_string();
+        assert!(
+            help.contains(
+                "dev: query\n\nUsage: aspect dev <COMMAND>\n\nCommands:\n  query  Stub query task."
+            ),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn a_declaration_matching_no_group_has_no_effect() {
+        let t = stub_task("query", &["dev"], SmallMap::new());
+        let mut root = build_with(vec![&t], vec![declared(&["nope"], "Nothing", "build")]);
+        let list = command_list_of(&mut root);
+        assert!(
+            !list.contains("nope") && !list.contains("Build & test"),
+            "{list}"
+        );
+    }
+
+    #[test]
+    fn a_repo_declaration_overrides_a_builtin_one_field_by_field() {
+        let login = categorised("login", &["auth"], "");
+        let tasks: Vec<&dyn TaskLike> = vec![&login];
+        let decls = vec![
+            declared_in("/mods/aspect/groups.axl", &["auth"], "Sign in", "account"),
+            declared(&["auth"], "Our own words", ""),
+        ];
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &builtin_module());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let auth = ["auth".to_owned()];
+        assert_eq!(index.description(&auth), "Our own words");
+        assert_eq!(index.category(&auth), "account");
+        assert_eq!(
+            index.defined_in(&auth),
+            Some(Path::new("/repo/.aspect/groups.axl"))
+        );
+    }
+
+    #[test]
+    fn of_two_declarations_of_one_standing_the_first_wins_with_a_warning() {
+        let t = stub_task("query", &["dev"], SmallMap::new());
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let same = || declared(&["dev"], "Dev tools", "cli");
+        let (_, warnings) = GroupIndex::new(&tasks, &[same(), same()], Path::new("/repo"), &[]);
+        assert!(
+            warnings.is_empty(),
+            "identical declarations agree: {warnings:?}"
+        );
+
+        let decls = vec![
+            same(),
+            declared_in("/repo/.aspect/other.axl", &["dev"], "Other words", "cli"),
+        ];
+        let (index, warnings) = GroupIndex::new(&tasks, &decls, Path::new("/repo"), &[]);
+        assert_eq!(index.description(&["dev".to_owned()]), "Dev tools");
+        assert_eq!(
+            warnings,
+            [
+                r#"command group "dev": description is declared in both .aspect/groups.axl and .aspect/other.axl; using .aspect/groups.axl. Keep one."#
+            ]
+        );
+        // Help is cosmetic: the surface still builds.
+        build_with(vec![&t], decls);
+    }
+
+    /// Modules at `/mods/<name>`: the builtin `aspect` and third-party
+    /// `tpa` and `tpb`.
+    fn three_modules() -> Vec<Mod> {
+        ["aspect", "tpa", "tpb"]
+            .into_iter()
+            .map(|name| {
+                let root = PathBuf::from(format!("/mods/{name}"));
+                Mod::new(root.clone(), name.to_owned(), root)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_user_config_is_labelled_from_home() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            label_under_home(
+                Path::new("/home/me/.aspect/config.axl"),
+                Path::new("/repo"),
+                &[],
+                Some(home)
+            ),
+            "~/.aspect/config.axl"
+        );
+        assert_eq!(
+            label_under_home(
+                Path::new("/repo/.aspect/x.axl"),
+                Path::new("/repo"),
+                &[],
+                Some(home)
+            ),
+            ".aspect/x.axl"
+        );
+        assert_eq!(
+            label_under_home(
+                Path::new("/elsewhere/x.axl"),
+                Path::new("/repo"),
+                &[],
+                Some(home)
+            ),
+            "/elsewhere/x.axl"
+        );
+    }
+
+    #[test]
+    fn a_third_party_declaration_overrides_the_builtin_one() {
+        let t = categorised("run", &["ci"], "");
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let decls = vec![
+            declared_in(
+                "/mods/aspect/groups.axl",
+                &["ci"],
+                "Steps for CI runners",
+                "ci",
+            ),
+            declared_in("/mods/tpa/groups.axl", &["ci"], "", "Release"),
+        ];
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ci = ["ci".to_owned()];
+        assert_eq!(index.description(&ci), "Steps for CI runners");
+        assert_eq!(index.category(&ci), "Release");
+    }
+
+    #[test]
+    fn two_third_party_modules_that_disagree_warn_until_the_repo_decides() {
+        let t = categorised("run", &["ci"], "");
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let mut decls = vec![
+            declared_in(
+                "/mods/aspect/groups.axl",
+                &["ci"],
+                "Steps for CI runners",
+                "ci",
+            ),
+            declared_in("/mods/tpa/groups.axl", &["ci"], "From A", ""),
+            declared_in("/mods/tpb/groups.axl", &["ci"], "From B", ""),
+        ];
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        assert_eq!(index.description(&["ci".to_owned()]), "From A");
+        assert_eq!(
+            warnings,
+            [
+                r#"command group "ci": description is declared by @tpa and @tpb; using @tpa. Set it in your repo or ~/.aspect/config.axl to choose."#
+            ]
+        );
+
+        decls.push(declared(&["ci"], "Ours", ""));
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        assert!(warnings.is_empty(), "the repo settled it: {warnings:?}");
+        assert_eq!(index.description(&["ci".to_owned()]), "Ours");
+        assert_eq!(index.category(&["ci".to_owned()]), "ci");
+    }
+
+    /// A repo declaration settles only the fields it sets: a module
+    /// disagreement on another field still warns.
+    #[test]
+    fn a_partial_repo_declaration_keeps_the_warning_for_the_field_it_leaves() {
+        let t = categorised("run", &["ci"], "");
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let decls = vec![
+            declared_in("/mods/tpa/groups.axl", &["ci"], "From A", "Release"),
+            declared_in("/mods/tpb/groups.axl", &["ci"], "From B", "Ops"),
+            declared(&["ci"], "Ours", ""),
+        ];
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        let ci = ["ci".to_owned()];
+        assert_eq!(index.description(&ci), "Ours");
+        assert_eq!(index.category(&ci), "Release");
+        assert_eq!(
+            warnings,
+            [
+                r#"command group "ci": category is declared by @tpa and @tpb; using @tpa. Set it in your repo or ~/.aspect/config.axl to choose."#
+            ]
+        );
+    }
+
+    /// The user's own config sits between the repo and the modules: it
+    /// beats a module, and the repo beats it without a warning.
+    #[test]
+    fn the_user_config_is_a_tier_between_the_repo_and_modules() {
+        let t = categorised("run", &["ci"], "");
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let ci = ["ci".to_owned()];
+        let mut decls = vec![
+            declared_in("/mods/tpa/groups.axl", &["ci"], "From A", "ci"),
+            declared_in("/home/me/.aspect/config.axl", &["ci"], "Mine", ""),
+        ];
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(index.description(&ci), "Mine");
+        assert_eq!(index.category(&ci), "ci");
+
+        decls.push(declared(&["ci"], "Ours", ""));
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(index.description(&ci), "Ours");
+    }
+
+    /// Categories are spelled once, before the majority counts them and
+    /// before `aspect describe` shows them.
+    #[test]
+    fn categories_differing_only_in_case_vote_and_describe_as_one() {
+        let a = categorised("a", &["mix"], "Release");
+        let b = categorised("b", &["mix"], "release");
+        let c = categorised("c", &["mix"], "ci");
+        let tasks: Vec<&dyn TaskLike> = vec![&a, &b, &c];
+        let (index, warnings) = GroupIndex::new(&tasks, &[], Path::new("/repo"), &[]);
+        assert_eq!(index.category(&["mix".to_owned()]), "Release");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let doc = describe_index("1.2.3", &tasks, &[], &index);
+        let categories: Vec<&serde_json::Value> = doc["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["category"])
+            .collect();
+        assert_eq!(categories, ["Release", "Release", "ci"]);
+        assert_eq!(doc["groups"][0]["category"], "Release");
+    }
+
+    /// Only categories in effect take part in spelling: a declaration that
+    /// matches no group, or loses to a higher tier, spells nothing.
+    #[test]
+    fn an_ineffective_declaration_does_not_vote_on_spelling() {
+        let t = categorised("run", &["ci"], "Release");
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let decls = vec![
+            declared_in("/mods/tpa/groups.axl", &["ci"], "", "release"),
+            declared(&["ci"], "", "Release"),
+            declared(&["nope"], "", "RELEASE"),
+        ];
+        let (index, warnings) =
+            GroupIndex::new(&tasks, &decls, Path::new("/repo"), &three_modules());
+        assert_eq!(index.category(&["ci".to_owned()]), "Release");
+        assert!(
+            warnings.iter().all(|w| !w.contains("is listed under")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_declaration_matching_no_group_is_a_warning_with_a_near_miss() {
+        let t = stub_task("query", &["deploy"], SmallMap::new());
+        let tasks: Vec<&dyn TaskLike> = vec![&t];
+        let (_, warnings) = GroupIndex::new(
+            &tasks,
+            &[declared(&["deplyo"], "Ship", "")],
+            Path::new("/repo"),
+            &[],
+        );
+        assert_eq!(
+            warnings,
+            [
+                r#"task_group "deplyo" in .aspect/groups.axl matches no command group; did you mean "deploy"?"#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nested_groups_declared_category_votes_for_its_tasks() {
+        let lint = categorised("lint", &["tools"], "build");
+        let a = categorised("a", &["tools", "release"], "cli");
+        let b = categorised("b", &["tools", "release"], "cli");
+        let tasks: Vec<&dyn TaskLike> = vec![&lint, &a, &b];
+        let tools = ["tools".to_owned()];
+
+        let (undeclared, _) = GroupIndex::new(&tasks, &[], Path::new("/repo"), &[]);
+        assert_eq!(undeclared.category(&tools), "cli");
+
+        let decls = vec![declared(&["tools", "release"], "", "ci")];
+        let (index, _) = GroupIndex::new(&tasks, &decls, Path::new("/repo"), &[]);
+        assert_eq!(index.category(&tools), "ci");
+    }
+
+    #[test]
+    fn help_for_shows_what_command_help_shows() {
+        let login = categorised("login", &["auth"], "");
+        let root = build_with(
+            vec![&login],
+            vec![declared(&["auth"], "Sign in", "account")],
+        );
+        let shown = |path: &[&str]| match help_for(
+            &root,
+            &path.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ) {
+            HelpFor::Show(err) => (err.kind(), err.to_string()),
+            HelpFor::Routed(m) => panic!("routed: {:?}", m.subcommand_name()),
+        };
+        let (kind, text) = shown(&["auth"]);
+        assert_eq!(kind, clap::error::ErrorKind::DisplayHelp);
+        assert!(
+            text.contains("Sign in\n\nUsage: aspect auth <COMMAND>"),
+            "{text}"
+        );
+        let (kind, text) = shown(&["auth", "login"]);
+        assert_eq!(kind, clap::error::ErrorKind::DisplayHelp);
+        assert!(text.contains("Usage: aspect auth login"), "{text}");
+        let (kind, text) = shown(&["auth", "logn"]);
+        assert_eq!(kind, clap::error::ErrorKind::InvalidSubcommand);
+        assert!(
+            text.starts_with("error: unrecognized command 'logn'"),
+            "{text}"
+        );
+        assert!(matches!(
+            help_for(&root, &["feature".to_owned()]),
+            HelpFor::Routed(m) if m.subcommand_name() == Some(FEATURE_COMMAND)
+        ));
+    }
+
+    /// A terminal narrower than the help gets it wrapped to its width.
+    #[test]
+    fn root_help_fits_the_layout_width() {
+        let long = StubTask {
+            summary: "Build Bazel targets. Wraps `bazel build` with retries, remote cache/BES \
+                      wiring, and CI status reporting."
+                .to_owned(),
+            ..categorised("build", &[], "build")
+        };
+        for width in [60, 80] {
+            let mut root = build_at(
+                vec![&long],
+                vec![],
+                Layout {
+                    width,
+                    ..Layout::PIPED
+                },
+            );
+            let list = command_list_of(&mut root);
+            assert!(
+                list.lines().all(|l| l.chars().count() <= width),
+                "{width}:\n{list}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_listed_builtin_has_a_registered_subcommand_and_a_category() {
+        let root = build_with(vec![], vec![]);
+        for builtin in listed_builtins() {
+            let sub = root
+                .find_subcommand(builtin.name)
+                .unwrap_or_else(|| panic!("{} is not registered", builtin.name));
+            assert_eq!(
+                sub.get_about().map(|a| a.to_string()).as_deref(),
+                Some(builtin.about)
+            );
+            assert_eq!(command_list::title(builtin.category), "CLI");
+        }
+    }
+
+    #[test]
+    fn describe_reports_categories_and_groups() {
+        let build = categorised("build", &[], "build");
+        let login = categorised("login", &["auth"], "");
+        let token = categorised("token", &["github"], "account");
+        let nested = categorised("app", &["github", "apps"], "ci");
+        let tasks: Vec<&dyn TaskLike> = vec![&build, &login, &token, &nested];
+        let decls = vec![declared(&["auth"], "Sign in", "account")];
+        let (groups, _) = GroupIndex::new(&tasks, &decls, Path::new("/repo"), &[]);
+
+        let index = describe_index("1.2.3", &tasks, &[], &groups);
+        let category_of = |command: &str| {
+            index["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["command"] == command)
+                .map(|c| c["category"].clone())
+        };
+        assert_eq!(
+            category_of("aspect build"),
+            Some(serde_json::json!("build"))
+        );
+        assert_eq!(
+            category_of("aspect auth login"),
+            Some(serde_json::Value::Null)
+        );
+        assert_eq!(
+            index["groups"],
+            serde_json::json!([
+                {"command": "aspect auth", "path": ["auth"], "description": "Sign in",
+                 "category": "account", "commands": ["aspect auth login"]},
+                {"command": "aspect github", "path": ["github"], "description": "",
+                 "category": "account", "commands": ["aspect github apps", "aspect github token"]},
+                {"command": "aspect github apps", "path": ["github", "apps"], "description": "",
+                 "category": null, "commands": ["aspect github apps app"]},
+            ])
+        );
+        assert_eq!(
+            index["builtins"],
+            serde_json::json!([
+                {"command": "aspect describe", "summary": builtin_about(DESCRIBE_COMMAND), "category": "cli"},
+                {"command": "aspect feature", "summary": builtin_about(FEATURE_COMMAND), "category": "cli"},
+                {"command": "aspect version", "summary": builtin_about(VERSION_COMMAND), "category": "cli"},
+                {"command": "aspect help", "summary": builtin_about(HELP_COMMAND), "category": "cli"},
+            ])
+        );
+
+        let full = describe_json("1.2.3", &tasks, &[], &groups, Path::new("/repo"), &[]);
+        assert_eq!(full["tasks"][0]["category"], "build");
+        assert_eq!(full["groups"][0]["defined_in"], ".aspect/groups.axl");
+        assert_eq!(full["groups"][1]["defined_in"], serde_json::Value::Null);
+        assert_eq!(full["builtins"], index["builtins"]);
+        assert_eq!(
+            select_group(&full, "github"),
+            Some(full["groups"][1].clone())
+        );
+        assert_eq!(
+            select_group(&full, "aspect github apps"),
+            Some(full["groups"][2].clone())
+        );
+        assert_eq!(
+            describe_suggestion(&full, "githbu").as_deref(),
+            Some("github")
+        );
+        assert_eq!(
+            select_builtin(&full, "version"),
+            Some(full["builtins"][2].clone())
+        );
+        assert_eq!(
+            select_builtin(&full, "aspect help"),
+            Some(full["builtins"][3].clone())
+        );
+    }
+
+    #[test]
+    fn an_unknown_command_is_called_a_command() {
+        let t = stub_task("login", &["auth"], SmallMap::new());
+        let root = build_with(vec![&t], vec![]);
+        let err = root
+            .clone()
+            .try_get_matches_from(["aspect", "auth", "logn"])
+            .expect_err("unknown command");
+        let text = reword_unrecognized_command(err, &root).to_string();
+        assert_eq!(
+            text,
+            "error: unrecognized command 'logn'\n\n  \
+             tip: a similar command exists: 'login'\n\n\
+             Usage: aspect auth <COMMAND>\n\n\
+             For more information, try '--help'.\n"
+        );
     }
 
     /// The identity banner (version + docs URL) is woven into the help
@@ -3143,6 +4447,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("1.2.3").expect("build ok");
 
@@ -3180,6 +4486,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         match cmd.build("0.0.0") {
             Err(CmdError::NameConflict(name, ..)) => assert_eq!(name, "dup"),
@@ -3195,6 +4503,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         match cmd.build("0.0.0") {
             Err(CmdError::ReservedName(name, ..)) => {
@@ -3217,6 +4527,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let dev = root.find_subcommand("dev").expect("dev group present");
@@ -3234,6 +4546,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         match cmd.build("0.0.0") {
             Err(CmdError::ReservedName(name, ..)) => assert_eq!(name, FEATURE_COMMAND),
@@ -3251,6 +4565,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         match cmd.build("0.0.0") {
             Err(CmdError::NameConflict(name, ..)) => assert_eq!(name, FEATURE_COMMAND),
@@ -3266,6 +4582,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let dev = root.find_subcommand("dev").expect("dev group present");
@@ -3291,6 +4609,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         let mut greet = root
@@ -3335,7 +4655,7 @@ mod tests {
             .collect();
         let mut sorted = blocks;
         sorted.sort_by(|(a, _), (b, _)| a.name().cmp(&b.name()));
-        let out = render_feature_list("1.2.3", &sorted, true);
+        let out = render_feature_list("1.2.3", &sorted, true, &Glyphs::UNICODE);
         let au_at = out.find("artifact-upload").expect("artifact-upload listed");
         let tips_at = out.find("tips").expect("tips listed");
         assert!(au_at < tips_at, "rows should be alphabetical by slug");
@@ -3359,7 +4679,14 @@ mod tests {
         let task = stub_task("login", &["auth"], args);
         let tasks: Vec<&dyn TaskLike> = vec![&task];
 
-        let doc = describe_json("1.2.3", &tasks, &[], Path::new("/repo"), &[]);
+        let doc = describe_json(
+            "1.2.3",
+            &tasks,
+            &[],
+            &no_groups(&tasks),
+            Path::new("/repo"),
+            &[],
+        );
         let t = &doc["tasks"][0];
 
         // The command string is the whole point: an agent copies it verbatim.
@@ -3503,7 +4830,14 @@ mod tests {
         );
         let task = stub_task("run", &[], args);
         let tasks: Vec<&dyn TaskLike> = vec![&task];
-        let doc = describe_json("1.2.3", &tasks, &[], Path::new("/repo"), &[]);
+        let doc = describe_json(
+            "1.2.3",
+            &tasks,
+            &[],
+            &no_groups(&tasks),
+            Path::new("/repo"),
+            &[],
+        );
         let by_name = |n: &str| {
             doc["tasks"][0]["args"]
                 .as_array()
@@ -3600,7 +4934,7 @@ mod tests {
 
     fn arg_custom(description: Option<&str>) -> Arg {
         Arg::Custom {
-            typ_value: None,
+            typ: TypeCompiled::any(),
             default: None,
             description: description.map(str::to_owned),
         }
@@ -3632,6 +4966,7 @@ mod tests {
             &(block.shorthand.clone(), vec![]),
             Path::new("/repo"),
             &[],
+            &Glyphs::UNICODE,
         )
         .render_help()
         .ansi()
@@ -3707,6 +5042,7 @@ mod tests {
             &(block.shorthand.clone(), vec![]),
             Path::new("/repo"),
             &[],
+            &Glyphs::UNICODE,
         )
         .render_help()
         .to_string();
@@ -3737,6 +5073,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         assert_eq!(cmd.print_feature_help("0.0.0", None), ExitCode::SUCCESS);
         assert_eq!(
@@ -3759,6 +5097,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -3781,6 +5121,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
 
@@ -3808,6 +5150,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -3831,6 +5175,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -3848,6 +5194,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -3865,6 +5213,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let with = root
@@ -3894,6 +5244,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let uuid = "12345678-1234-1234-1234-123456789abc";
         let root = cmd.build("0.0.0").expect("build ok");
@@ -3912,6 +5264,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
 
@@ -3957,6 +5311,32 @@ mod tests {
         assert!(!help.contains("[default"), "{help}");
     }
 
+    /// A config.axl int too wide for the flag is not Clap's default, but help
+    /// shows it rather than the schema default the task never gets, and a
+    /// required flag stops being required, as with any override.
+    #[test]
+    fn help_shows_an_override_too_wide_for_the_flag() {
+        let count = Arg::UInt {
+            required: true,
+            default: 1,
+            short: None,
+            long: None,
+            description: Some("How many.".to_owned()),
+            config_only: false,
+        };
+        let base = arg_to_clap(Scope::Task, "count", &count);
+        let clap_arg = with_override(base, &count, &["1099511627776".to_owned()]);
+        let mut cmd = Command::new("t").arg(clap_arg);
+        let help = cmd.render_help().to_string();
+        assert!(
+            help.contains("How many. [default: 1099511627776]"),
+            "{help}"
+        );
+        assert!(!help.contains("[default: 1]"), "{help}");
+        cmd.try_get_matches_from_mut(["t"])
+            .expect("neither a default for Clap to refuse nor a required flag");
+    }
+
     // ── `--task:*` flags: help visibility and parse positions ──────────────
 
     /// The `--help` of a `greet` task with one `recipient` arg, built through
@@ -3973,6 +5353,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -4068,6 +5450,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -4165,7 +5549,14 @@ mod tests {
     fn describe_lists_a_tasks_config_only_args_apart_from_its_flags() {
         let task = config_args_task();
         let tasks: Vec<&dyn TaskLike> = vec![&task];
-        let doc = describe_json("1.2.3", &tasks, &[], Path::new("/repo"), &[]);
+        let doc = describe_json(
+            "1.2.3",
+            &tasks,
+            &[],
+            &no_groups(&tasks),
+            Path::new("/repo"),
+            &[],
+        );
         let t = &doc["tasks"][0];
 
         let arg_names: Vec<&str> = t["args"]
@@ -4197,7 +5588,14 @@ mod tests {
 
         let plain = stub_task("plain", &[], SmallMap::new());
         let tasks: Vec<&dyn TaskLike> = vec![&plain];
-        let doc = describe_json("1.2.3", &tasks, &[], Path::new("/repo"), &[]);
+        let doc = describe_json(
+            "1.2.3",
+            &tasks,
+            &[],
+            &no_groups(&tasks),
+            Path::new("/repo"),
+            &[],
+        );
         assert_eq!(doc["tasks"][0]["config_args"], serde_json::json!([]));
     }
 
@@ -4214,7 +5612,14 @@ mod tests {
         only.insert("templates".to_owned(), arg_custom(None));
         let config_only = feature_with_args("ConfigOnly", "", only);
         let features: Vec<&dyn FeatureLike> = vec![&console, &config_only];
-        let doc = describe_json("1.2.3", &[], &features, Path::new("/repo"), &[]);
+        let doc = describe_json(
+            "1.2.3",
+            &[],
+            &features,
+            &no_groups(&[]),
+            Path::new("/repo"),
+            &[],
+        );
 
         let f = &doc["features"][0];
         assert_eq!(f["name"], "console");
@@ -4241,7 +5646,14 @@ mod tests {
     fn describe_selects_a_feature_by_its_feature_command() {
         let f = stub_feature("ArtifactUpload");
         let features: Vec<&dyn FeatureLike> = vec![&f];
-        let doc = describe_json("1.2.3", &[], &features, Path::new("/repo"), &[]);
+        let doc = describe_json(
+            "1.2.3",
+            &[],
+            &features,
+            &no_groups(&[]),
+            Path::new("/repo"),
+            &[],
+        );
         for name in ["feature artifact-upload", "aspect feature artifact-upload"] {
             let found = select_feature(&doc, name).unwrap_or_else(|| panic!("{name:?}"));
             assert_eq!(found["name"], "artifact-upload");
@@ -4298,6 +5710,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -4321,6 +5735,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let dispatch = |argv: &[&str]| {
@@ -4371,6 +5787,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         assert_eq!(cmd.secret_flags(0), ["--api-token", "--key=", "-t"]);
         assert_eq!(cmd.value_short_flags(0), ["-m", "-o="]);
@@ -4386,6 +5804,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -4464,6 +5884,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         // Panics in debug builds without the skip: duplicate `deployment` arg.
@@ -4505,6 +5927,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -4532,6 +5956,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         for (argv, want, explicit) in [
@@ -4576,6 +6002,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -4607,6 +6035,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         for (argv, want) in [
@@ -4649,6 +6079,8 @@ mod tests {
             features: vec![&f as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -4698,6 +6130,8 @@ mod tests {
             features,
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let matches = root
@@ -4771,6 +6205,8 @@ mod tests {
             features: vec![&profile as &dyn FeatureLike, &stamp],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -4826,6 +6262,7 @@ mod tests {
                 &shorthand_coverage(&block, &cmd.tasks),
                 Path::new("/repo"),
                 &[],
+                &Glyphs::UNICODE,
             )
             .render_help()
             .ansi()
@@ -4887,6 +6324,8 @@ mod tests {
             features: vec![&quiet as &dyn FeatureLike],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let reserved = shorthand_reserved(&cmd.tasks, &cmd.features);
         assert_eq!(feature_block(&quiet, &reserved).unwrap().shorthand, None);
@@ -5170,6 +6609,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         route_with(&cmd, argv)
     }
@@ -5242,6 +6683,8 @@ mod tests {
             features: vec![&feature],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -5639,6 +7082,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let mut root = cmd.build("0.0.0").expect("build ok");
         root.build();
@@ -5727,6 +7172,8 @@ mod tests {
                 features: vec![],
                 aspect_root: Path::new("/repo"),
                 modules: &[],
+                groups: vec![],
+                layout: Layout::PIPED,
             };
             let root = cmd.build("0.0.0").expect("build ok");
 
@@ -5774,6 +7221,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         assert!(
             cmd.build("0.0.0")
@@ -5802,6 +7251,8 @@ mod tests {
             features: vec![],
             aspect_root: Path::new("/repo"),
             modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
         };
         let root = cmd.build("0.0.0").expect("build ok");
         let argv: Vec<OsString> = [

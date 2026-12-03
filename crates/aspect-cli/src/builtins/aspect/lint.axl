@@ -31,7 +31,7 @@ load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "bb_clientd_root", "bes_get", "local_output_path", "now_ms", "process_event", "usable_bb_clientd_root")
-load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
+load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL", "no_change_set_message")
 load("./private/lib/environment.axl", "detect_ci", "error", "warn")
 load("./private/lib/fix_patch.axl", "apply_fix_patch", "fix_step_ready")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
@@ -255,9 +255,10 @@ LintStartInfo = record(
     # [{"file": str, "lines": [int 0-based added line indices]}].
     changed_files = field(list),
     # False when change detection could not determine the set (e.g. a shallow
-    # checkout), which also forces `strategy=hard`. An empty `changed_files`
-    # then means "no change context", not "nothing changed": surfaces gating
-    # per line must not treat the two alike.
+    # checkout). The run only gets this far when every strategy in effect
+    # keeps every finding (`hard`, `soft`). An empty `changed_files` then means
+    # "no change context", not "nothing changed": surfaces gating per line must
+    # not treat the two alike.
     scoped = field(bool),
 )
 
@@ -375,17 +376,14 @@ def parse_linter_strategies(entries):
         overrides[linter] = name
     return overrides
 
-def resolve_strategy_overrides(overrides, unscoped):
-    """Return the per-linter overrides in effect. Without change context
-    (`unscoped`) the run falls back to `hard`, and so do `hold-the-line` /
-    `hold-the-file` overrides, which have nothing to scope against.
+def needs_change_set(run_strategy, overrides):
+    """Whether any strategy in effect scopes findings to the change set: the
+    run's own strategy, or a `--linter-strategy` override. `hard`, `soft` and
+    any custom strategy that keeps every finding (`filter_all`) don't.
     """
-    if not unscoped:
-        return dict(overrides)
-    return {
-        linter: "hard" if name in ("hold-the-line", "hold-the-file") else name
-        for linter, name in overrides.items()
-    }
+    if run_strategy.filter != filter_all:
+        return True
+    return any([_STRATEGIES[name].filter != filter_all for name in overrides.values()])
 
 def strategy_lookup(run_strategy, overrides):
     """Return `linter -> Strategy`: the override for that rules_lint linter name,
@@ -810,7 +808,6 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     ph = phases.new(ctx, data)
     data["start_time_ms"] = now_ms(ctx)
 
-    # Set for early renders; reset after change detection may fall back to hard.
     data["lint"]["strategy"] = _strategy_name(strategy)
     data["lint"]["strategies"] = strategy_overrides
 
@@ -868,16 +865,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         base_ref = ctx.args.base_ref,
         merge_base = ctx.args.merge_base or None,
     )
-    if detect_result.get("unscoped"):
-        # Show every finding rather than hide them behind a scope we can't compute.
-        warn(ctx.std, "Could not determine the changed-file set (%s). Linting with `strategy=hard` (all findings shown, no hold-the-line scoping). Override with --merge-base=<sha> or set --base-ref to a ref available locally." % detect_result["source"])
-        strategy = StrategyHard
-        strategy_overrides = resolve_strategy_overrides(strategy_overrides, unscoped = True)
-        changed_files = []
-    else:
-        changed_files = detect_result["files"]
-    data["lint"]["strategy"] = _strategy_name(strategy)
-    data["lint"]["strategies"] = strategy_overrides
+    unscoped = detect_result.get("unscoped")
+    changed_files = [] if unscoped else detect_result["files"]
     strategy_for = strategy_lookup(strategy, strategy_overrides)
     data["lint"]["changed_files"] = changed_files
 
@@ -885,7 +874,27 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # See lib/github.axl::print_changed_files_listing for row format / rename rules.
     print_changed_files_listing(ctx, detect_result)
 
-    start_info = LintStartInfo(changed_files = changed_files, scoped = not detect_result.get("unscoped"))
+    if unscoped and needs_change_set(strategy, strategy_overrides):
+        # Reporting every finding would fail a change on code it never touched.
+        message = no_change_set_message(
+            detect_result["source"],
+            ctx.args.merge_base,
+            "choose --strategy=hard to report every finding",
+        )
+        data["lint"]["failure_message"] = message
+        if not data.get("finish_time_ms"):
+            data["finish_time_ms"] = now_ms(ctx)
+        ph.dispatch(phases.Update(
+            kind = "lint_results",
+            status = "failed",
+            final = True,
+            conclusion = message,
+            data = data,
+            progress = _progress("failed", data),
+        ))
+        return TaskConclusion(exit_code = 1, message = message)
+
+    start_info = LintStartInfo(changed_files = changed_files, scoped = not unscoped)
     for hook in lint_trait.lint_start:
         hook(ctx, start_info)
 
@@ -1132,7 +1141,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             ),
             kind = "lint_results",
             data = data,
-            phase = phases.Phase(name = "apply", description = "Apply auto-fix patches", emoji = "📦"),
+            phase = phases.Phase(name = "apply", description = "Apply auto-fix patches", emoji = "📦", expanded = True),
         )
         applied = []
         for patch in scoped_patches:
@@ -1152,7 +1161,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             ),
             kind = "lint_results",
             data = data,
-            phase = phases.Phase(name = "filter", description = "Filter diagnostics", emoji = "🔎"),
+            phase = phases.Phase(name = "filter", description = "Filter diagnostics", emoji = "🔎", expanded = True),
         )
 
     # diagnostics were already filtered per-batch as SARIF streamed in, so the
@@ -1272,6 +1281,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 lint = task(
     show_task_options = True,
     summary = "Lint targets using rules_lint aspects and report findings on the terminal or as code-review comments.",
+    category = "code",
     args = {
         "aspects": args.string_list(
             long = "aspect",
@@ -1310,8 +1320,10 @@ lint = task(
                 "window (broader; rendered details list these but per-line " +
                 "surfaces can't show them). 'hard': fails on any error and " +
                 "on linter-process failure. 'soft': surfaces diagnostics " +
-                "without ever failing. `--linter-strategy` overrides " +
-                "this per linter."
+                "without ever failing. 'hold-the-line' and " +
+                "'hold-the-file' need the changed files: when they can't " +
+                "be determined, the task fails before the build. " +
+                "`--linter-strategy` overrides this per linter."
             ),
         ),
         "linter_strategies": args.string_list(

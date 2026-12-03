@@ -497,8 +497,8 @@ def announce_deployment_flags(ctx, flags: DeploymentFlags):
 
     Call *after* the spawning phase's `task_update`, not before: the flags belong
     to the bazel call, so announcing at resolve time strands this line above the
-    phase header it describes. Callers with a retry loop announce on the first
-    attempt only — a retry reuses the same flags."""
+    phase header it describes. Callers announce once a task, on its first
+    build: its retries and later builds reuse the same flags."""
     line = deployment_announcement(flags)
     if line:
         detail(ctx.std, line)
@@ -563,8 +563,8 @@ def deployment_auth_flags(ctx, rc, command: str) -> list:
 def _deployment_impl(ctx):
     """Wire the selected deployment's endpoints into the `BazelTrait`. The auth
     hook is registered unconditionally (it also authenticates user-set Aspect
-    endpoints); the announce line fires only when a capability was actually
-    injected."""
+    endpoints); the announce line fires, as the task's first build starts,
+    only when a capability was actually injected."""
     t = ctx.traits[BazelTrait]
     dep = deployment_endpoint_flags(ctx)
     t.base_flags.extend(dep.base_flags)
@@ -576,7 +576,14 @@ def _deployment_impl(ctx):
         register_bes_metadata(ctx, t)
         t.task_flags.append(history_exec_log_flags)
     if dep.capabilities:
-        t.build_start.append(lambda tctx: announce_deployment_flags(tctx, dep))
+        announced = [False]
+
+        def _announce(tctx):
+            if not announced[0]:
+                announced[0] = True
+                announce_deployment_flags(tctx, dep)
+
+        t.build_start.append(_announce)
 
 Deployment = feature(
     name = "deployment",

@@ -9,8 +9,15 @@
 //! - `.run_task(idx)` — discover tasks via `MultiPhaseEval`, execute task `idx`.
 //!
 //! `.with_loader()` opts into a real `AxlLoader` so `load("@std//...")` works.
-//! `.with_module(name, files)` gives `run_task` a dependency module to
-//! `load("@<name>//...")` from.
+//! `.with_module(name, files)` gives `run_task`, and `repr` together with
+//! `.with_loader()`, a dependency module to `load("@<name>//...")` from. A
+//! loaded file is frozen, as in the CLI, while the snippet's own module never is.
+//!
+//! gRPC handlers are bare `FrozenValue`s on the loader's heaps (see
+//! `crate::engine::frozen_handler`), and one can still be running on a blocking
+//! thread after the snippet returns. So `repr` and `run_task` declare their
+//! loader before their tokio runtime: the runtime drops first, which waits for
+//! that thread, and only then does the loader.
 //!
 //! Macros at the crate root cover the two most common one-liners:
 //! `axl_eval!(c)` (= `eval(c).with_loader().repr()`) and
@@ -116,6 +123,7 @@ pub struct EvalBuilder {
         StreamColor,
         bool,
         bool,
+        bool,
         Result<Option<crate::diag::Verbose>, String>,
         Arc<crate::theme::Inputs>,
     )>,
@@ -174,9 +182,8 @@ impl EvalBuilder {
     /// and the only environment variables set. It decides color (the
     /// console's, and `std.io.stdout.color` / `std.io.stderr.color`), the
     /// theme (`ctx.std.theme`, resolved with no `HOME` and no system
-    /// appearance), whether the console runs as on Buildkite, whether it runs
-    /// under a coding agent, and the verbose level `ASPECT_VERBOSE` /
-    /// `ASPECT_DEBUG` set.
+    /// appearance), whether the console runs as on Buildkite or GitHub
+    /// Actions, whether it runs under a coding agent, and the verbose level `ASPECT_VERBOSE` / `ASPECT_DEBUG` set.
     pub fn with_host_env(
         mut self,
         stdout_tty: bool,
@@ -188,6 +195,7 @@ impl EvalBuilder {
         self.host_env = Some((
             color,
             crate::ci::buildkite_from(var),
+            crate::ci::github_actions_from(var),
             crate::agent::detected(var),
             crate::diag::Verbose::from_env(var),
             Arc::new(crate::theme::Inputs::snapshot(color, var, None, || None)),
@@ -203,8 +211,9 @@ impl EvalBuilder {
         self
     }
 
-    /// Declare a dependency module `name` for [`EvalBuilder::run_task`],
-    /// made of `files` (`(subpath, contents)`), so the snippet can
+    /// Declare a dependency module `name` for [`EvalBuilder::run_task`] and
+    /// [`EvalBuilder::repr`] (with [`EvalBuilder::with_loader`]), made of
+    /// `files` (`(subpath, contents)`), so the snippet can
     /// `load("@<name>//<subpath>", ...)` from it.
     pub fn with_module(mut self, name: &str, files: &[(&str, &str)]) -> Self {
         let files = files
@@ -234,24 +243,43 @@ impl EvalBuilder {
         })
     }
 
+    /// Write the [`EvalBuilder::with_module`] files under `dir/modules`.
+    fn write_modules(&self, dir: &std::path::Path) -> std::io::Result<Vec<Mod>> {
+        let mut modules = vec![];
+        for (name, files) in &self.modules {
+            let root = dir.join("modules").join(name);
+            for (subpath, code) in files {
+                let path = root.join(subpath);
+                std::fs::create_dir_all(path.parent().expect("a file has a parent"))?;
+                std::fs::write(path, code)?;
+            }
+            modules.push(Mod::new(root.clone(), name.clone(), root));
+        }
+        Ok(modules)
+    }
+
     /// Parse + evaluate, return `to_repr()` of the module's last value.
     pub fn repr(self) -> anyhow::Result<String> {
         let manifest_dir = manifest_dir();
+        let tmp = tempfile::tempdir()?;
+        let modules = self.write_modules(tmp.path())?;
+        // Declared before the runtime, so it is dropped after it.
+        let mut loader_slot = None;
         let rt = Runtime::new()?;
         let _g = rt.enter();
-        let loader = Loader::new(
+        let loader = &*loader_slot.insert(Loader::new(
             "test".to_string(),
             manifest_dir.clone(),
             manifest_dir,
             None,
-            &[],
-        );
+            &modules,
+        ));
         let ast = AstModule::parse("test", self.code, &dialect()).map_err(|e| anyhow!("{}", e))?;
         Module::with_temp_heap(|module| {
             let mut eval = Evaluator::new(&module);
             eval.extra = Some(&loader.env);
             if self.with_loader {
-                eval.set_loader(&loader);
+                eval.set_loader(loader);
             }
             let val = eval
                 .eval_module(ast, &loader.globals)
@@ -323,60 +351,61 @@ impl EvalBuilder {
         let script_path = tmp.path().join("test.axl");
         std::fs::write(&script_path, &self.code)?;
 
+        let modules = self.write_modules(tmp.path())?;
+        let mut root_mod = Mod::new(
+            tmp.path().to_path_buf(),
+            "_root".to_string(),
+            tmp.path().to_path_buf(),
+        );
+        for symbol in &self.features {
+            root_mod
+                .features
+                .push((script_path.clone(), symbol.clone()));
+        }
+        // Declared before the runtime, so it is dropped after it.
+        let mut loader_slot = None;
+
         let rt = Runtime::new()?;
         let _g = rt.enter();
 
         let signals = self.signals.clone().unwrap_or_else(Signals::new);
         let result = ModuleEnv::with(|env| -> anyhow::Result<Option<u8>> {
-            let mut modules: Vec<Mod> = vec![];
-            for (name, files) in &self.modules {
-                let root = tmp.path().join("modules").join(name);
-                for (subpath, code) in files {
-                    let path = root.join(subpath);
-                    std::fs::create_dir_all(path.parent().expect("a file has a parent"))?;
-                    std::fs::write(path, code)?;
-                }
-                modules.push(Mod::new(root.clone(), name.clone(), root));
-            }
-            let mut root_mod = Mod::new(
-                tmp.path().to_path_buf(),
-                "_root".to_string(),
-                tmp.path().to_path_buf(),
-            );
-            for symbol in &self.features {
-                root_mod
-                    .features
-                    .push((script_path.clone(), symbol.clone()));
-            }
-            let mut loader = Loader::new(
+            let loader = loader_slot.insert(Loader::new(
                 "test".to_string(),
                 tmp.path().to_path_buf(),
                 tmp.path().to_path_buf(),
                 None,
                 &modules,
-            );
+            ));
             loader.env.signals = signals.clone();
             loader.env.config_editor = || None;
-            if let Some((color, buildkite, coding_agent, verbose, inputs)) = self.host_env.clone() {
+            if let Some((color, buildkite, github_actions, coding_agent, verbose, inputs)) =
+                self.host_env.clone()
+            {
                 loader.env.stream_color = color;
                 let (theme, _) =
                     crate::theme::resolve_with(&inputs, &crate::theme::AxlLayers::default());
                 loader.env.theme = crate::theme::ThemeSlot::new(Arc::new(theme));
                 loader.env.theme_inputs = inputs;
                 loader.env.buildkite = buildkite;
+                loader.env.github_actions = github_actions;
                 loader.env.coding_agent = coding_agent;
                 loader.env.verbose = verbose;
             }
             if self.exporting {
                 loader.env.telemetry.export_everything();
             }
-            loader.env.history = Arc::new(History::at(
-                self.history
-                    .clone()
-                    .unwrap_or_else(|| tmp.path().join("history")),
-                Retention::default(),
-            ));
-            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let workspace = loader.env.aspect_root_dir.clone();
+            loader.env.history = Arc::new(
+                History::at(
+                    self.history
+                        .clone()
+                        .unwrap_or_else(|| tmp.path().join("history")),
+                    Retention::default(),
+                )
+                .in_workspace(&workspace, crate::project_root::is_aspect_root(&workspace)),
+            );
+            let mut mpe = MultiPhaseEval::new(env, loader);
             let scripts = vec![script_path];
             raise_first(mpe.eval(&scripts, &root_mod, &modules))?;
             if !self.features.is_empty() || self.config.is_some() {

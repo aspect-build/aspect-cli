@@ -1,3 +1,4 @@
+load("./private/lib/aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
 load("./private/lib/aspect_endpoint_auth.axl", "login_hint")
 load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels", "join_and")
 load("./private/lib/environment.axl", "error", "info", "warn")
@@ -7,7 +8,7 @@ def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCre
     """Log in to `deployment` through the browser: its localhost callback, or a
     callback URL or code pasted on stdin. `None` when nothing was pasted. A login
     the issuer refuses ends the task in `session.finish`, without a traceback."""
-    session = ctx.aspect.auth.login(deployment = deployment)
+    session = ctx.aspect.auth.login(deployment = deployment, check_store = True)
     opened = not ctx.args.no_browser and session.open_browser()
     if opened:
         print("Browser opened. Waiting for authentication...")
@@ -294,13 +295,13 @@ def _login_impl(ctx: TaskContext) -> int:
         if not token:
             error(ctx.std, "No token on stdin")
             return 1
-        creds = ctx.aspect.auth.login(token = token, deployment = deployment)
+        creds = ctx.aspect.auth.login(token = token, deployment = deployment, check_store = True)
     elif ctx.args.with_api_token:
         inp = ctx.std.io.stdin.read_to_string().strip()
         if not inp:
             error(ctx.std, "No API token on stdin")
             return 1
-        creds = ctx.aspect.auth.login(api_token = inp, deployment = deployment)
+        creds = ctx.aspect.auth.login(api_token = inp, deployment = deployment, check_store = True)
     else:
         # Discover before authenticating, not after: the login reads Aspect Cloud's
         # relay URI and PKCE client, so discovering afterwards would use a stale
@@ -462,6 +463,25 @@ def _discover_deployment(ctx, host):
     # A prompted issuer always resolves on the second pass; guard the loop bound.
     return None
 
+def configured_report(ctx, name: str):
+    """What `auth configure` says once `name` is recorded: whether it landed on
+    Aspect Cloud (`--name aspect-cloud` attaches the endpoints to Aspect Cloud
+    rather than recording a deployment beside it), the line saying which
+    happened, the recorded token endpoint's problem (`""` when none), and
+    whether the macOS Keychain refused the read (`keychain_refused`).
+
+    Read best-effort: none of it needs a credential, so a Keychain this run
+    cannot open must not hide that the deployment was recorded. A login would
+    be refused the same way, which `keychain_refused` tells the caller."""
+    recorded = ctx.aspect.auth.deployment_summary(name, required = False)
+    aspect_cloud = recorded != None and recorded.builtin
+    return struct(
+        aspect_cloud = aspect_cloud,
+        line = "Configured remote cache and BES for Aspect Cloud." if aspect_cloud else "Configured deployment '" + name + "'.",
+        token_endpoint_problem = recorded.token_endpoint_problem if recorded != None else "",
+        keychain_refused = ctx.aspect.auth.keychain_refused(),
+    )
+
 def _configure_impl(ctx: TaskContext) -> int:
     if len(ctx.args.host) != 1:
         error(ctx.std, "Provide exactly one deployment host, e.g. `aspect auth configure app.acme.aspect.build`.")
@@ -471,16 +491,11 @@ def _configure_impl(ctx: TaskContext) -> int:
     if info == None:
         return 1
 
-    # `--name aspect-cloud` attaches the endpoints to Aspect Cloud rather than
-    # recording a deployment beside it, so say which happened.
-    recorded = ctx.aspect.auth.deployment_summary(info.name)
-    is_aspect_cloud = recorded != None and recorded.builtin
-    if is_aspect_cloud:
-        print("Configured remote cache and BES for Aspect Cloud.")
-    else:
-        print("Configured deployment '" + info.name + "'.")
-    if recorded != None and recorded.token_endpoint_problem:
-        warn(ctx.std, recorded.token_endpoint_problem)
+    report = configured_report(ctx, info.name)
+    is_aspect_cloud = report.aspect_cloud
+    print(report.line)
+    if report.token_endpoint_problem:
+        warn(ctx.std, report.token_endpoint_problem)
         print("`aspect auth login` refuses to log in to it until it advertises a usable one.")
     if not info.can_login:
         print("")
@@ -488,6 +503,14 @@ def _configure_impl(ctx: TaskContext) -> int:
         print("cannot log in against it. Add the issuer, client_id, and hosts to")
         print("~/.aspect/config.json by hand.")
         return 1
+    if report.keychain_refused:
+        # A login would be refused the same way; the read's warning said why.
+        if ctx.args.login:
+            error(ctx.std, "Not logging in: " + KEYCHAIN_REFUSED_REASON + ".")
+            return 1
+        print("")
+        print("Not logged in: " + KEYCHAIN_REFUSED_REASON + ".")
+        return 0
     if not ctx.args.login:
         print("")
         if is_aspect_cloud:
@@ -708,7 +731,7 @@ def _remove_impl(ctx: TaskContext) -> int:
 remove = task(
     group = ["auth"],
     summary = "Forget a configured deployment",
-    description = "Delete a configured deployment from ~/.aspect/config.json and clear its stored credential. Use `aspect auth logout` to only clear the credential and keep the deployment configured.",
+    description = "Delete a configured deployment from ~/.aspect/config.json and clear its stored credential. An entry under Aspect Cloud's own name only leaves the file: the Aspect Cloud login stays until `aspect auth logout`. Use `aspect auth logout` to only clear the credential and keep the deployment configured.",
     implementation = _remove_impl,
     args = {
         "deployment": args.positional(

@@ -2,13 +2,15 @@
 
 Creates/updates a GitHub check run for a task's live state. CI-only.
 
-A task concludes its own check, a canceled one included (its `aborted`
-final update lands `failure`). With an App-minted token the check is also
-registered with the Aspect API, whose sweep concludes it as "Disconnected"
-if the process dies first. A check created with `ASPECT_GITHUB_TOKEN` has no
-installation to register under, and the sweep couldn't reach an Enterprise
-host anyway, so a runner killed outright leaves it in progress until a re-run
-posts a newer check of the same name, which GitHub shows in its place.
+A task concludes its own check, a canceled one included: a cancelled run
+that failed lands `cancelled`, as its verdict reads `Cancelled`, and any
+other failure, an `aborted` one included, lands `failure`. With an
+App-minted token the check is also registered with the Aspect API, whose
+sweep concludes it as "Disconnected" if the process dies first. A check
+created with `ASPECT_GITHUB_TOKEN` has no installation to register under,
+and the sweep couldn't reach an Enterprise host anyway, so a runner killed
+outright leaves it in progress until a re-run posts a newer check of the
+same name, which GitHub shows in its place.
 
 Rendering is delegated by `task_update.kind` (bazel_results → build/test,
 lint_results → lint, format_results → format, gazelle_results → gazelle,
@@ -104,6 +106,7 @@ load(
     "should_emit_phase_change",
     "usage_footer",
 )
+load("../private/lib/result_text.axl", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets")
 load("../private/lib/tips.axl", "SURFACE_GITHUB_STATUS_CHECKS", "collect_tips_sorted")
 
@@ -140,12 +143,14 @@ def _detect_triggered_by(env):
         return env.var("GITLAB_USER_LOGIN") or "GitLab CI"
     return ""
 
-def _conclusion_for(status, final):
-    """Map Aspect `(status, final)` to a GitHub check-run conclusion, or "" when
-    this update lands none (a mid-run PATCH that only refreshes output).
+def _conclusion_for(status, final, cancelled = False):
+    """Map Aspect `(status, final, cancelled)` to a GitHub check-run
+    conclusion, or "" when this update lands none (a mid-run PATCH that only
+    refreshes output). `cancelled` is the update's `TaskUpdate.cancelled`.
 
       `failing`                  → `failure` (early red, before build.wait)
-      final `failed` / `aborted` → `failure`
+      final `failed` / `aborted` → `cancelled` when `cancelled`, else
+                                   `failure`
       final `warning`            → `neutral` (ran with non-fatal findings)
       final `passed`             → `success` (may flip back from an early
                                    `failure`; GitHub allows it for retries)
@@ -154,6 +159,8 @@ def _conclusion_for(status, final):
         return "failure"
     if not final:
         return ""
+    if verdict_status(status, cancelled) == "cancelled":
+        return "cancelled"
     if status == "failed" or status == "aborted":
         return "failure"
     if status == "warning":
@@ -455,6 +462,8 @@ def _github_status_checks(ctx: FeatureContext):
                 result = github.status_checks.complete(ctx, token, owner, repo, check_run_id, output = output)
             elif desired == "neutral":
                 result = github.status_checks.neutral(ctx, token, owner, repo, check_run_id, output = output)
+            elif desired == "cancelled":
+                result = github.status_checks.conclude_cancelled(ctx, token, owner, repo, check_run_id, output = output)
             else:
                 result = github.status_checks.fail(ctx, token, owner, repo, check_run_id, output = output)
             if result["success"]:
@@ -558,6 +567,7 @@ def _github_status_checks(ctx: FeatureContext):
 
         status = update.status
         final = update.final
+        _state["_cancelled"] = update.cancelled
 
         # Keep the prior phase label when this update set none (e.g. live
         # BES refreshes with empty progress). GHSC renders the `body` form.
@@ -580,7 +590,7 @@ def _github_status_checks(ctx: FeatureContext):
 
         # Bypass throttle on conclusion-flipping updates and on the first
         # caller-priority update (e.g. the first BES event).
-        desired_conclusion = _conclusion_for(status, final)
+        desired_conclusion = _conclusion_for(status, final, update.cancelled)
         is_conclusion_transition = (
             desired_conclusion != "" and
             desired_conclusion != _state.get("_gh_conclusion")
@@ -675,9 +685,9 @@ def _github_status_checks(ctx: FeatureContext):
 # Public test hooks, mirroring `GitlabCommitStatuses` — let the unit suite
 # exercise pure logic without standing up the whole feature machinery.
 
-def conclusion_for(status, final):
+def conclusion_for(status, final, cancelled = False):
     """Public test hook; see `_conclusion_for`."""
-    return _conclusion_for(status, final)
+    return _conclusion_for(status, final, cancelled)
 
 def registration_request(*args, **kwargs):
     """Public test hook; see `_registration_request`."""

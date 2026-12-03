@@ -20,7 +20,7 @@ serves these same routes over its Unix socket without a credential;
 """
 
 load("@std//time.axl", "sleep")
-load("./aspect_cloud_api.axl", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
+load("./aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
 load("./delivery_state.axl", "delivery_state")
 load("./http_headers.axl", "retry_after_ms", "retryable_status")
 load("./random.axl", "random_hex")
@@ -277,11 +277,20 @@ def _pause_with(heartbeat):
 
     return pause
 
-def _access_token(creds) -> str:
+def _credential_fix(keychain_refused: bool) -> str:
+    """How to give a job its Aspect Cloud credential: log in, or set the API
+    token in CI, unless the macOS Keychain refused the read
+    (`keychain_refused`), which logging in would not get past."""
+    if keychain_refused:
+        return KEYCHAIN_REFUSED_REASON + "."
+    return "run `aspect auth login`, or set ASPECT_API_TOKEN in CI."
+
+def _access_token(creds, keychain_refused: bool = False) -> str:
     """`creds`' bearer token, or `fail` naming the fix when the credential that
-    resolved at startup no longer does (a failed refresh, a removed profile)."""
+    resolved at startup no longer does (a failed refresh, a removed profile, a
+    Keychain that refused the read: `keychain_refused`)."""
     if not creds:
-        fail("the Aspect Cloud credential no longer resolves. Run `aspect auth login`, or check ASPECT_API_TOKEN in CI.")
+        fail("the Aspect Cloud credential no longer resolves: " + _credential_fix(keychain_refused))
     return creds.access_token
 
 def _connect(ctx: TaskContext, params: delivery_state.Params) -> delivery_state.Backend:
@@ -291,8 +300,8 @@ def _connect(ctx: TaskContext, params: delivery_state.Params) -> delivery_state.
     base_url = aspect_cloud_url(ctx, "")
     creds = aspect_cloud_credentials(ctx, required = False)
     if not creds:
-        return _unavailable(_resolve(None, base_url), "no Aspect Cloud credential. Run `aspect auth login`, or set ASPECT_API_TOKEN in CI.")
-    token = lambda: _access_token(aspect_cloud_credentials(ctx, required = False))
+        return _unavailable(_resolve(None, base_url), "no Aspect Cloud credential: " + _credential_fix(ctx.aspect.auth.keychain_refused()))
+    token = lambda: _access_token(aspect_cloud_credentials(ctx, required = False), ctx.aspect.auth.keychain_refused())
     return _open(ctx.http(), base_url, token, params, _event_ids(random_hex(ctx)), _pause_with(params.heartbeat))
 
 delivery_api = namespace(

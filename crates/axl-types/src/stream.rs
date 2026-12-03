@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 use starlark::values::Heap;
 
-use std::cell::RefCell;
+use std::borrow::Cow;
 use std::fmt::Debug;
 use std::fmt::Display;
 use std::io::IsTerminal;
@@ -118,43 +118,52 @@ impl Read for &StdinSource {
     }
 }
 
-/// Where what AXL writes to stdout and stderr is also copied (the task
-/// history's output files); see [`copy_output_to`].
-static COPY_OUTPUT: std::sync::OnceLock<fn(&[u8])> = std::sync::OnceLock::new();
+/// What AXL's writes to stdout and stderr go through; see
+/// [`copy_output_to`].
+struct OutputHooks {
+    /// Copies what was written, as given (to the task history's output
+    /// files).
+    copy: fn(&[u8]),
+    /// What of the given bytes is written.
+    shown: for<'a> fn(&'a [u8]) -> Cow<'a, [u8]>,
+}
 
-/// Copy what `ctx.std.io.stdout` and `stderr` write to `copy` from now on.
-/// The first call wins.
-pub fn copy_output_to(copy: fn(&[u8])) {
-    let _ = COPY_OUTPUT.set(copy);
+static OUTPUT_HOOKS: std::sync::OnceLock<OutputHooks> = std::sync::OnceLock::new();
+
+/// From now on, what `ctx.std.io.stdout` and `stderr` are given is written
+/// as `shown` has it, and copied as given to `copy`. The first call wins.
+pub fn copy_output_to(copy: fn(&[u8]), shown: for<'a> fn(&'a [u8]) -> Cow<'a, [u8]>) {
+    let _ = OUTPUT_HOOKS.set(OutputHooks { copy, shown });
 }
 
 fn copy_output(data: &[u8]) {
-    if let Some(copy) = COPY_OUTPUT.get() {
-        copy(data);
+    if let Some(hooks) = OUTPUT_HOOKS.get() {
+        (hooks.copy)(data);
+    }
+}
+
+fn shown_output(data: &[u8]) -> Cow<'_, [u8]> {
+    match OUTPUT_HOOKS.get() {
+        Some(hooks) => (hooks.shown)(data),
+        None => Cow::Borrowed(data),
     }
 }
 
 #[derive(Debug, ProvidesStaticType, Dupe, Clone, NoSerialize, Allocative)]
 pub enum Readable {
     Stdin(#[allocative(skip)] Arc<StdinSource>),
-    ChildStderr(#[allocative(skip)] Arc<Mutex<RefCell<ChildStderr>>>),
-    ChildStdout(#[allocative(skip)] Arc<Mutex<RefCell<ChildStdout>>>),
+    ChildStderr(#[allocative(skip)] Arc<Mutex<ChildStderr>>),
+    ChildStdout(#[allocative(skip)] Arc<Mutex<ChildStdout>>),
     File(#[allocative(skip)] Arc<Mutex<std::fs::File>>),
 }
 
 #[derive(Debug, ProvidesStaticType, Dupe, Clone, NoSerialize, Allocative)]
 pub enum Writable {
-    ChildStdin(#[allocative(skip)] Arc<Mutex<RefCell<Option<ChildStdin>>>>),
+    ChildStdin(#[allocative(skip)] Arc<Mutex<Option<ChildStdin>>>),
     /// The process's stdout, and whether it may carry ANSI color.
-    Stdout(
-        #[allocative(skip)] Arc<Mutex<RefCell<Option<Stdout>>>>,
-        bool,
-    ),
+    Stdout(#[allocative(skip)] Arc<Mutex<Option<Stdout>>>, bool),
     /// The process's stderr, and whether it may carry ANSI color.
-    Stderr(
-        #[allocative(skip)] Arc<Mutex<RefCell<Option<Stderr>>>>,
-        bool,
-    ),
+    Stderr(#[allocative(skip)] Arc<Mutex<Option<Stderr>>>, bool),
     File(#[allocative(skip)] Arc<Mutex<Option<std::fs::File>>>),
 }
 
@@ -224,19 +233,19 @@ impl Readable {
 
 impl From<ChildStderr> for Readable {
     fn from(stderr: ChildStderr) -> Self {
-        Self::ChildStderr(Arc::new(Mutex::new(RefCell::new(stderr))))
+        Self::ChildStderr(Arc::new(Mutex::new(stderr)))
     }
 }
 
 impl From<ChildStdout> for Readable {
     fn from(stdout: ChildStdout) -> Self {
-        Self::ChildStdout(Arc::new(Mutex::new(RefCell::new(stdout))))
+        Self::ChildStdout(Arc::new(Mutex::new(stdout)))
     }
 }
 
 impl From<ChildStdin> for Writable {
     fn from(stdin: ChildStdin) -> Self {
-        Self::ChildStdin(Arc::new(Mutex::new(RefCell::new(Some(stdin)))))
+        Self::ChildStdin(Arc::new(Mutex::new(Some(stdin))))
     }
 }
 
@@ -244,13 +253,13 @@ impl Writable {
     /// The process's stdout. `color` is whether it may carry ANSI color, as
     /// the runtime decides it; the stream reports it as `color`.
     pub fn stdout(stdout: Stdout, color: bool) -> Self {
-        Self::Stdout(Arc::new(Mutex::new(RefCell::new(Some(stdout)))), color)
+        Self::Stdout(Arc::new(Mutex::new(Some(stdout))), color)
     }
 
     /// The process's stderr. `color` is whether it may carry ANSI color, as
     /// the runtime decides it; the stream reports it as `color`.
     pub fn stderr(stderr: Stderr, color: bool) -> Self {
-        Self::Stderr(Arc::new(Mutex::new(RefCell::new(Some(stderr)))), color)
+        Self::Stderr(Arc::new(Mutex::new(Some(stderr))), color)
     }
 }
 
@@ -278,6 +287,9 @@ impl<'v> UnpackValue<'v> for Readable {
 }
 
 // --- Reader wrappers for to_boxed_read ---
+//
+// Both are `Send` by the auto trait alone: `Arc<StdinSource>` because
+// `StdinSource` is `Send + Sync`, and `Arc<Mutex<T>>` exactly when `T: Send`.
 
 struct StdinReader(Arc<StdinSource>);
 
@@ -287,19 +299,7 @@ impl Read for StdinReader {
     }
 }
 
-unsafe impl Send for StdinReader {}
-
-struct ArcMutexRefCellReader<T: Read>(Arc<Mutex<RefCell<T>>>);
-
-impl<T: Read> Read for ArcMutexRefCellReader<T> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().borrow_mut().read(buf)
-    }
-}
-
-unsafe impl<T: Read> Send for ArcMutexRefCellReader<T> {}
-
-struct ArcMutexReader<T: Read>(Arc<Mutex<T>>);
+struct ArcMutexReader<T>(Arc<Mutex<T>>);
 
 impl<T: Read> Read for ArcMutexReader<T> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -307,15 +307,13 @@ impl<T: Read> Read for ArcMutexReader<T> {
     }
 }
 
-unsafe impl<T: Read> Send for ArcMutexReader<T> {}
-
 impl Readable {
     /// Produce a boxed `Read + Send` from this `Readable`.
     pub fn to_boxed_read(&self) -> Box<dyn Read + Send> {
         match self {
             Readable::Stdin(arc) => Box::new(StdinReader(arc.clone())),
-            Readable::ChildStdout(arc) => Box::new(ArcMutexRefCellReader(arc.clone())),
-            Readable::ChildStderr(arc) => Box::new(ArcMutexRefCellReader(arc.clone())),
+            Readable::ChildStdout(arc) => Box::new(ArcMutexReader(arc.clone())),
+            Readable::ChildStderr(arc) => Box::new(ArcMutexReader(arc.clone())),
             Readable::File(arc) => Box::new(ArcMutexReader(arc.clone())),
         }
     }
@@ -372,10 +370,10 @@ fn readable_methods(registry: &mut MethodsBuilder) {
                     with_terminal_input(|| (&**stdin).read_to_end(&mut buf))?;
                 }
                 Readable::ChildStderr(stderr) => {
-                    stderr.lock().unwrap().borrow_mut().read_to_end(&mut buf)?;
+                    stderr.lock().unwrap().read_to_end(&mut buf)?;
                 }
                 Readable::ChildStdout(stdout) => {
-                    stdout.lock().unwrap().borrow_mut().read_to_end(&mut buf)?;
+                    stdout.lock().unwrap().read_to_end(&mut buf)?;
                 }
                 Readable::File(file) => {
                     file.lock().unwrap().read_to_end(&mut buf)?;
@@ -387,12 +385,8 @@ fn readable_methods(registry: &mut MethodsBuilder) {
             let mut buf = vec![0u8; size as usize];
             let bytes_read = match &*io {
                 Readable::Stdin(stdin) => with_terminal_input(|| (&**stdin).read(&mut buf))?,
-                Readable::ChildStderr(stderr) => {
-                    stderr.lock().unwrap().borrow_mut().read(&mut buf)?
-                }
-                Readable::ChildStdout(stdout) => {
-                    stdout.lock().unwrap().borrow_mut().read(&mut buf)?
-                }
+                Readable::ChildStderr(stderr) => stderr.lock().unwrap().read(&mut buf)?,
+                Readable::ChildStdout(stdout) => stdout.lock().unwrap().read(&mut buf)?,
                 Readable::File(file) => file.lock().unwrap().read(&mut buf)?,
             };
             buf.truncate(bytes_read);
@@ -408,16 +402,8 @@ fn readable_methods(registry: &mut MethodsBuilder) {
         let mut buf = String::new();
         let _size = match &*io {
             Readable::Stdin(stdin) => with_terminal_input(|| (&**stdin).read_to_string(&mut buf))?,
-            Readable::ChildStderr(stderr) => stderr
-                .lock()
-                .unwrap()
-                .borrow_mut()
-                .read_to_string(&mut buf)?,
-            Readable::ChildStdout(stdout) => stdout
-                .lock()
-                .unwrap()
-                .borrow_mut()
-                .read_to_string(&mut buf)?,
+            Readable::ChildStderr(stderr) => stderr.lock().unwrap().read_to_string(&mut buf)?,
+            Readable::ChildStdout(stdout) => stdout.lock().unwrap().read_to_string(&mut buf)?,
             Readable::File(file) => file.lock().unwrap().read_to_string(&mut buf)?,
         };
 
@@ -434,6 +420,63 @@ impl<'v> values::StarlarkValue<'v> for Writable {
 }
 
 starlark_simple_value!(Writable);
+
+/// `data` written to fd 1 or 2 (std's handle, which `lock` locks only
+/// once the stream's turn is held), as the hooks show it
+/// ([`shown_output`]), or to the route that takes it, and with `copy`
+/// copied as given ([`copy_output`]); see [`write_shown`].
+fn write_std_stream<W: Write>(
+    fd: i32,
+    lock: impl FnOnce() -> W,
+    data: &[u8],
+    copy: bool,
+) -> anyhow::Result<u32> {
+    write_shown(fd, lock, data, shown_output(data), |written| {
+        if copy {
+            copy_output(written)
+        }
+    })
+}
+
+/// [`write_std_stream`] of `data` as `shown` (`data`, or `data` with bytes
+/// taken out), `copy` given what of `data` was written. How many bytes of
+/// `data` were written: as one `write` reports, or, where `shown` took
+/// bytes out, all of it or an error, as a count of what is shown would not
+/// be one of `data`'s; all of it to a reader that has gone (see
+/// `ignore_broken_pipe`).
+fn write_shown<W: Write>(
+    fd: i32,
+    lock: impl FnOnce() -> W,
+    data: &[u8],
+    shown: Cow<'_, [u8]>,
+    copy: impl FnOnce(&[u8]),
+) -> anyhow::Result<u32> {
+    let _turn = crate::terminal::turn(fd);
+    if crate::terminal::routed(fd, &shown) {
+        copy(data);
+        return Ok(data.len() as u32);
+    }
+    let mut out = lock();
+    let written = match shown {
+        Cow::Borrowed(_) => out.write(&shown),
+        Cow::Owned(_) => out.write_all(&shown).map(|()| shown.len()),
+    };
+    match written {
+        Ok(n) => {
+            crate::terminal::wrote(fd, &shown[..n]);
+            // A short write is a borrowed one's: its count is `data`'s.
+            let written = if n == shown.len() { data } else { &data[..n] };
+            copy(written);
+            Ok(written.len() as u32)
+        }
+        // Reported as written; see `ignore_broken_pipe`.
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+            copy(data);
+            Ok(data.len() as u32)
+        }
+        Err(err) => Err(anyhow!(err)),
+    }
+}
 
 /// Swallow `BrokenPipe` on the inherited console streams.
 ///
@@ -496,13 +539,11 @@ fn writable_methods(registry: &mut MethodsBuilder) {
             Writable::ChildStdin(_) => false,
             Writable::Stdout(out, _) => {
                 let guard = out.lock().unwrap();
-                let borrowed = guard.borrow();
-                borrowed.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
+                guard.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
             }
             Writable::Stderr(err, _) => {
                 let guard = err.lock().unwrap();
-                let borrowed = guard.borrow();
-                borrowed.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
+                guard.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
             }
             Writable::File(_) => false,
         })
@@ -531,7 +572,9 @@ fn writable_methods(registry: &mut MethodsBuilder) {
     ///
     /// What is written to stdout or stderr is also copied to the task
     /// history's `output.log` and `output.ansi`; `copy = False` leaves it
-    /// out of them.
+    /// out of them. On stdout and stderr, the markers of `unlinked` text
+    /// are taken out first: no stream links, so they only mark it for the
+    /// copy.
     fn write<'v>(
         this: values::Value,
         #[starlark(require = pos)] buf: values::Value,
@@ -547,11 +590,8 @@ fn writable_methods(registry: &mut MethodsBuilder) {
         };
         match &*io {
             Writable::ChildStdin(stdin) => {
-                let guard = stdin.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                let inner = borrowed
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("stream is closed"))?;
+                let mut guard = stdin.lock().unwrap();
+                let inner = guard.as_mut().ok_or_else(|| anyhow!("stream is closed"))?;
                 match inner.write_all(data) {
                     Ok(()) => Ok(data.len() as u32),
                     // A child that exited before reading it all: reported as
@@ -564,66 +604,14 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 }
             }
             Writable::Stdout(stdout, _) => {
-                let guard = stdout.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                let inner = borrowed
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("stream is closed"))?;
-                let _turn = crate::terminal::turn(1);
-                if crate::terminal::routed(1, data) {
-                    if copy {
-                        copy_output(data);
-                    }
-                    return Ok(data.len() as u32);
-                }
-                match inner.lock().write(data) {
-                    Ok(n) => {
-                        crate::terminal::wrote(1, &data[..n]);
-                        if copy {
-                            copy_output(&data[..n]);
-                        }
-                        Ok(n as u32)
-                    }
-                    // Reported as written; see `ignore_broken_pipe`.
-                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
-                        if copy {
-                            copy_output(data);
-                        }
-                        Ok(data.len() as u32)
-                    }
-                    Err(err) => Err(anyhow!(err)),
-                }
+                let mut guard = stdout.lock().unwrap();
+                let inner = guard.as_mut().ok_or_else(|| anyhow!("stream is closed"))?;
+                write_std_stream(1, || inner.lock(), data, copy)
             }
             Writable::Stderr(stderr, _) => {
-                let guard = stderr.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                let inner = borrowed
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("stream is closed"))?;
-                let _turn = crate::terminal::turn(2);
-                if crate::terminal::routed(2, data) {
-                    if copy {
-                        copy_output(data);
-                    }
-                    return Ok(data.len() as u32);
-                }
-                match inner.lock().write(data) {
-                    Ok(n) => {
-                        crate::terminal::wrote(2, &data[..n]);
-                        if copy {
-                            copy_output(&data[..n]);
-                        }
-                        Ok(n as u32)
-                    }
-                    // Reported as written; see `ignore_broken_pipe`.
-                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
-                        if copy {
-                            copy_output(data);
-                        }
-                        Ok(data.len() as u32)
-                    }
-                    Err(err) => Err(anyhow!(err)),
-                }
+                let mut guard = stderr.lock().unwrap();
+                let inner = guard.as_mut().ok_or_else(|| anyhow!("stream is closed"))?;
+                write_std_stream(2, || inner.lock(), data, copy)
             }
             Writable::File(file) => {
                 let mut guard = file.lock().unwrap();
@@ -642,24 +630,21 @@ fn writable_methods(registry: &mut MethodsBuilder) {
         let io = this.downcast_ref_err::<Writable>().into_anyhow_result()?;
         match &*io {
             Writable::ChildStdin(stdin) => {
-                let guard = stdin.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                if let Some(inner) = borrowed.as_mut() {
+                let mut guard = stdin.lock().unwrap();
+                if let Some(inner) = guard.as_mut() {
                     inner.flush()?;
                 }
             }
             Writable::Stdout(stdout, _) => {
-                let guard = stdout.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                if let Some(inner) = borrowed.as_mut() {
+                let mut guard = stdout.lock().unwrap();
+                if let Some(inner) = guard.as_mut() {
                     let _turn = crate::terminal::turn(1);
                     ignore_broken_pipe(inner.lock().flush())?;
                 }
             }
             Writable::Stderr(stderr, _) => {
-                let guard = stderr.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                if let Some(inner) = borrowed.as_mut() {
+                let mut guard = stderr.lock().unwrap();
+                if let Some(inner) = guard.as_mut() {
                     let _turn = crate::terminal::turn(2);
                     ignore_broken_pipe(inner.lock().flush())?;
                 }
@@ -682,7 +667,6 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 stdin
                     .lock()
                     .unwrap()
-                    .borrow_mut()
                     .take()
                     .ok_or_else(|| anyhow!("stream is already closed"))?;
             }
@@ -690,7 +674,6 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 stdout
                     .lock()
                     .unwrap()
-                    .borrow_mut()
                     .take()
                     .ok_or_else(|| anyhow!("stream is already closed"))?;
             }
@@ -698,7 +681,6 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 stderr
                     .lock()
                     .unwrap()
-                    .borrow_mut()
                     .take()
                     .ok_or_else(|| anyhow!("stream is already closed"))?;
             }
@@ -761,4 +743,90 @@ mod remembered_tty_tests {
         assert_eq!(during, (!was.0, !was.1));
         assert_eq!((stdout_is_terminal(), stderr_is_terminal()), was);
     }
+}
+
+#[cfg(test)]
+mod write_count_tests {
+    use super::{Cow, Write, write_shown};
+
+    /// A writer that takes at most two bytes a `write`.
+    struct Short<'a>(&'a mut Vec<u8>);
+
+    impl Write for Short<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(2);
+            self.0.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A write counts in the bytes it was given, and copies those: a short
+    /// one as `write` reports it, and one shown with bytes taken out whole.
+    #[test]
+    fn a_write_counts_in_the_bytes_it_was_given() {
+        // `write_shown` notes where it left stdout's target, which the
+        // terminal tests read.
+        let _serial = crate::terminal::tests::serial();
+        let (mut sink, mut copied) = (vec![], vec![]);
+        let n = write_shown(
+            1,
+            || Short(&mut sink),
+            b"abcdef",
+            Cow::Borrowed(b"abcdef"),
+            |b| copied = b.to_vec(),
+        );
+        assert_eq!(
+            (n.unwrap(), &sink[..], &copied[..]),
+            (2, &b"ab"[..], &b"ab"[..])
+        );
+        let (mut sink, mut copied) = (vec![], vec![]);
+        let n = write_shown(
+            1,
+            || Short(&mut sink),
+            b"a<m>bcdef",
+            Cow::Owned(b"abcdef".to_vec()),
+            |b| copied = b.to_vec(),
+        );
+        assert_eq!(
+            (n.unwrap(), &sink[..], &copied[..]),
+            (9, &b"abcdef"[..], &b"a<m>bcdef"[..])
+        );
+    }
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    /// `Probe::<T>::IS_SEND` names the inherent const when `T: Send` and
+    /// falls back to [`SendFallback`]'s otherwise, so a const assertion can
+    /// check that a type is *not* `Send`.
+    struct Probe<T: ?Sized>(PhantomData<T>);
+
+    trait SendFallback {
+        const IS_SEND: bool = false;
+    }
+
+    impl<T: ?Sized> SendFallback for Probe<T> {}
+
+    impl<T: ?Sized + Send> Probe<T> {
+        const IS_SEND: bool = true;
+    }
+
+    /// A reader that must stay on its thread.
+    type RcReader = Cursor<Rc<[u8]>>;
+
+    // The probe tells the two apart, so the negative assertions below are
+    // not vacuous.
+    const _: () = assert!(Probe::<Cursor<Vec<u8>>>::IS_SEND);
+    const _: () = assert!(!Probe::<RcReader>::IS_SEND);
+
+    const _: () = assert!(!Probe::<ArcMutexReader<RcReader>>::IS_SEND);
 }

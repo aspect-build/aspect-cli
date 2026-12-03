@@ -37,24 +37,27 @@ pub mod arguments;
 pub(crate) mod bazel;
 pub(crate) mod builtins;
 pub mod cancellation;
+pub mod category;
 pub mod children;
 pub mod config_context;
 pub mod config_theme;
 pub mod console;
 pub mod feature_context;
 pub mod feature_map;
+pub mod frozen_handler;
 pub mod history;
 pub(crate) mod module_values;
 pub mod store;
 pub mod task;
 pub mod task_context;
+pub mod task_group;
 pub mod task_hooks;
 pub mod task_info;
 pub mod task_map;
 pub mod task_record;
 pub mod telemetry;
+pub mod temp_console;
 pub mod trait_map;
-pub mod util;
 
 #[starlark_module]
 fn register_types(globals: &mut GlobalsBuilder) {
@@ -66,6 +69,7 @@ fn register_types(globals: &mut GlobalsBuilder) {
     const Http: StarlarkValueAsType<http::Http> = StarlarkValueAsType::new();
     const HttpResponse: StarlarkValueAsType<http::HttpResponse> = StarlarkValueAsType::new();
     const Task: StarlarkValueAsType<task::Task> = StarlarkValueAsType::new();
+    const TaskGroup: StarlarkValueAsType<task_group::TaskGroup> = StarlarkValueAsType::new();
     const Arg: StarlarkValueAsType<arg::Arg> = StarlarkValueAsType::new();
     const Arguments: StarlarkValueAsType<arguments::Arguments> = StarlarkValueAsType::new();
     const TaskContext: StarlarkValueAsType<task_context::TaskContext> = StarlarkValueAsType::new();
@@ -86,6 +90,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     error::register_globals(globals);
     r#trait::register_globals(globals);
     task::register_globals(globals);
+    task_group::register_globals(globals);
     task_info::register_globals(globals);
     feature::register_globals(globals);
     grpc::register_globals(globals);

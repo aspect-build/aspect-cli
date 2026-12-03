@@ -21,6 +21,10 @@ Scenarios:
  15. aborted             — bazel aborted mid-build, no recorded affected files
  16. failing-with-drift  — status=failing (mid-stream --severity=fail): drift
                            detected, body must show files list (not placeholder)
+ 17. scope-git-clean     — scope=git, 308 files listed, all formatted
+ 18. no-files-to-format scope=git — scope=git, no file in scope
+ 19. no-change-set       - status=failed before the build: the changed
+                           files were unknown; the body gives the reason
 
 Body-content invariant (asserted in the loop): `progress_phrase`
 placeholder renders IFF status == "running". A regression where `warning` or
@@ -151,6 +155,15 @@ def _make_early_fail():
     """
     return _make_base()
 
+_NO_CHANGE_SET_MESSAGE = "Could not determine the changed files: scope detection failed: no base candidate. Pass --merge-base=<sha>, set --base-ref to a ref available locally, or choose --scope=git or --scope=all."
+
+def _make_no_change_set():
+    """A `--scope=changed` run that stopped before the build because the
+    changed files couldn't be determined: `_emit_final` records the message."""
+    r = _make_base()
+    r["format"]["failure_message"] = _NO_CHANGE_SET_MESSAGE
+    return r
+
 def _make_no_git():
     r = _make_base()
     r["format"]["no_git"] = True
@@ -159,6 +172,17 @@ def _make_no_git():
 def _make_no_files_to_format():
     r = _make_base()
     r["format"]["no_files_to_format"] = True
+    return r
+
+def _make_scope_git_clean():
+    r = _make_base()
+    r["format"]["scope"] = "git"
+    r["changed_files_count"] = 308
+    return r
+
+def _make_no_files_to_format_git():
+    r = _make_no_files_to_format()
+    r["format"]["scope"] = "git"
     return r
 
 def _make_with_patch_url():
@@ -259,6 +283,9 @@ def _render_all(ctx, templates = None, progress_phrase = "Format task in progres
         # placeholder.
         ("15. aborted · GH", _make_aborted(), "aborted", "github", None),
         ("16. failing-with-drift · GH", _make_failing_with_drift(), "failing", "github", None),
+        ("17. scope-git-clean · GH", _make_scope_git_clean(), "passed", "github", None),
+        ("18. no-files-to-format scope=git · GH", _make_no_files_to_format_git(), "passed", "github", None),
+        ("19. no-change-set · BK", _make_no_change_set(), "failed", "buildkite", None),
     ]
 
     sep = "=" * 70
@@ -296,6 +323,8 @@ def _render_all(ctx, templates = None, progress_phrase = "Format task in progres
 
     _check_failed_actions_invoke_snippet_macro(ctx)
 
+    _check_failure_message(ctx, templates)
+
     print(sep)
     print("All " + str(len(scenarios)) + " format scenarios rendered without error.")
     return 0
@@ -319,7 +348,44 @@ def _check_failed_actions_invoke_snippet_macro(ctx):
     if "//pkg:target" not in out["text"]:
         fail("failed action label missing — Bazel-targets block did not render: %r" % out["text"][:600])
 
+def _check_failure_message(ctx, templates):
+    """A run that failed before the formatter ran says why in the details
+    body, HTML-escaped so `<sha>` survives markdown; a passing run never
+    shows the message."""
+    t = resolve_templates(templates, "format", renderer_kind = "format_results") if templates else None
+    want = "Pass --merge-base=&lt;sha&gt;, set --base-ref"
+    out = render_check_output(ctx, _make_no_change_set(), "failed", _render_ctx(), _links(), templates = t)
+    if want not in out["text"]:
+        fail("failed run: want the failure message in the body: %r" % out["text"][:600])
+    if "failed before the formatter could run" in out["text"]:
+        fail("failed run with a message: want it in place of the generic notice: %r" % out["text"][:600])
+    out = render_check_output(ctx, _make_no_change_set(), "passed", _render_ctx(), _links(), templates = t)
+    if "Could not determine the changed files" in out["text"]:
+        fail("passed run: want no failure message: %r" % out["text"][:600])
+
+def _check_git_scope(ctx):
+    """`--scope=git` names its scope and file count in the Configuration row
+    and its own no-files notice; `--scope=changed` keeps its notice. Each
+    no-files notice is the body's first line, with no blank line above it."""
+
+    def rendered(data):
+        return render_check_output(ctx, data, "passed", _render_ctx(), _links())
+
+    out = rendered(_make_scope_git_clean())
+    if "git — 308 files" not in out["summary"]:
+        fail("want the git scope and count in the summary: %r" % out["summary"])
+
+    for (data, notice) in [
+        (_make_no_files_to_format_git(), "No files git knows about are in scope for `--scope=git`. Nothing to format."),
+        (_make_no_files_to_format(), "No changed files found for `--scope=changed`. Nothing to format."),
+    ]:
+        want = "\n> ℹ️ %s\n" % notice
+        got = rendered(data)["text"]
+        if not got.startswith(want):
+            fail("want the body to open with %r: %r" % (want, got[:300]))
+
 def _test_impl(ctx):
+    _check_git_scope(ctx)
     return _render_all(ctx)
 
 def _default_preset_impl(ctx):

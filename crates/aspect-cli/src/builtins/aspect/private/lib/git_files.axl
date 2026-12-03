@@ -1,0 +1,231 @@
+"""The files in a git work tree, each with the git object id of its current content.
+
+`git_files.index(ctx, git_root, cwd)` returns a `git_files.File` for every
+regular file under `cwd` that git tracks and that is still on disk, plus every
+untracked file `.gitignore` doesn't ignore. Submodules, symlinks and anything
+else that is not a regular file on disk are skipped, and so is any file with
+one of `GENERATED_ATTRIBUTES` set in `.gitattributes`. Paths are
+git-root-relative.
+
+`oid` names the file's content as `git add` would store it. For a tracked file
+git's stat check finds unchanged it comes straight from the index, so listing
+a large repository reads no file content. Every other file is hashed with
+`git hash-object`: modified, conflicted and untracked files, skip-worktree
+or assume-unchanged entries, which git never checks against the work tree,
+and a path the index holds as a symlink or submodule that is now a regular
+file. A file that is gone by the time it is hashed is left out. Equal content
+always gives an equal `oid`, whether the file is committed, staged, modified
+or untracked, which makes it a content key a cache can share across all of
+those states. It also makes `git_files.changed_paths(before, after)`, which
+compares two listings by oid, see a rewrite of any listed file, untracked
+ones included.
+
+Both sources give the oid of git's normalized content, after the clean filters
+and end-of-line conversion `.gitattributes` selects, not of the bytes on disk:
+files that differ only in what those conversions undo share an oid. A clean
+entry keeps the oid it was added with until git sees its stat data change, so
+editing `.gitattributes` does not re-key files already in the index.
+
+The listing is a single `git ls-files -z` run, so each index oid and the stat
+check that vouches for it come from one read of the index, even while another
+git command rewrites it. `-z` output is NUL-separated and never C-quoted, so
+paths with spaces, quotes, newlines or non-ASCII characters come back
+verbatim. Generated files are left out by git itself, through `exclude`
+pathspecs with `attr:` magic, so their paths never reach Starlark. The parsers
+are pure so `git_files_test.axl` covers them without a repository.
+"""
+
+load("./argv.axl", "chunk_args")
+
+# `.gitattributes` attributes that mark a file as generated. The last three
+# are the ones rules_lint's format.sh honors.
+GENERATED_ATTRIBUTES = [
+    "aspect-format-ignored",
+    "rules-lint-ignored",
+    "linguist-generated",
+    "gitlab-generated",
+]
+
+# Index modes of a regular file. A symlink (`120000`) or gitlink (`160000`)
+# entry's oid is never a file's content, even once the path on disk has
+# become a regular file.
+_REGULAR_MODES = ["100644", "100755"]
+
+File = record(
+    # Git-root-relative path.
+    path = str,
+    # Git object id (blob hash) of the file's current content.
+    oid = str,
+)
+
+StageEntry = record(
+    path = str,
+    oid = str,
+    # True when the path has unmerged stages, so its index oid is not the
+    # content on disk.
+    conflicted = bool,
+    # True when the index oid can't stand for the file on disk: a
+    # skip-worktree or assume-unchanged entry, which git never compares with
+    # the work tree, so `--modified` never lists it even when the file
+    # changed or is gone; or a symlink or submodule entry.
+    unchecked = bool,
+)
+
+def _fields(out: str | None) -> list[str]:
+    return [f for f in (out or "").split("\x00") if f]
+
+def parse_listing(out: str | None) -> tuple:
+    """The entries of one `git ls-files -z --stage -v --modified --others`
+    run, as `(staged, untracked, modified)`.
+
+    `-v` prefixes each entry with a status tag. Every index entry comes once
+    with its stage fields, tagged `H` for an ordinary entry, `S` for
+    skip-worktree or `M` for an unmerged stage; an entry `--modified` lists
+    (changed, or gone from disk) comes again tagged `C`. All of these are
+    lowercased when the entry is assume-unchanged. An untracked path is
+    tagged `?` and has no stage fields.
+
+    `staged` holds the index entries in order, a conflicted path's several
+    stages collapsed to one entry marked `conflicted`. `untracked` and
+    `modified` are paths.
+    """
+    entries = {}
+    order = []
+    untracked = []
+    modified = []
+    for line in _fields(out):
+        tag, _, rest = line.partition(" ")
+        if tag == "?":
+            untracked.append(rest)
+            continue
+        meta, _, path = line.partition("\t")
+        if tag.upper() == "C":
+            modified.append(path)
+            continue
+        parts = meta.split(" ")
+        if not path or len(parts) != 4:
+            continue
+        _, mode, oid, stage = parts
+        if path in entries:
+            entries[path]["conflicted"] = True
+            continue
+        entries[path] = {
+            "oid": oid,
+            "conflicted": stage != "0",
+            "unchecked": tag == "S" or tag.islower() or mode not in _REGULAR_MODES,
+        }
+        order.append(path)
+    staged = [
+        StageEntry(path = p, oid = entries[p]["oid"], conflicted = entries[p]["conflicted"], unchecked = entries[p]["unchecked"])
+        for p in order
+    ]
+    return staged, untracked, modified
+
+def parse_hash_object(out: str | None) -> list[str]:
+    """Object ids from `git hash-object`, one per line, in argument order."""
+    return [line for line in (out or "").split("\n") if line]
+
+def ls_files_pathspec(git_root: str, cwd: str) -> str:
+    """The pathspec that limits a listing run from `git_root` to `cwd`: the
+    literal subdirectory when `cwd` is below the root, else `.` (the whole
+    repository, for `cwd` at or above the root)."""
+    prefix = git_root + "/"
+    if cwd.startswith(prefix):
+        return ":(literal)" + cwd[len(prefix):]
+    return "."
+
+def listing_pathspecs(git_root: str, cwd: str) -> list[str]:
+    """`ls_files_pathspec`, then one `exclude` pathspec per way a
+    `GENERATED_ATTRIBUTES` attribute can be on: set bare (`attr`) or set to
+    `true`. `unset`, `unspecified` and any other value keep the file."""
+    specs = [ls_files_pathspec(git_root, cwd)]
+    for attr in GENERATED_ATTRIBUTES:
+        specs.append(":(exclude,attr:%s)" % attr)
+        specs.append(":(exclude,attr:%s=true)" % attr)
+    return specs
+
+def plan_index(staged: list[StageEntry], untracked: list[str], modified: list[str]) -> tuple:
+    """Split the listing into what is already known and what must be hashed.
+
+    Returns `(known, to_hash)`: `known` maps each path whose index oid is its
+    content on disk to that oid; `to_hash` lists, in listing order, the
+    modified (which includes deleted), conflicted and unchecked tracked paths,
+    then `untracked`. A path in `to_hash` may not be a regular file on disk;
+    the caller checks before hashing it."""
+    dirty = {p: True for p in modified}
+    known = {}
+    to_hash = []
+    for e in staged:
+        if e.conflicted or e.unchecked or e.path in dirty:
+            to_hash.append(e.path)
+        else:
+            known[e.path] = e.oid
+    return known, to_hash + list(untracked)
+
+def _git_stdout(ctx: TaskContext, git_root: str, args: list[str]) -> str | None:
+    out = ctx.std.process.command("git").args(args) \
+        .current_dir(git_root) \
+        .stdout("piped").stderr("piped").spawn().wait_with_output()
+    return out.stdout if out.status.success else None
+
+def _is_regular_file(ctx: TaskContext, path: str) -> bool:
+    err, meta = catch(ctx.std.fs.try_metadata, path, types = [std.io.Error])
+    return err == None and meta != None and meta.is_file
+
+def _hash(ctx: TaskContext, git_root: str, paths: list[str]) -> dict[str, str] | None:
+    """`git hash-object` over `paths`, in `chunk_args` batches.
+
+    One missing file fails a whole batch, so a batch that fails is retried
+    once with only the paths still regular files: a file deleted since the
+    caller's check is left out, not reported as a failed listing."""
+    oids = {}
+    for batch in chunk_args(paths):
+        out = _git_stdout(ctx, git_root, ["hash-object", "--"] + batch)
+        if out == None:
+            batch = [p for p in batch if _is_regular_file(ctx, git_root + "/" + p)]
+            out = _git_stdout(ctx, git_root, ["hash-object", "--"] + batch) if batch else ""
+        if out == None:
+            return None
+        hashed = parse_hash_object(out)
+        if len(hashed) != len(batch):
+            return None
+        for path, oid in zip(batch, hashed):
+            oids[path] = oid
+    return oids
+
+def _index(ctx: TaskContext, git_root: str | None, cwd: str) -> list[File] | None:
+    """The files under `cwd`, sorted by path (see the module docstring), or
+    None when `git_root` is unset or a git command fails."""
+    if not git_root:
+        return None
+    out = _git_stdout(
+        ctx,
+        git_root,
+        ["ls-files", "-z", "--stage", "-v", "--modified", "--others", "--exclude-standard", "--"] + listing_pathspecs(git_root, cwd),
+    )
+    if out == None:
+        return None
+    known, to_hash = plan_index(*parse_listing(out))
+
+    # Hashing a symlink would read its target, a FIFO would block, and a
+    # missing path, a directory or a nested repository would fail the batch.
+    to_hash = [p for p in to_hash if _is_regular_file(ctx, git_root + "/" + p)]
+    hashed = _hash(ctx, git_root, to_hash)
+    if hashed == None:
+        return None
+    known.update(hashed)
+    return [File(path = p, oid = known[p]) for p in sorted(known.keys())]
+
+def _changed_paths(before: list[File], after: list[File]) -> list[str]:
+    """The paths in both listings whose `oid` differs, sorted: the files whose
+    content changed between two `index` calls. A path in only one listing
+    (created or removed in between) is left out."""
+    old = {f.path: f.oid for f in before}
+    return sorted([f.path for f in after if f.path in old and old[f.path] != f.oid])
+
+git_files = namespace(
+    File = File,
+    GENERATED_ATTRIBUTES = GENERATED_ATTRIBUTES,
+    changed_paths = _changed_paths,
+    index = _index,
+)

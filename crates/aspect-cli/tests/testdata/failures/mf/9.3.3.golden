@@ -11,7 +11,6 @@ ERROR: Traceback (most recent call last):
   │ …
   │ Error in fail: bad_macro refuses m
 0 built, 1 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //mf:x  loading · q/BUILD.bazel:1:8
   │ no such target '//mf:x': target 'x' not declared in package 'mf' defined by mf/BUILD.bazel

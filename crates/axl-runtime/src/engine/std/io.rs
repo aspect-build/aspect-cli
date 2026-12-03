@@ -196,7 +196,10 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
 
 /// [`editor_target`](stdio_methods): `url` matched against `format`'s
 /// template, then each alias's.
-fn target_of(url: &str, format: &bazel::console::links::LinkFormat) -> Option<(String, u32)> {
+pub(crate) fn target_of(
+    url: &str,
+    format: &bazel::console::links::LinkFormat,
+) -> Option<(String, u32)> {
     use bazel::console::links::LinkFormat;
     let current = match format {
         LinkFormat::Template(t) => Some(t.as_str()),

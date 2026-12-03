@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::time::Duration;
 use std::time::Instant;
@@ -215,6 +216,13 @@ pub struct TaskInfo {
     pub phases: RefCell<Vec<PhaseRecord>>,
     #[allocative(skip)]
     pub current_phase: RefCell<Option<CurrentPhase>>,
+    /// Whether the run was cancelled as the latest terminal status update
+    /// went out: see [`Self::cancelled_reading`].
+    #[allocative(skip)]
+    terminal_cancelled: Cell<Option<bool>>,
+    /// Status surfaces opened and not yet concluded by a terminal update.
+    #[allocative(skip)]
+    open_surfaces: Cell<u32>,
 }
 
 impl TaskInfo {
@@ -239,7 +247,47 @@ impl TaskInfo {
             started_at: Instant::now(),
             phases: RefCell::new(Vec::new()),
             current_phase: RefCell::new(None),
+            terminal_cancelled: Cell::new(None),
+            open_surfaces: Cell::new(0),
         }
+    }
+
+    /// Record that a phases handle opened a status surface, which its first
+    /// terminal update concludes ([`Self::record_surface_concluded`]) or the
+    /// handle's post-task hook does once the body has ended. Only the phases
+    /// handle records one, through [`TaskInternals`].
+    pub fn record_surface_opened(&self) {
+        self.open_surfaces.set(self.open_surfaces.get() + 1);
+    }
+
+    /// Record that a surface's first terminal update concluded it.
+    pub fn record_surface_concluded(&self) {
+        self.open_surfaces
+            .set(self.open_surfaces.get().saturating_sub(1));
+    }
+
+    /// Record whether the run was cancelled as a terminal status update went
+    /// out: the reading that update carries to its surfaces. Every terminal
+    /// update records one, a repeat on a concluded surface included, and a
+    /// later reading replaces an earlier one. Only the phases handle records
+    /// one, through [`TaskInternals`].
+    pub fn record_terminal_reading(&self, cancelled: bool) {
+        self.terminal_cancelled.set(Some(cancelled));
+    }
+
+    /// Whether the run reads as cancelled, as the runtime reads it once the
+    /// body has ended. While a surface is still open, the root token in
+    /// `signals` now: the post-task hook concludes that surface with this
+    /// reading. Otherwise the reading of the last terminal status update, so
+    /// the verdict agrees with what it told its surfaces, or the token now
+    /// if no surface was ever opened.
+    pub fn cancelled_reading(&self, signals: &crate::engine::cancellation::Signals) -> bool {
+        if self.open_surfaces.get() > 0 {
+            return signals.root().is_cancelled();
+        }
+        self.terminal_cancelled
+            .get()
+            .unwrap_or_else(|| signals.root().is_cancelled())
     }
 
     /// Close the active phase, if any. Idempotent — safe to call after
@@ -495,6 +543,13 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
 ///                  `ctx.std.process.exit(code, message)` gets, so a
 ///                  refusal reads the same whether `_impl` returns it or
 ///                  a nested helper raises it.
+/// - `cancelled`  - set by the runtime on the conclusion post-task hooks
+///                  get: the run was cancelled by the time its last
+///                  terminal status update went out (or its body ended, if
+///                  none did or a status surface was still open) and it
+///                  failed, other than by an error, which
+///                  the verdict reads as `Cancelled`. Always `False` on one
+///                  a task constructs.
 ///
 /// Tasks may instead return a bare `int` (treated as `TaskConclusion(
 /// exit_code=int)`) when they have nothing more to say than the
@@ -502,17 +557,19 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
 /// return types.
 #[derive(Debug, Clone, ProvidesStaticType, Display, NoSerialize, Allocative)]
 #[display(
-    "<TaskConclusion exit_code={} text={:?} flagged={} message={:?}>",
+    "<TaskConclusion exit_code={} text={:?} flagged={} message={:?} cancelled={}>",
     exit_code,
     text,
     flagged,
-    message
+    message,
+    cancelled
 )]
 pub struct TaskConclusion {
     pub exit_code: i32,
     pub text: String,
     pub flagged: bool,
     pub message: Option<String>,
+    pub cancelled: bool,
 }
 
 starlark_simple_value!(TaskConclusion);
@@ -559,6 +616,88 @@ fn task_conclusion_methods(registry: &mut MethodsBuilder) {
                 .clone(),
         ))
     }
+
+    /// `True` on the conclusion post-task hooks get when the run was
+    /// cancelled (Ctrl+C, a signal, or AXL) by the time its last terminal
+    /// status update went out, or its body ended if none did or a status
+    /// surface was still open, and it failed, other than by an error: the
+    /// verdict reads `Cancelled`. A cancelled run that exits 0 is not. Read
+    /// this rather than `ctx.cancellation.root.cancelled`, which a later
+    /// cancel can still change.
+    #[starlark(attribute)]
+    fn cancelled<'v>(this: Value<'v>) -> anyhow::Result<bool> {
+        Ok(this.downcast_ref::<TaskConclusion>().unwrap().cancelled)
+    }
+}
+
+/// What only the `@aspect` builtins may do to the running task, handed out
+/// by `__builtins__.task_internals()` to a module the runtime loaded from
+/// them. The phases handle keeps it in a private global, so a task, hook
+/// or config can never record a reading of its own.
+#[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("<TaskInternals>")]
+pub struct TaskInternals;
+
+starlark_simple_value!(TaskInternals);
+
+#[starlark_value(type = "TaskInternals")]
+impl<'v> StarlarkValue<'v> for TaskInternals {
+    fn get_methods() -> Option<&'static Methods> {
+        static RES: MethodsStatic =
+            MethodsStatic::new("task_internals_methods", task_internals_methods);
+        Some(RES.methods())
+    }
+}
+
+#[starlark_module]
+fn task_internals_methods(registry: &mut MethodsBuilder) {
+    /// Record that a phases handle opened a status surface on the running
+    /// task ([`TaskInfo::record_surface_opened`]). Does nothing outside a
+    /// task body.
+    fn record_surface_opened<'v>(
+        #[allow(unused)] this: Value<'v>,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        if let Some(info) = running_task(eval) {
+            info.record_surface_opened();
+        }
+        Ok(NoneType)
+    }
+
+    /// Record that a surface's first terminal update concluded it, on the
+    /// running task ([`TaskInfo::record_surface_concluded`]). Does nothing
+    /// outside a task body.
+    fn record_surface_concluded<'v>(
+        #[allow(unused)] this: Value<'v>,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        if let Some(info) = running_task(eval) {
+            info.record_surface_concluded();
+        }
+        Ok(NoneType)
+    }
+
+    /// Record `cancelled`, whether the run was cancelled as a terminal status
+    /// update went out, on the running task
+    /// ([`TaskInfo::record_terminal_reading`]). Does nothing outside a task
+    /// body.
+    fn record_terminal_update<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] cancelled: bool,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        if let Some(info) = running_task(eval) {
+            info.record_terminal_reading(cancelled);
+        }
+        Ok(NoneType)
+    }
+}
+
+/// The `TaskInfo` of the task `eval` runs, if it runs one.
+fn running_task<'v, 'a>(eval: &'a starlark::eval::Evaluator<'v, '_, '_>) -> Option<&'a TaskInfo> {
+    crate::engine::module_values::task_context(eval)
+        .and_then(|ctx| ctx.downcast_ref::<crate::engine::task_context::TaskContext>())
+        .and_then(|ctx| ctx.task.downcast_ref::<TaskInfo>())
 }
 
 #[starlark_module]
@@ -586,12 +725,97 @@ pub fn register_globals(globals: &mut starlark::environment::GlobalsBuilder) {
             text,
             flagged,
             message: message.into_option(),
+            cancelled: false,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// The runtime reads the last terminal update's reading, whatever the
+    /// token says by then, and the token itself when no update went out.
+    #[test]
+    fn the_last_terminal_reading_decides() {
+        let signals = crate::engine::cancellation::Signals::new();
+        let info = super::TaskInfo::new(
+            "t".into(),
+            "t".into(),
+            vec![],
+            "t".into(),
+            "t".into(),
+            "id".into(),
+        );
+        assert!(!info.cancelled_reading(&signals), "no update, no cancel");
+        signals.root().cancel();
+        assert!(info.cancelled_reading(&signals), "no update: the token now");
+        info.record_terminal_reading(false);
+        assert!(
+            !info.cancelled_reading(&signals),
+            "an update before the cancel"
+        );
+        info.record_terminal_reading(true);
+        assert!(
+            info.cancelled_reading(&signals),
+            "a later update replaces it"
+        );
+    }
+
+    /// While a surface is still open at body end, the token decides, as the
+    /// post-task hook concludes that surface with the same reading.
+    #[test]
+    fn an_open_surface_takes_the_token_at_body_end() {
+        let signals = crate::engine::cancellation::Signals::new();
+        let info = super::TaskInfo::new(
+            "t".into(),
+            "t".into(),
+            vec![],
+            "t".into(),
+            "t".into(),
+            "id".into(),
+        );
+        info.record_surface_opened();
+        info.record_terminal_reading(false);
+        info.record_surface_concluded();
+        info.record_surface_opened();
+        signals.root().cancel();
+        assert!(
+            info.cancelled_reading(&signals),
+            "the second surface is open"
+        );
+        info.record_terminal_reading(false);
+        info.record_surface_concluded();
+        assert!(!info.cancelled_reading(&signals), "every surface concluded");
+        info.record_terminal_reading(true);
+        assert!(
+            info.cancelled_reading(&signals),
+            "a repeat update's reading"
+        );
+    }
+
+    /// Only the `@aspect` builtins can record a reading: user code reaches
+    /// neither `__builtins__.task_internals()` as its module loads nor from a
+    /// task body.
+    #[test]
+    fn user_code_cannot_reach_task_internals() {
+        let want = "only available to the @aspect builtins";
+        let err = crate::test::eval("__builtins__.task_internals()")
+            .check()
+            .expect_err("a user module is refused");
+        assert!(err.to_string().contains(want), "{err}");
+        let err = crate::test::eval(
+            r#"
+def _impl(ctx):
+    __builtins__.task_internals().record_terminal_update(False)
+    return 1
+
+t = task(implementation = _impl)
+"#,
+        )
+        .run_task(0)
+        .expect_err("a task body is refused");
+        assert!(format!("{err:#}").contains(want), "{err:#}");
+    }
+
     #[test]
     fn return_int_runs_to_completion() {
         let exit = crate::test::eval(

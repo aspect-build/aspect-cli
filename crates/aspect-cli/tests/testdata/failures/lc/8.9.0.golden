@@ -19,7 +19,6 @@ exit 1
 
 ✗ //lc:n0  Check · exit 1 · lc/BUILD.bazel:2:5
 0 built, 6 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //lc:n4  Check · exit 5 · lc/BUILD.bazel:2:5
   │ n4 broke

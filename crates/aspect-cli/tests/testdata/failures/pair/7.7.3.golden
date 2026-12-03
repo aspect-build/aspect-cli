@@ -26,7 +26,6 @@ exit 1
 
 ✗ //pair:plain  Gen · exit 3 · pair/BUILD.bazel:2:5
 0 built, 4 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //pair:crlf  Gen · exit 3 · pair/BUILD.bazel:4:5
   │ crlf two broke

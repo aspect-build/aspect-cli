@@ -46,7 +46,6 @@ exit 1
 ✗ //cc:lib  CppCompile · exit 1 · cc/BUILD.bazel:2:11
 … and 3 more failures · aspect history show t-replay
 1 built, 8 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.noall.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //cc2:stems  CppCompile · exit 1 · cc2/BUILD.bazel:2:11
   │ cc2/d.cc:1:19: error: use of undeclared identifier 'q'

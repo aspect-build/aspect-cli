@@ -6,8 +6,8 @@
 //! `load()` graph from a set of roots, parsing each file and queueing the
 //! files it loads, while the caller evaluates on its own thread as usual.
 //! When evaluation reaches a file it calls [`Prefetch::take`], which hands
-//! back the parsed AST, waits for a worker that is parsing it, or — when no
-//! worker has started on it yet — lets the evaluating thread parse it itself
+//! back the parsed AST, waits for a worker that is parsing it, or, when no
+//! worker has started on it yet, lets the evaluating thread parse it itself
 //! rather than wait behind the queue.
 //!
 //! Every path moves through `pending` → `in_flight` → `ready` → taken, or
@@ -44,10 +44,12 @@ use super::load::{Target, resolve};
 use super::load_path::LoadPath;
 use crate::module::Mod;
 
-/// Upper bound on worker threads. Parsing a phase's files is a few tens of
-/// milliseconds of work, and the load graph's depth, not the core count,
-/// limits how far ahead workers can get.
-const MAX_WORKERS: usize = 8;
+/// Upper bound on worker threads. Parsing is about a third of the work of
+/// evaluating a file, so two workers stay ahead of the evaluating thread, and
+/// more do not start up any faster. Each one costs memory: the allocator
+/// keeps a set of partly used pages per thread, which the parts of the ASTs
+/// that outlive evaluation (each file's source text) keep alive.
+const MAX_WORKERS: usize = 2;
 
 /// Prefetch state shared between the workers and the evaluating thread.
 pub(crate) struct Prefetch<'m> {
@@ -67,6 +69,9 @@ struct State<'m> {
     seen: HashSet<PathBuf>,
     /// Paths a worker is parsing now.
     in_flight: HashSet<PathBuf>,
+    /// Files `take` is parsing on the evaluating thread now, whose loads it
+    /// is about to queue.
+    parsing_here: usize,
     /// Finished paths; `None` for one that failed and is left to the loader.
     ready: HashMap<PathBuf, Option<AstModule>>,
     /// Set when the caller's evaluation is over; workers then exit.
@@ -104,11 +109,14 @@ impl<'m> Prefetch<'m> {
             };
             // No worker has reached it: parse it here, and queue its loads.
             state.pending.remove(i);
+            state.parsing_here += 1;
             drop(state);
             let ast = self.parse(path);
             if let Some(ast) = &ast {
                 self.queue(self.loads(scope, path, ast));
             }
+            self.lock().parsing_here -= 1;
+            self.wake.notify_all();
             return ast.map_or(Taken::Absent, Taken::Parsed);
         }
     }
@@ -167,6 +175,15 @@ impl<'m> Prefetch<'m> {
         self.wake.notify_all();
     }
 
+    /// Parse queued files until the walk is over: evaluation is done, or
+    /// nothing is queued and no thread is parsing a file whose loads could
+    /// queue more, neither another worker nor `take`.
+    ///
+    /// A worker leaves as soon as the walk is over rather than idling until
+    /// evaluation ends, because the ASTs it built are freed on the evaluating
+    /// thread. The allocator only returns memory freed from another thread to
+    /// the system once the owning thread allocates again or exits, so an idle
+    /// worker would hold every AST it parsed until the end of the phase.
     fn work(&self) {
         loop {
             let (scope, path) = {
@@ -178,6 +195,9 @@ impl<'m> Prefetch<'m> {
                     if let Some(job) = state.pending.pop() {
                         state.in_flight.insert(job.1.clone());
                         break job;
+                    }
+                    if state.in_flight.is_empty() && state.parsing_here == 0 {
+                        return;
                     }
                     state = self.wait(state);
                 }
@@ -213,7 +233,8 @@ impl Drop for Finish<'_, '_> {
 /// Run `body` while workers prefetch every file reachable from `roots`;
 /// `body` reaches the results through the [`Prefetch`] it is given, or gets
 /// `None` when there is nothing to run ahead on (no roots, or a single core).
-/// The workers stop when `body` returns.
+/// Each worker stops once the walk is over (see `Prefetch::work`), and
+/// every worker stops when `body` returns.
 pub(crate) fn with_prefetch<'m, T>(
     modules: &'m [Mod],
     dialect: &Dialect,
@@ -388,6 +409,148 @@ mod tests {
             prefetch.wake.notify_all();
             assert!(taken.recv().unwrap());
         });
+    }
+
+    /// A worker returns as soon as nothing is queued or in flight, without
+    /// waiting for evaluation to end, and what it parsed stays for `take`. A
+    /// file queued after it left is parsed by `take`, and so are its loads.
+    #[test]
+    fn a_worker_leaves_once_the_walk_is_over() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (dir, r#mod) = module(&[
+            ("a.axl", "load(\"./b.axl\", \"b\")\n"),
+            ("b.axl", "b = 1\n"),
+            ("c.axl", "load(\"./d.axl\", \"d\")\n"),
+            ("d.axl", "d = 1\n"),
+        ]);
+        let path = |name: &str| dir.path().join(name);
+        let prefetch = Prefetch {
+            modules: &[],
+            dialect: api::dialect(),
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+        };
+        prefetch.queue(vec![(&r#mod, path("a.axl"))]);
+        std::thread::scope(|scope| {
+            let (done, left) = mpsc::channel();
+            let prefetch = &prefetch;
+            scope.spawn(move || {
+                prefetch.work();
+                done.send(()).unwrap();
+            });
+            left.recv_timeout(Duration::from_secs(30))
+                .expect("the worker waited after the walk was over");
+        });
+        assert!(!prefetch.lock().done);
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("a.axl")),
+            Taken::Parsed(_)
+        ));
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("b.axl")),
+            Taken::Parsed(_)
+        ));
+
+        prefetch.queue(vec![(&r#mod, path("c.axl"))]);
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("c.axl")),
+            Taken::Parsed(_)
+        ));
+        assert!(matches!(
+            prefetch.take(&r#mod, &path("d.axl")),
+            Taken::Parsed(_)
+        ));
+    }
+
+    /// A worker stays while `take` parses a file on the evaluating thread,
+    /// since that file's loads are about to be queued, and parses them.
+    #[test]
+    fn a_worker_waits_for_a_file_take_is_parsing() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (dir, r#mod) = module(&[("a.axl", "a = 1\n")]);
+        let path = dir.path().join("a.axl");
+        let prefetch = Prefetch {
+            modules: &[],
+            dialect: api::dialect(),
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+        };
+        prefetch.lock().parsing_here = 1;
+        std::thread::scope(|scope| {
+            let (done, left) = mpsc::channel();
+            let prefetch = &prefetch;
+            scope.spawn(move || {
+                prefetch.work();
+                done.send(()).unwrap();
+            });
+            assert!(
+                left.recv_timeout(Duration::from_millis(50)).is_err(),
+                "the worker left while take was parsing"
+            );
+            prefetch.queue(vec![(&r#mod, path.clone())]);
+            prefetch.lock().parsing_here -= 1;
+            prefetch.wake.notify_all();
+            left.recv_timeout(Duration::from_secs(30))
+                .expect("the worker waited after the walk was over");
+        });
+        assert!(matches!(prefetch.take(&r#mod, &path), Taken::Parsed(_)));
+    }
+
+    /// A worker whose walk looks over stays while `take` parses a queued file
+    /// itself, and parses the loads that file queues: `take` counts the file
+    /// as being parsed, though it is neither pending nor in flight.
+    #[test]
+    fn a_worker_parses_the_loads_of_a_file_take_parsed() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        /// `lines` assignments after `head`, to make a file slow to parse.
+        fn long(head: &str, lines: usize) -> String {
+            let mut source = head.to_string();
+            for i in 0..lines {
+                source.push_str(&format!("x{i} = {i}\n"));
+            }
+            source
+        }
+        // The worker parses `c.axl` while `take` parses `a.axl`, eight times
+        // longer, so the worker finishes first and finds nothing queued or in
+        // flight while `take` is still parsing.
+        let (dir, r#mod) = module(&[
+            ("a.axl", &long("load(\"./b.axl\", \"b\")\n", 200000)),
+            ("b.axl", "b = 1\n"),
+            ("c.axl", &long("", 25000)),
+        ]);
+        let path = |name: &str| dir.path().join(name);
+        let prefetch = Prefetch {
+            modules: &[],
+            dialect: api::dialect(),
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+        };
+        // Popped from the end: the worker takes `c.axl`, `take` gets `a.axl`.
+        prefetch.queue(vec![(&r#mod, path("c.axl")), (&r#mod, path("a.axl"))]);
+        assert_eq!(prefetch.lock().pending.last().unwrap().1, path("c.axl"));
+        std::thread::scope(|scope| {
+            let prefetch = &prefetch;
+            let (done, left) = mpsc::channel();
+            scope.spawn(move || {
+                prefetch.work();
+                done.send(()).unwrap();
+            });
+            assert!(matches!(
+                prefetch.take(&r#mod, &path("a.axl")),
+                Taken::Parsed(_)
+            ));
+            left.recv_timeout(Duration::from_secs(60))
+                .expect("the worker waited after the walk was over");
+        });
+        let state = prefetch.lock();
+        assert!(state.ready.contains_key(&path("c.axl")));
+        assert!(
+            state.ready.contains_key(&path("b.axl")),
+            "the worker left while take was parsing a.axl"
+        );
     }
 
     /// A `@dep//` load is resolved against the dep module and walked in its

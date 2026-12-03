@@ -13,7 +13,6 @@ exit 1
 ✗ //vis:mt  vis/BUILD.bazel:2:8
   │ missing input file '//vis:nothere'
 0 built, 3 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
-All of it: aspect history show t-replay
 --- Failures tab
 ✗ //vis:vis  analysis · vis/BUILD.bazel:1:8
   │ in genrule rule //vis:vis: target '//priv:priv' is not visible from target '//vis:vis'. Check the visibility declar…

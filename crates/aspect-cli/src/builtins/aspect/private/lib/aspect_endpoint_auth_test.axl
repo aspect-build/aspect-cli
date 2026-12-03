@@ -26,7 +26,7 @@ def _auth_ctx(env = {}, rows = []):
     return struct(
         std = struct(env = struct(var = lambda name: env.get(name, ""))),
         aspect = struct(auth = struct(
-            list = lambda: [struct(name = n, logged_in = l) for (n, l) in rows],
+            list = lambda required = True: [struct(name = n, logged_in = l) for (n, l) in rows],
         )),
     )
 
@@ -51,6 +51,17 @@ def _test_can_authenticate(_):
         True,
     )
     _eq("neither", can_authenticate(_auth_ctx(), gcp), False)
+
+    # Best effort unless `required`: the Keychain's answer reads as no login
+    # for a build, but an rc that outlives the run asks for the error.
+    asked = []
+    recording = struct(
+        std = struct(env = struct(var = lambda name: "")),
+        aspect = struct(auth = struct(list = lambda required = True: asked.append(required) or [])),
+    )
+    can_authenticate(recording, gcp)
+    can_authenticate(recording, gcp, required = True)
+    _eq("required is passed to list", asked, [False, True])
 
     # The variable has to hold something; named but empty is not a credential.
     _eq(

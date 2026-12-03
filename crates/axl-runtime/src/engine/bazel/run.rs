@@ -816,7 +816,14 @@ use either::Either;
 
 fn stdio_arg(arg: StdioArg<'_>, field: &str) -> anyhow::Result<Stdio> {
     match arg {
-        None => Ok(Stdio::inherit()),
+        None => {
+            match field {
+                "stdout" => axl_types::terminal::note_untracked_writer(1),
+                "stderr" => axl_types::terminal::note_untracked_writer(2),
+                _ => {}
+            }
+            Ok(Stdio::inherit())
+        }
         Some(io) => stdio_from(io, field),
     }
 }
@@ -942,7 +949,11 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             execution_log,
             rc.into_option().cloned(),
             directory.into_option(),
-            (Stdio::inherit(), Stdio::inherit()),
+            {
+                axl_types::terminal::note_untracked_writer(1);
+                axl_types::terminal::note_untracked_writer(2);
+                (Stdio::inherit(), Stdio::inherit())
+            },
             super::build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,

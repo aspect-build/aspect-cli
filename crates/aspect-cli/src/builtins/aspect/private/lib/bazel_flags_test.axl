@@ -1229,20 +1229,24 @@ def _fake_rc(values = {}):
         flag_values = lambda name, command = None, version = None: values.get(name, []),
     )
 
-def _fake_auth_ctx(access_token = "", owned_hosts = [], bazel_version = "8.4.2"):
+def _fake_auth_ctx(access_token = "", owned_hosts = [], bazel_version = "8.4.2", keychain_refused = False, api_token = ""):
     """Stand-in `ctx` for the auth path: `deployment_for_host` reports a host as
     owned iff it is in `owned_hosts`, `credentials` returns a fake login (or None
     when no token), Bazel reports `bazel_version`, the CLI runs from `_EXE`, and
-    `std` reports no color so `warn` stays quiet-but-valid."""
+    `std` reports no color so `warn` stays quiet-but-valid. With
+    `keychain_refused`, `std.io.stderr` has no `color`, so a `warn` fails the
+    test: the Keychain's own warning has already spoken. `api_token` stands in
+    for an `ASPECT_API_TOKEN`, which wins over the store."""
     creds = struct(access_token = access_token) if access_token else None
     owned = {h: h for h in owned_hosts}
+    stderr = struct() if keychain_refused else struct(color = False)
     return struct(
         std = struct(
-            io = struct(stdout = struct(is_tty = False, color = False), stderr = struct(color = False), debug = False),
+            io = struct(stdout = struct(is_tty = False, color = False), stderr = stderr, debug = False),
             env = struct(var = lambda name: None, current_exe = lambda: _EXE),
         ),
         bazel = struct(version = lambda: bazel_version),
-        aspect = struct(auth = fake_auth(credentials = creds, owned_hosts = owned)),
+        aspect = struct(auth = fake_auth(credentials = creds, owned_hosts = owned, keychain_refused = keychain_refused, api_token_credentials = struct(access_token = api_token) if api_token else None)),
     )
 
 _TOK = "fake-access-token"
@@ -1305,6 +1309,24 @@ def _test_auth_flags(ctx):
             "build",
         ),
         [],
+    )
+    _eq(
+        "logged out of a refused Keychain, without a second warning",
+        deployment_auth_flags(
+            _fake_auth_ctx(owned_hosts = [_CACHE], keychain_refused = True),
+            _fake_rc({"--remote_cache": "grpcs://" + _CACHE}),
+            "build",
+        ),
+        [],
+    )
+    _eq(
+        "an API token needs no Keychain",
+        deployment_auth_flags(
+            _fake_auth_ctx(owned_hosts = [_CACHE], keychain_refused = True, api_token = _TOK),
+            _fake_rc({"--remote_cache": "grpcs://" + _CACHE}),
+            "build",
+        ),
+        [_helper(_CACHE)],
     )
 
     # A `--credential_helper` registered for the BES host means Bazel will add its

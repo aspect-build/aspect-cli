@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
-use super::credential_store::CredentialStore;
+use super::credential_store::{CredentialStore, KeychainNeedsDialog};
 use crate::eval::TaskExit;
 
 /// A deployment the CLI can authenticate against: the built-in Aspect
@@ -1621,17 +1621,64 @@ fn apply_set_default(deployments: &mut [Deployment], name: Option<&str>) -> anyh
 /// Forget a configured deployment: drop its `~/.aspect/config.json` entry and its
 /// stored credential. Errors on an unknown name. The built-in Aspect Cloud entry isn't in the
 /// file, so it can't be removed — but a *file entry* under a reserved name can be,
-/// which is the only way to clear one (the loader skips such entries). When the
+/// which is the only way to clear one (the loader skips such entries). An entry
+/// under Aspect Cloud's name or alias goes alone: the credential filed under
+/// Aspect Cloud's name is the built-in account's login, which outlives the entry
+/// (`aspect auth logout` clears it), and the alias never has a credential of
+/// its own, since a login or logout under it files under that name. When the
 /// removed deployment was the default, the file simply has no default afterward
 /// (selection falls back to Aspect Cloud).
 fn remove_deployment(name: &str) -> anyhow::Result<()> {
-    modify_user_deployments(|existing| apply_remove(existing, name))?;
-    // Also clear its stored credential in every profile: the deployment is gone,
-    // so no identity has anything left to say to it.
+    remove_deployment_at(&config_path()?, name, forget_deployment_credentials)
+}
+
+/// [`remove_deployment`] against the `config.json` at `path`, with `forget`
+/// clearing the credentials.
+///
+/// The name is checked against an unlocked read of the file, so an unknown one
+/// forgets nothing; then the credentials go, and only then the entry, under the
+/// file's lock. A store this run cannot open (a macOS Keychain that needs a
+/// dialog, [`KeychainNeedsDialog`]) so fails the removal with nothing changed,
+/// rather than leaving a credential behind for a deployment no longer
+/// configured, and a Keychain dialog never holds the lock that every other
+/// `auth` write waits on.
+///
+/// Under the lock the entry must still be the one first read. One another
+/// `auth configure` rewrote in between, whose login may have been filed since
+/// the credentials went, is kept, and the removal fails asking to be run
+/// again; one another `auth remove` dropped in between fails it as an unknown
+/// deployment, both credentials and entry being gone.
+fn remove_deployment_at(
+    path: &std::path::Path,
+    name: &str,
+    forget: impl FnOnce(&str) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let read = load_config_file(&path.to_path_buf())?;
+    apply_remove(&mut read.clone(), name)?;
+    let entry = read.into_iter().find(|d| d.name == name);
+    if !names_aspect_cloud(name) {
+        forget(name)?;
+    }
+    modify_deployments(path, |existing| {
+        let now = existing.iter().find(|d| d.name == name);
+        if now.is_some() && now != entry.as_ref() {
+            return Err(TaskExit::error(format!(
+                "deployment {name:?} changed while it was being removed; run `aspect auth \
+                 remove {name}` again"
+            ))
+            .into());
+        }
+        apply_remove(existing, name)
+    })
+}
+
+/// Clear `deployment`'s stored credential in every profile: once it is no
+/// longer configured, no identity has anything left to say to it.
+fn forget_deployment_credentials(deployment: &str) -> anyhow::Result<()> {
     let mut all = load_all_credentials()?;
     let mut changed = false;
     for entries in all.values_mut() {
-        changed |= entries.remove(name).is_some();
+        changed |= entries.remove(deployment).is_some();
     }
     if changed {
         all.retain(|_, entries| !entries.is_empty());
@@ -1905,6 +1952,54 @@ fn load_credential(profile: &str, deployment: &str) -> anyhow::Result<Option<Cre
         .get(profile)
         .and_then(|p| p.get(deployment))
         .cloned())
+}
+
+/// Whether the latest best-effort read went on logged out because the macOS
+/// Keychain needs a dialog no one can answer ([`best_effort`]). A later one
+/// that reads the store clears it (a long-lived process whose keychain was
+/// unlocked meanwhile).
+static KEYCHAIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `read` for a caller that can go on without credentials (`required` false):
+/// a Keychain that needs a dialog no one can answer ([`KeychainNeedsDialog`])
+/// reads as `empty`, warned once per process, and noted for
+/// `keychain_refused()`. Where `required`, that refusal ends the task without a
+/// traceback ([`keychain_refusal`]). Any other error stays an error.
+fn best_effort<T>(
+    read: anyhow::Result<T>,
+    required: bool,
+    empty: impl FnOnce() -> T,
+) -> anyhow::Result<T> {
+    use std::sync::atomic::Ordering;
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    match read {
+        Err(e) if !required && e.downcast_ref::<KeychainNeedsDialog>().is_some() => {
+            KEYCHAIN_REFUSED.store(true, Ordering::SeqCst);
+            WARNED.call_once(|| {
+                crate::diag::warn(&format!("logged out of Aspect for this run: {e}"))
+            });
+            Ok(empty())
+        }
+        Ok(value) if !required => {
+            KEYCHAIN_REFUSED.store(false, Ordering::SeqCst);
+            Ok(value)
+        }
+        read => read.map_err(|e| keychain_refusal(None, e)),
+    }
+}
+
+/// `err` as an exit without a traceback where it is [`KeychainNeedsDialog`],
+/// whose message says how to let the CLI in, after `what` the caller declined
+/// to do (`"not logging in"`) when given; any other error unchanged.
+fn keychain_refusal(what: Option<&str>, err: anyhow::Error) -> anyhow::Error {
+    match err.downcast_ref::<KeychainNeedsDialog>() {
+        Some(refused) => TaskExit::error(match what {
+            Some(what) => format!("{what}: {refused}"),
+            None => refused.to_string(),
+        })
+        .into(),
+        None => err,
+    }
 }
 
 /// Put `entry` at `(profile, deployment)`, leaving every other profile and every
@@ -2761,8 +2856,7 @@ fn build_authorize_url(
 }
 
 fn is_remote_session(get: impl Fn(&str) -> Option<String>) -> bool {
-    let set = |key: &str| get(key).is_some_and(|value| !value.is_empty());
-    if !(set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY")) {
+    if !crate::ssh::in_ssh_session(|key| get(key).map(Into::into)) {
         return false;
     }
     let forwarded_display = get("DISPLAY").is_some_and(|display| {
@@ -4302,28 +4396,33 @@ fn deployment_summary_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// Build the summaries for `ctx.aspect.auth.list()`: the built-in Aspect Cloud entry
-/// (`builtin`) plus every configured deployment, each tagged with whether it is
-/// the default and whether a credential is stored under its profile. The account
-/// is always included (the `auth status` task renders it in its own section, logged
-/// in or not); when no configured deployment is the default, Aspect Cloud is the
-/// effective default (matching [`select_deployment`]).
 /// Everything [`summarize_deployment`] needs, read once: the configured
 /// deployments, the selected profile's credentials, and whether any configured
 /// deployment claims the default (which decides whether Aspect Cloud shows as it).
 ///
 /// The credentials are the selected profile's alone — a login held by another
 /// identity is not one this shell can use, so reporting it as logged in would be a
-/// lie.
-fn summary_inputs() -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
+/// lie. Where not `required`, a Keychain no one can let the CLI into reads as no
+/// credentials ([`best_effort`]).
+fn summary_inputs(required: bool) -> anyhow::Result<(Vec<Deployment>, ProfileCredentials, bool)> {
     let deployments = load_deployments()?;
-    let creds = load_profile_credentials(&resolve_profile(None))?;
+    let creds = best_effort(
+        load_profile_credentials(&resolve_profile(None)),
+        required,
+        ProfileCredentials::default,
+    )?;
     let any_default = any_configured_default(&deployments);
     Ok((deployments, creds, any_default))
 }
 
-fn list_deployment_summaries() -> anyhow::Result<Vec<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs()?;
+/// Build the summaries for `ctx.aspect.auth.list()`: the built-in Aspect Cloud entry
+/// (`builtin`) plus every configured deployment, each tagged with whether it is
+/// the default and whether a credential is stored under its profile. The account
+/// is always included (the `auth status` task renders it in its own section, logged
+/// in or not); when no configured deployment is the default, Aspect Cloud is the
+/// effective default (matching [`select_deployment`]).
+fn list_deployment_summaries(required: bool) -> anyhow::Result<Vec<DeploymentSummary>> {
+    let (deployments, creds, any_default) = summary_inputs(required)?;
     // Reported here rather than at load: `auth status` is where a user is looking
     // at their deployments, so it is where a clash between two of them is
     // actionable.
@@ -4384,8 +4483,8 @@ fn summarize_deployment(
 /// The [`DeploymentSummary`] for the deployment named `name`, or `None` when no
 /// such deployment is configured. Used by `configure` to render the recorded
 /// deployment with the same detail as `list`.
-fn one_deployment_summary(name: &str) -> anyhow::Result<Option<DeploymentSummary>> {
-    let (deployments, creds, any_default) = summary_inputs()?;
+fn one_deployment_summary(name: &str, required: bool) -> anyhow::Result<Option<DeploymentSummary>> {
+    let (deployments, creds, any_default) = summary_inputs(required)?;
     Ok(deployments
         .iter()
         .find(|d| d.name == name)
@@ -4596,16 +4695,25 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     /// exchanges for; otherwise an `AuthSession` for the browser login. A token
     /// that is malformed or refused, or a deployment that cannot be logged in
     /// to, ends the task with its reason and no traceback.
+    ///
+    /// `check_store`, for a caller that will `persist` the login, reads the
+    /// credential store first, so a macOS Keychain this run cannot open ends
+    /// the task the same way before any login is spent on a credential that
+    /// could not be filed. A caller that only uses the credential leaves it off.
     fn login<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] token: Option<&str>,
         #[starlark(require = named)] api_token: Option<&str>,
         #[starlark(require = named)] deployment: Option<&str>,
+        #[starlark(require = named, default = false)] check_store: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
         let deployments = load_deployments()?;
         let selected = select_aspect_cloud_or_deployment(&deployments, deployment)?;
         let env = auth_env_from(&selected).map_err(|e| TaskExit::error(e.to_string()))?;
+        if check_store {
+            load_all_credentials().map_err(|e| keychain_refusal(Some("not logging in"), e))?;
+        }
 
         if let Some(token) = token {
             let claims = decode_jwt_claims(token).map_err(|e| login_failure(&e, None))?;
@@ -4686,6 +4794,8 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     /// default (there is no fall-through to another configured deployment): a
     /// later command with no `--deployment` then resolves Aspect Cloud, or errors
     /// if it needs a login. Returns the name that was logged out (empty for `all`).
+    /// A macOS Keychain this run cannot open ends the task with nothing cleared
+    /// ([`keychain_refusal`]).
     fn logout<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] deployment: NoneOr<String>,
@@ -4695,14 +4805,16 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     ) -> anyhow::Result<values::Value<'v>> {
         if all {
             // Empties the file / deletes the keyring entry outright.
-            save_all_credentials(&AllCredentials::new())?;
+            save_all_credentials(&AllCredentials::new())
+                .map_err(|e| keychain_refusal(Some("not logging out"), e))?;
             return Ok(heap.alloc(""));
         }
         let deployments = load_deployments()?;
         let selected =
             select_aspect_cloud_or_deployment(&deployments, deployment.into_option().as_deref())?;
         let profile = resolve_profile(profile.into_option().as_deref());
-        forget_credential(&profile, &selected.name)?;
+        forget_credential(&profile, &selected.name)
+            .map_err(|e| keychain_refusal(Some("not logging out"), e))?;
         // If the logged-out deployment was the current default, clear the default
         // rather than letting selection fall through to another deployment.
         if selected.default && !selected.builtin {
@@ -4712,13 +4824,26 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// List every effective deployment (built-in seed + configured) as
-    /// [`DeploymentSummary`] rows for the `auth status` task.
+    /// [`DeploymentSummary`] rows for the `auth status` task. With
+    /// `required = False`, for a caller that only asks whether it could
+    /// authenticate, a macOS Keychain no one can let the CLI into reads as
+    /// logged out, with a warning ([`best_effort`]); otherwise it ends the task
+    /// with a message saying how to let the CLI in, without a traceback.
     fn list<'v>(
         #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = named, default = true)] required: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let summaries = list_deployment_summaries()?;
+        let summaries = list_deployment_summaries(required)?;
         Ok(heap.alloc(summaries))
+    }
+
+    /// Whether the latest best-effort read (`credentials(required = False)`,
+    /// `list(required = False)`) went on logged out because the macOS
+    /// Keychain needs a dialog no one can answer. Its warning has already said
+    /// how to let the CLI in, so a caller need not send the user to log in.
+    fn keychain_refused<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
+        Ok(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// The `config.json` deployments ignored for claiming a name reserved by the
@@ -4733,13 +4858,15 @@ fn auth_methods(registry: &mut MethodsBuilder) {
 
     /// The [`DeploymentSummary`] for one named deployment (same detail as a `list`
     /// row), or `None` when it isn't configured. Lets `configure` show the
-    /// recorded deployment exactly as `list` renders it.
+    /// recorded deployment exactly as `list` renders it. `required` reads the
+    /// credential store as `list` does.
     fn deployment_summary<'v>(
         #[allow(unused)] this: values::Value<'v>,
         deployment: &str,
+        #[starlark(require = named, default = true)] required: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        Ok(match one_deployment_summary(deployment)? {
+        Ok(match one_deployment_summary(deployment, required)? {
             Some(summary) => heap.alloc(summary),
             None => values::Value::new_none(),
         })
@@ -4759,18 +4886,26 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Forget a configured deployment: drop its `~/.aspect/config.json` entry and
-    /// its stored credential. Errors on the built-in Aspect Cloud entry or an
-    /// unknown name.
+    /// its stored credential ([`remove_deployment`], which keeps Aspect Cloud's
+    /// login when the entry is under its name). Errors on the built-in Aspect
+    /// Cloud entry or an unknown name, and changes nothing where the credential
+    /// store cannot be opened ([`remove_deployment_at`]).
     fn remove<'v>(
         #[allow(unused)] this: values::Value<'v>,
         deployment: &str,
         #[allow(unused)] heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        remove_deployment(deployment)?;
+        remove_deployment(deployment).map_err(|e| {
+            keychain_refusal(Some(&format!("not removing deployment {deployment:?}")), e)
+        })?;
         Ok(values::Value::new_none())
     }
 
     /// `profile`'s credential for `deployment`, or `None` when it holds none.
+    /// A `required = False` caller also gets `None`, with a warning, where the
+    /// macOS Keychain needs a dialog no one can answer ([`best_effort`]); for a
+    /// `required` one that ends the task, without a traceback, saying how to
+    /// let the CLI in ([`KeychainNeedsDialog`]).
     ///
     /// `deployment` is taken as given rather than normalized: callers pass a name
     /// `deployment_for_host` resolved, which is already canonical. An expired
@@ -4794,7 +4929,8 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         if let Some(entry) = credentials_from_api_token_env(&deployment)? {
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
-        let Some(entry) = load_credential(&profile, &deployment)? else {
+        let Some(entry) = best_effort(load_credential(&profile, &deployment), required, || None)?
+        else {
             return Ok(values::Value::new_none());
         };
         // Never hand back a known-expired token (an endpoint would 401 on it).
@@ -8968,6 +9104,175 @@ mod tests {
             refusal("").to_string(),
             "token exchange failed (HTTP 401 Unauthorized): "
         );
+    }
+
+    #[test]
+    fn a_best_effort_read_goes_on_logged_out_of_a_keychain_no_one_can_open() {
+        let refused = || -> anyhow::Result<Option<u8>> {
+            Err(KeychainNeedsDialog { why: "a CI job" }.into())
+        };
+        assert_eq!(best_effort(refused(), false, || None).unwrap(), None);
+        assert!(KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
+        // A required read ends the task with the refusal alone, no traceback.
+        let required = best_effort(refused(), true, || None).unwrap_err();
+        let exit = required.downcast_ref::<TaskExit>().expect("a TaskExit");
+        assert_eq!(exit.code, 1);
+        assert_eq!(
+            exit.message.as_deref(),
+            Some(KeychainNeedsDialog { why: "a CI job" }.to_string().as_str())
+        );
+        let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), true, || None);
+        assert_eq!(other.unwrap_err().to_string(), "disk on fire");
+        let other = best_effort::<Option<u8>>(Err(anyhow::anyhow!("disk on fire")), false, || None);
+        assert_eq!(other.unwrap_err().to_string(), "disk on fire");
+        assert_eq!(best_effort(Ok(Some(3u8)), false, || None).unwrap(), Some(3));
+        // A best-effort read that reaches the store clears the flag.
+        assert!(!KEYCHAIN_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_refused_keychain_ends_the_task_saying_what_it_refused() {
+        let refused = keychain_refusal(
+            Some("not logging in"),
+            KeychainNeedsDialog {
+                why: "an SSH session",
+            }
+            .into(),
+        );
+        let message = refused
+            .downcast_ref::<TaskExit>()
+            .and_then(|e| e.message.clone())
+            .unwrap();
+        assert!(
+            message.starts_with("not logging in: the macOS Keychain needs a dialog"),
+            "{message}"
+        );
+        assert!(message.contains("in an SSH session"), "{message}");
+        let other = keychain_refusal(Some("not logging in"), anyhow::anyhow!("disk on fire"));
+        assert!(other.downcast_ref::<TaskExit>().is_none());
+        assert_eq!(other.to_string(), "disk on fire");
+    }
+
+    /// A credential store that cannot be opened leaves the deployment
+    /// configured, so the removal can be retried where it can, rather than
+    /// orphaning the credential.
+    #[test]
+    fn removing_a_deployment_clears_its_credential_before_its_config_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let names = || -> Vec<String> {
+            load_config_file(&path)
+                .unwrap()
+                .into_iter()
+                .map(|d| d.name)
+                .collect()
+        };
+        modify_deployments(&path, |d| {
+            *d = vec![dep("acme", true), dep("other", false)];
+            Ok(())
+        })
+        .unwrap();
+
+        let err = remove_deployment_at(&path, "acme", |_| {
+            Err(KeychainNeedsDialog { why: "a CI job" }.into())
+        })
+        .unwrap_err();
+        assert!(
+            err.downcast_ref::<KeychainNeedsDialog>().is_some(),
+            "{err:#}"
+        );
+        assert_eq!(names(), ["acme", "other"]);
+
+        let mut forgot = Vec::new();
+        let unknown = remove_deployment_at(&path, "nope", |name| {
+            forgot.push(name.to_string());
+            Ok(())
+        });
+        assert!(unknown.is_err());
+        assert!(forgot.is_empty(), "an unknown name forgets nothing");
+
+        remove_deployment_at(&path, "acme", |name| {
+            forgot.push(name.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(forgot, ["acme"]);
+        assert_eq!(names(), ["other"]);
+    }
+
+    /// An entry rewritten while its credentials were being forgotten (another
+    /// `auth configure`) is kept, and the removal asks to be run again; one
+    /// removed meanwhile reads as unknown.
+    #[test]
+    fn removing_a_deployment_keeps_an_entry_rewritten_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let write = |deployments: Vec<Deployment>| {
+            modify_deployments(&path, |d| {
+                *d = deployments;
+                Ok(())
+            })
+            .unwrap()
+        };
+        write(vec![dep("acme", false)]);
+        let err = remove_deployment_at(&path, "acme", |_| {
+            let mut moved = dep("acme", false);
+            moved.endpoints.cache = "remote.elsewhere".to_string();
+            write(vec![moved]);
+            Ok(())
+        })
+        .unwrap_err();
+        let message = err
+            .downcast_ref::<TaskExit>()
+            .and_then(|e| e.message.clone())
+            .unwrap();
+        assert!(
+            message.contains("run `aspect auth remove acme` again"),
+            "{message}"
+        );
+        let left = load_config_file(&path).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].endpoints.cache, "remote.elsewhere");
+
+        let err = remove_deployment_at(&path, "acme", |_| {
+            write(Vec::new());
+            Ok(())
+        })
+        .unwrap_err();
+        let message = err
+            .downcast_ref::<TaskExit>()
+            .and_then(|e| e.message.clone())
+            .unwrap();
+        assert!(message.contains("unknown deployment"), "{message}");
+    }
+
+    /// An entry under Aspect Cloud's name shares its credential key with the
+    /// built-in account, whose login must survive the entry's removal; the
+    /// alias has no key of its own, so it forgets nothing either.
+    #[test]
+    fn removing_an_aspect_cloud_entry_keeps_the_aspect_cloud_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for name in [ASPECT_CLOUD_DEPLOYMENT_NAME, ASPECT_CLOUD_DEPLOYMENT_ALIAS] {
+            modify_deployments(&path, |d| {
+                *d = vec![dep(name, false), dep("other", false)];
+                Ok(())
+            })
+            .unwrap();
+            let mut forgot = Vec::new();
+            remove_deployment_at(&path, name, |n| {
+                forgot.push(n.to_string());
+                Ok(())
+            })
+            .unwrap();
+            assert!(forgot.is_empty(), "{name}: forgot {forgot:?}");
+            let left: Vec<String> = load_config_file(&path)
+                .unwrap()
+                .into_iter()
+                .map(|d| d.name)
+                .collect();
+            assert_eq!(left, ["other"], "{name}");
+        }
     }
 
     #[test]
