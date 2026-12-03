@@ -28,6 +28,7 @@ load(
     "DEFAULT_STATUS_BADGES",
     "GITHUB_STATUS_COMMENT_ROLES",
     "MARKER_FMT",
+    "MAX_COMMENT_BODY_CHARS",
     "TERMINAL_DENIED",
     "TERMINAL_DONE",
     "TERMINAL_POSTED",
@@ -1755,9 +1756,10 @@ def _check_render_body_no_state_block_when_state_none(ctx):
 
 def _check_results_subset_delivery(ctx):
     """`results_subset` forwards structured `data["delivery"]` for delivery
-    tasks, omits it for other kinds, strips `custom` and runner-local paths,
-    deep-copies `metadata`, and survives the state-block round-trip into
-    custom `body_template` rendering."""
+    tasks, omits it for other kinds, omits arbitrary `metadata` unless keys
+    are explicitly listed in `delivery_metadata_keys`, strips `custom` and
+    runner-local paths, deep-copies selected metadata, and survives the
+    state-block round-trip into custom `body_template` rendering."""
     non_delivery = results_subset(make_build_passed(), 1000)
     _eq("non-delivery omits delivery key", "delivery" in non_delivery, False)
 
@@ -1773,7 +1775,11 @@ def _check_results_subset_delivery(ctx):
         message = "https://github.com/org/repo/actions/runs/101",
         output_sha = "abcdef123456",
         is_forced = False,
-        metadata = {"run_url": "https://github.com/org/repo/actions/runs/201", "nested": {"count": 2}},
+        metadata = {
+            "run_url": "https://github.com/org/repo/actions/runs/201",
+            "nested": {"count": 2},
+            "secret_token": "do-not-publish-me",
+        },
         delivered = {
             "label": "//pkg:app",
             "build_url": "https://github.com/org/repo/actions/runs/101",
@@ -1788,7 +1794,10 @@ def _check_results_subset_delivery(ctx):
         message = "https://github.com/org/repo/actions/runs/99",
         output_sha = "987654fedcba",
         is_forced = False,
-        metadata = {"run_url": "https://github.com/org/repo/actions/runs/199"},
+        metadata = {
+            "run_url": "https://github.com/org/repo/actions/runs/199",
+            "internal_note": "private-by-default",
+        },
         delivered = {
             "label": "//pkg:lib",
             "build_url": "https://github.com/org/repo/actions/runs/99",
@@ -1812,7 +1821,46 @@ def _check_results_subset_delivery(ctx):
     data["delivery"]["deliveries"][0]["runfiles_workspace_dir"] = "/tmp/runner/app.runfiles/_main"
     data["delivery"]["deliveries"][0]["default_outputs"] = ["/tmp/runner/app"]
 
-    subset = results_subset(data, 4200)
+    # Default (no `delivery_metadata_keys`): metadata stays empty so nothing
+    # leaks into the Aspect API payload or the comment's embedded state block.
+    default_subset = results_subset(data, 4200)
+    _eq("default delivery key present", "delivery" in default_subset, True)
+    for row in default_subset["delivery"]["deliveries"]:
+        _eq("default metadata empty for " + row["label"], row["metadata"], {})
+    default_entry = dict(default_subset)
+    default_entry["kind"] = "delivery"
+    default_entry["name"] = "tenant-checks"
+    default_entry["job"] = "tenant-checks"
+    default_entry["status"] = "failed"
+    default_entry["workflow_run_id"] = "101"
+    default_state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "101", "workflow_name": "ci"}],
+        "entries": [default_entry],
+    }
+    default_prepared = prepare_for_render(default_state["entries"])
+    default_body = render_body(
+        ctx,
+        MARKER_FMT % 41,
+        default_prepared,
+        "2026-01-01 00:00:00 UTC",
+        DEFAULT_BODY_TEMPLATE,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(default_prepared),
+        state = default_state,
+    )
+    default_parsed = parse_state(default_body)
+    _eq("default state leaks no secret_token", "secret_token" in json.encode(default_parsed), False)
+    _eq("default state leaks no secret value", "do-not-publish-me" in json.encode(default_parsed), False)
+    _eq("default state leaks no internal_note", "private-by-default" in json.encode(default_parsed), False)
+
+    # Explicit allowlist: only listed top-level metadata keys are forwarded.
+    subset = results_subset(
+        data,
+        4200,
+        delivery_metadata_keys = ["run_url", "nested", "failed_jobs"],
+    )
     _eq("delivery key present", "delivery" in subset, True)
     d = subset["delivery"]
     _eq("delivery prefix", d["prefix"], "tenant-checks:v3")
@@ -1826,6 +1874,7 @@ def _check_results_subset_delivery(ctx):
     _eq("ok label", ok_row["label"], "//pkg:app")
     _eq("ok outcome", ok_row["outcome"], "ok")
     _eq("ok metadata", ok_row["metadata"], {"run_url": "https://github.com/org/repo/actions/runs/201", "nested": {"count": 2}})
+    _eq("unlisted ok metadata dropped", "secret_token" in ok_row["metadata"], False)
     _eq("ok delivered", ok_row["delivered"]["commit_sha"], "aaa111")
     for stripped in ("custom", "entrypoint_path", "runfiles_dir", "runfiles_workspace_dir", "default_outputs"):
         _eq("stripped field " + stripped, stripped in ok_row, False)
@@ -1835,6 +1884,7 @@ def _check_results_subset_delivery(ctx):
     _eq("metadata deep-copied", ok_row["metadata"]["nested"]["count"], 2)
 
     _eq("skip outcome", skip_row["outcome"], "skip")
+    _eq("skip metadata filtered", skip_row["metadata"], {"run_url": "https://github.com/org/repo/actions/runs/199"})
     _eq("skip delivered build_url", skip_row["delivered"]["build_url"], "https://github.com/org/repo/actions/runs/99")
     _eq("fail omits delivered", "delivered" in fail_row, False)
     _eq("fail is_forced", fail_row["is_forced"], True)
@@ -1874,6 +1924,142 @@ def _check_results_subset_delivery(ctx):
     parsed = parse_state(body)
     _eq("state round-trip preserves delivery counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 1, "skip": 1, "fail": 1})
     _eq("state round-trip preserves delivery entries", parsed["entries"][0]["delivery"]["deliveries"], d["deliveries"])
+
+def _check_delivery_comment_budget(ctx):
+    """Per-target delivery details are budgeted against the final comment size
+    (`MAX_COMMENT_BODY_CHARS` = 65,536) while preserving `counts` and never
+    mutating caller-owned state dicts."""
+    # 1. Valid 60,000-byte opted-in metadata value (plus a small sibling target):
+    #    unbudgeted comment exceeds 65,536 chars; budgeted comment fits under
+    #    65,536, clears only the oversized target's metadata, keeps the small
+    #    target's metadata and `counts`, and leaves caller state untouched.
+    data = delivery_init_data()
+    data["delivery"]["prefix"] = "release"
+    data["delivery"]["mode"] = "selective"
+    delivery_add_result(
+        data,
+        "//pkg:small",
+        "ok",
+        metadata = {"run_url": "https://example.invalid/runs/1"},
+    )
+    delivery_add_result(
+        data,
+        "//pkg:huge",
+        "ok",
+        metadata = {"blob": "a" * 60000},
+    )
+    subset = results_subset(data, 5000, delivery_metadata_keys = ["run_url", "blob"])
+    entry = dict(subset)
+    entry["kind"] = "delivery"
+    entry["name"] = "delivery"
+    entry["job"] = "delivery"
+    entry["status"] = "passed"
+    entry["workflow_run_id"] = "201"
+    state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "201", "workflow_name": "ci"}],
+        "entries": [entry],
+    }
+    prepared = prepare_for_render(state["entries"])
+
+    unbudgeted = render_body(
+        ctx,
+        MARKER_FMT % 50,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        DEFAULT_BODY_TEMPLATE,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+        state = state,
+        max_body_chars = 0,
+    )
+    _eq("unbudgeted 60KB metadata exceeds GitHub limit", len(unbudgeted) > MAX_COMMENT_BODY_CHARS, True)
+
+    budgeted = render_body(
+        ctx,
+        MARKER_FMT % 50,
+        prepared,
+        "2026-01-01 00:00:00 UTC",
+        DEFAULT_BODY_TEMPLATE,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(prepared),
+        state = state,
+    )
+    _eq("budgeted 60KB metadata fits GitHub limit", len(budgeted) <= MAX_COMMENT_BODY_CHARS, True)
+    parsed = parse_state(budgeted)
+    _eq("budgeted 60KB preserves counts", parsed["entries"][0]["delivery"]["counts"], {"ok": 2})
+    rows = parsed["entries"][0]["delivery"]["deliveries"]
+    _eq("budgeted 60KB keeps both rows", [r["label"] for r in rows], ["//pkg:small", "//pkg:huge"])
+    _eq("budgeted 60KB keeps small metadata", rows[0]["metadata"], {"run_url": "https://example.invalid/runs/1"})
+    _eq("budgeted 60KB clears huge metadata", rows[1]["metadata"], {})
+    _eq("caller state not mutated", len(state["entries"][0]["delivery"]["deliveries"][1]["metadata"]["blob"]), 60000)
+
+    # 2. Many targets with empty metadata exceed 65,536 chars via rows alone:
+    #    Phase 2 omits tail rows while preserving `counts` and leading rows.
+    many_data = delivery_init_data()
+    for i in range(400):
+        delivery_add_result(
+            many_data,
+            "//pkg/service_%d:deploy" % i,
+            "ok",
+            message = "https://github.com/org/repo/actions/runs/90000000000",
+            output_sha = "0123456789abcdef0123456789abcdef",
+        )
+    many_entry = dict(results_subset(many_data, 8000))
+    many_entry["kind"] = "delivery"
+    many_entry["name"] = "delivery"
+    many_entry["job"] = "delivery"
+    many_entry["status"] = "passed"
+    many_entry["workflow_run_id"] = "202"
+    many_state = {
+        "head_sha": "abc",
+        "last_upsert_epoch_s": 1700000000,
+        "workflow_runs": [{"run_id": "202", "workflow_name": "ci"}],
+        "entries": [many_entry],
+    }
+    many_prepared = prepare_for_render(many_state["entries"])
+    many_body = render_body(
+        ctx,
+        MARKER_FMT % 51,
+        many_prepared,
+        "2026-01-01 00:00:00 UTC",
+        DEFAULT_BODY_TEMPLATE,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(many_prepared),
+        state = many_state,
+    )
+    _eq("many-target delivery fits GitHub limit", len(many_body) <= MAX_COMMENT_BODY_CHARS, True)
+    many_parsed = parse_state(many_body)
+    _eq("many-target preserves counts", many_parsed["entries"][0]["delivery"]["counts"], {"ok": 400})
+    kept_rows = many_parsed["entries"][0]["delivery"]["deliveries"]
+    _eq("many-target omits overflow rows", len(kept_rows) < 400 and len(kept_rows) > 0, True)
+    _eq("many-target keeps leading row", kept_rows[0]["label"], "//pkg/service_0:deploy")
+
+    # 3. Custom template rendering delivery rows stays consistent with the
+    #    embedded state block under a tight comment budget.
+    custom_tmpl = """{{ marker }}
+{% for e in entries %}{% if e.delivery %}total={{ e.delivery.counts.ok }}
+{% for r in e.delivery.deliveries %}ROW:{{ r.label }}
+{% endfor %}{% endif %}{% endfor %}"""
+    tight_body = render_body(
+        ctx,
+        MARKER_FMT % 52,
+        many_prepared,
+        "2026-01-01 00:00:00 UTC",
+        custom_tmpl,
+        DEFAULT_STATUS_BADGES,
+        bucket_entries(many_prepared),
+        state = many_state,
+        max_body_chars = 1800,
+    )
+    _eq("tight custom template fits budget", len(tight_body) <= 1800, True)
+    _eq("tight custom template renders counts", "total=400" in tight_body, True)
+    tight_parsed = parse_state(tight_body)
+    _eq("tight custom state preserves counts", tight_parsed["entries"][0]["delivery"]["counts"], {"ok": 400})
+    tight_labels = [r["label"] for r in tight_parsed["entries"][0]["delivery"]["deliveries"]]
+    visible_labels = [line[4:] for line in tight_body.splitlines() if line.startswith("ROW:")]
+    _eq("rendered rows match state-block rows", visible_labels, tight_labels)
 
 def _check_row_renders_name_and_kind(ctx):
     """Per-task rows lead with the invocation name; the kind is bracketed
@@ -2220,6 +2406,7 @@ def _test_impl(ctx):
     _check_render_body_emits_state_block(ctx)
     _check_render_body_no_state_block_when_state_none(ctx)
     _check_results_subset_delivery(ctx)
+    _check_delivery_comment_budget(ctx)
     _check_row_renders_name_and_kind(ctx)
     _check_ci_host_link_label(ctx)
     _check_select_snippets(ctx)
