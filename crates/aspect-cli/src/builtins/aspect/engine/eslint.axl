@@ -8,6 +8,10 @@ def config(ctx):
     ctx.tasks["lint"].args.linters = [eslint.linter("//tools/lint:eslint")]
 ```
 
+The target starts in the git root (see `engine.target`), so a `js_binary`
+needs `env = {"BAZEL_BINDIR": "."}`: without it the launcher exits 1 before
+ESLint starts, which reads as findings with none reported.
+
 ESLint runs with `--format=json`. Its configuration files are inputs, and so
 are `package.json` files, which can carry configuration and decide module
 types. Rules that read other files (type-aware `typescript-eslint` rules,

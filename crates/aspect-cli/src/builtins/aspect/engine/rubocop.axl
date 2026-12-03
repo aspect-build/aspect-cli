@@ -10,8 +10,11 @@ def config(ctx):
 
 RuboCop runs with `--format=json`, `--force-exclusion` (so its own `Exclude`
 settings hold for files passed explicitly) and without its result cache.
-`.rubocop.yml` files, `.rubocop_todo.yml` and `Gemfile.lock` (which decides
-the plugin versions it loads) are inputs. A file that doesn't parse is a
+`.rubocop.yml` files, `.rubocop_todo.yml`, the `.rubocop` options file,
+`Gemfile.lock` (which decides the plugin versions it loads) and the files
+RuboCop takes the target Ruby version from (`.ruby-version`,
+`.tool-versions`, gemspecs) are inputs. A file `inherit_from` names under
+another name belongs in `inputs` too. A file that doesn't parse is a
 `Lint/Syntax` finding.
 """
 
@@ -19,7 +22,16 @@ load("@aspect//engine.axl", "engine")
 
 SRCS = ["**/*.rb", "**/*.rake", "**/*.gemspec", "**/Gemfile", "**/Rakefile"]
 
-INPUTS = ["**/.rubocop.yml", "**/.rubocop_todo.yml", "**/Gemfile.lock"]
+INPUTS = [
+    "**/.rubocop.yml",
+    "**/.rubocop_todo.yml",
+    "**/.rubocop",
+    "**/Gemfile.lock",
+    "**/gems.locked",
+    "**/.ruby-version",
+    "**/.tool-versions",
+    "**/*.gemspec",
+]
 
 _SEVERITY = {
     "info": "info",

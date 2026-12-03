@@ -14,10 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 
 /// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
-/// it is given, exits 1 when it printed any, and appends its arguments to
-/// `$FAKELINT_LOG`.
+/// it is given, exits 1 when it printed any, appends its arguments to
+/// `$FAKELINT_LOG`, and writes its working directory and
+/// `$BUILD_WORKING_DIRECTORY` to `$FAKELINT_LOG.dirs`.
 const FAKELINT: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKELINT_LOG"
+printf '%s\n%s\n' "$(pwd -P)" "$BUILD_WORKING_DIRECTORY" > "$FAKELINT_LOG.dirs"
 grep -Hn TODO "$@" && exit 1
 exit 0
 "#;
@@ -130,6 +132,11 @@ impl Repo {
 
     /// `aspect lint --base-ref=main` with basil serving `fixture`.
     fn lint(&self, fixture: &str) -> Output {
+        self.lint_in(&self.root, fixture)
+    }
+
+    /// `aspect lint --base-ref=main`, invoked from `cwd`.
+    fn lint_in(&self, cwd: &Path, fixture: &str) -> Output {
         let _ = std::fs::remove_file(self.log());
         let fixture_path = self.dir().join("fixture.json");
         std::fs::write(&fixture_path, fixture).unwrap();
@@ -141,7 +148,7 @@ impl Repo {
                 "--bazel-startup-flag=--nosystem_rc",
                 "--bazel-startup-flag=--nohome_rc",
             ])
-            .current_dir(&self.root)
+            .current_dir(cwd)
             .env_clear()
             .envs(base_env())
             .env("BAZEL_REAL", basil_bin())
@@ -224,4 +231,19 @@ fn a_target_tool_that_does_not_build_fails_the_run() {
         text(&output)
     );
     assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn a_target_tool_runs_in_the_git_root_wherever_the_task_was_invoked() {
+    let repo = repo();
+    let sub = repo.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert_exit(&repo.lint_in(&sub, &fixture("v1", false)), 1);
+    let root = std::fs::canonicalize(&repo.root).unwrap();
+    let dirs = std::fs::read_to_string(repo.dir().join("calls.log.dirs")).unwrap();
+    let dirs: Vec<PathBuf> = dirs
+        .lines()
+        .map(|d| std::fs::canonicalize(d).unwrap())
+        .collect();
+    assert_eq!(dirs, [root.clone(), root]);
 }

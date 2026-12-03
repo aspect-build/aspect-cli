@@ -53,11 +53,16 @@ def config(ctx):
 
 Before any file runs, the targets of the modules that have files to work on
 are built in one Bazel build, the way `bazel run` builds them, under the
-task's bazelrc. Each batch then starts the target as `bazel run` would, with
-the target's `args` first and the module's after, and with absolute file
-paths, since a launcher may change directory. A finding whose path is
-relative to another directory is matched to the one file of its batch it
-ends with. A target that fails to build fails the run.
+task's bazelrc. Each batch then starts the target in the git root, as a
+binary tool starts, with the environment `bazel run` gives it, the target's
+`args` first and the module's after, and absolute file paths, since a
+launcher may change directory. `BUILD_WORKING_DIRECTORY` is the git root
+too, wherever the task was invoked from. A launcher that expects `bazel
+run`'s working directory needs telling otherwise: a rules_js `js_binary`
+takes `env = {"BAZEL_BINDIR": "."}`, as rules_lint's formatter setup has it.
+A finding whose path is relative to another directory is matched to the
+longest file of its batch it ends with. A target that fails to build fails
+the run.
 
 A target tool's identity in the result cache is the git object id of its
 executable and of every file in its runfiles, with its `args` and

@@ -10,13 +10,14 @@ load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/eslint.axl", "eslint", eslint_parse = "parse")
 load("@aspect//engine/ktlint.axl", ktlint_parse = "parse")
 load("@aspect//engine/pmd.axl", "pmd", pmd_parse = "parse")
-load("@aspect//engine/rubocop.axl", rubocop_parse = "parse")
+load("@aspect//engine/prettier.axl", "prettier")
+load("@aspect//engine/rubocop.axl", "rubocop", rubocop_parse = "parse")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine", "tool_name")
 load("./remote_cache.axl", "remote_cache", "testonly_headers")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "parse_findings", "place", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
-load("./targets.axl", "parse_manifest")
+load("./targets.axl", "parse_manifest", "targets")
 
 def _eq(label, got, want):
     if got != want:
@@ -211,8 +212,11 @@ def _test_place(_ctx):
     group = ["src/a.rb", "lib/a.rb", "b.rb"]
     _eq("as is", place("b.rb", group), "b.rb")
     _eq("from elsewhere", place("../../repo/src/a.rb", group), "src/a.rb")
-    _eq("absolute tail", place("x/y/lib/a.rb", group), "lib/a.rb")
-    _eq("ambiguous", place("a.rb", group), None)
+    _eq("another spelling of the root", place("/x/y/lib/a.rb", group), "lib/a.rb")
+    _eq("no directory", place("a.rb", group), None)
+    _eq("another file under the root", place("pkg/b.rb", group), None)
+    _eq("longest wins", place("/Users/me/repo/lib/a.rb", ["a.rb", "lib/a.rb"]), "lib/a.rb")
+    _eq("shorter kept", place("/Users/me/repo/a.rb", ["a.rb", "lib/a.rb"]), "a.rb")
     _eq("unknown", place("c.rb", group), None)
 
 def _test_target_tools(_ctx):
@@ -220,6 +224,8 @@ def _test_target_tools(_ctx):
     _eq("target", t.tool, engine.target("//tools/lint:eslint"))
     _eq("name", tool_name(t.tool), "//tools/lint:eslint")
     _eq("binary name", tool_name(engine.binary("ruff")), "ruff")
+    _eq("prettier inputs", select([".gitignore", "a/.gitignore", "a/prettier.config.mts", "a/b.ts"], prettier.INPUTS), [".gitignore", "a/prettier.config.mts"])
+    _eq("rubocop inputs", select([".rubocop", ".ruby-version", "x.gemspec", "a.rb"], rubocop.INPUTS), [".rubocop", ".ruby-version", "x.gemspec"])
 
 def _test_parse_manifest(_ctx):
     text = "\n".join([
@@ -233,6 +239,49 @@ def _test_parse_manifest(_ctx):
         ["_main/empty", ""],
         ["_main/sp ace", "/abs/x\\y\nz"],
     ])
+
+def _test_identity(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-identity-")
+    bin = root + "/bin"
+    ctx.std.fs.create_dir_all(bin + "/tree/sub")
+    ctx.std.fs.write(bin + "/tool", "#!/bin/sh\n")
+    ctx.std.fs.write(bin + "/tree/sub/a.txt", "a")
+    ctx.std.fs.write(bin + "/plain.txt", "p")
+
+    def ident(manifest, inherited = []):
+        ctx.std.fs.write(bin + "/tool.runfiles_manifest", "\n".join(manifest) + "\n")
+        r = struct(
+            label = "//:tool",
+            path = bin + "/tool",
+            runfiles_manifest = bin + "/tool.runfiles_manifest",
+            args = [],
+            env = [],
+            inherited_env = inherited,
+        )
+        return targets.identity(ctx, root, r)
+
+    base = [
+        "_main/tool %s/tool" % bin,
+        "_main/plain.txt %s/plain.txt" % bin,
+        "_main/tree %s/tree" % bin,
+        "_main/link tree",
+    ]
+    first = ident(base)
+    if first == None:
+        fail("identity: none for a tree and an unresolved symlink")
+    _eq("stable", ident(base), first)
+    ctx.std.fs.write(bin + "/tree/sub/a.txt", "b")
+    changed = ident(base)
+    if changed == first:
+        fail("identity: a file in a tree artifact changed, the identity didn't")
+    if ident(base[:3] + ["_main/link tree/sub"]) == changed:
+        fail("identity: an unresolved symlink's target changed, the identity didn't")
+    ctx.std.env.set_var("ASPECT_ENGINE_TEST_INHERITED", "1")
+    one = ident(base, ["ASPECT_ENGINE_TEST_INHERITED"])
+    ctx.std.env.set_var("ASPECT_ENGINE_TEST_INHERITED", "2")
+    if ident(base, ["ASPECT_ENGINE_TEST_INHERITED"]) == one:
+        fail("identity: an inherited variable changed, the identity didn't")
+    _eq("missing file", ident(base + ["_main/gone %s/gone" % bin]), None)
 
 _UNIT_TESTS = [
     _test_select,
@@ -258,6 +307,7 @@ _UNIT_TESTS = [
     _test_place,
     _test_target_tools,
     _test_parse_manifest,
+    _test_identity,
 ]
 
 def _test_impl(ctx):

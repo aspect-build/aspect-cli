@@ -8,9 +8,13 @@ def config(ctx):
     ctx.tasks["format"].args.formatters = [prettier.formatter("//tools/format:prettier")]
 ```
 
+The target starts in the git root (see `engine.target`), so a `js_binary`
+needs `env = {"BAZEL_BINDIR": "."}`, as rules_lint's setup gives it.
+
 Prettier runs with `--write` on the files given. Its configuration files,
-`.editorconfig` and `package.json` (which can hold a `prettier` key) are
-inputs.
+`.editorconfig`, `package.json` and `package.yaml` (which can hold a
+`prettier` key) and the
+root `.gitignore` (an ignore file by default) are inputs.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -49,10 +53,16 @@ INPUTS = [
     "**/.prettierrc.cjs",
     "**/.prettierrc.mjs",
     "**/.prettierrc.ts",
+    "**/.prettierrc.cts",
+    "**/.prettierrc.mts",
     "**/prettier.config.js",
     "**/prettier.config.cjs",
     "**/prettier.config.mjs",
     "**/prettier.config.ts",
+    "**/prettier.config.cts",
+    "**/prettier.config.mts",
+    "**/package.yaml",
+    ".gitignore",
     "**/.prettierignore",
     "**/.editorconfig",
     "**/package.json",

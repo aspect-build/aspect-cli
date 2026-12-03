@@ -5,7 +5,8 @@ repository's file index (`lib/git_files.axl`, git-root-relative, the whole
 repository) and returns a handle whose `format(formatter, paths)` runs one
 formatter, and `lint(linter, paths)` one linter, over the given subset of it.
 Tools run with the git root as their working directory
-and git-root-relative paths, in batches of the module's `batch_size` (and
+and git-root-relative paths (absolute for a Bazel target, whose findings
+are placed by `place`), in batches of the module's `batch_size` (and
 under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
 
 A batch whose exit code the module declares is recorded in the result cache
@@ -136,7 +137,7 @@ def _run_pool(ctx: TaskContext, commands: list, cwd: str, parallelism: int) -> l
     """Run each of `commands` at most `parallelism` at once, and return
     their results in order. A command is an argv, run with `cwd` as working
     directory, or a function returning an unspawned `std.process.Command`
-    (a Bazel target's, set up the way `bazel run` starts it).
+    (a Bazel target's, from `Runnable.command`).
 
     Output goes through files in a temporary directory, so a child never
     blocks on a full pipe while the others are polled. Once the task is
@@ -217,11 +218,17 @@ def parse_findings(linter, stdout: str, stderr: str, git_root: str) -> list[dict
 
 def place(file: str, group: list[str]) -> str | None:
     """The file of `group` (git-root-relative) a finding's `file` names:
-    itself, or for a path relative to some other directory (a tool whose
-    launcher changed directory reports paths from there), the one file it
-    ends with. None when no file, or more than one, matches."""
+    itself, or for a path `relative_path` left starting with `../` (a tool
+    whose launcher changed directory reports paths from there) or `/` (the
+    git root spelled another way), the longest file it ends with at a `/`.
+    Such a path holds the whole git-root-relative path, so with both `a.rb`
+    and `lib/a.rb` in the batch, `.../lib/a.rb` is the latter. Any other
+    path is relative to the git root, and names a file of the batch only
+    exactly. None when no file matches."""
     if file in group:
         return file
+    if not file.startswith("/") and not file.startswith("../"):
+        return None
     for _ in range(len(file)):
         if file.startswith("./"):
             file = file[2:]
@@ -231,8 +238,11 @@ def place(file: str, group: list[str]) -> str | None:
             break
     if not file:
         return None
-    found = [p for p in group if p == file or file.endswith("/" + p)]
-    return found[0] if len(found) == 1 else None
+    found = None
+    for p in group:
+        if (p == file or file.endswith("/" + p)) and (found == None or len(p) > len(found)):
+            found = p
+    return found
 
 def _formatted(value) -> bool:
     """Whether `value` is a formatter's result: the file is formatted."""
@@ -269,10 +279,14 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         return resolver.digest(tool.name)
 
     def _command(tool, argv: list[str]):
-        """What the pool runs for `argv` (the module's arguments)."""
+        """What the pool runs for `argv` (the module's arguments). A target
+        starts in the git root with `bazel run`'s environment, its working
+        directory variables also the git root, so what it does never depends
+        on where the task was invoked from, which no cache key holds."""
         if hasattr(tool, "label"):
             r = built[tool.label].runnable
-            return lambda: r.command(args = argv, cwd = git_root)
+            env = {"BUILD_WORKING_DIRECTORY": git_root, "ASPECT_WORKING_DIRECTORY": git_root}
+            return lambda: r.command(args = argv, env = env, cwd = git_root)
         return [resolver.path(tool.name)] + argv
 
     def _tool_files(tool, group: list[str]) -> list[str]:
