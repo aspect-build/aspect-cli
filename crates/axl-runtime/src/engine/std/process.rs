@@ -791,21 +791,36 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     ///
     /// Unset, it is `"null"`, or for a child marked `interactive(True)` on a
     /// terminal, `"inherit"`.
+    ///
+    /// Accepts the strings `"null"`, `"piped"`, `"inherit"`, or a readable
+    /// file stream from `fs.open(...)`, which the child reads from where the
+    /// stream stands, as a shell's `< file` would give it.
     fn stdin<'v>(
         this: values::Value<'v>,
-        #[starlark(require = pos)] io: values::StringValue,
+        #[starlark(require = pos)] io: Either<values::StringValue<'v>, stream::Readable>,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
         cmd.chosen.set(Chosen {
             stdin: true,
             ..cmd.chosen.get()
         });
-        match io.as_str() {
-            "null" => cmd.inner.borrow_mut().stdin(Stdio::null()),
-            "piped" => cmd.inner.borrow_mut().stdin(Stdio::piped()),
-            "inherit" => cmd.inner.borrow_mut().stdin(Stdio::inherit()),
-            v => return Err(anyhow::anyhow!("invalid stdin type {v}")),
+        let stdio = match io {
+            Either::Left(mode) => match mode.as_str() {
+                "null" => Stdio::null(),
+                "piped" => Stdio::piped(),
+                "inherit" => Stdio::inherit(),
+                v => return Err(anyhow::anyhow!("invalid stdin type {v}")),
+            },
+            Either::Right(stream::Readable::File(file)) => {
+                Stdio::from(file.lock().unwrap().try_clone()?)
+            }
+            Either::Right(_) => {
+                return Err(anyhow::anyhow!(
+                    "stdin redirect requires a file stream from fs.open(...)"
+                ));
+            }
         };
+        cmd.inner.borrow_mut().stdin(stdio);
         Ok(this)
     }
 

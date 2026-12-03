@@ -318,6 +318,15 @@ def test_stream(ctx: TaskContext, tc: int, temp_dir: str) -> int:
     tc = test_case(tc, output3 == "", "close without writes should result in empty output")
     tc = test_case(tc, status3.code == 0, "cat should exit with code 0 after immediate close")
 
+    # Test 4: stdin from a file opened with fs.open
+    src_dir = ctx.std.fs.mkdtemp(prefix = "axl-stdin-", parent = temp_dir)
+    src = src_dir + "/src.txt"
+    ctx.std.fs.write(src, "from a file\n")
+    child4 = ctx.std.process.command("cat").stdin(ctx.std.fs.open(src)).stdout("piped").spawn()
+    output4 = child4.stdout().read_to_string()
+    tc = test_case(tc, output4 == "from a file\n" and child4.wait().code == 0, "stdin(fs.open(...)) should feed the file to the child")
+    ctx.std.fs.remove_dir_all(src_dir)
+
     return tc
 
 def test_task_info(ctx: TaskContext, tc: int) -> int:
