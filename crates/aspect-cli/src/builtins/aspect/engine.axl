@@ -6,7 +6,7 @@ A module describes one tool with `engine.linter(...)` or
 standalone binary pinned in the tools lockfiles, or `engine.target(label)`, a
 Bazel target built the way `bazel run` builds it. The engine owns everything
 else: listing files, batching, running processes in parallel and caching
-results per file.
+results per file, or per project for a project-scoped linter.
 See docs/lint-format-engine.md for the contract a module makes.
 """
 
@@ -99,7 +99,8 @@ def _linter(
         batch_size: int = DEFAULT_BATCH_SIZE,
         scope: str = FILE,
         build: list[str] = []) -> Linter:
-    """A linter the engine runs on batches of files.
+    """A linter the engine runs on batches of files, or with
+    `scope = engine.PROJECT` on all of them at once.
 
     `check(files)` returns the tool's arguments for one batch. `parse` is
     `SARIF` when the tool prints SARIF on stdout, or a function

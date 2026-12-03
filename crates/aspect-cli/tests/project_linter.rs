@@ -136,6 +136,11 @@ fn repo() -> Repo {
 impl Repo {
     /// `aspect lint --base-ref=main <args>`, clearing the call log first.
     fn lint(&self, args: &[&str], fail: bool) -> Output {
+        self.lint_in(&self.root, args, fail)
+    }
+
+    /// `lint` from the directory `cwd`.
+    fn lint_in(&self, cwd: &Path, args: &[&str], fail: bool) -> Output {
         let _ = std::fs::remove_file(&self.log);
         let mut cmd = Command::new(aspect_cli());
         cmd.arg("lint")
@@ -146,7 +151,7 @@ impl Repo {
                 "--bazel-startup-flag=--nohome_rc",
             ])
             .args(args)
-            .current_dir(&self.root)
+            .current_dir(cwd)
             .env_clear()
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", &self.cache)
@@ -257,4 +262,35 @@ fn a_project_run_over_the_command_line_budget_fails_without_running() {
         text(&output)
     );
     assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn under_a_whole_tree_strategy_it_reports_the_current_directory() {
+    let repo = repo();
+    let sub = repo.root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("s.txt"), "TODO sub\n").unwrap();
+    let output = repo.lint_in(&sub, &["--strategy=hard"], false);
+    assert_exit(&output, 1);
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt sub/s.txt"]);
+    assert!(text(&output).contains("TODO sub"), "{}", text(&output));
+    assert!(!text(&output).contains("TODO old"), "{}", text(&output));
+    assert!(!text(&output).contains("TODO new"), "{}", text(&output));
+}
+
+#[test]
+fn each_project_result_is_logged_on_its_own() {
+    let repo = repo();
+    for i in 0..3 {
+        std::fs::write(repo.root.join("clean.txt"), format!("fine {i}\n")).unwrap();
+        assert_exit(&repo.lint(&[], false), 1);
+    }
+    let logs: Vec<String> = std::fs::read_dir(repo.cache.join("results/v1"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(logs.len(), 3, "{logs:?}");
+    for log in &logs {
+        assert_eq!(log.matches("<project>").count(), 1, "{log}");
+    }
 }

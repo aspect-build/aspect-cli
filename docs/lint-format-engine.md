@@ -150,9 +150,12 @@ can't be cached per file. `engine.linter(..., scope = engine.PROJECT)` runs
 the tool once over every file its `srcs` match in the repository, whatever
 the change set, and caches that run's findings as one result, keyed by every
 one of those files (path and oid) and the tool key. Any change to a matched
-file runs it again; an unchanged tree is a hit. Strategies apply as usual:
-under `hold-the-line`, only findings on changed lines are kept, though the
-tool saw the whole project.
+file runs it again; an unchanged tree is a hit. Each tree's result is
+logged on its own, so a run reads only the one it needs and `aspect gc` ages
+out the rest. Strategies apply as usual: under `hold-the-line`, only findings
+on changed lines are kept, though the tool saw the whole project, and under a
+strategy that keeps every finding, only those under the current directory
+are.
 
 All the files go to one process, and a command line has a length limit. A
 project-scoped module whose `check` would pass more than the engine's
@@ -186,8 +189,10 @@ ty is given no paths: it checks the project as its own configuration
 `srcs` matches keys the cached result. `python` is the environment ty
 resolves third-party imports from, such as a
 `.venv` that `uv sync` builds from `uv.lock` (ty finds a root `.venv` on its
-own). `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
-requirements files and `.python-version`.
+own). `ty.SRCS` holds every file ty checks (`.py`, `.pyi`, `.pyw` and
+`.ipynb`), and `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
+requirements files, `.python-version`, and the `.gitignore` and `.ignore`
+files that decide what ty checks.
 
 ## The result cache
 

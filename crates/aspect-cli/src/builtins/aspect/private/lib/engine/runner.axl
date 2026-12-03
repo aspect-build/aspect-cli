@@ -21,6 +21,10 @@ call, then one lookup per file, up to a cap. New results are uploaded per
 file, up to the same cap, and a run that leaves every file a module matches with a result in a
 work tree that is exactly HEAD's uploads HEAD's manifest. `cache = "verify"`
 runs every file and reports where a recorded result differs.
+
+A project-scoped linter (`engine.PROJECT`) runs once over every file it
+matches, and its findings are one result, recorded locally and remotely
+under the digest of those files' paths and oids.
 """
 
 load("@aspect//engine.axl", "ENGINE_VERSION", "PROJECT", "SARIF", "tool_name")
@@ -435,13 +439,19 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         )
 
     def _lint_project(linter, matched: list[str]) -> LintRun:
-        """One run over all of `matched`, cached as a whole."""
+        """One run over all of `matched`, cached as a whole.
+
+        Each tree's result gets a log of its own, keyed by the tool key and
+        the tree: a run reads only the result it needs, and the results of
+        trees no run asks for again age out with `aspect gc`, where one log
+        per tool key would grow by the whole result on every change."""
         key = tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER]))
         cached = enabled and key != None
         h = sha256()
         h.update(json.encode([[p, oids[p]] for p in matched]))
         tree = h.hexdigest()
-        store = result_cache.open(ctx, key or "", enabled = cached)
+        log = result_cache.tool_key({"project": key, "tree": tree}) if cached else ""
+        store = result_cache.open(ctx, log, enabled = cached)
         recorded = store.get(_PROJECT, tree) if cached else None
         if recorded == None and cached and remote:
             v = remote.get(remote_cache.file_key(key, _PROJECT, tree))

@@ -35,19 +35,25 @@ findings on changed lines are kept.
 The environment and the generated files aren't tracked by git, so the
 result cache sees them through `inputs`: `uv.lock` and the other dependency
 files by default; add the sources of generated code (`**/*.proto`).
+`INPUTS` also holds ty's configuration and the `.gitignore` and `.ignore`
+files, which decide what ty checks.
 """
 
 load("@aspect//engine.axl", "engine")
 
-SRCS = ["**/*.py", "**/*.pyi"]
+# Every file ty checks: Python sources, stubs and notebooks.
+SRCS = ["**/*.py", "**/*.pyi", "**/*.pyw", "**/*.ipynb"]
 
 INPUTS = [
     "**/pyproject.toml",
     "**/ty.toml",
-    "uv.lock",
+    "**/uv.lock",
     "**/requirements*.txt",
     "**/requirements*.in",
-    ".python-version",
+    "**/.python-version",
+    # ty skips the files these ignore, tracked ones too.
+    "**/.gitignore",
+    "**/.ignore",
 ]
 
 # GitLab Code Quality severities, as ty uses them.

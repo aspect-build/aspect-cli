@@ -807,7 +807,12 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     kept by its linter's strategy. A linter whose strategy filters by the
     change set lints the changed files; one that keeps every finding (or any,
     when the change set is unknown) lints every file under the current
-    directory. `diff_base` is the commit the change set was taken against,
+    directory. A project-scoped linter runs over the whole repository either
+    way, since a finding on a changed line can come from a change anywhere,
+    but reports what a per-file linter would: under a strategy that keeps
+    every finding, those under the current directory.
+    Every linter's `build` targets, and its tool when that is a Bazel target,
+    build first. `diff_base` is the commit the change set was taken against,
     if known, whose results the remote cache may hold. Returns whether any
     linter failed to run."""
     data = ph.data
@@ -836,17 +841,15 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
         phase = phases.Phase(name = "lint", description = "Run linters", emoji = "🔬", expanded = True),
     )
     scopes = {}
+    whole_tree = {}
     for linter in native:
-        whole_tree = unscoped or strategy_for(linter.name).filter == filter_all
+        whole_tree[linter.name] = unscoped or strategy_for(linter.name).filter == filter_all
         if linter.scope == engine.PROJECT:
-            # The whole repository, whatever the change set: a finding on a
-            # changed line can come from a change anywhere.
             scopes[linter.name] = [f.path for f in files]
         else:
-            scopes[linter.name] = everything if whole_tree else changed
+            scopes[linter.name] = everything if whole_tree[linter.name] else changed
 
-    # Tools that are Bazel targets, and the `build` targets of linters,
-    # build first: those of linters with files to lint.
+    # Targets of linters with files to lint build first.
     built, tool_errors = targets.prepare(ctx, git_root, [l for l in native if select(scopes[l.name], l.srcs)])
     failed = False
     tool_labels = [getattr(l.tool, "label", None) for l in native]
@@ -869,6 +872,8 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
         if result.matched:
             detail(ctx.std, "%s: %s, %d from the result cache" % (linter.name, pluralize(result.matched, "file"), result.cached))
         found = [d | {"linter": linter.name} for d in result.diagnostics]
+        if linter.scope == engine.PROJECT and whole_tree[linter.name] and prefix:
+            found = [d for d in found if (d.get("file") or "").startswith(prefix)]
         lint_accumulate(data, strategy.filter(found, changed_files))
         for f in result.failures:
             error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
