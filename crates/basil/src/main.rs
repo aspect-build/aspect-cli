@@ -1097,6 +1097,54 @@ fn scenario(name: &str) -> Scenario {
             }
         }
 
+        // A lint build that made one rules_lint fix patch, `LINT_FIX_PATCH`,
+        // which names `pkg/hello.sh` relative to the workspace, as rules_lint
+        // writes them. Its stream names the workspace and the directory basil
+        // ran in (`build_started_in`), as Bazel's does. This one reports the
+        // patch by a `file://` URI in the scratch folder;
+        // `lint_fix_patch_remote` by a `bytestream://` URI and its path under
+        // the output tree, where it writes it in the workspace's `bazel-out`,
+        // as Bazel does for an output it downloaded.
+        "lint_fix_patch" | "lint_fix_patch_remote" => {
+            let (workspace, working) = workspace_and_working_dirs();
+            let output = "pkg/hello.AspectRulesLintShellCheck.patch";
+            let prefix = ["bazel-out", "k8-fastbuild", "bin"];
+            let file = if name == "lint_fix_patch" {
+                let dir = SCRATCH
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(|| panic!("basil: lint_fix_patch needs --basil-scratch"));
+                let path = dir.join("hello.patch");
+                fs::write(&path, LINT_FIX_PATCH).expect("basil: writing the patch");
+                File {
+                    name: output.to_string(),
+                    file: Some(file::File::Uri(format!("file://{}", path.display()))),
+                    ..Default::default()
+                }
+            } else {
+                let path = Path::new(&workspace).join(prefix.join("/")).join(output);
+                fs::create_dir_all(path.parent().unwrap()).expect("basil: output tree");
+                fs::write(&path, LINT_FIX_PATCH).expect("basil: writing the patch");
+                File {
+                    name: output.to_string(),
+                    file: Some(file::File::Uri(
+                        "bytestream://cache.invalid/blobs/0/0".to_string(),
+                    )),
+                    path_prefix: prefix.iter().map(|p| p.to_string()).collect(),
+                    ..Default::default()
+                }
+            };
+            Scenario {
+                attempts: vec![vec![
+                    build_started_in(workspace, working),
+                    named_set_of(vec![file]),
+                    build_finished(0, true),
+                ]],
+                exit: ExitBehavior::Code(0),
+                ..Default::default()
+            }
+        }
+
         other => {
             eprintln!("basil: unknown scenario {other:?}");
             process::exit(2);
@@ -1123,6 +1171,38 @@ fn build_started() -> BuildEvent {
         ..Default::default()
     }
 }
+
+/// `build_started` naming the workspace and the directory the command was
+/// started in, as Bazel's always does.
+fn build_started_in(workspace: String, working: String) -> BuildEvent {
+    let mut event = build_started();
+    if let Some(Payload::Started(started)) = &mut event.payload {
+        started.workspace_directory = workspace;
+        started.working_directory = working;
+    }
+    event
+}
+
+/// `(workspace, working directory)` as Bazel finds them: the nearest
+/// directory at or above the one basil runs in that holds `MODULE.bazel`,
+/// `REPO.bazel` or `WORKSPACE`, and that directory itself.
+fn workspace_and_working_dirs() -> (String, String) {
+    let cwd = env::current_dir().expect("basil: current directory");
+    let workspace = cwd
+        .ancestors()
+        .find(|d| {
+            ["MODULE.bazel", "REPO.bazel", "WORKSPACE"]
+                .iter()
+                .any(|m| d.join(m).is_file())
+        })
+        .unwrap_or_else(|| panic!("basil: no workspace at or above {}", cwd.display()));
+    (workspace.display().to_string(), cwd.display().to_string())
+}
+
+/// A fix patch as rules_lint writes one: `diff -u` with `a/` and `b/` labels
+/// naming the file relative to the workspace.
+const LINT_FIX_PATCH: &str =
+    "--- a/pkg/hello.sh\n+++ b/pkg/hello.sh\n@@ -1 +1 @@\n-echo $1\n+echo \"$1\"\n";
 
 /// An `ActionExecuted` payload carried on an `action_completed` id — the
 /// shape that makes `type(event.payload)` and `event.kind` disagree.
@@ -1221,6 +1301,16 @@ fn named_set_of_files() -> BuildEvent {
         payload: Some(Payload::NamedSetOfFiles(NamedSetOfFiles::default())),
         ..Default::default()
     }
+}
+
+/// `named_set_of_files` holding `files`.
+fn named_set_of(files: Vec<File>) -> BuildEvent {
+    let mut event = named_set_of_files();
+    event.payload = Some(Payload::NamedSetOfFiles(NamedSetOfFiles {
+        files,
+        ..Default::default()
+    }));
+    event
 }
 
 fn build_finished(code: i32, last: bool) -> BuildEvent {
