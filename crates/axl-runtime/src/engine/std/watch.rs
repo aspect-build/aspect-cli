@@ -80,6 +80,35 @@ impl Watch {
     }
 }
 
+impl Drop for Watch {
+    /// Stop the watch on a thread of its own, which the process's exit does
+    /// not wait for. Stopping can block: on macOS, notify's `FSEventStreamStop`
+    /// waits on fseventsd, seconds at a time when it is busy. The watch goes
+    /// with the task's heap, after the task has ended, so a wait there would
+    /// hold up the exit; a Ctrl-C on a `--watch` session would then run past
+    /// the exit window and exit 130 instead of with the session's result.
+    fn drop(&mut self) {
+        let inner = std::mem::replace(self.inner.get_mut(), Box::new(Stopped));
+        let stopping = std::thread::Builder::new()
+            .name("fs-watch-stop".into())
+            .spawn(move || drop(inner));
+        if let Err(e) = stopping {
+            tracing::debug!("stopping an fs.watch inline: {e}");
+        }
+    }
+}
+
+/// What a [`Watch`] holds once its subscription has gone to be stopped.
+struct Stopped;
+
+impl fswatch::Subscription for Stopped {
+    fn try_recv(&mut self) -> Result<Option<fswatch::ChangeBatch>, fswatch::WatchError> {
+        Ok(None)
+    }
+
+    fn drain(&mut self) {}
+}
+
 impl std::fmt::Debug for Watch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("<fs.Watch>")
