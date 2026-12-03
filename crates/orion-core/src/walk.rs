@@ -462,13 +462,19 @@ impl DirCache {
 
     /// Directory `rel`, relative to the repository root, as the walk lists
     /// it, when each directory on the way, listed now if need be, has the
-    /// next as a subdirectory the walk does not leave out; `None` otherwise.
+    /// next as a subdirectory the walk does not leave out; `None` otherwise,
+    /// and when listing it or a directory above it hit an error (a BUILD
+    /// file that cannot be read or parsed), as Gazelle's `GetDirInfo` fails.
     pub fn listing(&self, rel: &str) -> Option<Arc<DirInfo>> {
         let rel = clean(rel);
         if rel == ".." || rel.starts_with("../") || rel.starts_with('/') {
             return None;
         }
-        let mut info = self.get("", &mut Vec::new()).ok()?.0;
+        let listed = |at: &str| match self.get(at, &mut Vec::new()) {
+            Ok((info, errs)) if errs.is_empty() => Some(info),
+            _ => None,
+        };
+        let mut info = listed("")?;
         if rel == "." {
             return Some(info);
         }
@@ -478,7 +484,7 @@ impl DirCache {
                 return None;
             }
             at = join(&at, part);
-            info = self.get(&at, &mut Vec::new()).ok()?.0;
+            info = listed(&at)?;
         }
         Some(info)
     }

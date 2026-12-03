@@ -1414,7 +1414,11 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   file system.
 - **Triage.** Steps are grouped by signature: the reference, then each mismatch's
   shape, rule kind and attribute, without paths. The first step of each signature
-  (`--per-signature`) is run again to confirm it, then minimised.
+  (`--per-signature`) is run again to confirm it, then minimised. The second run must
+  give the same reference output: a reference whose output varies between runs (Go
+  map iteration reaches the output in places) is reported, not minimised.
+  `--keep DIR` leaves each minimised finding's input tree and both engines' output
+  trees and messages under `DIR`.
 - **Minimisation.** Greedy delta reduction, held to the step's primary mismatch: drop
   whole ops, then revert whole files, then drop single line insertions and deletions
   of each written file's edit script against the checkout, within `--trials` runs of
@@ -1427,7 +1431,9 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   reference's output on it like any tier-2 case's. It then runs in `tier2 run`, and so
   in the PR job, with no reference run, under the tier-2 scoreboard and ratchet.
   Its `signature` is the finding's key, so later sessions count it as known, and
-  `origin` is its replay command.
+  `origin` is its replay command. `--record-from <findings.json>` records the
+  findings of an earlier session the same way, for a finding Orion no longer shows
+  once it is fixed.
 - **Accepted differences.** A recorded case whose difference is deliberate (Orion is
   right and the reference is buggy, or this plan documents the difference) carries
   `accepted` with the reason; `tier2 run` skips it, as tier 1 leaves out a retired

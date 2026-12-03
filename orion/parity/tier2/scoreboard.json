@@ -195,7 +195,7 @@
     "bpalermo-stevedore/remove-rules/providers/file/internal/source/BUILD.bazel": "pass",
     "bpalermo-stevedore/remove-rules/providers/s3/BUILD.bazel": "pass",
     "buildbuddy-io-fastcdc2020/blank-attributes/fastcdc/BUILD.bazel": "pass",
-    "buildbuddy-io-fastcdc2020/fuzz/s101-2320": "fail",
+    "buildbuddy-io-fastcdc2020/fuzz/s101-2320": "pass",
     "buildbuddy-io-fastcdc2020/noop": "pass",
     "buildbuddy-io-fastcdc2020/regenerate": "pass",
     "buildbuddy-io-fastcdc2020/remove-build-file/fastcdc/BUILD.bazel": "pass",

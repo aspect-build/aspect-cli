@@ -1826,8 +1826,7 @@
           "input": "2c76d1b96f25eb91",
           "expected": "baselines/buildbuddy-io-fastcdc2020/fuzz/s101-2320.patch",
           "signature": "gazelle-v2: attr-extra go_test data <- garbage:build",
-          "origin": "orion-parity fuzz --seed 101 --repo buildbuddy-io-fastcdc2020 --step 2320",
-          "note": "open: with the root BUILD file unparseable (so no prefix), the reference's new go_test lib_test has no data glob for testdata/, which Orion adds; the existing fastcdc_test keeps its glob in both"
+          "origin": "orion-parity fuzz --seed 101 --repo buildbuddy-io-fastcdc2020 --step 2320"
         }
       ]
     },
@@ -3535,7 +3534,7 @@
           "exit_code": 1,
           "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps <- edit-imports:add:cc",
           "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 48",
-          "note": "open: with cc_unresolved_deps error, gazelle_cc's unresolved include makes the reference exit 1 after writing every BUILD file, and that run writes deps on generated cc_proto_library rules as absolute labels (//code_browser:api_cc_proto) where a clean run writes :api_cc_proto; Orion's cc extension fail()s, so the run is critical and writes nothing"
+          "note": "open, cause known: gazelle_cc collects unresolved-include errors (cc_unresolved_deps error) during resolution and reports them in its AfterResolvingDeps hook with os.Exit(1), after Gazelle v2 has written every BUILD file, so the reference writes its full output and exits 1. Orion's cc extension fail()s in resolve, a critical error, so the run writes nothing. Matching needs an API way for a language to fail the run after resolution without suppressing output (an after-resolve hook, or an error severity that exits non-zero but writes)"
         },
         {
           "id": "geligeli-cpp_formatting/fuzz/s101-14",
@@ -3546,7 +3545,7 @@
           "exit_code": 1,
           "signature": "gazelle-v2: attr-differs cc_library deps; attr-differs cc_library implementation_deps; attr-differs cc_test deps; load-missing @rules_cc//cc:defs.bzl; rule-missing cc_library <- rename-file:cc:*.cpp->*.cpp",
           "origin": "orion-parity fuzz --seed 101 --repo geligeli-cpp_formatting --step 14",
-          "note": "open: same cause as s101-48 (the reference writes its output and exits 1 on gazelle_cc's unresolved include errors; Orion writes nothing)"
+          "note": "open: same cause as s101-48"
         }
       ]
     },
@@ -4805,7 +4804,7 @@
           "expected": "baselines/openconfig-gnsi/fuzz/s101-176.patch",
           "signature": "gazelle-v2: attr-differs go_proto_library deps <- add-file:proto:*.proto",
           "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 176",
-          "note": "open: under proto_import_prefix, a proto importing a proto of its own directory without the prefix gets the directory's own proto_library (:x_proto) in its go_proto_library deps from the reference; Orion leaves it out. Needs Gazelle v2 go resolveProto's handling of such an import checked"
+          "note": "open, cause known: Gazelle v2's Go Resolve compares a resolved label with the rule's embeds (for a go_proto_library, its proto) before giving it the repository name: an embed written relatively (:x_proto) is made absolute with the module's name, while a label from resolveProto's naming-convention fallback (//x:x_proto) has none, so they never match and the proto_library lands in deps. Orion's go resolve compares them with the repository filled in on both sides, so it drops it. Matching needs the module name in resolve and Gazelle's label.Abs semantics (relative labels only)"
         },
         {
           "id": "openconfig-gnsi/fuzz/s101-196",
@@ -4815,7 +4814,7 @@
           "expected": "baselines/openconfig-gnsi/fuzz/s101-196.patch",
           "signature": "gazelle-v2: attr-missing go_proto_library deps <- add-file:proto:*.proto",
           "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 196",
-          "note": "open: same cause as s101-176, with the importing proto in the same package as the imported one"
+          "note": "open: same cause as s101-176"
         }
       ]
     },
