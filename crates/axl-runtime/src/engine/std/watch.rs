@@ -43,7 +43,7 @@ pub struct Watch {
 impl Watch {
     /// Start watching `root`. `root` and every `ignore` prefix must be
     /// absolute: the backends match events (which carry absolute paths)
-    /// against them, so a relative one would never match — a silent no-op for
+    /// against them, so a relative one would never match: a silent no-op for
     /// an ignore prefix, a broken watch for the root.
     pub(crate) fn new(
         root: String,
@@ -252,10 +252,9 @@ mod tests {
     /// A write under the root shows up with a root-relative path, and an
     /// ignored prefix never leaks into any batch.
     ///
-    /// Two ignores cover both places the backend drops events: `skip/` is a
-    /// directory, which never gets a watch of its own, and `skipped.txt` is
-    /// a file directly under the watched root, whose events reach the
-    /// per-event ignore filter.
+    /// `ignored.txt` is a file directly under the root, so only the backend's
+    /// per-event ignore filter can drop its events; `skip/` is never watched,
+    /// so writes inside it produce no events at all.
     ///
     /// FSEvents can report changes seconds late when fseventsd is busy, and
     /// replays events from just before the watch started: the tempdir's own
@@ -274,14 +273,14 @@ mod tests {
 load("@std//time.axl", "monotonic", "sleep_iter")
 
 def _impl(ctx):
-    ignore = ["{root}/skip", "{root}/skipped.txt"]
+    ignore = ["{root}/skip", "{root}/ignored.txt"]
     w = ctx.std.fs.watch("{root}", ignore = ignore, debounce_ms = 50)
     deadline = monotonic() + 60
     for i in sleep_iter(20):
         if monotonic() > deadline:
             fail("a.txt not reported within 60s")
         ctx.std.fs.write("{root}/skip/noise.txt", str(i))
-        ctx.std.fs.write("{root}/skipped.txt", str(i))
+        ctx.std.fs.write("{root}/ignored.txt", str(i))
         ctx.std.fs.write("{root}/a.txt", str(i))
         b = w.try_pop()
         if b == None:
