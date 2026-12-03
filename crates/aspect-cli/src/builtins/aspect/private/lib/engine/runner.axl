@@ -253,6 +253,22 @@ def _findings(value) -> bool:
     """Whether `value` is a linter's result: a list of findings."""
     return type(value) == "list" and all([type(d) == "dict" and type(d.get("file")) == "string" for d in value])
 
+def _answering_once(remote):
+    """`remote` asking the cache for each key at most once: `will_run` and
+    then `lint` look up the same results. A `put` forgets the key."""
+    answers = {}
+
+    def get(key):
+        if key.hash not in answers:
+            answers[key.hash] = remote.get(key)
+        return answers[key.hash]
+
+    def put(key, value) -> None:
+        answers.pop(key.hash, None)
+        remote.put(key, value)
+
+    return struct(get = get, put = put, failed = remote.failed, upload = remote.upload, uri = remote.uri)
+
 def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = [], built = {}):
     """A runner over `files` (`git_files.File`s for the whole repository).
 
@@ -272,6 +288,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
     verify = cache == "verify"
     if not enabled:
         remote = None
+    if remote:
+        remote = _answering_once(remote)
     state = {"commits": None, "clean": None, "manifests": {}}
 
     def _tool_digest(tool) -> str | None:

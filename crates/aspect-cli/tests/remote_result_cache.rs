@@ -12,7 +12,7 @@ mod common;
 
 use axl_proto::build::bazel::remote::execution::v2 as re;
 use axl_proto::google::bytestream as bs;
-use common::{aspect_cli, base_env, multitool_host, serve};
+use common::{aspect_cli, base_env, basil_bin, multitool_host, serve};
 use re::action_cache_server::{ActionCache, ActionCacheServer};
 use re::content_addressable_storage_server::{
     ContentAddressableStorage, ContentAddressableStorageServer,
@@ -356,9 +356,39 @@ fn machine(dir: &Path, origin: &Path, name: &str, branch: &str) -> Machine {
 
 impl Machine {
     fn lint(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("spawn aspect-cli")
+    }
+
+    /// `lint` with basil, the fake Bazel, for `build` targets, and a
+    /// `/bin/sleep` standing in for its server.
+    fn lint_with_bazel(&self, args: &[&str]) -> Output {
+        let mut daemon = Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .expect("spawning the daemon stand-in");
+        let dir = self.root.parent().unwrap();
+        let output = self
+            .command(args)
+            .args([
+                "--bazel-startup-flag=--nosystem_rc",
+                "--bazel-startup-flag=--nohome_rc",
+            ])
+            .env("BAZEL_REAL", basil_bin())
+            .env("BASIL_SERVER_PID", daemon.id().to_string())
+            .env("BASIL_OUTPUT_BASE", dir.join("output_base"))
+            .env("ASPECT_CREDENTIALS_FILE", dir.join("credentials.json"))
+            .env("ASPECT_HISTORY_DIR", dir.join("history"))
+            .output()
+            .expect("spawn aspect-cli");
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        output
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let _ = std::fs::remove_file(&self.log);
-        Command::new(aspect_cli())
-            .arg("lint")
+        let mut cmd = Command::new(aspect_cli());
+        cmd.arg("lint")
             .arg("--base-ref=origin/main")
             .args(args)
             .current_dir(&self.root)
@@ -366,9 +396,18 @@ impl Machine {
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", &self.cache)
             .env("HOME", self.root.parent().unwrap().join("home"))
-            .env("FAKELINT_LOG", &self.log)
-            .output()
-            .expect("spawn aspect-cli")
+            .env("FAKELINT_LOG", &self.log);
+        cmd
+    }
+
+    /// Give fakelint `build` targets and the given `scope`.
+    fn build_first(&self, scope: &str) {
+        let path = self.root.join(".aspect/fakelint.axl");
+        let module = std::fs::read_to_string(&path).unwrap().replace(
+            "    parse = _parse,\n)",
+            &format!("    parse = _parse,\n    build = [\"//gen:py\"],\n    scope = {scope},\n)"),
+        );
+        std::fs::write(path, module).unwrap();
     }
 
     fn calls(&self) -> Vec<String> {
@@ -378,6 +417,17 @@ impl Machine {
             .map(str::to_string)
             .collect()
     }
+}
+
+/// The results `fake` was asked for.
+fn lookups(fake: &Fake) -> usize {
+    fake.state
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| **c == "GetActionResult")
+        .count()
 }
 
 fn text(output: &Output) -> String {
@@ -452,16 +502,31 @@ fn a_commit_manifest_serves_the_files_a_branch_left_alone() {
         "{}",
         text(&output)
     );
-    let lookups = fake
-        .state
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .filter(|c| **c == "GetActionResult")
-        .count();
     // The branch head's manifest (a miss), main's (a hit), then new.txt's own entry.
-    assert_eq!(lookups, 3);
+    assert_eq!(lookups(&fake), 3);
+}
+
+#[test]
+fn a_linter_with_build_targets_asks_for_each_result_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+
+    // Whether to build, then the lint itself, look up the same results.
+    let per_file = machine(dir.path(), &origin, "a", "feature");
+    per_file.build_first("engine.FILE");
+    assert_exit(&per_file.lint_with_bazel(&[&flag]), 1);
+    assert_eq!(per_file.calls(), ["new.txt"]);
+    // The branch head's manifest, main's, then new.txt's own entry: all misses.
+    assert_eq!(lookups(&fake), 3);
+
+    fake.state.lock().unwrap().calls.clear();
+    let project = machine(dir.path(), &origin, "b", "feature");
+    project.build_first("engine.PROJECT");
+    assert_exit(&project.lint_with_bazel(&[&flag]), 1);
+    assert_eq!(project.calls(), ["clean.txt new.txt old.txt"]);
+    assert_eq!(lookups(&fake), 1);
 }
 
 #[test]

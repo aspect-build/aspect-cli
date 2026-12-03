@@ -259,9 +259,13 @@ rust_test(
     name = "remote_result_cache_test",
     srcs = ["tests/remote_result_cache.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/remote_result_cache.rs",
-    data = [":aspect-cli"],
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
     },
     deps = [
         "//crates/axl-proto",
