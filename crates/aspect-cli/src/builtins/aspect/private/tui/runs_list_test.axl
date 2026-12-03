@@ -1648,6 +1648,19 @@ def _test_scrollback(ctx):
         h["mode"] = "run"
         top = _visible(render(h, 120, 30)).split("\n")[0]
         _eq("no record, %s: in the header" % words, (words in top, top.startswith(" ") and "aspect badexec" in top), (True, True))
+
+    # A test run Bazel found no test for, as it ends live: by the last
+    # build's exit the TUI saw, else its record's builds, as the pane and
+    # History read the record.
+    ended = tui_runs_list.ended_status
+    _eq("live: no tests, by the build's exit", ended(dict(exit_code = 4, bazel_exit = 4)), ("✗ no tests · exit 4", "error"))
+    _eq("live: a task's own exit 4 after a build that passed", ended(dict(exit_code = 4, bazel_exit = 0))[0], "✗ exit 4")
+    _eq("live: no build", ended(dict(exit_code = 4))[0], "✗ exit 4")
+    _eq("live: its record's builds", ended(dict(exit_code = 4, bazel_exit = 0, past = {"bazel": [{"exit_code": 4}]}))[0], "✗ no tests · exit 4")
+    h = _history_state(ctx, [])
+    show_run(h, dict(new_run(task = "test", ended = True, succeeded = False), exit_code = 4, bazel_exit = 4))
+    h["mode"] = "run"
+    _eq("live: in the header", "· no tests · exit 4 ·" in _visible(render(h, 120, 30)).split("\n")[0], True)
     h = _history_state(ctx, [])
     show_run(h, dict(new_run(task = "fine", ended = True), exit_code = 0))
     h["mode"] = "run"
@@ -1917,6 +1930,10 @@ def _test_pane_recaps(ctx):
     st["child"]["record"] = _record(rid, "failed", bazel = [{"command": "build", "patterns": ["//a/..."], "summary": summary}])
     recorded = [_visible(l) for l in tui_pane.block_recap(st, st)]
     _eq("a record: the same failures", (recorded[0].startswith("└ ✗ exit 1 · "), recorded[0].endswith(" · 6.3s · 0123abcd"), recorded[1:]), (True, True, want))
+
+    # A test run Bazel found no test for: it built, so it says so.
+    st["child"]["record"] = _record(rid, "failed", exit_code = 4, bazel = [{"command": "test", "patterns": ["//a:lib"], "exit_code": 4, "summary": {}}])
+    _eq("no test targets: its line", [_visible(l) for l in tui_pane.block_recap(st, st)], ["└ ✗ no tests · exit 4 · 6.3s · 0123abcd"])
 
     # Its end never written: the TUI's own time.
     st["child"]["record"] = _record(rid, "running", duration_ms = None)

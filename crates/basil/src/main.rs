@@ -1006,6 +1006,34 @@ fn scenario(name: &str) -> Scenario {
             }
         }
 
+        // `bazel test` of patterns that hold no test: the build of its one
+        // target succeeds, and Bazel finishes with NO_TESTS_FOUND and exits 4.
+        "no_test_targets" => Scenario {
+            attempts: vec![vec![
+                build_started(),
+                built_target("//pkg:lib"),
+                build_finished(4, true),
+            ]],
+            exit: ExitBehavior::Code(4),
+            stderr_lines: &[
+                "INFO: Found 1 target and 0 test targets...",
+                "INFO: Build completed successfully, 1 total action",
+                "ERROR: No test targets were found, yet testing was requested",
+            ],
+            ..Default::default()
+        },
+
+        // Bazel 9 refusing a flag it does not know: its stream starts, never
+        // reaches a BuildFinished, and the client exits 2.
+        "unrecognized_option" => Scenario {
+            attempts: vec![vec![build_started()]],
+            exit: ExitBehavior::Code(2),
+            stderr_lines: &[
+                "ERROR: --definitely_not_a_flag :: Unrecognized option: --definitely_not_a_flag",
+            ],
+            ..Default::default()
+        },
+
         // Bazel rejecting the command line: it exits nonzero having never
         // created the BEP file, so no attempts at all. The read side waits for
         // a file that cannot come, and ends when the client does.
@@ -1397,6 +1425,20 @@ fn failed_target(label: &str, message: &str, causes: &[&str]) -> BuildEvent {
             }),
         )
     }
+}
+
+/// A successful `TargetCompleted` of `label`.
+fn built_target(label: &str) -> BuildEvent {
+    event(
+        Id::TargetCompleted(TargetCompletedId {
+            label: label.to_string(),
+            ..Default::default()
+        }),
+        Payload::Completed(TargetComplete {
+            success: true,
+            ..Default::default()
+        }),
+    )
 }
 
 /// One test attempt for `label`, with `log` as its only output.

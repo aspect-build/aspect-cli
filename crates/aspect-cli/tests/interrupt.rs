@@ -1457,10 +1457,11 @@ fn a_bazel_client_interrupted_on_its_own_is_recorded_as_interrupted() {
     );
 }
 
-/// Bazel's server lost mid-build: the stream ends without a BuildFinished,
-/// and the history records the run as a disconnect.
+/// Bazel's server lost mid-build: the stream ends without a BuildFinished
+/// and the client exits 37, and the history records the run as that code
+/// says, a server crash, rather than a bare disconnect.
 #[test]
-fn a_build_whose_server_is_lost_is_recorded_as_disconnected() {
+fn a_build_whose_server_is_lost_is_recorded_as_a_server_crash() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (status, seen) = Watched::spawn(build_in(dir.path(), &scenario("server_lost"))).finish();
     assert_eq!(status.code(), Some(37), "{seen}");
@@ -1471,7 +1472,7 @@ fn a_build_whose_server_is_lost_is_recorded_as_disconnected() {
             record.cancelled,
             record.conclusion.as_str()
         ),
-        (Some(37), false, "Invocation disconnected"),
+        (Some(37), false, "Bazel server crashed"),
         "{seen}"
     );
 }

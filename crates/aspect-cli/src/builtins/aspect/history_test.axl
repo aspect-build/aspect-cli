@@ -49,6 +49,10 @@ def _test_outcome(_ctx):
         ("cancelled", _record(cancelled = True, exit_code = 8, outcome = "cancelled")),
         ("running", _record(status = "running", outcome = "running")),
         ("abandoned", _record(status = "abandoned", outcome = "abandoned")),
+        ("no tests · exit 4", _record(exit_code = 4, outcome = "failed", bazel = [{"exit_code": 0}, {"exit_code": 4}])),
+        ("exit 4", _record(exit_code = 4, outcome = "failed", bazel = [{"exit_code": 4}, {"exit_code": 0}])),
+        ("exit 4", _record(exit_code = 4, outcome = "failed")),
+        ("exit 3", _record(exit_code = 3, outcome = "failed", bazel = [{"exit_code": 3}])),
     ]:
         _eq("outcome " + want, outcome(record), want)
 
@@ -149,6 +153,17 @@ def _test_show_lines(_ctx):
     show_lines(twice, 0, indexed = lambda build: asked.append(build) or False)
     if len(asked) != 1:
         fail("show_lines: the index read once a build, not %d times" % len(asked))
+    no_tests = show_lines(_record(
+        exit_code = 4,
+        outcome = "failed",
+        conclusion = "No test targets found",
+        bazel = [{"command": "test", "patterns": ["//a:lib"], "exit_code": 4, "ended": "x", "summary": {"targets_built": 1}}],
+    ), 0)
+    _eq(
+        "no test targets: said once on its Started line, and on its build's",
+        [l for l in no_tests if l.startswith("Started") or l.startswith("Bazel 1")],
+        ["Started   2026-11-21 15:39:39 +00:00 · no tests · exit 4 · 6.3s", "Bazel 1   test //a:lib · no tests · exit 4"],
+    )
     evicted = "\n".join(show_lines(_record(evicted = "2026-11-22T00:00:00.000Z"), 0))
     if "Files     removed 2026-11-22 00:00:00 +00:00" not in evicted:
         fail("show_lines: an evicted run should say its files are gone:\n" + evicted)

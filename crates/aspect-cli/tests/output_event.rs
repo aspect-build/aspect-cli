@@ -11,6 +11,10 @@
 //! * A cancelled build still forwards what Bazel prints while it winds down.
 //! * A console nothing shows gives Bazel a PTY only where there is a size
 //!   for it.
+//! * A test that finds no test target (Bazel's exit 4) closes on a line that
+//!   says so, under every preset, and its history says so too; a command
+//!   line Bazel refuses after its stream started (exit 2) names the
+//!   command line.
 
 #![cfg(unix)]
 
@@ -1076,4 +1080,106 @@ fn a_bridged_runs_record_has_its_console_and_no_bridge_messages() {
 fn a_bridged_childs_bazel_has_the_screens_size() {
     let (_, _, ansi) = bridged_build("stderr_kind");
     assert!(ansi.contains("stderr: a terminal of 91x17"), "{ansi}");
+}
+
+/// A fresh workspace whose Bazel, basil, plays `scenario`.
+fn scenario_workspace(scenario: &str) -> tempfile::TempDir {
+    workspace("config.axl", |_| {
+        format!(
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario={scenario}")
+"#
+        )
+    })
+}
+
+/// `aspect test` of patterns that hold no test: Bazel exits 4 having built
+/// them, and the task exits 4 too. Its closing line under each preset, and
+/// its history (`list` and `info`), say no test target was found, never
+/// that it failed to build, and its summary counts what it built.
+#[test]
+fn a_test_with_no_test_targets_says_so() {
+    let dir = scenario_workspace("no_test_targets");
+    for (preset, closing) in [
+        ("full", "✗ Failed test task (exit 4) in "),
+        ("emoji", "→ ❌ Failed test task (exit 4) in "),
+        ("compact", "→ ❌ Failed test task (exit 4) in "),
+        ("agent", "→ Failed test task (exit 4) in "),
+    ] {
+        let out = aspect(dir.path(), "test")
+            .args(["//pkg:lib", &format!("--console:template-preset={preset}")])
+            .output()
+            .expect("running aspect test");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{preset}: {stderr}");
+        let line = stderr
+            .lines()
+            .find(|l| l.starts_with(closing))
+            .unwrap_or_else(|| panic!("{preset}: no closing line in\n{stderr}"));
+        assert!(
+            line.ends_with(" · No test targets found"),
+            "{preset}: {line:?}"
+        );
+        assert!(!stderr.contains("Failed to build"), "{preset}: {stderr}");
+        if preset == "full" {
+            assert!(
+                stderr.contains("\n1 built, 0 failed · 0 tests passed, 0 failed · "),
+                "{stderr}"
+            );
+        }
+    }
+
+    let history = |args: &[&str]| {
+        let out = aspect(dir.path(), "history")
+            .args(args)
+            .output()
+            .expect("running aspect history");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout
+    };
+    let listed = history(&["list"]);
+    let rows: Vec<&str> = listed
+        .lines()
+        .filter(|l| l.contains("aspect test //pkg:lib"))
+        .collect();
+    assert_eq!(rows.len(), 4, "{listed}");
+    assert!(
+        rows.iter().all(|r| r.contains("  no tests · exit 4  ")),
+        "{listed}"
+    );
+    let id = rows[0].split_whitespace().next().expect("an ID");
+    let shown = history(&["info", id]);
+    assert!(
+        shown.contains(" · no tests · exit 4 · ")
+            && shown.contains("test //pkg:lib · no tests · exit 4\n")
+            && shown.contains("targets 1 built, 0 failed")
+            && !shown.contains("No test targets found"),
+        "{shown}"
+    );
+}
+
+/// Bazel 9 starts the event stream of a command line with an unknown flag,
+/// then refuses it and exits 2 with no BuildFinished: the closing line
+/// names the command line, not a disconnect.
+#[test]
+fn a_refused_command_line_says_so() {
+    let dir = scenario_workspace("unrecognized_option");
+    let out = aspect(dir.path(), "build")
+        .arg("//pkg:lib")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with("✗ Failed build task (exit 2) in "))
+        .unwrap_or_else(|| panic!("no closing line in\n{stderr}"));
+    assert!(line.ends_with(" · Command line error"), "{line:?}");
 }

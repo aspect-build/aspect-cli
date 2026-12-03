@@ -288,14 +288,19 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     kept. Each build is shown by its number (`build_number`), the builds
     the task dropped, keeping only its newest `builds_kept` (its record's
     `dropped`), as one line before them (`dropped_line`); the builds' text
-    lines up after the widest number."""
+    lines up after the widest number. A run that found no tests
+    (`history_query.found_no_tests`), which its outcome says
+    (`no tests · exit 4`), leaves its conclusion, which says it again, off
+    its Started line; each build reads its exit as the outcome does
+    (`history_query.bazel_exit_text`)."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
         "ID        %s" % r["id"],
         "Command   %s" % r["command"],
     ]
-    ended = [p for p in [r["outcome_text"], history_query.failure_text(r["failure_pair"]), r["took"], r["conclusion"], r["error"]] if p]
+    conclusion = "" if history_query.found_no_tests(record) else r["conclusion"]
+    ended = [p for p in [r["outcome_text"], history_query.failure_text(r["failure_pair"]), r["took"], conclusion, r["error"]] if p]
     lines.append("Started   %s · %s" % (when(r["started"], offset), " · ".join(ended)))
     where = r["cwd"]
     if r["commit"] != None:
@@ -330,7 +335,7 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         head = " ".join([build.get("command", "")] + build.get("patterns", []))
         code = build.get("exit_code")
         if code != None:
-            head += " · exit %d" % code
+            head += " · " + history_query.bazel_exit_text(code)
         elif build.get("error"):
             head += " · " + build["error"]
         elif build.get("ended"):
