@@ -29,7 +29,8 @@ pub(crate) fn duration_ms(value: i32, what: &str) -> anyhow::Result<u64> {
 }
 
 /// A live recursive file watch. Poll with `try_pop()`; drop pending noise
-/// (e.g. changes caused by our own build) with `drain()`.
+/// (e.g. changes caused by our own build) with `drain()`; stop it with
+/// `close()`.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<fs.Watch>")]
 pub struct Watch {
@@ -38,6 +39,9 @@ pub struct Watch {
     /// The watched root; event paths are reported relative to it.
     #[allocative(skip)]
     root: std::path::PathBuf,
+    /// Whether `close()` has stopped it.
+    #[allocative(skip)]
+    closed: std::cell::Cell<bool>,
 }
 
 impl Watch {
@@ -76,6 +80,7 @@ impl Watch {
         Ok(Watch {
             inner: RefCell::new(fswatch::watch(fswatch::Backend::default(), config)?),
             root,
+            closed: std::cell::Cell::new(false),
         })
     }
 }
@@ -95,13 +100,17 @@ impl Drop for Watch {
     /// of its own, killed by that stop, and may outlive the CLI. Its stdin
     /// and stdout are pipes to the CLI, which the CLI's exit closes under it.
     fn drop(&mut self) {
-        let inner = std::mem::replace(self.inner.get_mut(), Box::new(Stopped));
-        let stopping = std::thread::Builder::new()
-            .name("fs-watch-stop".into())
-            .spawn(move || drop(inner));
-        if let Err(e) = stopping {
-            tracing::debug!("stopping an fs.watch inline: {e}");
-        }
+        stop_in_background(std::mem::replace(self.inner.get_mut(), Box::new(Stopped)));
+    }
+}
+
+/// Stop `inner` on a thread of its own (see [`Watch`]'s `Drop`).
+fn stop_in_background(inner: Box<dyn fswatch::Subscription>) {
+    let stopping = std::thread::Builder::new()
+        .name("fs-watch-stop".into())
+        .spawn(move || drop(inner));
+    if let Err(e) = stopping {
+        tracing::debug!("stopping an fs.watch inline: {e}");
     }
 }
 
@@ -192,6 +201,22 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     fn drain<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         watch.inner.borrow_mut().drain();
+        Ok(NoneType)
+    }
+
+    /// Stop the watch and release what it holds: the OS watches and their
+    /// thread, or watchman's `--persistent` client. Returns at once; the
+    /// stop finishes on a thread of its own, as it can block (see the
+    /// watch's drop). A closed watch pops None and drains nothing; closing
+    /// it again does nothing.
+    fn close<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
+        let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
+        if !watch.closed.replace(true) {
+            stop_in_background(std::mem::replace(
+                &mut *watch.inner.borrow_mut(),
+                Box::new(Stopped),
+            ));
+        }
         Ok(NoneType)
     }
 }
@@ -323,6 +348,7 @@ mod tests {
                 stopped: stopped.clone(),
             })),
             root: std::path::PathBuf::from("/"),
+            closed: std::cell::Cell::new(false),
         });
         assert!(
             !stopped.load(Ordering::SeqCst),
@@ -334,6 +360,47 @@ mod tests {
             assert!(Instant::now() < deadline, "the stop never finished");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// `close()` returns while the backend is still stopping, the stop then
+    /// finishes, releasing it, and the closed watch pops nothing; a second
+    /// close does nothing.
+    #[test]
+    fn closing_a_watch_releases_its_backend_without_waiting() {
+        let (release, held) = std::sync::mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let watch = super::Watch {
+            inner: std::cell::RefCell::new(Box::new(HeldStop {
+                release: held,
+                stopped: stopped.clone(),
+            })),
+            root: std::path::PathBuf::from("/"),
+            closed: std::cell::Cell::new(false),
+        };
+        starlark::environment::Module::with_temp_heap(|module| {
+            let value = module.heap().alloc(watch);
+            let close = || {
+                let mut eval = starlark::eval::Evaluator::new(&module);
+                let method = value.get_attr_error("close", module.heap()).unwrap();
+                eval.eval_function(method, &[], &[]).unwrap();
+            };
+            close();
+            assert!(
+                !stopped.load(Ordering::SeqCst),
+                "the close waited for the stop"
+            );
+            release.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !stopped.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "the stop never finished");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let watch = starlark::values::ValueLike::downcast_ref::<super::Watch>(value).unwrap();
+            assert!(watch.inner.borrow_mut().try_recv().unwrap().is_none());
+            close();
+            starlark::Result::Ok(())
+        })
+        .unwrap();
     }
 
     /// A write under the root shows up with a root-relative path, and an
