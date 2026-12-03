@@ -11,10 +11,14 @@ def _test_missing_execution_log_is_safe(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-test-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
     path = directory + "/missing.binpb"
-    _eq("build without log", changedetector.take_execution_outputs(ctx, path), None)
+    _eq("missing log (the sink failed)", changedetector.take_execution_outputs(ctx, path), None)
     ctx.std.fs.write(path, "")
     _eq("empty log: no actions ran", changedetector.take_execution_outputs(ctx, path), [])
     _eq("log removed", ctx.std.fs.exists(path), False)
+
+    # The delimited reader stops at the first entry it cannot read.
+    ctx.std.fs.write(path, "not an execution log")
+    _eq("corrupt log reads as the entries before the damage", changedetector.take_execution_outputs(ctx, path), [])
 
 def _entrypoint(args = [], environment = {}, inherited_environment = [], manifest = None, default_outputs = []):
     """A `bazel.run.Runnable` stand-in with the fields the detector reads."""
@@ -652,6 +656,21 @@ def _test_failed_build_outputs_join_the_next_delta(ctx):
     result = detector.changes(serve, [], [], [])
     _eq("failed builds counted once", result.runfiles, {})
 
+def _test_failed_build_output_changes_reach_outputs_changed(ctx):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-failed-output-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    manifest_path = directory + "/app.runfiles_manifest"
+    ctx.std.fs.write(manifest_path, "_main/app.js /repo/app.js\n")
+    serve = _entrypoint(args = ["serve"], manifest = manifest_path, default_outputs = ["/tmp/output/execroot/_main/bazel-out/k8/bin/app"])
+    detector = changedetector.new(ctx, "//:app", "/repo")
+    detector.capture_baseline(serve)
+
+    detector.begin_build()
+    detector.record_build_failure([], [], ["bazel-out/k8/bin/app"])
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("default output rebuilt by a failed build", (result.outputs_changed, result.changes_unknown), (True, False))
+
 def _test_failed_then_fixed_sends_exact_entries(ctx):
     detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js", "_main/lib.js /repo/lib.js"])
 
@@ -682,13 +701,18 @@ def _test_failed_build_removals_join_the_next_delta(ctx):
     _eq("nothing else", sorted(result.runfiles.keys()), ["_main/assets/icon.svg", "_main/assets/logo.svg"])
 
 def _test_unknown_failed_builds_restart(ctx):
-    for label, kwargs in [
-        ("failed build without a log", {"execution_outputs": None}),
-        ("rescan during a failed build", {"execution_outputs": [], "rescan": True}),
+    for label, events, kwargs in [
+        ("failed build whose log could not be read", ["app.js"], {"execution_outputs": None}),
+        ("rescan during a failed build", ["app.js"], {"execution_outputs": [], "rescan": True}),
+        # A BUILD edit can rewrite outputs Bazel writes without a spawn
+        # (launchers, generated configs), which the log does not list.
+        ("BUILD edit during a failed build", ["app.js", "web/BUILD.bazel"], {"execution_outputs": []}),
+        ("Starlark edit during a failed build", ["tools/defs.bzl"], {"execution_outputs": []}),
+        ("rc edit during a failed build", [".bazelrc"], {"execution_outputs": []}),
     ]:
         detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js"])
         detector.begin_build()
-        detector.record_build_failure(["app.js"], [], **kwargs)
+        detector.record_build_failure(events, [], **kwargs)
         detector.begin_build()
         result = detector.changes(serve, [], [], [])
         _eq(label, (result.changes_unknown, result.runfiles), (True, None))
@@ -736,6 +760,7 @@ _UNIT_TESTS = [
     _test_detector_separates_unknown_deltas_from_restart_reasons,
     _test_detector_preserves_launch_state_across_failed_build,
     _test_failed_build_outputs_join_the_next_delta,
+    _test_failed_build_output_changes_reach_outputs_changed,
     _test_failed_then_fixed_sends_exact_entries,
     _test_failed_build_removals_join_the_next_delta,
     _test_unknown_failed_builds_restart,

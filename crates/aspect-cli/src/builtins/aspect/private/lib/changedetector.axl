@@ -39,12 +39,18 @@ def _execution_outputs(ctx: TaskContext, path: str) -> list[str]:
     return outputs.keys()
 
 def _take_execution_outputs(ctx: TaskContext, path: str) -> list[str] | None:
-    """Read and remove one build's execution log, or None when Bazel left
-    none or reading it fails, so the build's changes are unknown.
+    """Read and remove one build's execution log.
+
+    The log's sink creates the file when the build starts, so a build that
+    ran no actions, such as one that failed in analysis, reads as []. None,
+    for unknown changes, comes only from a missing file (the sink failed) or
+    one that cannot be opened. A corrupt or truncated log reads as the
+    entries before the damage: the delimited reader stops at the first entry
+    it cannot read.
 
     A failed build's log lists the actions it did run, including those that
     succeeded before the failure, whose outputs the next build will not
-    rebuild. Bazel writes the log even when the build fails in analysis.
+    rebuild.
     """
     if not ctx.std.fs.exists(path):
         return None
@@ -248,6 +254,15 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
             origins[key] = True
     return _paths_changed(output_paths, origins)
 
+# Files whose edits change analysis. An edit can change outputs Bazel writes
+# without a spawn (`ctx.actions.write`, `expand_template`, such as launchers
+# and generated configs), which execution logs do not list.
+_ANALYSIS_FILE_NAMES = ["BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelrc"]
+
+def _affects_analysis(path: str) -> bool:
+    name = path_utils.normalize_separators(path).rpartition("/")[2]
+    return name in _ANALYSIS_FILE_NAMES or name.endswith(".bzl")
+
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
     writes args and environment with ctx.actions.write). `r` is the target's
@@ -266,9 +281,10 @@ def _entrypoint_state(r) -> tuple | None:
 def _new(ctx: TaskContext, target: str, root: str) -> struct:
     """A detector for `target`. Each build hands it the target's
     `bazel.run.Runnable` (None when the build failed): `capture_baseline`
-    after the first successful build, `changes` after every rebuild. The
-    runnable carries the runfiles manifest and default outputs the detector
-    diffs, so no aspect of its own rides the build."""
+    after the first successful build, `record_build_failure` after a failed
+    one, and `changes` after every successful rebuild. The runnable carries
+    the runfiles manifest and default outputs the detector diffs, so no
+    aspect of its own rides the build."""
     execution_log_dir = ctx.std.fs.mkdtemp(prefix = "aspect-run-watch-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(execution_log_dir) if ctx.std.fs.exists(execution_log_dir) else None)
 
@@ -313,10 +329,19 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
 
     def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, rescan: bool = False):
         """Keep what a failed build changed for the next successful build's
-        delta: its file events and the outputs of the actions it ran. Without
-        its execution log, or after a rescan, those changes are unknown."""
+        delta: its file events and the outputs of the actions it ran.
+
+        Those changes are unknown without its execution log, after a rescan,
+        or when an event touched a file that affects analysis (see
+        `_ANALYSIS_FILE_NAMES`): the failed build may have rewritten outputs
+        its execution log does not list. A successful build's delta has the
+        same blind spot for such outputs; only failed builds are covered
+        here."""
         if execution_outputs == None or rescan:
             state["restart_pending"] = True
+        for path in source_paths + removed_paths:
+            if _affects_analysis(path):
+                state["restart_pending"] = True
         for path in source_paths:
             state["pending_sources"][path] = True
         for path in execution_outputs or []:
@@ -332,9 +357,11 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         """Return changes relevant to each watch-update strategy.
 
         The delta covers the failed builds since the last successful one too
-        (see `record_build_failure`), so it stays precise across them. It is
-        unknown (`changes_unknown`, or None runfiles) only when a build since
-        then left no execution log or the watcher rescanned."""
+        (see `record_build_failure`). It is unknown (`changes_unknown`, and
+        None runfiles) when one of those failed builds left its changes
+        unknown; runfiles are also None after a rescan, without this build's
+        execution log, or without a runfiles manifest (the first build
+        failed, or `--nobuild_runfile_manifests`)."""
         state["runnable"] = r
         after = _entrypoint_state(r)
         previous_manifest = state["manifest"]
