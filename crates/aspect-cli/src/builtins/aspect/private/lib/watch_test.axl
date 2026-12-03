@@ -1,4 +1,5 @@
-"""Unit tests for workspace watch batch dispatch."""
+"""Unit tests for workspace watch batch dispatch and local repository
+discovery."""
 
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("./watch.axl", "watch")
@@ -151,6 +152,54 @@ def _test_repo_patterns_only_match_directories(_ctx):
     )
     _eq("regular file retained", [event.path for event in batch.events], ["generated/client"])
 
+def _sh(ctx, cwd, argv):
+    out = ctx.std.process.command(argv[0]).args(argv[1:]).current_dir(cwd) \
+        .stdout("piped").stderr("piped").spawn().wait_with_output()
+    if not out.status.success:
+        fail("%s: %s" % (" ".join(argv), out.stderr))
+
+def _test_local_repositories_are_the_links_outside_bazel_and_the_workspace(ctx):
+    # <tmp>/user_root/output_base/external holds a link of each kind.
+    tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
+    for d in ["ws/sub", "outside", "user_root/output_base/external", "user_root/cache/fetched"]:
+        ctx.std.fs.create_dir_all(tmp + "/" + d)
+    ctx.std.fs.write(tmp + "/file.txt", "")
+    external = tmp + "/user_root/output_base/external"
+    for name, target in [
+        ("_main", tmp + "/ws"),
+        ("in_workspace+", tmp + "/ws/sub"),
+        ("fetched+", tmp + "/user_root/cache/fetched"),
+        ("outside+", tmp + "/outside"),
+        ("relative+", "../../../outside/."),
+        ("dangling+", tmp + "/gone"),
+        ("file+", tmp + "/file.txt"),
+    ]:
+        _sh(ctx, external, ["ln", "-s", target, name])
+    ctx.std.fs.create_dir_all(external + "/directory+")
+    found = watch.local_repositories(ctx.std.fs, tmp + "/user_root/output_base", tmp + "/ws")
+    ctx.std.fs.remove_dir_all(tmp)
+    _eq("outside the workspace and the user root, once", found, {"outside+": tmp + "/outside"})
+
+def _test_no_external_directory_is_no_repositories(ctx):
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos")
+    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base", tmp + "/ws")
+    ctx.std.fs.remove_dir_all(tmp)
+    _eq("no external directory", found, {})
+
+def _test_local_repository_changes_are_named_as_bazel_names_them(_ctx):
+    batch = struct(
+        events = [
+            struct(path = "data.txt"),
+            struct(path = "pkg/BUILD.bazel"),
+            struct(path = "node_modules/x.js"),
+        ],
+        rescan = False,
+    )
+    changes = watch.external_changes(batch, "lib+", "/lib", ["/lib/node_modules"], [], _not_directory)
+    _eq("paths", [change.path for change in changes], ["external/lib+/data.txt", "external/lib+/pkg/BUILD.bazel"])
+    _eq("none removed", [change.removed for change in changes], [False, False])
+    _eq("all ignored", watch.external_changes(struct(events = [struct(path = "node_modules/y.js")], rescan = False), "lib+", "/lib", ["/lib/node_modules"], [], _not_directory), [])
+
 _UNIT_TESTS = [
     _test_no_batch_does_not_run,
     _test_batch_runs_once,
@@ -163,6 +212,9 @@ _UNIT_TESTS = [
     _test_repo_patterns_only_match_directories,
     _test_a_session_ends_with_its_last_runs_result,
     _test_a_rerun_runs_on_fresh_data_and_puts_it_back_when_cancelled,
+    _test_local_repositories_are_the_links_outside_bazel_and_the_workspace,
+    _test_no_external_directory_is_no_repositories,
+    _test_local_repository_changes_are_named_as_bazel_names_them,
 ]
 
 def _test_impl(ctx):
@@ -172,7 +224,7 @@ def _test_impl(ctx):
     return 0
 
 watch_tests = task(
-    summary = "Run the workspace watch AXL unit tests.",
+    summary = "Run the watch session AXL unit tests.",
     kind = "test-watch",
     group = ["dev"],
     implementation = _test_impl,

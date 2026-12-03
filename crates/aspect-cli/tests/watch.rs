@@ -1,6 +1,7 @@
 //! `build --watch` and `test --watch` run the Bazel command again after each
 //! settled batch of workspace changes, each run concluded from its own
-//! results, until Ctrl-C ends the session with the last run's result. An
+//! results, until Ctrl-C ends the session with the last run's result. A
+//! change in a local repository outside the workspace runs it again too. An
 //! edit to an rc file the session read warns that it takes a restart, and
 //! CI refuses a session. A long session's history record keeps only its
 //! newest builds. `gazelle --watch` and `run --watch` share the
@@ -335,6 +336,51 @@ fn each_change_runs_the_command_again_until_ctrl_c() {
         assert!(
             stderr.find(pointer) > Some(last_run),
             "{verb}: as the session ends, after the last run:\n{stderr}"
+        );
+    }
+}
+
+/// A local repository outside the workspace, linked in the output base
+/// the first build reports as Bazel links one, is watched from that build
+/// on: an edit in it runs the command again, for both tasks. Once a build
+/// no longer links it, an edit in it does not.
+#[test]
+fn an_edit_in_a_local_repository_runs_the_command_again() {
+    for verb in ["build", "test"] {
+        let outside = tempfile::tempdir().expect("temp dir");
+        let repository = outside.path().join("lib");
+        let output_base = outside.path().join("user_root").join("output_base");
+        std::fs::create_dir_all(&repository).expect("repository");
+        std::fs::create_dir_all(output_base.join("external")).expect("external");
+        std::os::unix::fs::symlink(&repository, output_base.join("external").join("lib+"))
+            .expect("link");
+        let exec_root = output_base.join("execroot").join("_main");
+        let exec_root = exec_root.to_str().expect("utf-8 path");
+        let mut session = Session::start_with(
+            verb,
+            "success",
+            &[("BASIL_LOCAL_EXEC_ROOT", exec_root)],
+            false,
+            true,
+        );
+        session.wait_for_runs(1);
+        std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
+        session.wait_for_runs(2);
+
+        // The next build no longer uses it.
+        std::fs::remove_file(output_base.join("external").join("lib+")).expect("unlink");
+        session.edit("1");
+        session.wait_for_runs(3);
+        std::fs::write(repository.join("data.txt"), "2").expect("editing data.txt");
+        // Longer than a batch takes to settle and a run takes to start.
+        std::thread::sleep(Duration::from_secs(3));
+
+        let (status, stderr, runs) = session.interrupt();
+        assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
+        assert_eq!(
+            runs.len(),
+            3,
+            "{verb}: a run for each edit but the one in the dropped repository:\n{runs:#?}\n{stderr}"
         );
     }
 }

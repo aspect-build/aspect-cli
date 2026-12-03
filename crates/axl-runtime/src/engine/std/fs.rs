@@ -709,6 +709,26 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         Ok(r)
     }
 
+    /// Returns the canonical, absolute form of `path`, with every symbolic
+    /// link followed and `.` and `..` resolved, or None when `path` or a
+    /// link along it leads nowhere. Other I/O errors are raised as
+    /// `std.io.Error`.
+    ///
+    /// Two paths name the same file exactly when their canonical forms are
+    /// equal, which a string comparison cannot tell where a directory is
+    /// reached through a symlink (`/var` is `/private/var` on macOS).
+    fn try_canonicalize<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] path: values::StringValue,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<NoneOr<values::StringValue<'v>>> {
+        Ok(match fs::canonicalize(path.as_str()) {
+            Ok(p) => NoneOr::Other(heap.alloc_str(&p.to_string_lossy())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => NoneOr::None,
+            Err(err) => return Err(IoError::from(err).into()),
+        })
+    }
+
     /// Reads the entire contents of a file into a string.
     ///
     /// This function will return an error under a number of different circumstances. Some of these error conditions are:
@@ -1358,6 +1378,43 @@ def _impl(ctx):
 
 Test = task(implementation = _impl)
 "#,
+        ))
+        .run_task(0)
+        .expect("run_task");
+        assert_eq!(exit, Some(0));
+    }
+
+    /// `try_canonicalize` follows a symlink to its target and reads a path
+    /// that leads nowhere, a dangling link included, as None.
+    #[cfg(unix)]
+    #[test]
+    fn try_canonicalize_follows_links_and_reads_dangling_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = fs::canonicalize(dir.path()).unwrap().join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("dangling")).unwrap();
+        let quote = |p: &std::path::Path| serde_json::to_string(p.to_str().unwrap()).unwrap();
+        let exit = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    got = ctx.std.fs.try_canonicalize({link})
+    if got != {real}:
+        fail("link: got %r" % got)
+    if ctx.std.fs.try_canonicalize({real} + "/../real") != {real}:
+        fail("dot-dot was not resolved")
+    if ctx.std.fs.try_canonicalize({dangling}) != None:
+        fail("dangling link was not None")
+    if ctx.std.fs.try_canonicalize({missing}) != None:
+        fail("missing path was not None")
+    return 0
+
+Test = task(implementation = _impl)
+"#,
+            link = quote(&dir.path().join("link")),
+            real = quote(&real),
+            dangling = quote(&dir.path().join("dangling")),
+            missing = quote(&dir.path().join("missing")),
         ))
         .run_task(0)
         .expect("run_task");
