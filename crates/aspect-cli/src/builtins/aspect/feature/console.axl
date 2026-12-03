@@ -186,11 +186,13 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   `── Other errors from Bazel ──`, on a passing build too. Every build
   then ends with one line of counts (`193 built, 1 failed · 47 tests
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
-  kept: `build.output_log_kept`). Under the TUI the run's view shows the
-  failures in its own tab instead. A task that ran a build and keeps a
-  history ends, once, however many builds it ran (a retry, a `--watch`
-  session), with `INFO: Full logs and results: aspect history open <id>`
-  (`info` off a terminal), after everything else it printed;
+  kept: `build.output_log_kept`); one Bazel sent no `BuildFinished` for
+  (no event stream, a refused flag or `--config`, a crash) names only the
+  log, as its counts would not say what it did. Under the TUI the run's
+  view shows the failures in its own tab instead. A task that ran a build
+  and keeps a history ends, once, however many builds it ran (a retry, a
+  `--watch` session), with `INFO: Full logs and results: aspect history
+  open <id>` (`info` off a terminal), after everything else it printed;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -295,7 +297,7 @@ load("@aspect//bazel/console.axl", "RECAP_MAX", "STAGE_NAMES", "VIEWS", "console
 load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//tips.axl", "TipsTrait")
 load("../private/lib/agent.axl", "under_agent")
-load("../private/lib/bazel_results.axl", "bb_clientd_root")
+load("../private/lib/bb_clientd.axl", "bb_clientd_root")
 load("../private/lib/console_settings.axl", "console_settings")
 load("../private/lib/environment.axl", "info", "warn")
 load("../private/lib/failure_records.axl", "failure_records")
@@ -377,6 +379,20 @@ def _console_impl(ctx: FeatureContext):
             summary[0] = _fresh(task_ctx)
         failure_records.collect_event(summary[0], event)
 
+    def _replayed(task_ctx, build):
+        """A fresh state with the events of `build` that the history kept
+        (`build.build_events_file`), for a build whose task passed none to
+        the `build_event` hooks: a repo task's own `ctx.bazel.build`. Fresh
+        and empty with none kept."""
+        state = _fresh(task_ctx)
+        path = build.build_events_file
+        if path and task_ctx.std.fs.exists(path):
+            for event in bazel.build_events.read(path, kinds = failure_records.READ_KINDS):
+                if event.kind == "build_started":
+                    state = _fresh(task_ctx)
+                failure_records.collect_event(state, event)
+        return state
+
     # The summary lists as many failures as the recap would repeat errors,
     # with or without the TUI.
     console_settings.set_recap_max(ctx, ctx.args.recap_max)
@@ -384,7 +400,7 @@ def _console_impl(ctx: FeatureContext):
     def _summarize(task_ctx, build):
         if trait.output_display == "none":
             return
-        state = summary[0] or _fresh(task_ctx)
+        state = summary[0] or _replayed(task_ctx, build)
         state["build"] = build
         state["collected_errors"] = build.output_collected_errors()
         state["cancelling"] = task_ctx.cancellation.root.cancelled

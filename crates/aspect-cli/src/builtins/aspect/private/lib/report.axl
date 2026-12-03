@@ -74,7 +74,7 @@ def _attempts(attempts):
         })
     return out
 
-def build_report(data, status, command = "", targets = None, aspect_url = "", task = None):
+def build_report(data, status, command = "", targets = None, aspect_url = "", task = None, cancelled = False):
     """Build the JSON-able report dict for a bazel build/test task.
 
     Args:
@@ -84,6 +84,9 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
       targets:    the task's target patterns.
       aspect_url: resolved Aspect Build Results URL, or "" when unavailable.
       task:       optional {id, name, kind} describing the task.
+      cancelled:  whether the task was cancelled
+                  (`ctx.cancellation.root.cancelled`): its counts are then what
+                  the build got to.
 
     Returns a dict of plain scalars, lists and dicts — `json.encode`-able as is.
 
@@ -122,6 +125,11 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
             "targets": list(targets or []),
             "target_pattern": bz.get("target_pattern", ""),
             "status": status,
+            # Whether `targets` and `tests` say what the build did: Bazel
+            # sent its BuildFinished, or the task was cancelled (what it got
+            # to). The rule is `history_query.counts_known`'s, restated, as
+            # this module loads nothing.
+            "counts_known": bz.get("stream", "") == "finished" or cancelled,
             "aborted": bz.get("aborted", False),
             "abort_reason": bz.get("abort_reason", ""),
             "abort_description": bz.get("abort_description", ""),

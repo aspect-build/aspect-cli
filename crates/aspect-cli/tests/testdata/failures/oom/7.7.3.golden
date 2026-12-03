@@ -3,6 +3,6 @@ exit 33
 ✗ Bazel exited 33
   │ FATAL: bazel ran out of memory and crashed. Printing stack trace:
   log ${FIXTURE}/7.7.3.console
-0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
+Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ Bazel exited 33

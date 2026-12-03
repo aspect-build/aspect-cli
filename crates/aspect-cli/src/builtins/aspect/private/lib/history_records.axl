@@ -288,7 +288,11 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     kept. Each build is shown by its number (`build_number`), the builds
     the task dropped, keeping only its newest `builds_kept` (its record's
     `dropped`), as one line before them (`dropped_line`); the builds' text
-    lines up after the widest number."""
+    lines up after the widest number. A build's counts are left out where
+    they do not say what it did (`history_query.counts_known`): its summary
+    `unfinished`, the run not cancelled; a cancelled run's unfinished one
+    reads `interrupted · `. The `Builds` line sums the builds counted, and
+    says how many are not."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
@@ -304,20 +308,36 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     for link in r["links"]:
         lines.append("Link      %s: %s" % (link["label"], link["url"]))
     counts = r["counts"]
+    cancelled = bool(record.get("cancelled"))
     summaries = [b.get("summary") for b in record.get("bazel", []) if b.get("summary")]
-    if counts["builds"] > 1 and summaries:
+
+    # The builds' counts that say what they did (`history_query.counts_known`),
+    # and the ones a task dropped, summed as they were kept; a build with no
+    # summary, or one that does not say, is not counted.
+    known = [s for s in summaries if history_query.counts_known(not s.get("unfinished"), cancelled)]
+    gone = [r["dropped"]] if r["dropped"] else []
+    not_counted = len(record.get("bazel", []) or []) - len(known)
+
+    def total(field):
+        n = 0
+        for summed in known + gone:
+            n += summed.get(field) or 0
+        return n
+
+    builds_text = term_text.thousands(counts["builds"]) + (" (%d not counted)" % not_counted if not_counted else "")
+    if counts["builds"] > 1 and known + gone:
         # What failed and was blocked, the run's pair, is on its Started
-        # line, each label once; these are summed over the builds (a
-        # target built in two counted twice), which says so; each build's
-        # own counts follow.
+        # line, each label once; these are summed over the builds counted
+        # (a target built in two counted twice), which says so; each
+        # build's own counts follow.
         lines.append("Builds    %s · summed: targets %s built, %s skipped · tests %s passed" % (
-            term_text.thousands(counts["builds"]),
-            term_text.thousands(counts["targets_built"]),
-            term_text.thousands(counts["targets_skipped"]),
-            term_text.thousands(counts["tests_passed"]),
+            builds_text,
+            term_text.thousands(total("targets_built")),
+            term_text.thousands(total("targets_skipped")),
+            term_text.thousands(total("tests_passed")),
         ))
     elif counts["builds"] > 1:
-        lines.append("Builds    %d" % counts["builds"])
+        lines.append("Builds    " + builds_text)
     dir = r["dir"]
     builds = record.get("bazel", []) or []
     dropped = r["dropped"]
@@ -345,14 +365,15 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
             continue
         own = history_query.targets_failed_own(summary)
         n = term_text.thousands
-        lines.append(indent + "targets %s built, %s failed%s, %s skipped · tests %s passed, %s failed" % (
-            n(summary.get("targets_built", 0)),
-            n(own or 0),
-            ", %s blocked" % n(summary["targets_blocked"]) if summary.get("targets_blocked") else "",
-            n(summary.get("targets_skipped", 0)),
-            n(summary.get("tests_passed", 0)),
-            n(summary.get("tests_failed", 0)),
-        ))
+        if history_query.counts_known(not summary.get("unfinished"), cancelled):
+            lines.append(indent + ("interrupted · " if summary.get("unfinished") else "") + "targets %s built, %s failed%s, %s skipped · tests %s passed, %s failed" % (
+                n(summary.get("targets_built", 0)),
+                n(own or 0),
+                ", %s blocked" % n(summary["targets_blocked"]) if summary.get("targets_blocked") else "",
+                n(summary.get("targets_skipped", 0)),
+                n(summary.get("tests_passed", 0)),
+                n(summary.get("tests_failed", 0)),
+            ))
         failures = summary.get("failures", [])
 
         # Why a failed test's log is missing, once a build: its index read

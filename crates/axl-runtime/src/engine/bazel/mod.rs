@@ -180,12 +180,21 @@ fn resolve_stdio(
     Ok((to_stdio(stdout, 1)?, to_stdio(stderr, 2)?))
 }
 
+/// `build_events=` of `ctx.bazel.build`, `test` and `run`, split into the
+/// caller's ask, the sinks and the iterator handles: unset (`None`) leaves
+/// the stream to the runtime (`Build::spawn`), `True` or a list turns it on,
+/// and `False` off.
 fn partition_build_events(
-    arg: Either<bool, UnpackList<Either<build::BuildEventSink, build::BuildEventIter>>>,
-) -> (bool, Vec<build::BuildEventSink>, Vec<build::BuildEventIter>) {
+    arg: NoneOr<Either<bool, UnpackList<Either<build::BuildEventSink, build::BuildEventIter>>>>,
+) -> (
+    Option<bool>,
+    Vec<build::BuildEventSink>,
+    Vec<build::BuildEventIter>,
+) {
     match arg {
-        Either::Left(b) => (b, vec![], vec![]),
-        Either::Right(items) => {
+        NoneOr::None => (None, vec![], vec![]),
+        NoneOr::Other(Either::Left(b)) => (Some(b), vec![], vec![]),
+        NoneOr::Other(Either::Right(items)) => {
             let mut sinks = vec![];
             let mut iters = vec![];
             for item in items.items {
@@ -194,7 +203,7 @@ fn partition_build_events(
                     Either::Right(i) => iters.push(i),
                 }
             }
-            (true, sinks, iters)
+            (Some(true), sinks, iters)
         }
     }
 }
@@ -614,10 +623,11 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///
     /// Bazel writes the invocation's trace profile, and its execution and
     /// workspace logs when they are on, into a folder of the task invocation's
-    /// history, made when there is one of these to keep; with `build_events`
-    /// on, the stream as its sinks get it, redacted, is kept there too. A
-    /// `--build_event_binary_file` the flags or `rc` name (a relative one under
-    /// the workspace root) is then written as a copy of it. A `--profile` the
+    /// history, made when there is one of these to keep; with the build event
+    /// stream on, the stream as its sinks get it, redacted, is kept there too.
+    /// A `--build_event_binary_file` the flags or `rc` name, or without an
+    /// `rc` Bazel's own rc files (a relative one under the workspace root), is
+    /// then written as a copy of it. A `--profile` the
     /// flags or `rc` name (a relative one under the workspace root, as Bazel
     /// resolves it) gets a copy once a `wait()` or `try_wait()` sees Bazel
     /// exit; an earlier file there is removed at the spawn, so a cancelled
@@ -635,8 +645,24 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   [semver](https://semver.org) constraint. Pre-release versions are
     ///   normalised before matching, so `8.0.0-rc1` is matched by `>=8`. An
     ///   invalid constraint is a hard error.
-    /// * `build_events` - Enable the Build Event Protocol stream. Pass `True`
-    ///   or a list of `BuildEventSink` values to forward events to remote sinks.
+    /// * `build_events` - The Build Event Protocol stream. Pass `True`, or a
+    ///   list of `BuildEventSink` values to forward events to remote sinks and
+    ///   `bazel.build_events.iterator()` handles to read them, to turn it on;
+    ///   `False` to leave it off, `--telemetry:build-events=always` too, unless
+    ///   the build keeps action or test logs, which are read from it. Unset
+    ///   (`None`), it is on where the CLI wants it for itself: in a task whose
+    ///   run the history keeps a record of, which counts the build's targets,
+    ///   tests and failures from it, and under the TUI, which follows it. Off
+    ///   costs those: no counts in the failure summary, no summary in the
+    ///   history's record, nothing for the TUI to follow. A stream the
+    ///   runtime turns on for itself, or for kept logs, keeps the files its
+    ///   events name local (`--nobuild_event_binary_file_path_conversion`),
+    ///   uploading none to a remote cache, except on a bb_clientd runner,
+    ///   which reads the remote URIs through its mount, or where the flags or
+    ///   rc name a `--build_event_binary_file`; a setting of
+    ///   `--build_event_binary_file_path_conversion` in the flags or rc
+    ///   outranks it. One with an iterator or a sink of the caller's keeps
+    ///   Bazel's default, `bytestream://` URIs with a remote cache.
     ///   Every event is held to the smallest `max_event_bytes` of the gRPC
     ///   sinks listed (see `bazel.build_events.grpc`), 4 MiB with none.
     /// * `workspace_events` - Enable the workspace event log by passing a list of
@@ -737,9 +763,8 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     fn build<'v>(
         this: values::Value<'v>,
         #[starlark(args)] targets: UnpackTuple<values::StringValue>,
-        #[starlark(require = named, default = Either::Left(false))] build_events: Either<
-            bool,
-            UnpackList<Either<build::BuildEventSink, build::BuildEventIter>>,
+        #[starlark(require = named, default = NoneOr::None)] build_events: NoneOr<
+            Either<bool, UnpackList<Either<build::BuildEventSink, build::BuildEventIter>>>,
         >,
         #[starlark(require = named, default = Either::Left(false))] workspace_events: Either<
             bool,
@@ -842,10 +867,11 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///
     /// Bazel writes the invocation's trace profile, and its execution and
     /// workspace logs when they are on, into a folder of the task invocation's
-    /// history, made when there is one of these to keep; with `build_events`
-    /// on, the stream as its sinks get it, redacted, is kept there too. A
-    /// `--build_event_binary_file` the flags or `rc` name (a relative one under
-    /// the workspace root) is then written as a copy of it. A `--profile` the
+    /// history, made when there is one of these to keep; with the build event
+    /// stream on, the stream as its sinks get it, redacted, is kept there too.
+    /// A `--build_event_binary_file` the flags or `rc` name, or without an
+    /// `rc` Bazel's own rc files (a relative one under the workspace root), is
+    /// then written as a copy of it. A `--profile` the
     /// flags or `rc` name (a relative one under the workspace root, as Bazel
     /// resolves it) gets a copy once a `wait()` or `try_wait()` sees Bazel
     /// exit; an earlier file there is removed at the spawn, so a cancelled
@@ -863,8 +889,24 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   [semver](https://semver.org) constraint. Pre-release versions are
     ///   normalised before matching, so `8.0.0-rc1` is matched by `>=8`. An
     ///   invalid constraint is a hard error.
-    /// * `build_events` - Enable the Build Event Protocol stream. Pass `True`
-    ///   or a list of `BuildEventSink` values to forward events to remote sinks.
+    /// * `build_events` - The Build Event Protocol stream. Pass `True`, or a
+    ///   list of `BuildEventSink` values to forward events to remote sinks and
+    ///   `bazel.build_events.iterator()` handles to read them, to turn it on;
+    ///   `False` to leave it off, `--telemetry:build-events=always` too, unless
+    ///   the build keeps action or test logs, which are read from it. Unset
+    ///   (`None`), it is on where the CLI wants it for itself: in a task whose
+    ///   run the history keeps a record of, which counts the build's targets,
+    ///   tests and failures from it, and under the TUI, which follows it. Off
+    ///   costs those: no counts in the failure summary, no summary in the
+    ///   history's record, nothing for the TUI to follow. A stream the
+    ///   runtime turns on for itself, or for kept logs, keeps the files its
+    ///   events name local (`--nobuild_event_binary_file_path_conversion`),
+    ///   uploading none to a remote cache, except on a bb_clientd runner,
+    ///   which reads the remote URIs through its mount, or where the flags or
+    ///   rc name a `--build_event_binary_file`; a setting of
+    ///   `--build_event_binary_file_path_conversion` in the flags or rc
+    ///   outranks it. One with an iterator or a sink of the caller's keeps
+    ///   Bazel's default, `bytestream://` URIs with a remote cache.
     ///   Every event is held to the smallest `max_event_bytes` of the gRPC
     ///   sinks listed (see `bazel.build_events.grpc`), 4 MiB with none.
     /// * `workspace_events` - Enable the workspace event log by passing a list of
@@ -963,9 +1005,8 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     fn test<'v>(
         this: values::Value<'v>,
         #[starlark(args)] targets: UnpackTuple<values::StringValue>,
-        #[starlark(require = named, default = Either::Left(false))] build_events: Either<
-            bool,
-            UnpackList<Either<build::BuildEventSink, build::BuildEventIter>>,
+        #[starlark(require = named, default = NoneOr::None)] build_events: NoneOr<
+            Either<bool, UnpackList<Either<build::BuildEventSink, build::BuildEventIter>>>,
         >,
         #[starlark(require = named, default = Either::Left(false))] workspace_events: Either<
             bool,

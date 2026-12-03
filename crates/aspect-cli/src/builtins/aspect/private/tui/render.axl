@@ -59,6 +59,13 @@ _NOTHING_FORMS = tui_actions.NOTHING_FORMS
 # finished, muted; its short form where the pane is narrower.
 _NOTHING_BEFORE_STOP = "nothing finished before the stop"
 _NOTHING_FINISHED = "nothing finished"
+
+# In place of the counts of a build that ended with no `BuildFinished`
+# (`failures.counts_known_in`): a refused flag, a crash, no stream. The
+# Results' row, as wide as fits, and the Metrics tab's.
+_NO_COUNTS = "Counts   none: Bazel sent no build result"
+_NO_COUNTS_NARROW = "Counts   none"
+_NO_COUNTS_METRIC = "none: Bazel sent no build result"
 _SPINNER = tui_actions.SPINNER
 _tests_words = tui_actions.tests_words
 _action_counts = tui_actions.action_counts
@@ -616,6 +623,12 @@ def _top(state: dict, cols: int, rows: int) -> list:
     if running_note:
         # Its counts are not in yet.
         summary = [running_note]
+    elif not view.get("building") and not failures.counts_known_in(view):
+        room = right_w - 4
+        analyzed = _counts("Targets  %d analyzed", c["configured"])
+        if _text_width(analyzed) > room:
+            analyzed = _counts("%d analyzed", c["configured"])
+        summary = [analyzed, _NO_COUNTS if _text_width(_NO_COUNTS) <= room else _NO_COUNTS_NARROW]
     if state.get("stream_cut"):
         # A past run's kept events stopped short: its counts are partial.
         summary.append(_c("warning") + _CUT_STREAM + _RESET)
@@ -1280,14 +1293,21 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     repositories and once per configuration (`_targets_configured`), and
     the packages loaded (`package_metrics.packages_loaded`, one over
     Bazel's line on Bazel 7 where it loads `//external` from `WORKSPACE`);
-    then built, failed and blocked), timing and memory."""
+    then built, failed and blocked, which with the tests' results a build
+    that ended with no `BuildFinished` leaves out, `failures.counts_known_in`),
+    timing and memory."""
     c = state["counts"]
     bm = state.get("inv", {}).get("build_metrics")
     out = _action_lines(state, width)
     out += ["", _c("heading") + "Tests" + _RESET]
     runs = c.get("test_runs", 0)
     out.append(_row_of("runs", _counts("%d · %d from a cache%s", (runs, c.get("test_cached", 0), (_counts(" (%d%%)", (c["test_cached"] * 100 // runs))) if runs else ""))))
-    out.append(_row_of("results", _counts("%d passed · %d failed · %d flaky · %d skipped", (c["tests_passed"], c["tests_failed"], c.get("tests_flaky", 0), c.get("tests_skipped", 0)))))
+
+    # What the build did, where its counts say it (`failures.counts_known_in`);
+    # what it analyzed, from its `TargetConfigured` events, whatever.
+    counted = state.get("building") or failures.counts_known_in(state)
+    if counted:
+        out.append(_row_of("results", _counts("%d passed · %d failed · %d flaky · %d skipped", (c["tests_passed"], c["tests_failed"], c.get("tests_flaky", 0), c.get("tests_skipped", 0)))))
     built_n, _, blocked = _target_counts(state)
     shown, _ = _build_pair(state)
     out += ["", _c("heading") + "Targets" + _RESET]
@@ -1295,9 +1315,12 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     if bm != None:
         out.append(_row_of("configured", _thousands(_targets_configured(bm))))
         out.append(_row_of("packages loaded", _thousands(bes_get(bes_get(bm, "package_metrics"), "packages_loaded", 0) or 0)))
-    out.append(_row_of("built", _thousands(built_n)))
-    out.append(_row_of("failures", _thousands(shown)))
-    out.append(_row_of("blocked", _thousands(blocked)))
+    if counted:
+        out.append(_row_of("built", _thousands(built_n)))
+        out.append(_row_of("failures", _thousands(shown)))
+        out.append(_row_of("blocked", _thousands(blocked)))
+    else:
+        out.append(_row_of("counts", _NO_COUNTS_METRIC))
     timing = bes_get(bm, "timing_metrics")
     out += ["", _c("heading") + "Time" + _RESET]
 

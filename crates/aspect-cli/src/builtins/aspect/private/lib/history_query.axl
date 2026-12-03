@@ -757,6 +757,15 @@ def failure_pair(summaries: list) -> tuple:
         blocked += max(0, (s.get("targets_blocked") or 0) - len(named_held))
     return failed, blocked
 
+def counts_known(finished: bool, cancelled: bool) -> bool:
+    """Whether a build's counts say what it did, for every surface that
+    shows counts: Bazel's `BuildFinished` came (`finished`), or the run
+    was cancelled (`cancelled`), its counts what it got to, after
+    `interrupted · `. A build that ended without one (no stream, a refused
+    flag or `--config`, a crash) shows none: a wrong `0 built` says more
+    than nothing."""
+    return finished or cancelled
+
 def failure_text(counts: tuple) -> str:
     """`failure_pair` as a run's line says it: `2 failed · 3
     blocked`, either left out at 0; "" for none."""
@@ -844,6 +853,7 @@ history_query = struct(
     duration = duration,
     empty = empty,
     blocked_text = blocked_text,
+    counts_known = counts_known,
     failure_pair = failure_pair,
     targets_failed_own = targets_failed_own,
     failure_text = failure_text,

@@ -95,8 +95,13 @@ struct Report {
     /// `ctx.task.name`, the other half of the answer: which task's invocation
     /// this was, for a hook several tasks registered.
     task: String,
+    /// The trait's `build_event` hooks as the last whole log arrived: with
+    /// none (and no status surface asking for events), `bazel/invocation.axl`
+    /// has no event iterator, so no drain loop to pump from.
+    bes_hooks: u32,
     /// basil's side of the pump handshake: `pumped`, `timeout`, or `None` for
-    /// a scenario that does not run one.
+    /// a scenario or case that runs none ([`Fixture::no_bes`]) or a build with
+    /// no stream.
     handshake: Option<String>,
 }
 
@@ -108,7 +113,9 @@ struct Fixture {
     /// the trait after `build_start`, not before.
     late: bool,
     /// Clear the trait's `build_event` hooks from `build_start`, leaving
-    /// `bazel/invocation.axl` with no BES event iterator to loop over.
+    /// `bazel/invocation.axl` with no BES event iterator to loop over; basil
+    /// then runs no pump handshake, as nothing pumps (the build still streams
+    /// its events, for the task history, and `close` alone would satisfy it).
     no_bes: bool,
     /// Register a `compact_file` sink on `BazelTrait.execution_log_sinks`, at
     /// [`TRAIT_SINK`] under the case's directory. Whether that file exists
@@ -179,11 +186,12 @@ def config(ctx: ConfigContext):
             # basil is holding back the last build event until this appears.
             ctx.std.fs.create(_HANDSHAKE).write("x")
         if state["total"] % _BLOCK == 0:
-            ctx.std.fs.create(_REPORT).write("total=%d gaps=%d phases=%s task=%s\n" % (
+            ctx.std.fs.create(_REPORT).write("total=%d gaps=%d phases=%s task=%s bes_hooks=%d\n" % (
                 state["total"],
                 state["gaps"],
                 ",".join(state["phases"]),
                 task_ctx.task.name,
+                len(t.build_event),
             ))
 
     def _hook():
@@ -212,6 +220,8 @@ def config(ctx: ConfigContext):
 /// lets the cases run in parallel.
 struct Case {
     dir: tempfile::TempDir,
+    /// Whether basil runs the pump handshake (not with [`Fixture::no_bes`]).
+    handshake: bool,
     /// The CLI's temp dir, outside the workspace a `run --watch` watches, so
     /// what a killed `run --watch` leaves there goes with the case.
     tmp: tempfile::TempDir,
@@ -247,7 +257,12 @@ impl Case {
             .spawn()
             .expect("spawning the daemon stand-in");
         let tmp = tempfile::tempdir().expect("temp dir");
-        Self { dir, tmp, daemon }
+        Self {
+            dir,
+            handshake: !f.no_bes,
+            tmp,
+            daemon,
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -260,13 +275,15 @@ impl Case {
             .env("BAZEL_REAL", basil_bin())
             .env("BASIL_SERVER_PID", self.daemon.id().to_string())
             .env("TMPDIR", self.tmp.path())
-            .env("BASIL_EXECLOG_PUMP_HANDSHAKE", root.join("pumped"))
             .env("BASIL_ARGV_LOG", root.join(ARGV_LOG))
             .env("ASPECT_CREDENTIALS_FILE", root.join("credentials.json"))
             .env("ASPECT_HISTORY_DIR", root.join(HISTORY))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if self.handshake {
+            cmd.env("BASIL_EXECLOG_PUMP_HANDSHAKE", root.join("pumped"));
+        }
         cmd
     }
 
@@ -348,6 +365,7 @@ impl Case {
             gaps: field("gaps="),
             phases: raw("phases=").split(',').map(str::to_string).collect(),
             task: raw("task=").to_string(),
+            bes_hooks: field("bes_hooks="),
             handshake: std::fs::read_to_string(root.join("pumped.status"))
                 .ok()
                 .map(|s| s.trim().to_string()),
@@ -432,6 +450,10 @@ fn assert_site(name: &str, args: &[&str], bazelrc: Option<&str>, watch: bool, ph
     let pumped = Case::new("execlog_beyond_capacity", Fixture::default(), bazelrc);
     let report = drive(&pumped);
     assert_complete(name, &report, 1);
+    assert_ne!(
+        report.bes_hooks, 0,
+        "{name}: a build_event hook to loop for"
+    );
     assert_eq!(
         report.handshake.as_deref(),
         Some("pumped"),
@@ -577,13 +599,13 @@ fn the_delivery_release_build_dispatches_every_entry() {
 /// the only one that has to get past a loading-only selection pass to be reached
 /// at all (hence the scenario's `json_bep_tests`).
 ///
-/// It is also the one site with no `pump`: it asks for no event stream, so it has
-/// no drain loop to put one in and every entry arrives from `close`. The absent
-/// handshake is what records that, and it matches the `pumps: 0` the DEVIATIONS
-/// row in `builtins/exec_log_wiring.rs` carries. `cache diff` opens no task
-/// phase either, which makes it the one site where `ctx.task.current_phase()`
-/// cannot name the invocation — worth pinning rather than leaving to be
-/// discovered.
+/// It is also the one site with no `pump`: it asks for no event stream
+/// (`build_events = False`), so it has no drain loop to put one in and every
+/// entry arrives from `close`. The absent handshake is what records that, and it
+/// matches the `pumps: 0` the DEVIATIONS row in `builtins/exec_log_wiring.rs`
+/// carries. `cache diff` opens no task phase either, which makes it the one site
+/// where `ctx.task.current_phase()` cannot name the invocation, worth pinning
+/// rather than leaving to be discovered.
 ///
 /// The probe passes after the pre-pass need a `--remote_grpc_log` no fake Bazel
 /// writes, so the task fails after the part under test, exactly as `delivery`
@@ -598,15 +620,15 @@ fn the_cache_diff_precise_pre_pass_dispatches_every_entry() {
     let report = case.run(&["cache", "diff", "--mode=precise", "--", "//..."]);
     assert_complete("cache diff --mode=precise", &report, 1);
     assert_eq!(
+        report.handshake, None,
+        "the pre-pass asks for no event stream, so there is no drain loop to pump \
+         from and the whole log must come from `exec_log.close`",
+    );
+    assert_eq!(
         report.phases,
         vec!["<none>".to_string()],
         "`cache diff` opens no phase, so this is the one wired site where a hook \
          cannot name the invocation from `ctx.task.current_phase()`",
-    );
-    assert_eq!(
-        report.handshake, None,
-        "the pre-pass asks for no event stream, so there is no drain loop to pump \
-         from and the whole log must come from `exec_log.close`",
     );
     assert!(
         report.task.starts_with("diff-"),
@@ -648,7 +670,7 @@ fn a_hook_tells_one_invocation_of_a_task_from_the_next() {
     );
 }
 
-/// With no BES event stream, every entry still arrives — at the end of the
+/// With no BES event loop, every entry still arrives, at the end of the
 /// build rather than during it.
 ///
 /// `bazel/invocation.axl` pumps from `on_event`, so its loop runs only when
@@ -659,11 +681,13 @@ fn a_hook_tells_one_invocation_of_a_task_from_the_next() {
 /// a guarantee this hook can rely on — so the contract is completeness, not
 /// timeliness, and this pins the half that has to hold either way.
 ///
-/// basil writes no event file at all here, so there is no handshake to record:
-/// `None` is the assertion that the task had no event loop, and the 3000 entries
-/// beside it are what `close` carried on its own.
+/// The build still streams its events, the runtime's own stream for the task
+/// history (the one build event file on Bazel's command line), but the trait
+/// has no `build_event` hook when the log arrives (`bes_hooks`), so the task
+/// has no event loop to pump from: the 3000 entries are what `close` carried
+/// on its own.
 #[test]
-fn entries_arrive_without_a_bes_event_stream_to_pump_from() {
+fn entries_arrive_without_a_bes_event_loop_to_pump_from() {
     let case = Case::new(
         "execlog_beyond_capacity",
         Fixture {
@@ -673,11 +697,21 @@ fn entries_arrive_without_a_bes_event_stream_to_pump_from() {
         None,
     );
     let report = case.run(&["build", "//..."]);
-    assert_complete("build with no BES stream", &report, 1);
+    assert_complete("build with no BES event loop", &report, 1);
     assert_eq!(
-        report.handshake, None,
-        "with no event stream there is no drain loop to pump from, so the whole \
-         log must come from `exec_log.close`",
+        report.bes_hooks, 0,
+        "no build_event hook, so no event iterator and no drain loop"
+    );
+    let argv = case.bazel_argv();
+    let files: std::collections::BTreeSet<&String> = argv
+        .windows(2)
+        .filter(|w| w[0] == "--build_event_binary_file")
+        .map(|w| &w[1])
+        .collect();
+    assert!(
+        files.len() == 1 && files.iter().all(|f| f.contains("build-event-out-")),
+        "one build event file, the runtime's own for the history, and none of an \
+         iterator's: {argv:?}"
     );
 }
 

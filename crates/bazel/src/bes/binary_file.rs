@@ -31,6 +31,28 @@ use crate::stream::{Done, Expect};
 /// The flag that names where Bazel writes the binary BEP.
 pub const FLAG: &str = "--build_event_binary_file";
 
+/// The option that has Bazel upload the local files the binary BEP's events
+/// name (to the remote cache, with one) and name them by their remote URI.
+pub const PATH_CONVERSION: &str = "--build_event_binary_file_path_conversion";
+
+/// [`PATH_CONVERSION`] turned off: the events name the files where Bazel
+/// wrote them, and nothing is uploaded for the file.
+pub const NO_PATH_CONVERSION: &str = "--nobuild_event_binary_file_path_conversion";
+
+/// Whether `flags` set [`PATH_CONVERSION`] for `verb` either way, as a literal
+/// or an rc entry the CLI rendered.
+pub fn sets_path_conversion(flags: &[String], verb: &str) -> bool {
+    crate::rc::last_word(flags, verb, |token| {
+        (token == PATH_CONVERSION
+            || token == NO_PATH_CONVERSION
+            || token
+                .strip_prefix(PATH_CONVERSION)
+                .is_some_and(|rest| rest.starts_with('=')))
+        .then_some(())
+    })
+    .is_some()
+}
+
 /// What a build's file is called in its folder of the task invocation's
 /// history: the stream as the CLI read it, redacted.
 pub const FILE_NAME: &str = "build_events.binpb";
@@ -275,6 +297,28 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
     use std::time::{Duration, Instant};
+
+    /// Path conversion is set by its flag either way, as a literal or a
+    /// rendered rc entry for the verb; a flag that only shares its prefix,
+    /// and an entry for another command, do not set it.
+    #[test]
+    fn path_conversion_is_set_either_way() {
+        let set = |flags: &[&str]| {
+            let flags: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+            sets_path_conversion(&flags, "build")
+        };
+        assert!(set(&["--nobuild_event_binary_file_path_conversion"]));
+        assert!(set(&["--build_event_binary_file_path_conversion"]));
+        assert!(set(&["--build_event_binary_file_path_conversion=false"]));
+        assert!(set(&[
+            "--default_override=0:build=--nobuild_event_binary_file_path_conversion"
+        ]));
+        assert!(!set(&[
+            "--default_override=0:query=--nobuild_event_binary_file_path_conversion"
+        ]));
+        assert!(!set(&["--build_event_binary_file_path_conversion_x=1"]));
+        assert!(!set(&["--build_event_binary_file=out.bin"]));
+    }
 
     /// A stream under test: the flags stand in for the client and server.
     struct Rig {

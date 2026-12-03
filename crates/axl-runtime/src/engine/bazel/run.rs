@@ -425,7 +425,11 @@ fn start<'v>(
     this: values::Value<'v>,
     env: &Env,
     targets: &[String],
-    build_events: (bool, Vec<super::build::BuildEventSink>, Vec<BuildEventIter>),
+    build_events: (
+        Option<bool>,
+        Vec<super::build::BuildEventSink>,
+        Vec<BuildEventIter>,
+    ),
     execution_log: (bool, Vec<ExecLogSink>, Vec<super::iter::ExecLogIter>),
     rc: Option<bazel::rc::Bazelrc>,
     directory: Option<String>,
@@ -482,7 +486,7 @@ fn start<'v>(
     let build = Build::spawn(
         "build",
         targets.iter().cloned(),
-        (true, sinks, iters),
+        (build_events.0, sinks, iters),
         execution_log,
         (false, vec![]),
         flags,
@@ -896,7 +900,13 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// * `rc` - The `Bazelrc` the build runs under; the active one from
     ///   `use_rc` when omitted.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
-    ///   `announce_command` - As on `ctx.bazel.build`. The build's own
+    ///   `announce_command` - As on `ctx.bazel.build`, but the build always
+    ///   streams its events, which the run reads for what it runs:
+    ///   `build_events = False` leaves it on. That stream is the run's own
+    ///   reader's, so it keeps Bazel's default path conversion
+    ///   (`bytestream://` URIs with a remote cache): pass
+    ///   `--nobuild_event_binary_file_path_conversion` in the `rc` for local
+    ///   paths, as `aspect run` does off a bb_clientd runner. The build's own
     ///   stdout and stderr are inherited; the stdio knobs here are the
     ///   process's.
     /// * `cancellation` - The token the process and the build are bound to;
@@ -921,9 +931,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         #[starlark(require = named)] stdin: Option<Either<values::StringValue<'v>, Writable>>,
         #[starlark(require = named)] stdout: Option<Either<values::StringValue<'v>, Writable>>,
         #[starlark(require = named)] stderr: Option<Either<values::StringValue<'v>, Writable>>,
-        #[starlark(require = named, default = Either::Left(false))] build_events: Either<
-            bool,
-            UnpackList<Either<super::build::BuildEventSink, BuildEventIter>>,
+        #[starlark(require = named, default = NoneOr::None)] build_events: NoneOr<
+            Either<bool, UnpackList<Either<super::build::BuildEventSink, BuildEventIter>>>,
         >,
         #[starlark(require = named, default = Either::Left(false))] execution_log: Either<
             bool,
@@ -1014,7 +1023,10 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// * `stdout`, `stderr`, `stdio` - The build's streams, as on
     ///   `ctx.bazel.build`; nothing is spawned here, so these are Bazel's.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
-    ///   `announce_command` - As on `ctx.bazel.build`.
+    ///   `announce_command` - As on `ctx.bazel.build`, but the build always
+    ///   streams its events, which the runs read for what they run:
+    ///   `build_events = False` leaves it on. That stream keeps Bazel's
+    ///   default path conversion, as `run`'s does.
     /// * `cancellation` - The token the build is bound to;
     ///   `ctx.cancellation.root` unless given.
     ///
@@ -1033,9 +1045,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     fn run_all<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] targets: UnpackList<String>,
-        #[starlark(require = named, default = Either::Left(false))] build_events: Either<
-            bool,
-            UnpackList<Either<super::build::BuildEventSink, BuildEventIter>>,
+        #[starlark(require = named, default = NoneOr::None)] build_events: NoneOr<
+            Either<bool, UnpackList<Either<super::build::BuildEventSink, BuildEventIter>>>,
         >,
         #[starlark(require = named, default = Either::Left(false))] execution_log: Either<
             bool,

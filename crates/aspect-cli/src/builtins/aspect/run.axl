@@ -1,10 +1,11 @@
 """A default 'run' task that builds a target with `bazel build` and runs the resulting binary."""
 
-load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "local_event_paths_flags", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "start_bazel")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "conclusion", "init_data", "process_event", "usable_bb_clientd_root")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "conclusion", "init_data", "process_event")
+load("./private/lib/bb_clientd.axl", "usable_bb_clientd_root")
 load("./private/lib/changedetector.axl", "changedetector")
 load("./private/lib/environment.axl", "error")
 load("./private/lib/incremental_build_protocol_host.axl", "incremental_build_protocol_host")
@@ -63,6 +64,7 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
 
     xl = bazel_exec_log.open(bazel_trait)
     execution_log = list(xl.sinks)
+    rc = bazel_rc.with_flags(ctx, rc, local_event_paths_flags(rc, "build", bes_sinks, usable_bb_clientd_root(ctx.std)))
     if execution_log_path != None:
         execution_log.append(bazel.execution_log.file(path = execution_log_path))
 
@@ -357,6 +359,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     announce_bes_sinks(ctx, bes_sinks)
 
     xl = bazel_exec_log.open(bazel_trait)
+    rc = bazel_rc.with_flags(ctx, rc, local_event_paths_flags(rc, "build", bes_sinks, usable_bb_clientd_root(ctx.std)))
 
     # Build for running: the runtime captures what `bazel run` would set up
     # (executable, `args` attribute, `RunEnvironmentInfo`) and materializes the

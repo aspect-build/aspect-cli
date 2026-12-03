@@ -133,8 +133,8 @@ const DEVIATIONS: &[Wiring] = &[
               denies anything not already cached, so nothing executes and there \
               is nothing to log. The third, `--mode=precise`'s pre-pass, does \
               execute and upload actions and is wired. It pumps nothing because \
-              it asks for no event stream and so has no drain loop to pump from, \
-              which leaves every hook firing from `close`",
+              it asks for no event stream (`build_events = False`) and so has no \
+              drain loop to pump from, which leaves every hook firing from `close`",
     },
     Wiring {
         path: "delivery.axl",

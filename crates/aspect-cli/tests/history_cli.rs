@@ -611,7 +611,9 @@ fn info_lists_a_long_tasks_dropped_builds_as_one() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("\nBuilds    15 · summed: targets 7 built, 0 skipped · tests 0 passed\n"),
+        stdout.contains(
+            "\nBuilds    15 (1 not counted) · summed: targets 7 built, 0 skipped · tests 0 passed\n"
+        ),
         "{stdout}"
     );
     // The run's pair takes the dropped builds in by their sums: 4 of their

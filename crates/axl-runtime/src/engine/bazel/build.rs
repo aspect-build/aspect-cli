@@ -1195,11 +1195,11 @@ pub struct Build {
 
 /// The default bb_clientd mount root on Aspect Workflows runners, for
 /// runners that predate `ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT`
-/// (`bazel_results.axl`'s `_DEFAULT_BB_CLIENTD_ROOT`).
+/// (`bb_clientd.axl`'s `_DEFAULT_BB_CLIENTD_ROOT`).
 const DEFAULT_BB_CLIENTD_ROOT: &str = "/mnt/ephemeral/buildbarn/bb_clientd";
 
 /// The bb_clientd mount this runner reads `bytestream://` URIs through,
-/// or None: `bazel_results.axl`'s `usable_bb_clientd_root`, the two held
+/// or None: `bb_clientd.axl`'s `usable_bb_clientd_root`, the two held
 /// to the same cases (`bb_clientd_cases.json`). None where
 /// `ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD` is set; else the mount
 /// `ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT` names (the default root
@@ -1238,12 +1238,15 @@ fn usable_bb_clientd_root(
     mounted.then_some(root)
 }
 
-/// Serve the caller's own `--build_event_binary_file` as a file sink.
+/// Serve the caller's own `--build_event_binary_file` (the flags', or the rc's,
+/// rendered or Bazel's own) as a file sink.
 ///
 /// The flag `Build::spawn` appends for the CLI's own event file outranks it (the
 /// option is single-valued), so Bazel never writes the caller's file; the
-/// stream's raw bytes are mirrored there instead, complete once `wait()` has
-/// joined the stream. A file sink already naming the path (compared lexically,
+/// stream as the CLI read it is written there instead: redacted, each event
+/// held to the stream's cap (4 MiB unless a gRPC sink sets less), written
+/// as Bazel's `fully_async` upload mode writes it, and complete once `wait()`
+/// has joined the stream. A file sink already naming the path (compared lexically,
 /// not resolved) is left as its only writer. Its folder is created, as Bazel
 /// creates it; one that cannot be costs only the copy, which then fails to open.
 fn tee_requested_bep_file(file_sinks: &mut Vec<FileSink>, path: PathBuf, trim: bool) {
@@ -1380,6 +1383,56 @@ pub(crate) fn workspace_of(directory: Option<&str>) -> Option<PathBuf> {
     crate::project_root::find_bazel_root(&dir.canonicalize().ok()?)
 }
 
+/// Whether the CLI wants a build's event stream for itself, so a build whose
+/// caller leaves `build_events` unset has one: a run the history keeps a
+/// record of counts what each build built and failed from it (the record's
+/// summary, the console's failure summary from the history's copy), and a
+/// bridged child's build is followed by the TUI (its failures, the recap of
+/// its block) from the history's copy, or, in a child that keeps no history,
+/// from the run folder the TUI gave ([`bridge_build_dir`]).
+fn cli_wants_stream(history: &History) -> bool {
+    history.entry().is_some()
+        || (crate::engine::bridge::accepted().is_some()
+            && (!history.keeps_none() || crate::engine::bridge::run_dir().is_some()))
+}
+
+/// The flags Bazel reads for `verb`, for a build the CLI rendered no rc for:
+/// its own rc files (`$BAZELRC`'s as `bazelrc_env` says), as the rendered
+/// case expands them (`--config`s and version-gated lines by `version`), with
+/// the caller's `flags` after; for finding a file they name that the CLI's
+/// own flag would override. The caller's flags alone where the rc does not
+/// resolve, which Bazel refuses too; and with no workspace, where Bazel reads
+/// none.
+fn flags_bazel_reads(
+    verb: &str,
+    flags: &[String],
+    startup_flags: &[String],
+    workspace: Option<&Path>,
+    version: Option<&semver::Version>,
+    bazelrc_env: Option<&str>,
+) -> Vec<String> {
+    let Some(workspace) = workspace else {
+        return flags.to_vec();
+    };
+    let caller: Vec<bazel::rc::RcOption> = flags
+        .iter()
+        .map(|value| bazel::rc::RcOption {
+            value: value.clone(),
+            command: String::new(),
+            source_index: 0,
+            version_condition: None,
+        })
+        .collect();
+    bazel::rc::Bazelrc::new_with_bazelrc_env(workspace, startup_flags, &caller, bazelrc_env)
+        .map_err(anyhow::Error::from)
+        .and_then(|rc| {
+            rc.with_version(version.cloned())
+                .resolve_for_command(verb)
+                .map(|(_, flags)| flags)
+        })
+        .unwrap_or_else(|_| flags.to_vec())
+}
+
 /// A fresh temp folder readable by this user alone, for a file there is no
 /// history folder for: an execution log holds command lines and environment
 /// variables, a raw console what a stage redacted. An execution log's is left
@@ -1510,11 +1563,21 @@ impl Build {
     /// `max_event_bytes` of the gRPC sinks in `build_events` (each unset one
     /// counting as 4 MiB), and to 4 MiB with none: iterators, file sinks and
     /// the history read the same capped stream the backends do.
+    ///
+    /// `build_events` is the caller's ask for the stream: `Some(true)` on,
+    /// `Some(false)` off (telemetry's `always` included), and `None` on where
+    /// the CLI wants it for itself ([`cli_wants_stream`]); on whatever it says
+    /// for the caller's iterators or kept logs. A stream the runtime owns (on
+    /// for itself or for kept logs, with no iterator or sink of the caller's
+    /// and no BEP file asked for) keeps the files its events name local
+    /// ([`bazel::bes::binary_file::NO_PATH_CONVERSION`]) off a bb_clientd
+    /// runner ([`usable_bb_clientd_root`]), unless the flags or rc set that
+    /// themselves.
     // TODO: this should return a thiserror::Error
     pub fn spawn(
         verb: &str,
         targets: impl IntoIterator<Item = String>,
-        (build_events, sinks, iters): (bool, Vec<BuildEventSink>, Vec<BuildEventIter>),
+        (build_events, sinks, iters): (Option<bool>, Vec<BuildEventSink>, Vec<BuildEventIter>),
         (execlog_enabled, execlog_sinks, execlog_iters): (bool, Vec<ExecLogSink>, Vec<ExecLogIter>),
         (workspace_events, workspace_event_iters): (bool, Vec<WorkspaceEventIter>),
         flags: Vec<String>,
@@ -1533,37 +1596,42 @@ impl Build {
         keep_logs: bazel::bes::sink::keep::Keep,
         publish_all_actions: bool,
     ) -> Result<Build, std::io::Error> {
-        // Logs to keep are read from the stream, which a build keeping some
-        // has even with no other consumer; and keeping them makes the history
-        // folder (below). A bridged child's build has it too, asked for or
-        // not, for the TUI to follow (its failures, the recap of its block)
-        // from the history's copy, or, in a child that keeps no history,
-        // from the run folder the TUI gave ([`bridge_build_dir`]): a run
-        // reads alike whether it keeps a record or not.
-        let bridged_followed = crate::engine::bridge::accepted().is_some()
-            && (!history.keeps_none() || crate::engine::bridge::run_dir().is_some());
-        // Whether the caller asked for the stream itself (`build_events`, an
-        // iterator, a sink), before the runtime's own readers are added.
-        let caller_asked_events = build_events || !iters.is_empty() || !sinks.is_empty();
-        let (build_events, bes_telemetry) = telemetry.build_events().resolve(
-            build_events || keep_logs.any() || bridged_followed,
-            telemetry.exporting(),
-        );
         let (flags, requests) = bazel::cli_request::take(flags);
         let history_asked = requests.execlog_in_history;
         let publish_all_actions = publish_all_actions || requests.all_actions;
         let workspace = workspace_of(directory.as_deref());
+        // Without an rc the CLI rendered, Bazel reads its own rc files, which
+        // can name an execution log or profile path no flag here shows. A file
+        // only recorded, or the profile, is then left where Bazel puts it, so
+        // no path the caller set is silently overridden.
+        let rc_visible = startup_flags.iter().any(|f| f == "--ignore_all_rc_files");
+        // The stream's readers in this process: the caller's iterators, and
+        // the logs it keeps, read from the stream, which a build keeping some
+        // has even with no other consumer (keeping them makes the history
+        // folder, below). Off (`Some(false)`) wins over telemetry's `always`
+        // too, where nothing here reads it.
+        let readers = !iters.is_empty() || keep_logs.any();
+        let sinks_given = !sinks.is_empty();
+        // A stream the runtime owns: on only for itself (`cli_wants_stream`)
+        // or for the logs it keeps, with no reader of the caller's.
+        let runtime_owned = build_events != Some(true) && iters.is_empty() && !sinks_given;
+        let wanted = match build_events {
+            Some(asked) => asked || readers,
+            None => readers || cli_wants_stream(history),
+        };
+        let (build_events, bes_telemetry) = if build_events == Some(false) && !readers {
+            (false, false)
+        } else {
+            telemetry
+                .build_events()
+                .resolve(wanted, telemetry.exporting())
+        };
         let requested_execlog_path = bazel::execlog::requested_path(
             &flags,
             verb,
             directory.as_deref(),
             workspace.as_deref(),
         );
-        // Without an rc the CLI rendered, Bazel reads its own rc files, which
-        // can name an execution log or profile path no flag here shows. A file
-        // only recorded, or the profile, is then left where Bazel puts it, so
-        // no path the caller set is silently overridden.
-        let rc_visible = startup_flags.iter().any(|f| f == "--ignore_all_rc_files");
         // A caller who turned profiling off is given no `--profile`, and one
         // whose `--profile` path cannot be told has it left to Bazel.
         let requested_profile = bazel::profile::requested_path(&flags, verb, workspace.as_deref());
@@ -1697,13 +1765,49 @@ impl Build {
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
-        // the file the caller asked for is written from the stream instead.
+        // the file the caller asked for is written from the stream instead: a
+        // BEP file Bazel's own rc names too, where the CLI rendered none.
+        let bep_flags = if build_events && !rc_visible {
+            std::borrow::Cow::Owned(flags_bazel_reads(
+                verb,
+                &flags,
+                &startup_flags,
+                workspace.as_deref(),
+                version.as_ref(),
+                std::env::var("BAZELRC").ok().as_deref(),
+            ))
+        } else {
+            std::borrow::Cow::Borrowed(&flags)
+        };
         let requested_bep_path = bazel::bes::binary_file::requested_path(
-            &flags,
+            &bep_flags,
             verb,
             directory.as_deref(),
             workspace.as_deref(),
         );
+        // A stream the runtime owns, read by no reader that resolves a file
+        // its events name remotely, keeps those files local: with a remote
+        // cache, Bazel would otherwise upload each, which a slow or
+        // unreachable cache turns into a stream cut short, and the next
+        // command could wait on those uploads. Not on a bb_clientd runner,
+        // which reads `bytestream://` URIs through its mount (with
+        // `--remote_download_minimal`, a `file://` path to a remote-only
+        // output does not exist); nor for a caller's stream (its iterators,
+        // its sinks, a file it asked for), whose readers may resolve those
+        // URIs too: the builtin tasks turn them off themselves where no
+        // mount serves them (`bazel/build_events.axl`). Flags or an rc
+        // (Bazel's own included, which Bazel reads before any flag here)
+        // that set it themselves are left to it.
+        let keep_paths_local = build_events
+            && runtime_owned
+            && requested_bep_path.is_none()
+            && !bazel::bes::binary_file::sets_path_conversion(&bep_flags, verb)
+            && usable_bb_clientd_root(
+                |k| std::env::var(k).ok(),
+                std::fs::read_to_string("/proc/self/mounts").ok(),
+                |p| p.exists(),
+            )
+            .is_none();
         let requested_workspace_log =
             bazel::workspace_event::requested_path(&flags, verb, directory.as_deref());
         // Every action is reported when the CLI's own readers need it; then,
@@ -1739,27 +1843,8 @@ impl Build {
             })
             .collect();
         cmd.args(&bep_args);
-        if bes_file.is_some()
-            && !caller_asked_events
-            && requested_bep_path.is_none()
-            && usable_bb_clientd_root(
-                |k| std::env::var(k).ok(),
-                std::fs::read_to_string("/proc/self/mounts").ok(),
-                |p| p.exists(),
-            )
-            .is_none()
-        {
-            // A stream the runtime turned on for its own readers alone (its
-            // history, the TUI following a run), which read no file it names
-            // remotely, needs none of its paths turned into remote URIs:
-            // with a remote cache that does not answer, uploading them would
-            // hold the server, and the next command, until it gives up. Not
-            // on a bb_clientd runner, which reads `bytestream://` URIs
-            // through its mount (with `--remote_download_minimal`, a
-            // `file://` path to a remote-only output does not exist); nor
-            // for a stream the caller asked for. Only here, before the
-            // caller's flags, so their own setting of it outranks this.
-            cmd.arg("--nobuild_event_binary_file_path_conversion");
+        if keep_paths_local {
+            cmd.arg(bazel::bes::binary_file::NO_PATH_CONVERSION);
         }
         cmd.args(flags);
 
@@ -2973,7 +3058,7 @@ pub(super) mod tests {
     use crate::engine::history::bazel_dir;
 
     /// A bb_clientd runner is told by the same cases as
-    /// `bazel_results.axl`'s `usable_bb_clientd_root` (`bazel_results_test.axl`
+    /// `bb_clientd.axl`'s `usable_bb_clientd_root` (`bazel_results_test.axl`
     /// reads them too).
     #[test]
     fn a_bb_clientd_runner_is_told_as_the_axl_tells_it() {
@@ -3024,6 +3109,51 @@ pub(super) mod tests {
                 "found from where the link leads, as Bazel's client does"
             );
         }
+    }
+
+    /// The BEP file Bazel's own rc names for a build with no rendered rc is
+    /// read as the rendered case reads it: a `--config` section only when
+    /// the caller's flags select it, an unconditional line always, and the
+    /// caller's flag last. With no workspace, or an rc that does not
+    /// resolve, the caller's flags alone. The system and home rc files, and a
+    /// `$BAZELRC` the host may set, are left out, so only the fixture
+    /// answers.
+    #[test]
+    fn the_bep_file_bazels_own_rc_names_is_found() {
+        let ws = tempfile::tempdir().unwrap();
+        let root = ws.path();
+        let startup = ["--nosystem_rc".to_string(), "--nohome_rc".to_string()];
+        let asked = |rc: &str, flags: &[&str]| {
+            std::fs::write(root.join(".bazelrc"), rc).unwrap();
+            let flags: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+            let read = super::flags_bazel_reads("build", &flags, &startup, Some(root), None, None);
+            bazel::bes::binary_file::requested_path(&read, "build", None, Some(root))
+        };
+        let ci = "build:ci --build_event_binary_file=ci.bin\n";
+        assert_eq!(asked(ci, &[]), None, "an unselected config");
+        assert_eq!(asked(ci, &["--config=ci"]), Some(root.join("ci.bin")));
+        assert_eq!(
+            asked("common --build_event_binary_file events.bin\n", &[]),
+            Some(root.join("events.bin"))
+        );
+        assert_eq!(
+            asked(ci, &["--config=ci", "--build_event_binary_file=mine.bin"]),
+            Some(root.join("mine.bin")),
+            "the caller's flag last"
+        );
+        assert_eq!(
+            asked(
+                "import %workspace%/missing.bazelrc\n",
+                &["--build_event_binary_file=mine.bin"]
+            ),
+            Some(root.join("mine.bin")),
+            "an rc that does not resolve"
+        );
+        let flags = vec!["--config=ci".to_string()];
+        assert_eq!(
+            super::flags_bazel_reads("build", &flags, &startup, None, None, None),
+            flags
+        );
     }
 
     use axl_proto::tools::protos::ExecLogEntry;
@@ -4321,15 +4451,15 @@ Test = task(implementation = _impl)
         );
         run_task_with_history(&script, history.path());
         assert!(asked.exists(), "Bazel writes the caller's profile itself");
-        assert_only_records(
+        assert_only_records_and_build_events(
             history.path(),
-            "a build with nothing to keep keeps no files",
+            "a build with nothing else to keep keeps only its build events",
         );
     }
 
     /// Recording asks for no more than a file in the history, so a build with
     /// no rendered rc, whose own rc files could name a log path, records
-    /// nothing and makes no history entry.
+    /// none: its folder in the history holds only its build events.
     #[cfg(unix)]
     #[test]
     fn without_a_rendered_rc_nothing_is_recorded() {
@@ -4348,7 +4478,7 @@ Test = task(implementation = _impl)
 "#,
             history.path(),
         );
-        assert_only_records(history.path(), "nothing recorded");
+        assert_only_records_and_build_events(history.path(), "nothing recorded");
     }
 
     /// A task that keeps no history (`keep_history = False`) leaves nothing
@@ -4424,7 +4554,7 @@ Test = task(implementation = _impl)
                 log = dir.path().join("exec.log").display(),
             );
             run_task_with_history(&script, history.path());
-            assert_only_records(history.path(), flag);
+            assert_only_records_and_build_events(history.path(), flag);
         }
     }
 
@@ -4449,7 +4579,7 @@ Test = task(implementation = _impl)
 "#,
             history.path(),
         );
-        assert_only_records(history.path(), "the profile left to Bazel");
+        assert_only_records_and_build_events(history.path(), "the profile left to Bazel");
     }
 
     /// The workspace handle's AXL surface: `done` before binding and after
@@ -4867,24 +4997,38 @@ Test = task(implementation = _impl)
         crate::engine::history::all_entries(history)
     }
 
-    /// Every task invocation entry under `history` holds its record and no
-    /// build's files.
+    /// Every task invocation entry under `history` holds its record and, of
+    /// its builds' files, only their build events: a run the history keeps a
+    /// record of streams every build's events, which the history keeps
+    /// whatever else the build does.
     #[cfg(unix)]
-    fn assert_only_records(history: &std::path::Path, why: &str) {
-        let entries = entries_of(history);
-        assert!(!entries.is_empty(), "{why}: no entry");
-        for entry in entries {
-            let mut names: Vec<String> = std::fs::read_dir(&entry)
+    fn assert_only_records_and_build_events(history: &std::path::Path, why: &str) {
+        let names = |dir: &std::path::Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 .collect();
             names.sort();
+            names
+        };
+        let entries = entries_of(history);
+        assert!(!entries.is_empty(), "{why}: no entry");
+        for entry in entries {
             assert_eq!(
-                names,
-                ["output.ansi", "output.log", "task.json"],
+                names(&entry),
+                ["bazel", "output.ansi", "output.log", "task.json"],
                 "{why}: {}",
                 entry.display()
             );
+            for build in std::fs::read_dir(entry.join("bazel")).unwrap() {
+                let build = build.unwrap().path();
+                assert_eq!(
+                    names(&build),
+                    [bazel::bes::binary_file::FILE_NAME],
+                    "{why}: {}",
+                    build.display()
+                );
+            }
         }
     }
 

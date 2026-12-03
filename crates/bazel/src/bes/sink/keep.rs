@@ -14,7 +14,9 @@
 //! are written out. A remote cache names logs by `bytestream://` instead: a test's
 //! `test.log` and `test.xml` are then found where Bazel's output tree has
 //! them, once the stream ends or the build is retried in it; any other such
-//! log (an action's, with a remote cache) is counted as `not_local`.
+//! log (an action's, with a remote cache) is counted as `not_local`, as is a
+//! `file://` one with nothing at its path (a remote-only log, with Bazel's
+//! path conversion off).
 //!
 //! An action's kept logs are also published as they are placed
 //! ([`KeptActions`]), for a screen that shows a running build's failures
@@ -235,7 +237,8 @@ struct RemoteTestLog {
 /// Logs not kept, for an index.
 #[derive(Default)]
 struct NotKept {
-    /// Remote (`bytestream://`), and not found on local disk either.
+    /// Remote (`bytestream://`, or a local path with nothing there), and not
+    /// found on local disk either.
     not_local: usize,
     /// Could not be linked or copied.
     failed: usize,
@@ -558,12 +561,19 @@ impl Kept {
 }
 
 /// Keep `file` at `rel` under `dir`; the relative path, or None when it was
-/// remote, inline or could not be kept (counted in `not_kept`).
+/// remote or could not be kept (counted in `not_kept`). A local path with
+/// nothing there is remote too: with Bazel's path conversion off, a log only
+/// the remote cache has (`--remote_download_outputs=minimal`) is still named
+/// by where Bazel would have written it.
 fn keep_file(dir: &Path, file: &File, rel: &Path, not_kept: &mut NotKept) -> Option<String> {
     let source = match (
         crate::bes::uri_of(file).and_then(crate::bes::local_path),
         file.file.as_ref(),
     ) {
+        (Some(path), _) if !path.exists() => {
+            not_kept.not_local += 1;
+            return None;
+        }
         (Some(path), _) => Source::Path(path),
         (None, Some(file::File::Contents(bytes))) => Source::Bytes(bytes),
         _ => {
@@ -1526,6 +1536,23 @@ mod tests {
             fs::read_to_string(dir.join("actions/pkg/broken/Genrule-1.stderr")).unwrap(),
             "inline\n"
         );
+    }
+
+    /// A `file://` log with nothing at its path, as a remote-only log reads
+    /// with Bazel's path conversion off, is counted as only in the remote
+    /// cache, not as one that could not be kept.
+    #[test]
+    fn a_local_path_with_nothing_there_is_not_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut not_kept = NotKept::default();
+        let kept = keep_file(
+            &tmp.path().join("history"),
+            &uri_file("stderr", &tmp.path().join("gone")),
+            Path::new("a/x.stderr"),
+            &mut not_kept,
+        );
+        assert_eq!(kept, None);
+        assert_eq!((not_kept.not_local, not_kept.failed), (1, 0));
     }
 
     /// A source that cannot be opened leaves nothing behind, not an empty log.

@@ -1,0 +1,79 @@
+"""Where a runner's bb_clientd mounts the remote cache, through which the
+`bytestream://` URIs in build events resolve. A module of its own, loaded by
+`bazel_results.axl`, by the tasks, and by `bazel/invocation.axl`, which cannot
+load `bazel_results.axl`: its loads lead back to `bazel/invocation.axl`
+through `watch.axl`. The runtime's own (`build.rs`'s `usable_bb_clientd_root`)
+is held to the same cases (`bb_clientd_cases.json`)."""
+
+# Default bb_clientd FUSE mount root on Aspect Workflows runners, used for
+# runners that predate the ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT platform env
+# (see bb_clientd_root).
+_DEFAULT_BB_CLIENTD_ROOT = "/mnt/ephemeral/buildbarn/bb_clientd"
+
+def bb_clientd_root(env: std.Env) -> str | None:
+    """Resolve the bb_clientd mount root for bytestream:// URI resolution.
+
+    None when the runner declares it has no bb_clientd
+    (ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD=1): bytestream URIs cannot be
+    resolved locally at all, so callers should skip remote-blob reads.
+    Otherwise the runner-exported ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT, falling
+    back to the legacy hard-coded root for runners predating the env vars,
+    a trailing `/` left out.
+
+    An implementation detail of the runner platform, deliberately absent from
+    the public `@aspect//helpers.axl` facade: user code resolves URIs through
+    `file_uri_to_path(env, uri)`, which reads the same configuration.
+    """
+    return _root_of(env.var)
+
+def _root_of(var) -> str | None:
+    """`bb_clientd_root` by `var`, a reader of the environment."""
+    if var("ASPECT_WORKFLOWS_RUNNER_NO_BB_CLIENTD"):
+        return None
+    root = var("ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT") or _DEFAULT_BB_CLIENTD_ROOT
+    return root.rstrip("/") or "/"
+
+def bb_clientd_mounted(std, root) -> bool:
+    """True when a bb_clientd virtual filesystem is mounted at `root`.
+
+    Read from /proc/self/mounts: procfs never blocks, while stat()ing the
+    mount root would be served by the (possibly wedged) bb_clientd daemon
+    itself; a line's mount point, its spaces, tabs, newlines and
+    backslashes octal-escaped as procfs writes them. Without procfs (macOS)
+    fall back to a direct existence check. The runtime's own
+    (`build.rs`'s `usable_bb_clientd_root`) is held to the same cases
+    (`bb_clientd_cases.json`).
+    """
+    return _mounted_in(root, std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
+
+def _mounted_in(root: str, mounts, exists) -> bool:
+    """`bb_clientd_mounted` by `mounts` (`/proc/self/mounts`, None without
+    procfs) and `exists`, a check of a path."""
+    if mounts:
+        escaped = root.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+        for line in mounts.split("\n"):
+            fields = line.split(" ")
+            if len(fields) > 1 and fields[1] == escaped:
+                return True
+        return False
+    return exists(root)
+
+def usable_bb_clientd_root(std) -> str | None:
+    """The bb_clientd root `bytestream://` URIs should resolve through, or None.
+
+    `bb_clientd_root` narrowed to a mount that is actually present: a runner
+    can declare (or default to) a root nothing is mounted at, and resolving
+    through it yields paths that never exist. None routes bytestream URIs to
+    the output-tree fallback in `local_output_path`. Resolve once per task and
+    pass the result to `process_event`.
+    """
+    return testonly_usable_root_of(std.env.var, lambda: std.fs.try_read_to_string("/proc/self/mounts"), std.fs.exists)
+
+def testonly_usable_root_of(var, read_mounts, exists) -> str | None:
+    """`usable_bb_clientd_root` by `var` (the environment), `read_mounts`
+    (`/proc/self/mounts`, read only for a root to look for; None without
+    procfs) and `exists`, for a test to give each its own."""
+    root = _root_of(var)
+    if root != None and not _mounted_in(root, read_mounts(), exists):
+        return None
+    return root

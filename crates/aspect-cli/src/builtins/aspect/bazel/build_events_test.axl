@@ -7,7 +7,7 @@ Run with:
   aspect dev test-bes-sinks
 """
 
-load("@aspect//bazel/build_events.axl", "advertised_results_url", "bazel_bes_backend", "bes_link_data", "bes_results_line", "bes_results_url_flag", "bes_streamed_by_bazel", "bes_upload_line", "collect_bes_from_args", "collect_bes_sinks", "dropped_bes_backends", "grpc_backends", "grpc_sink")
+load("@aspect//bazel/build_events.axl", "advertised_results_url", "bazel_bes_backend", "bes_link_data", "bes_results_line", "bes_results_url_flag", "bes_streamed_by_bazel", "bes_upload_line", "collect_bes_from_args", "collect_bes_sinks", "dropped_bes_backends", "grpc_backends", "grpc_sink", "local_event_paths_flags")
 
 def _eq(label, got, want):
     if got != want:
@@ -508,6 +508,23 @@ def _test_results_url_absent_without_a_match(_):
         "",
     )
 
+def _test_local_event_paths_flags(ctx):
+    # A builtin build whose events only this process reads names local
+    # files, off a bb_clientd runner; a runner's mount, a sink, or the
+    # user's own setting or BEP file keeps Bazel's remote URIs.
+    off = ["--nobuild_event_binary_file_path_conversion"]
+    rc = lambda flags: ctx.bazel.new_rc(flags = flags)
+    for name, args, want in [
+        ("no rc, no mount", (None, "build", [], None), off),
+        ("an rc of other flags", (rc(["--jobs=4"]), "test", [], None), off),
+        ("a bb_clientd mount", (None, "build", [], "/mnt/bb_clientd"), []),
+        ("a sink", (None, "build", _sinks("grpcs://bes.acme"), None), []),
+        ("the user's conversion off", (rc(["--nobuild_event_binary_file_path_conversion"]), "build", [], None), []),
+        ("the user's conversion on", (rc(["--build_event_binary_file_path_conversion=true"]), "build", [], None), []),
+        ("the user's BEP file", (rc(["--build_event_binary_file=mine.bin"]), "build", [], None), []),
+    ]:
+        _eq(name, local_event_paths_flags(*args), want)
+
 _UNIT_TESTS = [
     _test_clean_stream,
     _test_failed_stream,
@@ -532,6 +549,7 @@ _UNIT_TESTS = [
     _test_results_url_matches_backend_source,
     _test_results_url_first_source_wins,
     _test_results_url_absent_without_a_match,
+    _test_local_event_paths_flags,
 ]
 
 def _test_impl(ctx):

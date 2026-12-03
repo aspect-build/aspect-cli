@@ -167,6 +167,8 @@ def _upload_report(ctx, data, status, command = "", targets = None, aspect_url =
 
     Pretty-printed — the file is shallow, a person opening it should not have to
     reformat it first, and the extra bytes are immaterial next to a test log.
+    Whether the task was cancelled is read here, for every task's report, from
+    `ctx.cancellation.root`.
     """
     return _upload(ctx, REPORT_ARTIFACT_KIND, REPORT_ARTIFACT_NAME, json.encode(
         build_report(
@@ -176,6 +178,7 @@ def _upload_report(ctx, data, status, command = "", targets = None, aspect_url =
             targets = targets,
             aspect_url = aspect_url,
             task = {"id": ctx.task.id, "name": ctx.task.name, "kind": ctx.task.kind},
+            cancelled = ctx.cancellation.root.cancelled,
         ),
         indent = 2,
     ))
