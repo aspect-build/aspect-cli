@@ -713,31 +713,57 @@ fn on_a_pty_with(
     let start = std::time::Instant::now();
     let (send, chunks) = std::sync::mpsc::channel();
     let mut screen = std::fs::File::from(master);
-    MASTERS
-        .lock()
-        .unwrap()
-        .insert(child.id(), screen.try_clone().expect("dup master"));
+    let pid = child.id();
+    let seq = MASTER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let kept = screen.try_clone().expect("dup master");
+    MASTERS.lock().unwrap().insert(pid, (seq, kept));
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = screen.read(&mut buf) {
             let _ = send.send((start.elapsed(), buf[..n].to_vec()));
         }
+        // End of file: the CLI and everything under it have closed the
+        // slave, so nothing is left to type into. Drop the master kept for
+        // `pty_master` (this one's, not a later CLI's that reused the pid),
+        // so the pty is freed with the test rather than with the binary.
+        let mut masters = MASTERS.lock().unwrap();
+        if masters.get(&pid).is_some_and(|(s, _)| *s == seq) {
+            masters.remove(&pid);
+        }
     });
     (child, chunks, dir)
 }
 
-/// The pty masters [`on_a_pty`] made, by the CLI's pid.
+/// The pty masters [`on_a_pty`] made, by the CLI's pid, each with the
+/// [`MASTER_SEQ`] it was made at, until its reader reaches end of file. A
+/// macOS host has 511 ptys, and every test binary running at once holds its
+/// own.
 #[cfg(unix)]
-static MASTERS: std::sync::Mutex<std::collections::BTreeMap<u32, std::fs::File>> =
+static MASTERS: std::sync::Mutex<std::collections::BTreeMap<u32, (u64, std::fs::File)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Tells one [`MASTERS`] entry from another of a reused pid.
+#[cfg(unix)]
+static MASTER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The master of the pty `child` (from [`on_a_pty`]) runs on, to type into
-/// or resize.
+/// or resize while it runs. Fails once the CLI and everything under it have
+/// closed the pty, as there is nothing left to type to.
 #[cfg(unix)]
 fn pty_master(child: &std::process::Child) -> std::fs::File {
-    MASTERS.lock().unwrap()[&child.id()]
-        .try_clone()
-        .expect("dup master")
+    // Cloned under the lock and checked after it is released, so a failing
+    // test does not poison `MASTERS` for every later one.
+    let master = MASTERS
+        .lock()
+        .unwrap()
+        .get(&child.id())
+        .map(|(_, master)| master.try_clone());
+    master.map(|m| m.expect("dup master")).unwrap_or_else(|| {
+        panic!(
+            "the CLI (pid {}) has already closed its terminal",
+            child.id()
+        )
+    })
 }
 
 /// Wait at most `secs` for `child`; on a timeout, fail with what it and its
