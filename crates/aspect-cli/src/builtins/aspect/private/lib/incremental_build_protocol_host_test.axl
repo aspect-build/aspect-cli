@@ -107,8 +107,8 @@ def _test_build_finished_handles_lifecycle_results(_ctx):
     _eq("failed build unknown sources restart", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, runfiles = {}, sources = {}), cycle)
     _eq("empty delta unchanged", (outcome.action, outcome.status), (watch_result.KEEP, "unchanged"))
-    outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True), cycle)
-    _eq("unknown delta restarts", outcome.action, watch_result.RESTART)
+    outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, changes_unknown = True), cycle)
+    _eq("unknown delta without manifests restarts", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, outputs_changed = True), cycle)
     _eq("output change restarts", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, restart_required = True), cycle)
@@ -116,6 +116,50 @@ def _test_build_finished_handles_lifecycle_results(_ctx):
     outcome = incremental_build_protocol_host.build_finished("sources", watch_result.result(True, changes_unknown = True, sources = {}), cycle)
     _eq("unknown prior changes restart sources", outcome.action, watch_result.RESTART)
     _eq("non-update results send no additional cycles", cycle_calls, [])
+
+def _test_build_finished_resyncs_unknown_runfile_deltas(_ctx):
+    # After a failed build, a watcher rescan, or a build without its execution
+    # log, the detector lists every runfile; the cycle resyncs the client.
+    resync = {"_main/app.js": {"is_source": True}, "_main/gone.js": None}
+    for label, result in [
+        ("failed build then success", watch_result.result(True, changes_unknown = True, runfiles = resync, sources = {})),
+        ("rescan or missing log", watch_result.result(True, runfiles = resync, sources = {})),
+    ]:
+        cycles = []
+        outcome = incremental_build_protocol_host.build_finished("runfiles", result, lambda changes: cycles.append(changes))
+        _eq(label + " keeps the process", (outcome.action, outcome.status), (watch_result.KEEP, "updated"))
+        _eq(label + " cycle", cycles, [resync])
+
+def _test_initialize_pauses_before_first_cycle(_ctx):
+    events = []
+
+    def run_cycle(changes):
+        events.append(("cycle", changes))
+        return None
+
+    err = incremental_build_protocol_host.initialize("runfiles", lambda: {"_main/app.js": {}}, None, run_cycle, lambda: events.append("pause"))
+    _eq("initialized", err, None)
+    _eq("pause precedes the first cycle", events, ["pause", ("cycle", {"_main/app.js": {}})])
+
+    events.clear()
+    err = incremental_build_protocol_host.initialize("runfiles", None, None, run_cycle, lambda: events.append("pause"))
+    _eq("missing baseline", _error_message(err), "no baseline for the negotiated scope")
+    _eq("no pause or cycle without a baseline", events, [])
+
+def _test_mode_follows_tags_and_platform(_ctx):
+    host = incremental_build_protocol_host
+    ibp = [host.SUPPORT_TAG]
+    for tags, supported, ibazel, want in [
+        (ibp, True, True, host.MODE_REQUIRED_OR_IBAZEL),
+        (ibp, True, False, host.MODE_REQUIRED),
+        (ibp, False, True, host.MODE_IBAZEL),
+        (ibp, False, False, host.MODE_OPTIONAL),
+        ([], True, True, host.MODE_IBAZEL),
+        ([], True, False, host.MODE_OPTIONAL),
+        ([], False, True, host.MODE_IBAZEL),
+        ([], False, False, host.MODE_OPTIONAL),
+    ]:
+        _eq("mode for %r, supported=%r, ibazel=%r" % (tags, supported, ibazel), host.mode(tags, supported, ibazel), want)
 
 def _test_build_finished_reports_cycle_error(_ctx):
     outcome = incremental_build_protocol_host.build_finished(
@@ -203,6 +247,9 @@ _UNIT_TESTS = [
     _test_cycle_terminal_responses,
     _test_build_finished_selects_negotiated_scope,
     _test_build_finished_handles_lifecycle_results,
+    _test_build_finished_resyncs_unknown_runfile_deltas,
+    _test_initialize_pauses_before_first_cycle,
+    _test_mode_follows_tags_and_platform,
     _test_build_finished_reports_cycle_error,
     _test_baseline_selects_negotiated_scope,
     _test_server_uses_unique_socket_paths,

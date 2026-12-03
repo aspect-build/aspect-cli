@@ -583,7 +583,7 @@ def _test_detector_separates_unknown_deltas_from_restart_reasons(ctx):
     detector.record_build_failure()
     result = detector.changes(serve, ["app.py"], [], [])
     _eq("failed-build changes unknown", result.changes_unknown, True)
-    _eq("unknown runfile delta", result.runfiles, None)
+    _eq("unknown runfile delta lists every runfile", result.runfiles, {"_main/app.py": {"is_source": True}})
     _eq("unknown delta is not universal restart", result.restart_required, False)
     _eq("unchanged outputs remain separate", result.outputs_changed, False)
 
@@ -621,6 +621,72 @@ def _test_detector_preserves_launch_state_across_failed_build(ctx):
     result = detector.changes(_entrypoint(args = ["serve", "--debug"], manifest = manifest_path), [], [], [])
     _eq("real launch change still restarts", result.restart_required, True)
 
+def _test_detector_resyncs_unknown_runfile_deltas(ctx):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-resync-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    manifest_path = directory + "/app.runfiles_manifest"
+    ctx.std.fs.write(manifest_path, "_main/app.py /repo/app.py\n_main/old.py /repo/old.py\n")
+    serve = _entrypoint(args = ["serve"], manifest = manifest_path)
+    detector = changedetector.new(ctx, "//:app", "/repo")
+    detector.capture_baseline(serve)
+
+    # Changes made while builds failed are unknown: resync every runfile and
+    # delete the ones that left the manifest.
+    detector.begin_build()
+    detector.record_build_failure()
+    ctx.std.fs.write(manifest_path, "_main/app.py /repo/app.py\n_main/new.py /repo/new.py\n")
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("failed build resync", result.runfiles, {
+        "_main/app.py": {"is_source": True},
+        "_main/new.py": {"is_source": True},
+        "_main/old.py": None,
+    })
+
+    current = {"_main/app.py": {"is_source": True}, "_main/new.py": {"is_source": True}}
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [], rescan = True)
+    _eq("rescan resync", result.runfiles, current)
+    _eq("rescan is not a failed build", result.changes_unknown, False)
+
+    detector.begin_build()
+    result = detector.changes(serve, [], [], None)
+    _eq("missing execution log resync", result.runfiles, current)
+
+def _test_detector_compares_default_outputs_when_execution_log_is_incomplete(ctx):
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-outputs-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    manifest_path = directory + "/app.runfiles_manifest"
+    output = directory + "/app"
+    ctx.std.fs.write(manifest_path, "_main/app %s\n" % output)
+    ctx.std.fs.write(output, "v1")
+    serve = _entrypoint(args = ["serve"], manifest = manifest_path, default_outputs = [output])
+    detector = changedetector.new(ctx, "//:app", "/repo")
+    detector.capture_baseline(serve)
+
+    detector.begin_build()
+    result = detector.changes(serve, [], [], None)
+    _eq("untouched output without a log", result.outputs_changed, False)
+
+    detector.begin_build()
+    ctx.std.fs.write(output, "version 2")
+    result = detector.changes(serve, [], [], None)
+    _eq("rewritten output without a log", result.outputs_changed, True)
+
+    # The successful build's log omits what a failed build before it rewrote.
+    detector.begin_build()
+    detector.record_build_failure()
+    ctx.std.fs.write(output, "version three")
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("output rewritten by a failed build", result.outputs_changed, True)
+
+    detector.begin_build()
+    detector.record_build_failure()
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("output untouched across a failed build", result.outputs_changed, False)
+
 _UNIT_TESTS = [
     _test_missing_execution_log_is_safe,
     _test_manifest_parses_source_and_generated_origins,
@@ -657,6 +723,8 @@ _UNIT_TESTS = [
     _test_runinfo_changes_entrypoint_state,
     _test_detector_separates_unknown_deltas_from_restart_reasons,
     _test_detector_preserves_launch_state_across_failed_build,
+    _test_detector_resyncs_unknown_runfile_deltas,
+    _test_detector_compares_default_outputs_when_execution_log_is_incomplete,
 ]
 
 def _test_impl(ctx):

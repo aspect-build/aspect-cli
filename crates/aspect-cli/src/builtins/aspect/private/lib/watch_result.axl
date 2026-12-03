@@ -5,9 +5,12 @@ _KEEP = "keep"
 _RESTART = "restart"
 
 def _result(success: bool, restart_required: bool = False, outputs_changed: bool = False, changes_unknown: bool = False, runfiles = None, sources = None) -> struct:
-    """A build result; None deltas are unknown/restart, while {} is unchanged.
+    """A build result; {} deltas are unchanged and None deltas unknown.
 
-    Launch changes and output changes stay separate because notification-based
+    When the precise runfiles delta is unknown (`changes_unknown`, a watcher
+    rescan, or no execution log), `runfiles` lists every current runfile, a
+    superset of the changes, or is None without runfiles manifests. Launch
+    changes and output changes stay separate because notification-based
     strategies can keep running across rebuilt outputs.
     """
     return struct(

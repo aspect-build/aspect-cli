@@ -1,5 +1,6 @@
 """Unit tests for watched-child supervision and process-restart fallback."""
 
+load("./incremental_build_protocol_host.axl", "incremental_build_protocol_host")
 load("./watch_result.axl", "watch_result")
 load("./watch_supervisor.axl", "watch_supervisor")
 
@@ -44,7 +45,7 @@ def _spawner(spawn_results = None):
 
     return struct(calls = calls, children = children, spawn = spawn, stdins = stdins)
 
-def _candidate(connect_results, initialize_results = None, build_results = None, socket = "/tmp/fake.sock", build_started_error = None, connection_timeout_ms = None, connection_required = False, stdin = None, attach_error = None):
+def _candidate(connect_results, initialize_results = None, build_results = None, socket = "/tmp/fake.sock", build_started_error = None, connection_timeout_ms = None, connection_required = False, stdin = None, attach_error = None, fallback = None, name = "fake-protocol", on_build = None):
     connect_queue = list(connect_results)
     initialize_queue = list(initialize_results or [])
     build_queue = list(build_results or [])
@@ -76,6 +77,8 @@ def _candidate(connect_results, initialize_results = None, build_results = None,
 
     def build_finished(result):
         state["build_results"].append(result)
+        if on_build != None:
+            return on_build(result)
         return build_queue.pop(0) if build_queue else watch_result.outcome(watch_result.KEEP, status = "updated")
 
     def close(description: str = ""):
@@ -91,8 +94,9 @@ def _candidate(connect_results, initialize_results = None, build_results = None,
         connection_required = connection_required,
         connection_timeout_ms = connection_timeout_ms,
         environment = {"FAKE_WATCH_SOCKET_FILE": socket},
+        fallback = fallback,
         initialize = initialize,
-        name = "fake-protocol",
+        name = name,
         state = state,
         stdin = stdin,
         try_connect = try_connect,
@@ -163,6 +167,62 @@ def _test_required_negotiation_failure_fails_watch(ctx):
 
     _eq("required negotiation reported", "negotiation failed: bad negotiation" in failures[0], True)
     _eq("failed watch stops child", spawner.children[0].state["kill_count"], 1)
+
+def _test_required_candidate_with_fallback_switches_strategy(ctx):
+    for phase, required_kwargs, poll_at in [
+        ("connection", {"connect_results": [(False, None)], "connection_timeout_ms": 10000}, 10.0),
+        ("negotiation", {"connect_results": [(True, "bad negotiation")]}, None),
+        ("initialization", {"connect_results": [(True, None)], "initialize_results": ["initial sync failed"]}, None),
+    ]:
+        now = [0.0]
+        failures = []
+        replacements = []
+
+        def fallback():
+            replacement = _candidate([(True, None)], socket = "/tmp/ibazel", stdin = "piped", name = "ibazel")
+            replacements.append(replacement)
+            return replacement
+
+        required = _candidate(connection_required = True, fallback = fallback, **required_kwargs)
+        supervisor, spawner, factory_calls = _supervisor(
+            ctx,
+            [[required]],
+            clock = lambda: now[0],
+            on_fatal = lambda message: failures.append(message),
+        )
+        supervisor.restart()
+        if poll_at != None:
+            now[0] = poll_at
+            supervisor.poll()
+
+        _eq(phase + " failure does not end the watch", failures, [])
+        _eq(phase + " failure stops the protocol child", spawner.children[0].state["kill_count"], 1)
+        _eq(phase + " failure respawns with the fallback", spawner.calls, [required.environment, replacements[0].environment])
+        _eq(phase + " fallback gets piped stdin", spawner.stdins, [None, "piped"])
+        _eq(phase + " fallback attached", replacements[0].state["attached_children"], [spawner.children[1]])
+        _eq(phase + " failed candidate closed", required.state["close_count"], 1)
+
+        # The fallback lasts for the rest of the watch.
+        supervisor.restart()
+        _eq(phase + " later restarts keep the fallback", spawner.calls[-1], replacements[1].environment)
+        _eq(phase + " candidate factory not consulted again", len(factory_calls), 1)
+
+def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
+    cycles = []
+    candidate = _candidate(
+        [(True, None)],
+        connection_required = True,
+        on_build = lambda result: incremental_build_protocol_host.build_finished("runfiles", result, lambda changes: cycles.append(changes)),
+    )
+    supervisor, spawner, _ = _supervisor(ctx, [[candidate]])
+    supervisor.restart()
+    resync = {"_main/app.js": {"is_source": True}}
+
+    _eq("failed build keeps child", supervisor.build_finished(watch_result.result(False)), None)
+    _eq("success after failure resyncs", supervisor.build_finished(watch_result.result(True, changes_unknown = True, runfiles = resync, sources = {})), "updated")
+    _eq("rescan or missing log resyncs", supervisor.build_finished(watch_result.result(True, runfiles = resync, sources = {})), "updated")
+    _eq("resync cycles sent", cycles, [resync, resync])
+    _eq("child never restarted", (len(spawner.calls), spawner.children[0].state["kill_count"]), (1, 0))
 
 def _test_build_lifecycle_is_delegated(ctx):
     candidate = _candidate([(True, None)])
@@ -428,6 +488,8 @@ _UNIT_TESTS = [
     _test_late_connection_remains_available,
     _test_required_connection_timeout_fails_watch,
     _test_required_negotiation_failure_fails_watch,
+    _test_required_candidate_with_fallback_switches_strategy,
+    _test_protocol_resyncs_unknown_deltas_without_restart,
     _test_build_lifecycle_is_delegated,
     _test_candidate_stdin_and_child_are_attached,
     _test_attachment_failure_falls_back_to_restart_mode,

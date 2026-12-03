@@ -175,6 +175,16 @@ def _runfile_changes(previous, current, source_paths: list[str], removed_paths: 
         return None
     return _runfile_delta(current, changed, removed_paths, root)
 
+def _runfile_resync(previous, current, removed_paths: list[str], root: str) -> dict | None:
+    """Every current runfile, plus a deletion for each one the previous
+    manifest had and the current one lacks: a superset of the changes, for
+    when a precise delta is unknown. None without both manifests."""
+    if previous == None or current == None:
+        return None
+    logical_paths = {logical: True for logical in previous.entries.keys()}
+    logical_paths.update({logical: True for logical in current.entries.keys()})
+    return _runfile_delta(current, sorted(logical_paths.keys()), removed_paths, root)
+
 def _read_manifest(ctx: TaskContext, path: str | None, root: str):
     if path == None or not ctx.std.fs.exists(path):
         return None
@@ -246,6 +256,16 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
             origins[key] = True
     return _paths_changed(output_paths, origins)
 
+def _output_stamps(ctx: TaskContext, r) -> dict:
+    """Size and modification time of each of the runnable's default outputs,
+    None for a missing one. Bazel leaves an output it did not rebuild
+    untouched, so a changed stamp means the output was rewritten."""
+    stamps = {}
+    for path in (list(r.default_outputs) if r != None else []):
+        err, metadata = catch(ctx.std.fs.metadata, path)
+        stamps[path] = (metadata.size, metadata.modified) if err == None else None
+    return stamps
+
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
     writes args and environment with ctx.actions.write). `r` is the target's
@@ -274,6 +294,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "entrypoint_before_build": None,
         "runnable": None,
         "manifest": None,
+        "output_stamps": {},
         "restart_pending": False,
     }
 
@@ -291,6 +312,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     def capture_baseline(r):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
+        state["output_stamps"] = _output_stamps(ctx, r)
         state["restart_pending"] = False
 
     def current_runfiles():
@@ -300,7 +322,13 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         state["restart_pending"] = True
 
     def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False) -> struct:
-        """Return changes relevant to each watch-update strategy."""
+        """Return changes relevant to each watch-update strategy.
+
+        When a precise runfiles delta is unknown (a failed build since the
+        last successful one, a watcher rescan, or no execution log), the
+        delta lists every current runfile instead, and the default outputs
+        are compared by stamp, since the execution log cannot show what a
+        failed build or a missing log rewrote."""
         state["runnable"] = r
         after = _entrypoint_state(r)
         previous_manifest = state["manifest"]
@@ -317,12 +345,19 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
                 root,
                 rescan = rescan,
             )
-        default_outputs_changed = _outputs_changed(
-            execution_outputs,
-            list(r.default_outputs) if r != None else [],
-            root,
-        )
+        if changed_runfiles == None:
+            changed_runfiles = _runfile_resync(previous_manifest, next_manifest, removed_paths, root)
+        stamps = _output_stamps(ctx, r)
+        if changes_unknown or execution_outputs == None:
+            default_outputs_changed = stamps != state["output_stamps"]
+        else:
+            default_outputs_changed = _outputs_changed(
+                execution_outputs,
+                list(r.default_outputs) if r != None else [],
+                root,
+            )
         state["manifest"] = next_manifest
+        state["output_stamps"] = stamps
         state["restart_pending"] = False
         return struct(
             changes_unknown = changes_unknown,
@@ -347,6 +382,7 @@ changedetector = namespace(
     outputs_changed = _outputs_changed,
     parse_manifest = _parse_manifest,
     runfile_changes = _runfile_changes,
+    runfile_resync = _runfile_resync,
     runfiles = _runfiles,
     take_execution_outputs = _take_execution_outputs,
 )

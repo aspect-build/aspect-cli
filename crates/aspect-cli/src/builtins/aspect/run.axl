@@ -138,28 +138,37 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     ibp_supported = incremental_build_protocol_host.is_supported(ctx.std)
     required_ibp_timeout_ms = [None]
-    warned_unsupported_ibp = [False]
+    warned_unavailable_ibp = [False]
 
     # The target as the last successful build left it; None after a failed one.
     current = [None]
 
     def protocol_candidates():
         tags = current[0].tags if current[0] != None else []
-        if ibazel_strategy.enabled(tags):
+        mode = incremental_build_protocol_host.mode(tags, ibp_supported, ibazel_strategy.enabled(tags))
+        if mode == incremental_build_protocol_host.MODE_IBAZEL:
             return [ibazel_strategy.new()]
         expected_ibp = incremental_build_protocol_host.is_expected(tags)
-        if expected_ibp and ibp_supported and required_ibp_timeout_ms[0] == None:
+        required = mode in [incremental_build_protocol_host.MODE_REQUIRED, incremental_build_protocol_host.MODE_REQUIRED_OR_IBAZEL]
+        if required and required_ibp_timeout_ms[0] == None:
             required_ibp_timeout_ms[0] = incremental_build_protocol_host.connection_timeout_ms(ctx.std)
+        fallback = ibazel_strategy.new if mode == incremental_build_protocol_host.MODE_REQUIRED_OR_IBAZEL else None
         candidate = incremental_build_protocol_host.new(
             ctx,
             detector.current_runfiles,
             sources,
-            connection_timeout_ms = required_ibp_timeout_ms[0] if expected_ibp else None,
+            connection_timeout_ms = required_ibp_timeout_ms[0] if required else None,
+            fallback = fallback,
         )
+        if candidate == None and fallback != None:
+            if not warned_unavailable_ibp[0]:
+                warned_unavailable_ibp[0] = True
+                warn(ctx.std, "the incremental build protocol host is unavailable; using ibazel notifications")
+            return [fallback()]
         if candidate == None and expected_ibp:
             if not ibp_supported:
-                if not warned_unsupported_ibp[0]:
-                    warned_unsupported_ibp[0] = True
+                if not warned_unavailable_ibp[0]:
+                    warned_unavailable_ibp[0] = True
                     warn(ctx.std, "target is tagged `%s`, but the incremental build protocol is unavailable on Windows; using process restarts" % incremental_build_protocol_host.SUPPORT_TAG)
             else:
                 fail("target is tagged `%s`, but the incremental build protocol host is unavailable" % incremental_build_protocol_host.SUPPORT_TAG)
@@ -469,7 +478,7 @@ run = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and rebuilding the target after each settled batch of changes. Targets that connect to the incremental build protocol (IBP) receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Targets tagged `ibazel_notify_changes` and not tagged for IBP receive ibazel notifications instead. Windows does not support IBP and falls back to process restarts. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A failed rebuild leaves the current process running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
+            description = "Stay running after the first build, watching the workspace and rebuilding the target after each settled batch of changes. Targets that connect to the incremental build protocol (IBP) receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Targets tagged `ibazel_notify_changes` receive ibazel notifications instead, unless they are also tagged for IBP on a platform that supports it; then ibazel notifications are the fallback when the IBP connection fails. Windows does not support IBP and falls back to process restarts. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A failed rebuild leaves the current process running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
         ),
     } | bazel_flags.args("the build") | bazel_announce.args("the build") | bes_args(),
     implementation = _run_impl,

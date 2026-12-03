@@ -1,16 +1,12 @@
 """ibazel-compatible build notifications for watched targets."""
 
-load("./incremental_build_protocol_host.axl", "incremental_build_protocol_host")
 load("./watch_result.axl", "watch_result")
 
 _NOTIFY_ENVIRONMENT = "IBAZEL_NOTIFY_CHANGES"
 _BUILD_STARTED = "IBAZEL_BUILD_STARTED\n"
 
 def _enabled(tags: list[str]) -> bool:
-    """Whether a target with `tags` gets ibazel notifications: it is tagged
-    `ibazel_notify_changes` and not also tagged for the incremental build
-    protocol, which is preferred where a target supports both."""
-    return "ibazel_notify_changes" in tags and not incremental_build_protocol_host.is_expected(tags)
+    return "ibazel_notify_changes" in tags
 
 def _write(stream, message: str) -> error | None:
     remaining = message
