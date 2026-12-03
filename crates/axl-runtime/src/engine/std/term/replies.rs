@@ -347,6 +347,9 @@ mod tests {
     /// what release puts back and not read as a key.
     #[test]
     fn a_late_wheel_answer_settles_what_release_puts_back() {
+        let _one = super::super::tests::SCREEN_TESTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         WHEEL.store(WHEEL_ASKED, Ordering::SeqCst);
         assert_eq!(late_wheel_answer(b"\x1b[?1007;1$yq"), Some(11));
         assert_eq!(wheel_restore(), b"\x1b[?1007h");
