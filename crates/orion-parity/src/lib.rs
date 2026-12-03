@@ -26,6 +26,8 @@
 //! - `repos.json`: the tier-2 repository manifest ([`repos`]), when present.
 //! - `tier2/` and `baselines/`: the tier-2 kinds table, invocations, case recipes,
 //!   scoreboard and baseline patches ([`tier2`]).
+//! - `tier3/`: the input patches of recorded fuzz findings, whose recipes are
+//!   tier-2 cases of the mutation `fuzz` ([`tier3`]).
 //! - `scoreboard.json`: pass or fail per case ([`scoreboard`]).
 //! - `schema/`: JSON schemas of `corpus.json` and `repos.json`.
 //!
@@ -121,4 +123,5 @@ pub mod runner;
 pub mod scoreboard;
 pub mod settle;
 pub mod tier2;
+pub mod tier3;
 pub mod watch;

@@ -36,6 +36,13 @@
 //!   restores the checked-in BUILD files, or the path under `orion/parity` of the
 //!   baseline patch from them to its output; absent until the case is settled.
 //!   `exit_code` is the reference's, when not 0.
+//! - A tier-3 case ([`crate::tier3`]) has the mutation `fuzz`, and its `path` is
+//!   the case's name: its input is the patch [`fuzz_input_path`] names, applied
+//!   to the checkout. It also records `signature`, the triage signature of the
+//!   finding it was minimised from; `origin`, the `orion-parity fuzz` command that
+//!   replays that finding; optionally `accepted`, why the reference's output is
+//!   a deliberate difference, which makes `tier2 run` skip the case; and
+//!   optionally `note`, what is known about an open finding.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -93,6 +100,14 @@ pub struct CaseRecipe {
     pub expected: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exit_code: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn is_zero(n: &i32) -> bool {
@@ -157,4 +172,9 @@ pub fn case_id(repo: &str, mutation: Mutation, path: Option<&str>) -> String {
 /// Where a case's baseline patch lives, relative to `orion/parity`.
 pub fn baseline_path(case_id: &str) -> String {
     format!("baselines/{case_id}.patch")
+}
+
+/// Where a tier-3 case's input patch lives, relative to `orion/parity`.
+pub fn fuzz_input_path(repo: &str, name: &str) -> String {
+    format!("tier3/{repo}/{name}.patch")
 }

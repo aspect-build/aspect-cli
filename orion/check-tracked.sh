@@ -6,8 +6,8 @@
 #   which a clean checkout lacks;
 # - a committed file that an ignore rule matches, so a sibling added next to it
 #   would be left out of the commit;
-# - a baseline patch that orion/parity/tier2/cases.json names but git does not
-#   track.
+# - a baseline patch or a tier-3 input patch that orion/parity/tier2/cases.json
+#   names but git does not track.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,4 +33,10 @@ report "baselines tier2/cases.json names that git does not track" \
         <(jq -r '.repos[].cases[].expected // empty | select(. != "checked-in") | "orion/parity/" + .' \
             orion/parity/tier2/cases.json | LC_ALL=C sort -u) \
         <(git ls-files -- orion/parity/baselines | LC_ALL=C sort))"
+report "tier-3 inputs tier2/cases.json names that git does not track" \
+    "$(comm -23 \
+        <(jq -r '.repos[] | .id as $r | .cases[] | select(.mutation == "fuzz")
+                | "orion/parity/tier3/\($r)/\(.path).patch"' \
+            orion/parity/tier2/cases.json | LC_ALL=C sort -u) \
+        <(git ls-files -- orion/parity/tier3 | LC_ALL=C sort))"
 exit "$status"

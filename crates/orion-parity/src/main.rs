@@ -6,6 +6,7 @@
 //! cargo run -p orion-parity -- groups [--by suite,shape,kind,attr] [--limit N] [--json]
 //! cargo run -p orion-parity -- settle --case C [--expect-exit-code N]
 //! cargo run -p orion-parity -- tier2 fetch|cases|settle|run|ratchet|watch [--repo ID] [--size tiny,small]
+//! cargo run -p orion-parity -- fuzz [--repo ID] [--size tiny,small] [--seed S] [--budget N | --time T] [--step N] [--record]
 //! cargo run -p orion-parity -- watch [--suite S]... [--case C]...
 //! ```
 //!
@@ -16,6 +17,10 @@
 //!
 //! `watch` holds watch mode to fresh runs on the tier-1 cases whose oracle is
 //! the tree (see `orion_parity::watch`), and exits 1 when a cycle differs.
+//!
+//! `fuzz` runs a tier-3 differential fuzzing session against the pinned
+//! reference (see `orion_parity::tier3`), and exits 1 when it finds a
+//! difference no recorded tier-3 case has.
 //!
 //! `run` writes the results file that `ratchet` and `groups` read. Its exit code is
 //! 0 whether cases pass or fail; it fails (2) when a case could not be run (an
@@ -40,6 +45,7 @@ use orion_parity::repos::Repos;
 use orion_parity::runner::{self, Results, Status};
 use orion_parity::scoreboard::{self, Scoreboard};
 use orion_parity::tier2;
+use orion_parity::tier3;
 
 #[derive(Parser)]
 #[command(name = "orion-parity", about = "Orion parity harness")]
@@ -105,6 +111,10 @@ enum Command {
         #[command(subcommand)]
         command: tier2::cli::Command,
     },
+    /// Tier 3: a seeded differential fuzzing session on tier-2 repositories,
+    /// against the pinned reference. Exits 1 when it finds a difference no
+    /// recorded tier-3 case has.
+    Fuzz(tier3::FuzzArgs),
 }
 
 #[derive(clap::Args)]
@@ -199,6 +209,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             .unwrap_or_else(|| tier2::cli::default_results(&target_dir()));
         return tier2::cli::dispatch(&cli.parity_dir, &results, command);
     }
+    if let Command::Fuzz(args) = cli.command {
+        return tier3::dispatch(&cli.parity_dir, &target_dir(), args);
+    }
     let results_path = cli
         .results
         .unwrap_or_else(|| target_dir().join("results.json"));
@@ -248,7 +261,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Tier2 { .. } => unreachable!("handled above"),
+        Command::Tier2 { .. } | Command::Fuzz(_) => unreachable!("handled above"),
     }
 }
 

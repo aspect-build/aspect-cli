@@ -53,6 +53,9 @@ pub enum Mutation {
     RemoveRules,
     /// Deletes one file that [`removable`] allows.
     RemoveBuildFile,
+    /// A tier-3 case: the recorded input patch of a minimised fuzz finding
+    /// ([`crate::tier3`]), which may change any file.
+    Fuzz,
 }
 
 impl Mutation {
@@ -63,6 +66,7 @@ impl Mutation {
             Mutation::BlankAttributes => "blank-attributes",
             Mutation::RemoveRules => "remove-rules",
             Mutation::RemoveBuildFile => "remove-build-file",
+            Mutation::Fuzz => "fuzz",
         }
     }
 

@@ -16,6 +16,8 @@
 //! 4. Record a no-op case, a regenerate-repo case and the samples, each with the
 //!    digest of its mutated files. A case whose id and digest are unchanged keeps
 //!    its settled expectation.
+//! 5. Keep the repository's tier-3 cases ([`crate::tier3`]) as they are; they
+//!    lose their settled expectation when the invocation changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -204,7 +206,22 @@ fn build(
             input,
             expected: kept.and_then(|c| c.expected.clone()),
             exit_code: kept.map_or(0, |c| c.exit_code),
+            signature: None,
+            origin: None,
+            accepted: None,
+            note: None,
         });
+    }
+    if let Some(p) = previous {
+        let same = p.commit == rc.commit && p.arguments == rc.arguments && p.env == rc.env;
+        for c in p.cases.iter().filter(|c| c.mutation == Mutation::Fuzz) {
+            let mut c = c.clone();
+            if !same {
+                c.expected = None;
+                c.exit_code = 0;
+            }
+            rc.cases.push(c);
+        }
     }
     Ok(rc)
 }
@@ -279,7 +296,8 @@ pub fn sample(
     items
 }
 
-fn splitmix(state: &mut u64) -> u64 {
+/// SplitMix64: advances `state` and returns the next output.
+pub fn splitmix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

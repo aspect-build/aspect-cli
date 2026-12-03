@@ -188,6 +188,17 @@ class Tier2Test(unittest.TestCase):
         self.assertEqual(meta["r/blank-attributes/a/BUILD"], {
             "tier": 2, "holdout": True, "recipe": "r at cccccccccccc: blank-attributes of a/BUILD"})
         self.assertEqual(looplib.tier2_meta(None, None), {})
+        meta = looplib.tier2_meta(
+            {"repos": [{"id": "r", "commit": "c" * 40, "cases": [
+                {"id": "r/fuzz/s1-2", "mutation": "fuzz", "path": "s1-2"}]}]},
+            {"repos": [{"id": "r"}]},
+        )
+        self.assertEqual(meta["r/fuzz/s1-2"], {
+            "tier": 3, "holdout": False,
+            "recipe": "r at cccccccccccc: fuzz input orion/parity/tier3/r/s1-2.patch"})
+        areas = [{"name": "go", "match": [{"tier": 2, "languages_any": ["go"]}]}]
+        self.assertEqual(looplib.area_of(areas, {"source": "parity", "suite": "r", "languages": ["go"], "tier": 3}),
+                         (1, "go"))
 
     def test_document_carries_tier_two_cases_after_tier_one(self):
         doc = tier2_doc()

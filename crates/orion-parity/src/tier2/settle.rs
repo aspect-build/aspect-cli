@@ -111,7 +111,7 @@ pub fn command(
 
     let results = super::parallel(&work, jobs, |&(r, c)| {
         let (rc, tree) = &trees[r];
-        settle_one(engine.as_ref(), rc, tree, c).with_context(|| rc.cases[c].id.clone())
+        settle_one(engine.as_ref(), parity_dir, rc, tree, c).with_context(|| rc.cases[c].id.clone())
     });
 
     let mut reports: BTreeMap<String, RepoReport> = BTreeMap::new();
@@ -203,12 +203,18 @@ pub fn command(
     })
 }
 
-fn settle_one(engine: &dyn Engine, rc: &RepoCases, tree: &RepoTree, c: usize) -> Result<Settled> {
+fn settle_one(
+    engine: &dyn Engine,
+    parity_dir: &Path,
+    rc: &RepoCases,
+    tree: &RepoTree,
+    c: usize,
+) -> Result<Settled> {
     let cr = &rc.cases[c];
     if let Some(reason) = case::skip_reason(engine, rc) {
         bail!("the reference cannot run this repository: {reason}");
     }
-    let changes = tree.mutate(cr.mutation, cr.path.as_deref())?;
+    let changes = tree.recipe_changes(parity_dir, &rc.id, cr)?;
     if case::digest(&changes) != cr.input {
         bail!("the recipe no longer produces its recorded input; re-run `tier2 cases`");
     }

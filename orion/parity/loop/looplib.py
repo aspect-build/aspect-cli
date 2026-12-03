@@ -131,8 +131,15 @@ def load_order(path=None):
     return load_json(path or os.path.join(HERE, "order.json"))["areas"]
 
 
+def _repository_tier(tier):
+    """The tier an `order.json` rule names for a case of `tier`: tier-3 cases
+    are recorded fuzz findings on the tier-2 repositories, and share their
+    rules."""
+    return min(tier, 2)
+
+
 def _rule_matches(rule, case):
-    if rule.get("tier", 1) != case.get("tier", 1):
+    if rule.get("tier", 1) != _repository_tier(case.get("tier", 1)):
         return False
     if "source" in rule and rule["source"] != case["source"]:
         return False
@@ -149,16 +156,17 @@ def _rule_matches(rule, case):
 def area_of(areas, case):
     """The (rank, name) of the area `case` belongs to; `case` has `source`,
     `suite`, `languages` and optionally `tier` (default 1), and a rule matches
-    only cases of its own `tier` (default 1). A tier-1 case belongs to the first
-    area with a matching rule; a tier-2 case, which mixes languages, to the last,
-    since it can pass only once every one of its languages is at parity. Ranks
-    start at 1; an unmatched case ranks after every area as `unordered`."""
+    only cases of its own `tier` (default 1; a tier-2 rule also matches tier-3
+    cases). A tier-1 case belongs to the first area with a matching rule; a
+    tier-2 or tier-3 case, which mixes languages, to the last, since it can pass
+    only once every one of its languages is at parity. Ranks start at 1; an
+    unmatched case ranks after every area as `unordered`."""
     found = [
         (i + 1, area["name"]) for i, area in enumerate(areas) if any(_rule_matches(r, case) for r in area["match"])
     ]
     if not found:
         return len(areas) + 1, "unordered"
-    return found[-1] if case.get("tier", 1) == 2 else found[0]
+    return found[-1] if case.get("tier", 1) >= 2 else found[0]
 
 
 def sort_key(group):
@@ -234,16 +242,22 @@ def tier2_selected(repos, selection):
 
 
 def tier2_meta(manifest, repos):
-    """Tier and holdout of every tier-2 case, by id, from `tier2/cases.json`
-    and `repos.json`, with the recipe a brief shows instead of a fixture."""
+    """Tier and holdout of every case in `tier2/cases.json`, by id, with
+    `repos.json`, and the recipe a brief shows instead of a fixture. A case of
+    the mutation `fuzz` is a recorded tier-3 finding, whose recipe names its
+    input patch."""
     held = {r["id"] for r in (repos or {}).get("repos", []) if r.get("holdout")}
     out = {}
     for rc in (manifest or {}).get("repos", []):
         for c in rc["cases"]:
             recipe = "%s at %s: %s" % (rc["id"], rc["commit"][:12], c["mutation"])
-            if c.get("path"):
+            tier = 2
+            if c["mutation"] == "fuzz":
+                tier = 3
+                recipe += " input orion/parity/tier3/%s/%s.patch" % (rc["id"], c["path"])
+            elif c.get("path"):
                 recipe += " of %s" % c["path"]
-            out[c["id"]] = {"tier": 2, "holdout": rc["id"] in held, "recipe": recipe}
+            out[c["id"]] = {"tier": tier, "holdout": rc["id"] in held, "recipe": recipe}
     return out
 
 

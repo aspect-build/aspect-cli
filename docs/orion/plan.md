@@ -1381,11 +1381,63 @@ load). At the pinned commits every repository passes with the default profile:
 
 **Tier 3: differential fuzzing.**
 
-- Seeded mutations of tier-2 repos: add or remove imports, files, directories,
-  directives, `# keep` and hand edits.
-- Expected output is settled the same way, by one reference run when the case is
-  created, then recorded.
-- A mismatch is minimised into a new tier-1 case.
+Tier 2 replays a fixed set of mutations; tier 3 generates new ones on the fly.
+`orion-parity fuzz` (`crates/orion-parity/src/tier3/`) runs a seeded session on the
+selected tier-2 repositories. Each step mutates one repository at random, runs the
+pinned reference and Orion on two copies of the same mutated tree, with the
+repository's own invocation and inputs as tier 2 settles a case, and compares the
+BUILD files byte for byte and the exit codes. A difference is a finding.
+
+- **Reproducible.** A step's random numbers depend only on the session seed, the
+  step number and the repository id, so `orion-parity fuzz --seed S --repo R --step N`
+  replays step N of any session with seed S that picked R for it. Every finding
+  prints that command. A session is bounded by `--budget N` steps or `--time T`.
+- **Mutations.** One to four ops per step (`--ops`), weighted toward what the
+  extensions read, each drawn among those that apply to the repository's enabled
+  languages and to the tree as the earlier ops left it:
+
+  | Op | What it does |
+  | --- | --- |
+  | add, remove, rename a source file | Go, proto, Python, JS/TS, C/C++ and `.bzl` files, with imports drawn from the repository's own, the standard library, its own packages and names that resolve nowhere; renames often to a test or platform name, or into another directory |
+  | edit imports | adds or removes one import line of an existing file |
+  | add a package, split one | a new directory of sources, nested or not, with or without an empty BUILD file; an empty BUILD file in a directory of sources |
+  | remove a BUILD file | any but the root's, directives and all |
+  | add or remove a directive | the core's and the enabled languages' directives, with plausible and invalid values; `# aspect:` only where aspect-gazelle is the reference |
+  | tier 2's edits | blank generated attributes, remove generated rules |
+  | hand edits | `# keep` on a rule, attribute or list entry; a hand-written `filegroup`, rule of a generated kind, `genrule` with a source-like output or macro call; an extra or removed list entry |
+  | ignore files | a `.bazelignore` or `.gitignore` entry |
+  | garbage | a source or BUILD file that does not parse |
+
+  New names are sometimes edge cases: non-ASCII, spaces and punctuation, names
+  generators treat specially (`testdata`, `vendor`, `internal`, `node_modules`,
+  `__tests__`), hidden and underscore names, never clashing on a case-insensitive
+  file system.
+- **Triage.** Steps are grouped by signature: the reference, then each mismatch's
+  shape, rule kind and attribute, without paths. The first step of each signature
+  (`--per-signature`) is run again to confirm it, then minimised.
+- **Minimisation.** Greedy delta reduction, held to the step's primary mismatch: drop
+  whole ops, then revert whole files, then drop single line insertions and deletions
+  of each written file's edit script against the checkout, within `--trials` runs of
+  both engines. A minimised finding's key is the signature of its minimised input and
+  the labels of the ops it kept, so two causes of one difference stay apart.
+- **Recording.** With `--record`, each minimised finding whose key no recorded case
+  has becomes a tier-2 case of the mutation `fuzz`, `<repo>/fuzz/s<seed>-<step>`, in
+  `orion/parity/tier2/cases.json`: its input is a patch against the pinned checkout,
+  `orion/parity/tier3/<repo>/s<seed>-<step>.patch`, and `tier2 settle` records the
+  reference's output on it like any tier-2 case's. It then runs in `tier2 run`, and so
+  in the PR job, with no reference run, under the tier-2 scoreboard and ratchet.
+  Its `signature` is the finding's key, so later sessions count it as known, and
+  `origin` is its replay command.
+- **Accepted differences.** A recorded case whose difference is deliberate (Orion is
+  right and the reference is buggy, or this plan documents the difference) carries
+  `accepted` with the reason; `tier2 run` skips it, as tier 1 leaves out a retired
+  case. An open finding stays a failing case, optionally with a `note`.
+- **Nightly.** `orion/fuzz.sh` runs a time-boxed session (`ORION_FUZZ_TIME`, 30
+  minutes by default) on the repositories that are not held out, seeded with the
+  UTC date so each night explores new steps, last in `orion/nightly.sh`. It exits 1
+  when it minimises a finding no recorded case has, which fails the nightly; the
+  findings are kept as an artifact. Fuzzing never runs in the PR job, which needs no
+  reference binary.
 
 ### Reference toolchain
 
@@ -1514,7 +1566,9 @@ Workflows runners, skip the `orion` head branch:
   - all of tier 1;
   - the extension test suites.
 - **Nightly**, on GitHub Actions:
-  - tiers 2 and 3, including the large repos;
+  - tier 2, including the large repos, with the recorded tier-3 cases;
+  - a time-boxed tier-3 fuzzing session against the pinned reference, which the
+    nightly builds once per pin (see Tier 3);
   - the full formatter sets, so the minimised committed sets can't drift unnoticed;
   - the held-out cases;
   - the performance comparison.

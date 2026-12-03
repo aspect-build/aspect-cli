@@ -5,7 +5,9 @@
 //!
 //! A baseline is always made by [`diff`] against the pinned commit's files and
 //! applied by [`apply`] to the same files, so [`apply`] is strict: every context
-//! and removed line must match where the hunk says it is.
+//! and removed line must match where the hunk says it is. A tier-3 case's input
+//! is a patch of the same format, whose files [`touched`] lists; the fuzzer's
+//! minimiser works on the line edit script [`script`] computes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +47,7 @@ pub fn diff(from: &Files, to: &Files) -> Vec<u8> {
 }
 
 /// Splits into lines, each keeping its `\n` (the last may lack one).
-fn lines(text: &[u8]) -> Vec<&[u8]> {
+pub fn lines(text: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, &c) in text.iter().enumerate() {
@@ -60,17 +62,21 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+/// One step of an edit script from one list of lines to another.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Op {
+pub enum Op {
+    /// The next line of both.
     Keep,
+    /// The next line of the first is deleted.
     Del,
+    /// The next line of the second is inserted.
     Add,
 }
 
 /// The edit script from `a` to `b`: common prefix and suffix, then a longest
 /// common subsequence of the middle (or a full replacement when the middle is
 /// too large for the quadratic table).
-fn script(a: &[&[u8]], b: &[&[u8]]) -> Vec<Op> {
+pub fn script(a: &[&[u8]], b: &[&[u8]]) -> Vec<Op> {
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let suffix = a[prefix..]
         .iter()
@@ -279,6 +285,44 @@ pub fn apply(files: &mut Files, patch: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The paths `patch` (from [`diff`]) adds, changes or deletes, in its order.
+pub fn touched(patch: &[u8]) -> Result<Vec<String>> {
+    let pl = lines(patch);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < pl.len() {
+        let old = header(pl[k], b"--- ").with_context(|| format!("patch line {}", k + 1))?;
+        let new = header(pl.get(k + 1).copied().unwrap_or(b""), b"+++ ")
+            .with_context(|| format!("patch line {}", k + 2))?;
+        k += 2;
+        match (old, new) {
+            (Some(p), _) => out.push(p.strip_prefix("a/").unwrap_or(&p).to_string()),
+            (None, Some(p)) => out.push(p.strip_prefix("b/").unwrap_or(&p).to_string()),
+            (None, None) => bail!("patch line {}: both sides are /dev/null", k - 1),
+        }
+        while k < pl.len() && pl[k].starts_with(b"@@ ") {
+            let (_, old_n, new_n) =
+                hunk_header(pl[k]).with_context(|| format!("patch line {}", k + 1))?;
+            k += 1;
+            let (mut o, mut n) = (old_n, new_n);
+            while o + n > 0 {
+                let sign = pl.get(k).and_then(|l| l.first()).copied();
+                match sign {
+                    Some(b' ') => (o, n) = (o.saturating_sub(1), n.saturating_sub(1)),
+                    Some(b'-') => o = o.saturating_sub(1),
+                    Some(b'+') => n = n.saturating_sub(1),
+                    _ => bail!("patch line {}: bad hunk line", k + 1),
+                }
+                k += 1;
+                if pl.get(k).copied() == Some(NO_NEWLINE) {
+                    k += 1;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn header(line: &[u8], prefix: &[u8]) -> Result<Option<String>> {
     let Some(rest) = line.strip_prefix(prefix) else {
         bail!(
@@ -353,6 +397,15 @@ mod tests {
         roundtrip(&files(&[("f", "a\nb")]), &files(&[("f", "a\nb\n")]));
         roundtrip(&files(&[("f", "")]), &files(&[("f", "x\n")]));
         roundtrip(&files(&[("f", "x\n")]), &files(&[("f", "")]));
+    }
+
+    #[test]
+    fn lists_the_paths_a_patch_touches() {
+        let from = files(&[("a", "1\n2\n"), ("gone", "x\n"), ("same", "s\n")]);
+        let to = files(&[("a", "1\n--- a/x\n2"), ("new", ""), ("same", "s\n")]);
+        let p = roundtrip(&from, &to);
+        assert_eq!(touched(p.as_bytes()).unwrap(), ["a", "gone", "new"]);
+        assert!(touched(b"").unwrap().is_empty());
     }
 
     #[test]

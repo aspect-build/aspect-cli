@@ -43,7 +43,7 @@ pub struct SelectionArgs {
 }
 
 impl SelectionArgs {
-    fn selection(&self) -> Selection {
+    pub fn selection(&self) -> Selection {
         Selection {
             repos: self.repos.clone(),
             sizes: self.sizes.clone(),
@@ -51,7 +51,7 @@ impl SelectionArgs {
         }
     }
 
-    fn jobs(&self) -> usize {
+    pub fn jobs(&self) -> usize {
         self.jobs
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
     }

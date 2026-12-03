@@ -11,7 +11,7 @@ use super::fetch;
 use super::inputs;
 use super::invocation::REPO_CONFIG_ARG;
 use super::kinds::KindInfo;
-use super::manifest::{CHECKED_IN, RepoCases};
+use super::manifest::{CHECKED_IN, CaseRecipe, RepoCases, fuzz_input_path};
 use super::mutate::{self, BuildFile, Context, Mutation, RuleRef};
 use super::patch::{self, Files};
 use super::tree;
@@ -126,9 +126,56 @@ impl RepoTree {
                 }
                 out.insert(p.to_string(), None);
             }
+            (Mutation::Fuzz, _) => bail!("a fuzz case's input is its recorded patch"),
             _ => bail!("bad recipe: {} with path {path:?}", mutation.as_str()),
         }
         Ok(out)
+    }
+
+    /// The files a recorded case changes: [`RepoTree::mutate`] for a tier-2
+    /// mutation, or for a tier-3 case its input patch
+    /// ([`super::manifest::fuzz_input_path`] under `parity_dir`) applied to the
+    /// checkout.
+    pub fn recipe_changes(
+        &self,
+        parity_dir: &Path,
+        repo: &str,
+        cr: &CaseRecipe,
+    ) -> Result<BTreeMap<String, Option<String>>> {
+        if cr.mutation != Mutation::Fuzz {
+            return self.mutate(cr.mutation, cr.path.as_deref());
+        }
+        let name = cr.path.as_deref().context("a fuzz case names its input")?;
+        let rel = fuzz_input_path(repo, name);
+        let path = parity_dir.join(&rel);
+        let p = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        self.apply_input(&p)
+            .with_context(|| format!("applying {rel}"))
+    }
+
+    /// The files an input patch changes, applied to the checkout: new content,
+    /// or `None` for a deletion.
+    pub fn apply_input(&self, input: &[u8]) -> Result<BTreeMap<String, Option<String>>> {
+        let touched = patch::touched(input)?;
+        let mut files = Files::new();
+        for path in &touched {
+            if let Ok(bytes) = fs::read(self.pristine.join(path)) {
+                files.insert(path.clone(), bytes);
+            }
+        }
+        patch::apply(&mut files, input)?;
+        touched
+            .into_iter()
+            .map(|path| {
+                let content = match files.remove(&path) {
+                    Some(b) => {
+                        Some(String::from_utf8(b).with_context(|| format!("{path} is not UTF-8"))?)
+                    }
+                    None => None,
+                };
+                Ok((path, content))
+            })
+            .collect()
     }
 }
 
@@ -158,7 +205,8 @@ pub fn digest(changes: &BTreeMap<String, Option<String>>) -> String {
 }
 
 /// A case's input tree in a temporary directory: `<tmp>/<root_name>/` with the
-/// mutation applied, and `<tmp>/inputs/` with the supplied generator inputs.
+/// mutation applied (a written file's missing directories created), and
+/// `<tmp>/inputs/` with the supplied generator inputs.
 pub struct Materialized {
     _tmp: tempfile::TempDir,
     pub root: PathBuf,
@@ -185,7 +233,8 @@ pub fn materialize_in(
     for (path, content) in changes {
         let p = root.join(path);
         match content {
-            Some(c) => fs::write(&p, c),
+            Some(c) => fs::create_dir_all(p.parent().expect("below the root"))
+                .and_then(|()| fs::write(&p, c)),
             None => fs::remove_file(&p),
         }
         .with_context(|| format!("mutating {path}"))?;

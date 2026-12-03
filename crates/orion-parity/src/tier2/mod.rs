@@ -28,6 +28,9 @@
 //! budget ([`mutate`]). Mutations only touch rules of kinds the reference generates
 //! for the repository's languages, never `# keep` rules or rules the reference
 //! does not generate (hand-written ones), and never directives or comments.
+//! A repository's recorded tier-3 cases ([`crate::tier3`]) live beside its
+//! tier-2 cases, settle and run the same way, and are told apart by their
+//! mutation, `fuzz`.
 //!
 //! # Settling
 //!
@@ -71,8 +74,9 @@ use anyhow::{Result, bail};
 
 use crate::repos::Repo;
 
-/// Every tier-2 case in `tier2/cases.json`, by id: its tier (2) and whether its
-/// repository is held out in `repos`. Empty when there is no manifest.
+/// Every case in `tier2/cases.json`, by id: its tier (2, or 3 for a recorded
+/// fuzz finding) and whether its repository is held out in `repos`. Empty when
+/// there is no manifest.
 pub fn case_meta(
     parity_dir: &Path,
     repos: &crate::repos::Repos,
@@ -86,7 +90,12 @@ pub fn case_meta(
     for rc in &manifest.repos {
         let holdout = repos.repos.iter().any(|r| r.id == rc.id && r.holdout);
         for c in &rc.cases {
-            out.insert(c.id.clone(), (2, holdout));
+            let tier = if c.mutation == mutate::Mutation::Fuzz {
+                3
+            } else {
+                2
+            };
+            out.insert(c.id.clone(), (tier, holdout));
         }
     }
     Ok(out)

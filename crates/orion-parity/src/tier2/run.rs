@@ -17,6 +17,10 @@
 //! The scoreboard is `tier2/scoreboard.json`, held by the same ratchet as tier 1.
 //! A case that cannot run (an unsettled case, a stale recipe, a missing
 //! checkout) is an `error` result.
+//!
+//! The repositories' tier-3 cases ([`crate::tier3`]) run here too, on their
+//! recorded input patches, and the summary counts them apart from the tier-2
+//! cases. One with an `accepted` difference is skipped, with the reason.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -30,6 +34,7 @@ use super::case::{self, RepoTree};
 use super::fetch;
 use super::kinds::KindsTable;
 use super::manifest::{CaseRecipe, Manifest, RepoCases};
+use super::mutate::Mutation;
 use super::{Selection, tier2_dir};
 use crate::engine::{self, Engine};
 use crate::repos::Repos;
@@ -143,12 +148,36 @@ pub fn command(
     }
     let all: usize = total.iter().sum();
     println!(
-        "{:.1}% of {all} tier-2 cases passing with engine {:?} in {:.1}s; results in {}",
+        "{:.1}% of {all} cases passing with engine {:?} in {:.1}s; results in {}",
         100.0 * total[0] as f64 / all.max(1) as f64,
         results.engine,
         start.elapsed().as_secs_f64(),
         results_path.display()
     );
+    let fuzz: BTreeSet<&str> = loaded
+        .iter()
+        .flat_map(|r| r.rc.cases.iter())
+        .filter(|c| c.mutation == Mutation::Fuzz)
+        .map(|c| c.id.as_str())
+        .collect();
+    let tier = |fuzz_only: bool| {
+        let mut n = [0usize; 4];
+        for c in &results.cases {
+            if fuzz.contains(c.id.as_str()) == fuzz_only {
+                n[columns.iter().position(|s| *s == c.status).expect("listed")] += 1;
+            }
+        }
+        n
+    };
+    for (name, n) in [("tier 2", tier(false)), ("tier 3", tier(true))] {
+        println!(
+            "{name}: {} of {} passing, {} failing, {} skipped",
+            n[0],
+            n.iter().sum::<usize>(),
+            n[1],
+            n[3]
+        );
+    }
     for c in results.cases.iter().filter(|c| c.status == Status::Error) {
         eprintln!("error: {}: {}", c.id, c.error.as_deref().unwrap_or(""));
     }
@@ -208,22 +237,34 @@ fn run_case(
         let Some(expected) = cr.expected.as_deref() else {
             bail!("not settled; run `tier2 settle`");
         };
-        let changes = tree.mutate(cr.mutation, cr.path.as_deref())?;
+        let changes = tree.recipe_changes(parity_dir, &rc.id, cr)?;
         if case::digest(&changes) != cr.input {
             bail!(
                 "the recipe no longer produces its recorded input; re-run `tier2 cases` and `tier2 settle`"
             );
         }
-        // Mutations never remove a directive, so the checkout's are the case's.
-        let directives: BTreeSet<&String> = tree.scan.iter().flat_map(|f| &f.directives).collect();
-        result.directives = directives.into_iter().cloned().collect();
-        if let Some(reason) = case::skip_reason(engine, rc) {
+        let skip = cr
+            .accepted
+            .as_ref()
+            .map(|why| format!("accepted difference: {why}"))
+            .or_else(|| case::skip_reason(engine, rc));
+        if let Some(reason) = skip {
             result.status = Status::Skip;
             result.error = Some(reason);
             return Ok(());
         }
         let want = case::expected(tree, parity_dir, expected)?;
         let m = case::materialize(tree, &changes)?;
+        // Tier-2 mutations never touch a directive, so the checkout's are the
+        // case's; a tier-3 input may add or remove them.
+        result.directives = if cr.mutation == Mutation::Fuzz {
+            let scan = super::mutate::scan(&m.root)?;
+            let names: BTreeSet<String> = scan.into_iter().flat_map(|f| f.directives).collect();
+            names.into_iter().collect()
+        } else {
+            let names: BTreeSet<&String> = tree.scan.iter().flat_map(|f| &f.directives).collect();
+            names.into_iter().cloned().collect()
+        };
         let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             case::run_engine(engine, rc, &m.root)
         })) {
