@@ -9,7 +9,12 @@ def config(ctx):
 ```
 
 The target starts in the git root (see `engine.target`), where ESLint
-looks for its configuration.
+looks for its configuration. Under rules_js the git root has no
+`node_modules`, so a configuration that imports packages (`@eslint/js`,
+plugins) has to be the copy in the target's runfiles, beside its packages:
+give it to the target in `data` and pass it with `--config` in `fixed_args`,
+as docs/lint-format-engine.md shows. `files` and `ignores` patterns still
+match from the git root.
 
 ESLint runs with `--format=json`. Its configuration files are inputs, and so
 are `package.json` files, which can carry configuration and decide module

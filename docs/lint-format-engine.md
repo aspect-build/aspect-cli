@@ -2,8 +2,8 @@
 
 `aspect lint` and `aspect format` can run linters and formatters directly, as
 standalone binaries or as Bazel targets built for running, instead of through
-rules_lint's Bazel aspects and `format_multirun` targets. Results are cached per file, so an unchanged file
-is never linted or formatted twice.
+rules_lint's Bazel aspects and `format_multirun` targets. Results are cached
+per file, so an unchanged file is never linted or formatted twice.
 
 The Bazel paths stay: `aspect lint --aspect=...` and
 `aspect format --formatter-target=...` keep working, alone or next to native
@@ -71,6 +71,39 @@ fresh set of results. Hashing its runfiles costs about a quarter of a second
 per 5,000 files. Configuration the tool reads from the repository rather
 than from its runfiles (`eslint.config.mjs`, `.editorconfig`, `.rubocop.yml`)
 has to be among the module's `inputs`, which the built-in modules list.
+
+Under rules_js the git root has no `node_modules`, so packages that ESLint's
+configuration imports, and Prettier's plugins, resolve only from a copy of the
+configuration in the target's runfiles. Give the target that copy and pass it
+with `--config`, as rules_lint's setup does:
+
+```python
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "eslint_config",
+    srcs = ["eslint.config.mjs"],
+    deps = [":node_modules/@eslint/js", ":node_modules/typescript-eslint"],
+    visibility = ["//tools:__subpackages__"],
+)
+```
+
+```python
+load("@npm//:eslint/package_json.bzl", eslint_bin = "bin")
+
+eslint_bin.eslint_binary(
+    name = "eslint",
+    data = ["//:eslint_config"],
+    fixed_args = ["--config=\"$$JS_BINARY__RUNFILES\"/$(rlocationpath //:eslint_config)"],
+)
+```
+
+Prettier resolves plugins named by string from the git root, so its configuration
+imports them instead (`import xml from "@prettier/plugin-xml"`, then
+`plugins: [xml]`), and its `overrides` patterns, matched from the runfiles,
+never apply. RuboCop needs nothing extra: a rules_ruby
+`rb_binary(name = "rubocop", main = "@bundle//bin:rubocop", deps = ["@bundle"])`
+finds `.rubocop.yml` beside the files it lints.
 
 ## Which files run, and when Bazel runs
 
@@ -154,7 +187,8 @@ arguments or is not a per-file module.
 Each linter or formatter has a **tool key**: a hash of the engine version,
 the module name and version, the tool's pinned digest (for a target, its
 identity), the host OS and architecture, the argument template, and the git
-object ids of every file matching `inputs`. A change to any of them starts a fresh set of results.
+object ids of every file matching `inputs`. A change to any of them starts a
+fresh set of results.
 
 Under a tool key, a result is stored per `(path, oid)`, where `oid` is the git
 object id of the file's current content (`lib/git_files.axl`). Clean tracked

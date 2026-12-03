@@ -9,12 +9,17 @@ def config(ctx):
 ```
 
 The target starts in the git root (see `engine.target`), where Prettier
-looks for its ignore files.
+looks for its ignore files. Plugins named by string resolve from the git
+root, which under rules_js has no `node_modules`: import them in a
+JavaScript configuration, give it to the target in `data` and pass the
+runfiles copy with `--config` in `fixed_args`, as
+docs/lint-format-engine.md shows. Prettier then matches `overrides` patterns
+from the runfiles, where no source file is, so they never apply.
 
 Prettier runs with `--write` on the files given. Its configuration files,
 `.editorconfig`, `package.json` and `package.yaml` (which can hold a
-`prettier` key) and the
-root `.gitignore` (an ignore file by default) are inputs.
+`prettier` key) and the root `.gitignore` (an ignore file by default) are
+inputs.
 """
 
 load("@aspect//engine.axl", "engine")
