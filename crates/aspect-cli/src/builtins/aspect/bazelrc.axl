@@ -376,6 +376,16 @@ def _default_deployment(deployments: list):
     d = _marked_default(deployments)
     return d if d != None and serves_bazel_endpoint(d) else None
 
+def _auto_declines(ctx, default, remote: str) -> bool:
+    """Whether `--remote` at `auto` declines `default`, the deployment the rc
+    would enable: nothing here can authenticate it, so the helper reaching its
+    endpoints would have no token to give, and Bazel treats that as fatal. An
+    explicit `--remote` is the caller's to make.
+
+    Asked with `required`: the rc outlives the run, so a macOS Keychain no one
+    can open here fails the task rather than writing remote off."""
+    return default != None and remote in ["", AUTO] and not can_authenticate(ctx, default, required = True)
+
 def _groups(ctx: TaskContext, environment, on_runner: bool, machine_rc: bool, remote_on: dict, auth: dict, exec_log_path: str) -> (list, list):
     """`rc_groups` for this host: every group defined, and the names enabled."""
     return rc_groups(environment, on_runner, bazel_misdetects_color(ctx.std), exec_log_path, machine_rc, remote_on, auth)
@@ -451,13 +461,9 @@ def _bazelrc_impl(ctx: TaskContext) -> int | TaskConclusion:
     if machine_rc and ctx.args.remote not in ["", AUTO] and any(spec.on.values()) and marked != None and default == None:
         return TaskConclusion(exit_code = 1, message = no_bazel_endpoint_message("the default (%s)" % marked.name, "`aspect auth use <name>`"))
 
-    # `auto` declines a deployment nothing here can authenticate, since the
-    # helper reaching its endpoints would have no token to give and Bazel
-    # treats that as fatal. An explicit `--remote` is the caller's to make.
     # Decided before chaining, which would enable the checkout's sections and
-    # so the same helper. Required: the rc outlives the run, so a Keychain no
-    # one can open here fails the task rather than writing remote off.
-    if default != None and ctx.args.remote in ["", AUTO] and not can_authenticate(ctx, default, required = True):
+    # so the same helper.
+    if _auto_declines(ctx, default, ctx.args.remote):
         spec = parse_remote("none")
         info(ctx.std, "Not enabling %s's remote cache or BES: nothing here can authenticate it (%s). The rc still defines --config=%s, which works once there is a credential." %
                       (default.name, login_hint(default), config_name(default)))
@@ -646,3 +652,5 @@ ci_bazelrc = task(
     implementation = _bazelrc_impl,
     args = _BAZELRC_ARGS,
 )
+
+testonly_auto_declines = _auto_declines

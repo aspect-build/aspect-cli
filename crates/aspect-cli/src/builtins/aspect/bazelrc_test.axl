@@ -1,0 +1,59 @@
+"""Unit tests for `bazelrc.axl`'s decisions that need no rc written: whether
+`--remote=auto` declines the default deployment.
+
+What the command writes is covered end to end by
+`crates/aspect-cli/tests/setup_bazelrc.rs`, which cannot reach a macOS Keychain
+that refuses a read; `fake_auth` models one here.
+
+Run with:
+  aspect dev test-bazelrc
+"""
+
+load("@aspect//bazelrc.axl", auto_declines = "testonly_auto_declines")
+load("./private/lib/auth_fakes.axl", "FAKE_KEYCHAIN_REFUSED_ERROR", "fake_auth")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+_GCP = struct(name = "gcp", api_token_env = "ASPECT_API_TOKEN_GCP")
+
+def _ctx(rows = [], keychain_refused = False):
+    return struct(
+        std = struct(env = struct(var = lambda name: "")),
+        aspect = struct(auth = fake_auth(rows = rows, keychain_refused = keychain_refused)),
+    )
+
+def _test_auto_declines(_):
+    logged_in = [struct(name = "gcp", logged_in = True)]
+    _eq("logged in: enabled", auto_declines(_ctx(rows = logged_in), _GCP, "auto"), False)
+    _eq("never logged in: declined", auto_declines(_ctx(), _GCP, "auto"), True)
+    _eq("unset is auto", auto_declines(_ctx(), _GCP, ""), True)
+
+    # Neither asks the credential store, so not even a refused Keychain fails them.
+    refused = _ctx(keychain_refused = True)
+    _eq("an explicit --remote is the caller's", auto_declines(refused, _GCP, "cache"), False)
+    _eq("no default: nothing to decline", auto_declines(refused, None, "auto"), False)
+
+    # The rc outlives the run, so a Keychain no one can open fails the task
+    # instead of reading as logged out and writing remote off for good.
+    err, _ = catch(auto_declines, refused, _GCP, "auto")
+    _eq("a refused Keychain fails rather than declining", err != None and FAKE_KEYCHAIN_REFUSED_ERROR in err.message, True)
+
+_UNIT_TESTS = [
+    _test_auto_declines,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("bazelrc.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+bazelrc_tests = task(
+    summary = "Run the setup bazelrc AXL unit tests.",
+    kind = "test-bazelrc",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

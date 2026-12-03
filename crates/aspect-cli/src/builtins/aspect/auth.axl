@@ -7,7 +7,7 @@ def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCre
     """Log in to `deployment` through the browser: its localhost callback, or a
     callback URL or code pasted on stdin. `None` when nothing was pasted. A login
     the issuer refuses ends the task in `session.finish`, without a traceback."""
-    session = ctx.aspect.auth.login(deployment = deployment)
+    session = ctx.aspect.auth.login(deployment = deployment, check_store = True)
     opened = not ctx.args.no_browser and session.open_browser()
     if opened:
         print("Browser opened. Waiting for authentication...")
@@ -294,13 +294,13 @@ def _login_impl(ctx: TaskContext) -> int:
         if not token:
             error(ctx.std, "No token on stdin")
             return 1
-        creds = ctx.aspect.auth.login(token = token, deployment = deployment)
+        creds = ctx.aspect.auth.login(token = token, deployment = deployment, check_store = True)
     elif ctx.args.with_api_token:
         inp = ctx.std.io.stdin.read_to_string().strip()
         if not inp:
             error(ctx.std, "No API token on stdin")
             return 1
-        creds = ctx.aspect.auth.login(api_token = inp, deployment = deployment)
+        creds = ctx.aspect.auth.login(api_token = inp, deployment = deployment, check_store = True)
     else:
         # Discover before authenticating, not after: the login reads Aspect Cloud's
         # relay URI and PKCE client, so discovering afterwards would use a stale
@@ -708,7 +708,7 @@ def _remove_impl(ctx: TaskContext) -> int:
 remove = task(
     group = ["auth"],
     summary = "Forget a configured deployment",
-    description = "Delete a configured deployment from ~/.aspect/config.json and clear its stored credential. Use `aspect auth logout` to only clear the credential and keep the deployment configured.",
+    description = "Delete a configured deployment from ~/.aspect/config.json and clear its stored credential. An entry under Aspect Cloud's own name only leaves the file: the Aspect Cloud login stays until `aspect auth logout`. Use `aspect auth logout` to only clear the credential and keep the deployment configured.",
     implementation = _remove_impl,
     args = {
         "deployment": args.positional(

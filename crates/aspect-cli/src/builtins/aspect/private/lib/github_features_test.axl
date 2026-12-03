@@ -354,6 +354,8 @@ def _impl(ctx):
     creds = struct(access_token = "aspect-tok") if contribute_status else None
     fields["aspect"] = struct(auth = struct(
         credentials = lambda **_kwargs: creds,
+        keychain_refused = lambda: False,
+        list = lambda required = True: [],
         aspect_cloud_api_url = _ASPECT_API,
         aspect_cloud_deployment = "fixture",
     ))
@@ -521,6 +523,8 @@ def _impl(ctx):
     fields["http"] = lambda: struct(**{m: (lambda m = m: lambda **kwargs: _send(m, **kwargs))() for m in ["get", "post", "patch"]})
     fields["aspect"] = struct(auth = struct(
         credentials = lambda **_kwargs: None,
+        keychain_refused = lambda: False,
+        list = lambda required = True: [],
         aspect_cloud_api_url = "https://api.aspect.build",
         aspect_cloud_deployment = "fixture",
     ))
