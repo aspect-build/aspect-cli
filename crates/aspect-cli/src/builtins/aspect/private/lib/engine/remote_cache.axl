@@ -13,17 +13,19 @@ JSON. Two kinds of entry exist:
   REAPI has no batch `GetActionResult`, so one manifest lookup replaces a
   lookup per file for everything a branch didn't change.
 
-The remote cache is an optimisation, never a dependency. The first error
-other than NOT_FOUND turns it off for the rest of the run, with one warning,
-and every lookup after that misses. An entry without a stdout blob, a blob
-that is gone, and one whose content doesn't match its digest are misses, so a
-corrupt or tampered entry is never used.
+The remote cache is an optimisation, never a dependency. A write the cache
+refuses (PERMISSION_DENIED, UNAUTHENTICATED) turns writing off for the rest
+of the run; any other error than NOT_FOUND turns the cache off. Either is
+warned about once. An entry without a stdout blob, a blob that is gone, and
+one whose content doesn't match its digest are misses, so a corrupt or
+tampered entry is never used.
 """
 
 load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
 load("@bazel//proto/bytestream.axl", "bytestream")
 load("@bazel//proto/remote/execution/v2.axl", "v2")
 load("@std//hash.axl", "sha256")
+load("../aspect_endpoint_auth.axl", "credential_helper_covers_host", "endpoint_host")
 load("../environment.axl", "debug", "warn")
 load("../random.axl", "random_hex")
 
@@ -34,13 +36,24 @@ _BATCH_LIMIT = 1024 * 1024
 
 _TIMEOUT_MS = 10000
 
-# How a NOT_FOUND status reads: AXL's gRPC clients raise an untyped error
-# carrying tonic's rendering of the status, whose code shows as this
-# description.
+# gRPC status codes, as AXL's gRPC clients raise them: an untyped error
+# carrying tonic's rendering of the status, which quotes the code's
+# description (`status: '<description>'`).
 _NOT_FOUND = "Some requested entity was not found"
+_PERMISSION_DENIED = "The caller does not have permission to execute the specified operation"
+_UNAUTHENTICATED = "The request does not have valid authentication credentials"
+
+# The same two refusals as `google.rpc.Status` codes, in a batch response.
+_REFUSED_CODES = [7, 16]
+
+def _has_code(err, description: str) -> bool:
+    return ("'%s'" % description) in str(getattr(err, "message", err))
 
 def _is_not_found(err) -> bool:
-    return _NOT_FOUND in str(getattr(err, "message", err))
+    return _has_code(err, _NOT_FOUND)
+
+def _is_refusal(err) -> bool:
+    return _has_code(err, _PERMISSION_DENIED) or _has_code(err, _UNAUTHENTICATED)
 
 def _sha256(data) -> str:
     h = sha256()
@@ -75,23 +88,38 @@ def http_uri(uri: str) -> str:
         return "grpcs://" + uri
     return uri
 
-def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {}, upload: bool = True):
+def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {}, read: bool = True, write: bool = True):
     """A handle on the remote cache at `uri` (`grpc://`, `grpcs://`,
     `http://`, `https://`).
 
     `get(key)` returns the JSON-decoded result stored under the synthetic
-    action digest `key` (`file_key`, `manifest_key`), or None; `put(key, value)` stores one when `upload`.
-    `failed()` says whether the cache was turned off by an error."""
+    action digest `key` (`file_key`, `manifest_key`), or None, and always
+    None once reading is off. `put(key, value)` stores one and returns
+    whether it did, always False once writing is off. `reads()` and
+    `writes()` say whether each is still on: `read` and `write` start them,
+    a refused write turns writing off, and any other error both."""
     target = http_uri(uri)
 
     # `written`: blobs this run already stored; most results are the same
     # few blobs (`[]`, `1`).
-    state = {"broken": False, "clients": None, "written": {}}
+    state = {"read": read, "write": write, "clients": None, "written": {}}
 
     def _break(what: str, err) -> None:
-        if not state["broken"]:
+        if state["read"] or state["write"]:
             warn(ctx.std, "The remote result cache at %s failed (%s: %s); this run continues without it." % (uri, what, getattr(err, "message", err)))
-        state["broken"] = True
+        state["read"] = False
+        state["write"] = False
+
+    def _refused(what: str, err) -> None:
+        if state["write"]:
+            warn(ctx.std, "The remote result cache at %s refused a write (%s: %s); this run writes nothing more to it. A machine that may not write to the cache sets --noremote_upload_local_results in its bazelrc." % (uri, what, getattr(err, "message", err)))
+        state["write"] = False
+
+    def _write_failed(what: str, err) -> None:
+        if _is_refusal(err):
+            _refused(what, err)
+        else:
+            _break(what, err)
 
     def _connect():
         ac = v2.ActionCacheClient(uri = target, headers = headers, timeout = _TIMEOUT_MS)
@@ -104,7 +132,7 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
 
     def _clients():
         """The connected clients, or None once the cache is off."""
-        if state["broken"]:
+        if not state["read"] and not state["write"]:
             return None
         if state["clients"] == None:
             err, clients = catch(_connect)
@@ -166,11 +194,15 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
                 requests = [v2.batch_update_blobs_request.Request(digest = digest, data = bytes(data))],
             )))
             if err:
-                _break("BatchUpdateBlobs", err)
+                _write_failed("BatchUpdateBlobs", err)
                 return None
-            if [r for r in resp.responses if r.status and r.status.code != 0]:
-                # Refused (quota, size): no entry may point at a blob that
-                # isn't there.
+            refused = [r.status for r in resp.responses if r.status and r.status.code != 0]
+            if refused:
+                if refused[0].code in _REFUSED_CODES:
+                    _refused("BatchUpdateBlobs", refused[0].message)
+
+                # Otherwise (quota, size) the blob alone is refused, and no
+                # entry may point at a blob that isn't there.
                 return None
             state["written"][digest.hash] = True
             return digest
@@ -187,12 +219,14 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
             ))
         err, _ = catch(lambda: c.bs.Write(requests))
         if err:
-            _break("ByteStream.Write", err)
+            _write_failed("ByteStream.Write", err)
             return None
         state["written"][digest.hash] = True
         return digest
 
     def get(key):
+        if not state["read"]:
+            return None
         c = _clients()
         if c == None:
             return None
@@ -216,28 +250,30 @@ def _open(ctx: TaskContext, uri: str, instance_name: str = "", headers: dict = {
             return None
         return json.try_decode(data, None)
 
-    def put(key, value) -> None:
-        if state["broken"] or not upload:
-            return
+    def put(key, value) -> bool:
+        if not state["write"]:
+            return False
         digest = _write_blob(json.encode(value))
-        if digest == None:
-            return
+        if digest == None or not state["write"]:
+            return False
         c = _clients()
         if c == None:
-            return
+            return False
         err, _ = catch(lambda: c.ac.UpdateActionResult(v2.UpdateActionResultRequest(
             instance_name = instance_name,
             action_digest = key,
             action_result = v2.ActionResult(exit_code = 0, stdout_digest = digest),
         )))
         if err:
-            _break("UpdateActionResult", err)
+            _write_failed("UpdateActionResult", err)
+            return False
+        return True
 
     return struct(
         get = get,
         put = put,
-        failed = lambda: state["broken"],
-        upload = upload,
+        reads = lambda: state["read"],
+        writes = lambda: state["write"],
         uri = uri,
     )
 
@@ -255,51 +291,54 @@ def _headers(values: list) -> dict:
 # doesn't use: a cache that takes them would refuse it.
 _AUTH_FLAGS = ["--google_credentials", "--tls_certificate", "--tls_client_certificate"]
 
-def _host(uri: str) -> str:
-    """The host of `uri` (`[scheme://]host[:port][/path]`), lowercased."""
-    rest = uri.partition("://")[2] if "://" in uri else uri
-    return rest.split("/")[0].rpartition("@")[2].split(":")[0].lower()
-
-def _helper_covers(helper: str, host: str) -> bool:
-    """Whether the `--credential_helper` value `[<scope>=]<path>` applies to
-    `host`: it has no scope, its scope is `host`, or it is `*.<domain>` and
-    `host` is under that domain."""
-    scope, eq, _ = helper.partition("=")
-    if not eq:
-        return True
-    scope = scope.lower()
-    if scope.startswith("*."):
-        return host == scope[2:] or host.endswith(scope[1:])
-    return host == scope
-
 def _needs_credentials(rc, uri: str) -> bool:
     """Whether the bazelrc gives Bazel credentials or TLS material for the
     cache at `uri` that the result cache's client can't present. An empty
     `--credential_helper` drops the helpers before it, as in Bazel."""
-    helpers = rc.flag_values("--credential_helper", command = "build")
+    helpers = rc.flag_values("--credential_helper", command = "build") + rc.flag_values("--experimental_credential_helper", command = "build")
     for i in range(len(helpers) - 1, -1, -1):
         if helpers[i] == "":
             helpers = helpers[i + 1:]
             break
-    host = _host(uri)
-    if [h for h in helpers if _helper_covers(h, host)]:
+    if credential_helper_covers_host(helpers, endpoint_host(uri)):
         return True
     if rc.bool_flag("--google_default_credentials", command = "build"):
         return True
     return bool([f for f in _AUTH_FLAGS if rc.flag_value(f, command = "build")])
 
+def _aspect_login(ctx: TaskContext, uri: str) -> str | None:
+    """The `authorization` value for a cache whose host a deployment set up
+    with `aspect auth configure` owns: `Bearer <token>` of the login for it,
+    or "" when there is none. None when no configured deployment owns the
+    host. This is the token Bazel gets for that host from the CLI as its
+    credential helper (`deployment_flags.axl`)."""
+    err, deployment = catch(lambda: ctx.aspect.auth.deployment_for_host(endpoint_host(uri)))
+    if err or deployment == None:
+        return None
+    err, creds = catch(lambda: ctx.aspect.auth.credentials(deployment = deployment, required = False))
+    if err or creds == None or not creds.access_token:
+        return ""
+    return "Bearer " + creds.access_token
+
 def _for_task(ctx: TaskContext):
     """The remote cache an `aspect lint` / `aspect format` run uses, or None.
 
-    `--remote-result-cache=auto` (the default) takes the endpoint from the
-    workspace bazelrc's `--remote_cache` (else `--remote_executor`), with its
-    `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
-    metadata, and uploads unless `--noremote_upload_local_results`. It skips
-    an endpoint the result cache can't speak to: Bazel's HTTP cache
-    (`http://`, `https://`), a `unix://` socket, and a cache that needs
-    credentials other than headers (`_needs_credentials`). Any other value is
-    the endpoint itself, a gRPC one whatever its scheme; `off` turns it off.
-    The local result cache being off turns this off too."""
+    The bazelrc is read with the flags the task's own Bazel calls get,
+    including the endpoints the deployment and Workflows features add.
+    `--remote-result-cache=auto` (the default) takes its `--remote_cache`
+    (else `--remote_executor`). It skips an endpoint the result cache can't
+    speak to: Bazel's HTTP cache (`http://`, `https://`), a `unix://` socket,
+    a cache that needs credentials other than headers (`_needs_credentials`),
+    and one a configured Aspect deployment owns that nobody is logged in to.
+    Any other value is the endpoint itself, a gRPC one whatever its scheme;
+    `off` turns it off. The local result cache being off turns this off too.
+
+    The bazelrc's `--remote_header` / `--remote_cache_header` metadata and
+    `--remote_instance_name` go only to its own cache's host, so a named
+    endpoint elsewhere never gets them. A cache a configured deployment owns
+    gets the Aspect login as its `authorization`, unless the headers carry
+    one. As in Bazel, results are read unless `--noremote_accept_cached` and
+    written unless `--noremote_upload_local_results`."""
     setting = ctx.args.remote_result_cache
     if ctx.args.result_cache == "off" or setting == "off":
         return None
@@ -307,29 +346,52 @@ def _for_task(ctx: TaskContext):
     rc = None if err else parsed[0]
     if err:
         debug(ctx.std, "remote result cache: could not read the bazelrc: %s" % getattr(err, "message", err))
-    uri = setting if setting != "auto" else ""
-    headers = {}
-    instance_name = ""
-    upload = True
+    rc_uri = ""
     if rc:
-        if not uri:
-            uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
-            scheme = uri.partition("://")[0].lower() if "://" in uri else "grpcs"
-            if uri and scheme not in ["grpc", "grpcs"]:
-                debug(ctx.std, "remote result cache: %s isn't a gRPC endpoint; skipping it" % uri)
-                return None
-            if uri and _needs_credentials(rc, uri):
-                debug(ctx.std, "remote result cache: %s takes credentials the result cache doesn't send (only headers are sent); skipping it" % uri)
-                return None
-        headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
-        instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
-        upload = rc.bool_flag("--remote_upload_local_results", command = "build") != False
+        rc_uri = rc.flag_value("--remote_cache", command = "build") or rc.flag_value("--remote_executor", command = "build") or ""
+    auto = setting == "auto"
+    uri = rc_uri if auto else setting
     if not uri:
         return None
-    return _open(ctx, uri, instance_name = instance_name, headers = headers, upload = upload)
+    if auto:
+        scheme = uri.partition("://")[0].lower() if "://" in uri else "grpcs"
+        if scheme not in ["grpc", "grpcs"]:
+            debug(ctx.std, "remote result cache: %s isn't a gRPC endpoint; skipping it" % uri)
+            return None
+    headers = {}
+    instance_name = ""
+    read = True
+    write = True
+    if rc:
+        if rc_uri and endpoint_host(uri) == endpoint_host(rc_uri):
+            headers = _headers(rc.flag_values("--remote_header", command = "build") + rc.flag_values("--remote_cache_header", command = "build"))
+            instance_name = rc.flag_value("--remote_instance_name", command = "build") or ""
+        read = rc.bool_flag("--remote_accept_cached", command = "build") != False
+        write = rc.bool_flag("--remote_upload_local_results", command = "build") != False
+    if not read and not write:
+        return None
+    login = None if "authorization" in headers else _aspect_login(ctx, uri)
+    if login:
+        headers["authorization"] = login
+    elif auto and login == "":
+        debug(ctx.std, "remote result cache: nobody is logged in to the deployment that owns %s; skipping it" % uri)
+        return None
+    elif auto and rc and _needs_credentials(rc, uri):
+        debug(ctx.std, "remote result cache: %s takes credentials the result cache doesn't send (only headers are sent); skipping it" % uri)
+        return None
+    return _open(ctx, uri, instance_name = instance_name, headers = headers, read = read, write = write)
+
+def _task_arg(modules: str):
+    """The `--remote-result-cache` arg of a task whose engine modules are
+    `modules` ("linters", "formatters"), as `_for_task` reads it."""
+    return args.string(
+        default = "auto",
+        description = "Where the %s from config.axl share results beyond this machine: a Bazel remote cache (REAPI) endpoint, 'auto' (default) for the bazelrc's `--remote_cache` with its `--remote_instance_name` and `--remote_header` metadata, or 'off'. A cache an Aspect deployment owns gets your Aspect login. As in Bazel, results are read unless the bazelrc says `--noremote_accept_cached` and written unless it says `--noremote_upload_local_results`. A cache error turns it off for the rest of the run (a refused write, only writing), with a warning, and never fails the run." % modules,
+    )
 
 testonly_headers = _headers
-testonly_helper_covers = _helper_covers
+testonly_is_not_found = _is_not_found
+testonly_is_refusal = _is_refusal
 testonly_upload_uuid = _upload_uuid
 
 remote_cache = namespace(
@@ -339,4 +401,5 @@ remote_cache = namespace(
     http_uri = http_uri,
     manifest_key = manifest_key,
     open = _open,
+    task_arg = _task_arg,
 )

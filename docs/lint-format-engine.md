@@ -137,15 +137,21 @@ then in CI to keep the cache honest.
 
 With a Bazel remote cache (REAPI v2), results are shared between machines.
 By default (`--remote-result-cache=auto`) the endpoint is the bazelrc's
-`--remote_cache` (else `--remote_executor`), with its
+`--remote_cache` (else `--remote_executor`), as the task's own Bazel calls see
+it, including what `--remote` and a Workflows environment add, with its
 `--remote_instance_name` and `--remote_header` / `--remote_cache_header`
-metadata. It skips a cache the result cache can't reach with headers alone:
-Bazel's HTTP cache (`http://`, `https://`), a `unix://` socket, and one that
-takes a `--credential_helper` for its host, Google credentials or TLS
-certificates. `--remote-result-cache=<uri>` names a gRPC endpoint directly and
-`--remote-result-cache=off` turns it off. Results are written unless the
-bazelrc says `--noremote_upload_local_results`, so read-only CI or developer
-machines just read.
+metadata. A cache an Aspect deployment owns (see `aspect auth configure`) gets
+the Aspect login, the token Bazel gets from the CLI as its credential helper.
+`auto` skips a cache the result cache can't reach: Bazel's HTTP cache
+(`http://`, `https://`), a `unix://` socket, one that takes a
+`--credential_helper` for its host, Google credentials or TLS certificates,
+and an Aspect deployment's cache nobody is logged in to.
+`--remote-result-cache=<uri>` names a gRPC endpoint directly; the bazelrc's
+headers and instance name go to it only when it is on the same host as the
+bazelrc's cache. `--remote-result-cache=off` turns it off. As in Bazel,
+results are read unless the bazelrc says `--noremote_accept_cached` and
+written unless it says `--noremote_upload_local_results`, so read-only CI or
+developer machines just read.
 
 Results are stored as action-cache entries under synthetic digests no Bazel
 action can have, the result itself in the entry's stdout blob:
@@ -158,13 +164,17 @@ action can have, the result itself in the entry's stdout blob:
   matches with a result uploads HEAD's manifest. REAPI has no batch lookup,
   so a branch reads the manifest of the nearest of its first-parent commits
   that has one (up to 8 back, then the merge-base its change set was taken
-  against) and gets every file it didn't change in one call.
+  against) and gets every file it didn't change in one call. The local log
+  remembers the manifests it merged or uploaded, so an edit-and-lint loop
+  doesn't download the same manifest again, and a clean tree doesn't upload
+  its manifest twice.
 
 A file missing locally is looked up in the manifest, then on its own (up to
 256 files per module per run; past that, running the tool is cheaper than the
 round trips), then the tool runs. Remote hits are added to the local log.
 
-The remote cache never fails a run. The first error other than a miss turns it
-off for the rest of the run with one warning. An entry whose blob is gone or
-doesn't match its digest, or whose result doesn't have the shape the module
-records for that file, is a miss.
+The remote cache never fails a run. A write the cache refuses
+(PERMISSION_DENIED, UNAUTHENTICATED) turns writing off for the rest of the run,
+and any other error but a miss turns the cache off; either is warned about
+once. An entry whose blob is gone or doesn't match its digest, or whose result
+doesn't have the shape the module records for that file, is a miss.

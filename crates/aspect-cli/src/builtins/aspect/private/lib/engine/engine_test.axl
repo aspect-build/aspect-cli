@@ -9,7 +9,7 @@ Run with: aspect dev test-engine
 load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
-load("./remote_cache.axl", "remote_cache", "testonly_headers", "testonly_helper_covers", "testonly_upload_uuid")
+load("./remote_cache.axl", "remote_cache", "testonly_headers", "testonly_is_not_found", "testonly_is_refusal", "testonly_upload_uuid")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
 
@@ -151,12 +151,15 @@ def _test_remote_uri_and_headers(_ctx):
     _eq("grpcs kept", remote_cache.http_uri("grpcs://cache"), "grpcs://cache")
     _eq("bare host is TLS", remote_cache.http_uri("cache.example.com"), "grpcs://cache.example.com")
     _eq("headers", testonly_headers(["X-Key=a=b", "bad", "y=1"]), {"x-key": "a=b", "y": "1"})
-    _eq("unscoped helper", testonly_helper_covers("/bin/helper", "cache.example.com"), True)
-    _eq("helper for the host", testonly_helper_covers("Cache.Example.com=/bin/helper", "cache.example.com"), True)
-    _eq("wildcard helper", testonly_helper_covers("*.example.com=/bin/helper", "cache.example.com"), True)
-    _eq("wildcard covers the domain", testonly_helper_covers("*.example.com=/bin/helper", "example.com"), True)
-    _eq("helper for another host", testonly_helper_covers("github.com=/bin/helper", "cache.example.com"), False)
-    _eq("a name suffix is not a domain", testonly_helper_covers("*.ample.com=/bin/helper", "cache.example.com"), False)
+
+def _test_remote_status_codes(_ctx):
+    not_found = "status: 'Some requested entity was not found', self: \"gone\""
+    _eq("NOT_FOUND", testonly_is_not_found(not_found), True)
+    _eq("NOT_FOUND, newer rendering", testonly_is_not_found("code: 'Some requested entity was not found'"), True)
+    _eq("NOT_FOUND is no refusal", testonly_is_refusal(not_found), False)
+    _eq("PERMISSION_DENIED", testonly_is_refusal("status: 'The caller does not have permission to execute the specified operation'"), True)
+    _eq("UNAUTHENTICATED", testonly_is_refusal("status: 'The request does not have valid authentication credentials'"), True)
+    _eq("a message is not a code", testonly_is_not_found("status: 'Internal error', self: \"Some requested entity was not found\""), False)
 
 def _test_remote_upload_uuid(ctx):
     u = testonly_upload_uuid(ctx)
@@ -191,6 +194,7 @@ _UNIT_TESTS = [
     _test_buildifier_parse,
     _test_remote_keys,
     _test_remote_uri_and_headers,
+    _test_remote_status_codes,
     _test_remote_upload_uuid,
     _test_remote_result_shapes,
 ]

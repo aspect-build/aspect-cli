@@ -21,8 +21,10 @@ file a branch left alone in one call, then one lookup per file, up to a cap.
 A remote result is used only when it has the shape of the module's results
 for that file. New results are uploaded per file, up to the same cap, and a
 run that leaves every file a module matches with a result, in a work tree
-that is exactly HEAD's, uploads HEAD's manifest. `cache = "verify"` runs
-every file and reports where a recorded result differs.
+that is exactly HEAD's, uploads HEAD's manifest. The local log remembers each
+manifest it merged or uploaded, so neither happens twice for one commit.
+`cache = "verify"` runs every file and reports where a recorded result
+differs.
 """
 
 load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF")
@@ -52,6 +54,11 @@ _MANIFEST_DEPTH = 8
 # carries them.
 _REMOTE_FILE_LOOKUPS = 256
 _REMOTE_FILE_UPLOADS = 256
+
+# The local log records that it holds a commit's manifest, merged from the
+# remote cache or written to it, as an entry under this path, which no file
+# has, with the commit as its oid.
+_MANIFEST_MARK = ""
 
 ProcessResult = record(
     # Exit code; -1 when the process ended on a signal.
@@ -240,7 +247,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
     verify = cache == "verify"
     if not enabled:
         remote = None
-    state = {"commits": None, "clean": None, "manifests": {}}
+    state = {"commits": None, "clean": None}
 
     def tool_key(kind: str, module, argv_template: list[str]) -> str:
         return result_cache.tool_key({
@@ -266,8 +273,10 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         """The recorded result of each of `matched` for its current content:
         from the local log, else from the remote cache, first through the
         manifest of the nearest commit (`_commits`) that has one, then file
-        by file. Remote results `valid(path, value)` rejects are misses; the
-        rest are added to the local log."""
+        by file. A manifest the local log already holds (`_MANIFEST_MARK`)
+        ends the search without a download. Remote results
+        `valid(path, value)` rejects are misses; the rest are added to the
+        local log."""
         found = {}
         missing = []
         for p in matched:
@@ -276,17 +285,19 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 missing.append(p)
             else:
                 found[p] = v
-        if not remote or not missing:
+        if not remote or not remote.reads() or not missing:
             return found
         for commit in _commits():
+            if store.get(_MANIFEST_MARK, commit) != None:
+                break
             entries = remote.get(remote_cache.manifest_key(key, commit))
-            if remote.failed():
+            if not remote.reads():
                 break
             if type(entries) == "list":
                 for e in entries:
-                    if type(e) == "list" and len(e) == 3 and type(e[0]) == "string" and type(e[1]) == "string" and valid(e[0], e[2]) and store.get(e[0], e[1]) == None:
+                    if type(e) == "list" and len(e) == 3 and type(e[0]) == "string" and type(e[1]) == "string" and e[0] != _MANIFEST_MARK and valid(e[0], e[2]) and store.get(e[0], e[1]) == None:
                         store.put(e[0], e[1], e[2])
-                state["manifests"][key] = commit
+                store.put(_MANIFEST_MARK, commit, 1)
                 break
         still = []
         for p in missing:
@@ -296,7 +307,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             else:
                 found[p] = v
         for p in still[:_REMOTE_FILE_LOOKUPS]:
-            if remote.failed():
+            if not remote.reads():
                 break
             v = remote.get(remote_cache.file_key(key, p, oids[p]))
             if v != None and valid(p, v):
@@ -312,15 +323,19 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
     def _publish(key: str, store, srcs: list[str], computed: list) -> None:
         """Upload `computed` (`[path, oid, value]`, up to a cap) to the remote
         cache, and, when the work tree is HEAD's and every file `srcs` matches
-        has a result, the manifest of HEAD's results under `key`."""
-        if not remote or not remote.upload:
+        has a result, the manifest of HEAD's results under `key`, unless the
+        local log holds that manifest already. `verify` uploads it again,
+        since a verified run's results replace the recorded ones."""
+        if not remote or not remote.writes():
             return
         for path, oid, value in computed[:_REMOTE_FILE_UPLOADS]:
-            if remote.failed():
+            if not remote.writes():
                 return
             remote.put(remote_cache.file_key(key, path, oid), value)
         commits = _commits()
-        if remote.failed() or not commits or state["manifests"].get(key) == commits[0]:
+        if not remote.writes() or not commits:
+            return
+        if not verify and store.get(_MANIFEST_MARK, commits[0]) != None:
             return
         if not _clean():
             return
@@ -330,8 +345,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             if v == None:
                 return
             entries.append([p, oids[p], v])
-        remote.put(remote_cache.manifest_key(key, commits[0]), entries)
-        state["manifests"][key] = commits[0]
+        if remote.put(remote_cache.manifest_key(key, commits[0]), entries):
+            store.put(_MANIFEST_MARK, commits[0], 1)
 
     def format(formatter, paths: list[str]) -> FormatRun:
         """Run `formatter` over the files among `paths` its `srcs` match,
@@ -375,8 +390,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 oids[path] = oid
                 store.put(path, oid, 1)
                 computed.append([path, oid, 1])
-        store.flush()
         _publish(key, store, formatter.srcs, computed)
+        store.flush()
         return FormatRun(
             name = formatter.name,
             matched = len(matched),
@@ -436,8 +451,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 store.put(p, oids[p], by_file[p])
                 computed.append([p, oids[p], by_file[p]])
                 diagnostics.extend(by_file[p])
-        store.flush()
         _publish(key, store, linter.srcs, computed)
+        store.flush()
         return LintRun(
             name = linter.name,
             matched = len(matched),

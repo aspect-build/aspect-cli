@@ -1379,10 +1379,7 @@ lint = task(
             values = ["on", "off", "verify"],
             description = "Whether the linters from `linters` reuse recorded findings. 'on' (default) records each file's findings per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing; 'verify' lints every file in scope and fails the run where recorded findings differ from the fresh ones.",
         ),
-        "remote_result_cache": args.string(
-            default = "auto",
-            description = "Where the linters from config.axl share results beyond this machine: a Bazel remote cache (REAPI) endpoint, 'auto' (default) for the bazelrc's `--remote_cache` with its `--remote_instance_name` and `--remote_header` metadata, or 'off'. Results are written unless the bazelrc says `--noremote_upload_local_results`. A cache error turns it off for the rest of the run, with a warning, and never fails the run.",
-        ),
+        "remote_result_cache": remote_cache.task_arg("linters"),
         "aspects": args.string_list(
             long = "aspect",
             description = "Bazel aspect label(s) to apply for linting (e.g. //tools/lint:linters.bzl%eslint). Repeat the flag to run multiple aspects in a single invocation. Aspects may also be supplied via `--aspects=…` (Bazel's own flag, forwarded) or a bazelrc `--config`; at least one rules_lint aspect must reach Bazel one way or another.",

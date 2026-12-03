@@ -816,10 +816,7 @@ format = task(
             values = ["on", "off", "verify"],
             description = "Whether the formatters from `formatters` skip files they already formatted. 'on' (default) records each formatted file's content per formatter and skips it next time; 'off' runs every file in scope and records nothing; 'verify' runs every file in scope and fails if one recorded as formatted changes.",
         ),
-        "remote_result_cache": args.string(
-            default = "auto",
-            description = "Where the formatters from config.axl share results beyond this machine: a Bazel remote cache (REAPI) endpoint, 'auto' (default) for the bazelrc's `--remote_cache` with its `--remote_instance_name` and `--remote_header` metadata, or 'off'. Results are written unless the bazelrc says `--noremote_upload_local_results`. A cache error turns it off for the rest of the run, with a warning, and never fails the run.",
-        ),
+        "remote_result_cache": remote_cache.task_arg("formatters"),
         "run_in": args.string(
             default = "",
             description = RUN_IN_DESCRIPTION + (

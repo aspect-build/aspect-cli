@@ -35,6 +35,12 @@ enum Fault {
     FailAfter(usize),
     /// Every action result comes back without its stdout.
     NoStdout,
+    /// Every write is refused with PERMISSION_DENIED, as a cache refuses a
+    /// developer's read-only credentials.
+    RefuseWrites,
+    /// `BatchUpdateBlobs` refuses each blob with PERMISSION_DENIED in its
+    /// response.
+    RefuseBlobs,
 }
 
 #[derive(Default)]
@@ -42,6 +48,10 @@ struct State {
     ac: HashMap<String, re::ActionResult>,
     cas: HashMap<String, Vec<u8>>,
     calls: Vec<&'static str>,
+    /// Each `GetActionResult`'s `authorization` metadata, "" when absent.
+    authorizations: Vec<String>,
+    /// Inline a requested stdout into the action result, as most servers do.
+    inline_stdout: bool,
 }
 
 #[derive(Clone)]
@@ -56,6 +66,14 @@ impl Fake {
         s.calls.push(call);
         match *self.fault.lock().unwrap() {
             Fault::FailAfter(n) if s.calls.len() > n => Err(Status::unavailable("fake: down")),
+            Fault::RefuseWrites
+                if matches!(
+                    call,
+                    "UpdateActionResult" | "BatchUpdateBlobs" | "ByteStream.Write"
+                ) =>
+            {
+                Err(Status::permission_denied("fake: read-only"))
+            }
             _ => Ok(()),
         }
     }
@@ -77,12 +95,30 @@ impl ActionCache for Fake {
         request: Request<re::GetActionResultRequest>,
     ) -> Result<Response<re::ActionResult>, Status> {
         self.enter("GetActionResult")?;
-        let hash = request.into_inner().action_digest.unwrap_or_default().hash;
-        match self.state.lock().unwrap().ac.get(&hash) {
+        let authorization = request
+            .metadata()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let req = request.into_inner();
+        let hash = req.action_digest.unwrap_or_default().hash;
+        let (found, inline) = {
+            let mut s = self.state.lock().unwrap();
+            s.authorizations.push(authorization);
+            (s.ac.get(&hash).cloned(), s.inline_stdout)
+        };
+        match found {
             Some(_) if *self.fault.lock().unwrap() == Fault::NoStdout => {
                 Ok(Response::new(re::ActionResult::default()))
             }
-            Some(r) => Ok(Response::new(r.clone())),
+            Some(mut r) => {
+                if inline && req.inline_stdout {
+                    let digest = r.stdout_digest.clone().unwrap_or_default();
+                    r.stdout_raw = self.blob(&digest.hash).unwrap_or_default();
+                }
+                Ok(Response::new(r))
+            }
             None => Err(Status::not_found("fake: miss")),
         }
     }
@@ -117,8 +153,23 @@ impl ContentAddressableStorage for Fake {
         request: Request<re::BatchUpdateBlobsRequest>,
     ) -> Result<Response<re::BatchUpdateBlobsResponse>, Status> {
         self.enter("BatchUpdateBlobs")?;
+        let requests = request.into_inner().requests;
+        if *self.fault.lock().unwrap() == Fault::RefuseBlobs {
+            let responses = requests
+                .into_iter()
+                .map(|r| re::batch_update_blobs_response::Response {
+                    digest: r.digest,
+                    status: Some(axl_proto::google::rpc::Status {
+                        code: 7,
+                        message: "fake: read-only".to_string(),
+                        ..Default::default()
+                    }),
+                })
+                .collect();
+            return Ok(Response::new(re::BatchUpdateBlobsResponse { responses }));
+        }
         let mut s = self.state.lock().unwrap();
-        for r in request.into_inner().requests {
+        for r in requests {
             s.cas.insert(r.digest.unwrap_or_default().hash, r.data);
         }
         Ok(Response::new(re::BatchUpdateBlobsResponse::default()))
@@ -220,37 +271,32 @@ impl bs::byte_stream_server::ByteStream for Fake {
 }
 
 /// Serve a fake remote cache on 127.0.0.1; its `grpc://` URI and handle.
+/// The server binds its own port, so parallel tests never race for one.
 fn fake_cache(fault: Fault) -> (String, Fake) {
     let fake = Fake {
         state: Arc::new(Mutex::new(State::default())),
         fault: Arc::new(Mutex::new(fault)),
     };
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let addr = format!("127.0.0.1:{port}").parse().unwrap();
     let served = fake.clone();
+    let (bound, addr) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(async move {
+                let incoming =
+                    tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap())
+                        .unwrap();
+                bound.send(incoming.local_addr().unwrap()).unwrap();
                 tonic::transport::Server::builder()
                     .add_service(ActionCacheServer::new(served.clone()))
                     .add_service(ContentAddressableStorageServer::new(served.clone()))
                     .add_service(bs::byte_stream_server::ByteStreamServer::new(served))
-                    .serve(addr)
+                    .serve_with_incoming(incoming)
                     .await
                     .unwrap();
             });
     });
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(addr).is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let addr: std::net::SocketAddr = addr.recv().unwrap();
     (format!("grpc://{addr}"), fake)
 }
 
@@ -408,16 +454,16 @@ fn machine(dir: &Path, origin: &Path, name: &str, branch: &str) -> Machine {
 
 impl Machine {
     fn lint(&self, args: &[&str]) -> Output {
-        self.run("lint", args)
+        self.run("lint", args, &[])
     }
 
     fn format(&self, args: &[&str]) -> Output {
-        self.run("format", args)
+        self.run("format", args, &[])
     }
 
-    /// `aspect <task> --base-ref=origin/main <args>`, clearing the call log
-    /// first.
-    fn run(&self, task: &str, args: &[&str]) -> Output {
+    /// `aspect <task> --base-ref=origin/main <args>` with `env` on top of the
+    /// test's own environment, clearing the call log first.
+    fn run(&self, task: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
         let _ = std::fs::remove_file(&self.log);
         Command::new(aspect_cli())
             .arg(task)
@@ -428,8 +474,13 @@ impl Machine {
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", &self.cache)
             .env("HOME", self.root.parent().unwrap().join("home"))
+            .env(
+                "ASPECT_CREDENTIALS_FILE",
+                self.root.parent().unwrap().join("home/credentials.json"),
+            )
             .env("FAKELINT_LOG", &self.log)
             .env("FAKEFMT_LOG", &self.log)
+            .envs(env.iter().copied())
             .output()
             .expect("spawn aspect-cli")
     }
@@ -453,6 +504,17 @@ fn text(output: &Output) -> String {
 
 fn assert_exit(output: &Output, code: i32) {
     assert_eq!(output.status.code(), Some(code), "{}", text(output));
+}
+
+/// How many `call`s the fake has served since its log was last cleared.
+fn count(fake: &Fake, call: &str) -> usize {
+    fake.state
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| **c == call)
+        .count()
 }
 
 #[test]
@@ -869,4 +931,229 @@ fn a_commit_manifest_never_holds_content_a_formatter_changed() {
         .collect();
     assert_eq!(manifests.len(), 1, "{manifests:?}");
     assert!(manifests[0].contains("one.a"), "{manifests:?}");
+}
+
+#[test]
+fn a_refused_write_leaves_reads_on() {
+    for fault in [Fault::RefuseWrites, Fault::RefuseBlobs] {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = origin(dir.path());
+        let (uri, fake) = fake_cache(Fault::None);
+        let flag = format!("--remote-result-cache={uri}");
+        let first = machine(dir.path(), &origin, "a", "main");
+        assert_exit(&first.format(&[&flag, "--scope=all"]), 0);
+
+        // fmt_a's upload of one.a is refused; fmt_b still reads two.b's
+        // result.
+        *fake.fault.lock().unwrap() = fault;
+        let second = machine(dir.path(), &origin, "b", "main");
+        std::fs::write(second.root.join("one.a"), "a  \n").unwrap();
+        std::fs::write(second.root.join("two.b"), "b\n").unwrap();
+        let output = second.format(&[&flag, "--scope=all"]);
+        assert_exit(&output, 0);
+        assert_eq!(second.calls(), ["one.a"], "{}", text(&output));
+        assert_eq!(
+            text(&output).matches("remote result cache").count(),
+            1,
+            "{}",
+            text(&output)
+        );
+        assert!(
+            text(&output).contains("refused a write"),
+            "{}",
+            text(&output)
+        );
+    }
+}
+
+#[test]
+fn noremote_accept_cached_writes_without_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let first = machine(dir.path(), &origin, "a", "feature");
+    assert_exit(&first.lint(&[&format!("--remote-result-cache={uri}")]), 1);
+
+    let second = machine(dir.path(), &origin, "b", "feature");
+    std::fs::write(
+        second.root.join(".bazelrc"),
+        format!("build --remote_cache={uri} --noremote_accept_cached\n"),
+    )
+    .unwrap();
+    fake.state.lock().unwrap().calls.clear();
+    assert_exit(&second.lint(&[]), 1);
+    assert_eq!(second.calls(), ["new.txt"]);
+    assert_eq!(count(&fake, "GetActionResult"), 0);
+    assert!(count(&fake, "UpdateActionResult") > 0);
+}
+
+#[test]
+fn a_merged_manifest_is_not_downloaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+    let main = machine(dir.path(), &origin, "main", "main");
+    assert_exit(&main.lint(&[&flag]), 1);
+    // An untracked file keeps the branch from writing its own manifest.
+    let branch = machine(dir.path(), &origin, "branch", "feature");
+    std::fs::write(branch.root.join("notes.md"), "").unwrap();
+    assert_exit(&branch.lint(&[&flag, "--strategy=soft"]), 0);
+
+    // An edit misses locally, but main's manifest is already merged.
+    std::fs::write(branch.root.join("new.txt"), "TODO edited\n").unwrap();
+    fake.state.lock().unwrap().calls.clear();
+    assert_exit(&branch.lint(&[&flag, "--strategy=soft"]), 0);
+    assert_eq!(branch.calls(), ["new.txt"]);
+    // The branch head's manifest (a miss), then new.txt's own entry.
+    assert_eq!(count(&fake, "GetActionResult"), 2);
+    assert_eq!(count(&fake, "BatchReadBlobs"), 0);
+}
+
+#[test]
+fn a_clean_tree_uploads_its_manifest_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+    let main = machine(dir.path(), &origin, "main", "main");
+    assert_exit(&main.lint(&[&flag]), 1);
+    // clean.txt's, old.txt's and the manifest.
+    assert_eq!(count(&fake, "UpdateActionResult"), 3);
+
+    fake.state.lock().unwrap().calls.clear();
+    assert_exit(&main.lint(&[&flag]), 1);
+    let calls = fake.state.lock().unwrap().calls.clone();
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[test]
+fn an_inlined_stdout_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    fake.state.lock().unwrap().inline_stdout = true;
+    let flag = format!("--remote-result-cache={uri}");
+    let (_, second) = linted_pair(dir.path(), &origin, &flag, "TODO new\n");
+    fake.state.lock().unwrap().calls.clear();
+    let output = second.lint(&[&flag]);
+    assert_exit(&output, 1);
+    assert!(second.calls().is_empty(), "{:?}", second.calls());
+    assert_eq!(count(&fake, "BatchReadBlobs"), 0);
+}
+
+/// `home`'s `~/.aspect/config.json`, with deployment `acme` owning the host
+/// 127.0.0.1, and the credentials file `Machine::run` points at, holding a
+/// login for it when `token` is set.
+fn deployment_on_localhost(home: &Path, token: Option<&str>) {
+    std::fs::create_dir_all(home.join(".aspect")).unwrap();
+    std::fs::write(
+        home.join(".aspect/config.json"),
+        r#"{"deployments":[{"name":"acme","default":true,"issuer":"https://auth.example.com","hosts":["127.0.0.1"],"endpoints":{"cache":"127.0.0.1"}}]}"#,
+    )
+    .unwrap();
+    let credentials = match token {
+        Some(token) => serde_json::json!({"default": {"acme": {
+            "access_token": token, "email": "", "name": "", "tenant_id": "",
+        }}}),
+        None => serde_json::json!({}),
+    };
+    std::fs::write(home.join("credentials.json"), credentials.to_string()).unwrap();
+}
+
+#[test]
+fn a_deployments_cache_gets_the_aspect_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    // A JWT without `exp`, which never expires.
+    let token = "e30.e30.sig";
+    deployment_on_localhost(&dir.path().join("home"), Some(token));
+    // As `aspect setup bazelrc` writes it: the CLI is the host's credential
+    // helper.
+    let rc = format!("build --remote_cache={uri} --credential_helper=127.0.0.1=aspect\n");
+    let first = machine(dir.path(), &origin, "a", "feature");
+    std::fs::write(first.root.join(".bazelrc"), &rc).unwrap();
+    assert_exit(&first.lint(&[]), 1);
+    let second = machine(dir.path(), &origin, "b", "feature");
+    std::fs::write(second.root.join(".bazelrc"), &rc).unwrap();
+    let output = second.lint(&[]);
+    assert_exit(&output, 1);
+    assert!(second.calls().is_empty(), "{}", text(&output));
+    let authorizations = fake.state.lock().unwrap().authorizations.clone();
+    assert!(!authorizations.is_empty());
+    assert!(
+        authorizations
+            .iter()
+            .all(|a| *a == format!("Bearer {token}")),
+        "{authorizations:?}"
+    );
+
+    // Not logged in: the cache is skipped, quietly.
+    deployment_on_localhost(&dir.path().join("home"), None);
+    fake.state.lock().unwrap().calls.clear();
+    let third = machine(dir.path(), &origin, "c", "feature");
+    std::fs::write(third.root.join(".bazelrc"), &rc).unwrap();
+    let output = third.lint(&[]);
+    assert_exit(&output, 1);
+    assert_eq!(third.calls(), ["new.txt"]);
+    assert!(fake.state.lock().unwrap().calls.is_empty());
+    assert!(
+        !text(&output).contains("remote result cache"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn a_named_cache_gets_the_bazelrc_headers_only_for_the_bazelrc_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, fake) = fake_cache(Fault::None);
+    let flag = format!("--remote-result-cache={uri}");
+    let m = machine(dir.path(), &origin, "m", "feature");
+    std::fs::write(
+        m.root.join(".bazelrc"),
+        "build --remote_cache=grpc://localhost:1 --remote_header=Authorization=secret\n",
+    )
+    .unwrap();
+    assert_exit(&m.lint(&[&flag]), 1);
+    let authorizations = fake.state.lock().unwrap().authorizations.clone();
+    assert!(!authorizations.is_empty());
+    assert!(
+        authorizations.iter().all(String::is_empty),
+        "{authorizations:?}"
+    );
+
+    let n = machine(dir.path(), &origin, "n", "feature");
+    std::fs::write(
+        n.root.join(".bazelrc"),
+        format!("build --remote_cache={uri} --remote_header=Authorization=secret\n"),
+    )
+    .unwrap();
+    fake.state.lock().unwrap().authorizations.clear();
+    assert_exit(&n.lint(&[&flag]), 1);
+    let authorizations = fake.state.lock().unwrap().authorizations.clone();
+    assert!(!authorizations.is_empty());
+    assert!(
+        authorizations.iter().all(|a| a == "secret"),
+        "{authorizations:?}"
+    );
+}
+
+#[test]
+fn the_cache_a_workflows_environment_names_is_used_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = origin(dir.path());
+    let (uri, _fake) = fake_cache(Fault::None);
+    // No bazelrc: the Workflows feature adds `--remote_cache` to the task's
+    // Bazel flags from the environment.
+    let env = [("ASPECT_WORKFLOWS_REMOTE_CACHE", uri.as_str())];
+    let first = machine(dir.path(), &origin, "a", "feature");
+    assert_exit(&first.run("lint", &[], &env), 1);
+    assert_eq!(first.calls(), ["new.txt"]);
+    let second = machine(dir.path(), &origin, "b", "feature");
+    let output = second.run("lint", &[], &env);
+    assert_exit(&output, 1);
+    assert!(second.calls().is_empty(), "{}", text(&output));
 }
