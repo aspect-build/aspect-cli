@@ -218,8 +218,8 @@ pub(super) fn install_panic_hook() {
             // waited on.
             if cfg!(panic = "abort") {
                 match lock_until(&HELD, Instant::now()) {
-                    Some(mut held) => {
-                        let _ = release(held.take(), true, None, &mut Order::none());
+                    Some(held) => {
+                        let _ = release(held, true, None, &mut Order::none());
                     }
                     None => restore_terminal_after_crash(),
                 }
