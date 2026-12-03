@@ -10,7 +10,7 @@ Run with:
 """
 
 load("@aspect//bazelrc.axl", auto_declines = "testonly_auto_declines")
-load("./private/lib/auth_fakes.axl", "fake_auth")
+load("./private/lib/auth_fakes.axl", "FAKE_KEYCHAIN_REFUSED_ERROR", "fake_auth")
 
 def _eq(label, got, want):
     if got != want:
@@ -38,7 +38,7 @@ def _test_auto_declines(_):
     # The rc outlives the run, so a Keychain no one can open fails the task
     # instead of reading as logged out and writing remote off for good.
     err, _ = catch(auto_declines, refused, _GCP, "auto")
-    _eq("a refused Keychain fails rather than declining", err != None, True)
+    _eq("a refused Keychain fails rather than declining", err != None and FAKE_KEYCHAIN_REFUSED_ERROR in err.message, True)
 
 _UNIT_TESTS = [
     _test_auto_declines,

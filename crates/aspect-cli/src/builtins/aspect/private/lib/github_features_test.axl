@@ -355,6 +355,7 @@ def _impl(ctx):
     fields["aspect"] = struct(auth = struct(
         credentials = lambda **_kwargs: creds,
         keychain_refused = lambda: False,
+        list = lambda required = True: [],
         aspect_cloud_api_url = _ASPECT_API,
         aspect_cloud_deployment = "fixture",
     ))
@@ -523,6 +524,7 @@ def _impl(ctx):
     fields["aspect"] = struct(auth = struct(
         credentials = lambda **_kwargs: None,
         keychain_refused = lambda: False,
+        list = lambda required = True: [],
         aspect_cloud_api_url = "https://api.aspect.build",
         aspect_cloud_deployment = "fixture",
     ))

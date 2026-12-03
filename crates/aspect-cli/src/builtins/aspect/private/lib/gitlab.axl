@@ -11,7 +11,7 @@ OAuth bearer); `auth_kind` picks the header convention:
     project access tokens; opt-in).
 """
 
-load("./aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
+load("./aspect_cloud_api.axl", "EXPIRED_LOGIN_REASON", "KEYCHAIN_REFUSED_REASON", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_login_expired", "aspect_cloud_url")
 load("./links.axl", "CI_API_TOKEN_URL", "CLI_LOGIN_URL", "GITLAB_APP_LINK_URL")
 load("./rate_limit.axl", "BUCKET_APP", "record_from_headers")
 load("./text.axl", "did_you_mean_then")
@@ -451,13 +451,17 @@ def _set_auth_reason(_reason, kind, msg):
         _reason["kind"] = kind
         _reason["reason"] = msg
 
-def _classify_missing_credentials(ctx):
-    """Return `(kind, msg)` for an absent Aspect Cloud credential. The kind
-    discriminates the CI case (where setting `ASPECT_API_TOKEN` is the fix) from
-    the local case (`aspect auth login`), and both from a macOS Keychain this
-    run cannot open, where logging in would not help."""
+def _classify_missing_credentials(ctx, profile = None):
+    """Return `(kind, msg)` for an absent Aspect Cloud credential, read as
+    `profile`. The kind discriminates the CI case (where setting
+    `ASPECT_API_TOKEN` is the fix) from the local case (`aspect auth login`),
+    and both from a stored login that expired and could not be refreshed, and
+    from a macOS Keychain this run cannot open, where logging in would not
+    help."""
     if ctx.aspect.auth.keychain_refused():
         return _AUTH_KIND_KEYCHAIN_REFUSED, KEYCHAIN_REFUSED_REASON
+    if aspect_cloud_login_expired(ctx, profile):
+        return _AUTH_KIND_EXPIRED, EXPIRED_LOGIN_REASON
     setup_url = CI_API_TOKEN_URL
     if ctx.std.env.var("GITHUB_ACTIONS"):
         msg = "no Aspect credentials — use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
@@ -499,7 +503,7 @@ def _authenticate(ctx, project_path, project_id = None, profile = None, roles = 
 
     creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
-        kind, msg = _classify_missing_credentials(ctx)
+        kind, msg = _classify_missing_credentials(ctx, profile)
         _set_auth_reason(_reason, kind, msg)
         return None
 

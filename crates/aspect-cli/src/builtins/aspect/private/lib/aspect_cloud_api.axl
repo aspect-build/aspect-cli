@@ -41,7 +41,23 @@ def aspect_cloud_error(resp) -> str:
 # `ctx.aspect.auth.keychain_refused()` says the macOS Keychain refused the read.
 # Logging in would fail the same way, so this names the fixes that do work; the
 # Keychain's own warning, printed once before it, says how to approve the binary.
-KEYCHAIN_REFUSED_REASON = "the macOS Keychain needs a dialog answered before this binary can use Aspect's credentials, and this run turned that dialog off (see the warning above): set ASPECT_API_TOKEN or ASPECT_CREDENTIALS_FILE, or run where the dialog can be answered"
+KEYCHAIN_REFUSED_REASON = "the macOS Keychain needs a dialog answered before this binary can use Aspect's credentials, and this run turned that dialog off (see the warning above): run where the dialog can be answered, set ASPECT_API_TOKEN, or set ASPECT_CREDENTIALS_FILE to keep credentials in a file and run `aspect auth login` with it set"
+
+# Why an optional caller got no credential where the profile does hold an Aspect
+# Cloud login (`aspect_cloud_login_expired`): it has expired and could not be
+# refreshed.
+EXPIRED_LOGIN_REASON = "the stored Aspect Cloud login has expired and could not be refreshed: run `aspect auth login` again, or set ASPECT_API_TOKEN in CI"
+
+def aspect_cloud_login_expired(ctx, profile = None) -> bool:
+    """Whether `aspect_cloud_credentials(ctx, profile, required = False)` came
+    back `None` for a login the profile still holds, one that has expired and
+    could not be refreshed, rather than for no login at all. Answered from
+    `ctx.aspect.auth.list`, which reports the resolved profile alone, so an
+    explicit `profile` reads as no login."""
+    if profile != None:
+        return False
+    name = ctx.aspect.auth.aspect_cloud_deployment
+    return any([row.logged_in for row in ctx.aspect.auth.list(required = False) if row.name == name])
 
 def aspect_cloud_credentials(ctx, profile = None, required: bool = True):
     """Aspect Cloud's credential, or `None` when the profile holds none.
@@ -51,7 +67,11 @@ def aspect_cloud_credentials(ctx, profile = None, required: bool = True):
     can go on without it passes `required = False`: an expired login that
     cannot refresh, or a macOS Keychain this run cannot open, then reads as
     `None` rather than ending the task (`KEYCHAIN_REFUSED_REASON` says why in
-    the second case)."""
+    the second case). Either way these still end it: an `ASPECT_API_TOKEN`
+    that cannot be exchanged (a network failure included), a refresh refused
+    for another organization or by its token endpoint, a refreshed login that
+    cannot be saved, and a credential store that cannot be read for any reason
+    but a Keychain dialog."""
     return ctx.aspect.auth.credentials(
         deployment = ctx.aspect.auth.aspect_cloud_deployment,
         profile = profile,

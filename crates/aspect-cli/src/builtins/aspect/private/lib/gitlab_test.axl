@@ -10,7 +10,7 @@ Run with:
   aspect dev test-gitlab-client
 """
 
-load("./auth_fakes.axl", "fake_auth")
+load("./auth_fakes.axl", "FAKE_ASPECT_CLOUD_DEPLOYMENT", "fake_auth")
 load("./gitlab.axl", "gitlab")
 load("./gitlab_token_cache.axl", "gitlab_token_cache")
 
@@ -234,10 +234,10 @@ def _test_impl(ctx):
     # validation. HTTP-status paths (401/403/404/5xx) are out of
     # scope here — they're covered by the feature-level tests once
     # they wire `gitlab.authenticate` for real.
-    def _ctx_no_creds(env_vars, keychain_refused = False):
+    def _ctx_no_creds(env_vars, keychain_refused = False, rows = None):
         return struct(
             std = struct(env = struct(var = lambda name: env_vars.get(name, ""))),
-            aspect = struct(auth = fake_auth(keychain_refused = keychain_refused)),
+            aspect = struct(auth = fake_auth(keychain_refused = keychain_refused, rows = rows)),
         )
 
     # Missing project_path short-circuits before touching creds.
@@ -269,6 +269,16 @@ def _test_impl(ctx):
     _eq("authenticate / keychain refused returns None", tok, None)
     _eq("authenticate / keychain refused kind", reason.get("kind"), "keychain-refused")
     _eq("authenticate / keychain refused names the fix", "ASPECT_CREDENTIALS_FILE" in reason.get("reason", ""), True)
+
+    # A stored login that expired and could not be refreshed is told so.
+    reason = {}
+    tok = gitlab.authenticate(
+        _ctx_no_creds({"CI": "true", "GITLAB_CI": "true"}, rows = [struct(name = FAKE_ASPECT_CLOUD_DEPLOYMENT, logged_in = True)]),
+        project_path = "group/project",
+        _reason = reason,
+    )
+    _eq("authenticate / expired returns None", tok, None)
+    _eq("authenticate / expired kind", reason.get("kind"), "credentials-expired")
 
     # Buildkite + missing creds → kind="no-credentials" via BK branch.
     reason = {}

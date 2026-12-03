@@ -1621,7 +1621,10 @@ fn apply_set_default(deployments: &mut [Deployment], name: Option<&str>) -> anyh
 /// Forget a configured deployment: drop its `~/.aspect/config.json` entry and its
 /// stored credential. Errors on an unknown name. The built-in Aspect Cloud entry isn't in the
 /// file, so it can't be removed — but a *file entry* under a reserved name can be,
-/// which is the only way to clear one (the loader skips such entries). When the
+/// which is the only way to clear one (the loader skips such entries). An entry
+/// under Aspect Cloud's name or alias goes alone: the credential filed under that
+/// name is the built-in account's login, which outlives the entry (`aspect auth
+/// logout` clears it). When the
 /// removed deployment was the default, the file simply has no default afterward
 /// (selection falls back to Aspect Cloud).
 fn remove_deployment(name: &str) -> anyhow::Result<()> {
@@ -1629,20 +1632,26 @@ fn remove_deployment(name: &str) -> anyhow::Result<()> {
 }
 
 /// [`remove_deployment`] against the `config.json` at `path`, with `forget`
-/// clearing the credentials. The credentials go first, inside the config
-/// update: a store this run cannot open (a macOS Keychain that needs a dialog,
-/// [`KeychainNeedsDialog`]) then fails the removal with nothing changed, rather
-/// than leaving a credential behind for a deployment that is no longer
-/// configured. An unknown name fails before `forget` runs.
+/// clearing the credentials.
+///
+/// The name is checked against an unlocked read of the file, so an unknown one
+/// forgets nothing; then the credentials go, and only then the entry, under the
+/// file's lock. A store this run cannot open (a macOS Keychain that needs a
+/// dialog, [`KeychainNeedsDialog`]) so fails the removal with nothing changed,
+/// rather than leaving a credential behind for a deployment no longer
+/// configured, and a Keychain dialog never holds the lock that every other
+/// `auth` write waits on. Should the entry go missing in between (another
+/// `auth remove`), the credential is gone and the entry with it.
 fn remove_deployment_at(
     path: &std::path::Path,
     name: &str,
     forget: impl FnOnce(&str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    modify_deployments(path, |existing| {
-        apply_remove(existing, name)?;
-        forget(name)
-    })
+    apply_remove(&mut load_config_file(&path.to_path_buf())?, name)?;
+    if !names_aspect_cloud(name) {
+        forget(name)?;
+    }
+    modify_deployments(path, |existing| apply_remove(existing, name))
 }
 
 /// Clear `deployment`'s stored credential in every profile: once it is no
@@ -4844,9 +4853,10 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Forget a configured deployment: drop its `~/.aspect/config.json` entry and
-    /// its stored credential. Errors on the built-in Aspect Cloud entry or an
-    /// unknown name, and changes nothing where the credential store cannot be
-    /// opened ([`remove_deployment_at`]).
+    /// its stored credential ([`remove_deployment`], which keeps Aspect Cloud's
+    /// login when the entry is under its name). Errors on the built-in Aspect
+    /// Cloud entry or an unknown name, and changes nothing where the credential
+    /// store cannot be opened ([`remove_deployment_at`]).
     fn remove<'v>(
         #[allow(unused)] this: values::Value<'v>,
         deployment: &str,
@@ -9146,6 +9156,34 @@ mod tests {
         .unwrap();
         assert_eq!(forgot, ["acme"]);
         assert_eq!(names(), ["other"]);
+    }
+
+    /// An entry under Aspect Cloud's name shares its credential key with the
+    /// built-in account, whose login must survive the entry's removal.
+    #[test]
+    fn removing_an_aspect_cloud_entry_keeps_the_aspect_cloud_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for name in [ASPECT_CLOUD_DEPLOYMENT_NAME, ASPECT_CLOUD_DEPLOYMENT_ALIAS] {
+            modify_deployments(&path, |d| {
+                *d = vec![dep(name, false), dep("other", false)];
+                Ok(())
+            })
+            .unwrap();
+            let mut forgot = Vec::new();
+            remove_deployment_at(&path, name, |n| {
+                forgot.push(n.to_string());
+                Ok(())
+            })
+            .unwrap();
+            assert!(forgot.is_empty(), "{name}: forgot {forgot:?}");
+            let left: Vec<String> = load_config_file(&path)
+                .unwrap()
+                .into_iter()
+                .map(|d| d.name)
+                .collect();
+            assert_eq!(left, ["other"], "{name}");
+        }
     }
 
     #[test]

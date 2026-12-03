@@ -708,7 +708,7 @@ def _remove_impl(ctx: TaskContext) -> int:
 remove = task(
     group = ["auth"],
     summary = "Forget a configured deployment",
-    description = "Delete a configured deployment from ~/.aspect/config.json and clear its stored credential. Use `aspect auth logout` to only clear the credential and keep the deployment configured.",
+    description = "Delete a configured deployment from ~/.aspect/config.json and clear its stored credential. An entry under Aspect Cloud's own name only leaves the file: the Aspect Cloud login stays until `aspect auth logout`. Use `aspect auth logout` to only clear the credential and keep the deployment configured.",
     implementation = _remove_impl,
     args = {
         "deployment": args.positional(

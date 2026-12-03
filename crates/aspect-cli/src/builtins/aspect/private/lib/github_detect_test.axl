@@ -38,7 +38,8 @@ Run with:
 """
 
 load("./ansi.axl", "ansi")
-load("./auth_fakes.axl", "fake_auth")
+load("./aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
+load("./auth_fakes.axl", "FAKE_ASPECT_CLOUD_DEPLOYMENT", "fake_auth")
 load("./git_scratch.axl", "git_run", "write_output_rewriting_diff_config")
 load(
     "./github.axl",
@@ -950,12 +951,12 @@ def _test_aspect_api_token_tip_gate(ctx):
     supporting-call path through `preferred_token_pair`.
     """
 
-    def _ctx_no_creds(env_vars, keychain_refused = False):
+    def _ctx_no_creds(env_vars, keychain_refused = False, rows = None):
         # Stub ctx where `aspect.auth.credentials(...)` returns None so
         # `_authenticate` short-circuits before any HTTP call.
         return struct(
             std = struct(env = struct(var = lambda name: env_vars.get(name, "")), process = _fake_process(_github_checkout(env_vars))),
-            aspect = struct(auth = fake_auth(keychain_refused = keychain_refused)),
+            aspect = struct(auth = fake_auth(keychain_refused = keychain_refused, rows = rows)),
             traits = ctx.traits,
         )
 
@@ -1077,12 +1078,35 @@ def _test_aspect_api_token_tip_gate(ctx):
     token = github.authenticate(refused, owner = "o", repo = "r", _reason = reason)
     _eq("keychain refused: returns None", token, None)
     _eq("keychain refused: kind", reason.get("kind"), "keychain-refused")
-    _eq("keychain refused: names ASPECT_CREDENTIALS_FILE", "ASPECT_CREDENTIALS_FILE" in reason.get("reason", ""), True)
-    _eq("keychain refused: no login hint", "auth login" in reason.get("reason", ""), False)
+    _eq("keychain refused: the Keychain's fix, not a bare login", reason.get("reason"), KEYCHAIN_REFUSED_REASON)
     _eq("keychain refused: tip skipped", len(tips._inspect_for_test(ctx)), 0)
     contributed = github.status_comment_contribute(refused, {})
     _eq("keychain refused: contribute declines", (contributed["success"], contributed["error"]), (False, reason["reason"]))
     _eq("keychain refused: register declines", github.status_check_register(refused, {}), {"success": False, "status": 0})
+
+    # A stored login that expired and could not be refreshed (a CI job's
+    # `--with-api-token` login, say) is told so, not sent to set up a token,
+    # and the API-token tip stays quiet.
+    _reset_tips()
+    reason = {}
+    expired = _ctx_no_creds(
+        {"CI": "true", "GITHUB_ACTIONS": "true"},
+        rows = [struct(name = FAKE_ASPECT_CLOUD_DEPLOYMENT, logged_in = True)],
+    )
+    _eq("expired: returns None", github.authenticate(expired, owner = "o", repo = "r", _reason = reason), None)
+    _eq("expired: kind", reason.get("kind"), "credentials-expired")
+    _eq("expired: says so", "expired" in reason.get("reason", ""), True)
+    _eq("expired: tip skipped", len(tips._inspect_for_test(ctx)), 0)
+
+    # Another deployment's login says nothing about Aspect Cloud's.
+    reason = {}
+    github.authenticate(
+        _ctx_no_creds({"CI": "true", "GITHUB_ACTIONS": "true"}, rows = [struct(name = "acme", logged_in = True)]),
+        owner = "o",
+        repo = "r",
+        _reason = reason,
+    )
+    _eq("other deployment's login: no credentials", reason.get("kind"), "no-credentials")
 
 def _test_pr_files_4xx_auth_fallback(ctx):
     # Reset the per-task tip storage so we can assert what this test emits.
