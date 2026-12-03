@@ -14,8 +14,10 @@ import contextlib
 import hashlib
 import io
 import pathlib
+import random
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -338,6 +340,20 @@ class HasherTest(unittest.TestCase):
         github = ServedGitHub(b"not an archive")
         with self.assertRaisesRegex(g.Error, "t.tar.gz: not a readable tar archive"):
             github.hasher(self.asset("t.tar.gz"), "t")
+
+    def test_a_corrupt_xz_archive_is_an_error(self):
+        data = random.Random(0).randbytes(1 << 16)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:xz") as t:
+            for name in ("a", "t"):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+        good = buf.getvalue()
+        mid = len(good) // 2
+        github = ServedGitHub(good[:mid] + bytes(64) + good[mid + 64 :])
+        with self.assertRaisesRegex(g.Error, "t.tar.xz: not a readable tar archive: Corrupt input data"):
+            github.hasher(self.asset("t.tar.xz"), "t")
 
     def test_a_failed_request_is_an_error(self):
         github = g.GitHub()

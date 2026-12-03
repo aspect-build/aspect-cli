@@ -31,14 +31,16 @@ without a download: an asset whose listed sha256 is not the table's means the
 release was re-uploaded with new bytes. A listed version whose release is gone,
 or an asset gone from it, is a warning: the table keeps it, and a deletion
 must not block every later bump. Only the RELEASES_PAGE most recent releases
-are read, so a listed version older than every stable one of them is not
-checked: its absence from them says nothing.
+are read, so unless they are the repository's whole history, a listed version
+older than every stable one of them is not checked: its absence from them says
+nothing.
 
 A tool fails when its latest release (the newest neither draft nor prerelease)
 has a tag `tag_version` cannot read, since every later release would then be
-skipped unseen; when its releases cannot be read; when a platform lacks its
-asset; when an asset is still being uploaded; when a digest does not match; or
-when an archive lacks the executable. A tool that fails adds nothing, and the
+skipped unseen; when its releases cannot be read; when a listed version's
+asset was re-uploaded; when a platform lacks its asset; when an asset is still
+being uploaded; when a digest does not match; or when an archive cannot be
+read or lacks the executable. A tool that fails adds nothing, and the
 others are still bumped.
 
 GitHub is read with `gh api` when `gh` is on PATH (authenticated as `gh` is,
@@ -59,6 +61,7 @@ import ast
 import dataclasses
 import hashlib
 import json
+import lzma
 import os
 import pathlib
 import re
@@ -400,14 +403,15 @@ def parse(text):
 def _archive_files(path, archive_type):
     """The names of the files in the archive at `path`, of `archive_type`
     (`zip`, `tar.gz`, ...); any tar compression is read from the content. An
-    `Error` when it cannot be read as one."""
+    `Error` when it cannot be read as one, including a corrupt xz stream,
+    which `tarfile` lets through as `lzma.LZMAError`."""
     try:
         if archive_type == "zip":
             with zipfile.ZipFile(path) as z:
                 return set(z.namelist())
         with tarfile.open(path) as t:
             return {m.name.removeprefix("./") for m in t.getmembers() if m.isfile()}
-    except (tarfile.TarError, zipfile.BadZipFile, EOFError, OSError) as e:
+    except (tarfile.TarError, zipfile.BadZipFile, lzma.LZMAError, EOFError, OSError) as e:
         raise Error("not a readable %s archive: %s" % (archive_type, e))
 
 
