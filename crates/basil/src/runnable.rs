@@ -22,8 +22,9 @@
 //! - `bazel-out/basil-fastbuild/bin/pkg/name`: the executable. One action
 //!   makes it from `executable` and `inputs`: a spawn that copies
 //!   `executable`, or with `symlink`, a symlink action that links to it, as
-//!   `sh_binary` does, so the source itself must be executable. `inputs` are files the action reads without changing
-//!   what it writes, as a comment is in a compiled source.
+//!   `sh_binary` does, so the source itself must be executable. `inputs`
+//!   are files the action reads without changing what it writes, as a
+//!   comment is in a compiled source.
 //! - `name.runfiles_manifest` beside it: the executable as `_main/pkg/name`
 //!   and each `data` file as `_main/pkg/<file>`, pointing at the source in the
 //!   workspace, as Bazel's manifest points at a source file. Paths are written

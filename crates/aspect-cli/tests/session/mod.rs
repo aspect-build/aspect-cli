@@ -16,6 +16,9 @@ use crate::common::{descendants, describe};
 /// How long one wait on the CLI, or its end, may take.
 pub const WITHIN: Duration = Duration::from_secs(120);
 
+/// How long to keep reading stderr after the CLI exits, for its last lines.
+const AFTER_EXIT: Duration = Duration::from_secs(5);
+
 pub struct Cli {
     child: Child,
     lines: Receiver<String>,
@@ -63,7 +66,11 @@ impl Cli {
                 self.give_up(&format!("{what}: not within {WITHIN:?}"));
             }
             if matches!(self.child.try_wait(), Ok(Some(_))) {
-                while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(1)) {
+                let deadline = Instant::now() + AFTER_EXIT;
+                while let Ok(line) = self
+                    .lines
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                {
                     self.stderr.push_str(&line);
                 }
                 if done(&self.stderr) {

@@ -28,8 +28,10 @@ use session::Cli;
 
 /// A watch session: the CLI and the dirs it runs in.
 struct Session {
-    dir: tempfile::TempDir,
+    /// First, so it is dropped first: a failed test kills the CLI and basil
+    /// before their folder is removed.
     cli: Cli,
+    dir: tempfile::TempDir,
 }
 
 impl Session {
@@ -108,7 +110,7 @@ def config(ctx: ConfigContext):
                 .stdin(Stdio::null())
                 .stdout(Stdio::null()),
         );
-        Self { dir, cli }
+        Self { cli, dir }
     }
 
     fn state(&self) -> PathBuf {

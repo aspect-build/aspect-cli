@@ -115,7 +115,7 @@ def config(ctx: ConfigContext):
                 .stdin(Stdio::null())
                 .stdout(Stdio::null()),
         );
-        Session { ws: self, cli }
+        Session { cli, ws: self }
     }
 
     /// Each run's record, in order.
@@ -135,8 +135,10 @@ def config(ctx: ConfigContext):
 
 /// The CLI running in a workspace.
 struct Session {
-    ws: Workspace,
+    /// First, so it is dropped first: a failed test kills the CLI and the
+    /// target before their workspace is removed.
     cli: Cli,
+    ws: Workspace,
 }
 
 impl Session {
@@ -215,13 +217,17 @@ fn run_runs_a_target_whose_executable_is_a_symlink() {
     let script = ws.root().join("t.sh");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("making t.sh executable");
-    ws.write(
-        "t.basil.json",
-        &RULE.replace(r#""t.sh","#, r#""t.sh", "symlink": true,"#),
-    );
+    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "symlink": true,"#);
+    assert_ne!(rule, RULE, "the rule asks for a symlink");
+    ws.write("t.basil.json", &rule);
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.runs().len(), 1, "{stderr}");
+    let exe = ws
+        .state()
+        .join("output_base/execroot/_main/bazel-out/basil-fastbuild/bin/t");
+    let target = std::fs::read_link(&exe).expect("the executable is a symlink");
+    assert_eq!(canonical(target), canonical(ws.root().join("t.sh")));
 }
 
 /// A target that fails ends the task with its exit code.
@@ -294,6 +300,7 @@ fn run_watch_runs_nothing_after_a_failed_rebuild_until_a_fixed_one() {
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.builds(), 3, "{stderr}");
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
 
 /// A target still running is kept through a rebuild that changed nothing it
