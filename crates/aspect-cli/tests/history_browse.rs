@@ -435,9 +435,15 @@ fn a_bazel_sub_workspaces_runs_go_with_its_aspect_workspace() {
     );
     let stdout = String::from_utf8_lossy(&listed.stdout);
     assert_eq!(stdout.matches(" noop ").count(), 2, "{stdout}");
+    // The cell before the task's: columns are padded to their widest cell,
+    // so no fixed run of spaces separates them.
     let mut places: Vec<&str> = stdout
         .lines()
-        .map(|l| l.split("  ").filter(|c| !c.is_empty()).nth(4).unwrap_or(""))
+        .map(|l| {
+            l.split_once(" noop ")
+                .and_then(|(before, _)| before.split_whitespace().last())
+                .unwrap_or("")
+        })
         .collect();
     places.sort();
     assert_eq!(
