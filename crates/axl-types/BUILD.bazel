@@ -1,4 +1,4 @@
-load("//bazel/rust:defs.bzl", "rust_library")
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
     name = "axl-types",
@@ -16,4 +16,9 @@ rust_library(
         "@crates//:libc",
         "@crates//:starlark",
     ],
+)
+
+rust_test(
+    name = "test",
+    crate = ":axl-types",
 )

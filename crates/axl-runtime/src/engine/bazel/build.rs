@@ -116,20 +116,17 @@ pub fn writable_to_stdio(w: &Writable) -> io::Result<Stdio> {
     match w {
         Writable::Stdout(arc, _) => {
             let guard = arc.lock().unwrap();
-            let borrowed = guard.borrow();
-            let s = borrowed.as_ref().ok_or_else(closed)?;
+            let s = guard.as_ref().ok_or_else(closed)?;
             dup_fd(s)
         }
         Writable::Stderr(arc, _) => {
             let guard = arc.lock().unwrap();
-            let borrowed = guard.borrow();
-            let s = borrowed.as_ref().ok_or_else(closed)?;
+            let s = guard.as_ref().ok_or_else(closed)?;
             dup_fd(s)
         }
         Writable::ChildStdin(arc) => {
             let guard = arc.lock().unwrap();
-            let borrowed = guard.borrow();
-            let s = borrowed.as_ref().ok_or_else(closed)?;
+            let s = guard.as_ref().ok_or_else(closed)?;
             dup_fd(s)
         }
         Writable::File(arc) => {
