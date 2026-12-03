@@ -63,6 +63,11 @@ pub const BAZEL_SIGINT_TICK: Duration = Duration::from_millis(150);
 pub const BAZEL_SIGINT_GRACE: Duration = Duration::from_secs(3);
 pub const BAZEL_POST_KILL_GRACE: Duration = Duration::from_secs(1);
 
+/// How long the stop sequence waits after its SIGKILL for the killed
+/// processes to exit, so a wait on the group returns once they have released
+/// what they held (a port), not the moment the signal is sent.
+pub const POST_KILL_GRACE: Duration = Duration::from_secs(1);
+
 /// How often a wait checks on its child.
 const POLL: Duration = Duration::from_millis(25);
 
@@ -183,7 +188,8 @@ impl Stop {
     /// the terminal already interrupted starts at the grace. Each graceful
     /// signal is followed by SIGCONT, so a stopped process (one that read
     /// the terminal from outside its foreground group) acts on it rather
-    /// than waiting out both graces for the kill.
+    /// than waiting out both graces for the kill. After the kill, up to
+    /// [`POST_KILL_GRACE`] for the killed processes to exit.
     async fn stop_process(&self) {
         let target = self.target();
         if !self.already_signalled() {
@@ -199,6 +205,7 @@ impl Stop {
             return;
         }
         os::kill(target);
+        self.linger(POST_KILL_GRACE).await;
     }
 
     /// Bazel's Ctrl+C sequence (see [`BAZEL_SIGINT_TICK`]). A terminal's
@@ -274,9 +281,10 @@ impl Bound {
         self.stop.exited()
     }
 
-    /// A group this child leads is still being stopped: its token was
-    /// cancelled, and members remain that the stop sequence has not finished
-    /// with.
+    /// The process group this child was spawned into (one it leads with
+    /// `process_group(0)`, or one it joined) is still being stopped: its
+    /// token was cancelled, and members remain that the stop sequence has
+    /// not finished with.
     fn group_stopping(&self) -> bool {
         self.stop.group.is_some() && self.stop.stopping()
     }
@@ -408,10 +416,12 @@ fn cancelled(exit: TaskExit) -> io::Error {
 /// exited. `poll` is the child's `try_wait`, however the caller stores it.
 ///
 /// A group leader whose token was cancelled is waited for as its group: the
-/// wait returns once every member has gone or its stop sequence has ended,
-/// not when the leader alone exits. A shell leader exits on the first
-/// SIGINT while a job it started with `&` ignores it, and a restart must
-/// not start the next process while that job still holds a port.
+/// wait reports the leader's exit only once every member has gone or its
+/// stop sequence has ended, not when the leader alone exits. A shell leader
+/// exits on the first SIGINT while a job it started with `&` ignores it,
+/// and a restart must not start the next process while that job still
+/// holds a port. A timeout that passes first is `Ok(None)` even when the
+/// leader is already reaped, so a caller waiting in slices sees the same.
 pub fn wait_with(
     bound: &Bound,
     timeout: Option<Duration>,
@@ -433,7 +443,7 @@ pub fn wait_with(
                     return Ok::<_, io::Error>(reaped);
                 }
                 if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return Ok(reaped);
+                    return Ok(None);
                 }
                 tokio::time::sleep(POLL).await;
             }
@@ -466,10 +476,15 @@ pub fn wait(
 }
 
 /// `Child::try_wait`, marking the binding exited when the child is reaped.
+/// Like [`wait_with`], a cancelled group leader reads as running until its
+/// group has gone; `Child::try_wait` keeps the status for the next call.
 pub fn try_wait(child: &mut Child, bound: &Bound) -> io::Result<Option<ExitStatus>> {
     let status = child.try_wait()?;
     if status.is_some() {
         bound.mark_exited();
+        if bound.group_stopping() {
+            return Ok(None);
+        }
     }
     Ok(status)
 }
@@ -655,6 +670,47 @@ pub(crate) mod tests {
                 os::kill(Target::Pid(job));
             }
             assert!(!alive, "the wait returned while the job still ran");
+        });
+    }
+
+    /// The same, waited for in timed slices as a wait with idle hooks does:
+    /// no slice reports the leader's exit while the job still runs.
+    #[test]
+    fn a_cancelled_group_leaders_timed_waits_outlast_its_group() {
+        with_runtime(|signals| {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("job.pid");
+            let token = CancellationToken::new();
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c")
+                .arg("sleep 30 & echo $! > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; wait")
+                .env("PID_FILE", &pid_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let (child, bound) = spawn(&mut cmd, &signals, &token, Some(0), Kind::Process).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !pid_file.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let job: u32 = std::fs::read_to_string(&pid_file)
+                .expect("job pid file")
+                .trim()
+                .parse()
+                .unwrap();
+            let cell = RefCell::new(Some(child));
+            token.cancel();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut status = None;
+            while status.is_none() && Instant::now() < deadline {
+                status = wait(&cell, &bound, Some(Duration::from_millis(100))).unwrap();
+            }
+            assert!(status.is_some(), "leader exits");
+            let alive = os::is_running(Target::Pid(job));
+            if alive {
+                os::kill(Target::Pid(job));
+            }
+            assert!(!alive, "a timed wait returned while the job still ran");
         });
     }
 

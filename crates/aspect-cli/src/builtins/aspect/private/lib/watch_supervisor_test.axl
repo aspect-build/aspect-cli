@@ -450,6 +450,16 @@ def _test_watched_command_leads_its_own_group_on_dev_null(ctx):
 def _test_restart_waits_for_the_old_group(ctx):
     """A launcher shell exits on the first SIGINT while its `&` job ignores
     it; the restart must not start the next child until that job is gone."""
+    _restart_waits_for_the_old_group(ctx)
+
+def _test_restart_with_idle_hooks_waits_for_the_old_group(ctx):
+    """The same with an idle hook registered, as the Dashboard registers one:
+    the child's wait then runs in timed slices. Last in the suite, since the
+    hook stays registered."""
+    ctx.hooks.idle(lambda _task_ctx: None)
+    _restart_waits_for_the_old_group(ctx)
+
+def _restart_waits_for_the_old_group(ctx):
     directory = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-test-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory))
     spawned = []
@@ -494,6 +504,7 @@ _UNIT_TESTS = [
     _test_success_after_failed_spawn_starts_child,
     _test_watched_command_leads_its_own_group_on_dev_null,
     _test_restart_waits_for_the_old_group,
+    _test_restart_with_idle_hooks_waits_for_the_old_group,
 ]
 
 def _test_impl(ctx):
