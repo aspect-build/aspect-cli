@@ -535,11 +535,103 @@ for resp in stream:
 
 h.drain_and_quit(timeout = 5000)
 
-tokens
+[tokens, stream.done(), stream.error()]
 "#,
     )
     .unwrap();
-    assert_eq!(result, "[\"page-1\", \"page-2\"]");
+    assert_eq!(result, "[[\"page-1\", \"page-2\"], True, None]");
+}
+
+/// Handlers for a CAS service whose GetTree sends one page and then ends
+/// the stream on UNAVAILABLE, the way a server or proxy cuts a stream off.
+const CUT_OFF_GET_TREE_HANDLERS: &str = r#"
+load("@bazel//grpc.axl", "grpc")
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+
+def on_get_tree(req, stream, rpc):
+    stream.push(v2.GetTreeResponse(next_page_token = "page-1"))
+    stream.complete(status = grpc.Status(code = grpc.Code.UNAVAILABLE, message = "cut off"))
+
+on_find_missing = lambda req, rpc: v2.FindMissingBlobsResponse()
+on_batch_update = lambda req, rpc: v2.BatchUpdateBlobsResponse()
+on_batch_read = lambda req, rpc: v2.BatchReadBlobsResponse()
+"#;
+
+/// Serves [`CUT_OFF_GET_TREE_HANDLERS`], calls GetTree, reads the stream
+/// with `read`, and evaluates to `[tokens, stream.done(), code, message]`.
+/// It fails unless reading on after the end, with `for` or `try_next()`,
+/// yields nothing and leaves `error()` reporting the same status.
+fn read_cut_off_get_tree(read: &str) -> anyhow::Result<String> {
+    eval_with_handlers(
+        CUT_OFF_GET_TREE_HANDLERS,
+        &format!(
+            r#"
+load("@bazel//grpc.axl", "grpc")
+load("@bazel//proto/remote/execution/v2.axl", "v2")
+load("@std//time.axl", "sleep")
+load("@h//handlers.axl", "on_batch_read", "on_batch_update", "on_find_missing", "on_get_tree")
+
+srv = grpc.Server(endpoint = "tcp://127.0.0.1:0")
+srv.add(v2.ContentAddressableStorageService(
+    on_find_missing_blobs = on_find_missing,
+    on_batch_update_blobs = on_batch_update,
+    on_batch_read_blobs = on_batch_read,
+    on_get_tree = on_get_tree,
+))
+h = srv.serve()
+
+addr = "http://" + h.endpoint[len("tcp://"):]
+client = v2.ContentAddressableStorageClient(uri = addr, headers = {{}}, timeout = 5000)
+client.connect(None)
+stream = client.GetTree(v2.GetTreeRequest(
+    root_digest = v2.Digest(hash = "abc", size_bytes = 3),
+))
+
+tokens = []
+{read}
+
+h.drain_and_quit(timeout = 5000)
+err = stream.error()
+if [r for r in stream] or stream.try_next() != None or stream.error() != err:
+    fail("reading on after the end changed the stream")
+[tokens, stream.done(), err.code, err.message]
+"#
+        ),
+    )
+}
+
+#[test]
+fn grpc_server_stream_error_ends_iteration_with_its_status() {
+    // A stream that fails after one message must end the `for` loop, not
+    // panic the task, and must not read as a complete stream: `error()`
+    // carries the status it ended on.
+    let result = read_cut_off_get_tree(
+        r#"
+for resp in stream:
+    tokens.append(resp.next_page_token)
+"#,
+    )
+    .unwrap();
+    assert_eq!(result, "[[\"page-1\"], True, 14, \"cut off\"]");
+}
+
+#[test]
+fn grpc_server_stream_error_ends_polling_with_its_status() {
+    // The non-blocking `try_next()` path records the error the same way.
+    let result = read_cut_off_get_tree(
+        r#"
+for _ in range(3000):
+    if stream.done():
+        break
+    resp = stream.try_next()
+    if resp == None:
+        sleep(10)
+    else:
+        tokens.append(resp.next_page_token)
+"#,
+    )
+    .unwrap();
+    assert_eq!(result, "[[\"page-1\"], True, 14, \"cut off\"]");
 }
 
 #[test]
@@ -744,6 +836,8 @@ def on_write(req_stream, rpc):
     total = 0
     for req in req_stream:
         total += len(req.resource_name)
+    if req_stream.error() != None:
+        return bytestream.WriteResponse(committed_size = -1)
     return bytestream.WriteResponse(committed_size = total)
 
 on_query = lambda req, rpc: bytestream.QueryWriteStatusResponse()
@@ -778,6 +872,59 @@ resp.committed_size
 }
 
 #[test]
+fn grpc_request_stream_error_ends_iteration_with_its_status() {
+    // A Write whose second request exceeds the server's 4 MiB decode limit
+    // breaks the request stream after one message. The handler's loop must
+    // end there, and `error()` must say why (OUT_OF_RANGE), so the handler
+    // can refuse the partial upload. It answers `100 * received + code`.
+    let result = eval_with_handlers(
+        r#"
+load("@bazel//grpc.axl", "grpc")
+load("@bazel//proto/bytestream.axl", "bytestream")
+
+def on_read(req, stream, rpc):
+    rpc.abort(grpc.Code.UNIMPLEMENTED, "no read")
+    return
+
+def on_write(req_stream, rpc):
+    received = 0
+    for req in req_stream:
+        received += 1
+    err = req_stream.error()
+    return bytestream.WriteResponse(committed_size = 100 * received + (err.code if err else 0))
+
+on_query = lambda req, rpc: bytestream.QueryWriteStatusResponse()
+"#,
+        r#"
+load("@bazel//grpc.axl", "grpc")
+load("@bazel//proto/bytestream.axl", "bytestream")
+load("@h//handlers.axl", "on_query", "on_read", "on_write")
+
+srv = grpc.Server(endpoint = "tcp://127.0.0.1:0")
+srv.add(bytestream.ByteStreamService(
+    on_read = on_read,
+    on_write = on_write,
+    on_query_write_status = on_query,
+))
+h = srv.serve()
+
+addr = "http://" + h.endpoint[len("tcp://"):]
+client = bytestream.ByteStreamClient(uri = addr, headers = {}, timeout = 5000)
+client.connect(None)
+resp = client.Write([
+    bytestream.WriteRequest(resource_name = "abc"),
+    bytestream.WriteRequest(resource_name = "x" * (5 * 1024 * 1024)),
+])
+
+h.drain_and_quit(timeout = 5000)
+resp.committed_size
+"#,
+    )
+    .unwrap();
+    assert_eq!(result, "111");
+}
+
+#[test]
 fn grpc_status_fields_readable() {
     let result = crate::axl_eval!(
         r#"
@@ -788,6 +935,24 @@ s = grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing")
     )
     .unwrap();
     assert_eq!(result, "[5, \"missing\"]");
+}
+
+#[test]
+fn grpc_status_equal_by_code_and_message() {
+    let result = crate::axl_eval!(
+        r#"
+load("@bazel//grpc.axl", "grpc")
+s = grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing")
+[
+    s == grpc.Status(code = grpc.Code.NOT_FOUND, message = "missing"),
+    s == grpc.Status(code = grpc.Code.NOT_FOUND, message = "other"),
+    s == grpc.Status(code = grpc.Code.UNAVAILABLE, message = "missing"),
+    s == grpc.Code.NOT_FOUND,
+]
+"#
+    )
+    .unwrap();
+    assert_eq!(result, "[True, False, False, False]");
 }
 
 #[test]

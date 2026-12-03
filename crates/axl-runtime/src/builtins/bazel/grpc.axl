@@ -5,8 +5,9 @@ _g = __builtins__.grpc()
 # returns a handle.
 Server = _g.Server
 
-# `Status(code = ..., message = ...)` — passed to `rpc.abort(status = ...)`
-# or `stream.complete(status = ...)`. Details (proto Any payloads) are not
+# `Status(code = ..., message = ...)` is passed to `rpc.abort(status = ...)`
+# or `stream.complete(status = ...)`, and returned by a stream's `error()`
+# when the stream ended on an error. Details (proto Any payloads) are not
 # yet supported.
 Status = _g.Status
 
