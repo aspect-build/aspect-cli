@@ -177,14 +177,15 @@ fn auto_backend_detection_follows_watchmanconfig() {
 /// A drain discards what was made before it. One made right before it may
 /// still be queued in the backend; an FSEvents drain keeps the stream, so
 /// there the change is let arrive before the drain, and
-/// [`notify_drain_discards_in_flight_events`] covers what arrives late.
+/// [`notify_drain_right_after_a_change_leaves_only_that_change_or_the_root`]
+/// covers what arrives late.
 fn drain_discards_pending(backend: Backend) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut sub = watch(backend, quick_config(root.clone())).unwrap();
     settle(&mut sub);
     fs::write(root.join("noise.txt"), "x").unwrap();
-    if backend == Backend::Notify && crate::notify_backend::fsevents() {
+    if backend == Backend::Notify && crate::notify_backend::uses_fsevents() {
         std::thread::sleep(Duration::from_millis(500));
     }
     sub.drain();
@@ -207,7 +208,7 @@ fn drain_discards_pending(backend: Backend) {
 /// change, as may a late replay of the root's own creation, and nothing
 /// else.
 #[test]
-fn notify_drain_right_after_a_change_reports_at_most_that_change() {
+fn notify_drain_right_after_a_change_leaves_only_that_change_or_the_root() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut sub = watch(Backend::Notify, quick_config(root.clone())).unwrap();
@@ -216,7 +217,7 @@ fn notify_drain_right_after_a_change_reports_at_most_that_change() {
     sub.drain();
     std::thread::sleep(Duration::from_millis(500));
     let batch = sub.try_recv().unwrap();
-    if crate::notify_backend::fsevents() {
+    if crate::notify_backend::uses_fsevents() {
         assert!(
             batch.as_ref().is_none_or(|b| !b.rescan
                 && b.changes

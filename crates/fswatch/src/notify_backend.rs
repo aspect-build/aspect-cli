@@ -1,13 +1,14 @@
 //! [`crate::Backend::Notify`]: in-process watcher via the `notify` crate.
 //!
-//! The other backends (inotify, Windows, kqueue, poll) register a watch per
-//! directory, leaving out ignored and symlinked trees ([`watch_root`]), and a
-//! drain rebuilds the watcher. FSEvents watches the root with one recursive
-//! stream instead: every path added to a stream stops it and starts a new
-//! one, which loses what the old one had not delivered yet, and a stream
-//! never traverses symlinks, so per-directory registration buys nothing.
-//! Ignored paths are filtered as events arrive, and a drain clears what has
-//! arrived and keeps the stream.
+//! FSEvents watches the root with one recursive stream: every path added to
+//! a stream stops it and starts a new one, which loses what the old one had
+//! not delivered yet, and a stream never traverses symlinks, so registering
+//! directories one by one buys nothing. Ignored paths are filtered as events
+//! arrive, and a drain clears what has arrived and keeps the stream.
+//!
+//! The other backends (inotify, Windows, kqueue, poll) watch the root
+//! non-recursively and each top-level directory that is neither ignored nor
+//! a symlink recursively ([`watch_root`]), and a drain rebuilds the watcher.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,7 +27,7 @@ pub(crate) fn subscribe(config: WatchConfig) -> Result<Box<dyn Subscription>, Wa
 }
 
 /// Whether notify's watcher here is an FSEvents stream (see the module docs).
-pub(crate) fn fsevents() -> bool {
+pub(crate) fn uses_fsevents() -> bool {
     <RecommendedWatcher as Watcher>::kind() == WatcherKind::Fsevent
 }
 
@@ -34,7 +35,7 @@ fn new_subscription(config: WatchConfig) -> Result<NotifySubscription, WatchErro
     let pending = Arc::new(Mutex::new(Pending::default()));
     let error = Arc::new(Mutex::new(None));
     let new_dirs = Arc::new(Mutex::new(Vec::new()));
-    let fsevents = fsevents();
+    let fsevents = uses_fsevents();
     let watcher = create_watcher(&config, &pending, &error, &new_dirs, fsevents)?;
     Ok(NotifySubscription {
         watcher: Some(watcher),
