@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn a_json_stream_reads_as_the_binary_one() {
         let text = concat!(
-            r#"{"id":{"started":{}},"children":[{"pattern":{"pattern":["//..."]}}],"started":{"uuid":"u-1","startTimeMillis":"5","buildToolVersion":"9.3.3","newerField":{"x":1}}}"#,
+            r#"{"id":{"started":{}},"children":[{"pattern":{"pattern":["//..."]}}],"started":{"uuid":"u-1","startTime":"1970-01-01T00:00:00.005Z","buildToolVersion":"9.3.3","newerField":{"x":1}}}"#,
             "\n\n",
             r#"{"id":{"actionCompleted":{"primaryOutput":"bazel-out/a","label":"//a:b"}},"action":{"success":false,"type":"Genrule","exitCode":1,"stderr":{"name":"stderr","uri":"file:///x/a%20b"},"failureDetail":{"message":"failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":3}}}}"#,
             "\n",
@@ -318,9 +318,10 @@ mod tests {
         let Some(Payload::Started(started)) = &read[0].payload else {
             panic!("{:?}", read[0]);
         };
+        let start = started.start_time.as_ref().unwrap();
         assert_eq!(
-            (started.uuid.as_str(), started.start_time_millis),
-            ("u-1", 5)
+            (started.uuid.as_str(), start.seconds, start.nanos),
+            ("u-1", 0, 5_000_000)
         );
         let Some(Payload::Action(action)) = &read[1].payload else {
             panic!("{:?}", read[1]);
