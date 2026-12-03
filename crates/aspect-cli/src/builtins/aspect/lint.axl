@@ -42,7 +42,7 @@ load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/lint_results.axl", "detect_lint_tool", lint_accumulate = "accumulate", lint_conclusion = "conclusion", lint_init_data = "init_data", lint_strategy_label = "strategy_label")
 load("./private/lib/patch.axl", patch_parse = "parse")
 load("./private/lib/repro_commands.axl", "build_aspect_command", "explicit_flags", "flavor_allows", "print_repro_and_fix", "repro_flavor_args", "repro_prefix", "task_cli_path")
-load("./private/lib/sarif.axl", "format_location", "get_sarif_summary", "parse_sarif", "sarif_diagnostics", "scope_files")
+load("./private/lib/sarif.axl", "diagnostics_sarif", "format_location", "get_sarif_summary", "parse_sarif", "sarif_diagnostics", "scope_files")
 load("./private/lib/tar.axl", "tar_create")
 load("./private/lib/text.axl", "did_you_mean_then", "pluralize")
 
@@ -798,22 +798,42 @@ def _native_linters(ctx):
             fail("lint: every entry of `linters` must be an engine.linter(...), got %r" % (l,))
     return native
 
-def _batch_failure_message(f):
-    """The error for a native linter batch that failed: its exit code, or,
-    for a batch with none (`-1`: it never started, or ended on a signal),
-    that it didn't finish; then the tail of its output."""
+def _batch_failure_message(f, outcome):
+    """The error for a native linter batch that failed, then the tail of its
+    output. `outcome` is what the module maps the batch's exit code to: None
+    for an undeclared code, or `"findings"` when the output held none. A
+    batch with no exit code (`-1`: it never started, or ended on a signal)
+    didn't finish."""
     files = pluralize(len(f.files), "file")
     if f.exit_code == -1:
         return "%s did not finish on %s:\n%s" % (f.tool, files, f.stderr)
+    if outcome == "findings":
+        return "%s exited with code %d on %s, which means findings, but reported none:\n%s" % (f.tool, f.exit_code, files, f.stderr)
     return "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, files, f.stderr)
 
-def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_tools_run, failed_linters):
+def _report_native_findings(ctx, hooks, diagnostics):
+    """Hand a native linter's findings to the `lint_report` hooks as a SARIF
+    file, the form rules_lint reports reach them in. The file is removed once
+    the hooks return."""
+    if not hooks or not diagnostics:
+        return
+    tmp = ctx.std.fs.mkdtemp(prefix = "aspect-lint-")
+    path = tmp + "/findings.sarif"
+    ctx.std.fs.write(path, json.encode(diagnostics_sarif(diagnostics)))
+    for hook in hooks:
+        hook(ctx, path)
+    ctx.std.fs.remove_dir_all(tmp)
+
+def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_trait, lint_tools_run, failed_linters):
     """Run the `engine.linter` modules and accumulate their findings, each
     kept by its linter's strategy. A linter whose strategy filters by the
     change set lints the changed files; one that keeps every finding lints
     every file under the current directory (without a change set every
-    strategy keeps every finding). Returns whether any linter failed to
-    run."""
+    strategy keeps every finding). Each linter's findings also reach the
+    `lint_report` hooks, unfiltered, as rules_lint reports do. No native
+    finding is fix-bearing (`has_fix`): annotations leave those to a PR
+    suggestion, and the engine posts none. Returns whether any linter failed
+    to run."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -847,10 +867,11 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_tools
         lint_tools_run[linter.name] = True
         if result.matched:
             detail(ctx.std, "%s: %s, %d from the result cache" % (linter.name, pluralize(result.matched, "file"), result.cached))
-        found = [d | {"linter": linter.name} for d in result.diagnostics]
+        found = [d | {"linter": linter.name, "has_fix": False} for d in result.diagnostics]
         lint_accumulate(data, strategy.filter(found, changed_files))
+        _report_native_findings(ctx, lint_trait.lint_report, found)
         for f in result.failures:
-            error(ctx.std, _batch_failure_message(f))
+            error(ctx.std, _batch_failure_message(f, linter.exit_codes.get(f.exit_code)))
             failed_linters[linter.name] = True
             failed = True
     return failed
@@ -927,6 +948,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         targets = []
         data["target_pattern"] = ""
         ph.setup_surface(", ".join([l.name for l in native]), "lint_results")
+        if ctx.args.is_explicit("targets") or ctx.args.target_pattern_file:
+            warn(ctx.std, "Target patterns select what the rules_lint aspects lint, and none run here: the linters from config.axl ignore them and lint the changed files, or every file under the current directory.")
 
     # Detect changed files BEFORE lint_start hooks, which receive them. Prefers
     # the GitHub PR Files API, falls back to local `git diff <base> --unified=0`.
@@ -985,7 +1008,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     native_failed = False
     if native:
-        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_tools_run, failed_linters)
+        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, lint_trait, lint_tools_run, failed_linters)
         if native_failed:
             linter_exit_code = 1
 

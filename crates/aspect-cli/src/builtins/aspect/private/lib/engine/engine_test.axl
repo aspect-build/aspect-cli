@@ -10,6 +10,7 @@ load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine.axl", "engine")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "parse_findings", "percent_decode", "relative_path", "select", "testonly_run_pool")
+load("../sarif.axl", "diagnostics_sarif", "sarif_diagnostics")
 
 def _eq(label, got, want):
     if got != want:
@@ -159,6 +160,30 @@ def _test_buildifier_parse(_ctx):
         ],
     )
 
+def _test_diagnostics_sarif(_ctx):
+    def diag(tool, file, line, end_line, severity, related = []):
+        return {
+            "tool": tool,
+            "file": file,
+            "line": line,
+            "end_line": end_line,
+            "rule_id": "R1",
+            "severity": severity,
+            "message": "m",
+            "has_fix": False,
+            "related_files": related,
+        }
+
+    diags = [
+        diag("shellcheck", "a.sh", 2, 3, "info"),
+        diag("buildifier", "BUILD", 0, 0, "warning", related = ["x.bzl"]),
+        diag("shellcheck", "", 0, 0, "error"),
+    ]
+    sarif = diagnostics_sarif(diags)
+    _eq("one run per tool", [r["tool"]["driver"]["name"] for r in sarif["runs"]], ["shellcheck", "buildifier"])
+    _eq("info is a note", sarif["runs"][0]["results"][0]["level"], "note")
+    _eq("reads back", sarif_diagnostics(json.decode(json.encode(sarif))), [diags[0], diags[2], diags[1]])
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -174,6 +199,7 @@ _UNIT_TESTS = [
     _test_parse_findings_sarif,
     _test_parse_findings_custom,
     _test_buildifier_parse,
+    _test_diagnostics_sarif,
 ]
 
 def _test_impl(ctx):

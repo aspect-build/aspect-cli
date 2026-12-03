@@ -3,7 +3,8 @@
 //! local HTTP server, lints the changed files (every file under a strategy
 //! that keeps every finding), and a file whose content and inputs it already
 //! linted reports its recorded findings without running. An exit code the
-//! module doesn't declare fails the run under any strategy.
+//! module doesn't declare, or its findings code with no findings in the
+//! output, fails the run under any strategy.
 //!
 //! Spawns the real CLI in a scratch git repository.
 
@@ -17,10 +18,12 @@ use std::process::{Command, Output};
 /// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
 /// it is given and exits 1 when it printed any. Appends its arguments to
 /// `$FAKELINT_LOG`; with `$FAKELINT_FAIL` set it exits 3 instead, with
-/// `$FAKELINT_KILL` set it kills itself, and with `$FAKELINT_STRAY` set it
-/// also reports a finding on `elsewhere.txt`, a file it wasn't given.
+/// `$FAKELINT_NO_REPORT` set it exits 1 (its findings code) before linting,
+/// with `$FAKELINT_KILL` set it kills itself, and with `$FAKELINT_STRAY` set
+/// it also reports a finding on `elsewhere.txt`, a file it wasn't given.
 const FAKELINT: &[u8] = br#"#!/bin/sh
 if [ -n "$FAKELINT_FAIL" ]; then echo "boom" >&2; exit 3; fi
+if [ -n "$FAKELINT_NO_REPORT" ]; then echo "launcher failed" >&2; exit 1; fi
 if [ -n "$FAKELINT_KILL" ]; then kill -KILL $$; fi
 echo "$*" >> "$FAKELINT_LOG"
 if [ -n "$FAKELINT_STRAY" ]; then echo "elsewhere.txt:1:TODO stray"; fi
@@ -79,6 +82,12 @@ struct Repo {
 /// `main` holds `old.txt` (one TODO) and `clean.txt`; the checked-out
 /// branch `feature` adds `new.txt` (one TODO).
 fn repo() -> Repo {
+    repo_with_config("")
+}
+
+/// `repo()` with `extra` appended to config.axl's `config` function body
+/// (four-space indented lines).
+fn repo_with_config(extra: &str) -> Repo {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path().join("repo");
     let aspect = root.join(".aspect");
@@ -87,7 +96,9 @@ fn repo() -> Repo {
     std::fs::write(aspect.join("fakelint.axl"), MODULE).unwrap();
     std::fs::write(
         aspect.join("config.axl"),
-        "load(\"./fakelint.axl\", \"fakelint\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n",
+        format!(
+            "load(\"@aspect//engine.axl\", \"engine\")\nload(\"@aspect//traits.axl\", \"LintTrait\")\nload(\"./fakelint.axl\", \"fakelint\")\n\ndef config(ctx):\n    ctx.tasks[\"lint\"].args.linters = [fakelint]\n{extra}"
+        ),
     )
     .unwrap();
     let (os, cpu) = multitool_host();
@@ -252,6 +263,21 @@ fn a_finding_on_no_file_of_its_batch_is_reported_again() {
 }
 
 #[test]
+fn a_finding_on_no_file_of_several_batches_is_reported_once() {
+    let repo = repo_with_config(
+        "    ctx.tasks[\"lint\"].args.linters = [engine.linter(name = fakelint.name, tool = fakelint.tool, srcs = fakelint.srcs, inputs = fakelint.inputs, check = fakelint.check, parse = fakelint.parse, batch_size = 1)]\n",
+    );
+    let output = repo.lint(&["--strategy=soft"], &[("FAKELINT_STRAY", "1")]);
+    assert_exit(&output, 0);
+    assert_eq!(
+        text(&output).matches("elsewhere.txt:1 · fakelint").count(),
+        1,
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
 fn a_batch_without_an_exit_code_did_not_finish() {
     let repo = repo();
     let output = repo.lint(&["--strategy=soft"], &[("FAKELINT_KILL", "1")]);
@@ -266,4 +292,69 @@ fn a_batch_without_an_exit_code_did_not_finish() {
         "{}",
         text(&output)
     );
+}
+
+#[test]
+fn a_findings_exit_code_without_findings_fails() {
+    let repo = repo();
+    let output = repo.lint(&["--strategy=soft"], &[("FAKELINT_NO_REPORT", "1")]);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output).contains(
+            "fakelint exited with code 1 on 3 files, which means findings, but reported none:\nlauncher failed"
+        ),
+        "{}",
+        text(&output)
+    );
+
+    // Nothing was recorded: the next run lints again, and records its
+    // findings, so the run after that lints nothing.
+    assert_exit(&repo.lint(&["--strategy=soft"], &[]), 0);
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+    let warm = repo.lint(&["--strategy=soft"], &[]);
+    assert_exit(&warm, 0);
+    assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+    assert!(
+        text(&warm).contains("old.txt:2 · fakelint · todo — TODO old"),
+        "{}",
+        text(&warm)
+    );
+}
+
+#[test]
+fn findings_reach_lint_report_hooks_as_sarif() {
+    let repo = repo_with_config(
+        r#"    ctx.traits[LintTrait].lint_report.append(_report)
+
+def _report(ctx, path):
+    for run in json.decode(ctx.std.fs.read_to_string(path))["runs"]:
+        for r in run["results"]:
+            loc = r["locations"][0]["physicalLocation"]
+            print("lint_report: %s %s:%d %s" % (run["tool"]["driver"]["name"], loc["artifactLocation"]["uri"], loc["region"]["startLine"], r["ruleId"]))
+"#,
+    );
+    let output = repo.lint(&["--strategy=soft"], &[]);
+    assert_exit(&output, 0);
+    for want in [
+        "lint_report: fakelint new.txt:1 todo",
+        "lint_report: fakelint old.txt:2 todo",
+    ] {
+        assert!(text(&output).contains(want), "{want}: {}", text(&output));
+    }
+}
+
+#[test]
+fn target_patterns_are_ignored_with_a_warning() {
+    let repo = repo();
+    let output = repo.lint(&["--strategy=soft", "old.txt"], &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output).contains("the linters from config.axl ignore them"),
+        "{}",
+        text(&output)
+    );
+    assert_eq!(repo.calls(), ["clean.txt new.txt old.txt"]);
+
+    let output = repo.lint(&["--strategy=soft"], &[]);
+    assert!(!text(&output).contains("ignore them"), "{}", text(&output));
 }

@@ -42,16 +42,18 @@ by the change set (`hold-the-line`, `hold-the-file`), since findings
 elsewhere would be dropped anyway; under a strategy that keeps every finding
 (`soft`, `hard`), or when the change set can't be computed, it gets every
 file under the current directory. With per-file caching, the whole-tree runs
-cost only the files that changed since the last run.
+cost only the files that changed since the last run. Target patterns select
+targets for the rules_lint aspects only.
 
 With native modules configured, the Bazel paths run too only when asked for:
 `aspect format` builds `--formatter-target` only when it is set on the
 command line, in config.axl or by a task alias, and `aspect lint` runs aspects
 only when `aspects` names some.
 
-A linter that exits with a code its module doesn't declare could not lint,
-and the run fails under every strategy, unlike a rules_lint aspect's exit
-code, which `--strategy` decides about.
+A linter that exits with a code its module doesn't declare, or with a
+findings code and no findings, could not lint, and the run fails under every
+strategy, unlike a rules_lint aspect's exit code, which `--strategy` decides
+about.
 
 ## Writing a module
 
@@ -90,7 +92,9 @@ ruff = namespace(
   are pure: the engine owns processes, batching, parallelism and the cache.
 - `exit_codes` maps the exit codes that mean the tool worked to `"clean"` or
   `"findings"`. Any other exit code is a tool failure, and its batch is never
-  cached.
+  cached. So is a linter's `"findings"` code when `parse` finds none in the
+  output: the tool stopped before it wrote a report (a wrapper that fails
+  early, say), and recording its files as clean would hide their findings.
 - `parse` turns a run's output into findings: `engine.SARIF`, or a function
   `(stdout, stderr) -> list[dict]` returning findings in the shape
   `lib/sarif.axl`'s `sarif_diagnostics` produces. A finding's `file` is a
@@ -127,8 +131,8 @@ untracked files.
   the engine records the oid of each file's new content, so a file the
   formatter just rewrote is a hit next time.
 
-Only runs whose exit code `exit_codes` declares are recorded. Results live in
-an append-only log per tool key under the CLI cache directory
-(`$ASPECT_CLI_CACHE`, else the platform cache directory); a run appends one
-line, and the log is compacted when it grows. `aspect gc` removes logs unused
-for its idle period.
+Only runs whose exit code `exit_codes` declares, and that report findings
+when it means findings, are recorded. Results live in an append-only log per
+tool key under the CLI cache directory (`$ASPECT_CLI_CACHE`, else the
+platform cache directory); a run appends one line, and the log is compacted
+when it grows. `aspect gc` removes logs unused for its idle period.

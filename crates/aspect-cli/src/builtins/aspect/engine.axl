@@ -72,7 +72,8 @@ def _linter(
     `SARIF` when the tool prints SARIF on stdout, or a function
     `(stdout, stderr) -> findings` returning dicts in `lib/sarif.axl`'s
     `sarif_diagnostics` shape. `exit_codes` maps each exit code that means the
-    tool ran to `"clean"` or `"findings"`; any other code is a tool failure.
+    tool ran to `"clean"` or `"findings"`; any other code is a tool failure,
+    and so is a `"findings"` code whose output parses to no findings.
     Bump `version` when a change to the module changes its results.
     """
     _check_exit_codes(name, exit_codes)

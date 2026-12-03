@@ -10,11 +10,13 @@ batches of the module's `batch_size` (and under the OS argument limit),
 
 A batch whose exit code the module declares is recorded in the result cache
 (`result_cache.axl`) under the module's tool key; any other exit code fails
-the batch, and nothing of it is recorded. A formatter records that a file's
-new content is formatted; a linter records each file's findings, so a file
-whose content and inputs are unchanged reports them again without running.
-A linter batch with a finding that names none of its files is reported but
-not recorded, so a warm run never reports less than a cold one.
+the batch, and nothing of it is recorded. So does a linter exit code that
+means findings when the output parses to none: the tool stopped before it
+wrote a report. A formatter records that a file's new content is formatted;
+a linter records each file's findings, so a file whose content and inputs
+are unchanged reports them again without running. A linter batch with a
+finding that names none of its files is reported but not recorded, so a
+warm run never reports less than a cold one.
 """
 
 load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF")
@@ -325,9 +327,11 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
         each file's findings from the cache when its current content was
         linted before. Findings carry git-root-relative `file` paths and come
         in `paths` order whether cached or not, then those on no matched
-        file. A batch with a finding on none of its files (no location, or a
-        path that names no file of the batch) is not recorded, so the next
-        run reports that finding again."""
+        file, each once however many batches report it. A batch fails, and nothing of it is recorded, when its exit
+        code is undeclared, or means findings and its output parses to none.
+        A batch with a finding on none of its files (no location, or a path
+        that names no file of the batch) is not recorded, so the next run
+        reports that finding again."""
         matched = [p for p in select(paths, linter.srcs) if p in oids]
         if not matched:
             return LintRun(name = linter.name, matched = 0, cached = 0, diagnostics = [], failures = [])
@@ -353,7 +357,9 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
         failures = []
         unplaced = []
         for group, result in zip(groups, results):
-            if linter.exit_codes.get(result.exit_code) == None:
+            outcome = linter.exit_codes.get(result.exit_code)
+            parsed = [] if outcome == None else parse_findings(linter, result.stdout, result.stderr, git_root)
+            if outcome == None or (outcome == "findings" and not parsed):
                 failures.append(BatchFailure(
                     tool = linter.name,
                     exit_code = result.exit_code,
@@ -363,12 +369,13 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: bool = True):
                 continue
             found = {p: [] for p in group}
             placed = True
-            for d in parse_findings(linter, result.stdout, result.stderr, git_root):
+            for d in parsed:
                 if d.get("file") in found:
                     found[d["file"]].append(d)
                 else:
                     placed = False
-                    unplaced.append(d)
+                    if d not in unplaced:
+                        unplaced.append(d)
             for p in group:
                 by_file[p] = found[p]
                 if placed:

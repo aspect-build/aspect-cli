@@ -1,8 +1,9 @@
 """SARIF (Static Analysis Results Interchange Format) utilities.
 
-Parses raw SARIF JSON into diagnostics and GitHub PR review comments, and
-places a diagnostic: `scope_files` (which changed files put it in a scoped
-strategy's scope) and `format_location` (how it renders).
+Parses raw SARIF JSON into diagnostics and GitHub PR review comments, writes
+diagnostics back as SARIF (`diagnostics_sarif`), and places a diagnostic:
+`scope_files` (which changed files put it in a scoped strategy's scope) and
+`format_location` (how it renders).
 """
 
 def parse_sarif(content):
@@ -168,6 +169,38 @@ def sarif_diagnostics(sarif):
                 "related_files": _related_files(result, uri),
             })
     return diagnostics
+
+_SEVERITY_TO_SARIF_LEVEL = {
+    "error": "error",
+    "warning": "warning",
+    "info": "note",
+}
+
+def diagnostics_sarif(diagnostics):
+    """A SARIF document holding `diagnostics` (`sarif_diagnostics`' shape),
+    one run per `tool`, for consumers of SARIF reports; `sarif_diagnostics`
+    reads it back as given. Fixes aren't carried, so `has_fix` reads back
+    False."""
+    runs = {}
+    for d in diagnostics:
+        result = {
+            "ruleId": d.get("rule_id") or "",
+            "level": _SEVERITY_TO_SARIF_LEVEL.get(d.get("severity"), "warning"),
+            "message": {"text": d.get("message") or ""},
+        }
+        if d.get("file"):
+            physical = {"artifactLocation": {"uri": d["file"]}}
+            if d.get("line"):
+                physical["region"] = {"startLine": d["line"], "endLine": d.get("end_line") or d["line"]}
+            result["locations"] = [{"physicalLocation": physical}]
+        related = d.get("related_files") or []
+        if related:
+            result["relatedLocations"] = [{"physicalLocation": {"artifactLocation": {"uri": f}}} for f in related]
+        runs.setdefault(d.get("tool") or "unknown", []).append(result)
+    return {
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": tool}}, "results": results} for tool, results in runs.items()],
+    }
 
 def scope_files(d):
     """Files whose change puts a diagnostic in a scoped strategy's scope: its own
