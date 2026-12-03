@@ -17,4 +17,5 @@ path = "src/main.rs"
 axl-proto = { path = "../axl-proto" }
 bazel = { path = "../bazel" }
 prost = "0.14.1"
+serde_json = "1.0"
 zstd = "0.13.3"

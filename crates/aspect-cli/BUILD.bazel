@@ -440,6 +440,25 @@ rust_test(
 )
 
 rust_test(
+    name = "run_test",
+    srcs = ["tests/run.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/run.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:libc",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
     name = "watch_test",
     srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/watch.rs",

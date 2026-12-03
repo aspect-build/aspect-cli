@@ -12,6 +12,7 @@ rust_binary(
         "//crates/axl-proto",
         "//crates/bazel",
         "@crates//:prost",
+        "@crates//:serde_json",
         "@crates//:zstd",
     ],
 )
