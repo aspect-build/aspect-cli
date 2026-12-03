@@ -3,7 +3,7 @@ discovery."""
 
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("./changedetector.axl", "changedetector")
-load("./watch.axl", "watch")
+load("./watch.axl", "ExternalChange", "RepositoryName", "WatchChanges", "watch")
 
 def _eq(label, got, want):
     if got != want:
@@ -159,28 +159,45 @@ def _sh(ctx, cwd, argv):
     if not out.status.success:
         fail("%s: %s" % (" ".join(argv), out.stderr))
 
-def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
+def _local_repository_fixture(ctx):
+    """A temporary tree with an output base whose `external/` links one of
+    each kind of repository, for a workspace at `<tmp>/parent/ws`. Returns
+    the canonical temporary directory."""
     tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
     for d in [
-        "ws/sub",
-        "ws/ignored",
+        "parent/ws/nested",
+        "parent/ws/ignored",
         "outside",
+        "vendor/v1+",
+        "vendor/v2+",
         "output_base/external",
         "output_base/generated",
+        "user_root",
         "repository_cache/contents/0123/entry",
         "install/key/embedded_tools",
         "locked/inner",
     ]:
         ctx.std.fs.create_dir_all(tmp + "/" + d)
-    for f in ["file.txt", "repository_cache/contents/0123/entry.recorded_inputs", "install/key/install_base_key"]:
+    for f in [
+        "file.txt",
+        "repository_cache/contents/0123/entry.recorded_inputs",
+        "install/key/install_base_key",
+        "vendor/VENDOR.bazel",
+        "vendor/@v1+.marker",
+    ]:
         ctx.std.fs.write(tmp + "/" + f, "")
     external = tmp + "/output_base/external"
+    _sh(ctx, tmp + "/vendor", ["ln", "-s", external, "bazel-external"])
     for name, target in [
-        ("_main", tmp + "/ws"),
-        ("in_workspace+", tmp + "/ws/sub"),
-        ("ignored_in_workspace+", tmp + "/ws/ignored"),
+        ("_main", tmp + "/parent/ws"),
+        ("ws_alias+", tmp + "/parent/ws"),
+        ("parent+", tmp + "/parent"),
+        ("in_workspace+", tmp + "/parent/ws/nested"),
+        ("ignored_in_workspace+", tmp + "/parent/ws/ignored"),
         ("outside+", tmp + "/outside"),
         ("also_outside+", "../../outside/."),
+        ("v1+", tmp + "/vendor/v1+"),
+        ("v2+", tmp + "/vendor/v2+"),
         ("fetched+", tmp + "/repository_cache/contents/0123/entry"),
         ("bazel_tools", tmp + "/install/key/embedded_tools"),
         ("in_output_base+", tmp + "/output_base/generated"),
@@ -192,59 +209,139 @@ def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
         _sh(ctx, external, ["ln", "-s", target, name])
     ctx.std.fs.create_dir_all(external + "/directory+")
     _sh(ctx, tmp, ["chmod", "000", "locked"])
-    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base", tmp + "/ws")
-    _sh(ctx, tmp, ["chmod", "755", "locked"])
+    return tmp
+
+def _remove_fixture(ctx, tmp):
+    _sh(ctx, tmp, ["chmod", "-R", "u+rwx", "."])
     ctx.std.fs.remove_dir_all(tmp)
-    _eq("local repositories, every name kept", found, {
-        tmp + "/outside": ["also_outside+", "outside+"],
-        tmp + "/ws/ignored": ["ignored_in_workspace+"],
-        tmp + "/ws/sub": ["in_workspace+"],
-    })
+
+def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
+    tmp = _local_repository_fixture(ctx)
+    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base")
+    _remove_fixture(ctx, tmp)
+    _eq("local repositories, every name kept", [(r.directory, r.names, r.vendor_dir) for r in found], [
+        (tmp + "/outside", ["also_outside+", "outside+"], None),
+        (tmp + "/parent", ["parent+"], None),
+        (tmp + "/parent/ws", ["ws_alias+"], None),
+        (tmp + "/parent/ws/ignored", ["ignored_in_workspace+"], None),
+        (tmp + "/parent/ws/nested", ["in_workspace+"], None),
+        (tmp + "/vendor/v1+", ["v1+"], tmp + "/vendor"),
+        (tmp + "/vendor/v2+", ["v2+"], tmp + "/vendor"),
+    ])
 
 def _test_no_external_directory_is_no_repositories(ctx):
     tmp = ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos")
-    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base", tmp + "/ws")
+    found = watch.local_repositories(ctx.std.fs, tmp + "/output_base")
     ctx.std.fs.remove_dir_all(tmp)
-    _eq("no external directory", found, {})
+    _eq("no external directory", found, [])
 
-def _test_local_repository_changes_are_named_under_each_name(_ctx):
-    batch = struct(
-        events = [
-            struct(path = "data.txt"),
-            struct(path = "node_modules/x.js"),
-        ],
-        rescan = False,
-    )
-    changes = watch.external_changes(batch, ["lib+", "lib~"], "/lib", ["/lib/node_modules"], [], _not_directory)
-    _eq("paths", [change.path for change in changes], ["external/lib+/data.txt", "external/lib~/data.txt"])
-    _eq("none removed", [change.removed for change in changes], [False, False])
-    _eq("all ignored", watch.external_changes(struct(events = [struct(path = "node_modules/y.js")], rescan = False), ["lib+"], "/lib", ["/lib/node_modules"], [], _not_directory), [])
+def _fake_watches(fail_on):
+    """A stand-in for `fs.watch` that records each watch it starts, as
+    `{directory: struct(ignore, queue)}`, and fails for `fail_on`."""
+    started = {}
 
-def _test_workspace_events_in_a_local_repository_are_named_under_each_name(_ctx):
-    changes = watch.workspace_repository_changes(
-        [
-            struct(path = "nested/n.txt"),
-            struct(path = "nested"),
-            struct(path = "nested_sibling/x.txt"),
-            struct(path = "src.txt"),
-        ],
-        {"nested": ["nested+", "nested~"]},
+    def watch_directory(directory, ignore):
+        if directory == fail_on:
+            fail("cannot watch " + directory)
+        queue = []
+        started[directory] = struct(ignore = ignore, queue = queue)
+        return struct(try_pop = lambda: queue.pop(0) if queue else None)
+
+    return started, watch_directory
+
+def _batch(*paths):
+    return struct(events = [struct(path = p) for p in paths], rescan = False)
+
+def _test_local_repository_watch_wiring(ctx):
+    tmp = _local_repository_fixture(ctx)
+    ws = tmp + "/parent/ws"
+    started, watch_directory = _fake_watches(fail_on = tmp + "/outside")
+    reported = []
+    repositories = watch.local_repository_watch(
+        ctx.std.fs,
+        ws,
+        lambda directory: directory == ws + "/ignored",
+        watch_directory,
+        reported.append,
     )
+    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    repositories.update(tmp + "/output_base", tmp + "/user_root")
+
+    # The workspace watch covers the workspace and `nested`; the vendor
+    # directory's repositories share one watch; `outside` could not start.
+    _eq("watched", sorted(started.keys()), [tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
+    _eq("one report for the watch that failed", [m for m in reported if "cannot watch" in m and tmp + "/outside" in m], reported)
+    _eq("reported once", len(reported), 1)
+    for directory, started_watch in started.items():
+        for bazel_dir in [tmp + "/output_base", tmp + "/user_root"]:
+            _eq("%s ignores %s" % (directory, bazel_dir), bazel_dir in started_watch.ignore, True)
+    _eq("the repository holding the workspace ignores it", ws in started[tmp + "/parent"].ignore, True)
+    _eq("one that does not, does not", ws in started[ws + "/ignored"].ignore, False)
+    _eq("the vendor directory's link to external/ is ignored", tmp + "/vendor/bazel-external" in started[tmp + "/vendor"].ignore, True)
+
+    started[tmp + "/parent"].queue.append(_batch("lib/y.txt"))
+    started[ws + "/ignored"].queue.append(_batch("z.txt"))
+    started[tmp + "/vendor"].queue.append(_batch("v1+/BUILD", "@v1+.marker", "bazel-external/x"))
+    got = repositories.pop([struct(path = "nested/n.txt"), struct(path = "src.txt")])
+    _eq("changes", sorted([change.path for change in got.changes]), sorted([
+        "external/in_workspace+/n.txt",
+        "external/parent+/ws/nested/n.txt",
+        "external/ws_alias+/nested/n.txt",
+        "external/parent+/ws/src.txt",
+        "external/ws_alias+/src.txt",
+        "external/parent+/lib/y.txt",
+        "external/ignored_in_workspace+/z.txt",
+        "external/v1+/BUILD",
+    ]))
+    _eq("no rescan", got.rescan, False)
+
+    # A listing that fails is reported once, until one succeeds.
+    _sh(ctx, tmp, ["chmod", "000", "output_base/external"])
+    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    _sh(ctx, tmp, ["chmod", "755", "output_base/external"])
+    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    _sh(ctx, tmp, ["chmod", "000", "output_base/external"])
+    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    _remove_fixture(ctx, tmp)
+    _eq("listing failures reported", len([m for m in reported if "could not list" in m]), 2)
+
+def _name(name, prefix = ""):
+    return RepositoryName(name = name, prefix = prefix)
+
+def _test_changes_are_named_under_each_name_and_prefix(_ctx):
+    names = {
+        "": [_name("whole+", "ws")],
+        "a/b": [_name("ab+"), _name("ab~")],
+    }
+    changes = watch.named_changes([struct(path = "a/b/c/d.txt"), struct(path = "a/b"), struct(path = "a/bc"), struct(path = "")], names)
     _eq("paths", [change.path for change in changes], [
-        "external/nested+/n.txt",
-        "external/nested~/n.txt",
-        "external/nested+",
-        "external/nested~",
+        "external/whole+/ws/a/b/c/d.txt",
+        "external/ab+/c/d.txt",
+        "external/ab~/c/d.txt",
+        "external/whole+/ws/a/b",
+        "external/ab+",
+        "external/ab~",
+        "external/whole+/ws/a/bc",
+        "external/whole+/ws",
     ])
-    _eq("none removed", [change.removed for change in changes], [False, False, False, False])
-    _eq("no repositories", watch.workspace_repository_changes([struct(path = "nested/n.txt")], {}), [])
+    _eq("none removed", [change.removed for change in changes], [False] * 8)
+    _eq("no names", watch.named_changes([struct(path = "a/b/x")], {}), [])
+
+def _test_changed_paths_include_local_repositories(_ctx):
+    changed, removed = watch.changed_paths(WatchChanges(
+        events = [struct(path = "src.txt")],
+        external_changes = [ExternalChange(path = "external/lib+/a"), ExternalChange(path = "external/lib+/b", removed = True)],
+    ))
+    _eq("changed", changed, ["src.txt", "external/lib+/a", "external/lib+/b"])
+    _eq("removed", removed, ["external/lib+/b"])
 
 def _test_local_repository_changes_match_runfiles_origins(_ctx):
     manifest = changedetector.parse_manifest(
         "_main/app /ws/app\nlib+/data.txt /output_base/external/lib+/data.txt\n",
         "/ws",
     )
-    changes = watch.external_changes(struct(events = [struct(path = "data.txt")], rescan = False), ["lib+"], "/lib", [], [], _not_directory)
+    changes = watch.named_changes([struct(path = "data.txt")], {"": [_name("lib+")]})
     _eq("the change names the runfile", manifest.origins.get(changes[0].path), ["lib+/data.txt"])
 
 _UNIT_TESTS = [
@@ -261,8 +358,9 @@ _UNIT_TESTS = [
     _test_a_rerun_runs_on_fresh_data_and_puts_it_back_when_cancelled,
     _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in,
     _test_no_external_directory_is_no_repositories,
-    _test_local_repository_changes_are_named_under_each_name,
-    _test_workspace_events_in_a_local_repository_are_named_under_each_name,
+    _test_local_repository_watch_wiring,
+    _test_changes_are_named_under_each_name_and_prefix,
+    _test_changed_paths_include_local_repositories,
     _test_local_repository_changes_match_runfiles_origins,
 ]
 

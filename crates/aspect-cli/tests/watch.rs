@@ -3,9 +3,10 @@
 //! results, until Ctrl-C ends the session with the last run's result. A
 //! change in a local repository outside the workspace runs it again too,
 //! though not `gazelle --watch`. An edit to an rc file the session read
-//! warns that it takes a restart, and CI refuses a session. A long session's history record keeps only its
-//! newest builds. `gazelle --watch` and `run --watch` share the
-//! Ctrl-C-as-Bazel-starts endings and the CI refusal.
+//! warns that it takes a restart, and CI refuses a session. A long
+//! session's history record keeps only its newest builds. `gazelle --watch`
+//! and `run --watch` share the Ctrl-C-as-Bazel-starts endings and the CI
+//! refusal.
 //!
 //! Each case runs the task in a fresh workspace against the `basil` fake.
 //! `BASIL_ARGV_LOG` records the command line of each Bazel invocation. A

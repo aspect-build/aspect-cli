@@ -269,10 +269,11 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
 
         # Local repositories' changes count toward the runfiles; the `sources`
         # scope covers the workspace only.
+        changed_paths, removed_changed_paths = watch.changed_paths(batch)
         detected = detector.changes(
             build_result.runnable,
-            source_paths + [change.path for change in batch.external_changes],
-            removed_paths + [change.path for change in batch.external_changes if change.removed],
+            changed_paths,
+            removed_changed_paths,
             build_result.execution_outputs,
             rescan = batch.rescan,
         )
