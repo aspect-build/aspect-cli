@@ -40,15 +40,16 @@ lines or treats its paths as git-root-relative, so every `git diff` whose
 output is read goes through `run_git_diff`. `diff.relative` is overridden
 with `-c` because `--no-relative` needs git 2.28, and
 `diff.indentHeuristic` because `--indent-heuristic` needs git 2.11 (an
-older git ignores the key); `core.quotePath`, `diff.autoRefreshIndex` and
-`core.bigFileThreshold` because no flag sets them. The flags date from
-git 1.8.2 or earlier. Each is pinned to git's default, and the defaults
-match the GitHub PR Files API: it places added lines as myers with the
-indent heuristic does, diffs a renamed file against its old content, and
-adds every line of a copy. `--submodule=short` gives a submodule as one
-path, whose hunk replaces its `Subproject commit` line. `GIT_DIFF_OPTS` is
-unset, and pathspecs are literal, so a caller's paths match only
-themselves.
+older git ignores the key); `diff.context` because `--unified` also turns
+on the patch, which `--stat` or `--numstat` output would then carry;
+`core.quotePath`, `diff.autoRefreshIndex` and `core.bigFileThreshold`
+because no flag sets them. The flags date from git 1.8.2 or earlier. Each
+is pinned to git's default, and the defaults match the GitHub PR Files
+API: it places added lines as myers with the indent heuristic does, diffs
+a renamed file against its old content, and adds every line of a copy.
+`--submodule=short` gives a submodule as one path, whose hunk replaces its
+`Subproject commit` line. `GIT_DIFF_OPTS` is unset, and pathspecs are
+literal, so a caller's paths match only themselves.
 
 With `core.quotePath` off, a non-ASCII byte of a path comes through as
 itself and decodes with the rest of the output, as the names from `-z` do,
@@ -72,13 +73,14 @@ _CONFIG_OVERRIDES = [
     "core.bigFileThreshold=512m",
     "-c",
     "diff.indentHeuristic=true",
+    "-c",
+    "diff.context=3",
 ]
 
 _DIFF_FLAGS = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
-    "--unified=3",
     "--inter-hunk-context=0",
     "--diff-algorithm=myers",
     "--submodule=short",
