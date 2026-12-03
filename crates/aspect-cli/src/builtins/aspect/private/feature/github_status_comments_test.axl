@@ -1988,7 +1988,8 @@ def _check_delivery_comment_budget(ctx):
 
     detail_tmpl = """{{ marker }}
 {% for e in entries %}{% if e.delivery %}{% for r in e.delivery.deliveries %}ITEM:{{ r.label }}|{{ r.metadata.verdict|default("") }}|{{ r.metadata.run_url|default("") }}|jobs={{ (r.metadata.failed_jobs|default([]))|length }}|omitted={{ (r.omitted_metadata_keys|default([]))|join(",") }}
-{% endfor %}{% endif %}{% endfor %}"""
+{% for j in r.metadata.failed_jobs|default([]) %}JOB:{{ j.name }}|{{ j.url }}|{{ j.duration }}
+{% endfor %}{% endfor %}{% endif %}{% endfor %}"""
 
     unbudgeted = render_body(
         ctx,

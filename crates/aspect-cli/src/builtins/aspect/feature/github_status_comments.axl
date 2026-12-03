@@ -1474,6 +1474,10 @@ def _budget_delivery_comment(render_once, entries, state, body, max_body_chars):
     scale = 4 if cur_state != None else 3
 
     # Phase 1: drop individual per-target `metadata` keys, largest first.
+    # Never cross into a much smaller size band (< 1/4 of the largest key
+    # dropped in this pass) before re-rendering, because dropping a bulky key
+    # that the template expands can save far more rendered chars than its raw
+    # JSON byte count suggests.
     halve_next = False
     for _ in range(32):
         if len(body) <= max_body_chars:
@@ -1489,10 +1493,14 @@ def _budget_delivery_comment(render_once, entries, state, body, max_body_chars):
             break
         candidates = sorted(candidates, key = lambda c: (-c[0], c[1], c[2], c[3], c[4], c[5]))
         excess = len(body) - max_body_chars
-        min_drop = (len(candidates) + 1) // 2 if halve_next else 1
+        band_floor = candidates[0][0] // 4
+        band_count = len([c for c in candidates if c[0] >= band_floor])
+        min_drop = (band_count + 1) // 2 if halve_next else 1
         saved = 0
         dropped = 0
         for key_bytes, _, _, k, gi, ri in candidates:
+            if dropped > 0 and key_bytes < band_floor:
+                break
             for d in groups[gi]["targets"]:
                 row = d["deliveries"][ri]
                 row["metadata"].pop(k, None)
