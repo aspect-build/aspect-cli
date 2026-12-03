@@ -187,22 +187,51 @@ pub(super) fn forget_for_crash(generation: u64) {
     }
 }
 
+/// How long the crash path's restore waits for a descriptor to take a
+/// write: one that takes nothing (a terminal stopped, a pty nobody reads)
+/// is skipped rather than waited on, so a forced exit ends.
+const CRASH_WRITE_WAIT_MS: libc::c_int = 250;
+
+/// Write `bytes` to `fd` if it takes writes within [`CRASH_WRITE_WAIT_MS`],
+/// else not at all. Async-signal-safe: `poll` and `write`.
+///
+/// # Safety
+///
+/// `fd` is an open descriptor.
+unsafe fn write_if_taken(fd: RawFd, bytes: &[u8]) {
+    let mut ready = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: one pollfd that lives on this stack; `bytes` is valid for
+    // its length.
+    unsafe {
+        if libc::poll(&mut ready, 1, CRASH_WRITE_WAIT_MS) == 1 && ready.revents & libc::POLLOUT != 0
+        {
+            libc::write(fd, bytes.as_ptr().cast(), bytes.len());
+        }
+    }
+}
+
 /// For a crash handler: give back the terminal a held screen has, so the
 /// crash report reaches it and the shell is usable after. Async-signal-safe:
-/// only atomics, `tcsetattr`, `write` and `dup2` on descriptors set aside
-/// when the screen was taken. What was captured is not replayed.
+/// only atomics, `tcsetattr`, `poll`, `write` and `dup2` on descriptors set
+/// aside when the screen was taken. What was captured is not replayed. Also
+/// [`release_all`](super::release_all)'s fallback when a release is stuck
+/// writing to a terminal that takes nothing: each write waits a moment at
+/// most ([`write_if_taken`]), so the forced exit ends.
 pub fn restore_terminal_after_crash() {
     // SAFETY: descriptors that are never closed, and a termios and note
     // that live in the state.
     CRASH.with(|s| unsafe {
         libc::tcsetattr(s.tty, libc::TCSANOW, &s.termios);
-        libc::write(s.tty, LEAVE.as_ptr().cast(), LEAVE.len());
-        let wheel = wheel_restore();
-        libc::write(s.tty, wheel.as_ptr().cast(), wheel.len());
+        write_if_taken(s.tty, LEAVE);
+        write_if_taken(s.tty, wheel_restore());
         libc::dup2(s.stdout, 1);
         libc::dup2(s.stderr, 2);
         if s.note_len > 0 {
-            libc::write(2, s.note.as_ptr().cast(), s.note_len);
+            write_if_taken(2, &s.note[..s.note_len]);
         }
     });
 }
@@ -230,7 +259,7 @@ pub(super) fn install_panic_hook() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::thread::JoinHandleExt;
     use std::sync::Arc;
@@ -242,7 +271,7 @@ mod tests {
     use super::*;
 
     /// The tests that publish to [`CRASH`], one at a time.
-    static CRASH_TESTS: Mutex<()> = Mutex::new(());
+    pub(in super::super) static CRASH_TESTS: Mutex<()> = Mutex::new(());
 
     /// The published crash state's descriptors and local modes.
     fn published() -> Option<(RawFd, RawFd, RawFd, libc::tcflag_t)> {
