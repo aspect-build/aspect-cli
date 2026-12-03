@@ -2,7 +2,6 @@ use anyhow::anyhow;
 use starlark::values::Heap;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::fmt::Debug;
 use std::fmt::Display;
 use std::io::IsTerminal;
@@ -153,24 +152,18 @@ fn shown_output(data: &[u8]) -> Cow<'_, [u8]> {
 #[derive(Debug, ProvidesStaticType, Dupe, Clone, NoSerialize, Allocative)]
 pub enum Readable {
     Stdin(#[allocative(skip)] Arc<StdinSource>),
-    ChildStderr(#[allocative(skip)] Arc<Mutex<RefCell<ChildStderr>>>),
-    ChildStdout(#[allocative(skip)] Arc<Mutex<RefCell<ChildStdout>>>),
+    ChildStderr(#[allocative(skip)] Arc<Mutex<ChildStderr>>),
+    ChildStdout(#[allocative(skip)] Arc<Mutex<ChildStdout>>),
     File(#[allocative(skip)] Arc<Mutex<std::fs::File>>),
 }
 
 #[derive(Debug, ProvidesStaticType, Dupe, Clone, NoSerialize, Allocative)]
 pub enum Writable {
-    ChildStdin(#[allocative(skip)] Arc<Mutex<RefCell<Option<ChildStdin>>>>),
+    ChildStdin(#[allocative(skip)] Arc<Mutex<Option<ChildStdin>>>),
     /// The process's stdout, and whether it may carry ANSI color.
-    Stdout(
-        #[allocative(skip)] Arc<Mutex<RefCell<Option<Stdout>>>>,
-        bool,
-    ),
+    Stdout(#[allocative(skip)] Arc<Mutex<Option<Stdout>>>, bool),
     /// The process's stderr, and whether it may carry ANSI color.
-    Stderr(
-        #[allocative(skip)] Arc<Mutex<RefCell<Option<Stderr>>>>,
-        bool,
-    ),
+    Stderr(#[allocative(skip)] Arc<Mutex<Option<Stderr>>>, bool),
     File(#[allocative(skip)] Arc<Mutex<Option<std::fs::File>>>),
 }
 
@@ -240,19 +233,19 @@ impl Readable {
 
 impl From<ChildStderr> for Readable {
     fn from(stderr: ChildStderr) -> Self {
-        Self::ChildStderr(Arc::new(Mutex::new(RefCell::new(stderr))))
+        Self::ChildStderr(Arc::new(Mutex::new(stderr)))
     }
 }
 
 impl From<ChildStdout> for Readable {
     fn from(stdout: ChildStdout) -> Self {
-        Self::ChildStdout(Arc::new(Mutex::new(RefCell::new(stdout))))
+        Self::ChildStdout(Arc::new(Mutex::new(stdout)))
     }
 }
 
 impl From<ChildStdin> for Writable {
     fn from(stdin: ChildStdin) -> Self {
-        Self::ChildStdin(Arc::new(Mutex::new(RefCell::new(Some(stdin)))))
+        Self::ChildStdin(Arc::new(Mutex::new(Some(stdin))))
     }
 }
 
@@ -260,13 +253,13 @@ impl Writable {
     /// The process's stdout. `color` is whether it may carry ANSI color, as
     /// the runtime decides it; the stream reports it as `color`.
     pub fn stdout(stdout: Stdout, color: bool) -> Self {
-        Self::Stdout(Arc::new(Mutex::new(RefCell::new(Some(stdout)))), color)
+        Self::Stdout(Arc::new(Mutex::new(Some(stdout))), color)
     }
 
     /// The process's stderr. `color` is whether it may carry ANSI color, as
     /// the runtime decides it; the stream reports it as `color`.
     pub fn stderr(stderr: Stderr, color: bool) -> Self {
-        Self::Stderr(Arc::new(Mutex::new(RefCell::new(Some(stderr)))), color)
+        Self::Stderr(Arc::new(Mutex::new(Some(stderr))), color)
     }
 }
 
@@ -294,6 +287,9 @@ impl<'v> UnpackValue<'v> for Readable {
 }
 
 // --- Reader wrappers for to_boxed_read ---
+//
+// Both are `Send` by the auto trait alone: `Arc<StdinSource>` because
+// `StdinSource` is `Send + Sync`, and `Arc<Mutex<T>>` exactly when `T: Send`.
 
 struct StdinReader(Arc<StdinSource>);
 
@@ -303,19 +299,7 @@ impl Read for StdinReader {
     }
 }
 
-unsafe impl Send for StdinReader {}
-
-struct ArcMutexRefCellReader<T: Read>(Arc<Mutex<RefCell<T>>>);
-
-impl<T: Read> Read for ArcMutexRefCellReader<T> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().borrow_mut().read(buf)
-    }
-}
-
-unsafe impl<T: Read> Send for ArcMutexRefCellReader<T> {}
-
-struct ArcMutexReader<T: Read>(Arc<Mutex<T>>);
+struct ArcMutexReader<T>(Arc<Mutex<T>>);
 
 impl<T: Read> Read for ArcMutexReader<T> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -323,15 +307,13 @@ impl<T: Read> Read for ArcMutexReader<T> {
     }
 }
 
-unsafe impl<T: Read> Send for ArcMutexReader<T> {}
-
 impl Readable {
     /// Produce a boxed `Read + Send` from this `Readable`.
     pub fn to_boxed_read(&self) -> Box<dyn Read + Send> {
         match self {
             Readable::Stdin(arc) => Box::new(StdinReader(arc.clone())),
-            Readable::ChildStdout(arc) => Box::new(ArcMutexRefCellReader(arc.clone())),
-            Readable::ChildStderr(arc) => Box::new(ArcMutexRefCellReader(arc.clone())),
+            Readable::ChildStdout(arc) => Box::new(ArcMutexReader(arc.clone())),
+            Readable::ChildStderr(arc) => Box::new(ArcMutexReader(arc.clone())),
             Readable::File(arc) => Box::new(ArcMutexReader(arc.clone())),
         }
     }
@@ -388,10 +370,10 @@ fn readable_methods(registry: &mut MethodsBuilder) {
                     with_terminal_input(|| (&**stdin).read_to_end(&mut buf))?;
                 }
                 Readable::ChildStderr(stderr) => {
-                    stderr.lock().unwrap().borrow_mut().read_to_end(&mut buf)?;
+                    stderr.lock().unwrap().read_to_end(&mut buf)?;
                 }
                 Readable::ChildStdout(stdout) => {
-                    stdout.lock().unwrap().borrow_mut().read_to_end(&mut buf)?;
+                    stdout.lock().unwrap().read_to_end(&mut buf)?;
                 }
                 Readable::File(file) => {
                     file.lock().unwrap().read_to_end(&mut buf)?;
@@ -403,12 +385,8 @@ fn readable_methods(registry: &mut MethodsBuilder) {
             let mut buf = vec![0u8; size as usize];
             let bytes_read = match &*io {
                 Readable::Stdin(stdin) => with_terminal_input(|| (&**stdin).read(&mut buf))?,
-                Readable::ChildStderr(stderr) => {
-                    stderr.lock().unwrap().borrow_mut().read(&mut buf)?
-                }
-                Readable::ChildStdout(stdout) => {
-                    stdout.lock().unwrap().borrow_mut().read(&mut buf)?
-                }
+                Readable::ChildStderr(stderr) => stderr.lock().unwrap().read(&mut buf)?,
+                Readable::ChildStdout(stdout) => stdout.lock().unwrap().read(&mut buf)?,
                 Readable::File(file) => file.lock().unwrap().read(&mut buf)?,
             };
             buf.truncate(bytes_read);
@@ -424,16 +402,8 @@ fn readable_methods(registry: &mut MethodsBuilder) {
         let mut buf = String::new();
         let _size = match &*io {
             Readable::Stdin(stdin) => with_terminal_input(|| (&**stdin).read_to_string(&mut buf))?,
-            Readable::ChildStderr(stderr) => stderr
-                .lock()
-                .unwrap()
-                .borrow_mut()
-                .read_to_string(&mut buf)?,
-            Readable::ChildStdout(stdout) => stdout
-                .lock()
-                .unwrap()
-                .borrow_mut()
-                .read_to_string(&mut buf)?,
+            Readable::ChildStderr(stderr) => stderr.lock().unwrap().read_to_string(&mut buf)?,
+            Readable::ChildStdout(stdout) => stdout.lock().unwrap().read_to_string(&mut buf)?,
             Readable::File(file) => file.lock().unwrap().read_to_string(&mut buf)?,
         };
 
@@ -569,13 +539,11 @@ fn writable_methods(registry: &mut MethodsBuilder) {
             Writable::ChildStdin(_) => false,
             Writable::Stdout(out, _) => {
                 let guard = out.lock().unwrap();
-                let borrowed = guard.borrow();
-                borrowed.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
+                guard.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
             }
             Writable::Stderr(err, _) => {
                 let guard = err.lock().unwrap();
-                let borrowed = guard.borrow();
-                borrowed.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
+                guard.as_ref().map(|s| s.is_terminal()).unwrap_or(false)
             }
             Writable::File(_) => false,
         })
@@ -622,11 +590,8 @@ fn writable_methods(registry: &mut MethodsBuilder) {
         };
         match &*io {
             Writable::ChildStdin(stdin) => {
-                let guard = stdin.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                let inner = borrowed
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("stream is closed"))?;
+                let mut guard = stdin.lock().unwrap();
+                let inner = guard.as_mut().ok_or_else(|| anyhow!("stream is closed"))?;
                 match inner.write_all(data) {
                     Ok(()) => Ok(data.len() as u32),
                     // A child that exited before reading it all: reported as
@@ -639,19 +604,13 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 }
             }
             Writable::Stdout(stdout, _) => {
-                let guard = stdout.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                let inner = borrowed
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("stream is closed"))?;
+                let mut guard = stdout.lock().unwrap();
+                let inner = guard.as_mut().ok_or_else(|| anyhow!("stream is closed"))?;
                 write_std_stream(1, || inner.lock(), data, copy)
             }
             Writable::Stderr(stderr, _) => {
-                let guard = stderr.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                let inner = borrowed
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("stream is closed"))?;
+                let mut guard = stderr.lock().unwrap();
+                let inner = guard.as_mut().ok_or_else(|| anyhow!("stream is closed"))?;
                 write_std_stream(2, || inner.lock(), data, copy)
             }
             Writable::File(file) => {
@@ -671,24 +630,21 @@ fn writable_methods(registry: &mut MethodsBuilder) {
         let io = this.downcast_ref_err::<Writable>().into_anyhow_result()?;
         match &*io {
             Writable::ChildStdin(stdin) => {
-                let guard = stdin.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                if let Some(inner) = borrowed.as_mut() {
+                let mut guard = stdin.lock().unwrap();
+                if let Some(inner) = guard.as_mut() {
                     inner.flush()?;
                 }
             }
             Writable::Stdout(stdout, _) => {
-                let guard = stdout.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                if let Some(inner) = borrowed.as_mut() {
+                let mut guard = stdout.lock().unwrap();
+                if let Some(inner) = guard.as_mut() {
                     let _turn = crate::terminal::turn(1);
                     ignore_broken_pipe(inner.lock().flush())?;
                 }
             }
             Writable::Stderr(stderr, _) => {
-                let guard = stderr.lock().unwrap();
-                let mut borrowed = guard.borrow_mut();
-                if let Some(inner) = borrowed.as_mut() {
+                let mut guard = stderr.lock().unwrap();
+                if let Some(inner) = guard.as_mut() {
                     let _turn = crate::terminal::turn(2);
                     ignore_broken_pipe(inner.lock().flush())?;
                 }
@@ -711,7 +667,6 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 stdin
                     .lock()
                     .unwrap()
-                    .borrow_mut()
                     .take()
                     .ok_or_else(|| anyhow!("stream is already closed"))?;
             }
@@ -719,7 +674,6 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 stdout
                     .lock()
                     .unwrap()
-                    .borrow_mut()
                     .take()
                     .ok_or_else(|| anyhow!("stream is already closed"))?;
             }
@@ -727,7 +681,6 @@ fn writable_methods(registry: &mut MethodsBuilder) {
                 stderr
                     .lock()
                     .unwrap()
-                    .borrow_mut()
                     .take()
                     .ok_or_else(|| anyhow!("stream is already closed"))?;
             }
@@ -839,5 +792,46 @@ mod write_count_tests {
             (n.unwrap(), &sink[..], &copied[..]),
             (9, &b"abcdef"[..], &b"a<m>bcdef"[..])
         );
+    }
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    /// `Probe::<T>::IS_SEND` names the inherent const when `T: Send` and
+    /// falls back to [`NotSend`]'s otherwise, so a const assertion can check
+    /// that a type is *not* `Send`.
+    struct Probe<T: ?Sized>(PhantomData<T>);
+
+    trait NotSend {
+        const IS_SEND: bool = false;
+    }
+
+    impl<T: ?Sized> NotSend for Probe<T> {}
+
+    impl<T: ?Sized + Send> Probe<T> {
+        const IS_SEND: bool = true;
+    }
+
+    /// A reader that must stay on its thread.
+    type RcReader = Cursor<Rc<[u8]>>;
+
+    const _: () = assert!(Probe::<ArcMutexReader<ChildStdout>>::IS_SEND);
+    const _: () = assert!(!Probe::<RcReader>::IS_SEND);
+    const _: () = assert!(!Probe::<ArcMutexReader<RcReader>>::IS_SEND);
+
+    fn assert_send<T: Send>() {}
+
+    /// Every reader `to_boxed_read` hands out is `Send`, as the box claims.
+    #[test]
+    fn readers_over_send_sources_are_send() {
+        assert_send::<StdinReader>();
+        assert_send::<ArcMutexReader<ChildStdout>>();
+        assert_send::<ArcMutexReader<ChildStderr>>();
+        assert_send::<ArcMutexReader<std::fs::File>>();
     }
 }
