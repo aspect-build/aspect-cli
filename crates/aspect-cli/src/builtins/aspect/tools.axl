@@ -187,8 +187,8 @@ def _version(version: str) -> str:
 
 def _pinned(name: str, tool: _Tool, version: str | None) -> tuple:
     """`(binaries, label)` for `version` of `tool`, pinned as `name`: its
-    default when None. `label` names what was picked for an error, `name 1.2`
-    or, for a repository pin, `name`.
+    default when None. `label` names what was picked for an error: the tool
+    and the version (`"ty" 1.0.0`), or the tool alone for a repository pin.
 
     A `ToolError` when the table has no such version, naming the versions it
     has, or when `tool` is a repository pin and `version` is given, since the
@@ -196,12 +196,12 @@ def _pinned(name: str, tool: _Tool, version: str | None) -> tuple:
     if tool.binaries != None:
         if version != None:
             fail(ToolError("tool %r is pinned in %s, which cannot serve version %r: ask for no version, or drop the tool from that lockfile for the built-in versions" % (name, tool.source, version)))
-        return tool.binaries, name
+        return tool.binaries, repr(name)
     want = tool.default if version == None else _version(version)
     binaries = tool.versions.get(want)
     if binaries == None:
         fail(ToolError("tool %r has no version %r in %s; known versions: %s" % (name, version, tool.source, ", ".join(tool.versions.keys()))))
-    return binaries, "%s %s" % (name, want)
+    return binaries, "%r %s" % (name, want)
 
 def _host(os_name: str, arch: str) -> tuple:
     """`(os, cpu)` in multitool's names for `std.env.os()` and `arch()`
@@ -353,24 +353,26 @@ def _open(ctx: TaskContext, table: dict, lockfile: str | None):
     resolved = {}
 
     def binary(name: str, version: str | None) -> _Binary:
-        """`name`'s binary for this host at `version` (`_pinned`); a
-        `ToolError` naming the host and the lockfiles read when there is
-        none."""
+        """`name`'s binary for this host at `version` (`_pinned`). A
+        `ToolError` for a tool not pinned names the lockfiles read, and one
+        for a tool with no binary for this host names the host and the
+        lockfile that pins it."""
         tool = lock.get(name)
         if tool == None:
             fail(ToolError("no tool %r is pinned in %s; pinned tools: %s" % (name, " or ".join(sources), ", ".join(sorted(lock.keys())))))
         binaries, label = _pinned(name, tool, version)
         b = _select(binaries, os, cpu)
         if b == None:
-            fail(ToolError("tool %r has no binary for this host (%s) in %s" % (label, host, tool.source)))
+            fail(ToolError("tool %s has no binary for this host (%s) in %s" % (label, host, tool.source)))
         return b
 
     def tool_path(name: str, version: str | None = None) -> str:
         """The path of `name`'s executable in the CLI's cache, downloaded,
-        checked and unpacked on first use: `version` of it (`v` prefix or
-        not), else the built-in table's default, else the repository's pin.
-        A `ToolError` for a version the table does not list, or any version
-        of a tool the repository pins."""
+        checked and unpacked on first use. With `version` (`v` prefix or
+        not), that version from the built-in table; without, the
+        repository's pin, else the table's default. A `ToolError` for a
+        version the table does not list, or any version of a tool the
+        repository pins."""
         b = binary(name, version)
         key = (name, b.sha256)
         if key not in resolved:

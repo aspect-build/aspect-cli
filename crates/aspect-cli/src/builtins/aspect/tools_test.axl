@@ -167,7 +167,8 @@ def _test_built_in_pins_cover_every_host(ctx):
 def _test_a_version_picks_its_binaries(ctx):
     """With no version a tool is its default; an explicit one, with or
     without its `v`, is that version; an unknown one names the tool and every
-    version the table has."""
+    version the table has, and one with no binary for this host names the
+    version."""
     t = testonly_open(ctx, _table(), _scratch_dir(ctx) + "/missing.json")
     _eq("default", t.digest("mytool"), _SHA_B)
     _eq("explicit", t.digest("mytool", version = "1.0.0"), _SHA_A)
@@ -179,6 +180,10 @@ def _test_a_version_picks_its_binaries(ctx):
         err, _ = catch(get, "mytool", version = "3.0", types = [tools.Error])
         if err == None or "\"mytool\" has no version \"3.0\"" not in err.message or "known versions: 1.0.0, 2.0.0" not in err.message:
             fail("unknown version: %r" % err)
+    t = testonly_open(ctx, {"nohost": {"default": "1.0.0", "versions": {"1.0.0": [_bin(os = "plan9", cpu = "mips")]}}}, _scratch_dir(ctx) + "/missing.json")
+    err, _ = catch(t.digest, "nohost", types = [tools.Error])
+    if err == None or "tool \"nohost\" 1.0.0 has no binary for this host" not in err.message:
+        fail("no host binary for a version: %r" % err)
 
 def _test_a_repo_pin_refuses_an_explicit_version(ctx):
     """A tool the repository pins serves its pin when no version is asked

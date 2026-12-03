@@ -189,9 +189,9 @@ def stable_releases(tool, releases):
 
 def versions_to_add(tool, listed, available):
     """The versions of `available` to add to a tool with `listed` versions,
-    oldest first: every one newer than the newest listed, then, while the tool
-    has fewer than SEED_VERSIONS, the newest older than its oldest. None is
-    older than the tool's `oldest`."""
+    oldest first: every one newer than the newest listed and, while the tool
+    would have fewer than SEED_VERSIONS, the newest of those older than its
+    oldest. None is older than the tool's `oldest`."""
     floor = version_key(tool.oldest) if tool.oldest else ()
     eligible = sorted((v for v in available if version_key(v) >= floor), key=version_key)
     if listed:
