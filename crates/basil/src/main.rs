@@ -780,14 +780,9 @@ fn write_scenario(path: &str, scenario: &Scenario, handshake: Option<&str>) {
 /// The `workspace_config` event naming `BASIL_LOCAL_EXEC_ROOT` as the
 /// execroot, or None when it is not set.
 fn workspace_config() -> Option<BuildEvent> {
-    let local_exec_root = env::var("BASIL_LOCAL_EXEC_ROOT").ok()?;
-    Some(BuildEvent {
-        id: Some(BuildEventId {
-            id: Some(Id::Workspace(WorkspaceConfigId {})),
-        }),
-        payload: Some(Payload::WorkspaceInfo(WorkspaceConfig { local_exec_root })),
-        ..Default::default()
-    })
+    env::var("BASIL_LOCAL_EXEC_ROOT")
+        .ok()
+        .map(workspace_config_at)
 }
 
 /// Wait, for at most [`ATTEMPT_TIMEOUT`], until the reader has moved the
@@ -1366,45 +1361,62 @@ fn scenario(name: &str) -> Scenario {
         // which names `pkg/hello.sh` relative to the workspace, as rules_lint
         // writes them. Its stream names the workspace and the directory basil
         // ran in (`build_started_in`), as Bazel's does. This one reports the
-        // patch by a `file://` URI in the scratch folder;
-        // `lint_fix_patch_remote` by a `bytestream://` URI and its path under
-        // the output tree, where it writes it in the workspace's `bazel-out`,
-        // as Bazel does for an output it downloaded.
-        "lint_fix_patch" | "lint_fix_patch_remote" => {
+        // patch by a `file://` URI in the scratch folder. The other two report
+        // it by a `bytestream://` URI and its path under the output tree, as
+        // Bazel does for an output it downloaded: `lint_fix_patch_remote`
+        // writes it in the workspace's `bazel-out` and names no exec root;
+        // `lint_fix_patch_exec_root` writes it under an exec root in the
+        // scratch folder that its `workspace_config` names, with no
+        // `bazel-out` in the workspace, as Bazel run with `--symlink_prefix=/`
+        // leaves it.
+        "lint_fix_patch" | "lint_fix_patch_remote" | "lint_fix_patch_exec_root" => {
             let (workspace, working) = workspace_and_working_dirs();
             let output = "pkg/hello.AspectRulesLintShellCheck.patch";
             let prefix = ["bazel-out", "k8-fastbuild", "bin"];
-            let file = if name == "lint_fix_patch" {
-                let dir = SCRATCH
+            let scratch = || {
+                SCRATCH
                     .get()
                     .cloned()
-                    .unwrap_or_else(|| panic!("basil: lint_fix_patch needs --basil-scratch"));
-                let path = dir.join("hello.patch");
-                fs::write(&path, LINT_FIX_PATCH).expect("basil: writing the patch");
-                File {
-                    name: output.to_string(),
-                    file: Some(file::File::Uri(format!("file://{}", path.display()))),
-                    ..Default::default()
-                }
-            } else {
-                let path = Path::new(&workspace).join(prefix.join("/")).join(output);
+                    .unwrap_or_else(|| panic!("basil: {name} needs --basil-scratch"))
+            };
+            let write = |path: &Path| {
                 fs::create_dir_all(path.parent().unwrap()).expect("basil: output tree");
-                fs::write(&path, LINT_FIX_PATCH).expect("basil: writing the patch");
-                File {
-                    name: output.to_string(),
-                    file: Some(file::File::Uri(
-                        "bytestream://cache.invalid/blobs/0/0".to_string(),
-                    )),
-                    path_prefix: prefix.iter().map(|p| p.to_string()).collect(),
-                    ..Default::default()
+                fs::write(path, LINT_FIX_PATCH).expect("basil: writing the patch");
+            };
+            let downloaded = File {
+                name: output.to_string(),
+                file: Some(file::File::Uri(
+                    "bytestream://cache.invalid/blobs/0/0".to_string(),
+                )),
+                path_prefix: prefix.iter().map(|p| p.to_string()).collect(),
+                ..Default::default()
+            };
+            let mut events = vec![build_started_in(workspace.clone(), working)];
+            let file = match name {
+                "lint_fix_patch" => {
+                    let path = scratch().join("hello.patch");
+                    write(&path);
+                    File {
+                        name: output.to_string(),
+                        file: Some(file::File::Uri(format!("file://{}", path.display()))),
+                        ..Default::default()
+                    }
+                }
+                "lint_fix_patch_remote" => {
+                    write(&Path::new(&workspace).join(prefix.join("/")).join(output));
+                    downloaded
+                }
+                _ => {
+                    let exec_root = scratch().join("execroot/_main");
+                    write(&exec_root.join(prefix.join("/")).join(output));
+                    events.push(workspace_config_at(exec_root.display().to_string()));
+                    downloaded
                 }
             };
+            events.push(named_set_of(vec![file]));
+            events.push(build_finished(0, true));
             Scenario {
-                attempts: vec![vec![
-                    build_started_in(workspace, working),
-                    named_set_of(vec![file]),
-                    build_finished(0, true),
-                ]],
+                attempts: vec![events],
                 exit: ExitBehavior::Code(0),
                 ..Default::default()
             }
@@ -1463,6 +1475,18 @@ fn build_started_in(workspace: String, working: String) -> BuildEvent {
         started.working_directory = working;
     }
     event
+}
+
+/// `workspace_config` naming the exec root, the directory Bazel's output
+/// tree (`bazel-out/`) lives in.
+fn workspace_config_at(local_exec_root: String) -> BuildEvent {
+    BuildEvent {
+        id: Some(BuildEventId {
+            id: Some(Id::Workspace(WorkspaceConfigId {})),
+        }),
+        payload: Some(Payload::WorkspaceInfo(WorkspaceConfig { local_exec_root })),
+        ..Default::default()
+    }
 }
 
 /// `(workspace, working directory)` as Bazel finds them: the nearest
