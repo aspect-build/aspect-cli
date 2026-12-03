@@ -82,11 +82,17 @@ impl Watch {
 
 impl Drop for Watch {
     /// Stop the watch on a thread of its own, which the process's exit does
-    /// not wait for. Stopping can block: on macOS, notify's `FSEventStreamStop`
-    /// waits on fseventsd, seconds at a time when it is busy. The watch goes
-    /// with the task's heap, after the task has ended, so a wait there would
-    /// hold up the exit; a Ctrl-C on a `--watch` session would then run past
-    /// the exit window and exit 130 instead of with the session's result.
+    /// not wait for. Stopping can block: on macOS, notify's drop joins its
+    /// FSEvents thread, which waits in `FSEventStreamStop` on fseventsd,
+    /// seconds at a time when it is busy. The watch goes with the task's
+    /// heap, after the task has ended, so a wait there would hold up the
+    /// exit; a Ctrl-C on a `--watch` session would then run past the exit
+    /// window and exit 130 instead of with the session's result.
+    ///
+    /// A process that exits before that thread has run leaves the stop
+    /// undone: the OS ends an in-process watcher with the process, but the
+    /// watchman backend's `watchman --persistent` client is a child process
+    /// of its own, killed by that stop, and may outlive the CLI.
     fn drop(&mut self) {
         let inner = std::mem::replace(self.inner.get_mut(), Box::new(Stopped));
         let stopping = std::thread::Builder::new()
@@ -278,6 +284,57 @@ starlark_simple_value!(WatchRemoved);
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// A subscription whose stop holds until `release` is sent, then sets
+    /// `stopped`.
+    struct HeldStop {
+        release: std::sync::mpsc::Receiver<()>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl fswatch::Subscription for HeldStop {
+        fn try_recv(&mut self) -> Result<Option<fswatch::ChangeBatch>, fswatch::WatchError> {
+            Ok(None)
+        }
+
+        fn drain(&mut self) {}
+    }
+
+    impl Drop for HeldStop {
+        fn drop(&mut self) {
+            let _ = self.release.recv_timeout(Duration::from_secs(60));
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Dropping a watch returns while its backend is still stopping, and
+    /// the stop then finishes on its own.
+    #[test]
+    fn dropping_a_watch_does_not_wait_for_its_stop() {
+        let (release, held) = std::sync::mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        drop(super::Watch {
+            inner: std::cell::RefCell::new(Box::new(HeldStop {
+                release: held,
+                stopped: stopped.clone(),
+            })),
+            root: std::path::PathBuf::from("/"),
+        });
+        assert!(
+            !stopped.load(Ordering::SeqCst),
+            "the drop waited for the stop"
+        );
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !stopped.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the stop never finished");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// A write under the root shows up with a root-relative path, and an
     /// ignored prefix never leaks into any batch.
     ///
