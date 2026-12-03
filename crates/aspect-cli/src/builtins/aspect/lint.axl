@@ -624,6 +624,19 @@ def _progress(status, data):
         return phases.terminal_progress("Lint", "aborted")
     return ""
 
+def _workspace_dir(ctx, data):
+    """The workspace the build linted: what Bazel names in `build_started`,
+    else the one `bazel_root_dir` finds. A rules_lint patch names its files
+    relative to it, wherever in the workspace the task was started."""
+    return data["bazel"]["workspace_directory"] or ctx.std.env.bazel_root_dir()
+
+def _lint_output_path(ctx, file, bb_root, data):
+    """`local_output_path` for a BES lint output `file`, an output-tree path
+    taken under the exec root Bazel names in `workspace_config`, where
+    `bazel-out/` always is, else under `_workspace_dir`, through its
+    `bazel-out` symlink."""
+    return local_output_path(file, bb_root, data["bazel"]["local_exec_root"] or _workspace_dir(ctx, data))
+
 def _read_lint_file(ctx, filepath, timeout_ms = _LINT_FILE_PROBE_TIMEOUT_MS, expected_len = -1):
     """Read a lint output file, or None when its contents can't be read yet.
 
@@ -768,7 +781,7 @@ def _drain_pending_files(ctx, bb_root, pending, pending_meta, data, strategy_for
     exit_nonzero = False
     now = now_ms(ctx)
     for pfile in pending:
-        pfilepath = local_output_path(pfile, bb_root)
+        pfilepath = _lint_output_path(ctx, pfile, bb_root, data)
         result = _try_process_lint_file(ctx, pfile, pfilepath, data, strategy_for, changed_files, lint_trait, github_output, patches, _probe_timeout_ms(ctx, pass_deadline_ms))
         if result == None:
             meta = pending_meta.setdefault(pfilepath, {"first_ms": now, "warned": False})
@@ -1020,7 +1033,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 fix_flag_rejected = fix_flag_load_error in bes_get(event.payload, "stderr", "")
             if event.kind == "named_set_of_files":
                 for file in event.payload.files:
-                    filepath = local_output_path(file, bb_root)
+                    filepath = _lint_output_path(ctx, file, bb_root, data)
                     tool = detect_lint_tool(file.name)
                     if tool:
                         lint_tools_run[tool] = True
@@ -1091,7 +1104,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
                 slow_warned = True
             if now_ms(ctx) >= post_build_deadline_ms:
                 for pfile in pending_files:
-                    pfilepath = local_output_path(pfile, bb_root)
+                    pfilepath = _lint_output_path(ctx, pfile, bb_root, data)
                     warn(ctx.std, "Lint file not readable %ds after build completed (skipping): %s" % (_POST_BUILD_DOWNLOAD_TIMEOUT_MS // 1000, pfilepath))
                 break
             sleep(BES_DRAIN_TICK_MS)
@@ -1145,7 +1158,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         )
         applied = []
         for patch in scoped_patches:
-            apply_fix_patch(ctx, patch, seen = applied)
+            apply_fix_patch(ctx, patch, cwd = _workspace_dir(ctx, data), seen = applied)
 
     # 10. Strategy filter → relevant diagnostics for reporting + exit code.
     # Skip the `filter` phase emit when the build failed or no aspect ran:

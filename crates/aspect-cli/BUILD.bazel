@@ -419,6 +419,27 @@ rust_test(
     ],
 )
 
+# `aspect lint --fix` against basil: a rules_lint patch fixes the file it
+# names in the workspace, run from the root or from a subdirectory.
+rust_test(
+    name = "lint_fix_test",
+    size = "medium",
+    srcs = ["tests/lint_fix.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/lint_fix.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_test(
     name = "interrupt_test",
     srcs = ["tests/interrupt.rs"] + INTEGRATION_TEST_COMMON_SRCS,

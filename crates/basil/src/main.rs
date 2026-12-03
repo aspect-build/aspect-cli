@@ -63,10 +63,11 @@ use std::time::{Duration, Instant};
 
 use axl_proto::build_event_stream::{
     ActionExecuted, BuildEvent, BuildEventId, BuildFinished, BuildStarted, File, NamedSetOfFiles,
-    TestResult, TestStatus,
+    TestResult, TestStatus, WorkspaceConfig,
     build_event::Payload,
     build_event_id::{
         ActionCompletedId, BuildFinishedId, BuildStartedId, Id, NamedSetOfFilesId, TestResultId,
+        WorkspaceConfigId,
     },
     build_finished::ExitCode,
     file,
@@ -1097,6 +1098,71 @@ fn scenario(name: &str) -> Scenario {
             }
         }
 
+        // A lint build that made one rules_lint fix patch, `LINT_FIX_PATCH`,
+        // which names `pkg/hello.sh` relative to the workspace, as rules_lint
+        // writes them. Its stream names the workspace and the directory basil
+        // ran in (`build_started_in`), as Bazel's does. This one reports the
+        // patch by a `file://` URI in the scratch folder. The other two report
+        // it by a `bytestream://` URI and its path under the output tree, as
+        // Bazel does for an output it downloaded: `lint_fix_patch_remote`
+        // writes it in the workspace's `bazel-out` and names no exec root;
+        // `lint_fix_patch_exec_root` writes it under an exec root in the
+        // scratch folder that its `workspace_config` names, with no
+        // `bazel-out` in the workspace, as Bazel run with `--symlink_prefix=/`
+        // leaves it.
+        "lint_fix_patch" | "lint_fix_patch_remote" | "lint_fix_patch_exec_root" => {
+            let (workspace, working) = workspace_and_working_dirs();
+            let output = "pkg/hello.AspectRulesLintShellCheck.patch";
+            let prefix = ["bazel-out", "k8-fastbuild", "bin"];
+            let scratch = || {
+                SCRATCH
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(|| panic!("basil: {name} needs --basil-scratch"))
+            };
+            let write = |path: &Path| {
+                fs::create_dir_all(path.parent().unwrap()).expect("basil: output tree");
+                fs::write(path, LINT_FIX_PATCH).expect("basil: writing the patch");
+            };
+            let downloaded = File {
+                name: output.to_string(),
+                file: Some(file::File::Uri(
+                    "bytestream://cache.invalid/blobs/0/0".to_string(),
+                )),
+                path_prefix: prefix.iter().map(|p| p.to_string()).collect(),
+                ..Default::default()
+            };
+            let mut events = vec![build_started_in(workspace.clone(), working)];
+            let file = match name {
+                "lint_fix_patch" => {
+                    let path = scratch().join("hello.patch");
+                    write(&path);
+                    File {
+                        name: output.to_string(),
+                        file: Some(file::File::Uri(format!("file://{}", path.display()))),
+                        ..Default::default()
+                    }
+                }
+                "lint_fix_patch_remote" => {
+                    write(&Path::new(&workspace).join(prefix.join("/")).join(output));
+                    downloaded
+                }
+                _ => {
+                    let exec_root = scratch().join("execroot/_main");
+                    write(&exec_root.join(prefix.join("/")).join(output));
+                    events.push(workspace_config(exec_root.display().to_string()));
+                    downloaded
+                }
+            };
+            events.push(named_set_of(vec![file]));
+            events.push(build_finished(0, true));
+            Scenario {
+                attempts: vec![events],
+                exit: ExitBehavior::Code(0),
+                ..Default::default()
+            }
+        }
+
         other => {
             eprintln!("basil: unknown scenario {other:?}");
             process::exit(2);
@@ -1123,6 +1189,50 @@ fn build_started() -> BuildEvent {
         ..Default::default()
     }
 }
+
+/// `build_started` naming the workspace and the directory the command was
+/// started in, as Bazel's always does.
+fn build_started_in(workspace: String, working: String) -> BuildEvent {
+    let mut event = build_started();
+    if let Some(Payload::Started(started)) = &mut event.payload {
+        started.workspace_directory = workspace;
+        started.working_directory = working;
+    }
+    event
+}
+
+/// `workspace_config` naming the exec root, the directory Bazel's output
+/// tree (`bazel-out/`) lives in.
+fn workspace_config(local_exec_root: String) -> BuildEvent {
+    BuildEvent {
+        id: Some(BuildEventId {
+            id: Some(Id::Workspace(WorkspaceConfigId {})),
+        }),
+        payload: Some(Payload::WorkspaceInfo(WorkspaceConfig { local_exec_root })),
+        ..Default::default()
+    }
+}
+
+/// `(workspace, working directory)` as Bazel finds them: the nearest
+/// directory at or above the one basil runs in that holds `MODULE.bazel`,
+/// `REPO.bazel` or `WORKSPACE`, and that directory itself.
+fn workspace_and_working_dirs() -> (String, String) {
+    let cwd = env::current_dir().expect("basil: current directory");
+    let workspace = cwd
+        .ancestors()
+        .find(|d| {
+            ["MODULE.bazel", "REPO.bazel", "WORKSPACE"]
+                .iter()
+                .any(|m| d.join(m).is_file())
+        })
+        .unwrap_or_else(|| panic!("basil: no workspace at or above {}", cwd.display()));
+    (workspace.display().to_string(), cwd.display().to_string())
+}
+
+/// A fix patch as rules_lint writes one: `diff -u` with `a/` and `b/` labels
+/// naming the file relative to the workspace.
+const LINT_FIX_PATCH: &str =
+    "--- a/pkg/hello.sh\n+++ b/pkg/hello.sh\n@@ -1 +1 @@\n-echo $1\n+echo \"$1\"\n";
 
 /// An `ActionExecuted` payload carried on an `action_completed` id — the
 /// shape that makes `type(event.payload)` and `event.kind` disagree.
@@ -1221,6 +1331,16 @@ fn named_set_of_files() -> BuildEvent {
         payload: Some(Payload::NamedSetOfFiles(NamedSetOfFiles::default())),
         ..Default::default()
     }
+}
+
+/// `named_set_of_files` holding `files`.
+fn named_set_of(files: Vec<File>) -> BuildEvent {
+    let mut event = named_set_of_files();
+    event.payload = Some(Payload::NamedSetOfFiles(NamedSetOfFiles {
+        files,
+        ..Default::default()
+    }));
+    event
 }
 
 fn build_finished(code: i32, last: bool) -> BuildEvent {
