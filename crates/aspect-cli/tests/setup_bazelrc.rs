@@ -46,10 +46,6 @@ fn setup_bazelrc(home: &Path, cwd: &Path, args: &[&str]) -> Output {
         .env("ASPECT_CREDENTIALS_FILE", home.join("credentials.json"))
         .env("ASPECT_WORKFLOWS_REMOTE_CACHE", "grpcs://cache.example:443")
         .env("ASPECT_WORKFLOWS_BES_BACKEND", "grpcs://bes.example:443")
-        .env_remove("ASPECT_AUTH_PROFILE")
-        .env_remove("ASPECT_API_TOKEN")
-        .env_remove("ASPECT_DEBUG")
-        .env_remove("ASPECT_WORKFLOWS_RUNNER")
         .output()
         .expect("running `aspect setup bazelrc`")
 }
@@ -92,7 +88,7 @@ fn stub_bazel_dir() -> &'static Path {
 
 /// `cmd` in the tests' own environment ([`base_env`]: none of the host's CI,
 /// `ASPECT_*` or coding-agent variables, so the `full` console a person
-/// gets), with the stub ahead of whatever `bazel` the host has. On CI that
+/// gets), with the stub ahead of whatever `bazel` the host has. On Linux CI that
 /// also arms the hang report, which says whether a run that outlives
 /// `HANG_DIAG_AFTER_SECS` is stuck or only starved of CPU.
 fn with_stub_bazel(cmd: &mut Command) -> &mut Command {
@@ -210,9 +206,6 @@ fn a_workflows_runner_leaves_only_the_rc_pair_behind() {
             .env("ASPECT_WORKFLOWS_RUNNER_JOB_TMPDIR", job_tmpdir.path())
             .env("ASPECT_WORKFLOWS_REMOTE_CACHE", "grpcs://cache.example:443")
             .env("ASPECT_WORKFLOWS_BES_BACKEND", "grpcs://bes.example:443")
-            .env_remove("ASPECT_AUTH_PROFILE")
-            .env_remove("ASPECT_API_TOKEN")
-            .env_remove("ASPECT_DEBUG")
             .output()
             .expect("running `aspect setup bazelrc`")
     };
@@ -268,22 +261,6 @@ fn a_hand_written_home_rc_is_kept_below_the_import() {
     );
 }
 
-/// Every variable a CI host is detected by, cleared so a test decides for itself
-/// whether it is on CI — these tests themselves run on one.
-const CI_VARS: &[&str] = &[
-    "CI",
-    "GITHUB_ACTIONS",
-    "BUILDKITE",
-    "BUILDKITE_REPO",
-    "BUILDKITE_AGENT_ACCESS_TOKEN",
-    "CIRCLECI",
-    "GITLAB_CI",
-    "GITHUB_REPOSITORY",
-    "CI_JOB_TOKEN",
-    "CIRCLE_PROJECT_REPONAME",
-    "CI_PROJECT_NAME",
-];
-
 /// Run without the `ASPECT_WORKFLOWS_*` endpoints, so the rc takes its endpoints
 /// from the default deployment rather than from the environment. `ci` decides
 /// whether the run looks like CI, which is what `--remote=auto` keys off.
@@ -302,14 +279,7 @@ fn unconfigured_cmd(home: &Path, cwd: &Path, ci: bool, args: &[&str]) -> Command
         .args(args)
         .current_dir(cwd)
         .env("HOME", home)
-        .env("ASPECT_CREDENTIALS_FILE", home.join("credentials.json"))
-        .env_remove("ASPECT_AUTH_PROFILE")
-        .env_remove("ASPECT_API_TOKEN")
-        .env_remove("ASPECT_DEBUG")
-        .env_remove("ASPECT_WORKFLOWS_RUNNER");
-    for var in CI_VARS {
-        cmd.env_remove(var);
-    }
+        .env("ASPECT_CREDENTIALS_FILE", home.join("credentials.json"));
     if ci {
         cmd.env("CI", "true")
             .env("GITHUB_ACTIONS", "true")
@@ -1088,9 +1058,6 @@ fn a_workflows_runner_writes_its_rc_even_when_the_checkout_owns_one() {
         .env("ASPECT_WORKFLOWS_RUNNER", "1")
         .env("ASPECT_WORKFLOWS_RUNNER_JOB_TMPDIR", job_tmpdir.path())
         .env("ASPECT_WORKFLOWS_REMOTE_CACHE", "grpcs://cache.example:443")
-        .env_remove("ASPECT_AUTH_PROFILE")
-        .env_remove("ASPECT_API_TOKEN")
-        .env_remove("ASPECT_DEBUG")
         .output()
         .expect("running `aspect setup bazelrc`");
     assert_success(&out);
