@@ -86,10 +86,10 @@ impl Watch {
 }
 
 impl Drop for Watch {
-    /// Stop the watch on a thread of its own, which the process's exit does
-    /// not wait for. Stopping can block: on macOS, notify's drop joins its
-    /// FSEvents thread, which waits in `FSEventStreamStop` on fseventsd,
-    /// seconds at a time when it is busy. The watch goes with the task's
+    /// Stop the watch, unless `close()` already has, on a thread of its own,
+    /// which the process's exit does not wait for. Stopping can block: on
+    /// macOS, notify's drop joins its FSEvents thread, which waits in
+    /// `FSEventStreamStop` on fseventsd, seconds at a time when it is busy. The watch goes with the task's
     /// heap, after the task has ended, so a wait there would hold up the
     /// exit; a Ctrl-C on a `--watch` session would then run past the exit
     /// window and exit 130 instead of with the session's result.

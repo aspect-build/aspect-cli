@@ -210,6 +210,7 @@ def _local_repository_fixture(ctx):
         _sh(ctx, external, ["ln", "-s", target, name])
     ctx.std.fs.create_dir_all(external + "/directory+")
     _sh(ctx, tmp, ["chmod", "000", "locked"])
+    _retime(ctx, external, 1)
     return tmp
 
 def _remove_fixture(ctx, tmp):
@@ -237,10 +238,11 @@ def _test_no_external_directory_is_no_repositories(ctx):
     ctx.std.fs.remove_dir_all(tmp)
     _eq("no external directory", found, [])
 
-def _fake_watches(fail_on = []):
+def _fake_watches(fail_on = [], exists = None):
     """A stand-in for `fs.watch` that records each watch it starts, as
     `{directory: struct(serial, ignore, queue)}`, `serial` counting the
-    watches started, and fails for each directory in `fail_on`. A watch on a
+    watches started, and fails for each directory in `fail_on`, and with
+    `exists`, as `fs.watch` does, for one that does not exist. A watch on a
     directory in `broken` fails every pop. Every `drain()` is recorded in
     `drained` and every `close()` in `closed`; a closed watch pops None."""
     started = {}
@@ -250,7 +252,7 @@ def _fake_watches(fail_on = []):
     serial = [0]
 
     def watch_directory(directory, ignore):
-        if directory in fail_on:
+        if directory in fail_on or (exists != None and not exists(directory)):
             fail("cannot watch " + directory)
         queue = []
         serial[0] += 1
@@ -328,19 +330,19 @@ def _test_local_repository_watch_wiring(ctx):
     _eq("a watch that could not start missed nothing", got.rescan, False)
 
     # A listing that fails is reported once, until one succeeds. Each
-    # `touch` changes `external/`'s mtime, as Bazel's changes to it do, so
-    # the update lists it again.
-    def change_external(mode):
+    # change to `external/`'s mtime, as Bazel's changes to it make, has the
+    # update list it again.
+    def change_external(mode, minute):
         _sh(ctx, tmp, ["chmod", mode, "output_base/external"])
-        _sh(ctx, tmp, ["touch", "output_base/external"])
+        _retime(ctx, tmp + "/output_base/external", minute)
 
-    change_external("000")
+    change_external("000", 2)
     repositories.update(tmp + "/output_base", [tmp + "/user_root"])
-    change_external("000")
+    change_external("000", 3)
     repositories.update(tmp + "/output_base", [tmp + "/user_root"])
-    change_external("755")
+    change_external("755", 4)
     repositories.update(tmp + "/output_base", [tmp + "/user_root"])
-    change_external("000")
+    change_external("000", 5)
     repositories.update(tmp + "/output_base", [tmp + "/user_root"])
     _remove_fixture(ctx, tmp)
     _eq("listing failures reported", len([m for m in reported if "could not list" in m]), 2)
@@ -441,6 +443,7 @@ def _test_a_session_watches_and_names_every_local_repository(ctx):
     # that needs it starts a fresh watch.
     inner = tmp + "/outside/inner"
     ctx.std.fs.remove_file(output_base + "/external/inner+")
+    _retime(ctx, output_base + "/external", 2)
     session.update_repositories(output_base, bazel_dirs)
     _eq("an orphaned watch is closed", closed[-1], inner)
     reports = len(reported)
@@ -451,6 +454,7 @@ def _test_a_session_watches_and_names_every_local_repository(ctx):
     broken.pop(inner)
     old = started[inner].serial
     _sh(ctx, output_base + "/external", ["ln", "-s", inner, "inner+"])
+    _retime(ctx, output_base + "/external", 3)
     session.update_repositories(output_base, bazel_dirs)
     _eq("a fresh watch for it", started[inner].serial > old, True)
     _eq("never drained", drained, [])
@@ -490,6 +494,12 @@ def _links(ctx, tmp, links):
     for name, target in links:
         _sh(ctx, tmp + "/output_base/external", ["ln", "-s", tmp + "/" + target, name])
 
+def _retime(ctx, path, minute):
+    """Set `path`'s mtime to `minute` minutes past midnight on 1 January
+    2026, so each change a test makes reads as one however coarse the file
+    system's clock, and one it hides keeps the old mtime."""
+    _sh(ctx, "/", ["touch", "-t", "2026010100" + ("0" + str(minute))[-2:], path])
+
 def _test_a_give_up_that_closes_a_watch_later_in_the_same_pop(ctx):
     # `a` ignores `b/c`, so `a/b/c` has a watch of its own; giving `a` up
     # watches `a/b` instead, which takes `a/b/c` in and closes its watch
@@ -517,36 +527,66 @@ def _test_a_give_up_that_closes_a_watch_later_in_the_same_pop(ctx):
 
 def _test_repositories_are_listed_again_only_when_external_changes(ctx):
     tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
-    for d in ["x", "ws", "output_base/external"]:
+    external = tmp + "/output_base/external"
+    for d in ["x", "y", "ws", "output_base/external"]:
         ctx.std.fs.create_dir_all(tmp + "/" + d)
     _links(ctx, tmp, [("x+", "x")])
-    started, watch_directory, broken, _drained, closed = _fake_watches()
-    repositories = watch.local_repository_watch(ctx.std.fs, tmp + "/ws", lambda _directory: False, watch_directory, lambda _message: None)
+    _retime(ctx, external, 1)
+    started, watch_directory, broken, _drained, closed = _fake_watches(exists = ctx.std.fs.exists)
+    reported = []
+    repositories = watch.local_repository_watch(ctx.std.fs, tmp + "/ws", lambda _directory: False, watch_directory, reported.append)
     repositories.update(tmp + "/output_base", [])
-    first = started[tmp + "/x"].serial
 
-    # Without a change to `external/`, the listing stands, but a closed
-    # watch starts afresh.
+    # While `external/`'s mtime stands still the last listing holds: a link
+    # added under the old mtime is not seen, but a closed watch restarts.
+    _links(ctx, tmp, [("y+", "y")])
+    _retime(ctx, external, 1)
+    first = started[tmp + "/x"].serial
     broken[tmp + "/x"] = True
     _eq("a failure", repositories.pop([]).rescan, True)
     broken.clear()
-    ctx.std.fs.remove_dir_all(tmp + "/x")
     repositories.update(tmp + "/output_base", [])
     _eq("watched afresh from the last listing", started[tmp + "/x"].serial > first, True)
-    _eq("not listed again", closed, [tmp + "/x"])
+    _eq("not listed again", tmp + "/y" in started, False)
 
-    # A change to `external/` lists again: `x` is gone.
-    ctx.std.fs.write(tmp + "/output_base/external/@x+.marker", "")
+    # A closed watch whose directory has gone is skipped, not given up: it is
+    # watched again once the directory is back.
+    serial = started[tmp + "/x"].serial
+    broken[tmp + "/x"] = True
+    repositories.pop([])
+    broken.clear()
+    ctx.std.fs.remove_dir_all(tmp + "/x")
     repositories.update(tmp + "/output_base", [])
-    _eq("listed again", closed, [tmp + "/x", tmp + "/x"])
-
-    # So do different directories to ignore: `x`, back, is only seen then.
+    _eq("skipped", started[tmp + "/x"].serial, serial)
     ctx.std.fs.create_dir_all(tmp + "/x")
     repositories.update(tmp + "/output_base", [])
-    serial = started[tmp + "/x"].serial
+    _eq("watched again", started[tmp + "/x"].serial > serial, True)
+    _eq("not given up", [m for m in reported if "gave up" in m or "cannot watch" in m], [])
+
+    # A change to `external/` lists again: `y` is seen.
+    _retime(ctx, external, 2)
+    repositories.update(tmp + "/output_base", [])
+    _eq("listed again", tmp + "/y" in started, True)
+
+    # So does a listing with a link that led nowhere, until the next one:
+    # `z`, created later, is seen without a change to `external/`.
+    _links(ctx, tmp, [("z+", "z")])
+    _retime(ctx, external, 3)
+    repositories.update(tmp + "/output_base", [])
+    ctx.std.fs.create_dir_all(tmp + "/z")
+    repositories.update(tmp + "/output_base", [])
+    _eq("a dangling link's directory, once created", tmp + "/z" in started, True)
+
+    # And different directories to ignore: `x`'s link, removed under the old
+    # mtime, is only missed then.
+    closes = len(closed)
+    ctx.std.fs.remove_file(external + "/x+")
+    _retime(ctx, external, 3)
+    repositories.update(tmp + "/output_base", [])
+    _eq("cached", len(closed), closes)
     repositories.update(tmp + "/output_base", [tmp + "/cache"])
     ctx.std.fs.remove_dir_all(tmp)
-    _eq("listed again for new ignores", started[tmp + "/x"].serial > serial, True)
+    _eq("listed again for new ignores", closed[closes:], [tmp + "/x"])
 
 def _test_the_listing_hooks_into_the_trait_and_leaves_build_event_after_the_output_base(_ctx):
     calls = []

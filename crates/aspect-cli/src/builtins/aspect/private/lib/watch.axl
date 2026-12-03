@@ -76,10 +76,10 @@ RepositoryName = record(
 def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
-def _local_repository(fs: std.FileSystem, external: str, name: str, output_base: str) -> LocalRepository | None:
-    """The local repository `external/<name>` links to, else None."""
-    directory = fs.try_canonicalize(external + "/" + name)
-    if directory == None or _within(directory, output_base):
+def _local_repository(fs: std.FileSystem, directory: str, name: str, output_base: str) -> LocalRepository | None:
+    """The local repository at canonical `directory`, which `external/<name>`
+    links to, or None when it is not one."""
+    if _within(directory, output_base):
         return None
     metadata = fs.try_metadata(directory)
     if metadata == None or not metadata.is_dir:
@@ -95,6 +95,32 @@ def _local_repository(fs: std.FileSystem, external: str, name: str, output_base:
     vendored = fs.exists(parent + "/VENDOR.bazel") or fs.exists(parent + "/@" + base + ".marker")
     return LocalRepository(directory = directory, names = [name], vendor_dir = parent if vendored else None)
 
+def _list_local_repositories(fs: std.FileSystem, output_base: str) -> struct:
+    """`_local_repositories`, as `struct(repositories, dangling)`, where
+    `dangling` says whether a link led nowhere: a directory its repository
+    may yet be created in."""
+    output_base = fs.try_canonicalize(output_base) or output_base
+    external = output_base + "/external"
+    found = {}
+    dangling = False
+    for name in sorted([entry.path for entry in fs.try_read_dir(external) if entry.is_symlink]):
+        if name == "_main":
+            continue
+        err, directory = catch(fs.try_canonicalize, external + "/" + name, types = [std.io.Error])
+        if err != None:
+            continue
+        if directory == None:
+            dangling = True
+            continue
+        err, repository = catch(_local_repository, fs, directory, name, output_base, types = [std.io.Error])
+        if err != None or repository == None:
+            continue
+        if repository.directory in found:
+            found[repository.directory].names.append(name)
+        else:
+            found[repository.directory] = repository
+    return struct(repositories = [found[directory] for directory in sorted(found)], dangling = dangling)
+
 def _local_repositories(fs: std.FileSystem, output_base: str) -> list[LocalRepository]:
     """The local repositories linked in `<output_base>/external/`, in
     directory order, each with every name linked to it.
@@ -107,20 +133,7 @@ def _local_repositories(fs: std.FileSystem, output_base: str) -> list[LocalRepos
     file, into the output base, to a repository contents cache entry or into
     the install base; and the main repository's name, `_main`. An entry that
     cannot be read is skipped."""
-    output_base = fs.try_canonicalize(output_base) or output_base
-    external = output_base + "/external"
-    found = {}
-    for name in sorted([entry.path for entry in fs.try_read_dir(external) if entry.is_symlink]):
-        if name == "_main":
-            continue
-        err, repository = catch(_local_repository, fs, external, name, output_base, types = [std.io.Error])
-        if err != None or repository == None:
-            continue
-        if repository.directory in found:
-            found[repository.directory].names.append(name)
-        else:
-            found[repository.directory] = repository
-    return [found[directory] for directory in sorted(found)]
+    return _list_local_repositories(fs, output_base).repositories
 
 def _watch_plan(repositories: list[LocalRepository], workspace: str, ignored_in_workspace, ignored_in = lambda _outer, _directory: False) -> dict[str, dict[str, list[RepositoryName]]]:
     """Which directories to watch for `repositories`, and the names to report
@@ -243,8 +256,13 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
     yet (`_watch_plan`), each with its own `.bazelignore` and `REPO.bazel`
     ignores, ignoring the output base, `bazel_dirs` (Bazel's other
     directories: the output user root, caches), a workspace it holds and a
-    vendor directory's link back to `external/`. The watch on a directory
-    no repository links to any more is closed. A listing that fails is
+    vendor directory's link back to `external/`. Bazel adds, removes and
+    re-points links in `external/`, each of which changes its mtime, so
+    while that, the output base and `bazel_dirs` stand still, and no link
+    of the last listing led nowhere, `update` plans the last listing again
+    instead of reading `external/`; that still restarts closed watches,
+    skipping a directory that has gone since. The watch on a directory no
+    repository links to any more is closed. A listing that fails is
     reported once, until one succeeds.
 
     A watch that cannot start is reported and not tried again; the same
@@ -277,7 +295,9 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
         err, metadata = catch(fs.try_metadata, path, types = [std.io.Error])
         return err == None and metadata != None and metadata.is_dir
 
-    def plan_and_watch():
+    def plan_and_watch(cached = False):
+        """Plan the last listing and start the watches it needs; with
+        `cached`, not on a directory that has gone since."""
         repositories = listed[0].repositories
         pending = {}
 
@@ -306,6 +326,8 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
             False when one cannot start, which then counts as failed."""
             for watched in new_plan:
                 if watched == canonical_root or watched in watches or watched in failed:
+                    continue
+                if cached and not is_directory(watched):
                     continue
                 ignored_paths, ignored_patterns = ignores_for(watched)
                 err, started = catch(watch_directory, watched, ignore = ignored_paths)
@@ -337,24 +359,22 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
                 watches.pop(watched).watch.close()
 
     def update(output_base: str, bazel_dirs: list[str] = []):
-        # Bazel adds, removes and re-points links in `external/`, each of
-        # which changes its mtime; while it stands still the last listing
-        # holds, and only the plan is made again, which restarts closed
-        # watches.
         err, metadata = catch(fs.try_metadata, output_base + "/external", types = [std.io.Error])
         key = (output_base, bazel_dirs, metadata.modified if err == None and metadata != None else None)
-        if listed[0] != None and key[2] != None and listed[0].key == key:
-            plan_and_watch()
+        if listed[0] != None and not listed[0].dangling and key[2] != None and listed[0].key == key:
+            plan_and_watch(cached = True)
             return
-        err, repositories = catch(_local_repositories, fs, output_base, types = [std.io.Error])
+        err, listing = catch(_list_local_repositories, fs, output_base, types = [std.io.Error])
         if err != None:
             if not listing_failed[0]:
                 listing_failed[0] = True
                 report("--watch could not list the local repositories in %s/external: %s" % (output_base, err))
             return
         listing_failed[0] = False
+        repositories = listing.repositories
         listed[0] = struct(
             key = key,
+            dangling = listing.dangling,
             repositories = repositories,
             ignored_dirs = [_canonical(fs, d) for d in [output_base] + bazel_dirs],
         )
@@ -406,8 +426,9 @@ def _local_repository_watch(fs: std.FileSystem, root: str, ignored_in_workspace,
     return struct(update = update, pop = pop)
 
 def _repository_listing(update, root: str, cwd: str, home: str) -> struct:
-    """`BazelTrait` hooks that have a session list its local repositories
-    again with `update(output_base, bazel_dirs)`: once the first build's
+    """`BazelTrait` hooks that have a session update its local repositories
+    with `update(output_base, bazel_dirs)`, which lists them or plans the
+    last listing again (`_local_repository_watch`): once the first build's
     `workspace_config` event names the output base, then as every later
     build starts, so edits during it are seen, and as every build ends.
     `root` is the workspace and `cwd` the directory Bazel runs in, which
