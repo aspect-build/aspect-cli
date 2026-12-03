@@ -106,9 +106,9 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     /// for the debounce window (or the max delay elapsed), otherwise None.
     ///
     /// A batch has `events` (a list) and `rescan` (a bool). Each event is one
-    /// of three types — `fs.watch.CreatedEvent`, `fs.watch.ModifiedEvent`,
-    /// `fs.watch.RemovedEvent` — carrying `path` (relative to the watched
-    /// root; `""` for a change to the root directory itself). Discriminate
+    /// of three types (`fs.watch.CreatedEvent`, `fs.watch.ModifiedEvent`,
+    /// `fs.watch.RemovedEvent`), carrying `path`, relative to the watched
+    /// root (`""` for a change to the root directory itself). Discriminate
     /// them with the global `std.fs.watch` type constants and `isinstance`.
     /// The three kinds are the shared vocabulary both backends map their
     /// native events into.
