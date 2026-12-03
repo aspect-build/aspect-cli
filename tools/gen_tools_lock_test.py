@@ -3,7 +3,8 @@
 filtering, the latest release's tag check, the listed versions' check against
 their releases, which versions a run adds, asset selection, the append-only
 merge, the default, rendering and parsing, the summary and report, the
-hasher's checks of a downloaded asset, a failed GitHub request, and a run in
+hasher's checks of a downloaded asset (an archive read in the format its
+`type` or name gives), a failed GitHub request, and a run in
 which one tool fails while the others are bumped. No network: releases are
 fixtures, and downloads are a stub or serve fixed bytes.
 
@@ -16,6 +17,7 @@ import io
 import pathlib
 import random
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
@@ -338,7 +340,7 @@ class HasherTest(unittest.TestCase):
 
     def test_an_unreadable_archive_is_an_error(self):
         github = ServedGitHub(b"not an archive")
-        with self.assertRaisesRegex(g.Error, "t.tar.gz: not a readable tar archive"):
+        with self.assertRaisesRegex(g.Error, "t.tar.gz: not a readable tar.gz archive"):
             github.hasher(self.asset("t.tar.gz"), "t")
 
     def test_a_corrupt_xz_archive_is_an_error(self):
@@ -352,8 +354,50 @@ class HasherTest(unittest.TestCase):
         good = buf.getvalue()
         mid = len(good) // 2
         github = ServedGitHub(good[:mid] + bytes(64) + good[mid + 64 :])
-        with self.assertRaisesRegex(g.Error, "t.tar.xz: not a readable tar archive: Corrupt input data"):
+        with self.assertRaisesRegex(g.Error, "t.tar.xz: not a readable tar.xz archive: Corrupt input data"):
             github.hasher(self.asset("t.tar.xz"), "t")
+
+    def test_a_corrupt_gzip_archive_is_an_error(self):
+        """A gzip stream that breaks inside the first file's bytes, past what
+        `gzip` reads ahead to open the archive, so that `tarfile` meets it
+        when it skips those bytes and lets it through as `zlib.error`. The
+        deflate stream is written by hand, uncompressed blocks then one of
+        the reserved type, so the break sits at the same offset whatever zlib
+        the runner has."""
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w") as t:
+            for name in ("a", "t"):
+                info = tarfile.TarInfo(name)
+                info.size = 1 << 20
+                t.addfile(info, io.BytesIO(bytes(info.size)))
+        head = tar.getvalue()[: 1 << 19]
+        chunks = [head[i : i + 0xFFFF] for i in range(0, len(head), 0xFFFF)]
+        stored = b"".join(b"\x00" + struct.pack("<HH", len(c), 0xFFFF ^ len(c)) + c for c in chunks)
+        reserved_block = b"\x07"
+        payload = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff" + stored + reserved_block
+        with self.assertRaisesRegex(g.Error, "t.tar.gz: not a readable tar.gz archive: .*invalid block type"):
+            ServedGitHub(payload).hasher(self.asset("t.tar.gz"), "t")
+
+    def test_an_archive_is_read_in_the_format_its_name_or_type_gives(self):
+        """`std.archive.extract` unpacks an archive in the format its `type`
+        or its URL's extension names, not the one its bytes hold, so an xz tar
+        named `.tar.gz` is refused, as is an archive whose name and type name
+        no format `extract` reads."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:xz") as t:
+            t.addfile(tarfile.TarInfo("t"), io.BytesIO())
+        github = ServedGitHub(buf.getvalue())
+        self.assertEqual(github.hasher(self.asset("t.tar.xz"), "t"), hashlib.sha256(buf.getvalue()).hexdigest())
+        self.assertEqual(github.hasher(self.asset("t"), "t", ".TXZ"), hashlib.sha256(buf.getvalue()).hexdigest())
+        with self.assertRaisesRegex(g.Error, "t.tar.gz: not a readable tar.gz archive"):
+            github.hasher(self.asset("t.tar.gz"), "t")
+        with self.assertRaisesRegex(g.Error, "t: not a readable tar archive"):
+            github.hasher(self.asset("t"), "t", "tar")
+        with self.assertRaisesRegex(g.Error, "t.tar.bz2 names no archive format std.archive.extract reads; give its Asset a type"):
+            github.hasher(self.asset("t.tar.bz2"), "t")
+        with self.assertRaisesRegex(g.Error, "type 'tar.bz2' is not an archive format std.archive.extract reads"):
+            github.hasher(self.asset("t"), "t", "tar.bz2")
+        self.assertEqual(github.downloaded, ["t.tar.xz", "t", "t.tar.gz", "t"], "a format is checked before the download")
 
     def test_a_failed_request_is_an_error(self):
         github = g.GitHub()

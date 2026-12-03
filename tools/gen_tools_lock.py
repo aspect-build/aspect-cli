@@ -26,7 +26,8 @@ untouched.
 
 Every asset of a version added is downloaded and hashed, checked against the
 sha256 GitHub lists for it where it lists one, and, for an archive, checked to
-hold the tool's executable. Each listed version is checked against its release
+hold the tool's executable when read in the format `tools.axl` unpacks it in:
+its `type`, else its name's extension. Each listed version is checked against its release
 without a download: an asset whose listed sha256 is not the table's means the
 release was re-uploaded with new bytes. A listed version whose release is gone,
 or an asset gone from it, is a warning: the table keeps it, and a deletion
@@ -39,9 +40,9 @@ A tool fails when its latest release (the newest neither draft nor prerelease)
 has a tag `tag_version` cannot read, since every later release would then be
 skipped unseen; when its releases cannot be read; when a listed version's
 asset was re-uploaded; when a platform lacks its asset; when an asset is still
-being uploaded; when a digest does not match; or when an archive cannot be
-read or lacks the executable. A tool that fails adds nothing, and the
-others are still bumped.
+being uploaded; when a digest does not match; or when an archive names no
+format `tools.axl` unpacks, cannot be read in its format, or lacks the
+executable. A tool that fails adds nothing, and the others are still bumped.
 
 GitHub is read with `gh api` when `gh` is on PATH (authenticated as `gh` is,
 for example by GH_TOKEN), else over HTTPS with GITHUB_TOKEN when it is set.
@@ -72,6 +73,7 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
+import zlib
 
 LOCK = pathlib.Path(__file__).resolve().parent.parent / "crates/aspect-cli/src/builtins/aspect/private/lib/tools_lock.axl"
 
@@ -93,6 +95,20 @@ PLATFORMS = [
 
 # The order a binary entry's keys are written in, as multitool lockfiles do.
 KEY_ORDER = ["kind", "url", "file", "sha256", "os", "cpu", "type"]
+
+# The archive formats `std.archive.extract` reads, each with the `tarfile`
+# mode that reads it (None for zip). A format is named as a binary's `type`
+# names it, and an asset's name ends in `.` and its format.
+ARCHIVE_FORMATS = {
+    "tar": "r:",
+    "tar.gz": "r:gz",
+    "tgz": "r:gz",
+    "tar.xz": "r:xz",
+    "txz": "r:xz",
+    "tar.zst": "r:zst",
+    "tzst": "r:zst",
+    "zip": None,
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -400,19 +416,35 @@ def parse(text):
     return table
 
 
-def _archive_files(path, archive_type):
-    """The names of the files in the archive at `path`, of `archive_type`
-    (`zip`, `tar.gz`, ...); any tar compression is read from the content. An
-    `Error` when it cannot be read as one, including a corrupt xz stream,
-    which `tarfile` lets through as `lzma.LZMAError`."""
+def archive_format(name, archive_type):
+    """The format, a key of ARCHIVE_FORMATS, that `std.archive.extract`
+    unpacks the archive asset `name` in: `archive_type` when given, read as
+    `extract` reads a `type` (any case, leading dots dropped), else the one
+    `name` ends in. An `Error` when that is no format `extract` reads."""
+    if archive_type:
+        format = archive_type.lower().lstrip(".")
+        if format not in ARCHIVE_FORMATS:
+            raise Error("type %r is not an archive format std.archive.extract reads (%s)" % (archive_type, ", ".join(ARCHIVE_FORMATS)))
+        return format
+    for format in ARCHIVE_FORMATS:
+        if name.lower().endswith("." + format):
+            return format
+    raise Error("%s names no archive format std.archive.extract reads; give its Asset a type" % name)
+
+
+def _archive_files(path, format):
+    """The names of the files in the archive at `path`, read in `format`, a
+    key of ARCHIVE_FORMATS, as `std.archive.extract` will read it. An `Error`
+    when it cannot be read so, including a corrupt xz or gzip stream, which
+    `tarfile` lets through as `lzma.LZMAError` or `zlib.error`."""
     try:
-        if archive_type == "zip":
+        if format == "zip":
             with zipfile.ZipFile(path) as z:
                 return set(z.namelist())
-        with tarfile.open(path) as t:
+        with tarfile.open(path, ARCHIVE_FORMATS[format]) as t:
             return {m.name.removeprefix("./") for m in t.getmembers() if m.isfile()}
-    except (tarfile.TarError, zipfile.BadZipFile, lzma.LZMAError, EOFError, OSError) as e:
-        raise Error("not a readable %s archive: %s" % (archive_type, e))
+    except (tarfile.TarError, zipfile.BadZipFile, lzma.LZMAError, zlib.error, EOFError, OSError) as e:
+        raise Error("not a readable %s archive: %s" % (format, e))
 
 
 class GitHub:
@@ -453,13 +485,15 @@ class GitHub:
 
     def hasher(self, asset, file, archive_type=None):
         """Download `asset` and return its sha256, checked against GitHub's
-        listed digest, and, for an archive, checked to hold `file`.
-        `archive_type` is the archive's format, None to read it from the
-        asset's name. An asset GitHub does not mark uploaded is still being
-        uploaded, and is refused unread, since its bytes are not final."""
+        listed digest, and, for an archive, checked to hold `file` when read
+        in the format `archive_format` gives for `archive_type` (its `type`,
+        None for none) and its name. An asset GitHub does not mark uploaded
+        is still being uploaded, and is refused unread, since its bytes are
+        not final; so is an archive with no format `extract` reads."""
         url = asset["browser_download_url"]
         if asset.get("state", "uploaded") != "uploaded":
             raise Error("%s is still uploading (state %s); run again once it is uploaded" % (url, asset["state"]))
+        format = archive_format(asset["name"], archive_type) if file else None
         print("hashing " + url, file=sys.stderr)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "asset"
@@ -472,7 +506,7 @@ class GitHub:
                 raise Error("%s: downloaded sha256 %s, GitHub lists %s" % (url, digest, listed))
             if file:
                 try:
-                    files = _archive_files(path, archive_type or ("zip" if asset["name"].endswith(".zip") else "tar"))
+                    files = _archive_files(path, format)
                 except Error as e:
                     raise Error("%s: %s" % (url, e))
                 if file not in files:
