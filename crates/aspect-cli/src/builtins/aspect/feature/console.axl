@@ -62,9 +62,10 @@ outcome (the `outcome` template), on GitHub Actions outside any group.
 
 On Buildkite each phase opens a log group, its heading and first update on
 the group's line: expanded (`+++`) where it shows expanded, else collapsed
-(`---`). A failed task (a hard error or a non-zero exit) re-expands its last
-phase's group (`expand_last_phase_group_on_failure`, on by default here)
-before the outcome's opens:
+(`---`). A failed task (a hard error or a non-zero exit) re-expands the group
+it ended in, its last phase's or one it opened itself after it (a Workflows
+runner health check's), before the outcome's opens
+(`expand_last_phase_group_on_failure`, on by default here):
 
     --- :aspect: Running format task
     --- Setup · Running setup

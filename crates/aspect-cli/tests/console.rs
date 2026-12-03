@@ -125,6 +125,14 @@ groups = task(
 
 conclude = task(implementation = _conclude, summary = "End with an exit message.")
 
+def _twins(ctx):
+    ph = phases.new(ctx, {})
+    ph.update("running", "working", phase = Phase(name = "a", display_name = "Same"))
+    ph.update("running", "working", phase = Phase(name = "b", display_name = "Same"))
+    return 0
+
+twins = task(implementation = _twins, summary = "Two phases titled alike.")
+
 passthrough_conclude = task(
     implementation = _conclude,
     summary = "End with an exit message, leaving its passthrough flags unclaimed.",
@@ -1236,10 +1244,11 @@ fn a_task_owned_log_section_follows_the_preset() {
     assert!(!stderr(&output).contains("Runner metadata"), "groups off");
 }
 
-/// A phase continues the group opened for it ahead of time by its plain title
-/// and first update, whatever the layout draws around them: under `emoji` the
-/// early Setup section is the only one, the `setup` phase's update in it.
-/// And a layout that titles every phase alike still opens one per phase.
+/// A phase continues the group opened for it ahead of time by its id, plain
+/// title and first update, whatever the layout draws around them: under
+/// `emoji` the early Setup section is the only one, the `setup` phase's update
+/// in it. A layout that titles every phase alike, or another phase of the same
+/// title, still opens a group of its own.
 #[test]
 fn buildkite_groups_follow_phases_not_rendered_titles() {
     let output = run("", &["groups", "--console:template-preset=emoji"], true);
@@ -1261,6 +1270,18 @@ fn buildkite_groups_follow_phases_not_rendered_titles() {
         ["--- Step", "+++ Step", "--- Step", "+++ Step"],
         "{err}"
     );
+
+    // Two phases titled alike, the same first update and all, are two groups.
+    let err = without_colour(&stderr(&run("", &["twins"], true)));
+    let twins = err.lines().filter(|l| *l == "--- Same · working").count();
+    assert_eq!(twins, 2, "{err}");
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    let (_, lines) = github_groups(&["twins", "--console:github-groups"], github);
+    let twins = lines
+        .iter()
+        .filter(|l| *l == "::group::Same · working")
+        .count();
+    assert_eq!(twins, 2, "{lines:?}");
 }
 
 /// Flags a task leaves unclaimed fail an otherwise passing run, reported after

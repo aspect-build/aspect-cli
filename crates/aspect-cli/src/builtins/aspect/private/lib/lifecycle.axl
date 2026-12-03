@@ -792,6 +792,7 @@ def _open_phase_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressS
     return ctx.console.open_group(
         "phase",
         folded = _phase_folded(ctx, phase),
+        id = phase.name,
         text = progress_styles.stream or progress_styles.body,
         **_phase_line_context(ctx, phase)
     )

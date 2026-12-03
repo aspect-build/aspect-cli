@@ -1315,17 +1315,17 @@ fn run_deferred<'v>(context: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) {
 /// `verdict` still treats it as a failure; the template context's
 /// `cancelled` key tells the two apart.
 ///
-/// On BK the closing line lands as its own section header, always `+++`
-/// (expanded), so the timing summary stays open alongside an expanded
-/// failing phase or one that ran Bazel.
+/// On BK the closing line prints under the outcome's `+++` (expanded)
+/// section ([`crate::console::Console::open_outcome_group`]), whose heading
+/// is the verdict's icon and verb.
 struct Verdict<'a> {
     /// `passed` | `flagged` | `failed` (a cancelled run's too), the
     /// `verdict` key of the template context.
     name: &'a str,
-    /// BK emoji shortcode (e.g. `:white_check_mark:`); used in the
-    /// `--- :<shortcode>: <verb> …` BK section header.
+    /// BK emoji shortcode (e.g. `:white_check_mark:`); used in the outcome's
+    /// `+++ :<shortcode>: <verb>` BK section header.
     bk_shortcode: &'a str,
-    /// Unicode glyph (e.g. `✅`); used off Buildkite. `⚠️` carries a
+    /// Unicode glyph (e.g. `✅`); used on the verdict line. `⚠️` carries a
     /// trailing space — it pre-dates the emoji standard and renders
     /// 1-cell-wide in some terminals where ✅/❌ are reliably 2-cell.
     /// The space keeps the line aligned across verdicts.

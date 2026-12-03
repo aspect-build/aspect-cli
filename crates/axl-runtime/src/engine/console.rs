@@ -452,13 +452,14 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// `github_groups` is on, a folded group opens `::group::<title> ·
     /// <text>` and a shown one ends the open group, printing nothing. One
     /// group is open at a time, each running to the next; a group of the same
-    /// title still open is kept. Nothing opens elsewhere, or once the task's
-    /// own code has ended: what prints after it is in the runtime's outcome
-    /// group.
+    /// `id` (a phase's name), `title` and `text` still open is kept. Nothing
+    /// opens elsewhere, or once the task's own code has ended: what prints
+    /// after it is in the runtime's outcome group.
     fn open_group<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] slot: &str,
         #[starlark(require = named, default = true)] folded: bool,
+        #[starlark(require = named, default = "")] id: &str,
         #[starlark(kwargs)] context: SmallMap<String, Value<'v>>,
     ) -> anyhow::Result<bool> {
         let console = downcast(this)?;
@@ -470,7 +471,7 @@ fn console_methods(registry: &mut MethodsBuilder) {
             ),
         };
         let context = kwargs_context(context)?;
-        Ok(console.0.open_group(slot, folded, context))
+        Ok(console.0.open_group(slot, folded, id, context))
     }
 
     /// Render one slot (`banner`, `header`, `phase`, `progress`, `verdict`,

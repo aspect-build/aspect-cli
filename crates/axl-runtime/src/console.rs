@@ -725,9 +725,9 @@ pub struct Console {
 /// The log groups a task has opened so far.
 #[derive(Debug, Default)]
 struct Groups {
-    /// The open group, by its plain title and text (`<title> · <text>`, its
-    /// GitHub Actions title), whatever the layout renders around them on
-    /// Buildkite. `None` before the first, and on GitHub Actions once a shown
+    /// The open group, by its id and its plain title and text (`<title> ·
+    /// <text>`, its GitHub Actions title), whatever the layout renders around
+    /// them on Buildkite. `None` before the first, and on GitHub Actions once a shown
     /// phase or the task's end has ended the last.
     open: Option<String>,
     /// The task's own code has ended ([`Console::open_outcome_group`]), so
@@ -935,9 +935,10 @@ impl Console {
     /// `section`) rendered with `context`, and return whether a title printed
     /// for it, so the caller does not print the same text again. One group is
     /// open at a time, as GitHub's do not nest; it runs to the next. A group
-    /// of the same `title` and `text` still open is kept, so a phase continues
-    /// the one opened for it ahead of time (`ph.open_setup_group()`); a
-    /// layout that renders every phase alike still opens one per phase.
+    /// of the same `id` (a phase's name) and the same `title` and `text` still
+    /// open is kept, so a phase continues the one opened for it ahead of time
+    /// (`ph.open_setup_group()`); another phase, or a layout that renders
+    /// every phase alike, still opens its own.
     ///
     /// - Where Buildkite sections open ([`Console::buildkite_groups`]): a
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
@@ -948,12 +949,13 @@ impl Console {
     ///
     /// Nothing opens elsewhere, or once the task's own code has ended
     /// ([`Console::open_outcome_group`]).
-    pub fn open_group(&self, slot: Slot, folded: bool, context: JinjaValue) -> bool {
+    pub fn open_group(&self, slot: Slot, folded: bool, id: &str, context: JinjaValue) -> bool {
         let mut groups = self.groups.lock().expect("log groups");
         if groups.ended {
             return false;
         }
-        let key = github_group_title(&context);
+        let title = github_group_title(&context);
+        let key = format!("{id}\n{title}");
         if self.buildkite_groups() {
             if groups.open.as_deref() != Some(key.as_str()) {
                 let marker = if folded { "---" } else { "+++" };
@@ -969,8 +971,7 @@ impl Console {
             end_github_group(&mut groups);
             return false;
         }
-        let title = key;
-        if groups.open.as_deref() == Some(title.as_str()) {
+        if groups.open.as_deref() == Some(key.as_str()) {
             return true;
         }
         let escaped = title
@@ -985,7 +986,7 @@ impl Console {
             ""
         };
         github_command(&format!("{end}::group::{escaped}"), &title);
-        groups.open = Some(title);
+        groups.open = Some(key);
         true
     }
 
