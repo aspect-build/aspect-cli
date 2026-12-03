@@ -42,6 +42,11 @@ def _test_target_tag_enables_notifications(_ctx):
     _eq("tag enables ibazel", ibazel_strategy.enabled(["manual", "ibazel_notify_changes"]), True)
     _eq("missing tag disables ibazel", ibazel_strategy.enabled(["manual"]), False)
 
+def _test_incremental_build_protocol_tag_is_preferred(_ctx):
+    # js_run_devserver carries both tags.
+    tags = ["ibazel_notify_changes", "supports_incremental_build_protocol"]
+    _eq("both tags use IBP", ibazel_strategy.enabled(tags), False)
+
 def _test_build_notifications_cover_success_and_failure(_ctx):
     stream = _stream()
     candidate = ibazel_strategy.new()
@@ -98,6 +103,7 @@ def _test_close_releases_child_stdin_once(_ctx):
 _UNIT_TESTS = [
     _test_candidate_requests_piped_stdin_and_environment,
     _test_target_tag_enables_notifications,
+    _test_incremental_build_protocol_tag_is_preferred,
     _test_build_notifications_cover_success_and_failure,
     _test_entrypoint_change_restarts_after_notification,
     _test_unknown_prior_changes_do_not_restart,
