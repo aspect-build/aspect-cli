@@ -1622,9 +1622,10 @@ fn apply_set_default(deployments: &mut [Deployment], name: Option<&str>) -> anyh
 /// stored credential. Errors on an unknown name. The built-in Aspect Cloud entry isn't in the
 /// file, so it can't be removed — but a *file entry* under a reserved name can be,
 /// which is the only way to clear one (the loader skips such entries). An entry
-/// under Aspect Cloud's name or alias goes alone: the credential filed under that
-/// name is the built-in account's login, which outlives the entry (`aspect auth
-/// logout` clears it). When the
+/// under Aspect Cloud's name or alias goes alone: the credential filed under
+/// Aspect Cloud's name is the built-in account's login, which outlives the entry
+/// (`aspect auth logout` clears it), and the alias never has a credential of
+/// its own, since a login or logout under it files under that name. When the
 /// removed deployment was the default, the file simply has no default afterward
 /// (selection falls back to Aspect Cloud).
 fn remove_deployment(name: &str) -> anyhow::Result<()> {
@@ -1640,18 +1641,35 @@ fn remove_deployment(name: &str) -> anyhow::Result<()> {
 /// dialog, [`KeychainNeedsDialog`]) so fails the removal with nothing changed,
 /// rather than leaving a credential behind for a deployment no longer
 /// configured, and a Keychain dialog never holds the lock that every other
-/// `auth` write waits on. Should the entry go missing in between (another
-/// `auth remove`), the credential is gone and the entry with it.
+/// `auth` write waits on.
+///
+/// Under the lock the entry must still be the one first read. One another
+/// `auth configure` rewrote in between, whose login may have been filed since
+/// the credentials went, is kept, and the removal fails asking to be run
+/// again; one another `auth remove` dropped in between fails it as an unknown
+/// deployment, both credentials and entry being gone.
 fn remove_deployment_at(
     path: &std::path::Path,
     name: &str,
     forget: impl FnOnce(&str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    apply_remove(&mut load_config_file(&path.to_path_buf())?, name)?;
+    let read = load_config_file(&path.to_path_buf())?;
+    apply_remove(&mut read.clone(), name)?;
+    let entry = read.into_iter().find(|d| d.name == name);
     if !names_aspect_cloud(name) {
         forget(name)?;
     }
-    modify_deployments(path, |existing| apply_remove(existing, name))
+    modify_deployments(path, |existing| {
+        let now = existing.iter().find(|d| d.name == name);
+        if now.is_some() && now != entry.as_ref() {
+            return Err(TaskExit::error(format!(
+                "deployment {name:?} changed while it was being removed; run `aspect auth \
+                 remove {name}` again"
+            ))
+            .into());
+        }
+        apply_remove(existing, name)
+    })
 }
 
 /// Clear `deployment`'s stored credential in every profile: once it is no
@@ -4671,23 +4689,27 @@ fn auth_methods(registry: &mut MethodsBuilder) {
     ///
     /// With `token`, the credential for that token; with `api_token`, the one it
     /// exchanges for; otherwise an `AuthSession` for the browser login. A token
-    /// that is malformed or refused, a deployment that cannot be logged in
-    /// to, or a macOS Keychain this run cannot open (checked first, so no login
-    /// is spent on a credential that could not be filed), ends the task with its
-    /// reason and no traceback.
+    /// that is malformed or refused, or a deployment that cannot be logged in
+    /// to, ends the task with its reason and no traceback.
+    ///
+    /// `check_store`, for a caller that will `persist` the login, reads the
+    /// credential store first, so a macOS Keychain this run cannot open ends
+    /// the task the same way before any login is spent on a credential that
+    /// could not be filed. A caller that only uses the credential leaves it off.
     fn login<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] token: Option<&str>,
         #[starlark(require = named)] api_token: Option<&str>,
         #[starlark(require = named)] deployment: Option<&str>,
+        #[starlark(require = named, default = false)] check_store: bool,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
         let deployments = load_deployments()?;
         let selected = select_aspect_cloud_or_deployment(&deployments, deployment)?;
         let env = auth_env_from(&selected).map_err(|e| TaskExit::error(e.to_string()))?;
-        // Filing the login reads the store first (`persist`), so a store this
-        // run cannot open fails here, before the user spends a login on it.
-        load_all_credentials().map_err(|e| keychain_refusal("not logging in", e))?;
+        if check_store {
+            load_all_credentials().map_err(|e| keychain_refusal("not logging in", e))?;
+        }
 
         if let Some(token) = token {
             let claims = decode_jwt_claims(token).map_err(|e| login_failure(&e, None))?;
@@ -9158,8 +9180,55 @@ mod tests {
         assert_eq!(names(), ["other"]);
     }
 
+    /// An entry rewritten while its credentials were being forgotten (another
+    /// `auth configure`) is kept, and the removal asks to be run again; one
+    /// removed meanwhile reads as unknown.
+    #[test]
+    fn removing_a_deployment_keeps_an_entry_rewritten_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let write = |deployments: Vec<Deployment>| {
+            modify_deployments(&path, |d| {
+                *d = deployments;
+                Ok(())
+            })
+            .unwrap()
+        };
+        write(vec![dep("acme", false)]);
+        let err = remove_deployment_at(&path, "acme", |_| {
+            let mut moved = dep("acme", false);
+            moved.endpoints.cache = "remote.elsewhere".to_string();
+            write(vec![moved]);
+            Ok(())
+        })
+        .unwrap_err();
+        let message = err
+            .downcast_ref::<TaskExit>()
+            .and_then(|e| e.message.clone())
+            .unwrap();
+        assert!(
+            message.contains("run `aspect auth remove acme` again"),
+            "{message}"
+        );
+        let left = load_config_file(&path).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].endpoints.cache, "remote.elsewhere");
+
+        let err = remove_deployment_at(&path, "acme", |_| {
+            write(Vec::new());
+            Ok(())
+        })
+        .unwrap_err();
+        let message = err
+            .downcast_ref::<TaskExit>()
+            .and_then(|e| e.message.clone())
+            .unwrap();
+        assert!(message.contains("unknown deployment"), "{message}");
+    }
+
     /// An entry under Aspect Cloud's name shares its credential key with the
-    /// built-in account, whose login must survive the entry's removal.
+    /// built-in account, whose login must survive the entry's removal; the
+    /// alias has no key of its own, so it forgets nothing either.
     #[test]
     fn removing_an_aspect_cloud_entry_keeps_the_aspect_cloud_login() {
         let dir = tempfile::tempdir().unwrap();

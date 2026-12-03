@@ -8,8 +8,12 @@ that surface by hand, and the duplicate is invisible to everything until the sui
 is run — a parameter added in Rust fails as `Found <x> extra named parameter(s)`,
 in whichever test files happen to have their own copy.
 
-So there is one copy, here. Widening the real surface means widening `fake_auth`,
-and every test that uses it keeps working.
+So tests share one copy, here, wherever they can load it. Widening the real
+surface means widening `fake_auth`, and every test that uses it keeps working.
+The exceptions build their own and must be widened by hand: the probe tasks
+`github_features_test.axl` and `gitlab_features_test.axl` write into a scratch
+repository, which does not load this file, and a fake that records how it was
+called.
 
 Only what tests actually need is modelled. Add to it when a test needs more,
 matching the real signature rather than just the call being made — the point is
