@@ -254,7 +254,11 @@ fn a_warm_cache_fixes_without_running_the_fixer() {
     let verified = repo.lint(&["--fix", "--result-cache=verify"], false);
     assert_exit(&verified, 1);
     assert_eq!(repo.fixed(), ["big.txt", "new.txt"]);
-    assert!(!text(&verified).contains("--result-cache=verify"), "{}", text(&verified));
+    assert!(
+        !text(&verified).contains("--result-cache=verify"),
+        "{}",
+        text(&verified)
+    );
 }
 
 #[test]

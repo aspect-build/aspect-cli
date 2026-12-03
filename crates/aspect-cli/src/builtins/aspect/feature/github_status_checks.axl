@@ -97,6 +97,7 @@ load(
     LINT_ANNOTATIONS_PER_BATCH = "ANNOTATIONS_PER_BATCH",
     lint_chunk_annotations = "chunk_annotations",
     lint_compute_annotations = "compute_annotations",
+    lint_posted_fix_keys = "posted_fix_keys",
 )
 load(
     "../private/lib/rate_limit.axl",
@@ -648,23 +649,17 @@ def _github_status_checks(ctx: FeatureContext):
             destination = ""
             ann_enabled, include_fix_bearing = (False, False)
         if ann_enabled:
-            # In "auto" mode only, suppress annotations at anchors where a
-            # patch-derived auto-fix comment already lands ("both" wants the
-            # duplication; the others have nothing to dedupe).
-            suppress_anchors = {}
+            # In "auto" mode only, leave out the findings a posted patch
+            # auto-fix comment shows ("both" wants the duplication; the
+            # others have nothing to dedupe).
+            posted_fixes = {}
             if destination == "auto":
-                for s in (data.get("lint", {}) or {}).get("suggestions", []) or []:
-                    if not s.get("correlated"):
-                        continue
-                    f = s.get("file", "") or ""
-                    ln = (s.get("end_line", 0) or 0) or (s.get("start_line", 0) or 0)
-                    if f and ln:
-                        suppress_anchors[(f, ln)] = True
+                posted_fixes = lint_posted_fix_keys((data.get("lint", {}) or {}).get("suggestions", []))
             (annotations, total_eligible) = lint_compute_annotations(
                 data,
                 only_changed_regions = only_annotate_changed_regions,
                 include_fix_bearing = include_fix_bearing,
-                suppress_anchors = suppress_anchors,
+                posted_fixes = posted_fixes,
             )
             if annotations:
                 batches = lint_chunk_annotations(annotations, LINT_ANNOTATIONS_PER_BATCH)

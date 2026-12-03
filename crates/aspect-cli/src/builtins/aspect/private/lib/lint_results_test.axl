@@ -39,6 +39,7 @@ load(
     "linter_rows",
     "linter_summaries",
     "patch_linter",
+    "posted_fix_keys",
     "render_check_output",
 )
 load("./template_presets.axl", "template_presets")
@@ -965,8 +966,53 @@ def _test_lint_annotation_plan(ctx):
     if lint_annotation_plan("auto", has_pr = True) == lint_annotation_plan("auto", has_pr = False):
         fail("auto-detect contract: 'auto' must differ between has_pr=True and has_pr=False")
 
+    _test_posted_fixes_leave_out_only_their_findings()
+
     print("lint_results.axl::lint_annotation_plan: all cases OK")
     return 0
+
+def _test_posted_fixes_leave_out_only_their_findings():
+    """On a PR in "auto", a finding a posted suggestion is correlated with
+    isn't annotated; every other finding is, however fixable: a native
+    finding (never fix-bearing in the results) whose fix wasn't posted, one
+    of another rule or linter on the same line, and one whose suggestion
+    names no finding."""
+    r = init_data()
+
+    def finding(line, rule, linter = "ruff"):
+        return {"tool": linter, "linter": linter, "file": "a.py", "line": line, "end_line": line, "rule_id": rule, "severity": "warning", "message": rule, "has_fix": False}
+
+    r["lint"]["diagnostics"] = [
+        finding(2, "F401"),
+        finding(2, "E501"),
+        finding(2, "F401", linter = "pylint"),
+        finding(5, "F401"),
+        finding(8, "F401"),
+        finding(11, "F401"),
+    ]
+
+    def suggestion(start, end, line, posted, correlated = True):
+        return {"tool": "ruff", "linter": "ruff", "file": "a.py", "start_line": start, "end_line": end, "rule_id": "F401" if correlated else "", "correlated": correlated, "line": line, "posted": posted}
+
+    posted = posted_fix_keys([
+        # A block over lines 1-3 whose finding is on line 2, not its end.
+        suggestion(1, 3, 2, True),
+        # Over the comment cap: not posted.
+        suggestion(5, 5, 5, False),
+        suggestion(8, 8, 0, True, correlated = False),
+        # Records from before `posted` and `line` existed stand in for nothing.
+        {"file": "a.py", "start_line": 11, "end_line": 11, "linter": "ruff", "correlated": True},
+    ])
+    _eq("posted_fix_keys: one posted, correlated record", posted, {("a.py", 2, "ruff", "F401"): True})
+    anns, total = compute_annotations(r, include_fix_bearing = False, posted_fixes = posted)
+    _eq(
+        "only the finding a posted suggestion shows is left out",
+        sorted([(a["start_line"], a["title"]) for a in anns]),
+        sorted([(2, "E501"), (2, "F401"), (5, "F401"), (8, "F401"), (11, "F401")]),
+    )
+    _eq("eligible count", total, 5)
+    anns, _ = compute_annotations(r, include_fix_bearing = False)
+    _eq("without posted fixes every native finding annotates", len(anns), 6)
 
 lint_annotation_plan_tests = task(
     summary = "Run the lint annotation plan AXL unit tests.",

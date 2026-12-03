@@ -44,10 +44,10 @@ load("./private/lib/git_files.axl", "git_files")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/lint_results.axl", "detect_lint_tool", lint_accumulate = "accumulate", lint_conclusion = "conclusion", lint_init_data = "init_data", lint_strategy_label = "strategy_label")
-load("./private/lib/patch.axl", patch_parse = "parse")
+load("./private/lib/patch.axl", "hunk_edit_blocks", patch_parse = "parse")
 load("./private/lib/repro_commands.axl", "build_aspect_command", "explicit_flags", "flavor_allows", "print_repro_and_fix", "repro_flavor_args", "repro_prefix", "task_cli_path")
 load("./private/lib/sarif.axl", "format_location", "get_sarif_summary", "parse_sarif", "sarif_diagnostics", "scope_files")
-load("./private/lib/tar.axl", "tar_create")
+load("./private/lib/tar.axl", "mtree_escape", "tar_create")
 load("./private/lib/text.axl", "did_you_mean_then", "pluralize")
 
 # Poll budget for pending lint files after build.wait(): remote downloads are
@@ -114,27 +114,30 @@ def filter_hunks(diagnostics, changed_files):
     return result
 
 def parse_patch_hunks(content):
-    """Extract the (file, line) span of every hunk in a unified diff.
+    """Extract the (file, line) span of every edit in a unified diff.
 
-    Returns `{file, start_line, end_line}` per hunk with new-side lines,
-    from `patch.axl`'s `parse`: `file` is the post-fix side without its
-    `b/` prefix, lines 1-based inclusive. A hunk adding no lines is left
-    out. A malformed hunk drops every hunk of its own file and of the files
-    after it, so only the files before it keep theirs (an empty list when it
-    is in the first); callers treat an empty list as "leave the patch
-    alone". A hunk's span is what its body holds, so a malformed count
-    can't make one span more lines than the patch has.
+    Returns `{file, start_line, end_line}` per edit block (`patch.axl`'s
+    `hunk_edit_blocks`: a run of `-`/`+` lines, its context left out) with
+    new-side lines, from `patch.axl`'s `parse`: `file` is the post-fix side
+    without its `b/` prefix, lines 1-based inclusive, a removal at the line
+    above it. A hunk adding no lines is left out. A malformed hunk drops
+    every hunk of its own file and of the files after it, so only the files
+    before it keep theirs (an empty list when it is in the first); callers
+    treat an empty list as "leave the patch alone". A span is what its
+    hunk's body holds, so a malformed count can't make one span more lines
+    than the patch has.
     """
     hunks = []
     for f in patch_parse(content):
         for h in f["hunks"]:
             if h["new_count"] <= 0:
                 continue
-            hunks.append({
-                "file": f["file"],
-                "start_line": h["new_start"],
-                "end_line": h["new_start"] + h["new_count"] - 1,
-            })
+            for b in hunk_edit_blocks(h):
+                hunks.append({
+                    "file": f["file"],
+                    "start_line": b["start_line"],
+                    "end_line": b["end_line"],
+                })
     return hunks
 
 def _filter_patches_by_strategy(ctx, patches, strategy_for, changed_files):
@@ -144,12 +147,13 @@ def _filter_patches_by_strategy(ctx, patches, strategy_for, changed_files):
     paths are relative to a directory other than the task's; the linter
     comes from the `.AspectRulesLint<linter>` mnemonic in `name`, which the
     native linters' patches carry too. Synthesizes a diagnostic at every line of
-    each hunk's post-fix range and keeps the patch iff any survives that
+    each edit's post-fix range (`parse_patch_hunks`, context left out, as a
+    finding sits on the lines it is about) and keeps the patch iff any survives that
     linter's strategy filter. Unparseable patches default-keep (no hunks, so
     nothing to filter); unreadable patches (transient FUSE read failure) drop
     with a warning, since downstream tar/apply would fail on them anyway.
     soft/hard keep all; hold-the-file keeps patches touching a changed file;
-    hold-the-line requires hunk overlap.
+    hold-the-line keeps a patch with an edit on a line it keeps a finding on.
     """
     if not patches:
         return []
@@ -278,8 +282,9 @@ LintEndResult = record(
     #    linter (rules_lint linter name, the --linter-strategy key),
     #    file, start_line, end_line (1-based new-side incl),
     #    severity ("error"|"warning"|"info"|"" uncorrelated),
-    #    rule_id (SARIF ruleId or ""), correlated (bool: same linter's SARIF
-    #    diag on the same (file, line)),
+    #    rule_id (SARIF ruleId or ""), correlated (bool: a same-linter
+    #    finding on a line of the range), line (that finding's line, else 0),
+    #    posted (bool: the comment is on the PR, from this run or before),
     #    comment_url (Files Changed link; "" when post failed or deduped)}
     suggestions = field(list, default = []),
     # `(file, line) -> comment_url` for posted SARIF-derived comments, so the
@@ -340,8 +345,8 @@ def findings_destination(ctx):
     and GithubStatusChecks (annotations, in its `task_update` handler), so all
     three agree on one value ("auto" for a task without the arg; a custom task
     firing LintTrait hooks declares the arg to choose another):
-      "auto"        - (default) annotate every SARIF finding except those whose
-                      anchor matches a posted patch auto-fix comment (de-dup);
+      "auto"        - (default) annotate every finding except one a posted
+                      patch auto-fix comment is correlated with (de-dup);
                       fix-bearing SARIF findings become comments; patches post.
       "both"        - annotate everything (no de-dup), fix-bearing also comment.
       "comments"    - every finding becomes a comment, no annotations.
@@ -503,12 +508,39 @@ def _print_relevant_findings(ctx, relevant, strategy_label):
         else:
             print("  " + head)
 
+def _patch_archive_entry(entry):
+    """The path a lint task patch entry (`{"path", "name"}`) takes in the
+    patches artifact. A native linter's patch (an entry with a `root`) goes
+    under its `name`, which starts with its file's path from the git root.
+    A rules_lint patch keeps its repo-relative output path, with the
+    bazel-out/bazel-bin prefix stripped (`examples/lint/hello...patch`), or
+    else its basename."""
+    if entry.get("root"):
+        return entry["name"]
+    patch = entry["path"]
+    idx = patch.find("/bazel-out/")
+    if idx < 0:
+        idx = patch.find("/bazel-bin/")
+    if idx < 0:
+        return patch.rsplit("/", 1)[-1]
+    tail = patch[idx + 1:]
+    if tail.startswith("bazel-bin/"):
+        return tail[len("bazel-bin/"):]
+
+    # bazel-out/<config>/bin/... - drop two segments.
+    rest = tail[len("bazel-out/"):]
+    slash = rest.find("/")
+    if slash < 0:
+        return rest
+    rest = rest[slash + 1:]
+    return rest[4:] if rest.startswith("bin/") else rest
+
 def _upload_patches_artifact(ctx, patches):
     """Bundle the `.patch` files of `patches` (`{"path", "name"}` entries)
     into one tar.gz and upload as a CI artifact via `artifacts.upload_file`.
     No-op with no patches or off a recognized CI host. Each patch keeps its
-    repo-relative path (a native linter's, its `name`) so a downloader can
-    `tar xf` + `git apply` without rewriting paths.
+    repo-relative path (`_patch_archive_entry`) so a downloader can `tar xf`
+    + `git apply` without rewriting paths.
     """
     if not patches:
         return
@@ -516,34 +548,10 @@ def _upload_patches_artifact(ctx, patches):
     tmpdir = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_JOB_TMPDIR") or ctx.std.env.temp_dir()
     archive_dir = ctx.std.fs.mkdtemp(prefix = "aspect-lint-patches-", parent = tmpdir)
     archive_path = archive_dir + "/lint-patches.tar.gz"
-
-    # mtree mapping each patch under its repo-relative path; strip the
-    # bazel-out/bazel-bin prefix so entries read as `examples/lint/hello...patch`.
-    lines = ["#mtree"]
-    for entry in patches:
-        patch = entry["path"]
-        idx = patch.find("/bazel-out/")
-        if idx < 0:
-            idx = patch.find("/bazel-bin/")
-        if idx >= 0:
-            tail = patch[idx + 1:]
-            for prefix in ("bazel-out/", "bazel-bin/"):
-                if tail.startswith(prefix):
-                    rest = tail[len(prefix):]
-
-                    # bazel-out/<config>/bin/... — drop two segments; bazel-bin/ is repo-relative.
-                    if prefix == "bazel-out/":
-                        slash1 = rest.find("/")
-                        if slash1 >= 0:
-                            rest = rest[slash1 + 1:]
-                            if rest.startswith("bin/"):
-                                rest = rest[4:]
-                    tail = rest
-                    break
-            archive_entry = tail
-        else:
-            archive_entry = entry["name"]
-        lines.append("./" + archive_entry + " type=file contents=" + patch)
+    lines = ["#mtree"] + [
+        "./%s type=file contents=%s" % (mtree_escape(_patch_archive_entry(entry)), mtree_escape(entry["path"]))
+        for entry in patches
+    ]
     mtree = "\n".join(lines) + "\n"
 
     if not tar_create(ctx, archive_path, mtree):
@@ -819,6 +827,12 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
     if known, whose results the remote cache may hold. Returns whether any
     linter failed to run.
 
+    No native finding is fix-bearing in the task's results: `has_fix` there
+    marks a finding that carries its own fix, which only a PR comment can
+    show, so annotations on a PR leave it out. A native fix is a patch
+    instead, whose posted suggestion stands in for its finding as a
+    rules_lint patch's does. The tool's own `has_fix` picks the files to fix.
+
     With `patches` (a list, given when fix patches are wanted), a linter
     whose module has an `engine.fix` then makes its fixes (`_native_fixes`)
     into `patches` and `lint_trait`'s `lint_patch` hooks. A fixer that
@@ -881,7 +895,7 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
         lint_tools_run[linter.name] = True
         if result.matched:
             detail(ctx.std, "%s: %s, %d from the result cache" % (linter.name, pluralize(result.matched, "file"), result.cached))
-        found = [d | {"linter": linter.name} for d in result.diagnostics]
+        found = [d | {"linter": linter.name, "has_fix": False} for d in result.diagnostics]
         lint_accumulate(data, strategy.filter(found, changed_files))
         for f in result.failures:
             error(ctx.std, "%s exited with code %d on %s:\n%s" % (f.tool, f.exit_code, pluralize(len(f.files), "file"), f.stderr))
@@ -1556,4 +1570,5 @@ lint = task(
 )
 
 testonly_filter_patches_by_strategy = _filter_patches_by_strategy
+testonly_patch_archive_entry = _patch_archive_entry
 testonly_filter_suggestions_by_strategy = _filter_suggestions_by_strategy

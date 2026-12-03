@@ -16,15 +16,17 @@ load("@aspect//engine/ruff.axl", "ruff", ruff_parse = "parse")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine/ty.axl", "ty", ty_parse = "parse")
 load("@aspect//engine.axl", "engine", "tool_name")
-load("@aspect//lint.axl", "StrategyHard", "StrategyHoldTheLine", "strategy_lookup", "testonly_filter_patches_by_strategy")
+load("@aspect//lint.axl", "StrategyHard", "StrategyHoldTheLine", "strategy_lookup", "testonly_filter_patches_by_strategy", "testonly_patch_archive_entry")
 load("./fixes.axl", "apply_diff", "apply_section", "patch_entries", "patch_name", "split_hunks", "unified_patch")
 load("./remote_cache.axl", "remote_cache", "testonly_headers")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
 load("./runner.axl", "batches", "inputs_digest", "parse_findings", "place", "relative_path", "runner", "select", "testonly_findings", "testonly_formatted", "testonly_patch", "testonly_run_pool")
 load("./targets.axl", "parse_manifest")
+load("../fix_patch.axl", "apply_fix_patch")
 load("../git_files.axl", "git_files")
 load("../lint_results.axl", "detect_lint_tool")
 load("../patch.axl", "scan")
+load("../tar.axl", "mtree_escape")
 
 def _eq(label, got, want):
     if got != want:
@@ -344,6 +346,15 @@ def _test_patch_strategy(ctx):
     _eq("a per-linter override matches the patch's linter", len(kept), 2)
     kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHard, {}), [])
     _eq("hard keeps every hunk", len(kept), 2)
+
+    # A fix on line 8, whose context reaches line 5 where hold-the-line
+    # keeps findings (a change on line 2, and 3 lines around it): its
+    # finding on line 8 isn't kept, and neither is the fix.
+    near = "--- a/g.py\n+++ b/g.py\n@@ -5,7 +5,7 @@\n c5\n c6\n c7\n-x\n+X\n c9\n c10\n c11\n"
+    entries = patch_entries(ctx, out, "/r", "ruff", {"g.py": near, "h.py": near.replace("g.py", "h.py")})
+    changed = [{"file": "g.py", "lines": [1], "hunk_lines": [0, 1, 2, 3, 4]}, {"file": "h.py", "lines": [4], "hunk_lines": [1, 2, 3, 4, 5, 6, 7]}]
+    kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHoldTheLine, {}), changed)
+    _eq("hold-the-line judges a fix by its edits, not its context", [e["name"] for e in kept], ["h.py.AspectRulesLintruff.1.patch"])
     ctx.std.fs.remove_dir_all(out)
 
 def _test_fix_modules(_ctx):
@@ -414,6 +425,81 @@ def _test_runner_fix(ctx):
     ctx.std.fs.remove_dir_all(root)
     ctx.std.fs.remove_file(log)
 
+def _test_fixes_apply_hunk_by_hunk(ctx):
+    """A fixer's patches, one per hunk, applied in order as `lint --fix`
+    applies them, give each file exactly the fixer's content: hunks after
+    one that adds lines, CRLF lines, a last line without a newline, and
+    file names with spaces and non-ASCII letters."""
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-hunks-")
+    out = ctx.std.fs.mkdtemp(prefix = "aspect-engine-hunks-out-")
+    body = "".join(["l%d\n" % i for i in range(1, 30)])
+    originals = {
+        "grow.txt": "GROW\n" + body + "GROW\n" + body + "GROW\n",
+        "crlf.txt": "a\r\nTODO\r\n" + body.replace("\n", "\r\n") + "TODO\r\n",
+        "nonl.txt": body + "TODO",
+        "sp ace.txt": "TODO\n",
+        "caf\u00e9 \u00fc.txt": "x\nTODO\n",
+    }
+    for name, content in originals.items():
+        ctx.std.fs.write(root + "/" + name, content)
+    _git(ctx, root, "init", "-q")
+    _git(ctx, root, "add", "-A")
+    files = git_files.index(ctx, root, root)
+    script = "s/TODO/DONE/; s/^GROW$/G1\\nG2/"
+    linter = engine.linter(
+        name = "fake",
+        tool = engine.target("//:fake"),
+        srcs = ["**/*.txt"],
+        check = lambda files: files,
+        fix = engine.fix(args = lambda files: files, output = engine.STDIN),
+    )
+    command = lambda args, cwd: ctx.std.process.command("perl").args(["-pe", script]).current_dir(cwd)
+    built = {"//:fake": struct(runnable = struct(command = command), identity = script)}
+    run = runner.new(ctx, root, files, built = built).fix(linter, sorted(originals.keys()))
+    _eq("no failures", run.failures, [])
+    _eq("a file per fix", sorted(run.patches.keys()), sorted(originals.keys()))
+    entries = patch_entries(ctx, out, root, "fake", run.patches)
+    _eq("a patch per hunk", len(entries), 3 + 2 + 1 + 1 + 1)
+    seen = []
+    for e in entries:
+        apply_fix_patch(ctx, e["path"], cwd = root, seen = seen, say = lambda label, text: fail("%s: %s" % (label, text)))
+    for name, content in originals.items():
+        want = content.replace("TODO", "DONE").replace("GROW\n", "G1\nG2\n")
+        _eq("fixed " + name, ctx.std.fs.read_to_string(root + "/" + name), want)
+    ctx.std.fs.remove_dir_all(root)
+    ctx.std.fs.remove_dir_all(out)
+
+def _test_fix_skips_files_that_arent_utf8(ctx):
+    """A file that isn't UTF-8 gets no fix, rather than failing the run: its
+    content can't be read as text, nor a fixer's output for it."""
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-latin1-")
+    ctx.std.fs.write(root + "/ok.txt", "TODO\n")
+    ctx.std.process.command("perl").args(["-e", "print \"caf\\xe9 TODO\\n\"", "--"]).stdout(ctx.std.fs.create(root + "/latin1.txt")).spawn().wait()
+    _git(ctx, root, "init", "-q")
+    _git(ctx, root, "add", "-A")
+    files = git_files.index(ctx, root, root)
+    linter = engine.linter(
+        name = "fake",
+        tool = engine.target("//:fake"),
+        srcs = ["**/*.txt"],
+        check = lambda files: files,
+        fix = engine.fix(args = lambda files: files, output = engine.STDIN),
+    )
+    command = lambda args, cwd: ctx.std.process.command("perl").args(["-pe", "s/TODO/DONE/"]).current_dir(cwd)
+    built = {"//:fake": struct(runnable = struct(command = command), identity = "perl")}
+    run = runner.new(ctx, root, files, built = built).fix(linter, ["latin1.txt", "ok.txt"])
+    _eq("only the UTF-8 file is fixed", (run.failures, sorted(run.patches.keys())), ([], ["ok.txt"]))
+    ctx.std.fs.remove_dir_all(root)
+
+def _test_patch_archive_entry(_ctx):
+    _eq("native: its name", testonly_patch_archive_entry({"path": "/tmp/x/fake-1.patch", "name": "a b/c.py.AspectRulesLintruff.1.patch", "root": "/r"}), "a b/c.py.AspectRulesLintruff.1.patch")
+    _eq("rules_lint under bazel-out", testonly_patch_archive_entry({"path": "/e/bazel-out/k8-fastbuild/bin/pkg/x.AspectRulesLintRuff.patch", "name": "x.AspectRulesLintRuff.patch"}), "pkg/x.AspectRulesLintRuff.patch")
+    _eq("rules_lint under bazel-bin", testonly_patch_archive_entry({"path": "/e/bazel-bin/pkg/x.patch", "name": "x.AspectRulesLintRuff.patch"}), "pkg/x.patch")
+    _eq("rules_lint elsewhere: the basename, not the name", testonly_patch_archive_entry({"path": "/cas/0f3a9c", "name": "x.AspectRulesLintRuff.patch"}), "0f3a9c")
+    _eq("mtree escapes", mtree_escape("a b\tc\\d\ne\u00e9"), "a\\040b\\011c\\134d\\012e\u00e9")
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -448,6 +534,9 @@ _UNIT_TESTS = [
     _test_fix_modules,
     _test_ruff_has_fix,
     _test_runner_fix,
+    _test_fixes_apply_hunk_by_hunk,
+    _test_fix_skips_files_that_arent_utf8,
+    _test_patch_archive_entry,
 ]
 
 def _test_impl(ctx):

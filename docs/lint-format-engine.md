@@ -203,6 +203,13 @@ has a `lint_patch` hook. The fixer runs on the files the linter linted
 that have a finding with `has_fix`, and never writes the work tree: only
 the apply step does.
 
+A native finding is never fix-bearing in the lint task's results, so on a
+PR it is annotated like any other, unless a posted suggestion comment
+shows its fix: with `--findings-destination=auto`, a finding that a posted
+suggestion is correlated with (same file, line, linter and rule) gets no
+annotation of its own. A suggestion that isn't posted, such as one over
+the comment cap, leaves its finding annotated.
+
 ```python
 ruff = engine.linter(
     name = "ruff",
@@ -234,8 +241,9 @@ one shape whatever the tool prints: `--- a/<path>` and `+++ b/<path>`
 relative to the git root, then the hunks. It writes one patch per hunk,
 named `<path>.AspectRulesLint<linter>.<n>.patch`, the shape rules_lint's
 patches have, so the strategy of the linter named there decides about each
-hunk on its own: under `hold-the-line`, a fix lands only where it touches a
-changed line, as a finding does. A linter with a `fix` therefore needs a
+hunk on its own: under `hold-the-line`, a fix lands only where its edited
+lines (its context aside) are lines a finding would be kept on. A linter
+with a `fix` therefore needs a
 name without `.`, and a project-scoped linter can't take one, since fixes
 are cached per file.
 

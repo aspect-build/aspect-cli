@@ -125,7 +125,7 @@ File-level findings — a SARIF result with a file but no `region` is file-level
 
 Diagnostic destination — `--findings-destination` (in `config.axl`, `ctx.tasks["lint"].args.findings_destination`):
 
-- `auto` *(default)* — split by surface affordance: on a PR, fix-bearing findings post as PR review comments (suggestion block renders inline) and non-fix findings post as check-run annotations; off a PR, every finding posts as an annotation (no comments surface available).
+- `auto` *(default)* — split by surface affordance: on a PR, fix-bearing findings post as PR review comments (suggestion block renders inline) and non-fix findings post as check-run annotations, except a finding that a posted patch suggestion comment shows; off a PR, every finding posts as an annotation (no comments surface available).
 - `comments` — every finding posts as a PR review comment. Requires a PR.
 - `annotations` — every finding posts as a check-run annotation. Suggestion blocks are dropped (the check-runs API has no patch primitive).
 - `both` — every finding posts to BOTH surfaces. Reviewers see them inline in Files Changed *and* in the Conversation thread. Use when annotation visibility is the dominant constraint (some review workflows hide annotations).

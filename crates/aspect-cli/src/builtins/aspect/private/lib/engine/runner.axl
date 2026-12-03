@@ -622,7 +622,9 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         """Run `linter`'s fixer over the files among `paths` its `srcs`
         match, taking each file's patch from the cache when its current
         content was fixed before. Nothing in the work tree is written: each
-        file's fix comes back as a patch (`fixes.unified_patch`)."""
+        file's fix comes back as a patch (`fixes.unified_patch`). A file
+        that can't be read as UTF-8 gets no fix, and the fixer doesn't run
+        on it."""
         matched = [p for p in select(paths, linter.srcs) if p in oids]
         if not matched or linter.fix == None:
             return FixRun(name = linter.name, matched = len(matched), cached = 0, patches = {}, failures = [])
@@ -639,6 +641,11 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             for p in matched:
                 if recorded.get(p):
                     patches[p] = recorded[p]
+
+        # Neither a file that isn't UTF-8 nor a fixer's output for it reads
+        # as text: it gets no fix, and none is recorded.
+        unreadable = [p for p in todo if catch(ctx.std.fs.read_to_string, git_root + "/" + p, types = [std.io.Error])[0] != None]
+        todo = [p for p in todo if p not in unreadable]
         stdin = linter.fix.output == STDIN
         groups = [[p] for p in todo] if stdin else batches(todo, linter.batch_size)
         if groups:
@@ -691,7 +698,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         return FixRun(
             name = linter.name,
             matched = len(matched),
-            cached = len(matched) - len(todo),
+            cached = len(matched) - len(todo) - len(unreadable),
             patches = patches,
             failures = failures,
             mismatches = sorted(mismatches),

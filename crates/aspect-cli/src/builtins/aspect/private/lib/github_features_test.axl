@@ -192,6 +192,8 @@ probe = task(kind = "probe", summary = "Capture native lint review comments.", i
         "severity": "",
         "rule_id": "",
         "correlated": False,
+        "line": 0,
+        "posted": True,
         "comment_url": "https://github.com/fixture/repo/pull/1/files#r4",
     }])
 

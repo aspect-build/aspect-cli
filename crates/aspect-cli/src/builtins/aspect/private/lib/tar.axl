@@ -183,6 +183,13 @@ def tar_create_from_dir(ctx, archive_path, dir_path):
     ]).stdout("inherit").stderr("inherit").spawn()
     return child.wait().code == 0
 
+def mtree_escape(path):
+    """`path` for an mtree line, its backslashes and whitespace as `\\ooo`
+    octal escapes, since mtree ends a path at whitespace."""
+    for c, code in (("\\", "\\134"), (" ", "\\040"), ("\t", "\\011"), ("\n", "\\012"), ("\r", "\\015")):
+        path = path.replace(c, code)
+    return path
+
 def tar_create(ctx, archive_path, mtree_spec):
     """Create a tar.gz archive from an mtree spec string.
 

@@ -660,8 +660,8 @@ def _github_lint_impl(ctx: FeatureContext):
         ("uncorrelated" — patch-only, or SARIF dropped upstream; see
         shellcheck-sarif-investigation.md). Each comment dict carries internal
         `_severity`, `_correlated`, `_rule_id`, `_hunk_start`, `_hunk_end`,
-        `_tool`, `_linter`, `_file` for the suggestion records `_lint_end`
-        returns.
+        `_finding_line` (the correlated finding's line), `_tool`, `_linter`,
+        `_file` for the suggestion records `_lint_end` returns.
         """
         comments = []
         task_key = ctx.task.name
@@ -752,6 +752,7 @@ def _github_lint_impl(ctx: FeatureContext):
                     "_file": file_path,
                     "_hunk_start": start_line,
                     "_hunk_end": end_line,
+                    "_finding_line": diag.get("line", 0) if diag else 0,
                     "_is_suggestion": True,
                 }
                 if start_line != end_line:
@@ -848,7 +849,8 @@ def _github_lint_impl(ctx: FeatureContext):
                         suggestion_markers.append(m)
 
                 # `_html_url` is set on successful posts; "" when deduped against a
-                # prior run (we don't fetch existing comments' URLs).
+                # prior run (we don't fetch existing comments' URLs). `posted`:
+                # on the PR now, so the finding needs no annotation of its own.
                 for c in suggestion_comments:
                     if not c.get("_is_suggestion"):
                         continue
@@ -861,6 +863,8 @@ def _github_lint_impl(ctx: FeatureContext):
                         "severity": c.get("_severity", "") if c.get("_correlated") else "",
                         "rule_id": c.get("_rule_id", ""),
                         "correlated": bool(c.get("_correlated")),
+                        "line": c.get("_finding_line", 0),
+                        "posted": lc_extract_marker(c.get("body", ""), task_key = ctx.task.name) in gh["existing_markers"],
                         "comment_url": _files_changed_url(c.get("_html_url", "")),
                     })
 

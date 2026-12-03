@@ -6,6 +6,7 @@ Parallel to `bazel_results.axl` but driven by lint diagnostic events. Feature-fa
   accumulate(data, diagnostics)                → mutates data in place
   render_check_output(ctx, data, status, …)    → {title, summary, text}
   lint_annotation_plan(destination, has_pr)    → (enabled, include_fix_bearing)
+  posted_fix_keys(suggestions)                 → findings a posted suggestion stands in for
   compute_annotations(data, …)                 → list of annotation dicts
 
 Summary metadata rows reuse `bazel_results.build_summary_data` wholesale; the
@@ -748,12 +749,33 @@ def lint_annotation_plan(destination, has_pr):
         return (True, False) if has_pr else (True, True)
     return (True, True)
 
-def compute_annotations(data, max_annotations = DEFAULT_MAX_ANNOTATIONS, only_changed_regions = False, include_fix_bearing = True, suppress_anchors = None):
+def _finding_key(file, line, record):
+    """The key `posted_fix_keys` and `compute_annotations` match a finding
+    on: its file, line, linter (`linter_key`) and rule."""
+    return (file, line, linter_key(record), record.get("rule_id", "") or "")
+
+def posted_fix_keys(suggestions):
+    """The findings whose fix a posted PR suggestion comment shows, as keys
+    for `compute_annotations`' `posted_fixes`.
+
+    `suggestions` are the records `lint_end` hooks return: a record names
+    its finding when it is `correlated`, at the finding's `line`, and was
+    posted when `posted` is set (this run, or already on the PR). One over
+    the comment cap, whose post failed, or that names no finding stands in
+    for nothing, so its finding is still annotated."""
+    out = {}
+    for s in suggestions or []:
+        line = s.get("line", 0) or 0
+        if s.get("correlated") and s.get("posted") and line and s.get("file"):
+            out[_finding_key(s["file"], line, s)] = True
+    return out
+
+def compute_annotations(data, max_annotations = DEFAULT_MAX_ANNOTATIONS, only_changed_regions = False, include_fix_bearing = True, posted_fixes = None):
     """Build GitHub check-run annotation dicts from lint diagnostics.
 
-    Every enabled finding annotates regardless of whether it also has an auto-fix
-    comment — the surfaces are complementary. `include_fix_bearing` defaults True;
-    set False only to suppress fix-bearing diagnostics from annotations.
+    Every finding annotates, except one `posted_fixes` names (a posted
+    suggestion shows it) and, with `include_fix_bearing` False, a fix-bearing
+    one (`has_fix`, which posts as a comment of its own).
 
     DORMANT: `d["has_fix"]` is False for every rules_lint Go-errorformat linter
     today (anchor on lib/sarif.axl::_result_has_fix; tracked:
@@ -775,6 +797,8 @@ def compute_annotations(data, max_annotations = DEFAULT_MAX_ANNOTATIONS, only_ch
             `scope_files` changed (mirrors
             GithubStatusChecks.args.only_annotate_changed_regions). Skipped when
             changed_files is empty.
+        posted_fixes: `posted_fix_keys` of the run's suggestions; a finding
+            among them is left out, its posted suggestion standing in for it.
 
     Returns:
         (annotations, total_eligible) — list capped at `max_annotations`;
@@ -793,7 +817,7 @@ def compute_annotations(data, max_annotations = DEFAULT_MAX_ANNOTATIONS, only_ch
     """
     changed_lines = _changed_lines_index(data) if only_changed_regions else {}
     apply_diff_filter = only_changed_regions and len(changed_lines) > 0
-    suppress = suppress_anchors or {}
+    suppress = posted_fixes or {}
 
     by_sev = {}
     total_eligible = 0
@@ -806,10 +830,7 @@ def compute_annotations(data, max_annotations = DEFAULT_MAX_ANNOTATIONS, only_ch
             # Annotations need a file; location-less findings show in the summary only.
             continue
         if line:
-            # Suppress anchors where a patch auto-fix comment already lands, so an
-            # "auto" finding doesn't annotate AND comment at the same line. Empty in
-            # other modes.
-            if (path, line) in suppress:
+            if _finding_key(path, line, d) in suppress:
                 continue
             if apply_diff_filter:
                 file_lines = changed_lines.get(path)
