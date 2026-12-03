@@ -70,7 +70,7 @@ use capture::{
     MAX_CAPTURED_BYTES, Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured,
     same_file,
 };
-use crash::{CRASH, install_panic_hook, remember_for_crash};
+use crash::{forget_for_crash, install_panic_hook, remember_for_crash};
 use dump::{
     DUMP_LINES, DUMP_WRITTEN, DUMPED, dump_output, dump_output_turned, dump_ready,
     older_lines_note, set_dump_mark,
@@ -382,7 +382,7 @@ pub(crate) fn suspend() -> bool {
         let _ = h.tty.write_all(wheel_restore());
         let _ = h.tty.flush();
         let _ = termios::tcsetattr(&h.tty, SetArg::TCSANOW, &h.saved_termios);
-        CRASH.store(std::ptr::null_mut(), Ordering::SeqCst);
+        forget_for_crash();
         mark_captured(None);
         // What the capture read before now stays in its feed, for the screen.
         finishing = (h.stdout.take(), h.stderr.take());
@@ -617,7 +617,7 @@ fn release(
     WHEEL.store(WHEEL_UNTOUCHED, Ordering::SeqCst);
     // Keys typed but never read go too: the shell would run them.
     let _ = termios::tcsetattr(&held.tty, SetArg::TCSAFLUSH, &held.saved_termios);
-    CRASH.store(std::ptr::null_mut(), Ordering::SeqCst);
+    forget_for_crash();
     mark_captured(None);
     let all_held = moving.holds(2);
     if let Some((max_lines, older)) = dump
