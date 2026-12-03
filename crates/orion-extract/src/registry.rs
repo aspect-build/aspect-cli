@@ -4,7 +4,7 @@
 //!
 //! A [`Kind`] is either a native extractor (`go_file`, `c_preprocess`,
 //! `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
-//! `yaml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments) or a
+//! `yaml_document`, `toml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments) or a
 //! query kind (`regex`, `raw`, taking the query text, and `ast`, taking a
 //! grammar and a tree-sitter query). Adding one is a [`Kind`] implementation
 //! and a line in [`Registry::builtin`]: the engine, the cache and the AXL
@@ -176,7 +176,8 @@ pub struct Registry {
 impl Registry {
     /// The kinds this CLI ships: the `go_file`, `c_preprocess`,
     /// `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
-    /// `yaml_document`, `pnpm_lock` and `starlark_loads` native extractors and
+    /// `yaml_document`, `toml_document`, `pnpm_lock` and `starlark_loads`
+    /// native extractors and
     /// the `regex`, `raw` and `ast` query kinds.
     pub fn builtin() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
@@ -193,6 +194,7 @@ impl Registry {
             r.register(Arc::new(crate::python::PythonModule));
             r.register(Arc::new(crate::kotlin::KotlinFile));
             r.register(Arc::new(crate::yaml::YamlDocument));
+            r.register(Arc::new(crate::toml::TomlDocument));
             r.register(Arc::new(crate::starlark::StarlarkLoads::default()));
             r.register(Arc::new(crate::query::RegexKind));
             r.register(Arc::new(crate::query::RawKind));
@@ -297,7 +299,7 @@ mod tests {
         assert!(err.contains("orion.extract.json is not available"), "{err}");
         assert!(
             err.contains(
-                "ast, c_preprocess, go_file, js_module, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, yaml_document"
+                "ast, c_preprocess, go_file, js_module, jsonc, kotlin_file, pnpm_lock, proto_file, python_module, raw, regex, starlark_loads, toml_document, yaml_document"
             ),
             "{err}"
         );

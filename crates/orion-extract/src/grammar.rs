@@ -104,6 +104,11 @@ pub const GRAMMARS: &[Grammar] = &[
         language: || tree_sitter_python::LANGUAGE.into(),
     },
     Grammar {
+        id: "ruby",
+        version: "0.23.1",
+        language: || tree_sitter_ruby::LANGUAGE.into(),
+    },
+    Grammar {
         id: "rust",
         version: "0.24.2",
         language: || tree_sitter_rust::LANGUAGE.into(),
@@ -209,6 +214,7 @@ mod tests {
             ("json", "{\"a\": 1}"),
             ("kotlin", "fun main() {}"),
             ("python", "import os\n"),
+            ("ruby", "require 'faker'\n"),
             ("rust", "fn main() {}"),
             ("starlark", "load(\":a.bzl\", \"a\")\n"),
             ("tsx", "const a = <div/>;"),

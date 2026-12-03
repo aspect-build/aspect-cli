@@ -555,6 +555,16 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("yaml_document", Vec::new(), filter, NoneOr::None)
     }
 
+    /// A TOML file, untyped: a struct with `value` (tables as dicts with
+    /// their keys sorted, arrays as lists, strings, ints and bools as they
+    /// are, floats and dates as their text, and None for a file that does
+    /// not parse) and `error` (why it does not parse, or `""`).
+    fn toml_document(
+        #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+    ) -> anyhow::Result<ExtractSpec> {
+        extraction("toml_document", Vec::new(), filter, NoneOr::None)
+    }
+
     /// A pnpm lockfile's projects: a struct with `projects` (a dict of
     /// project directory to a dict of package name to version) and `error`
     /// (why the lockfile cannot be read, or `""`).

@@ -15,6 +15,7 @@
 //!   (rules_python's import parser over the shared `python` grammar),
 //!   [`kotlin`] `kotlin_file` (aspect-gazelle's Kotlin parser over the
 //!   shared `kotlin` grammar), [`json`] `jsonc`, [`yaml`] `yaml_document`,
+//!   [`toml`] `toml_document`,
 //!   [`pnpm`] `pnpm_lock` and [`starlark`] `starlark_loads` (over
 //!   `starlark-cst`, the formatter's parser); [`query`] holds the `regex` and `raw` query kinds, and [`ast`]
 //!   the `ast` query kind, a tree-sitter query over a shared grammar.
@@ -45,6 +46,7 @@ pub mod python;
 pub mod query;
 pub mod registry;
 pub mod starlark;
+pub mod toml;
 pub mod value;
 pub mod yaml;
 

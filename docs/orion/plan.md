@@ -566,7 +566,9 @@ kind this CLI lacks fails to load, naming the kinds it has.
   `captures` (capture name to the nodes captured, each with `kind`, `text`, `line`,
   `column`, `end_line` and `end_column`, 1-based, columns in bytes), filtered by the
   query's text predicates (`#eq?`, `#match?`, `#any-of?` and their negations);
-- planned behind the same interface: JSON (jq), YAML and TOML (yq);
+- planned behind the same interface: JSON (jq), YAML and TOML (yq) queries; until
+  then an extension reads the whole document with `jsonc`, `yaml_document` or
+  `toml_document` and walks it in AXL;
 - each extraction takes a `filter` glob (matching the base name, or with a `/` the
   path relative to the package) and a query kind also a `prefilter`, text the content
   must contain, checked first because it is cheap, as in orion.
@@ -581,6 +583,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, `goexlib/jsonc`'s strip and a strict JSON parser (see Grammars) |
 | `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 2, reading YAML as `yaml_document` does (every document for version 9) |
 | `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
+| `toml_document` | a TOML file, untyped: tables as dicts (keys sorted), arrays as lists, strings, integers and booleans typed, floats and dates as their text | version 1 on the `toml` crate (TOML 1.1) |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.1 pins) |
 | `kotlin_file` | package, imports (with `.*` and `as` aliases), top-level `main` detection, top-level declaration names and identifier and syntax errors, as aspect-gazelle's Kotlin parser reads them with its own tree-sitter query | version 1 over the shared `kotlin` grammar (fwcd `6b97885`, the commit aspect-gazelle pins) |
@@ -626,7 +629,7 @@ change to the file runs again exactly the directories that read it.
 - The AXL API sees an extraction's result schema and nothing of how it parses. What
   extensions parse with directly is `orion.extract.ast`, tree-sitter queries over a
   registry of grammars in orion-extract (Go, Python, Kotlin, Java, TypeScript, TSX,
-  JavaScript, C, C++, Rust, Starlark, JSON, HCL and more), the same grammars for
+  JavaScript, C, C++, Ruby, Rust, Starlark, JSON and HCL), the same grammars for
   built-in extensions and users' extensions. A file is parsed at most once per
   grammar per run, and the tree is shared by every extraction that reads it.
 - A native extractor (`go_file`, `js_module`, `python_module`, `c_preprocess`, ...)
@@ -674,14 +677,14 @@ change to the file runs again exactly the directories that read it.
 - The registry (`orion_extract::grammar`), with the pins, which follow aspect-gazelle's
   tree-sitter module where it has the grammar: `c` 0.24.2, `cpp` 0.23.4, `go` 0.25.0,
   `hcl` 1.2.0, `java` 0.23.5, `javascript` 0.25.0, `json` 0.24.8, `kotlin` (fwcd,
-  commit `6b97885`), `python` 0.25.0, `rust` 0.24.2, `starlark` 1.3.0, `tsx` and
+  commit `6b97885`), `python` 0.25.0, `ruby` 0.23.1, `rust` 0.24.2, `starlark` 1.3.0, `tsx` and
   `typescript` 0.23.2 patched (see above), on the tree-sitter 0.25 runtime.
 - A file's extractions run over one `Source`, which parses it with a grammar the first
   time one asks for that grammar's tree; native extractors read the same tree
   (`source.tree(grammar)`). Results are cached by content, so a warm run parses nothing.
-- Binary size: the grammars' compiled parse tables add about 15 MB to a release binary
-  (Kotlin 5.4 MB, C++ 3.5 MB, TypeScript and TSX 2.9 MB, Rust 1.1 MB, the rest under
-  1 MB each, the runtime 0.2 MB).
+- Binary size: the grammars' compiled parse tables add about 17 MB to a release binary
+  (Kotlin 5.4 MB, C++ 3.5 MB, TypeScript and TSX 2.9 MB, Ruby about 2.1 MB, Rust
+  1.1 MB, the rest under 1 MB each, the runtime 0.2 MB).
 
 ## AXL extension API, version 0
 
