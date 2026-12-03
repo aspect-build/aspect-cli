@@ -727,8 +727,8 @@ pub struct Console {
 struct Groups {
     /// The open group, by its id and its plain title and text (`<title> ·
     /// <text>`, its GitHub Actions title), whatever the layout renders around
-    /// them on Buildkite. `None` before the first, and on GitHub Actions once a shown
-    /// phase or the task's end has ended the last.
+    /// them on Buildkite. `None` before the first, and on GitHub Actions once
+    /// a shown phase or the task's end has ended the last.
     open: Option<String>,
     /// The task's own code has ended ([`Console::open_outcome_group`]), so
     /// no group opens any more.

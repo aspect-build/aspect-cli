@@ -807,8 +807,8 @@ _SETUP_PHASE_RECORD = Phase(
 
 def _open_setup_group(ctx: TaskContext) -> None:
     """Open the Setup group before any phase, titled as `ph.setup` will be, so
-    the `setup` phase continues it (the console keeps a group of the same
-    title still open)."""
+    the `setup` phase continues it (the console keeps a group of the same id,
+    title and first update still open)."""
     if ctx.task.current_phase() == None:
         _open_phase_group(ctx, _SETUP_PHASE_RECORD, _SETUP_PROGRESS)
 
