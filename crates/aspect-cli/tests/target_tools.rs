@@ -3,6 +3,9 @@
 //! `ctx.bazel.run_all`, runs it on batches of files with absolute paths, and
 //! keys the result cache by the content of its runfiles.
 //!
+//! Its fix (`engine.fix` with `engine.DIFF`) gets absolute paths too, and
+//! its `diff -u` output, headers and all, becomes the patch `--fix` applies.
+//!
 //! basil answers the build from its `BASIL_RUNNABLES` fixture (see
 //! `crates/basil/src/runnables.rs`); a `/bin/sleep` stands in for the Bazel
 //! server, whose pid `bazel info server_pid` reports.
@@ -15,9 +18,18 @@ use std::process::{Child, Command, Output};
 
 /// Prints `<file>:<line>:<text>` for every line holding `TODO` in the files
 /// it is given, exits 1 when it printed any, and appends its arguments to
-/// `$FAKELINT_LOG`.
+/// `$FAKELINT_LOG`. With `--fix-diff` first it prints `diff -u` of each
+/// file against it with `TODO` turned into `DONE`, writing no file it was
+/// given.
 const FAKELINT: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKELINT_LOG"
+if [ "$1" = --fix-diff ]; then
+  shift
+  tmp=$(mktemp)
+  for f in "$@"; do sed s/TODO/DONE/ "$f" > "$tmp"; diff -u "$f" "$tmp"; done
+  rm -f "$tmp"
+  exit 0
+fi
 grep -Hn TODO "$@" && exit 1
 exit 0
 "#;
@@ -37,7 +49,7 @@ def _parse(stdout, _stderr):
             "rule_id": "todo",
             "severity": "error",
             "message": text.strip(),
-            "has_fix": False,
+            "has_fix": True,
             "related_files": [],
         })
     return out
@@ -48,6 +60,7 @@ fakelint = engine.linter(
     srcs = ["**/*.txt"],
     check = lambda files: files,
     parse = _parse,
+    fix = engine.fix(args = lambda files: ["--fix-diff"] + files),
 )
 "#;
 
@@ -130,6 +143,11 @@ impl Repo {
 
     /// `aspect lint --base-ref=main` with basil serving `fixture`.
     fn lint(&self, fixture: &str) -> Output {
+        self.lint_with(fixture, &[])
+    }
+
+    /// `lint`, with `args` added.
+    fn lint_with(&self, fixture: &str, args: &[&str]) -> Output {
         let _ = std::fs::remove_file(self.log());
         let fixture_path = self.dir().join("fixture.json");
         std::fs::write(&fixture_path, fixture).unwrap();
@@ -141,6 +159,7 @@ impl Repo {
                 "--bazel-startup-flag=--nosystem_rc",
                 "--bazel-startup-flag=--nohome_rc",
             ])
+            .args(args)
             .current_dir(&self.root)
             .env_clear()
             .envs(base_env())
@@ -224,4 +243,27 @@ fn a_target_tool_that_does_not_build_fails_the_run() {
         text(&output)
     );
     assert!(repo.calls().is_empty(), "{:?}", repo.calls());
+}
+
+#[test]
+fn a_target_tool_fix_with_absolute_paths_is_applied() {
+    let repo = repo();
+    let output = repo.lint_with(&fixture("v1", false), &["--fix"]);
+    assert_exit(&output, 1);
+    let root = std::fs::canonicalize(&repo.root).unwrap();
+    assert_eq!(
+        repo.calls(),
+        [
+            format!("{}/new.txt", root.display()),
+            format!("--fix-diff {}/new.txt", root.display()),
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("new.txt")).unwrap(),
+        "DONE new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("old.txt")).unwrap(),
+        "x\nTODO old\n"
+    );
 }

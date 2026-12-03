@@ -5,6 +5,12 @@ also applies buildifier's safe automatic rewrites. `buildifier.linter` runs
 buildifier's lint checks with `-mode=check -lint=warn -format=json` and
 reports its warnings; formatting is left to the formatter. buildifier picks
 the file type from the file name, so `SRCS` lists the names it recognizes.
+
+A warning buildifier marks `autoFixable` has a fix. The linter's fix runs
+`-lint=fix` on the file's content on stdin, with `-path` naming it, and
+reads the fixed file from stdout. buildifier can't apply lint fixes without
+formatting, so a file that isn't formatted gets its formatting in the same
+patch.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -36,7 +42,7 @@ def parse(stdout: str, _stderr: str) -> list[dict]:
                 "rule_id": w.get("category", ""),
                 "severity": "warning",
                 "message": w.get("message", ""),
-                "has_fix": False,
+                "has_fix": bool(w.get("autoFixable")),
                 "related_files": [],
             })
     return out
@@ -57,5 +63,9 @@ buildifier = namespace(
         check = lambda files: ["-mode=check", "-lint=warn", "-format=json", "--"] + files,
         parse = parse,
         exit_codes = {0: "clean", 3: "findings", 4: "findings"},
+        fix = engine.fix(
+            args = lambda files: ["-lint=fix", "-path=" + files[0]],
+            output = engine.STDIN,
+        ),
     ),
 )

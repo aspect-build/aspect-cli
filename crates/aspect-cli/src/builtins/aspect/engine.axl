@@ -6,7 +6,8 @@ A module describes one tool with `engine.linter(...)` or
 standalone binary pinned in the tools lockfiles, or `engine.target(label)`, a
 Bazel target built the way `bazel run` builds it. The engine owns everything
 else: listing files, batching, running processes in parallel and caching
-results per file.
+results per file. A linter can also say how its tool fixes a file
+(`engine.fix(...)`), which `aspect lint --fix` turns into patches.
 See docs/lint-format-engine.md for the contract a module makes.
 """
 
@@ -16,6 +17,12 @@ ENGINE_VERSION = "1"
 # `parse` value for a tool that prints a SARIF document on stdout.
 SARIF = "sarif"
 
+# `engine.fix` `output` values: DIFF, a tool that prints a unified diff of
+# its fixes to the files it is given; STDIN, a tool that reads one file on
+# stdin and prints it fixed.
+DIFF = "diff"
+STDIN = "stdin"
+
 Binary = record(
     # Tool name in the tools lockfiles (`@aspect//tools.axl`).
     name = str,
@@ -24,6 +31,15 @@ Binary = record(
 Target = record(
     # The Bazel target to build and run, e.g. `//tools/lint:eslint`.
     label = str,
+)
+
+Fix = record(
+    # The tool's arguments to fix the given files without writing them.
+    args = typing.Callable[[list[str]], list[str]],
+    # DIFF, STDIN, or `(stdout, stderr) -> {file: fixed content}`.
+    output = str | typing.Callable[[str, str], dict[str, str]],
+    # Exit codes that mean the tool ran.
+    exit_codes = list[int],
 )
 
 Linter = record(
@@ -40,6 +56,8 @@ Linter = record(
     scope = field(str, default = "file"),
     # Bazel targets built before the linter runs (generated sources it reads).
     build = field(list[str], default = []),
+    # How the tool fixes a file, or None for a linter without fixes.
+    fix = field(Fix | None, default = None),
 )
 
 Formatter = record(
@@ -87,6 +105,34 @@ def _check_exit_codes(name: str, exit_codes: dict[int, str]) -> None:
         if outcome not in _OUTCOMES:
             fail("%s: exit code %d maps to %r; use one of %s" % (name, code, outcome, ", ".join(_OUTCOMES)))
 
+def _fix(
+        args: typing.Callable[[list[str]], list[str]],
+        output: str | typing.Callable[[str, str], dict[str, str]] = DIFF,
+        exit_codes: list[int] = [0]) -> Fix:
+    """How a linter's tool fixes files, for `aspect lint --fix`.
+
+    `args(files)` returns the tool's arguments to compute its fixes without
+    writing any file: a dry-run, diff or stdout mode. `output` says how the
+    fixes come back:
+
+    - `DIFF`: stdout is a unified diff of the files given (one batch), in
+      any header style; each file's section is applied to its content.
+    - `STDIN`: the tool gets one file at a time, `args([file])`, with the
+      file's content on stdin, and prints the fixed content on stdout. An
+      empty stdout for a file that isn't empty is no fix.
+    - a function `(stdout, stderr) -> {file: fixed content}` for one batch,
+      naming each file it fixed as the tool reported it.
+
+    `exit_codes` lists the exit codes that mean the tool ran; any other is a
+    tool failure. The engine diffs each fixed file against the work tree
+    itself, so a fix depends on nothing the tool prints but the content.
+    """
+    if type(output) == "string" and output not in (DIFF, STDIN):
+        fail("engine.fix: output must be engine.DIFF, engine.STDIN or a function, got %r" % output)
+    if not exit_codes:
+        fail("engine.fix: exit_codes can't be empty")
+    return Fix(args = args, output = output, exit_codes = exit_codes)
+
 def _linter(
         name: str,
         tool: Binary | Target,
@@ -98,7 +144,8 @@ def _linter(
         version: str = "1",
         batch_size: int = DEFAULT_BATCH_SIZE,
         scope: str = FILE,
-        build: list[str] = []) -> Linter:
+        build: list[str] = [],
+        fix: Fix | None = None) -> Linter:
     """A linter the engine runs on batches of files.
 
     `check(files)` returns the tool's arguments for one batch. `parse` is
@@ -115,10 +162,21 @@ def _linter(
     `build` names Bazel targets to build before the linter runs, such as
     code generators whose outputs it reads; list their sources in `inputs`
     so the cache sees a change to them.
+
+    `fix` (`engine.fix(...)`) says how the tool fixes a file, for
+    `aspect lint --fix`; it runs on the files with a finding whose
+    `has_fix` is set. A fix is cached per file like a finding, so it must
+    depend only on the file, its path, `inputs` and the tool: a
+    project-scoped linter takes none. The linter's name then can't hold a
+    `.`, since its patches carry it in their names.
     """
     _check_exit_codes(name, exit_codes)
     if scope not in (FILE, PROJECT):
         fail("%s: scope must be engine.FILE or engine.PROJECT, got %r" % (name, scope))
+    if fix != None and scope == PROJECT:
+        fail("%s: a project-scoped linter can't take a fix, which is cached per file" % name)
+    if fix != None and ("." in name or "/" in name or not name):
+        fail("%s: a linter with a fix needs a name without `.` or `/`, which its patch names carry" % name)
     if type(parse) == "string" and parse != SARIF:
         fail("%s: parse must be engine.SARIF or a function, got %r" % (name, parse))
     return Linter(
@@ -133,6 +191,7 @@ def _linter(
         batch_size = batch_size,
         scope = scope,
         build = build,
+        fix = fix,
     )
 
 def _formatter(
@@ -164,13 +223,17 @@ def _formatter(
 
 engine = namespace(
     Binary = Binary,
+    DIFF = DIFF,
     FILE = FILE,
+    Fix = Fix,
     Formatter = Formatter,
     Linter = Linter,
     PROJECT = PROJECT,
     SARIF = SARIF,
+    STDIN = STDIN,
     Target = Target,
     binary = _binary,
+    fix = _fix,
     formatter = _formatter,
     linter = _linter,
     target = _target,

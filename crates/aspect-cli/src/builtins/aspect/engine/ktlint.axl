@@ -15,6 +15,10 @@ ktlint runs with `--log-level=none` so stdout holds only the report, and
 `--reporter=json` for linting. A file that doesn't parse is a finding with an
 empty rule. `.editorconfig` files configure it, so they are inputs, and so is
 a `baseline.xml`.
+
+The linter has no fix: ktlint's JSON report doesn't say which errors it can
+correct, so no finding has `has_fix`. `ktlint.formatter` makes its
+corrections.
 """
 
 load("@aspect//engine.axl", "engine")

@@ -13,6 +13,11 @@ settings hold for files passed explicitly) and without its result cache.
 `.rubocop.yml` files, `.rubocop_todo.yml` and `Gemfile.lock` (which decides
 the plugin versions it loads) are inputs. A file that doesn't parse is a
 `Lint/Syntax` finding.
+
+A `correctable` offense has a fix. The linter's fix runs `--autocorrect`
+(safe corrections only) on the file's content on stdin (`--stdin`, naming
+the file so its configuration applies), with `--stderr` keeping the report
+off stdout, where RuboCop prints the corrected file; it writes nothing.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -60,6 +65,12 @@ def _linter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> 
         check = lambda files: ["--format=json", "--force-exclusion", "--cache=false", "--"] + files,
         parse = parse,
         exit_codes = {0: "clean", 1: "findings"},
+        # Exits 1 when offenses remain after correcting.
+        fix = engine.fix(
+            args = lambda files: ["--stdin", files[0], "--autocorrect", "--stderr", "--force-exclusion", "--cache=false"],
+            output = engine.STDIN,
+            exit_codes = [0, 1],
+        ),
     )
 
 rubocop = namespace(

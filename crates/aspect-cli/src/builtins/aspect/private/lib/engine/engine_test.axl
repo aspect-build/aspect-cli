@@ -1,5 +1,6 @@
 """Unit tests for the lint/format engine: `engine.axl` constructors,
-`lib/engine/runner.axl` selection, batching and process pool, and
+`lib/engine/runner.axl` selection, batching, process pool and fixes,
+`lib/engine/fixes.axl`, how `lint.axl` scopes the patches they make, and
 `lib/engine/result_cache.axl` and the pure parts of
 `lib/engine/remote_cache.axl`.
 
@@ -10,14 +11,20 @@ load("@aspect//engine/buildifier.axl", "buildifier")
 load("@aspect//engine/eslint.axl", "eslint", eslint_parse = "parse")
 load("@aspect//engine/ktlint.axl", ktlint_parse = "parse")
 load("@aspect//engine/pmd.axl", "pmd", pmd_parse = "parse")
-load("@aspect//engine/rubocop.axl", rubocop_parse = "parse")
+load("@aspect//engine/rubocop.axl", "rubocop", rubocop_parse = "parse")
+load("@aspect//engine/ruff.axl", "ruff", ruff_parse = "parse")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
 load("@aspect//engine/ty.axl", "ty", ty_parse = "parse")
 load("@aspect//engine.axl", "engine", "tool_name")
+load("@aspect//lint.axl", "StrategyHard", "StrategyHoldTheLine", "strategy_lookup", "testonly_filter_patches_by_strategy")
+load("./fixes.axl", "apply_diff", "apply_section", "patch_entries", "patch_name", "split_hunks", "unified_patch")
 load("./remote_cache.axl", "remote_cache", "testonly_headers")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
-load("./runner.axl", "batches", "inputs_digest", "parse_findings", "place", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
+load("./runner.axl", "batches", "inputs_digest", "parse_findings", "place", "relative_path", "runner", "select", "testonly_findings", "testonly_formatted", "testonly_patch", "testonly_run_pool")
 load("./targets.axl", "parse_manifest")
+load("../git_files.axl", "git_files")
+load("../lint_results.axl", "detect_lint_tool")
+load("../patch.axl", "scan")
 
 def _eq(label, got, want):
     if got != want:
@@ -84,6 +91,9 @@ def _test_run_pool(ctx):
     _eq("stderr", results[5].stderr, "err5\n")
     ctx.std.fs.write(cwd + "/marker", "")
     _eq("runs in cwd", testonly_run_pool(ctx, [["ls"]], cwd, 1)[0].stdout, "marker\n")
+    ctx.std.fs.write(cwd + "/in", "fed\n")
+    fed = testonly_run_pool(ctx, [["cat"], ["cat"]], cwd, 2, [cwd + "/in", None])
+    _eq("stdin from a file, else none", [r.stdout for r in fed], ["fed\n", ""])
 
 def _test_constructors_validate(_ctx):
     f = engine.formatter(name = "f", tool = engine.binary("t"), srcs = ["**/*.x"], format = lambda files: files)
@@ -251,6 +261,159 @@ def _test_ty_parse(_ctx):
 def _test_scope_validated(_ctx):
     _eq("default scope", shellcheck.linter.scope, engine.FILE)
 
+def _section(diff):
+    lines = diff.split("\n")
+    return lines, scan(lines).sections[0]
+
+def _test_apply_section(_ctx):
+    lines, sec = _section("--- a.py\n+++ a.py\n@@ -1,3 +1,2 @@\n-import os\n x = 1\n y = 2\n")
+    _eq("removal", apply_section("import os\nx = 1\ny = 2\nz\n", lines, sec), "x = 1\ny = 2\nz\n")
+    _eq("context mismatch refused", apply_section("import sys\nx = 1\ny = 2\n", lines, sec), None)
+    lines, sec = _section("--- a/s.sh\n+++ b/s.sh\n@@ -1,2 +1,2 @@\n #!/bin/sh\n-echo $1\n\\ No newline at end of file\n+echo \"$1\"\n")
+    _eq("adds the final newline", apply_section("#!/bin/sh\necho $1", lines, sec), "#!/bin/sh\necho \"$1\"\n")
+    lines, sec = _section("--- n.py\n+++ n.py\n@@ -1,2 +1 @@\n-import os\n x = 1\n\\ No newline at end of file\n")
+    _eq("keeps no final newline", apply_section("import os\nx = 1", lines, sec), "x = 1")
+    lines, sec = _section("--- f\n+++ f\n@@ -1,0 +2,1 @@\n+two\n")
+    _eq("insertion after a line", apply_section("one\nthree\n", lines, sec), "one\ntwo\nthree\n")
+    lines, sec = _section("--- f\n+++ f\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n@@ -5,2 +5,2 @@\n e\n-f\n+F\n")
+    _eq("two hunks", apply_section("a\nb\nc\nd\ne\nf\ng\n", lines, sec), "a\nB\nc\nd\ne\nF\ng\n")
+    _eq("a hunk past the end", apply_section("a\nb\n", lines, sec), None)
+    lines, sec = _section("--- f\n+++ f\n@@ -1 +0,0 @@\n-only\n")
+    _eq("emptied", apply_section("only\n", lines, sec), "")
+
+def _test_apply_diff(_ctx):
+    diff = "\n".join([
+        "--- a//r/pkg/s.sh",
+        "+++ b//r/pkg/s.sh",
+        "@@ -1 +1 @@",
+        "-echo $1",
+        "+echo \"$1\"",
+        "",
+        "--- other.sh",
+        "+++ other.sh",
+        "@@ -1 +1 @@",
+        "-x",
+        "+y",
+        "Would fix 2 errors.",
+        "",
+    ])
+    group = ["pkg/s.sh", "pkg/t.sh"]
+    resolve = lambda name: place(relative_path(name.removeprefix("b/").removeprefix("a/"), "/r"), group)
+    got = apply_diff(diff, {"pkg/s.sh": "echo $1\n", "pkg/t.sh": "fine\n"}, resolve)
+    _eq("fixed by header, others left out", got, {"pkg/s.sh": "echo \"$1\"\n"})
+    _eq("a section that doesn't apply", apply_diff(diff, {"pkg/s.sh": "changed\n"}, resolve), {"pkg/s.sh": None})
+
+def _test_split_and_name(ctx):
+    patch = "--- a/f.py\n+++ b/f.py\n@@ -1,1 +1,1 @@\n-a\n+A\n@@ -9,1 +9,1 @@\n-b\n+B\n"
+    _eq("one patch per hunk", split_hunks(patch), [
+        "--- a/f.py\n+++ b/f.py\n@@ -1,1 +1,1 @@\n-a\n+A\n",
+        "--- a/f.py\n+++ b/f.py\n@@ -9,1 +9,1 @@\n-b\n+B\n",
+    ])
+    name = patch_name("pkg/my.file.py", "ruff", 2)
+    _eq("name", name, "pkg/my.file.py.AspectRulesLintruff.2.patch")
+    _eq("linter from the name", detect_lint_tool(name), "ruff")
+    out = ctx.std.fs.mkdtemp(prefix = "aspect-engine-fixes-")
+    entries = patch_entries(ctx, out, "/r", "ruff", {"f.py": patch})
+    _eq("entries", [(e["name"], e["root"]) for e in entries], [("f.py.AspectRulesLintruff.1.patch", "/r"), ("f.py.AspectRulesLintruff.2.patch", "/r")])
+    _eq("written", ctx.std.fs.read_to_string(entries[1]["path"]), split_hunks(patch)[1])
+    ctx.std.fs.remove_dir_all(out)
+
+def _test_unified_patch(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-diff-")
+    scratch = ctx.std.fs.mkdtemp(prefix = "aspect-engine-diff-scratch-")
+    ctx.std.fs.create_dir_all(root + "/pkg")
+    ctx.std.fs.write(root + "/pkg/a.sh", "#!/bin/sh\n" + "".join(["l%d\n" % i for i in range(1, 20)]))
+    ctx.std.process.command("chmod").args(["+x", root + "/pkg/a.sh"]).spawn().wait()
+    fixed = ctx.std.fs.read_to_string(root + "/pkg/a.sh").replace("l2\n", "L2\n").replace("l15\n", "L15\n")
+    patch = unified_patch(ctx, root, "pkg/a.sh", fixed, scratch)
+    lines = patch.split("\n")
+    _eq("normalized header, no mode lines", lines[:3], ["--- a/pkg/a.sh", "+++ b/pkg/a.sh", "@@ -1,6 +1,6 @@"])
+    _eq("two hunks", len(split_hunks(patch)), 2)
+    _eq("no change", unified_patch(ctx, root, "pkg/a.sh", ctx.std.fs.read_to_string(root + "/pkg/a.sh"), scratch), "")
+    ctx.std.fs.remove_dir_all(root)
+    ctx.std.fs.remove_dir_all(scratch)
+
+def _test_patch_strategy(ctx):
+    out = ctx.std.fs.mkdtemp(prefix = "aspect-engine-scope-")
+    patch = "--- a/f.py\n+++ b/f.py\n@@ -1,1 +1,1 @@\n-a\n+A\n@@ -40,1 +40,1 @@\n-b\n+B\n"
+    entries = patch_entries(ctx, out, "/r", "ruff", {"f.py": patch})
+    changed = [{"file": "f.py", "lines": [0], "hunk_lines": [0, 1, 2, 3]}]
+    kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHoldTheLine, {}), changed)
+    _eq("hold-the-line keeps the hunk on a changed line", [e["name"] for e in kept], ["f.py.AspectRulesLintruff.1.patch"])
+    kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHoldTheLine, {"Ruff": "hard"}), changed)
+    _eq("a per-linter override matches the patch's linter", len(kept), 2)
+    kept = testonly_filter_patches_by_strategy(ctx, entries, strategy_lookup(StrategyHard, {}), [])
+    _eq("hard keeps every hunk", len(kept), 2)
+    ctx.std.fs.remove_dir_all(out)
+
+def _test_fix_modules(_ctx):
+    _eq("ruff", (ruff.linter.fix.output, ruff.linter.fix.args(["a.py"])), (engine.DIFF, ["check", "--force-exclude", "--no-cache", "--fix-only", "--diff", "--", "a.py"]))
+    _eq("shellcheck", shellcheck.linter.fix.output, engine.DIFF)
+    _eq("buildifier", (buildifier.linter.fix.output, buildifier.linter.fix.args(["pkg/BUILD"])), (engine.STDIN, ["-lint=fix", "-path=pkg/BUILD"]))
+    _eq("eslint", eslint.linter("//:e").fix.output(json.encode([{"filePath": "/r/a.js", "output": "x\n"}, {"filePath": "/r/b.js"}]), ""), {"/r/a.js": "x\n"})
+    _eq("rubocop", rubocop.linter("//:r").fix.args(["/r/a.rb"])[:2], ["--stdin", "/r/a.rb"])
+    _eq("no fix", (pmd.linter("//:p", rulesets = []).fix, ty.linter().fix), (None, None))
+    _eq("fix defaults", (engine.fix(args = lambda f: f).output, engine.fix(args = lambda f: f).exit_codes), (engine.DIFF, [0]))
+    _eq("patch values", (testonly_patch(""), testonly_patch("--- a/x"), testonly_patch([])), (True, True, False))
+
+def _test_ruff_has_fix(_ctx):
+    out = json.encode({"runs": [{"tool": {"driver": {"name": "ruff"}}, "results": [
+        {"ruleId": "F401", "level": "error", "message": {"text": "unused"}, "fixes": [{"description": {"text": "Remove"}}], "locations": [{"physicalLocation": {"artifactLocation": {"uri": "a.py"}, "region": {"startLine": 1}}}]},
+        {"ruleId": "E501", "level": "error", "message": {"text": "long"}, "locations": [{"physicalLocation": {"artifactLocation": {"uri": "a.py"}, "region": {"startLine": 2}}}]},
+    ]}]})
+    _eq("has_fix from fixes", [d["has_fix"] for d in ruff_parse(out, "")], [True, False])
+
+def _git(ctx, root, *args):
+    ctx.std.process.command("git").args(["-c", "user.email=t@e", "-c", "user.name=t"] + list(args)).current_dir(root).stdout("null").stderr("null").spawn().wait()
+
+def _test_runner_fix(ctx):
+    ctx.std.env.set_var("ASPECT_CLI_CACHE", ctx.std.fs.mkdtemp(prefix = "aspect-engine-cache-"))
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-fixrepo-")
+    log = root + ".log"
+    ctx.std.fs.write(root + "/a.txt", "x\nTODO\n")
+    ctx.std.fs.write(root + "/b.txt", "fine\n")
+    _git(ctx, root, "init", "-q")
+    _git(ctx, root, "add", "-A")
+    files = git_files.index(ctx, root, root)
+
+    def tool(script):
+        command = lambda args, cwd: ctx.std.process.command("sh").args(["-c", script, "fixer"] + args).current_dir(cwd)
+        return struct(runnable = struct(command = command), identity = script)
+
+    # A target tool: absolute paths, the file's content on stdin.
+    fixer = "echo \"$1\" >> %s; sed s/TODO/DONE/" % log
+    linter = engine.linter(
+        name = "fake",
+        tool = engine.target("//:fake"),
+        srcs = ["**/*.txt"],
+        check = lambda files: files,
+        fix = engine.fix(args = lambda files: files, output = engine.STDIN),
+    )
+    built = {"//:fake": tool(fixer)}
+    first = runner.new(ctx, root, files, built = built).fix(linter, ["a.txt", "b.txt"])
+    _eq("ran on each file, by absolute path", ctx.std.fs.read_to_string(log), "%s/a.txt\n%s/b.txt\n" % (root, root))
+    _eq("patches", first.patches, {"a.txt": "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n x\n-TODO\n+DONE\n"})
+    _eq("nothing written", ctx.std.fs.read_to_string(root + "/a.txt"), "x\nTODO\n")
+
+    second = runner.new(ctx, root, files, built = built).fix(linter, ["a.txt", "b.txt"])
+    _eq("warm: no run", ctx.std.fs.read_to_string(log).count("\n"), 2)
+    _eq("warm: same patches", (second.cached, second.patches), (2, first.patches))
+
+    linted = runner.new(ctx, root, files, built = built).lint(linter, ["a.txt"])
+    _eq("the fix key isn't the check key", linted.cached, 0)
+
+    broken = {"//:fake": tool("exit 3")}
+    failed = runner.new(ctx, root, files, built = broken).fix(linter, ["a.txt"])
+    _eq("undeclared exit code", ([f.exit_code for f in failed.failures], failed.patches), ([3], {}))
+    again = runner.new(ctx, root, files, built = broken).fix(linter, ["a.txt"])
+    _eq("a failure records nothing", again.cached, 0)
+
+    runs = ctx.std.fs.read_to_string(log).count("\n")
+    off = runner.new(ctx, root, files, cache = "off", built = built).fix(linter, ["a.txt"])
+    _eq("cache off runs again", (off.cached, ctx.std.fs.read_to_string(log).count("\n")), (0, runs + 1))
+    ctx.std.fs.remove_dir_all(root)
+    ctx.std.fs.remove_file(log)
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -277,6 +440,14 @@ _UNIT_TESTS = [
     _test_parse_manifest,
     _test_ty_parse,
     _test_scope_validated,
+    _test_apply_section,
+    _test_apply_diff,
+    _test_split_and_name,
+    _test_unified_patch,
+    _test_patch_strategy,
+    _test_fix_modules,
+    _test_ruff_has_fix,
+    _test_runner_fix,
 ]
 
 def _test_impl(ctx):

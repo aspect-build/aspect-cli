@@ -3,7 +3,8 @@
 `runner.new(ctx, git_root, files, cache = "on", remote = None)` takes the
 repository's file index (`lib/git_files.axl`, git-root-relative, the whole
 repository) and returns a handle whose `format(formatter, paths)` runs one
-formatter, and `lint(linter, paths)` one linter, over the given subset of it.
+formatter, `lint(linter, paths)` one linter, and `fix(linter, paths)` a
+linter's fixer (`engine.fix`), over the given subset of it.
 Tools run with the git root as their working directory
 and git-root-relative paths, in batches of the module's `batch_size` (and
 under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
@@ -21,12 +22,20 @@ call, then one lookup per file, up to a cap. New results are uploaded per
 file, up to the same cap, and a run that leaves every file a module matches with a result in a
 work tree that is exactly HEAD's uploads HEAD's manifest. `cache = "verify"`
 runs every file and reports where a recorded result differs.
+
+A fixer never writes a file. Its output becomes each file's fixed content
+(`fixes.axl`), which is diffed against the file into a patch, and the patch
+("" for no fix) is what is recorded, per `(path, oid)` under a tool key of
+its own, distinct from the linter's. Fixes run on the files a run asks for,
+so they are never complete enough for a commit manifest: they are looked up
+and uploaded per file only.
 """
 
-load("@aspect//engine.axl", "ENGINE_VERSION", "PROJECT", "SARIF", "tool_name")
+load("@aspect//engine.axl", "DIFF", "ENGINE_VERSION", "PROJECT", "SARIF", "STDIN", "tool_name")
 load("@aspect//tools.axl", "tools")
 load("@std//hash.axl", "sha256")
 load("@std//time.axl", "sleep_iter")
+load("./fixes.axl", "apply_diff", "unified_patch")
 load("./remote_cache.axl", "remote_cache")
 load("./result_cache.axl", "result_cache")
 load("../argv.axl", "ARGV_BUDGET_CHARS", "chunk_args")
@@ -94,6 +103,21 @@ LintRun = record(
     mismatches = field(list[str], default = []),
 )
 
+FixRun = record(
+    name = str,
+    # Files the fixer was asked for that the linter's `srcs` match.
+    matched = int,
+    # Matched files whose patch came from the result cache.
+    cached = int,
+    # Git-root-relative path -> its fix as a patch (`fixes.unified_patch`),
+    # for the files with one.
+    patches = dict,
+    failures = list[BatchFailure],
+    # With `cache = "verify"`: files whose recorded patch differs from a
+    # fresh run's.
+    mismatches = field(list[str], default = []),
+)
+
 def _suffix_only(pattern: str) -> str | None:
     """The suffix a `**/*<suffix>` pattern reduces to, when the suffix has
     no wildcard and no `/`; else None."""
@@ -137,11 +161,13 @@ def batches(paths: list[str], size: int) -> list[list[str]]:
         out.extend(chunk_args(paths[i:i + size]))
     return out
 
-def _run_pool(ctx: TaskContext, commands: list, cwd: str, parallelism: int) -> list[ProcessResult]:
+def _run_pool(ctx: TaskContext, commands: list, cwd: str, parallelism: int, stdins: list | None = None) -> list[ProcessResult]:
     """Run each of `commands` at most `parallelism` at once, and return
     their results in order. A command is an argv, run with `cwd` as working
     directory, or a function returning an unspawned `std.process.Command`
-    (a Bazel target's, set up the way `bazel run` starts it).
+    (a Bazel target's, set up the way `bazel run` starts it). `stdins`, when
+    given, holds the path of the file each command reads on stdin, or None
+    for no stdin.
 
     Output goes through files in a temporary directory, so a child never
     blocks on a full pipe while the others are polled. Once the task is
@@ -166,8 +192,9 @@ def _run_pool(ctx: TaskContext, commands: list, cwd: str, parallelism: int) -> l
                 cmd = ctx.std.process.command(c[0]).args(c[1:]).current_dir(cwd)
             else:
                 cmd = c()
+            stdin = stdins[i] if stdins else None
             child = cmd \
-                .stdin("null") \
+                .stdin(ctx.std.fs.open(stdin) if stdin else "null") \
                 .stdout(ctx.std.fs.create(out)) \
                 .stderr(ctx.std.fs.create(err)) \
                 .spawn()
@@ -247,6 +274,10 @@ def _findings(value) -> bool:
     """Whether `value` is a linter's result: a list of findings."""
     return type(value) == "list" and all([type(d) == "dict" and type(d.get("file")) == "string" for d in value])
 
+def _patch(value) -> bool:
+    """Whether `value` is a fixer's result: a patch, "" for no fix."""
+    return type(value) == "string"
+
 def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = [], built = {}):
     """A runner over `files` (`git_files.File`s for the whole repository).
 
@@ -311,12 +342,12 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             state["commits"] = commits + [b for b in bases if b not in commits]
         return state["commits"]
 
-    def _recorded(key: str, store, matched: list[str], valid) -> dict:
+    def _recorded(key: str, store, matched: list[str], valid, manifests: bool = True) -> dict:
         """The recorded result of each of `matched` for its current content:
         from the local log, else from the remote cache, first through the
-        manifest of the nearest commit (`_commits`) that has one, then file
-        by file. Remote results `valid` rejects are misses; the rest are
-        added to the local log."""
+        manifest of the nearest commit (`_commits`) that has one (unless
+        `manifests` is False), then file by file. Remote results `valid`
+        rejects are misses; the rest are added to the local log."""
         found = {}
         missing = []
         for p in matched:
@@ -327,7 +358,7 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 found[p] = v
         if not remote or not missing:
             return found
-        for commit in _commits():
+        for commit in (_commits() if manifests else []):
             entries = remote.get(remote_cache.manifest_key(key, commit))
             if remote.failed():
                 break
@@ -358,16 +389,19 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             state["clean"] = git_files.is_clean(ctx, git_root)
         return state["clean"]
 
-    def _publish(key: str, store, srcs: list[str], computed: list) -> None:
+    def _publish(key: str, store, srcs: list[str], computed: list, manifests: bool = True) -> None:
         """Upload `computed` (`[path, oid, value]`, up to a cap) to the remote
-        cache, and, when the work tree is HEAD's and every file `srcs` matches
-        has a result, the manifest of HEAD's results under `key`."""
+        cache, and, unless `manifests` is False, when the work tree is HEAD's
+        and every file `srcs` matches has a result, the manifest of HEAD's
+        results under `key`."""
         if not remote or not remote.upload:
             return
         for path, oid, value in computed[:_REMOTE_FILE_UPLOADS]:
             if remote.failed():
                 return
             remote.put(remote_cache.file_key(key, path, oid), value)
+        if not manifests:
+            return
         commits = _commits()
         if remote.failed() or not commits or state["manifests"].get(key) == commits[0]:
             return
@@ -551,15 +585,129 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             mismatches = sorted(mismatches),
         )
 
-    return struct(format = format, lint = lint)
+    def _fixed_contents(linter, group: list[str], result: ProcessResult) -> dict[str, str | None] | None:
+        """The fixed content of each file of `group` the fixer changed, from
+        one run's output (`engine.fix` `output`): None for a file whose diff
+        doesn't apply. None when a module's output function returns
+        something other than a dict."""
+        mode = linter.fix.output
+        if mode == STDIN:
+            path = group[0]
+            original = ctx.std.fs.read_to_string(git_root + "/" + path)
+            if result.stdout == "" and original != "":
+                return {}
+            return {path: result.stdout}
+
+        def resolve(name: str) -> str | None:
+            if name.startswith("a/") or name.startswith("b/"):
+                stripped = relative_path(name[2:], git_root)
+                if stripped in group:
+                    return stripped
+            return place(relative_path(name, git_root), group)
+
+        if mode == DIFF:
+            originals = {p: ctx.std.fs.read_to_string(git_root + "/" + p) for p in group}
+            return apply_diff(result.stdout, originals, resolve)
+        out = {}
+        reported = linter.fix.output(result.stdout, result.stderr)
+        if type(reported) != "dict":
+            return None
+        for name, content in reported.items():
+            path = resolve(name)
+            if path != None and type(content) == "string":
+                out[path] = content
+        return out
+
+    def fix(linter, paths: list[str]) -> FixRun:
+        """Run `linter`'s fixer over the files among `paths` its `srcs`
+        match, taking each file's patch from the cache when its current
+        content was fixed before. Nothing in the work tree is written: each
+        file's fix comes back as a patch (`fixes.unified_patch`)."""
+        matched = [p for p in select(paths, linter.srcs) if p in oids]
+        if not matched or linter.fix == None:
+            return FixRun(name = linter.name, matched = len(matched), cached = 0, patches = {}, failures = [])
+        mode = linter.fix.output if type(linter.fix.output) == "string" else "parse"
+        key = tool_key("fix-" + mode, linter, linter.fix.args([_FILES_PLACEHOLDER]))
+        cached = enabled and key != None
+        store = result_cache.open(ctx, key or "", enabled = cached)
+        recorded = _recorded(key, store, matched, _patch, manifests = False) if cached else {}
+        patches = {}
+        if verify:
+            todo = matched
+        else:
+            todo = [p for p in matched if p not in recorded]
+            for p in matched:
+                if recorded.get(p):
+                    patches[p] = recorded[p]
+        stdin = linter.fix.output == STDIN
+        groups = [[p] for p in todo] if stdin else batches(todo, linter.batch_size)
+        if groups:
+            commands = [_command(linter.tool, linter.fix.args(_tool_files(linter.tool, g))) for g in groups]
+            stdins = [git_root + "/" + g[0] for g in groups] if stdin else None
+            results = _run_pool(ctx, commands, git_root, parallelism, stdins)
+        else:
+            results = []
+        failures = []
+        computed = []
+        mismatches = []
+        scratch = ctx.std.fs.mkdtemp(prefix = "aspect-engine-fix-") if groups else None
+        for group, result in zip(groups, results):
+            fixed = None
+            why = None
+            if result.exit_code not in linter.fix.exit_codes:
+                why = _tail(result.stderr or result.stdout)
+            else:
+                fixed = _fixed_contents(linter, group, result)
+                if fixed == None:
+                    why = "its module's fix output function returned no dict"
+                else:
+                    bad = sorted([p for p, content in fixed.items() if content == None])
+                    if bad:
+                        why = "its diff doesn't apply to %s" % ", ".join(bad)
+                        fixed = None
+            by_file = {}
+            if fixed != None:
+                for p in group:
+                    patch = unified_patch(ctx, git_root, p, fixed[p], scratch) if p in fixed else ""
+                    if patch == None:
+                        why = "git can't diff %s against its fix" % p
+                        break
+                    by_file[p] = patch
+            if why != None:
+                failures.append(BatchFailure(tool = linter.name, exit_code = result.exit_code, files = group, stderr = why))
+                continue
+            for p in group:
+                if verify and p in recorded and recorded[p] != by_file[p]:
+                    mismatches.append(p)
+                store.put(p, oids[p], by_file[p])
+                computed.append([p, oids[p], by_file[p]])
+                if by_file[p]:
+                    patches[p] = by_file[p]
+        if scratch:
+            ctx.std.fs.remove_dir_all(scratch)
+        store.flush()
+        if cached:
+            _publish(key, store, linter.srcs, computed, manifests = False)
+        return FixRun(
+            name = linter.name,
+            matched = len(matched),
+            cached = len(matched) - len(todo),
+            patches = patches,
+            failures = failures,
+            mismatches = sorted(mismatches),
+        )
+
+    return struct(fix = fix, format = format, lint = lint)
 
 runner = namespace(
     BatchFailure = BatchFailure,
+    FixRun = FixRun,
     FormatRun = FormatRun,
     LintRun = LintRun,
     new = _new,
 )
 
 testonly_findings = _findings
+testonly_patch = _patch
 testonly_formatted = _formatted
 testonly_run_pool = _run_pool

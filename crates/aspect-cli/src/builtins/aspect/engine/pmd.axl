@@ -16,7 +16,8 @@ cache. `rulesets` are paths from the repository root, or PMD's built-in
 `category/...` names; the files among them are inputs. A file PMD can't parse
 is reported as a `ProcessingError` finding on that file (PMD exits 5 then).
 Rules that resolve types across files need the auxiliary classpath, which
-breaks the per-file contract; leave them out.
+breaks the per-file contract; leave them out. PMD makes no fixes, so the
+linter has none.
 """
 
 load("@aspect//engine.axl", "engine")

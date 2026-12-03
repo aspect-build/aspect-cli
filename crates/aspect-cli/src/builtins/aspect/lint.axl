@@ -18,7 +18,8 @@ Usage:
     aspect lint --linter-strategy=ruff=hard
     # Post every finding as a PR review comment instead of annotating
     aspect lint --findings-destination=comments
-    # Fix lint violations, where the underlying linter provides fixes
+    # Fix lint violations, where the linter provides fixes (rules_lint
+    # aspects, and `linters` from config.axl whose module has an engine.fix)
     aspect lint --fix
     # Fix with rules_lint under its new module name (default: @aspect_rules_lint//lint:fix)
     aspect lint --fix --rules-lint-fix-flag=@rules_lint//lint:fix
@@ -33,6 +34,7 @@ load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "bb_clientd_root", "bes_get", "local_output_path", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL")
+load("./private/lib/engine/fixes.axl", "patch_entries")
 load("./private/lib/engine/remote_cache.axl", "remote_cache")
 load("./private/lib/engine/runner.axl", "runner", "select")
 load("./private/lib/engine/targets.axl", "targets")
@@ -136,10 +138,12 @@ def parse_patch_hunks(content):
     return hunks
 
 def _filter_patches_by_strategy(ctx, patches, strategy_for, changed_files):
-    """Return the paths of `patches` whose hunks land in their linter's scope.
+    """Return the entries of `patches` whose hunks land in their linter's scope.
 
-    `patches` holds `{"path", "name"}` entries; the linter comes from the
-    rules_lint mnemonic in `name`. Synthesizes a diagnostic at every line of
+    `patches` holds `{"path", "name"}` entries, and `"root"` for one whose
+    paths are relative to a directory other than the task's; the linter
+    comes from the `.AspectRulesLint<linter>` mnemonic in `name`, which the
+    native linters' patches carry too. Synthesizes a diagnostic at every line of
     each hunk's post-fix range and keeps the patch iff any survives that
     linter's strategy filter. Unparseable patches default-keep (no hunks, so
     nothing to filter); unreadable patches (transient FUSE read failure) drop
@@ -158,14 +162,14 @@ def _filter_patches_by_strategy(ctx, patches, strategy_for, changed_files):
             continue
         hunks = parse_patch_hunks(content)
         if not hunks:
-            kept.append(patch_path)
+            kept.append(patch)
             continue
         synthetic = []
         for h in hunks:
             for ln in range(h["start_line"], h["end_line"] + 1):
                 synthetic.append({"file": h["file"], "line": ln})
         if strategy_for(detect_lint_tool(patch["name"])).filter(synthetic, changed_files):
-            kept.append(patch_path)
+            kept.append(patch)
     return kept
 
 def _filter_suggestions_by_strategy(suggestions, strategy_for, changed_files):
@@ -294,10 +298,12 @@ LintTrait = trait(
     # Per SARIF file as it streams in. (ctx, sarif_filepath) -> None
     lint_report = attr(list[typing.Callable[[TaskContext, str], None]], default = []),
 
-    # Per `.patch` file (rules_lint `--format=diff`; parse via lib/patch.axl::parse).
+    # Per `.patch` file (rules_lint `--format=diff`, and one per hunk of a
+    # native linter's fix; parse via lib/patch.axl::parse).
     # (ctx, patch_filepath, patch_name) -> None. patch_name retains the
-    # `.AspectRulesLint<Tool>` mnemonic; the resolved filepath is content-hashed
-    # on CI so use patch_name when the tool name matters.
+    # `.AspectRulesLint<Tool>` mnemonic (a native linter's patch is named
+    # `<file>.AspectRulesLint<linter>.<n>.patch`); the resolved filepath is
+    # content-hashed on CI so use patch_name when the tool name matters.
     lint_patch = attr(list[typing.Callable[[TaskContext, str, str], None]], default = []),
 
     # Once after all SARIF collected, with strategy-filtered diagnostics.
@@ -498,10 +504,11 @@ def _print_relevant_findings(ctx, relevant, strategy_label):
             print("  " + head)
 
 def _upload_patches_artifact(ctx, patches):
-    """Bundle the `.patch` files into one tar.gz and upload as a CI artifact via
-    `artifacts.upload_file`. No-op with no patches or off a recognized CI host.
-    Each patch keeps its repo-relative path so a downloader can `tar xf` + `git
-    apply` without rewriting paths.
+    """Bundle the `.patch` files of `patches` (`{"path", "name"}` entries)
+    into one tar.gz and upload as a CI artifact via `artifacts.upload_file`.
+    No-op with no patches or off a recognized CI host. Each patch keeps its
+    repo-relative path (a native linter's, its `name`) so a downloader can
+    `tar xf` + `git apply` without rewriting paths.
     """
     if not patches:
         return
@@ -513,7 +520,8 @@ def _upload_patches_artifact(ctx, patches):
     # mtree mapping each patch under its repo-relative path; strip the
     # bazel-out/bazel-bin prefix so entries read as `examples/lint/hello...patch`.
     lines = ["#mtree"]
-    for patch in patches:
+    for entry in patches:
+        patch = entry["path"]
         idx = patch.find("/bazel-out/")
         if idx < 0:
             idx = patch.find("/bazel-bin/")
@@ -534,7 +542,7 @@ def _upload_patches_artifact(ctx, patches):
                     break
             archive_entry = tail
         else:
-            archive_entry = patch.rsplit("/", 1)[-1]
+            archive_entry = entry["name"]
         lines.append("./" + archive_entry + " type=file contents=" + patch)
     mtree = "\n".join(lines) + "\n"
 
@@ -802,14 +810,22 @@ def _native_linters(ctx):
             fail("lint: every entry of `linters` must be an engine.linter(...), got %r" % (l,))
     return native
 
-def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, diff_base, lint_tools_run, failed_linters):
+def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, diff_base, lint_tools_run, failed_linters, patches = None, lint_trait = None):
     """Run the `engine.linter` modules and accumulate their findings, each
     kept by its linter's strategy. A linter whose strategy filters by the
     change set lints the changed files; one that keeps every finding (or any,
     when the change set is unknown) lints every file under the current
     directory. `diff_base` is the commit the change set was taken against,
     if known, whose results the remote cache may hold. Returns whether any
-    linter failed to run."""
+    linter failed to run.
+
+    With `patches` (a list, given when fix patches are wanted), a linter
+    whose module has an `engine.fix` then runs its fixer on the files it
+    linted that have a finding with `has_fix`; each fix is appended to
+    `patches` as one patch file per hunk (`lib/engine/fixes.axl`), named
+    for the linter so its strategy applies, and handed to `lint_trait`'s
+    `lint_patch` hooks, the way a rules_lint patch is. A fixer that fails
+    fails the run as a linter does."""
     data = ph.data
     git_root = ctx.std.env.git_root_dir()
     files = git_files.index(ctx, git_root, git_root) if git_root else None
@@ -857,6 +873,8 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             error(ctx.std, "%s, which the linters need built first, didn't build: %s" % (label, why))
     run = runner.new(ctx, git_root, files, cache = ctx.args.result_cache, remote = remote_cache.for_task(ctx), bases = [diff_base] if diff_base else [], built = built)
     mismatches = []
+    fix_mismatches = []
+    fix_dir = None
     for linter in native:
         strategy = strategy_for(linter.name)
         if [label for label in [getattr(linter.tool, "label", None)] + linter.build if label in tool_errors]:
@@ -875,8 +893,32 @@ def _run_native_linters(ctx, ph, native, strategy_for, changed_files, unscoped, 
             failed_linters[linter.name] = True
             failed = True
         mismatches.extend(["%s: %s" % (linter.name, p) for p in result.mismatches])
+        if patches == None or linter.fix == None:
+            continue
+        in_scope = {p: True for p in scopes[linter.name]}
+        fixable = sorted({d["file"]: True for d in result.diagnostics if d.get("has_fix") and d.get("file") in in_scope}.keys())
+        if not fixable:
+            continue
+        fixed = run.fix(linter, fixable)
+        detail(ctx.std, "%s fixes: %s, %d from the result cache" % (linter.name, pluralize(fixed.matched, "file"), fixed.cached))
+        for f in fixed.failures:
+            error(ctx.std, "%s could not fix %s (exit code %d):\n%s" % (f.tool, pluralize(len(f.files), "file"), f.exit_code, f.stderr))
+            failed_linters[linter.name] = True
+            failed = True
+        fix_mismatches.extend(["%s: %s" % (linter.name, p) for p in fixed.mismatches])
+        if fixed.patches:
+            if fix_dir == None:
+                fix_dir = ctx.std.fs.mkdtemp(prefix = "aspect-lint-fixes-")
+                ctx.defer(ctx.std.fs.remove_dir_all, fix_dir)
+            for entry in patch_entries(ctx, fix_dir, git_root, linter.name, fixed.patches):
+                patches.append(entry)
+                for hook in lint_trait.lint_patch:
+                    hook(ctx, entry["path"], entry["name"])
     if mismatches:
         error(ctx.std, "--result-cache=verify: %s whose recorded findings differ from a fresh run:\n  %s\n%s" % (pluralize(len(mismatches), "file"), "\n  ".join(mismatches), _MISMATCH_HELP))
+        failed = True
+    if fix_mismatches:
+        error(ctx.std, "--result-cache=verify: %s whose recorded fix differs from a fresh run:\n  %s\n%s" % (pluralize(len(fix_mismatches), "file"), "\n  ".join(fix_mismatches), _MISMATCH_HELP))
         failed = True
     return failed
 
@@ -1008,7 +1050,19 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
 
     native_failed = False
     if native:
-        native_failed = _run_native_linters(ctx, ph, native, strategy_for, changed_files, detect_result.get("unscoped"), detect_result.get("base"), lint_tools_run, failed_linters)
+        native_failed = _run_native_linters(
+            ctx,
+            ph,
+            native,
+            strategy_for,
+            changed_files,
+            detect_result.get("unscoped"),
+            detect_result.get("base"),
+            lint_tools_run,
+            failed_linters,
+            patches = patches if fix_produce else None,
+            lint_trait = lint_trait,
+        )
         if native_failed:
             linter_exit_code = 1
 
@@ -1251,7 +1305,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         )
         applied = []
         for patch in scoped_patches:
-            apply_fix_patch(ctx, patch, seen = applied)
+            apply_fix_patch(ctx, patch["path"], cwd = patch.get("root"), seen = applied)
 
     # 10. Strategy filter → relevant diagnostics for reporting + exit code.
     # Skip the `filter` phase emit when the build failed or no aspect ran:
@@ -1398,12 +1452,12 @@ lint = task(
         "linters": args.custom(
             list[engine.Linter],
             default = [],
-            description = "Linters to run directly, as `engine.linter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"lint\"].args.linters = [ruff.linter, shellcheck.linter]`. Each runs as a pinned standalone binary, with no Bazel build, on the changed files (or, under a strategy that keeps every finding, every file under the current directory), and a file whose content and inputs it already linted reports its recorded findings without running. With linters set, the rules_lint aspects run too only when `aspects` names some. See docs/lint-format-engine.md.",
+            description = "Linters to run directly, as `engine.linter(...)` values from `@aspect//engine/` or a module of your own; set in config.axl, e.g. `ctx.tasks[\"lint\"].args.linters = [ruff.linter, shellcheck.linter]`. Each runs as a pinned standalone binary, with no Bazel build, on the changed files (or, under a strategy that keeps every finding, every file under the current directory), and a file whose content and inputs it already linted reports its recorded findings without running. With linters set, the rules_lint aspects run too only when `aspects` names some. A linter whose module declares a fix (`engine.fix`) also makes auto-fix patches for `--fix` and the `lint_patch` hooks, cached like its findings. See docs/lint-format-engine.md.",
         ),
         "result_cache": args.string(
             default = "on",
             values = ["on", "off", "verify"],
-            description = "Whether the linters from `linters` reuse recorded findings. 'on' (default) records each file's findings per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing; 'verify' lints every file in scope and fails the run where recorded findings differ from the fresh ones.",
+            description = "Whether the linters from `linters` reuse recorded findings and fixes. 'on' (default) records each file's findings (and, when patches are made, its fix) per linter, keyed by its content and the linter's inputs, and reuses them while both are unchanged; 'off' lints every file in scope and records nothing; 'verify' lints every file in scope and fails the run where recorded results differ from the fresh ones.",
         ),
         "remote_result_cache": args.string(
             default = "auto",
@@ -1415,12 +1469,14 @@ lint = task(
         ),
         "fix": args.boolean(
             description = (
-                "Apply auto-fixes from rules_lint to the working tree. " +
+                "Apply auto-fixes to the working tree: rules_lint's, and " +
+                "those of the `linters` whose module declares a fix " +
+                "(`engine.fix`), each kept by its linter's strategy. " +
                 "When omitted, the lint task still produces fix patches " +
                 "if a feature consumes them (e.g. GithubLintComments " +
                 "turns each hunk into a PR review comment with a " +
-                "`suggestion` block) — it just doesn't apply them " +
-                "locally. Pass `--fix` to apply on top of producing."
+                "`suggestion` block), without applying them locally. " +
+                "Pass `--fix` to apply on top of producing."
             ),
         ),
         "rules_lint_fix_flag": args.string(
@@ -1492,4 +1548,5 @@ lint = task(
     implementation = _impl,
 )
 
+testonly_filter_patches_by_strategy = _filter_patches_by_strategy
 testonly_filter_suggestions_by_strategy = _filter_suggestions_by_strategy

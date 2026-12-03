@@ -3,6 +3,9 @@
 shellcheck runs with `--format=json1` and without `-x`, so it never follows
 `source` into other files and each file's findings depend on that file
 alone. It reads `.shellcheckrc` files, so they are inputs.
+
+A finding with a `fix` has one. The linter's fix is `--format=diff`, which
+prints every fix shellcheck can make as a diff and writes nothing.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -40,5 +43,11 @@ shellcheck = namespace(
         inputs = ["**/.shellcheckrc", "**/shellcheckrc"],
         check = lambda files: ["--format=json1", "--"] + files,
         parse = parse,
+        # Exits 1 when it has findings, fixable or not.
+        fix = engine.fix(
+            args = lambda files: ["--format=diff", "--"] + files,
+            output = engine.DIFF,
+            exit_codes = [0, 1],
+        ),
     ),
 )

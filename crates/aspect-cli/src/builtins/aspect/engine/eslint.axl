@@ -14,6 +14,10 @@ types. Rules that read other files (type-aware `typescript-eslint` rules,
 `import/no-unresolved`) break the per-file contract: a file's findings then
 depend on files that aren't among its inputs, and a cached result can go
 stale. Leave those rules out, or list what they read in `inputs`.
+
+A message with a `fix` has one. The linter's fix is `--fix-dry-run`, which
+reports each file's fixed source as its `output` in the JSON and writes
+nothing.
 """
 
 load("@aspect//engine.axl", "engine")
@@ -57,6 +61,14 @@ def parse(stdout: str, _stderr: str) -> list[dict]:
             })
     return out
 
+def fixed(stdout: str, _stderr: str) -> dict[str, str]:
+    """Each fixed file's source from `--fix-dry-run --format=json`."""
+    out = {}
+    for f in json.try_decode(stdout or "[]", []) or []:
+        if type(f.get("output")) == "string":
+            out[f.get("filePath", "")] = f["output"]
+    return out
+
 def _linter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> engine.Linter:
     """ESLint from `target`, over `srcs`."""
     return engine.linter(
@@ -67,6 +79,11 @@ def _linter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> 
         check = lambda files: ["--format=json", "--no-warn-ignored", "--"] + files,
         parse = parse,
         exit_codes = {0: "clean", 1: "findings"},
+        fix = engine.fix(
+            args = lambda files: ["--fix-dry-run", "--format=json", "--no-warn-ignored", "--"] + files,
+            output = fixed,
+            exit_codes = [0, 1],
+        ),
     )
 
 eslint = namespace(

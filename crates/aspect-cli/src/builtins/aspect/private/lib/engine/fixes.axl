@@ -1,0 +1,151 @@
+"""Auto-fix patches from `engine.fix` tools, in the shape `aspect lint --fix`
+applies.
+
+A fixer's output comes back as each file's fixed content: a tool that
+prints a unified diff has each file's section applied to that file's
+content here (`apply_diff`), exactly, with no fuzz or offset, so a diff that
+doesn't match the content is refused rather than guessed at. The engine
+then diffs the fixed content against the work-tree file itself with git
+(`unified_patch`), so every fix ends up in one format whatever the tool
+prints: a plain unified diff with `a/<path>` and `b/<path>` headers,
+`<path>` relative to the git root, and only `@@` hunks under them, which
+`lib/fix_patch.axl` applies and `lint.axl`'s `parse_patch_hunks` reads.
+
+`patch_entries` splits each file's patch into one patch per hunk, so a
+strategy that keeps a fix only where it lands on a changed line keeps or
+drops each hunk on its own, and names each one in rules_lint's output shape,
+`<path>.AspectRulesLint<linter>.<n>.patch`, so every consumer of the lint
+task's patches reads the linter from the name as it does for rules_lint's.
+"""
+
+load("../git_diff.axl", "run_git_diff")
+load("../patch.axl", "scan")
+
+def _flagged_lines(lines: list, section) -> list:
+    """Each hunk of `section` as `(hunk, ops)`, an op being
+    `(kind, text, no_newline)` with kind `" "`, `"-"` or `"+"` and
+    `no_newline` set when a `\\ No newline at end of file` line follows it."""
+    out = []
+    for h in section.hunks:
+        ops = []
+        for line in lines[h.first + 1:h.end]:
+            if line.startswith("\\"):
+                if ops:
+                    kind, text, _ = ops[-1]
+                    ops[-1] = (kind, text, True)
+                continue
+            kind = line[:1] if line[:1] in ("-", "+") else " "
+            ops.append((kind, line[1:], False))
+        out.append((h, ops))
+    return out
+
+def apply_section(original: str, lines: list, section) -> str | None:
+    """`original` with the hunks of `section` (a `patch.axl` `Section` over
+    `lines`) applied: each hunk's removed and context lines must be the
+    content's lines at the hunk's old position, in order, or None is
+    returned. Whether the result ends with a newline follows the diff's
+    `\\ No newline at end of file` markers where a hunk reaches the end."""
+    old = original.split("\n")
+    old_has_newline = original.endswith("\n") or original == ""
+    if old_has_newline:
+        old = old[:-1]
+    out = []
+    pos = 0
+    new_has_newline = old_has_newline
+    for h, ops in _flagged_lines(lines, section):
+        start = h.old_start if h.old_count == 0 else h.old_start - 1
+        if start < pos or start > len(old):
+            return None
+        out.extend(old[pos:start])
+        at = start
+        last_new_flag = None
+        for kind, text, no_newline in ops:
+            if kind in (" ", "-"):
+                if at >= len(old) or old[at] != text:
+                    return None
+                at += 1
+            if kind in (" ", "+"):
+                out.append(text)
+                last_new_flag = no_newline
+        if at - start != h.old_count:
+            return None
+        pos = at
+        if pos == len(old) and last_new_flag != None:
+            new_has_newline = not last_new_flag
+    out.extend(old[pos:])
+    if not out:
+        return ""
+    return "\n".join(out) + ("\n" if new_has_newline else "")
+
+def apply_diff(diff: str, originals: dict[str, str], resolve: typing.Callable[[str], str | None]) -> dict[str, str | None]:
+    """The fixed content of each file a unified `diff` changes, by applying
+    its sections to `originals` (path -> content). `resolve` maps a section's
+    header name (new side, else old) to a key of `originals`, or None for a
+    file outside them, which is left out. A file whose section doesn't apply
+    maps to None."""
+    lines = diff.split("\n")
+    out = {}
+    for section in scan(lines).sections:
+        path = None
+        for name in (section.new, section.old):
+            path = resolve(name.partition("\t")[0].removesuffix("\r"))
+            if path != None:
+                break
+        if path == None or path not in originals:
+            continue
+        out[path] = apply_section(originals[path], lines, section)
+    return out
+
+def unified_patch(ctx, git_root: str, path: str, fixed: str, scratch: str) -> str | None:
+    """The patch that turns the work-tree file `path` (git-root-relative)
+    into `fixed`: `--- a/<path>`, `+++ b/<path>` and git's hunks, with
+    three lines of context and the Myers algorithm whatever the user's git
+    config says. "" when `fixed` is the file's content; None when git
+    can't diff them. `scratch` is a directory for the fixed copy."""
+    copy = scratch + "/fixed"
+    ctx.std.fs.write(copy, fixed)
+    out = run_git_diff(ctx, git_root, "--no-index", "--unified=3", "--diff-algorithm=myers", "--inter-hunk-context=0", "--", path, copy)
+    ctx.std.fs.remove_file(copy)
+    if out.status.code == 0:
+        return ""
+    if out.status.code != 1:
+        return None
+    lines = out.stdout.split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("@@ "):
+            body = "\n".join(lines[i:])
+            return "--- a/%s\n+++ b/%s\n%s%s" % (path, path, body, "" if body.endswith("\n") else "\n")
+        if line.startswith("Binary files "):
+            return None
+
+    # Only the copy's mode differs.
+    return ""
+
+def split_hunks(patch: str) -> list[str]:
+    """`patch` (one file's, from `unified_patch`) as one patch per hunk,
+    each under the file's header lines."""
+    lines = patch.split("\n")
+    out = []
+    for section in scan(lines).sections:
+        header = lines[section.start:section.start + 2]
+        for h in section.hunks:
+            out.append("\n".join(header + lines[h.first:h.end]) + "\n")
+    return out
+
+def patch_name(path: str, linter: str, n: int) -> str:
+    """The name of hunk `n` of `linter`'s fix to `path`, in rules_lint's
+    `<target>.AspectRulesLint<Tool>.patch` output shape."""
+    return "%s.AspectRulesLint%s.%d.patch" % (path, linter, n)
+
+def patch_entries(ctx, out_dir: str, git_root: str, linter: str, patches: dict[str, str]) -> list[dict]:
+    """Write `patches` (path -> `unified_patch` text) to `out_dir`, one file
+    per hunk, and return the lint task's patch entries for them:
+    `{"path", "name", "root"}`, `root` the directory the patch paths are
+    relative to."""
+    entries = []
+    for path in sorted(patches.keys()):
+        for n, hunk in enumerate(split_hunks(patches[path])):
+            file = "%s/%s-%d.patch" % (out_dir, linter, len(entries) + 1)
+            ctx.std.fs.write(file, hunk)
+            entries.append({"path": file, "name": patch_name(path, linter, n + 1), "root": git_root})
+    return entries

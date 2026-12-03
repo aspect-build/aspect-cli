@@ -6,12 +6,28 @@
 an input. `--force-exclude` keeps ruff's own `exclude` settings in force for
 files passed by name, and `--no-cache` keeps ruff's cache out of the tree; the
 engine caches results itself.
+
+A finding whose SARIF result carries `fixes` has a fix. The linter's fix is
+`ruff check --fix-only --diff`, which prints the safe fixes as a diff and
+writes nothing; ruff's `unfixable` and `extend-safe-fixes` settings hold.
 """
 
 load("@aspect//engine.axl", "engine")
+load("../private/lib/sarif.axl", "sarif_diagnostics")
 
 _SRCS = ["**/*.py", "**/*.pyi"]
 _INPUTS = ["**/pyproject.toml", "**/ruff.toml", "**/.ruff.toml"]
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from ruff's SARIF output, with `has_fix` set where the
+    result proposes `fixes`."""
+    doc = json.try_decode(stdout or "{}", {}) or {}
+    found = sarif_diagnostics(doc)
+    results = [r for run in doc.get("runs", []) for r in run.get("results", [])]
+    for d, r in zip(found, results):
+        if r.get("fixes"):
+            d["has_fix"] = True
+    return found
 
 ruff = namespace(
     linter = engine.linter(
@@ -21,7 +37,13 @@ ruff = namespace(
         inputs = _INPUTS,
         # ruff exits 1 with findings and 2 when it could not run.
         check = lambda files: ["check", "--force-exclude", "--no-cache", "--no-fix", "--output-format=sarif", "--"] + files,
-        parse = engine.SARIF,
+        parse = parse,
+        # Exits 1 when it has fixes to show.
+        fix = engine.fix(
+            args = lambda files: ["check", "--force-exclude", "--no-cache", "--fix-only", "--diff", "--"] + files,
+            output = engine.DIFF,
+            exit_codes = [0, 1],
+        ),
     ),
     formatter = engine.formatter(
         name = "ruff",

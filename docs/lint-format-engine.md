@@ -134,6 +134,9 @@ ruff = namespace(
   `(stdout, stderr) -> list[dict]` returning findings in the shape
   `lib/sarif.axl`'s `sarif_diagnostics` produces.
 
+- `fix` (optional) is `engine.fix(...)`: how the tool fixes a file, for
+  `aspect lint --fix`. See [Fixes](#fixes).
+
 ### The per-file contract
 
 A module promises that a file's result depends only on the file's content,
@@ -189,6 +192,66 @@ resolves third-party imports from, such as a
 own). `ty.INPUTS` covers `pyproject.toml`, `ty.toml`, `uv.lock`,
 requirements files and `.python-version`.
 
+## Fixes
+
+A linter whose module has a `fix` makes auto-fix patches, which go through
+the same steps as rules_lint's: each linter's strategy keeps or drops them,
+`--fix` applies them, a CI host gets them as the `lint-patches.tar.gz`
+artifact, and the `lint_patch` hooks (PR suggestion comments) see them.
+Patches are made only when they're wanted: with `--fix`, or when a feature
+has a `lint_patch` hook. The fixer runs on the files the linter linted
+that have a finding with `has_fix`, and never writes the work tree: only
+the apply step does.
+
+```python
+ruff = engine.linter(
+    name = "ruff",
+    ...,
+    fix = engine.fix(
+        args = lambda files: ["check", "--force-exclude", "--no-cache", "--fix-only", "--diff", "--"] + files,
+        output = engine.DIFF,
+        exit_codes = [0, 1],
+    ),
+)
+```
+
+- `args(files)` builds the tool's arguments to compute fixes without
+  writing anything: a dry-run, diff or stdout mode. A tool with no such
+  mode gets no fix.
+- `output` says how the fixes come back. `engine.DIFF` (the default): a
+  unified diff of the batch on stdout, in any header style; each file's
+  section must apply to its content exactly. `engine.STDIN`: the tool gets
+  one file at a time, `args([file])` with its content on stdin, and prints
+  the fixed file on stdout (an empty stdout is no fix). A function
+  `(stdout, stderr) -> {file: fixed content}` reads anything else, such as
+  ESLint's JSON.
+- `exit_codes` lists the exit codes that mean the tool ran. Any other fails
+  the run, as a linter's does, and nothing of its batch is recorded.
+
+The engine diffs each fixed file against the work tree itself with git
+(three lines of context, whatever the git config says), so every patch has
+one shape whatever the tool prints: `--- a/<path>` and `+++ b/<path>`
+relative to the git root, then the hunks. It writes one patch per hunk,
+named `<path>.AspectRulesLint<linter>.<n>.patch`, the shape rules_lint's
+patches have, so the strategy of the linter named there decides about each
+hunk on its own: under `hold-the-line`, a fix lands only where it touches a
+changed line, as a finding does. A linter with a `fix` therefore needs a
+name without `.`, and a project-scoped linter can't take one, since fixes
+are cached per file.
+
+The built-in modules that fix:
+
+| Module       | Fix                                                                  |
+| ------------ | -------------------------------------------------------------------- |
+| `ruff`       | `ruff check --fix-only --diff` (safe fixes)                          |
+| `shellcheck` | `--format=diff`                                                      |
+| `buildifier` | `-lint=fix` over stdin; a file that isn't formatted is formatted too |
+| `eslint`     | `--fix-dry-run`, each file's `output` in the JSON                    |
+| `rubocop`    | `--autocorrect` over stdin (`--stdin`, `--stderr`; safe corrections) |
+
+ktlint's JSON report doesn't say which errors it can correct, so its linter
+has no fix (`ktlint.formatter` makes its corrections); PMD and ty make none.
+
 ## The result cache
 
 Each linter or formatter has a **tool key**: a hash of the engine version,
@@ -206,6 +269,9 @@ untracked files.
 - A formatter's entry means "this content is already formatted". After a run
   the engine records the oid of each file's new content, so a file the
   formatter just rewrote is a hit next time.
+- A fixer's entry, under a tool key of its own (distinct from the linter's
+  check), holds the file's fix as a patch, or nothing when the tool had no
+  fix to make. A warm `aspect lint --fix` runs no fixer.
 
 Only runs whose exit code `exit_codes` declares are recorded. Results live in
 an append-only log per tool key under the CLI cache directory
@@ -237,7 +303,8 @@ action can have, the result itself in the entry's stdout blob:
 - **Per file**: one entry per `(tool key, path, oid)`. A run uploads the
   results it computed, up to 256 per module; past that it is a whole-tree
   run, which the commit manifest covers.
-- **Per commit**: a manifest of every result under a tool key for a commit.
+- **Per commit**: a manifest of every result under a tool key for a commit
+  (not for fixes, which run on some files only).
   A run whose work tree is exactly HEAD's and that leaves every file a module
   matches with a result uploads HEAD's manifest. REAPI has no batch lookup,
   so a branch reads the manifest of the nearest of its first-parent commits
