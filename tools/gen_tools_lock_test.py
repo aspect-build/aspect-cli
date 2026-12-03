@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Offline tests for gen_tools_lock.py: tag normalization, stable release
 filtering, which versions a run adds, asset selection, the append-only merge,
-the default, rendering and parsing, and the summary. No network: releases are
-fixtures and the hasher is a stub.
+the default, rendering and parsing, the summary, and the hasher's checks of a
+downloaded asset. No network: releases are fixtures, and downloads are a stub
+or serve fixed bytes.
 
 Run: python3 tools/gen_tools_lock_test.py
 """
 
+import hashlib
+import io
 import pathlib
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -29,7 +33,7 @@ def release(tag, names, draft=False, prerelease=False):
     }
 
 
-def fake_hasher(asset, file):
+def fake_hasher(asset, file, archive_type=None):
     return asset["name"].ljust(64, "0")[:64]
 
 
@@ -201,9 +205,57 @@ class FakeGitHub:
     def releases(self, repo):
         return self._releases.get(repo, [])
 
-    def hasher(self, asset, file):
+    def hasher(self, asset, file, archive_type=None):
         self.hashed.append(asset["name"])
         return fake_hasher(asset, file)
+
+
+class ServedGitHub(g.GitHub):
+    """`GitHub` with `download` serving `payload` for every asset, so that its
+    `hasher` runs offline."""
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.downloaded = []
+
+    def download(self, asset, out):
+        self.downloaded.append(asset["name"])
+        out.write(self.payload)
+
+
+def zipped(name, data):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(name, data)
+    return buf.getvalue()
+
+
+class HasherTest(unittest.TestCase):
+    def asset(self, name, **fields):
+        return dict({"name": name, "browser_download_url": "https://github.com/o/t/releases/download/1/" + name, "state": "uploaded"}, **fields)
+
+    def test_an_archive_type_names_the_format_of_an_asset_without_an_extension(self):
+        payload = zipped("t", b"#!/bin/sh\n")
+        tool = g.Tool(repo="o/t", tag_prefix="", assets={p: g.Asset("t-%s-%s" % p, file="t", type="zip") for p in g.PLATFORMS})
+        rel = {"tag_name": "1", "assets": [self.asset("t-%s-%s" % p) for p in g.PLATFORMS]}
+        got = g.binaries_for("t", tool, "1", rel, ServedGitHub(payload).hasher)
+        self.assertEqual({b["sha256"] for b in got}, {hashlib.sha256(payload).hexdigest()})
+
+    def test_an_archive_without_the_executable_is_refused(self):
+        github = ServedGitHub(zipped("other", b""))
+        with self.assertRaisesRegex(g.Error, "has no t.exe"):
+            github.hasher(self.asset("t.zip"), "t.exe")
+
+    def test_a_digest_mismatch_is_refused(self):
+        github = ServedGitHub(b"bytes")
+        with self.assertRaisesRegex(g.Error, "GitHub lists sha256:" + "0" * 64):
+            github.hasher(self.asset("t", digest="sha256:" + "0" * 64), None)
+
+    def test_an_asset_still_uploading_is_refused_before_it_is_downloaded(self):
+        github = ServedGitHub(b"partial")
+        with self.assertRaisesRegex(g.Error, "t is still uploading"):
+            github.hasher(self.asset("t", state="open"), None)
+        self.assertEqual(github.downloaded, [])
 
 
 class UpdateTest(unittest.TestCase):

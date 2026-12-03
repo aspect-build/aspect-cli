@@ -26,9 +26,9 @@ untouched.
 
 Every asset of a version added is downloaded and hashed, checked against the
 sha256 GitHub lists for it where it lists one, and, for an archive, checked to
-hold the tool's executable. A platform without its asset, a digest that does
-not match, or an archive without the executable stops the run, and nothing is
-written.
+hold the tool's executable. A platform without its asset, an asset still being
+uploaded, a digest that does not match, or an archive without the executable
+stops the run, and nothing is written.
 
 GitHub is read with `gh api` when `gh` is on PATH (authenticated as `gh` is,
 for example by GH_TOKEN), else over HTTPS with GITHUB_TOKEN when it is set.
@@ -208,8 +208,9 @@ def versions_to_add(tool, listed, available):
 def binaries_for(name, tool, version, release, hasher):
     """The multitool `binaries` list of `version` of tool `name`, from its
     GitHub `release`, one entry per platform in PLATFORMS. `hasher(asset,
-    file)` downloads the asset, checks it, and returns its sha256. An
-    `Error` names the tool, version and platform whose asset is missing."""
+    file, archive_type)` downloads the asset, checks it, and returns its
+    sha256. An `Error` names the tool, version and platform whose asset is
+    missing."""
     tag = release["tag_name"]
     assets = {a["name"]: a for a in release.get("assets", [])}
     binaries = []
@@ -223,7 +224,7 @@ def binaries_for(name, tool, version, release, hasher):
         binary = {
             "kind": "archive" if file else "file",
             "url": asset["browser_download_url"],
-            "sha256": hasher(asset, file),
+            "sha256": hasher(asset, file, spec.type),
             "os": os_name,
             "cpu": cpu,
         }
@@ -322,10 +323,10 @@ def parse(text):
     return table
 
 
-def _archive_files(path, kind):
-    """The names of the files in the `kind` (`zip` or `tar`) archive at
-    `path`."""
-    if kind == "zip":
+def _archive_files(path, archive_type):
+    """The names of the files in the archive at `path`, of `archive_type`
+    (`zip`, `tar.gz`, ...); any tar compression is read from the content."""
+    if archive_type == "zip":
         with zipfile.ZipFile(path) as z:
             return set(z.namelist())
     with tarfile.open(path) as t:
@@ -361,10 +362,16 @@ class GitHub:
         with urllib.request.urlopen(req) as resp:
             shutil.copyfileobj(resp, out)
 
-    def hasher(self, asset, file):
+    def hasher(self, asset, file, archive_type=None):
         """Download `asset` and return its sha256, checked against GitHub's
-        listed digest, and, for an archive, checked to hold `file`."""
-        print("hashing " + asset["browser_download_url"], file=sys.stderr)
+        listed digest, and, for an archive, checked to hold `file`.
+        `archive_type` is the archive's format, None to read it from the
+        asset's name. An asset GitHub does not mark uploaded is still being
+        uploaded, and is refused unread, since its bytes are not final."""
+        url = asset["browser_download_url"]
+        if asset.get("state", "uploaded") != "uploaded":
+            raise Error("%s is still uploading (state %s); run again once it is uploaded" % (url, asset["state"]))
+        print("hashing " + url, file=sys.stderr)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "asset"
             with open(path, "wb") as out:
@@ -373,9 +380,9 @@ class GitHub:
                 digest = hashlib.file_digest(f, "sha256").hexdigest()
             listed = asset.get("digest")
             if listed and listed != "sha256:" + digest:
-                raise Error("%s: downloaded sha256 %s, GitHub lists %s" % (asset["browser_download_url"], digest, listed))
-            if file and file not in _archive_files(path, "zip" if asset["name"].endswith(".zip") else "tar"):
-                raise Error("%s has no %s" % (asset["browser_download_url"], file))
+                raise Error("%s: downloaded sha256 %s, GitHub lists %s" % (url, digest, listed))
+            if file and file not in _archive_files(path, archive_type or ("zip" if asset["name"].endswith(".zip") else "tar")):
+                raise Error("%s has no %s" % (url, file))
         return digest
 
 
