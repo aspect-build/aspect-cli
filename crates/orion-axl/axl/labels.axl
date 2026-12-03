@@ -14,7 +14,8 @@ Label = record(
 )
 
 def _is_repo_char(c: str) -> bool:
-    return c.isalnum() or c in "_.~+-"
+    """An ASCII letter or digit, or one of `_.~+-`, as Gazelle accepts in a repository name; `isalnum` would accept any Unicode letter."""
+    return ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or ("0" <= c and c <= "9") or c in "_.~+-"
 
 def _is_pkg_char(c: str) -> bool:
     """Printable ASCII except `:` and `\\`, as Gazelle accepts in a package or a name."""
