@@ -711,8 +711,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
 
     /// Returns the canonical, absolute form of `path`, with every symbolic
     /// link followed and `.` and `..` resolved, or None when `path` or a
-    /// link along it leads nowhere. Other I/O errors are raised as
-    /// `std.io.Error`.
+    /// link along it leads nowhere. Any other failure raises `std.io.Error`:
+    /// a link loop, a file used as a directory, a directory that cannot be
+    /// searched.
     ///
     /// Two paths name the same file exactly when their canonical forms are
     /// equal, which a string comparison cannot tell where a directory is

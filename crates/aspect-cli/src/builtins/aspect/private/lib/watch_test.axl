@@ -167,7 +167,7 @@ def _local_repository_fixture(ctx):
     for d in [
         "parent/ws/nested",
         "parent/ws/ignored",
-        "outside",
+        "outside/inner",
         "vendor/v1+",
         "vendor/v2+",
         "output_base/external",
@@ -196,6 +196,7 @@ def _local_repository_fixture(ctx):
         ("ignored_in_workspace+", tmp + "/parent/ws/ignored"),
         ("outside+", tmp + "/outside"),
         ("also_outside+", "../../outside/."),
+        ("inner+", tmp + "/outside/inner"),
         ("v1+", tmp + "/vendor/v1+"),
         ("v2+", tmp + "/vendor/v2+"),
         ("fetched+", tmp + "/repository_cache/contents/0123/entry"),
@@ -221,6 +222,7 @@ def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
     _remove_fixture(ctx, tmp)
     _eq("local repositories, every name kept", [(r.directory, r.names, r.vendor_dir) for r in found], [
         (tmp + "/outside", ["also_outside+", "outside+"], None),
+        (tmp + "/outside/inner", ["inner+"], None),
         (tmp + "/parent", ["parent+"], None),
         (tmp + "/parent/ws", ["ws_alias+"], None),
         (tmp + "/parent/ws/ignored", ["ignored_in_workspace+"], None),
@@ -235,19 +237,27 @@ def _test_no_external_directory_is_no_repositories(ctx):
     ctx.std.fs.remove_dir_all(tmp)
     _eq("no external directory", found, [])
 
-def _fake_watches(fail_on):
+def _fake_watches(fail_on = None):
     """A stand-in for `fs.watch` that records each watch it starts, as
-    `{directory: struct(ignore, queue)}`, and fails for `fail_on`."""
+    `{directory: struct(ignore, queue)}`, and fails for `fail_on`. A watch
+    on a directory added to `broken` fails when popped."""
     started = {}
+    broken = {}
 
     def watch_directory(directory, ignore):
         if directory == fail_on:
             fail("cannot watch " + directory)
         queue = []
         started[directory] = struct(ignore = ignore, queue = queue)
-        return struct(try_pop = lambda: queue.pop(0) if queue else None)
 
-    return started, watch_directory
+        def try_pop():
+            if directory in broken:
+                fail("watch on %s failed" % directory)
+            return queue.pop(0) if queue else None
+
+        return struct(try_pop = try_pop)
+
+    return started, watch_directory, broken
 
 def _batch(*paths):
     return struct(events = [struct(path = p) for p in paths], rescan = False)
@@ -255,7 +265,7 @@ def _batch(*paths):
 def _test_local_repository_watch_wiring(ctx):
     tmp = _local_repository_fixture(ctx)
     ws = tmp + "/parent/ws"
-    started, watch_directory = _fake_watches(fail_on = tmp + "/outside")
+    started, watch_directory, _broken = _fake_watches(fail_on = tmp + "/outside")
     reported = []
     repositories = watch.local_repository_watch(
         ctx.std.fs,
@@ -264,12 +274,13 @@ def _test_local_repository_watch_wiring(ctx):
         watch_directory,
         reported.append,
     )
-    repositories.update(tmp + "/output_base", tmp + "/user_root")
-    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
 
     # The workspace watch covers the workspace and `nested`; the vendor
-    # directory's repositories share one watch; `outside` could not start.
-    _eq("watched", sorted(started.keys()), [tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
+    # directory's repositories share one watch; `outside` could not start,
+    # so `outside/inner`, which its watch would cover, has its own.
+    _eq("watched", sorted(started.keys()), [tmp + "/outside/inner", tmp + "/parent", ws + "/ignored", tmp + "/vendor"])
     _eq("one report for the watch that failed", [m for m in reported if "cannot watch" in m and tmp + "/outside" in m], reported)
     _eq("reported once", len(reported), 1)
     for directory, started_watch in started.items():
@@ -292,19 +303,75 @@ def _test_local_repository_watch_wiring(ctx):
         "external/parent+/lib/y.txt",
         "external/ignored_in_workspace+/z.txt",
         "external/v1+/BUILD",
+        # The vendor directory's own files, as the workspace watch would
+        # report them were the vendor directory in the workspace.
+        tmp + "/vendor/@v1+.marker",
     ]))
     _eq("no rescan", got.rescan, False)
 
     # A listing that fails is reported once, until one succeeds.
     _sh(ctx, tmp, ["chmod", "000", "output_base/external"])
-    repositories.update(tmp + "/output_base", tmp + "/user_root")
-    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
     _sh(ctx, tmp, ["chmod", "755", "output_base/external"])
-    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
     _sh(ctx, tmp, ["chmod", "000", "output_base/external"])
-    repositories.update(tmp + "/output_base", tmp + "/user_root")
+    repositories.update(tmp + "/output_base", [tmp + "/user_root"])
     _remove_fixture(ctx, tmp)
     _eq("listing failures reported", len([m for m in reported if "could not list" in m]), 2)
+
+def _test_a_session_watches_and_names_every_local_repository(ctx):
+    tmp = _local_repository_fixture(ctx)
+    ws = tmp + "/parent/ws"
+    started, watch_directory, broken = _fake_watches()
+    reported = []
+    session = watch.session(ctx.std.fs, ws, [ws + "/ignored"], [], watch_directory, reported.append, local_repositories = True)
+    session.update_repositories(tmp + "/output_base", [tmp + "/user_root", tmp + "/disk_cache"])
+
+    # `outside/inner` is left to the watch on `outside`; `ignored` is ignored
+    # by the workspace watch and by the one on `parent`, so it has its own.
+    _eq("watched", sorted(started.keys()), [tmp + "/outside", tmp + "/parent", ws, ws + "/ignored", tmp + "/vendor"])
+    _eq("caches ignored", tmp + "/disk_cache" in started[tmp + "/outside"].ignore, True)
+
+    started[ws].queue.append(_batch("nested/n.txt", "ignored/z.txt"))
+    started[tmp + "/outside"].queue.append(_batch("inner/x.txt"))
+    started[ws + "/ignored"].queue.append(_batch("z.txt"))
+    started[tmp + "/vendor"].queue.append(_batch("VENDOR.bazel", "v2+/BUILD"))
+    started[tmp + "/parent"].queue.append(struct(events = [], rescan = True))
+    got = session.try_pop()
+    _eq("workspace events", [event.path for event in got.events], ["nested/n.txt"])
+    _eq("changes", sorted([change.path for change in got.external_changes]), sorted([
+        "external/in_workspace+/n.txt",
+        "external/parent+/ws/nested/n.txt",
+        "external/ws_alias+/nested/n.txt",
+        "external/also_outside+/inner/x.txt",
+        "external/outside+/inner/x.txt",
+        "external/inner+/x.txt",
+        "external/ignored_in_workspace+/z.txt",
+        tmp + "/vendor/VENDOR.bazel",
+        "external/v2+/BUILD",
+    ]))
+    _eq("a repository watch's rescan", got.rescan, True)
+    _eq("nothing more", session.try_pop(), None)
+
+    # A watch that fails is reported once and dropped.
+    broken[tmp + "/outside"] = True
+    started[tmp + "/outside"].queue.append(_batch("inner/y.txt"))
+    _eq("nothing from the failed watch", session.try_pop(), None)
+    _eq("nothing more after it", session.try_pop(), None)
+    _remove_fixture(ctx, tmp)
+    _eq("reported once", reported, [m for m in reported if "stopped watching" in m and tmp + "/outside" in m])
+    _eq("one report", len(reported), 1)
+
+def _test_cache_dirs_are_resolved_as_bazel_resolves_them(_ctx):
+    _eq("cache dirs", watch.bazel_cache_dirs([
+        "--disk_cache=/old",
+        "--disk_cache=rel/cache",
+        "--repository_cache=~/repos",
+        "--repo_contents_cache=/contents",
+        "--jobs=4",
+    ], "/ws", "/home/u"), ["/ws/rel/cache", "/home/u/repos", "/contents"])
+    _eq("an empty last value turns it off", watch.bazel_cache_dirs(["--disk_cache=/a", "--disk_cache="], "/ws", "/home/u"), [])
 
 def _name(name, prefix = ""):
     return RepositoryName(name = name, prefix = prefix)
@@ -359,6 +426,8 @@ _UNIT_TESTS = [
     _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in,
     _test_no_external_directory_is_no_repositories,
     _test_local_repository_watch_wiring,
+    _test_a_session_watches_and_names_every_local_repository,
+    _test_cache_dirs_are_resolved_as_bazel_resolves_them,
     _test_changes_are_named_under_each_name_and_prefix,
     _test_changed_paths_include_local_repositories,
     _test_local_repository_changes_match_runfiles_origins,
