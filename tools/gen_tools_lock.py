@@ -26,15 +26,29 @@ untouched.
 
 Every asset of a version added is downloaded and hashed, checked against the
 sha256 GitHub lists for it where it lists one, and, for an archive, checked to
-hold the tool's executable. A platform without its asset, an asset still being
-uploaded, a digest that does not match, or an archive without the executable
-stops the run, and nothing is written.
+hold the tool's executable. Each listed version is checked against its release
+without a download: an asset whose listed sha256 is not the table's means the
+release was re-uploaded with new bytes. A listed version whose release is gone,
+or an asset gone from it, is a warning: the table keeps it, and a deletion
+must not block every later bump. Only the RELEASES_PAGE most recent releases
+are read, so a listed version older than every stable one of them is not
+checked: its absence from them says nothing.
+
+A tool fails when its latest release (the newest neither draft nor prerelease)
+has a tag `tag_version` cannot read, since every later release would then be
+skipped unseen; when its releases cannot be read; when a platform lacks its
+asset; when an asset is still being uploaded; when a digest does not match; or
+when an archive lacks the executable. A tool that fails adds nothing, and the
+others are still bumped.
 
 GitHub is read with `gh api` when `gh` is on PATH (authenticated as `gh` is,
 for example by GH_TOKEN), else over HTTPS with GITHUB_TOKEN when it is set.
 
-The changes made are printed to stdout as a Markdown list, for a pull request
-body; progress goes to stderr.
+The run prints a Markdown report to stdout, for a pull request body: a list of
+the changes made, then a "Not bumped" section naming each tool that failed and
+why, then a "Warnings" section. Each failure and warning is also printed to
+stderr as a GitHub Actions `::error::` or `::warning::` line, with progress.
+The run exits non-zero when a tool failed, after writing the others' bumps.
 
 Usage:
   python3 tools/gen_tools_lock.py [--lock PATH]
@@ -60,6 +74,9 @@ LOCK = pathlib.Path(__file__).resolve().parent.parent / "crates/aspect-cli/src/b
 
 # The fewest versions a tool is seeded with.
 SEED_VERSIONS = 3
+
+# How many of a repository's most recent releases a run reads.
+RELEASES_PAGE = 100
 
 # Every version of every tool has a binary for each of these (os, cpu), in
 # multitool's names, listed in this order.
@@ -155,8 +172,8 @@ _VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
 
 
 class Error(Exception):
-    """A run that cannot go on: a missing asset, a bad digest, a table not in
-    this script's form."""
+    """A tool that cannot be bumped (a failed request, a missing asset, a bad
+    digest, an unreadable tag), or a table not in this script's form."""
 
 
 def tag_version(tool, tag):
@@ -185,6 +202,51 @@ def stable_releases(tool, releases):
         if version is not None:
             stable[version] = release
     return stable
+
+
+def check_latest(tool, releases):
+    """An `Error` when the latest of `releases` (GitHub API objects), the one
+    neither draft nor prerelease with the newest `created_at`, as GitHub picks
+    its latest release, has a tag `tag_version` cannot read. Such a tag means
+    the tool changed its tag pattern, and every release after it would be
+    skipped."""
+    published = [r for r in releases if not r.get("draft") and not r.get("prerelease")]
+    if not published:
+        return
+    latest = max(published, key=lambda r: r.get("created_at") or "")
+    tag = latest.get("tag_name") or ""
+    if tag_version(tool, tag) is None:
+        raise Error("the latest release of %s is tagged %r, which is not %s<N>(.<N>)*; update the tool's tag_prefix or tag_version" % (tool.repo, tag, tool.tag_prefix))
+
+
+def check_listed(name, tool, listed, releases):
+    """Check tool `name`'s `listed` versions (`{version: binaries}`) against
+    `releases`, its repository's most recent releases, without downloading.
+    An `Error` when an asset's listed digest is not the table's sha256: the
+    release was re-uploaded with new bytes. Returns a warning for each listed
+    version whose release is gone and each asset gone from its release. An
+    asset is matched by the last part of its URL, its name in the release, so
+    a repository renamed since still matches. A version older than every
+    stable release read is checked only when `releases` is the repository's
+    whole history (fewer than RELEASES_PAGE)."""
+    stable = stable_releases(tool, releases)
+    complete = len(releases) < RELEASES_PAGE
+    floor = min((version_key(v) for v in stable), default=None)
+    warnings = []
+    for version, binaries in listed.items():
+        release = stable.get(version)
+        if release is None:
+            if complete or (floor is not None and version_key(version) > floor):
+                warnings.append("%s %s: %s has no stable release tagged %s%s; the table keeps it" % (name, version, tool.repo, tool.tag_prefix, version))
+            continue
+        assets = {a.get("browser_download_url", "").rsplit("/", 1)[-1]: a for a in release.get("assets", [])}
+        for binary in binaries:
+            asset = assets.get(binary["url"].rsplit("/", 1)[-1])
+            if asset is None:
+                warnings.append("%s %s: %s is gone from its release; the table keeps it" % (name, version, binary["url"]))
+            elif asset.get("digest") and asset["digest"] != "sha256:" + binary["sha256"]:
+                raise Error("%s %s: GitHub lists %s for %s, the table sha256:%s; the release was re-uploaded with new bytes" % (name, version, asset["digest"], binary["url"], binary["sha256"]))
+    return warnings
 
 
 def versions_to_add(tool, listed, available):
@@ -269,6 +331,18 @@ def summary(old, new):
     return "\n".join(lines) + "\n" if lines else ""
 
 
+def report(changes, failed, warnings):
+    """The run's Markdown report: `changes` (a `summary`), then a "Not
+    bumped" section with a line per `{tool: reason}` in `failed`, then a
+    "Warnings" section with a line per warning. Empty when all three are."""
+    sections = [changes] if changes else []
+    if failed:
+        sections.append("### Not bumped\n\n" + "".join("- %s: %s\n" % (name, failed[name]) for name in sorted(failed)))
+    if warnings:
+        sections.append("### Warnings\n\n" + "".join("- %s\n" % w for w in warnings))
+    return "\n".join(sections)
+
+
 HEADER = '''"""Built-in tool versions for `tools.axl`: per tool, its default version (the
 newest it lists) and each version's rules_multitool `binaries` list.
 
@@ -325,42 +399,53 @@ def parse(text):
 
 def _archive_files(path, archive_type):
     """The names of the files in the archive at `path`, of `archive_type`
-    (`zip`, `tar.gz`, ...); any tar compression is read from the content."""
-    if archive_type == "zip":
-        with zipfile.ZipFile(path) as z:
-            return set(z.namelist())
-    with tarfile.open(path) as t:
-        return {m.name.removeprefix("./") for m in t.getmembers() if m.isfile()}
+    (`zip`, `tar.gz`, ...); any tar compression is read from the content. An
+    `Error` when it cannot be read as one."""
+    try:
+        if archive_type == "zip":
+            with zipfile.ZipFile(path) as z:
+                return set(z.namelist())
+        with tarfile.open(path) as t:
+            return {m.name.removeprefix("./") for m in t.getmembers() if m.isfile()}
+    except (tarfile.TarError, zipfile.BadZipFile, EOFError, OSError) as e:
+        raise Error("not a readable %s archive: %s" % (archive_type, e))
 
 
 class GitHub:
     """GitHub's API and release downloads, through `gh` when it is on PATH,
-    else urllib with GITHUB_TOKEN when it is set."""
+    else urllib with GITHUB_TOKEN when it is set. A failed request is an
+    `Error`."""
 
     def __init__(self):
         self.gh = shutil.which("gh")
         self.token = os.environ.get("GITHUB_TOKEN")
 
     def releases(self, repo):
-        """The repository's 100 most recent releases."""
-        path = "repos/%s/releases?per_page=100" % repo
-        if self.gh:
-            out = subprocess.run([self.gh, "api", path], check=True, stdout=subprocess.PIPE)
-            return json.loads(out.stdout)
-        req = urllib.request.Request("https://api.github.com/" + path, headers={"Accept": "application/vnd.github+json", "User-Agent": "aspect-cli-gen-tools-lock"})
-        if self.token:
-            req.add_header("Authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(req) as resp:
-            return json.load(resp)
+        """The repository's RELEASES_PAGE most recent releases."""
+        path = "repos/%s/releases?per_page=%d" % (repo, RELEASES_PAGE)
+        try:
+            if self.gh:
+                out = subprocess.run([self.gh, "api", path], check=True, stdout=subprocess.PIPE)
+                return json.loads(out.stdout)
+            req = urllib.request.Request("https://api.github.com/" + path, headers={"Accept": "application/vnd.github+json", "User-Agent": "aspect-cli-gen-tools-lock"})
+            if self.token:
+                req.add_header("Authorization", "Bearer " + self.token)
+            with urllib.request.urlopen(req) as resp:
+                return json.load(resp)
+        except (subprocess.CalledProcessError, OSError, ValueError) as e:
+            raise Error("reading %s's releases failed: %s" % (repo, e))
 
     def download(self, asset, out):
         """Write `asset`'s bytes to the open binary file `out`."""
-        if self.gh:
-            subprocess.run([self.gh, "api", "-H", "Accept: application/octet-stream", asset["url"]], check=True, stdout=out)
-            return
-        req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "aspect-cli-gen-tools-lock"})
-        with urllib.request.urlopen(req) as resp:
-            shutil.copyfileobj(resp, out)
+        try:
+            if self.gh:
+                subprocess.run([self.gh, "api", "-H", "Accept: application/octet-stream", asset["url"]], check=True, stdout=out)
+                return
+            req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "aspect-cli-gen-tools-lock"})
+            with urllib.request.urlopen(req) as resp:
+                shutil.copyfileobj(resp, out)
+        except (subprocess.CalledProcessError, OSError) as e:
+            raise Error("downloading %s failed: %s" % (asset["browser_download_url"], e))
 
     def hasher(self, asset, file, archive_type=None):
         """Download `asset` and return its sha256, checked against GitHub's
@@ -381,21 +466,37 @@ class GitHub:
             listed = asset.get("digest")
             if listed and listed != "sha256:" + digest:
                 raise Error("%s: downloaded sha256 %s, GitHub lists %s" % (url, digest, listed))
-            if file and file not in _archive_files(path, archive_type or ("zip" if asset["name"].endswith(".zip") else "tar")):
-                raise Error("%s has no %s" % (url, file))
+            if file:
+                try:
+                    files = _archive_files(path, archive_type or ("zip" if asset["name"].endswith(".zip") else "tar"))
+                except Error as e:
+                    raise Error("%s: %s" % (url, e))
+                if file not in files:
+                    raise Error("%s has no %s" % (url, file))
         return digest
 
 
 def update(table, github):
-    """`table` with every tool's versions to add (`versions_to_add`) added."""
+    """`(table, failed, warnings)`: `table` with every tool's versions to add
+    (`versions_to_add`) added, `{tool: reason}` for each tool that failed and
+    so added nothing, and the warnings from checking listed versions
+    (`check_listed`)."""
+    failed = {}
+    warnings = []
     for name, tool in sorted(TOOLS.items()):
         listed = table.get(name, {}).get("versions", {})
-        stable = stable_releases(tool, github.releases(tool.repo))
-        adding = versions_to_add(tool, listed, stable)
-        if adding:
-            entries = {v: binaries_for(name, tool, v, stable[v], github.hasher) for v in adding}
-            table = add_versions(table, name, entries)
-    return table
+        try:
+            releases = github.releases(tool.repo)
+            check_latest(tool, releases)
+            warnings.extend(check_listed(name, tool, listed, releases))
+            stable = stable_releases(tool, releases)
+            adding = versions_to_add(tool, listed, stable)
+            if adding:
+                entries = {v: binaries_for(name, tool, v, stable[v], github.hasher) for v in adding}
+                table = add_versions(table, name, entries)
+        except Error as e:
+            failed[name] = str(e)
+    return table, failed, warnings
 
 
 def main():
@@ -405,15 +506,23 @@ def main():
 
     try:
         old = parse(args.lock.read_text()) if args.lock.exists() else {}
-        new = update(old, GitHub())
     except Error as e:
         sys.exit("ERROR: %s: %s" % (args.lock, e))
+    new, failed, warnings = update(old, GitHub())
+    for w in warnings:
+        print("::warning::" + w, file=sys.stderr)
+    for name in sorted(failed):
+        print("::error::%s not bumped: %s" % (name, failed[name]), file=sys.stderr)
     changes = summary(old, new)
-    if not changes:
+    if changes:
+        tmp = args.lock.with_name(args.lock.name + ".tmp")
+        tmp.write_text(render(new))
+        tmp.replace(args.lock)
+    elif not failed:
         print("no new releases", file=sys.stderr)
-        return
-    args.lock.write_text(render(new))
-    sys.stdout.write(changes)
+    sys.stdout.write(report(changes, failed, warnings))
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

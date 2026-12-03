@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Offline tests for gen_tools_lock.py: tag normalization, stable release
-filtering, which versions a run adds, asset selection, the append-only merge,
-the default, rendering and parsing, the summary, and the hasher's checks of a
-downloaded asset. No network: releases are fixtures, and downloads are a stub
-or serve fixed bytes.
+filtering, the latest release's tag check, the listed versions' check against
+their releases, which versions a run adds, asset selection, the append-only
+merge, the default, rendering and parsing, the summary and report, the
+hasher's checks of a downloaded asset, a failed GitHub request, and a run in
+which one tool fails while the others are bumped. No network: releases are
+fixtures, and downloads are a stub or serve fixed bytes.
 
 Run: python3 tools/gen_tools_lock_test.py
 """
 
+import contextlib
 import hashlib
 import io
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -24,13 +28,21 @@ V = g.Tool(repo="o/v", tag_prefix="v", assets=g.TOOLS["shfmt"].assets)
 BARE = g.Tool(repo="o/bare", tag_prefix="", assets=g.TOOLS["ruff"].assets)
 
 
-def release(tag, names, draft=False, prerelease=False):
-    return {
+def release(tag, names, draft=False, prerelease=False, created_at=None, digests=None):
+    """A GitHub release object; `digests` maps an asset name to its listed
+    digest."""
+    rel = {
         "tag_name": tag,
         "draft": draft,
         "prerelease": prerelease,
         "assets": [{"name": n, "browser_download_url": "https://github.com/o/r/releases/download/%s/%s" % (tag, n)} for n in names],
     }
+    for asset in rel["assets"]:
+        if digests and asset["name"] in digests:
+            asset["digest"] = digests[asset["name"]]
+    if created_at:
+        rel["created_at"] = created_at
+    return rel
 
 
 def fake_hasher(asset, file, archive_type=None):
@@ -67,6 +79,67 @@ class StableReleasesTest(unittest.TestCase):
             release("v1.6.0", []),
         ]
         self.assertEqual(sorted(g.stable_releases(V, releases)), ["1.6.0", "1.7.0"])
+
+
+class CheckLatestTest(unittest.TestCase):
+    def test_an_unreadable_latest_tag_names_the_tag_and_the_pattern(self):
+        releases = [release("release-1.3", [], created_at="2026-03-01T00:00:00Z"), release("v1.2.0", [], created_at="2026-02-01T00:00:00Z")]
+        with self.assertRaisesRegex(g.Error, r"latest release of o/v is tagged 'release-1\.3', which is not v<N>\(\.<N>\)\*"):
+            g.check_latest(V, releases)
+
+    def test_latest_is_the_newest_created_not_the_first_listed(self):
+        releases = [release("v1.2.0", [], created_at="2026-02-01T00:00:00Z"), release("nightly", [], created_at="2026-03-01T00:00:00Z")]
+        with self.assertRaisesRegex(g.Error, "'nightly'"):
+            g.check_latest(V, releases)
+
+    def test_drafts_prereleases_and_older_tags_are_not_the_latest(self):
+        releases = [
+            release("v2.0.0-rc1", [], prerelease=True, created_at="2026-04-01T00:00:00Z"),
+            release("next", [], draft=True, created_at="2026-04-02T00:00:00Z"),
+            release("v1.2.0", [], created_at="2026-03-01T00:00:00Z"),
+            release("nightly", [], created_at="2020-01-01T00:00:00Z"),
+        ]
+        g.check_latest(V, releases)
+        g.check_latest(V, [])
+
+
+class CheckListedTest(unittest.TestCase):
+    SHA = "a" * 64
+
+    def listed(self, *versions):
+        return {v: [dict(binary(self.SHA), url="https://github.com/o/r/releases/download/v%s/t" % v)] for v in versions}
+
+    def releases(self, *versions, digest=None, count=None):
+        rels = [release("v" + v, ["t"], digests={"t": digest} if digest else None) for v in versions]
+        filler = [release("v0.0.%d" % i, [], prerelease=True) for i in range((count or 0) - len(rels))]
+        return rels + filler
+
+    def test_matching_and_unlisted_digests_pass(self):
+        self.assertEqual(g.check_listed("t", V, self.listed("1.0.0"), self.releases("1.0.0", digest="sha256:" + self.SHA)), [])
+        self.assertEqual(g.check_listed("t", V, self.listed("1.0.0"), self.releases("1.0.0")), [])
+
+    def test_a_changed_digest_fails(self):
+        with self.assertRaisesRegex(g.Error, r"t 1\.0\.0: GitHub lists sha256:b{64} for .*/v1\.0\.0/t, the table sha256:a{64}"):
+            g.check_listed("t", V, self.listed("1.0.0"), self.releases("1.0.0", digest="sha256:" + "b" * 64))
+
+    def test_an_asset_is_matched_by_name_across_a_repository_rename(self):
+        listed = {"1.0.0": [dict(binary(self.SHA), url="https://github.com/old/r/releases/download/v1.0.0/t")]}
+        with self.assertRaisesRegex(g.Error, "the release was re-uploaded"):
+            g.check_listed("t", V, listed, self.releases("1.0.0", digest="sha256:" + "b" * 64))
+
+    def test_a_deleted_release_warns(self):
+        got = g.check_listed("t", V, self.listed("1.0.0", "1.1.0"), self.releases("1.1.0"))
+        self.assertEqual(got, ["t 1.0.0: o/v has no stable release tagged v1.0.0; the table keeps it"])
+
+    def test_a_deleted_asset_warns(self):
+        rels = [release("v1.0.0", ["other"])]
+        self.assertEqual(g.check_listed("t", V, self.listed("1.0.0"), rels), ["t 1.0.0: https://github.com/o/r/releases/download/v1.0.0/t is gone from its release; the table keeps it"])
+
+    def test_a_version_older_than_a_full_page_is_not_deleted(self):
+        rels = self.releases("1.1.0", "1.2.0", count=g.RELEASES_PAGE)
+        self.assertEqual(g.check_listed("t", V, self.listed("1.0.0", "1.1.0"), rels), [])
+        got = g.check_listed("t", V, self.listed("1.1.0", "1.1.5"), rels)
+        self.assertEqual(got, ["t 1.1.5: o/v has no stable release tagged v1.1.5; the table keeps it"], "missing inside the page")
 
 
 class VersionsToAddTest(unittest.TestCase):
@@ -197,6 +270,16 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(g.summary(table, table), "")
 
 
+class ReportTest(unittest.TestCase):
+    def test_changes_then_not_bumped_then_warnings(self):
+        got = g.report("- a: 1 -> 2 (added 2)\n", {"c": "bad tag", "b": "no asset"}, ["a 0.9: gone"])
+        self.assertEqual(got, "- a: 1 -> 2 (added 2)\n\n### Not bumped\n\n- b: no asset\n- c: bad tag\n\n### Warnings\n\n- a 0.9: gone\n")
+
+    def test_sections_are_left_out_when_empty(self):
+        self.assertEqual(g.report("", {"b": "x"}, []), "### Not bumped\n\n- b: x\n")
+        self.assertEqual(g.report("", {}, []), "")
+
+
 class FakeGitHub:
     def __init__(self, releases):
         self._releases = releases
@@ -251,11 +334,29 @@ class HasherTest(unittest.TestCase):
         with self.assertRaisesRegex(g.Error, "GitHub lists sha256:" + "0" * 64):
             github.hasher(self.asset("t", digest="sha256:" + "0" * 64), None)
 
+    def test_an_unreadable_archive_is_an_error(self):
+        github = ServedGitHub(b"not an archive")
+        with self.assertRaisesRegex(g.Error, "t.tar.gz: not a readable tar archive"):
+            github.hasher(self.asset("t.tar.gz"), "t")
+
+    def test_a_failed_request_is_an_error(self):
+        github = g.GitHub()
+        github.gh = shutil.which("false")
+        with self.assertRaisesRegex(g.Error, "reading o/t's releases failed"):
+            github.releases("o/t")
+
     def test_an_asset_still_uploading_is_refused_before_it_is_downloaded(self):
         github = ServedGitHub(b"partial")
         with self.assertRaisesRegex(g.Error, "t is still uploading"):
             github.hasher(self.asset("t", state="open"), None)
         self.assertEqual(github.downloaded, [])
+
+
+SHFMT_PLATFORMS = ["linux_arm64", "linux_amd64", "darwin_arm64", "darwin_amd64", "windows_amd64.exe"]
+
+
+def shfmt(tag, platforms=SHFMT_PLATFORMS, **kwargs):
+    return release(tag, ["shfmt_%s_%s" % (tag, p) for p in platforms], **kwargs)
 
 
 class UpdateTest(unittest.TestCase):
@@ -266,31 +367,122 @@ class UpdateTest(unittest.TestCase):
     def tearDown(self):
         g.TOOLS = self.saved
 
-    def shfmt(self, tag):
-        return release(tag, ["shfmt_%s_%s" % (tag, p) for p in ["linux_arm64", "linux_amd64", "darwin_arm64", "darwin_amd64", "windows_amd64.exe"]])
+    def update(self, table, github):
+        new, failed, warnings = g.update(table, github)
+        self.assertEqual((failed, warnings), ({}, []))
+        return new
 
     def test_a_run_with_nothing_new_leaves_the_file_byte_identical(self):
-        github = FakeGitHub({"o/v": [self.shfmt("v1.2.0"), self.shfmt("v1.1.0"), self.shfmt("v1.0.0")]})
-        seeded = g.update({}, github)
+        github = FakeGitHub({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0")]})
+        seeded = self.update({}, github)
         self.assertEqual(list(seeded["shfmt"]["versions"]), ["1.0.0", "1.1.0", "1.2.0"])
         text = g.render(seeded)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "tools_lock.axl"
             path.write_text(text)
             github.hashed.clear()
-            again = g.update(g.parse(path.read_text()), github)
+            again = self.update(g.parse(path.read_text()), github)
         self.assertEqual(g.render(again), text)
         self.assertEqual(github.hashed, [], "a listed version is not downloaded again")
 
     def test_a_new_release_is_appended(self):
-        old = g.update({}, FakeGitHub({"o/v": [self.shfmt("v1.1.0"), self.shfmt("v1.0.0"), self.shfmt("v0.9.0")]}))
-        github = FakeGitHub({"o/v": [self.shfmt("v1.2.0"), self.shfmt("v1.1.0"), self.shfmt("v1.0.0")]})
-        new = g.update(old, github)
+        old = self.update({}, FakeGitHub({"o/v": [shfmt("v1.1.0"), shfmt("v1.0.0"), shfmt("v0.9.0")]}))
+        github = FakeGitHub({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0")]})
+        new, failed, warnings = g.update(old, github)
         self.assertEqual(list(new["shfmt"]["versions"]), ["0.9.0", "1.0.0", "1.1.0", "1.2.0"])
         self.assertEqual(new["shfmt"]["default"], "1.2.0")
         for version, binaries in old["shfmt"]["versions"].items():
             self.assertEqual(new["shfmt"]["versions"][version], binaries, version)
         self.assertEqual(len(github.hashed), 5, "only the new release is downloaded")
+        self.assertEqual(failed, {})
+        self.assertEqual(warnings, ["shfmt 0.9.0: o/v has no stable release tagged v0.9.0; the table keeps it"])
+
+    def test_an_unreadable_latest_tag_fails_the_tool(self):
+        old = self.update({}, FakeGitHub({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0")]}))
+        github = FakeGitHub({"o/v": [shfmt("release-1.3", created_at="2026-03-01T00:00:00Z"), shfmt("v1.2.0", created_at="2026-02-01T00:00:00Z")]})
+        new, failed, _ = g.update(old, github)
+        self.assertIs(new, old)
+        self.assertRegex(failed["shfmt"], "tagged 'release-1.3'")
+
+    def test_a_failed_bump_keeps_the_tool_s_warnings(self):
+        old = self.update({}, FakeGitHub({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0")]}))
+        github = FakeGitHub({"o/v": [shfmt("v1.3.0", SHFMT_PLATFORMS[1:]), shfmt("v1.2.0"), shfmt("v1.1.0")]})
+        _, failed, warnings = g.update(old, github)
+        self.assertRegex(failed["shfmt"], "no linux/arm64 asset")
+        self.assertEqual(warnings, ["shfmt 1.0.0: o/v has no stable release tagged v1.0.0; the table keeps it"])
+
+    def test_a_reuploaded_listed_asset_fails_the_tool_and_adds_nothing(self):
+        old = self.update({}, FakeGitHub({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0")]}))
+        name = "shfmt_v1.1.0_linux_amd64"
+        github = FakeGitHub({"o/v": [shfmt("v1.3.0"), shfmt("v1.2.0"), shfmt("v1.1.0", digests={name: "sha256:" + "f" * 64}), shfmt("v1.0.0")]})
+        new, failed, _ = g.update(old, github)
+        self.assertIs(new, old)
+        self.assertRegex(failed["shfmt"], "shfmt 1.1.0: GitHub lists sha256:f{64} for .*/%s" % name)
+        self.assertEqual(github.hashed, [], "nothing is downloaded for a tool that fails its check")
+
+
+class RunTest(unittest.TestCase):
+    """`main` with one tool that fails and one that is bumped."""
+
+    BROKEN = g.Tool(repo="o/broken", tag_prefix="v", assets=g.TOOLS["shfmt"].assets)
+
+    def setUp(self):
+        self.saved = (g.TOOLS, g.GitHub)
+        g.TOOLS = {"shfmt": V, "broken": self.BROKEN}
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lock = pathlib.Path(self.tmp.name) / "tools_lock.axl"
+
+    def tearDown(self):
+        g.TOOLS, g.GitHub = self.saved
+        self.tmp.cleanup()
+
+    def run_main(self, releases):
+        g.GitHub = lambda: FakeGitHub(releases)
+        out, err = io.StringIO(), io.StringIO()
+        argv = sys.argv
+        sys.argv = ["gen_tools_lock.py", "--lock", str(self.lock)]
+        code = None
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                g.main()
+        except SystemExit as e:
+            code = e.code
+        finally:
+            sys.argv = argv
+        return code, out.getvalue(), err.getvalue()
+
+    def seed(self):
+        table, failed, _ = g.update({}, FakeGitHub({"o/v": [shfmt("v1.1.0"), shfmt("v1.0.0"), shfmt("v0.9.0")], "o/broken": [shfmt("v1.0.0")]}))
+        self.assertEqual(failed, {})
+        self.lock.write_text(g.render(table))
+        return table
+
+    def test_one_failing_tool_does_not_block_the_others(self):
+        old = self.seed()
+        code, out, err = self.run_main({"o/v": [shfmt("v1.2.0"), shfmt("v1.1.0"), shfmt("v1.0.0"), shfmt("v0.9.0")], "o/broken": [shfmt("v1.1.0", SHFMT_PLATFORMS[1:]), shfmt("v1.0.0")]})
+        self.assertEqual(code, 1)
+        new = g.parse(self.lock.read_text())
+        self.assertEqual(list(new["shfmt"]["versions"]), ["0.9.0", "1.0.0", "1.1.0", "1.2.0"])
+        self.assertEqual(new["broken"], old["broken"])
+        self.assertEqual(out, "- shfmt: 1.1.0 -> 1.2.0 (added 1.2.0)\n\n### Not bumped\n\n- broken: broken 1.1.0 has no linux/arm64 asset shfmt_v1.1.0_linux_arm64 in o/broken v1.1.0\n")
+        self.assertIn("::error::broken not bumped: broken 1.1.0 has no linux/arm64 asset", err)
+
+    def test_a_failure_with_nothing_bumped_leaves_the_file_untouched(self):
+        self.seed()
+        text = self.lock.read_text()
+        code, out, _ = self.run_main({"o/v": [shfmt("v1.1.0"), shfmt("v1.0.0"), shfmt("v0.9.0")], "o/broken": [shfmt("nightly"), shfmt("v1.0.0")]})
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lock.read_text(), text)
+        self.assertTrue(out.startswith("### Not bumped\n\n- broken: the latest release of o/broken is tagged 'nightly'"), out)
+
+    def test_a_deleted_release_warns_and_passes(self):
+        self.seed()
+        text = self.lock.read_text()
+        code, out, err = self.run_main({"o/v": [shfmt("v1.1.0"), shfmt("v1.0.0")], "o/broken": [shfmt("v1.0.0")]})
+        self.assertIsNone(code)
+        self.assertEqual(self.lock.read_text(), text)
+        self.assertEqual(out, "### Warnings\n\n- shfmt 0.9.0: o/v has no stable release tagged v0.9.0; the table keeps it\n")
+        self.assertIn("::warning::shfmt 0.9.0", err)
 
 
 if __name__ == "__main__":
