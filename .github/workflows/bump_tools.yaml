@@ -1,0 +1,67 @@
+# Adds new stable releases of the tools `@aspect//tools.axl` pins to its
+# version table (tools/gen_tools_lock.py) and opens one pull request with them,
+# or updates the open one on its fixed branch.
+#
+# The PR_CREATE_TOKEN secret, a bot account's token with write access to this
+# repository's contents and pull requests, pushes the branch and opens the
+# pull request: one opened with GITHUB_TOKEN would start no CI. The job's own
+# token only reads releases.
+name: Bump pinned tools
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check PR_CREATE_TOKEN
+        env:
+          GH_TOKEN: ${{ secrets.PR_CREATE_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::The PR_CREATE_TOKEN secret is empty. Set it to a token with write access to $GITHUB_REPOSITORY's contents and pull requests."
+            exit 1
+          fi
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push')" != "true" ]]; then
+            echo "::error::PR_CREATE_TOKEN needs write access to $GITHUB_REPOSITORY."
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+      - name: Add new releases to the version table
+        id: generate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCK: crates/aspect-cli/src/builtins/aspect/private/lib/tools_lock.axl
+        run: |
+          changes="$RUNNER_TEMP/bump_tools_changes.md"
+          body="$RUNNER_TEMP/bump_tools_body.md"
+          python3 tools/gen_tools_lock.py --lock "$LOCK" >"$changes"
+          if git diff --quiet -- "$LOCK"; then
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "New stable releases of the tools \`@aspect//tools.axl\` pins, added by \`tools/gen_tools_lock.py\`:"
+            echo
+            cat "$changes"
+          } >"$body"
+          echo "changed=true" >>"$GITHUB_OUTPUT"
+          echo "body=$body" >>"$GITHUB_OUTPUT"
+      - name: Open or update the pull request
+        if: steps.generate.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          token: ${{ secrets.PR_CREATE_TOKEN }}
+          branch: chore/bump-tools
+          title: "chore(tools): bump pinned tool versions"
+          commit-message: "chore(tools): bump pinned tool versions"
+          body-path: ${{ steps.generate.outputs.body }}
+          add-paths: crates/aspect-cli/src/builtins/aspect/private/lib/tools_lock.axl
+          delete-branch: true
