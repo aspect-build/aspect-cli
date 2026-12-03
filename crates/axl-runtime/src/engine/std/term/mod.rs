@@ -286,13 +286,14 @@ fn take() -> anyhow::Result<u64> {
         });
     }
     install_panic_hook();
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
     remember_for_crash(
+        generation,
         tty.as_raw_fd(),
         &saved_termios,
         stdout.saved.as_raw_fd(),
         stderr.saved.as_raw_fd(),
     );
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
     axl_types::stream::set_terminal_input(suspend, resume);
     stop_with_the_screen();
     *held = Some(Held {
@@ -382,7 +383,7 @@ pub(crate) fn suspend() -> bool {
         let _ = h.tty.write_all(wheel_restore());
         let _ = h.tty.flush();
         let _ = termios::tcsetattr(&h.tty, SetArg::TCSANOW, &h.saved_termios);
-        forget_for_crash();
+        forget_for_crash(h.generation);
         mark_captured(None);
         // What the capture read before now stays in its feed, for the screen.
         finishing = (h.stdout.take(), h.stderr.take());
@@ -554,6 +555,7 @@ pub(crate) fn resume() {
     }
     if let (Some(out), Some(err)) = (&h.stdout, &h.stderr) {
         remember_for_crash(
+            h.generation,
             h.tty.as_raw_fd(),
             &h.saved_termios,
             out.saved.as_raw_fd(),
@@ -617,7 +619,7 @@ fn release(
     WHEEL.store(WHEEL_UNTOUCHED, Ordering::SeqCst);
     // Keys typed but never read go too: the shell would run them.
     let _ = termios::tcsetattr(&held.tty, SetArg::TCSAFLUSH, &held.saved_termios);
-    forget_for_crash();
+    forget_for_crash(held.generation);
     mark_captured(None);
     let all_held = moving.holds(2);
     if let Some((max_lines, older)) = dump

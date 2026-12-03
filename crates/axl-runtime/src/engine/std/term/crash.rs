@@ -6,7 +6,10 @@
 //! read by a crash handler on whichever thread faults, so it is never
 //! changed in place: each take builds a new one and publishes it whole
 //! ([`SignalSafeSlot`]). A handler sees one complete state or none, without
-//! a lock, and one still reading an old state finds it intact.
+//! a lock, and one still reading an old state finds it intact. Each state
+//! belongs to the screen that published it, by generation, and only that
+//! screen's release or suspend withdraws it ([`CRASH_WRITER`]): a screen
+//! released after another was taken leaves the newer one's state in place.
 
 use std::marker::PhantomData;
 use std::os::fd::RawFd;
@@ -18,12 +21,12 @@ use nix::sys::termios::Termios;
 
 use super::capture::Order;
 use super::replies::wheel_restore;
-use super::{HELD, LEAVE, lock_until, release};
+use super::{HELD, LEAVE, LOCK_WAIT, lock_until, release};
 
 /// What a crash handler needs to give the terminal back, without allocating
 /// or locking: published while a screen is held. Its three descriptors are
 /// the process's own copies, kept at the same numbers across takes and
-/// never closed ([`KEPT`]), so a handler still reading an older state
+/// never closed ([`CRASH_WRITER`]), so a handler still reading an older state
 /// writes to open descriptors.
 pub(super) struct CrashState {
     tty: RawFd,
@@ -62,13 +65,16 @@ fn crash_note() -> ([u8; CRASH_NOTE], usize) {
 /// the pointer are both `SeqCst`, so a writer that sees no reader after
 /// its swap knows every later reader loads the new pointer. Release and
 /// acquire alone would let that reader's load see the old one.
-pub(super) struct SignalSafeSlot<T> {
+///
+/// `T` is `Send + Sync` because a value made on one thread is read on
+/// others and dropped by whichever thread replaces it.
+pub(super) struct SignalSafeSlot<T: Send + Sync> {
     value: AtomicPtr<T>,
     readers: AtomicUsize,
     owns: PhantomData<Box<T>>,
 }
 
-impl<T> SignalSafeSlot<T> {
+impl<T: Send + Sync> SignalSafeSlot<T> {
     pub(super) const fn new() -> Self {
         Self {
             value: AtomicPtr::new(std::ptr::null_mut()),
@@ -83,8 +89,9 @@ impl<T> SignalSafeSlot<T> {
         let new = value.map_or(std::ptr::null_mut(), Box::into_raw);
         let old = self.value.swap(new, Ordering::SeqCst);
         if !old.is_null() && self.readers.load(Ordering::SeqCst) == 0 {
-            // SAFETY: from `Box::into_raw` above, swapped out once, here, and
-            // loaded by no reader: one that comes now loads `new`.
+            // SAFETY: from `Box::into_raw` in some `replace`, swapped out
+            // once, here, and held by no reader: one that comes now loads
+            // `new` or a later value.
             drop(unsafe { Box::from_raw(old) });
         }
     }
@@ -92,27 +99,49 @@ impl<T> SignalSafeSlot<T> {
     /// `f` on the value published now, if any. Async-signal-safe as long as
     /// `f` is.
     pub(super) fn with<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        /// Counts its reader out on leaving, `f` unwinding too.
+        struct Reading<'a>(&'a AtomicUsize);
+        impl Drop for Reading<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         self.readers.fetch_add(1, Ordering::SeqCst);
+        let _reading = Reading(&self.readers);
         // SAFETY: a published value is never written, and not freed while
         // `readers` counts this reader.
-        let r = unsafe { self.value.load(Ordering::SeqCst).as_ref() }.map(f);
-        self.readers.fetch_sub(1, Ordering::SeqCst);
-        r
+        unsafe { self.value.load(Ordering::SeqCst).as_ref() }.map(f)
     }
 }
 
 static CRASH: SignalSafeSlot<CrashState> = SignalSafeSlot::new();
 
-/// The crash state's three descriptors (tty, stdout, stderr), set by the
-/// first take and renewed by each later one at the same numbers, so the
-/// process keeps three copies however often a screen is taken.
-static KEPT: Mutex<Option<[RawFd; 3]>> = Mutex::new(None);
+/// The writers' side of [`CRASH`], which changes only under this lock.
+struct CrashWriter {
+    /// The crash state's three descriptors (tty, stdout, stderr), set by
+    /// the first take and renewed by each later one at the same numbers, so
+    /// the process keeps three copies however often a screen is taken.
+    fds: Option<[RawFd; 3]>,
+    /// The generation of the screen whose state is published, if any.
+    generation: Option<u64>,
+}
+
+static CRASH_WRITER: Mutex<CrashWriter> = Mutex::new(CrashWriter {
+    fds: None,
+    generation: None,
+});
 
 /// Set aside what [`restore_terminal_after_crash`] needs while a screen is
 /// held: copies of the terminal and of the process's real stdout and
 /// stderr, the terminal's modes from before the take, and the crash note,
-/// published whole.
-pub(super) fn remember_for_crash(tty: RawFd, termios: &Termios, stdout: RawFd, stderr: RawFd) {
+/// published whole for the screen of `generation`.
+pub(super) fn remember_for_crash(
+    generation: u64,
+    tty: RawFd,
+    termios: &Termios,
+    stdout: RawFd,
+    stderr: RawFd,
+) {
     // SAFETY: plain descriptor duplicates; -1 on failure, which the
     // handler's calls then fail on harmlessly. `dup2` onto a kept number
     // clears close-on-exec, so it is set again.
@@ -124,12 +153,13 @@ pub(super) fn remember_for_crash(tty: RawFd, termios: &Termios, stdout: RawFd, s
         libc::fcntl(at, libc::F_SETFD, libc::FD_CLOEXEC);
         at
     };
-    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let fds = match *kept {
+    let mut writer = CRASH_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+    let fds = match writer.fds {
         None => [keep(tty), keep(stdout), keep(stderr)],
         Some([t, o, e]) => [renew(t, tty), renew(o, stdout), renew(e, stderr)],
     };
-    *kept = Some(fds);
+    writer.fds = Some(fds);
+    writer.generation = Some(generation);
     let (note, note_len) = crash_note();
     CRASH.replace(Some(Box::new(CrashState {
         tty: fds[0],
@@ -141,9 +171,20 @@ pub(super) fn remember_for_crash(tty: RawFd, termios: &Termios, stdout: RawFd, s
     })));
 }
 
-/// Withdraw the crash state: the screen's terminal is given back.
-pub(super) fn forget_for_crash() {
-    CRASH.replace(None);
+/// Withdraw the crash state if the screen of `generation` published it: that
+/// screen gives the terminal back. One taken since keeps its own.
+///
+/// The lock is waited on for [`LOCK_WAIT`] at most: the panic hook's release
+/// comes here, and the panicking thread may hold it. A state not withdrawn
+/// then stays, and a later crash restores a terminal already restored.
+pub(super) fn forget_for_crash(generation: u64) {
+    let Some(mut writer) = lock_until(&CRASH_WRITER, Instant::now() + LOCK_WAIT) else {
+        return;
+    };
+    if writer.generation == Some(generation) {
+        writer.generation = None;
+        CRASH.replace(None);
+    }
 }
 
 /// For a crash handler: give back the terminal a held screen has, so the
@@ -192,16 +233,28 @@ pub(super) fn install_panic_hook() {
 mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::thread::JoinHandleExt;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
 
     use super::super::fd::tests::private_pty;
     use super::*;
+
+    /// The tests that publish to [`CRASH`], one at a time.
+    static CRASH_TESTS: Mutex<()> = Mutex::new(());
+
+    /// The published crash state's descriptors and local modes.
+    fn published() -> Option<(RawFd, RawFd, RawFd, libc::tcflag_t)> {
+        CRASH.with(|s| (s.tty, s.stdout, s.stderr, s.termios.c_lflag))
+    }
 
     /// Taking the screen again and again keeps the same three descriptors
     /// for a crash, rather than three more each time, and the modes of the
     /// latest take.
     #[test]
     fn the_crash_descriptors_are_kept_across_takes() {
+        let _one = CRASH_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         let pty = private_pty();
         let tty = pty.slave.as_raw_fd();
         let termios = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
@@ -209,23 +262,39 @@ mod tests {
         later
             .local_flags
             .toggle(nix::sys::termios::LocalFlags::ECHO);
-        let kept = || {
-            CRASH
-                .with(|s| (s.tty, s.stdout, s.stderr, s.termios.c_lflag))
-                .unwrap()
-        };
-        remember_for_crash(tty, &termios, 1, 2);
-        let (t, o, e, _) = kept();
-        for _ in 0..20 {
-            remember_for_crash(tty, &later, 1, 2);
+        remember_for_crash(1, tty, &termios, 1, 2);
+        let (t, o, e, _) = published().unwrap();
+        for generation in 2..=21 {
+            remember_for_crash(generation, tty, &later, 1, 2);
         }
         let later_lflag = libc::termios::from(later).c_lflag;
-        assert_eq!(kept(), (t, o, e, later_lflag));
+        assert_eq!(published(), Some((t, o, e, later_lflag)));
         for fd in [t, o, e] {
             assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0);
         }
-        forget_for_crash();
-        assert!(CRASH.with(|_| ()).is_none());
+        forget_for_crash(21);
+        assert_eq!(published(), None);
+    }
+
+    /// A screen released after another was taken leaves the new screen's
+    /// crash state published, and the new screen's release withdraws it.
+    #[test]
+    fn a_release_withdraws_only_its_own_crash_state() {
+        let _one = CRASH_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let pty = private_pty();
+        let tty = pty.slave.as_raw_fd();
+        let first = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
+        let mut second = first.clone();
+        second
+            .local_flags
+            .toggle(nix::sys::termios::LocalFlags::ECHO);
+        let second_lflag = libc::termios::from(second.clone()).c_lflag;
+        remember_for_crash(101, tty, &first, 1, 2);
+        remember_for_crash(102, tty, &second, 1, 2);
+        forget_for_crash(101);
+        assert_eq!(published().map(|p| p.3), Some(second_lflag));
+        forget_for_crash(102);
+        assert_eq!(published(), None);
     }
 
     /// What the stress test publishes: one generation in every word, so a
@@ -239,27 +308,64 @@ mod tests {
     }
 
     static SLOT: SignalSafeSlot<Probe> = SignalSafeSlot::new();
+    /// How many threads besides the writer are running: it starts once both are.
+    static READY: AtomicUsize = AtomicUsize::new(0);
     static SEEN: AtomicUsize = AtomicUsize::new(0);
-    static TORN: AtomicUsize = AtomicUsize::new(0);
+    static SEEN_TORN: AtomicUsize = AtomicUsize::new(0);
     static READ: AtomicUsize = AtomicUsize::new(0);
+    static READ_TORN: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn on_probe_signal(_: libc::c_int) {
         if let Some(found) = SLOT.with(whole) {
             SEEN.fetch_add(1, Ordering::SeqCst);
             if found.is_none() {
-                TORN.fetch_add(1, Ordering::SeqCst);
+                SEEN_TORN.fetch_add(1, Ordering::SeqCst);
             }
+        }
+    }
+
+    /// The stress test's threads and its SIGUSR1 handler, stopped, joined
+    /// and put back however the test ends, a failed assertion too.
+    struct Stress {
+        stop: Arc<AtomicBool>,
+        threads: Vec<JoinHandle<()>>,
+        previous: libc::sigaction,
+    }
+
+    impl Stress {
+        /// Stop the threads and join them: whether none panicked.
+        fn finish(&mut self) -> bool {
+            self.stop.store(true, Ordering::SeqCst);
+            let mut ok = true;
+            for t in self.threads.drain(..) {
+                ok &= t.join().is_ok();
+            }
+            ok
+        }
+    }
+
+    impl Drop for Stress {
+        fn drop(&mut self) {
+            self.finish();
+            // SAFETY: the action saved when the handler was installed, put
+            // back once the writer, the only thread signalled, has ended.
+            unsafe { libc::sigaction(libc::SIGUSR1, &self.previous, std::ptr::null_mut()) };
         }
     }
 
     /// A signal handler run on the writing thread, mid-replace, and a reader
     /// on another thread both only ever see one whole value, while the
-    /// writer publishes, clears and frees values as fast as it can.
+    /// writer publishes, clears and frees values as fast as it can. The
+    /// writer starts once both are running and goes on until each has seen
+    /// values, within a deadline, however the threads are scheduled.
     #[test]
     fn readers_and_a_signal_mid_replace_see_one_whole_value() {
         const GENERATIONS: u64 = 20000;
+        const VIEWS: usize = 100;
+        const DEADLINE: Duration = Duration::from_secs(20);
         // SAFETY: a handler that only touches atomics and the slot, for a
-        // signal nothing else in this process uses; the old one is put back.
+        // signal nothing else in this process uses; `Stress` puts the old
+        // one back.
         let previous = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = on_probe_signal as *const () as usize;
@@ -269,67 +375,70 @@ mod tests {
             assert_eq!(libc::sigaction(libc::SIGUSR1, &action, &mut previous), 0);
             previous
         };
-        let written = std::sync::Arc::new(AtomicBool::new(false));
-        let signalled = std::sync::Arc::new(AtomicBool::new(false));
-        let writer = std::thread::spawn({
-            let (written, signalled) = (written.clone(), signalled.clone());
-            move || {
-                // On past the minimum until both readers have seen values,
-                // however the threads are scheduled, within a bound.
-                let mut g = 0;
-                while g < GENERATIONS
-                    || (g < 10 * GENERATIONS
-                        && (SEEN.load(Ordering::SeqCst) < 100 || READ.load(Ordering::SeqCst) < 100))
-                {
-                    g += 1;
-                    SLOT.replace(Some(Box::new(Probe([g; 64]))));
-                    if g % 7 == 0 {
-                        SLOT.replace(None);
-                    }
+        let mut stress = Stress {
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: vec![],
+            previous,
+        };
+        let stop = stress.stop.clone();
+        let writer = std::thread::spawn(move || {
+            while READY.load(Ordering::SeqCst) < 2 && !stop.load(Ordering::SeqCst) {
+                std::hint::spin_loop();
+            }
+            let deadline = Instant::now() + DEADLINE;
+            let mut g = 0;
+            while !stop.load(Ordering::SeqCst) {
+                g += 1;
+                SLOT.replace(Some(Box::new(Probe([g; 64]))));
+                if g % 7 == 0 {
+                    SLOT.replace(None);
                 }
-                written.store(true, Ordering::SeqCst);
-                // Alive until the last signal is sent: one sent to a thread
-                // that has ended is undefined.
-                while !signalled.load(Ordering::SeqCst) {
-                    std::hint::spin_loop();
+                let viewed =
+                    SEEN.load(Ordering::SeqCst) >= VIEWS && READ.load(Ordering::SeqCst) >= VIEWS;
+                if (g >= GENERATIONS && viewed) || (g % 1024 == 0 && Instant::now() > deadline) {
+                    break;
                 }
             }
+            stop.store(true, Ordering::SeqCst);
         });
-        let reader = std::thread::spawn({
-            let written = written.clone();
-            move || {
-                let mut torn = 0usize;
-                while !written.load(Ordering::SeqCst) {
-                    if let Some(found) = SLOT.with(whole) {
-                        READ.fetch_add(1, Ordering::SeqCst);
-                        torn += usize::from(found.is_none());
+        let target = writer.as_pthread_t();
+        stress.threads.push(writer);
+        let stop = stress.stop.clone();
+        stress.threads.push(std::thread::spawn(move || {
+            READY.fetch_add(1, Ordering::SeqCst);
+            while !stop.load(Ordering::SeqCst) {
+                if let Some(found) = SLOT.with(whole) {
+                    READ.fetch_add(1, Ordering::SeqCst);
+                    if found.is_none() {
+                        READ_TORN.fetch_add(1, Ordering::SeqCst);
                     }
                 }
-                torn
+                // Out of the slot most of the time, so the writer mostly
+                // frees what it replaces rather than leaking it.
+                std::thread::sleep(Duration::from_micros(20));
             }
-        });
-        let mut sent = 0usize;
-        while !written.load(Ordering::SeqCst) {
-            // SAFETY: the writer is alive until `signalled` is set below.
-            assert_eq!(
-                unsafe { libc::pthread_kill(writer.as_pthread_t(), libc::SIGUSR1) },
-                0
-            );
-            sent += 1;
+        }));
+        READY.fetch_add(1, Ordering::SeqCst);
+        while !stress.stop.load(Ordering::SeqCst) && !stress.threads[0].is_finished() {
+            // SAFETY: the writer is joined only after this loop, so its
+            // thread ID stays valid; one that has ended answers ESRCH.
+            let sent = unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
+            assert!(sent == 0 || sent == libc::ESRCH, "pthread_kill: {sent}");
         }
-        signalled.store(true, Ordering::SeqCst);
-        writer.join().unwrap();
-        let read_torn = reader.join().unwrap();
-        // SAFETY: the action saved above.
-        unsafe { libc::sigaction(libc::SIGUSR1, &previous, std::ptr::null_mut()) };
+        assert!(stress.finish(), "a stress thread panicked");
         SLOT.replace(None);
 
-        assert!(
-            sent > 0 && SEEN.load(Ordering::SeqCst) > 0,
-            "no signal saw a value"
-        );
+        assert!(SEEN.load(Ordering::SeqCst) > 0, "no signal saw a value");
         assert!(READ.load(Ordering::SeqCst) > 0, "the reader saw no value");
-        assert_eq!(TORN.load(Ordering::SeqCst), 0, "a signal saw a torn value");
-        assert_eq!(read_torn, 0, "the reader saw a torn value");
+        assert_eq!(
+            SEEN_TORN.load(Ordering::SeqCst),
+            0,
+            "a signal saw a torn value"
+        );
+        assert_eq!(
+            READ_TORN.load(Ordering::SeqCst),
+            0,
+            "the reader saw a torn value"
+        );
     }
 }
