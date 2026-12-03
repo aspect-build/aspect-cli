@@ -796,12 +796,20 @@ def _open_phase_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressS
         **_phase_line_context(ctx, phase)
     )
 
+# The `setup` phase as `ph.setup` sends it and `ph.open_setup_group()` opens
+# its group ahead of it, one record so the two render the same title.
+_SETUP_PHASE_RECORD = Phase(
+    name = _SETUP_PHASE,
+    description = "Prepare the task environment",
+    emoji = "🔧",
+)
+
 def _open_setup_group(ctx: TaskContext) -> None:
     """Open the Setup group before any phase, titled as `ph.setup` will be, so
     the `setup` phase continues it (the console keeps a group of the same
     title still open)."""
     if ctx.task.current_phase() == None:
-        _open_phase_group(ctx, Phase(name = _SETUP_PHASE), _SETUP_PROGRESS)
+        _open_phase_group(ctx, _SETUP_PHASE_RECORD, _SETUP_PROGRESS)
 
 def _phase_line_context(ctx: TaskContext, phase: Phase) -> dict:
     """The `title`, `emoji`, `highlight_style` and `highlight_reset` keys of a
@@ -1017,11 +1025,7 @@ def _setup(ctx, surface, subject, kind, data, command = "build", base_flags = []
         _SETUP_PROGRESS,
         kind = kind,
         data = data,
-        phase = Phase(
-            name = _SETUP_PHASE,
-            description = "Prepare the task environment",
-            emoji = "🔧",
-        ),
+        phase = _SETUP_PHASE_RECORD,
         subject = subject,
     )
 
@@ -1066,11 +1070,7 @@ def _setup_surface(ctx, surface, subject, kind, data):
         _SETUP_PROGRESS,
         kind = kind,
         data = data,
-        phase = Phase(
-            name = _SETUP_PHASE,
-            description = "Prepare the task environment",
-            emoji = "🔧",
-        ),
+        phase = _SETUP_PHASE_RECORD,
         subject = subject,
     )
 

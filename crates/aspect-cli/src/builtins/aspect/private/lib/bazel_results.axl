@@ -5258,11 +5258,11 @@ def _results_new(ctx, command, report_uploader = None):
     The handle's own post-task hook closes the surface if the task ends before
     `conclude()` runs.
 
-    On GitHub Actions the handle opens the Setup log group as it is made
+    The handle opens the Setup log group as it is made
     (`ph.open_setup_group()`), for the bazelrc the task resolves before
     `setup()`; make it only in a task that then sends its `setup` phase. What
     resolving the invocation prints lands in that group; an error it raises
-    prints after the runtime ends the group.
+    prints in the runtime's outcome group, after it.
 
     `report_uploader(data, status, command, targets)` uploads the structured
     report; the task layer supplies it, because `artifacts.axl` imports this

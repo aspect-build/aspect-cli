@@ -725,9 +725,10 @@ pub struct Console {
 /// The log groups a task has opened so far.
 #[derive(Debug, Default)]
 struct Groups {
-    /// The title of the group that is open: the Buildkite section's, or the
-    /// GitHub Actions group's. `None` before the first, and on GitHub Actions
-    /// once a shown phase or the task's end has ended the last.
+    /// The open group, by its plain title and text (`<title> · <text>`, its
+    /// GitHub Actions title), whatever the layout renders around them on
+    /// Buildkite. `None` before the first, and on GitHub Actions once a shown
+    /// phase or the task's end has ended the last.
     open: Option<String>,
     /// The task's own code has ended ([`Console::open_outcome_group`]), so
     /// no group opens any more.
@@ -934,8 +935,9 @@ impl Console {
     /// `section`) rendered with `context`, and return whether a title printed
     /// for it, so the caller does not print the same text again. One group is
     /// open at a time, as GitHub's do not nest; it runs to the next. A group
-    /// of the same title still open is kept, so a phase continues the one
-    /// opened for it ahead of time (`ph.open_setup_group()`).
+    /// of the same `title` and `text` still open is kept, so a phase continues
+    /// the one opened for it ahead of time (`ph.open_setup_group()`); a
+    /// layout that renders every phase alike still opens one per phase.
     ///
     /// - Where Buildkite sections open ([`Console::buildkite_groups`]): a
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
@@ -951,12 +953,12 @@ impl Console {
         if groups.ended {
             return false;
         }
+        let key = github_group_title(&context);
         if self.buildkite_groups() {
-            let title = self.render(slot, context);
-            if groups.open.as_deref() != Some(title.as_str()) {
+            if groups.open.as_deref() != Some(key.as_str()) {
                 let marker = if folded { "---" } else { "+++" };
-                crate::errln!("{marker} {title}");
-                groups.open = Some(title);
+                crate::errln!("{marker} {}", self.render(slot, context));
+                groups.open = Some(key);
             }
             return true;
         }
@@ -967,7 +969,7 @@ impl Console {
             end_github_group(&mut groups);
             return false;
         }
-        let title = github_group_title(&context);
+        let title = key;
         if groups.open.as_deref() == Some(title.as_str()) {
             return true;
         }
@@ -1010,9 +1012,8 @@ impl Console {
             if expand_last {
                 crate::errln!("^^^ +++");
             }
-            let title = self.render(Slot::Outcome, context);
-            crate::errln!("+++ {title}");
-            groups.open = Some(title);
+            crate::errln!("+++ {}", self.render(Slot::Outcome, context));
+            groups.open = None;
         } else if !expand_last {
             end_github_group(&mut groups);
         }

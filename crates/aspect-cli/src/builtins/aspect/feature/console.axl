@@ -88,8 +88,8 @@ group collapsed and has no way to open one, so a phase that shows expanded
 opens none and prints in view. A Bazel task opens its Setup group before it
 resolves the bazelrc, so that folds into it. The last phase's group ends as
 the task's own code returns, so what prints after it is in view and nothing
-the step runs next lands in it. A failure in a collapsed phase (a Setup health
-check, say) leaves its detail in that group, one click away. With
+the step runs next lands in it. A failure in a collapsed group (a Setup bazelrc
+error, say) leaves its detail in that group, one click away. With
 `expand_last_phase_group_on_failure = "true"`, a failed task leaves its last
 phase's group open instead, with what prints after the task's code in it, and
 GitHub shows it expanded as the step fails; the task must then end its step,
@@ -98,7 +98,8 @@ and its failure fail the step. In a `run:` script, a pipe without `pipefail`,
 in the group. With `collapse_groups = ["build"]` too, Bazel's output folds on
 a pass and shows on a failure, as on Buildkite. Group commands go to stderr,
 which GitHub reads apart from stdout, so a collapsed phase's stdout may land
-outside its group. A task without phases opens no group, and a Buildkite log
+outside its group. A task without phases opens no group of its phases (only
+one it opens itself, as the Workflows runner metadata does), and a Buildkite log
 never gets GitHub's. Groups are off by default: a workflow's own `::group::`
 around an `aspect` command ends at Aspect's first, as GitHub's groups do not
 nest.
@@ -452,9 +453,9 @@ Console = feature(
                           "`plain_breakdown`, `timings`, `phases`; `timing` and the breakdowns follow " +
                           "--task:timing-summary), \"outcome\" (the verdict's but its timing and " +
                           "breakdowns), on Buildkite the heading of the group after the phases', " +
-                          "\"section\" (`icon`, `title`), the title of " +
-                          "a Buildkite section a task opens itself, such as the Workflows runner " +
-                          "metadata, and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
+                          "\"section\" (`icon`, `title`), the Buildkite title of " +
+                          "a group a task opens itself, such as the Workflows runner metadata " +
+                          "(GitHub Actions titles it `title`), and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
                           "`id_style`), a tip's first line, its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
                           "under `buildkite_groups = False`) and `task` (`kind`, `group`, " +

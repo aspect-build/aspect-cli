@@ -124,6 +124,12 @@ groups = task(
 )
 
 conclude = task(implementation = _conclude, summary = "End with an exit message.")
+
+passthrough_conclude = task(
+    implementation = _conclude,
+    summary = "End with an exit message, leaving its passthrough flags unclaimed.",
+    args = {"rest": args.passthrough(position = "post_command")},
+)
 "#;
 
 /// Writes every lifecycle event to stdout, so a layout that hid one would show.
@@ -1193,11 +1199,12 @@ ctx.features[Console].args.template_preset = "silent""#,
     assert!(err.contains("▹ heartbeat progress"), "{err}");
 }
 
-/// The Workflows runner sections open through `buildkite_section`, so a
-/// preset without emojis reaches them too; off Buildkite, or with its
-/// sections off, they print nothing, as their callers head them already.
+/// The Workflows runner sections open through `log_section`: a folded group on
+/// Buildkite, titled by the preset (one without emojis reaches them too), and
+/// on GitHub Actions with groups on; elsewhere, or with groups off, they print
+/// nothing, as their callers head them already.
 #[test]
-fn a_task_owned_buildkite_section_follows_the_preset() {
+fn a_task_owned_log_section_follows_the_preset() {
     for (preset, title) in [
         ("emoji", "--- :rocket: Runner metadata"),
         ("full", "--- Runner metadata"),
@@ -1218,6 +1225,60 @@ fn a_task_owned_buildkite_section_follows_the_preset() {
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(!err.contains("Runner metadata"), "sections off: {err}");
+
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    let (_, lines) = github_groups(&["section", "--console:github-groups"], github);
+    assert!(
+        lines.iter().any(|l| l == "::group::Runner metadata"),
+        "{lines:?}"
+    );
+    let output = run_with_env("", &["section"], false, github);
+    assert!(!stderr(&output).contains("Runner metadata"), "groups off");
+}
+
+/// A phase continues the group opened for it ahead of time by its plain title
+/// and first update, whatever the layout draws around them: under `emoji` the
+/// early Setup section is the only one, the `setup` phase's update in it.
+/// And a layout that titles every phase alike still opens one per phase.
+#[test]
+fn buildkite_groups_follow_phases_not_rendered_titles() {
+    let output = run("", &["groups", "--console:template-preset=emoji"], true);
+    let err = without_colour(&stderr(&output));
+    let setup: Vec<&str> = err
+        .lines()
+        .filter(|l| (l.starts_with("--- ") || l.starts_with("+++ ")) && l.contains("Setup"))
+        .collect();
+    assert_eq!(setup.len(), 1, "{err}");
+    assert!(setup[0].starts_with("--- "), "{err}");
+    let before = err.find("before setup").expect("pre-setup output");
+    assert!(err.find(setup[0]).unwrap() < before, "{err}");
+
+    let config = r#"ctx.features[Console].args.templates = {"phase": "Step"}"#;
+    let err = without_colour(&stderr(&run(config, &["groups"], true)));
+    let steps: Vec<&str> = err.lines().filter(|l| l.ends_with(" Step")).collect();
+    assert_eq!(
+        steps,
+        ["--- Step", "+++ Step", "--- Step", "+++ Step"],
+        "{err}"
+    );
+}
+
+/// Flags a task leaves unclaimed fail an otherwise passing run, reported after
+/// its exit message, which keeps the severity of the code the task ended on:
+/// on Buildkite both print under the outcome's heading.
+#[test]
+fn unclaimed_flags_fail_a_run_after_its_own_message() {
+    let output = run("", &["passthrough-conclude", "--jobs=8"], true);
+    let err = without_colour(&stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{err}");
+    let heading = err.find("\n+++ ✗ Failed\n").expect("the outcome's heading");
+    let message = err
+        .find("INFO: nothing to do")
+        .expect("the exit message, at INFO");
+    let flags = err
+        .find("ERROR: the flag --jobs=8")
+        .expect("the unclaimed flag");
+    assert!(heading < message && message < flags, "{err}");
 }
 
 /// `task_presets` picks one task's preset, and a command-path entry tells a
