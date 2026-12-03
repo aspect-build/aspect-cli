@@ -356,9 +356,10 @@ fn link_local_repository(outside: &Path) -> (PathBuf, PathBuf, String) {
 }
 
 /// A local repository outside the workspace, linked in the output base
-/// the first build reports as Bazel links one, is watched from that build
-/// on: an edit in it runs the command again, for both tasks. Once a build
-/// no longer links it, an edit in it does not.
+/// the first build reports as Bazel links one, is watched: an edit in it
+/// runs the command again, for both tasks. Once a build re-points the link
+/// at another directory, as a changed `local_path_override` path does, an
+/// edit there runs it again and one in the old directory does not.
 #[test]
 fn an_edit_in_a_local_repository_runs_the_command_again() {
     for verb in ["build", "test"] {
@@ -375,20 +376,32 @@ fn an_edit_in_a_local_repository_runs_the_command_again() {
         std::fs::write(repository.join("data.txt"), "1").expect("editing data.txt");
         session.wait_for_runs(2);
 
-        // The next build no longer uses it.
-        std::fs::remove_file(output_base.join("external").join("lib+")).expect("unlink");
+        // The next build links it to another directory.
+        let moved = outside.path().join("lib2");
+        std::fs::create_dir_all(&moved).expect("moved repository");
+        let link = output_base.join("external").join("lib+");
+        std::fs::remove_file(&link).expect("unlink");
+        std::os::unix::fs::symlink(&moved, &link).expect("re-link");
         session.edit("1");
         session.wait_for_runs(3);
         std::fs::write(repository.join("data.txt"), "2").expect("editing data.txt");
         // Longer than a batch takes to settle and a run takes to start.
         std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(
+            invocations(&session.state()).len(),
+            3,
+            "{verb}: no run for the directory the link left:\n{}",
+            session.stderr
+        );
+        std::fs::write(moved.join("data.txt"), "1").expect("editing data.txt");
+        session.wait_for_runs(4);
 
         let (status, stderr, runs) = session.interrupt();
         assert_eq!(status.code(), Some(0), "{verb}: {stderr}");
         assert_eq!(
             runs.len(),
-            3,
-            "{verb}: a run for each edit but the one in the dropped repository:\n{runs:#?}\n{stderr}"
+            4,
+            "{verb}: a run for each edit but the one the link left:\n{runs:#?}\n{stderr}"
         );
     }
 }

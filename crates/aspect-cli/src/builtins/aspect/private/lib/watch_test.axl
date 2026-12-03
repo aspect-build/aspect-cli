@@ -2,6 +2,7 @@
 discovery."""
 
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
+load("./changedetector.axl", "changedetector")
 load("./watch.axl", "watch")
 
 def _eq(label, got, want):
@@ -158,27 +159,51 @@ def _sh(ctx, cwd, argv):
     if not out.status.success:
         fail("%s: %s" % (" ".join(argv), out.stderr))
 
-def _test_local_repositories_are_the_links_outside_bazel_and_the_workspace(ctx):
-    # <tmp>/user_root/output_base/external holds a link of each kind.
+def _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in(ctx):
     tmp = ctx.std.fs.try_canonicalize(ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos"))
-    for d in ["ws/sub", "outside", "user_root/output_base/external", "user_root/cache/fetched"]:
+    for d in [
+        "ws/sub",
+        "ws/ignored",
+        "outside",
+        "output_base/external",
+        "output_base/generated",
+        "repository_cache/contents/0123/entry",
+        "install/key/embedded_tools",
+        "locked/inner",
+    ]:
         ctx.std.fs.create_dir_all(tmp + "/" + d)
-    ctx.std.fs.write(tmp + "/file.txt", "")
-    external = tmp + "/user_root/output_base/external"
+    for f in ["file.txt", "repository_cache/contents/0123/entry.recorded_inputs", "install/key/install_base_key"]:
+        ctx.std.fs.write(tmp + "/" + f, "")
+    external = tmp + "/output_base/external"
     for name, target in [
         ("_main", tmp + "/ws"),
         ("in_workspace+", tmp + "/ws/sub"),
-        ("fetched+", tmp + "/user_root/cache/fetched"),
+        ("ignored_in_workspace+", tmp + "/ws/ignored"),
         ("outside+", tmp + "/outside"),
-        ("relative+", "../../../outside/."),
+        ("also_outside+", "../../outside/."),
+        ("fetched+", tmp + "/repository_cache/contents/0123/entry"),
+        ("bazel_tools", tmp + "/install/key/embedded_tools"),
+        ("in_output_base+", tmp + "/output_base/generated"),
         ("dangling+", tmp + "/gone"),
         ("file+", tmp + "/file.txt"),
+        ("loop+", "loop+"),
+        ("locked+", tmp + "/locked/inner"),
     ]:
         _sh(ctx, external, ["ln", "-s", target, name])
     ctx.std.fs.create_dir_all(external + "/directory+")
-    found = watch.local_repositories(ctx.std.fs, tmp + "/user_root/output_base", tmp + "/ws")
+    _sh(ctx, tmp, ["chmod", "000", "locked"])
+    found = watch.local_repositories(
+        ctx.std.fs,
+        tmp + "/output_base",
+        tmp + "/ws",
+        lambda directory: directory == tmp + "/ws/ignored",
+    )
+    _sh(ctx, tmp, ["chmod", "755", "locked"])
     ctx.std.fs.remove_dir_all(tmp)
-    _eq("outside the workspace and the user root, once", found, {"outside+": tmp + "/outside"})
+    _eq("local repositories, every name kept", found, {
+        tmp + "/outside": ["also_outside+", "outside+"],
+        tmp + "/ws/ignored": ["ignored_in_workspace+"],
+    })
 
 def _test_no_external_directory_is_no_repositories(ctx):
     tmp = ctx.std.fs.mkdtemp(prefix = "aspect-watch-repos")
@@ -186,19 +211,26 @@ def _test_no_external_directory_is_no_repositories(ctx):
     ctx.std.fs.remove_dir_all(tmp)
     _eq("no external directory", found, {})
 
-def _test_local_repository_changes_are_named_as_bazel_names_them(_ctx):
+def _test_local_repository_changes_are_named_under_each_name(_ctx):
     batch = struct(
         events = [
             struct(path = "data.txt"),
-            struct(path = "pkg/BUILD.bazel"),
             struct(path = "node_modules/x.js"),
         ],
         rescan = False,
     )
-    changes = watch.external_changes(batch, "lib+", "/lib", ["/lib/node_modules"], [], _not_directory)
-    _eq("paths", [change.path for change in changes], ["external/lib+/data.txt", "external/lib+/pkg/BUILD.bazel"])
+    changes = watch.external_changes(batch, ["lib+", "lib~"], "/lib", ["/lib/node_modules"], [], _not_directory)
+    _eq("paths", [change.path for change in changes], ["external/lib+/data.txt", "external/lib~/data.txt"])
     _eq("none removed", [change.removed for change in changes], [False, False])
-    _eq("all ignored", watch.external_changes(struct(events = [struct(path = "node_modules/y.js")], rescan = False), "lib+", "/lib", ["/lib/node_modules"], [], _not_directory), [])
+    _eq("all ignored", watch.external_changes(struct(events = [struct(path = "node_modules/y.js")], rescan = False), ["lib+"], "/lib", ["/lib/node_modules"], [], _not_directory), [])
+
+def _test_local_repository_changes_match_runfiles_origins(_ctx):
+    manifest = changedetector.parse_manifest(
+        "_main/app /ws/app\nlib+/data.txt /output_base/external/lib+/data.txt\n",
+        "/ws",
+    )
+    changes = watch.external_changes(struct(events = [struct(path = "data.txt")], rescan = False), ["lib+"], "/lib", [], [], _not_directory)
+    _eq("the change names the runfile", manifest.origins.get(changes[0].path), ["lib+/data.txt"])
 
 _UNIT_TESTS = [
     _test_no_batch_does_not_run,
@@ -212,9 +244,10 @@ _UNIT_TESTS = [
     _test_repo_patterns_only_match_directories,
     _test_a_session_ends_with_its_last_runs_result,
     _test_a_rerun_runs_on_fresh_data_and_puts_it_back_when_cancelled,
-    _test_local_repositories_are_the_links_outside_bazel_and_the_workspace,
+    _test_local_repositories_are_links_bazel_did_not_fetch_or_build_in,
     _test_no_external_directory_is_no_repositories,
-    _test_local_repository_changes_are_named_as_bazel_names_them,
+    _test_local_repository_changes_are_named_under_each_name,
+    _test_local_repository_changes_match_runfiles_origins,
 ]
 
 def _test_impl(ctx):

@@ -1,5 +1,5 @@
 """File-watch session for `--watch` tasks: the workspace, and the local
-repositories outside it that the session's builds use."""
+repositories its builds have used."""
 
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("@aspect//bazel/trait.axl", "BazelTrait")
@@ -39,53 +39,79 @@ def _filter_batch(batch, root: str, ignored_paths: list[str], ignored_patterns: 
             events.append(event)
     return struct(events = events, rescan = batch.rescan) if events or batch.rescan else None
 
+# A change in a local repository, named as runfiles manifests and execution
+# logs name the repository's files: `external/<repository name>/<path>`.
+ExternalChange = record(
+    path = field(str),
+    removed = field(bool, default = False),
+)
+
+# The changes that settled since a session's last `try_pop`.
+WatchChanges = record(
+    # The workspace watch's `fs.watch` events, paths relative to its root.
+    events = field(list, default = []),
+    external_changes = field(list[ExternalChange], default = []),
+    # True when a watcher lost track, so anything may have changed.
+    rescan = field(bool, default = False),
+)
+
 def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
-def _local_repositories(fs, output_base: str, workspace: str) -> dict:
-    """The local repositories outside `workspace`, as `{name: directory}`.
+def _local_repository_directory(fs: std.FileSystem, link: str, output_base: str, workspace: str, ignored_in_workspace) -> str | None:
+    """The canonical directory `link` in `<output_base>/external/` leads to
+    when it is a local repository's, else None."""
+    directory = fs.try_canonicalize(link)
+    if directory == None or _within(directory, output_base):
+        return None
+    metadata = fs.try_metadata(directory)
+    if metadata == None or not metadata.is_dir:
+        return None
 
-    Bazel keeps a repository whose source is a local directory
-    (`local_path_override`, `local_repository`, `--override_repository`) as a
-    symlink to that directory in `<output_base>/external/`, named by the
-    repository's canonical name. Left out: a link into Bazel's output user
-    root (the output base's parent), which holds `bazel_tools` and fetched
-    repositories; a link into `workspace` (`_main`); a link that leads
-    nowhere or to a file. Directories are compared in canonical form, so a
-    directory reached by two names is kept once, under the first in name
-    order. `fs` is `ctx.std.fs`."""
-    user_root = fs.try_canonicalize(output_base.rstrip("/").rsplit("/", 1)[0])
+    # Bazel's records of a fetched or built-in repository: an entry of the
+    # repository contents cache has its recorded inputs beside it, and the
+    # install base holds `install_base_key`.
+    if fs.exists(directory + ".recorded_inputs") or fs.exists(directory.rsplit("/", 1)[0] + "/install_base_key"):
+        return None
+    if _within(directory, workspace) and (directory == workspace or not ignored_in_workspace(directory)):
+        return None
+    return directory
+
+def _local_repositories(fs: std.FileSystem, output_base: str, workspace: str, ignored_in_workspace = lambda _directory: False) -> dict[str, list[str]]:
+    """The local repositories linked in `<output_base>/external/`, as
+    `{canonical directory: [repository names]}`.
+
+    Bazel links a repository whose source is a local directory
+    (`local_path_override`, `local_repository`, `--override_repository`) in
+    `external/` under its canonical name, and keeps the link after a build
+    stops using it. Left out: an entry that is not a link, or whose link
+    leads nowhere, to a file, into the output base, to a repository contents
+    cache entry or into the install base; and a link into `workspace` unless
+    `ignored_in_workspace(directory)` says the workspace watch ignores it.
+    An entry that cannot be read is skipped."""
+    output_base = fs.try_canonicalize(output_base) or output_base
     workspace = fs.try_canonicalize(workspace) or workspace
     external = output_base + "/external"
     found = {}
-    directories = {}
     for name in sorted([entry.path for entry in fs.try_read_dir(external) if entry.is_symlink]):
-        directory = fs.try_canonicalize(external + "/" + name)
-        if directory == None or directory in directories:
-            continue
-        if (user_root != None and _within(directory, user_root)) or _within(directory, workspace):
-            continue
-        metadata = fs.try_metadata(directory)
-        if metadata == None or not metadata.is_dir:
-            continue
-        directories[directory] = True
-        found[name] = directory
+        err, directory = catch(_local_repository_directory, fs, external + "/" + name, output_base, workspace, ignored_in_workspace, types = [std.io.Error])
+        if err == None and directory != None:
+            found.setdefault(directory, []).append(name)
     return found
 
-def _external_changes(batch, name: str, root: str, ignored_paths: list[str], ignored_patterns: list[str], is_directory) -> list:
-    """A batch from the watch on local repository `name` (at `root`) as
-    `struct(path, removed)` changes, each path named as Bazel names the
-    repository's files in a runfiles manifest or an execution log:
-    `external/<name>/<path>`."""
+def _external_changes(batch, names: list[str], root: str, ignored_paths: list[str], ignored_patterns: list[str], is_directory) -> list[ExternalChange]:
+    """A batch from the watch on a local repository at `root`, known to
+    Bazel by `names`, as one `ExternalChange` per name for each change."""
     filtered = _filter_batch(batch, root, ignored_paths, ignored_patterns, is_directory)
     if filtered == None:
         return []
     return [
-        struct(
+        ExternalChange(
             path = ("external/%s/%s" % (name, event.path)).rstrip("/"),
             removed = isinstance(event, std.fs.watch.RemovedEvent),
         )
         for event in filtered.events
+        for name in names
     ]
 
 def _refuse_in_ci(ctx: TaskContext) -> None:
@@ -103,15 +129,11 @@ def _refuse_in_ci(ctx: TaskContext) -> None:
 
 def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: cancellation.Token | None = None, local_repositories: bool = False) -> struct:
     """Start watching the bazel workspace and, with `local_repositories`,
-    from the first build on, the local repositories outside it that its
-    builds use. Returns a session:
+    the local repositories Bazel has linked in its output base. Returns a
+    session:
 
-      try_pop() → None | struct: non-blocking; the changes that settled
-          since the last call: `events`, the workspace's `fs.watch` events
-          (paths relative to `root`); `external_changes`, changes in local
-          repositories (see below) as `struct(path, removed)`, the path
-          `external/<repository>/<path>`; and `rescan`, True when a watcher
-          lost track and anything may have changed.
+      try_pop() → None | WatchChanges: non-blocking; the changes that
+          settled since the last call.
       root: the watched workspace root.
       ignored_paths: absolute path prefixes excluded from the workspace
           watch.
@@ -138,15 +160,16 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     the second time.
 
     With `local_repositories`, for a task whose output depends on them,
-    local repositories outside the workspace (`local_path_override`,
-    `local_repository`, `--override_repository`) are watched too, each with
-    its own `.bazelignore` and `REPO.bazel` ignores. They are found after
-    each build in the task's `BazelTrait`, from the links Bazel keeps for them
-    in the output base (`_local_repositories`), which the session learns from
-    the first build's `workspace_config` build event. A repository the
-    builds start using mid-session is watched from the build that first
-    uses it on; one they stop using stops counting from the build that
-    drops it.
+    the local repositories the workspace watch does not cover are watched
+    too (`_local_repositories`), each with its own `.bazelignore` and
+    `REPO.bazel` ignores: those outside the workspace, and those in a
+    directory the workspace watch ignores. The session learns the output
+    base from the first build's `workspace_config` build event and lists
+    the repositories then, before the build fetches anything, and after
+    every build. Bazel keeps a link once a build has made it, so every local
+    repository a build in that output base has used is watched, not only
+    those the current targets use. A repository whose link leads elsewhere
+    after a build is watched at its new directory from then on.
 
     A session in CI never ends, so it is refused (`refuse_in_ci`).
     """
@@ -176,46 +199,67 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
         return err == None and metadata != None and metadata.is_dir
 
     # Every local repository directory watched so far, as struct(watch,
-    # ignored_paths, ignored_patterns), and the name of each the last build
-    # used. A watch cannot be closed, so one whose repository the build
-    # stopped using is drained unread instead.
+    # ignored_paths, ignored_patterns), and the names of each the last
+    # listing found. A watch cannot be closed, so one whose link went is
+    # drained unread instead.
     repositories = {}
     in_use = {}
-    output_base = [None]
+    failed = {}
+    canonical_root = ctx.std.fs.try_canonicalize(root) or root
+    bazel_dirs = {"output_base": None, "output_user_root": None}
     bazel_trait = ctx.traits[BazelTrait]
 
+    def ignored_in_workspace(directory):
+        path = root + directory[len(canonical_root):]
+        return bazel_ignores.is_ignored(path, ignored_paths, ignored_patterns, is_directory = True)
+
     def watch_local_repositories():
-        err, found = catch(_local_repositories, ctx.std.fs, output_base[0], root, types = [std.io.Error])
+        output_base = bazel_dirs["output_base"]
+        err, found = catch(_local_repositories, ctx.std.fs, output_base, root, ignored_in_workspace, types = [std.io.Error])
         if err != None:
-            warn(ctx.std, "--watch could not list the local repositories in %s/external: %s" % (output_base[0], err))
+            warn(ctx.std, "--watch could not list the local repositories in %s/external: %s" % (output_base, err))
             return
         in_use.clear()
-        for name, directory in found.items():
-            in_use[directory] = name
-            if directory in repositories:
+        for directory, names in found.items():
+            if directory in failed:
                 continue
-            repo_ignored_paths = (
-                _ignores(directory) +
-                bazel_ignores.read_bazelignore(ctx.std.fs, directory) +
-                # A repository that contains the workspace leaves it to the
-                # workspace watch. Paths under a repository are canonical.
-                [ctx.std.fs.try_canonicalize(root) or root]
-            )
-            repositories[directory] = struct(
-                watch = ctx.std.fs.watch(directory, ignore = repo_ignored_paths),
-                ignored_paths = repo_ignored_paths,
-                ignored_patterns = bazel_ignores.read_repo_bazel(ctx.std.fs, directory),
-            )
+            if directory not in repositories:
+                repo_ignored_paths = (
+                    _ignores(directory) +
+                    bazel_ignores.read_bazelignore(ctx.std.fs, directory) +
+                    # Bazel's own directories, and a workspace the repository
+                    # contains, which the workspace watch covers.
+                    [ctx.std.fs.try_canonicalize(d) or d for d in bazel_dirs.values() if d != None] +
+                    ([canonical_root] if _within(canonical_root, directory) else [])
+                )
+                err, repo_watch = catch(ctx.std.fs.watch, directory, ignore = repo_ignored_paths)
+                if err != None:
+                    failed[directory] = True
+                    warn(ctx.std, "--watch cannot watch local repository %s (%s): %s" % (names[0], directory, err))
+                    continue
+                repositories[directory] = struct(
+                    watch = repo_watch,
+                    ignored_paths = repo_ignored_paths,
+                    ignored_patterns = bazel_ignores.read_repo_bazel(ctx.std.fs, directory),
+                )
+            in_use[directory] = names
 
     def on_build_event(_ctx, event):
-        if output_base[0] == None and event.kind == "workspace_config":
+        if event.kind == "options_parsed":
+            for option in getattr(event.payload, "startup_options", None) or []:
+                if option.startswith("--output_user_root="):
+                    bazel_dirs["output_user_root"] = option[len("--output_user_root="):]
+        elif event.kind == "workspace_config" and bazel_dirs["output_base"] == None:
             exec_root = getattr(event.payload, "local_exec_root", "") or ""
             if exec_root:
-                # `<output_base>/execroot/<workspace name>`.
-                output_base[0] = exec_root.rstrip("/").rsplit("/", 2)[0]
+                # `<output_base>/execroot/<workspace name>`. Links from
+                # earlier builds are there already, so watch them before this
+                # build gets going.
+                bazel_dirs["output_base"] = exec_root.rstrip("/").rsplit("/", 2)[0]
+                watch_local_repositories()
 
     def on_build_end(_ctx, _exit_code):
-        if output_base[0] == None:
+        if bazel_dirs["output_base"] == None:
             return
 
         # The output base is fixed for the session; stop seeing every event.
@@ -241,7 +285,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
                 rescan = rescan or got.rescan
         if workspace == None and not external and not rescan:
             return None
-        return struct(
+        return WatchChanges(
             events = workspace.events if workspace != None else [],
             external_changes = external,
             rescan = rescan,
@@ -324,9 +368,9 @@ watch = namespace(
     external_changes = _external_changes,
     filter_batch = _filter_batch,
     ignores = _ignores,
-    new = _new,
     local_repositories = _local_repositories,
     loop = _loop,
+    new = _new,
     refuse_in_ci = _refuse_in_ci,
     rerun = _rerun,
     run_pending = _run_pending,

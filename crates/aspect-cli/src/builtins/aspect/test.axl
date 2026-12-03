@@ -174,7 +174,7 @@ test = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first test invocation, watching the workspace, and the local repositories outside it that the build uses, and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a Bazel rc file.",
+            description = "Stay running after the first test invocation, watching the workspace and the local repositories its builds have used (`local_path_override` and the like), and rerunning all requested tests after each settled batch of changes. Stop with Ctrl-C; the task ends with the last run's result. Restart it after editing a Bazel rc file.",
         ),
     } | bazel_invocation.targets_arg("test") | bazel_invocation.args("the test invocation") | repro_flavor_args(),
     implementation = _impl,
