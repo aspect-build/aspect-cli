@@ -729,7 +729,7 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-format-spawn
     ctx.tasks.add(format_spawn_tests)
 
-    # git_diff_args under output-rewriting git config.
+    # run_git_diff under output-rewriting git config and environment.
     # Run with: aspect dev test-git-diff
     ctx.tasks.add(git_diff_tests)
 

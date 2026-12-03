@@ -33,7 +33,7 @@ load("@std//time.axl", "time")
 load("./ansi.axl", "ansi")
 load("./aspect_cloud_api.axl", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
 load("./environment.axl", "detail", "info", "warn")
-load("./git_diff.axl", "git_diff_names", "run_git_diff")
+load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff")
 load("./gitlab_detect.axl", "detect_gitlab_mr_base_sha", "is_gitlab_synthesized_merge_pipeline")
 load("./http_headers.axl", "retryable_status")
 load("./links.axl", "CI_API_TOKEN_URL", "CLI_LOGIN_URL", "GITHUB_APP_LINK_URL")
@@ -1457,8 +1457,9 @@ def _parse_local_diff_output(output):
     PR Files API's `additions`/`deletions`.
 
     `---`/`+++` are headers only between a `diff --git` line and the file's
-    first hunk; inside a hunk they are removed/added content. Deleted files
-    (`+++ /dev/null`) are omitted.
+    first hunk; inside a hunk they are removed/added content. `file` comes
+    from the `+++` header through `patch_header_path`, so a name git quotes
+    is given as it is on disk. Deleted files (`+++ /dev/null`) are omitted.
     """
     files = []
     current_file = None
@@ -1469,8 +1470,9 @@ def _parse_local_diff_output(output):
             in_header = True
         elif in_header and line.startswith("+++ "):
             in_header = False
-            if line.startswith("+++ b/"):
-                current_file = {"file": line.removeprefix("+++ b/"), "lines": [], "additions": 0, "deletions": 0}
+            path = patch_header_path(line.removeprefix("+++ "))
+            if path.startswith("b/"):
+                current_file = {"file": path.removeprefix("b/"), "lines": [], "additions": 0, "deletions": 0}
                 files.append(current_file)
         elif line.startswith("@@ ") and current_file != None:
             # Parse positionally — the trailing section heading is free-form

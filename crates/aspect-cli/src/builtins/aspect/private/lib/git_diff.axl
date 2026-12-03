@@ -1,42 +1,106 @@
-"""`git diff` whose output doesn't depend on the user's git config.
+"""`git diff` whose output doesn't depend on the user's git config or
+environment.
 
 Porcelain `git diff` honors config that rewrites its output:
 
   - `diff.external` replaces the patch with an external tool's output.
   - `color.diff` / `color.ui` = `always` add ANSI escapes.
-  - `diff.noprefix` / `diff.mnemonicPrefix` change the `a/` / `b/` prefixes.
+  - `diff.noprefix` / `diff.mnemonicPrefix` / `diff.srcPrefix` /
+    `diff.dstPrefix` change the `a/` / `b/` prefixes.
   - `diff.<driver>.textconv` rewrites file content before diffing.
   - `diff.relative` limits the diff to the cwd and makes paths relative to it.
+  - `core.quotePath`, on by default, writes each non-ASCII byte of a path as
+    an octal escape.
+  - `diff.context` changes the context lines of a patch, and with none
+    `git apply` refuses it.
+  - `diff.interHunkContext` joins hunks up to that many lines apart into
+    one, whose header counts the unchanged lines between them, even under
+    `--unified=0`.
+  - `diff.renames` changes which lines a new path's hunks add. `copies`
+    diffs a new file that copies a changed one against that source, so a
+    partial copy adds only the lines that differ and a whole copy has no
+    `---` / `+++` headers or hunks. `false` diffs a renamed file as a delete
+    and an add, so every line of it is added.
+  - `diff.algorithm`, `diff.<driver>.algorithm` and `diff.indentHeuristic`
+    change which new lines a diff matches to old ones, so different lines
+    count as added.
+  - `diff.submodule` = `diff` writes a submodule's own changed files as
+    paths under it, and `log` drops its `diff --git` entry.
+  - `diff.autoRefreshIndex` = `false` lists a file whose stat changed but
+    whose content didn't under `--name-only`.
+  - `core.bigFileThreshold` diffs every larger file as binary, with no
+    hunks.
 
-Any of these breaks a caller that parses the output or treats its paths as
-git-root-relative, so every `git diff` whose output is read goes through
-here. `diff.relative` is overridden with `-c` because `--no-relative` needs
-git 2.28; the other flags are much older.
+The `GIT_DIFF_OPTS` environment variable sets the context length over a
+`--unified` flag, and a pathspec matches by glob, or by `GIT_GLOB_PATHSPECS`
+or `GIT_ICASE_PATHSPECS` rules, so a path can match other paths too.
 
-`--name-only` C-quotes a path holding a quote, a backslash, a control
-character or, under the default `core.quotePath`, a non-ASCII byte.
-`git_diff_names` reads the list with `-z`, which never quotes.
+Any of these breaks a caller that parses the output, counts its added
+lines or treats its paths as git-root-relative, so every `git diff` whose
+output is read goes through `run_git_diff`. `diff.relative` is overridden
+with `-c` because `--no-relative` needs git 2.28, and
+`diff.indentHeuristic` because `--indent-heuristic` needs git 2.11 (an
+older git ignores the key); `diff.context` because `--unified` also turns
+on the patch, which `--stat` or `--numstat` output would then carry;
+`core.quotePath`, `diff.autoRefreshIndex` and `core.bigFileThreshold`
+because no flag sets them. The flags date from git 1.8.2 or earlier. Each
+is pinned to git's default, and the defaults match the GitHub PR Files
+API: it places added lines as myers with the indent heuristic does, diffs
+a renamed file against its old content, and adds every line of a copy.
+`--submodule=short` gives a submodule as one path, whose hunk replaces its
+`Subproject commit` line. `GIT_DIFF_OPTS` is unset, and pathspecs are
+literal, so a caller's paths match only themselves.
+
+With `core.quotePath` off, a non-ASCII byte of a path comes through as
+itself and decodes with the rest of the output, as the names from `-z` do,
+so both give a path the same string. Git still C-quotes a path holding a
+quote, a backslash or a control character. `git_diff_names` reads the list
+with `-z`, which never quotes. `-z` leaves patch headers quoted, so a caller
+reading paths from a patch passes each `---` / `+++` header through
+`patch_header_path`.
 """
 
-_CONFIG_OVERRIDES = ["-c", "diff.relative=false"]
+_CONFIG_OVERRIDES = [
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.renames=true",
+    "-c",
+    "diff.autoRefreshIndex=true",
+    "-c",
+    "core.bigFileThreshold=512m",
+    "-c",
+    "diff.indentHeuristic=true",
+    "-c",
+    "diff.context=3",
+]
 
 _DIFF_FLAGS = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
+    "--inter-hunk-context=0",
+    "--diff-algorithm=myers",
+    "--submodule=short",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ]
 
-def git_diff_args(*args):
-    """argv, without the leading `git`, for `git diff <args>`."""
-    return _CONFIG_OVERRIDES + ["diff"] + _DIFF_FLAGS + list(args)
+# Git refuses the pathspec ones alongside the `GIT_LITERAL_PATHSPECS` that
+# `run_git_diff` sets.
+_UNSET_ENV = ["GIT_DIFF_OPTS", "GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
 
 def run_git_diff(ctx, cwd, *args):
     """Run `git diff <args>` in `cwd` → the process output (`.status`,
-    `.stdout`, `.stderr`)."""
-    return ctx.std.process.command("git").args(git_diff_args(*args)) \
-        .current_dir(cwd) \
+    `.stdout`, `.stderr`). A patch has git's default three lines of
+    context unless `args` passes `--unified`. A pathspec in `args` is
+    literal and relative to `cwd`."""
+    cmd = ctx.std.process.command("git").args(_CONFIG_OVERRIDES + ["diff"] + _DIFF_FLAGS + list(args))
+    for name in _UNSET_ENV:
+        cmd = cmd.env(name, None)
+    return cmd.env("GIT_LITERAL_PATHSPECS", "1").current_dir(cwd) \
         .stdout("piped").stderr("piped").spawn().wait_with_output()
 
 def git_diff_names(ctx, cwd, *args):
@@ -46,3 +110,55 @@ def git_diff_names(ctx, cwd, *args):
     if not out.status.success:
         return None
     return [f for f in out.stdout.split("\x00") if f]
+
+# What each letter escape in a C-quoted path stands for. Any other escaped
+# character, a quote or a backslash, stands for itself.
+_C_ESCAPES = {
+    "a": chr(7),
+    "b": chr(8),
+    "t": "\t",
+    "n": "\n",
+    "v": chr(11),
+    "f": chr(12),
+    "r": "\r",
+}
+
+def _is_octal_byte(digits):
+    return len(digits) == 3 and all([d in "01234567" for d in digits.elems()])
+
+def patch_header_path(field: str) -> str:
+    """The path a `---` / `+++` header of `run_git_diff` output gives after
+    its marker and space (`b/<path>`, `a/<path>` or `/dev/null`), as it is
+    on disk.
+
+    Git writes a path that needs quoting C-style: in double quotes, with a
+    backslash before a quote or a backslash, the C letter escapes for the
+    control characters that have one, and three octal digits for any other
+    byte it quotes. `core.quotePath` is off, so that byte is an ASCII control
+    character and each octal escape is one character. Git puts a tab after a
+    path that holds a space, quoted or not; an unquoted path never holds a
+    tab of its own.
+    """
+    if not field.startswith("\""):
+        return field.removesuffix("\t")
+    chars = list(field.elems())
+    out = []
+    skip = 0
+    for i in range(1, len(chars)):
+        if skip:
+            skip -= 1
+            continue
+        c = chars[i]
+        if c == "\"":
+            break
+        if c != "\\" or i + 1 == len(chars):
+            out.append(c)
+            continue
+        digits = "".join(chars[i + 1:i + 4])
+        if _is_octal_byte(digits):
+            out.append(chr(int(digits, 8)))
+            skip = 3
+        else:
+            out.append(_C_ESCAPES.get(chars[i + 1], chars[i + 1]))
+            skip = 1
+    return "".join(out)

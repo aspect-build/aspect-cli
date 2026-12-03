@@ -13,7 +13,7 @@ Covers:
     PR-head-checkout, base-advance-race, `pull_request_target`-base-merge,
     and batched-merge_group cases.
   - Local `git diff --unified=0` parsing (`github.parse_local_diff`),
-    including deleted files and header-shaped hunk content.
+    including deleted files, header-shaped hunk content and quoted names.
   - `list_pull_request_files` auth fallback + rate-limit bucketing.
   - `ASPECT_GITHUB_TOKEN` and the API base: the explicit token in place of a
     mint, `resolve_api_base` precedence, Enterprise repo detection, the
@@ -29,8 +29,9 @@ with `git` subprocesses to exercise diff-base resolution end to end —
 under-scoping case and the stale-`origin/<base>` over-detection case on
 reused persistent-runner clones), the synthesized-merge-by-SHA path
 (`synthesized_merge_diff_for_test`), and the working-tree diff
-(`local_git_diff_for_test`) under git config that rewrites porcelain output
-and for names git C-quotes.
+(`local_git_diff_for_test`) under git config and `GIT_DIFF_OPTS` that
+rewrite porcelain output, for names git C-quotes, and under the user's
+`diff.renames`.
 
 Run with:
   aspect dev test-github-detect
@@ -776,8 +777,8 @@ def _test_impl(ctx):
 def _test_parse_local_diff():
     """`github.parse_local_diff` over hand-written `git diff --unified=0`
     output: deletions are dropped without disturbing their neighbours, new
-    files are kept, and hunk content shaped like a `+++`/`---` header is
-    read as content."""
+    files are kept, hunk content shaped like a `+++`/`---` header is read as
+    content, and quoted or tab-ended headers give the name as it is on disk."""
     out = "\n".join([
         "diff --git a/kept.txt b/kept.txt",
         "index 1111111..2222222 100644",
@@ -802,14 +803,27 @@ def _test_parse_local_diff():
         "+++ b/new.txt",
         "@@ -0,0 +1 @@",
         "+hello",
+        "diff --git a/sp ace.txt b/sp ace.txt",
+        "--- a/sp ace.txt\t",
+        "+++ b/sp ace.txt\t",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+        'diff --git "a/caf\u00e9 \\"q\\".txt" "b/caf\u00e9 \\"q\\".txt"',
+        '--- "a/caf\u00e9 \\"q\\".txt"\t',
+        '+++ "b/caf\u00e9 \\"q\\".txt"\t',
+        "@@ -0,0 +1 @@",
+        "+c",
         "",
     ])
     _eq(
-        "parse_local_diff — deletion dropped, neighbours and header-shaped content kept",
+        "parse_local_diff - deletion dropped, neighbours and header-shaped content kept, names as on disk",
         github.parse_local_diff(out),
         [
             {"file": "kept.txt", "lines": [2, 3], "additions": 2, "deletions": 1},
             {"file": "new.txt", "lines": [0], "additions": 1, "deletions": 0},
+            {"file": "sp ace.txt", "lines": [0], "additions": 1, "deletions": 1},
+            {"file": "caf\u00e9 \"q\".txt", "lines": [0], "additions": 1, "deletions": 0},
         ],
     )
 
@@ -1654,53 +1668,119 @@ def _test_resolve_merge_base_integration(ctx):
     _eq("bare-local-ref — diff base is the fork point", diff_base, b0)
     ctx.std.fs.remove_dir_all(repo)
 
-    # (8) Git config that rewrites porcelain `git diff` output. Run from
-    # `sub/` against the working tree (one committed change, one uncommitted,
-    # one deleted file ordered after both), the diff must still report
-    # git-root-relative paths and the real added lines.
+    # (8) Git config that rewrites porcelain `git diff` output, and
+    # `GIT_DIFF_OPTS`. Run from `sub/` against the working tree (one
+    # committed change, one uncommitted with two edits a line apart, one
+    # deleted file ordered after both), the diff must still report
+    # git-root-relative paths and the real added lines. `alg.bzl` and
+    # `ind.bzl` gain lines that histogram, or myers without the indent
+    # heuristic, places elsewhere. `same.bzl` changes its mtime but not its
+    # content. `mod` is a nested repo added as a gitlink; the host's
+    # `diff.ignoreSubmodules` decides whether `mod` itself is listed, so only
+    # its own files' absence is checked.
     repo, _ = _init_repo(ctx)
-    _commit_file(ctx, repo, "top.txt", "x\n", "top")
+    _commit_file(ctx, repo, "top.txt", "x\nm\n", "top")
     _commit_file(ctx, repo, "zdel.txt", "gone\n", "zdel")
+    _commit_file(ctx, repo, "alg.bzl", "a\n}\na\n\n", "alg")
+    _commit_file(ctx, repo, "ind.bzl", "\nb\n\nb\na\n\n}\n\n", "ind")
+    _commit_file(ctx, repo, "same.bzl", "s\n", "same")
     ctx.std.fs.create_dir_all(repo + "/sub")
     base = _commit_file(ctx, repo, "sub/f.txt", "a\n", "sub")
     _commit_file(ctx, repo, "sub/f.txt", "a\nb\n", "sub change")
-    ctx.std.fs.write(repo + "/top.txt", "x\ny\nz\n")
+    ctx.std.fs.create_dir_all(repo + "/mod")
+    _git_ok(ctx, repo + "/mod", ["init", "-q"])
+    _commit_file(ctx, repo + "/mod", "m.bzl", "m\n", "mod")
+    _git_ok(ctx, repo, ["add", "mod"])
+    _git_ok(ctx, repo, ["commit", "-q", "-m", "gitlink"])
+    ctx.std.fs.write(repo + "/top.txt", "x\ny\nm\nz\n")
+    ctx.std.fs.write(repo + "/alg.bzl", "a\na\n}\n\n\n")
+    ctx.std.fs.write(repo + "/ind.bzl", "\nb\n\nb\nb\na\n\n}\n\n")
     _git_ok(ctx, repo, ["rm", "-q", "zdel.txt"])
     write_output_rewriting_diff_config(ctx, repo)
-
+    if ctx.std.process.command("touch").args(["-t", "200001010000", repo + "/same.bzl"]).spawn().wait().code != 0:
+        fail("rewriting-config - touch same.bzl failed")
+    prior_diff_opts = ctx.std.env.var("GIT_DIFF_OPTS")
+    ctx.std.env.set_var("GIT_DIFF_OPTS", "--unified=3")
     line_result = local_git_diff_for_test(ctx, True, base, repo + "/sub")
+    name_result = local_git_diff_for_test(ctx, False, base, repo + "/sub")
+    if prior_diff_opts == None:
+        ctx.std.env.remove_var("GIT_DIFF_OPTS")
+    else:
+        ctx.std.env.set_var("GIT_DIFF_OPTS", prior_diff_opts)
     if line_result == None:
         fail("rewriting-config (line-level) — local diff returned None")
     _eq(
         "rewriting-config (line-level) — changed files and added lines",
-        sorted([(e["file"], e["lines"]) for e in line_result["files"]]),
-        [("sub/f.txt", [1]), ("top.txt", [1, 2])],
+        sorted([(e["file"], e["lines"]) for e in line_result["files"] if e["file"] != "mod"]),
+        [("alg.bzl", [2, 3]), ("ind.bzl", [3]), ("sub/f.txt", [1]), ("top.txt", [1, 3])],
     )
-    name_result = local_git_diff_for_test(ctx, False, base, repo + "/sub")
     if name_result == None:
         fail("rewriting-config (filename) — local diff returned None")
     _eq(
         "rewriting-config (filename) — git-root-relative, deletions excluded",
-        sorted(name_result["files"]),
-        ["sub/f.txt", "top.txt"],
+        sorted([f for f in name_result["files"] if f != "mod"]),
+        ["alg.bzl", "ind.bzl", "sub/f.txt", "top.txt"],
     )
     ctx.std.fs.remove_dir_all(repo)
 
-    # (9) Names `--name-only` would C-quote under `core.quotePath`: the
-    # filename diff gives them as they are on disk, so the formatter can open
-    # them.
-    repo, base = _init_repo(ctx)
+    # (9) Names git C-quotes under `core.quotePath`, and one whose patch
+    # header git ends with a tab: both diffs give them as they are on disk,
+    # so the formatter and linters can open them. The working tree rewrites
+    # each committed file from its second line on.
+    repo, _ = _init_repo(ctx)
     _git_ok(ctx, repo, ["config", "core.quotePath", "true"])
     ctx.std.fs.create_dir_all(repo + "/sub")
-    names = ["sub/café.bzl", "q\"uote.bzl", "back\\slash.bzl", "tab\there.bzl"]
+    names = ["sub/café.bzl", "q\"uote.bzl", "back\\slash.bzl", "tab\there.bzl", "sp ace.bzl"]
     for name in names:
-        ctx.std.fs.write(repo + "/" + name, "x\n")
+        ctx.std.fs.write(repo + "/" + name, "x\ny\n")
     _git_ok(ctx, repo, ["add", "."])
+    _git_ok(ctx, repo, ["commit", "-q", "-m", "names"])
+    base = _git_ok(ctx, repo, ["rev-parse", "HEAD"])
+    for name in names:
+        ctx.std.fs.write(repo + "/" + name, "x\nz\nw\n")
     name_result = local_git_diff_for_test(ctx, False, base, repo + "/sub")
     if name_result == None:
         fail("quoted-names (filename) - local diff returned None")
     _eq("quoted-names (filename) - names as on disk", sorted(name_result["files"]), sorted(names))
+    line_result = local_git_diff_for_test(ctx, True, base, repo + "/sub")
+    if line_result == None:
+        fail("quoted-names (line-level) - local diff returned None")
+    _eq(
+        "quoted-names (line-level) - names as on disk with their added lines",
+        sorted([(e["file"], e["lines"]) for e in line_result["files"]]),
+        sorted([(n, [1, 2]) for n in names]),
+    )
     ctx.std.fs.remove_dir_all(repo)
+
+    # (10) The user's `diff.renames`, `copies` or `false`, doesn't change the
+    # added lines: a new file that copies an edited one, whole or in part,
+    # has every line added, and a renamed and edited file only its edits,
+    # as the GitHub PR Files API counts them.
+    for renames in ["copies", "false"]:
+        label = "diff.renames=%s" % renames
+        repo, _ = _init_repo(ctx)
+        _commit_file(ctx, repo, "old.bzl", "r1\nr2\nr3\nr4\n", "old")
+        base = _commit_file(ctx, repo, "src.bzl", "a1\na2\na3\na4\n", "src")
+        _git_ok(ctx, repo, ["config", "diff.renames", renames])
+        ctx.std.fs.write(repo + "/src.bzl", "a1\nedit\na3\na4\n")
+        ctx.std.fs.write(repo + "/whole.bzl", "a1\na2\na3\na4\n")
+        ctx.std.fs.write(repo + "/part.bzl", "a1\na2\na3\na4\nextra\n")
+        _git_ok(ctx, repo, ["mv", "old.bzl", "new.bzl"])
+        ctx.std.fs.write(repo + "/new.bzl", "r1\nr2\nr3\nr4\nr5\n")
+        _git_ok(ctx, repo, ["add", "-A"])
+        line_result = local_git_diff_for_test(ctx, True, base, repo)
+        if line_result == None:
+            fail("%s (line-level) - local diff returned None" % label)
+        _eq(
+            "%s (line-level) - copies added whole, renames by their edits" % label,
+            sorted([(e["file"], e["lines"]) for e in line_result["files"]]),
+            [("new.bzl", [4]), ("part.bzl", [0, 1, 2, 3, 4]), ("src.bzl", [1]), ("whole.bzl", [0, 1, 2, 3])],
+        )
+        name_result = local_git_diff_for_test(ctx, False, base, repo)
+        if name_result == None:
+            fail("%s (filename) - local diff returned None" % label)
+        _eq("%s (filename) - every new name" % label, sorted(name_result["files"]), ["new.bzl", "part.bzl", "src.bzl", "whole.bzl"])
+        ctx.std.fs.remove_dir_all(repo)
 
 github_detect_tests = task(
     summary = "Run the github detect AXL unit tests.",

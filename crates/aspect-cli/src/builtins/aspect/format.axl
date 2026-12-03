@@ -40,7 +40,7 @@ load("./private/lib/change_detection.axl", "BASE_REF_DESCRIPTION_TAIL", "no_chan
 load("./private/lib/environment.axl", "detail", "error", "info", "warn")
 load("./private/lib/format_results.axl", fmt_init_data = "init_data", format_conclusion = "conclusion")
 load("./private/lib/format_spawn.axl", "run_batches")
-load("./private/lib/git_diff.axl", "git_diff_args", "git_diff_names")
+load("./private/lib/git_diff.axl", "git_diff_names", "run_git_diff")
 load("./private/lib/git_files.axl", "git_files")
 load("./private/lib/github.axl", "detect_changed_files", "detect_ci_base_ref", "print_changed_files_listing")
 load("./private/lib/lifecycle.axl", "phases", "pick_task_status", "resolve_severity")
@@ -58,8 +58,10 @@ def _git_capture(ctx, *args):
     return result.stdout, exit_code_of(result.status), result.stderr
 
 def _git_diff_capture(ctx, *args):
-    """`_git_capture` for `git diff <args>`, independent of user git config."""
-    return _git_capture(ctx, *git_diff_args(*args))
+    """`_git_capture`'s (stdout, exit_code, stderr) for `git diff <args>`,
+    run through `run_git_diff` so the user's git config can't change it."""
+    result = run_git_diff(ctx, ctx.std.env.current_dir(), *args)
+    return result.stdout, exit_code_of(result.status), result.stderr
 
 def _snapshot_tracked_state(ctx):
     """Snapshot tracked-tree state via `git stash create`. Returns:
