@@ -239,36 +239,30 @@ def _test_no_external_directory_is_no_repositories(ctx):
 
 def _fake_watches(fail_on = []):
     """A stand-in for `fs.watch` that records each watch it starts, as
-    `{directory: struct(ignore, queue)}`, and fails for each directory in
-    `fail_on`. A watch on a directory in `broken` fails every pop, until it
-    is drained when its value is "until_drained", for good when "always";
-    a drain discards what the watch held, as the real one does."""
+    `{directory: struct(serial, ignore, queue)}`, `serial` counting the
+    watches started, and fails for each directory in `fail_on`. A watch on a
+    directory in `broken` fails every pop. Every `drain()` is recorded in
+    `drained`."""
     started = {}
     broken = {}
+    drained = []
+    serial = [0]
 
     def watch_directory(directory, ignore):
         if directory in fail_on:
             fail("cannot watch " + directory)
         queue = []
-        started[directory] = struct(ignore = ignore, queue = queue)
+        serial[0] += 1
+        started[directory] = struct(serial = serial[0], ignore = ignore, queue = queue)
 
         def try_pop():
             if directory in broken:
                 fail("watch on %s failed" % directory)
             return queue.pop(0) if queue else None
 
-        def drain():
-            queue.clear()
-            if broken.get(directory) == "until_drained":
-                broken.pop(directory)
+        return struct(try_pop = try_pop, drain = lambda: drained.append(directory))
 
-        return struct(try_pop = try_pop, drain = drain)
-
-    return started, watch_directory, broken
-
-# Failed pops in a row before a watch is given up (watch.axl `_POP_ATTEMPTS`),
-# and then some.
-_POP_TRIES = 4
+    return started, watch_directory, broken, drained
 
 def _batch(*paths):
     return struct(events = [struct(path = p) for p in paths], rescan = False)
@@ -276,7 +270,7 @@ def _batch(*paths):
 def _test_local_repository_watch_wiring(ctx):
     tmp = _local_repository_fixture(ctx)
     ws = tmp + "/parent/ws"
-    started, watch_directory, _broken = _fake_watches(fail_on = [tmp + "/outside"])
+    started, watch_directory, _broken, _drained = _fake_watches(fail_on = [tmp + "/outside"])
     reported = []
     repositories = watch.local_repository_watch(
         ctx.std.fs,
@@ -336,7 +330,7 @@ def _test_local_repository_watch_wiring(ctx):
 def _test_a_session_watches_and_names_every_local_repository(ctx):
     tmp = _local_repository_fixture(ctx)
     ws = tmp + "/parent/ws"
-    started, watch_directory, broken = _fake_watches()
+    started, watch_directory, broken, drained = _fake_watches()
     reported = []
     batches = []
     session = watch.session(
@@ -377,45 +371,58 @@ def _test_a_session_watches_and_names_every_local_repository(ctx):
     _eq("a repository watch's rescan", got.rescan, True)
     _eq("nothing more", session.try_pop(), None)
 
-    # A failed pop drains the watch, which subscribes again; the first
-    # failure on a directory is reported and asks for a rescan, later ones
-    # retry quietly.
+    # A failed pop drops the watch and asks for a rescan; the listing after
+    # the rebuild starts a fresh watch. Only the first failure is reported.
     outside = tmp + "/outside"
-    for first in [True, False]:
-        broken[outside] = "until_drained"
+    output_base = tmp + "/output_base"
+    bazel_dirs = [tmp + "/user_root", tmp + "/disk_cache"]
+    for _ in range(2):
+        old = started[outside].serial
+        broken[outside] = True
         started[outside].queue.append(_batch("inner/y.txt"))
         got = session.try_pop()
-        _eq("a rescan for the first failure only", got != None and got.rescan, first)
-    started[outside].queue.append(_batch("inner/z.txt"))
-    _eq("the watch works again", sorted([c.path for c in session.try_pop().external_changes]), [
-        "external/also_outside+/inner/z.txt",
-        "external/inner+/z.txt",
-        "external/outside+/inner/z.txt",
-    ])
+        _eq("a failure asks for a rescan", (got.rescan, got.external_changes), (True, []))
+        broken.pop(outside)
+        _eq("the dropped watch is not popped again", session.try_pop(), None)
+        session.update_repositories(output_base, bazel_dirs)
+        _eq("a fresh watch", started[outside].serial > old, True)
+        started[outside].queue.append(_batch("inner/z.txt"))
+        _eq("the fresh watch works", sorted([c.path for c in session.try_pop().external_changes]), [
+            "external/also_outside+/inner/z.txt",
+            "external/inner+/z.txt",
+            "external/outside+/inner/z.txt",
+        ])
     _eq("reported once", [m for m in reported if outside in m and "missed changes" in m], reported)
     _eq("one report", len(reported), 1)
 
-    # A watch that keeps failing is given up after a few pops in a row, and
-    # `outside/inner`, which it covered, gets a watch of its own.
-    broken[outside] = "always"
-    _eq("quiet retries", [session.try_pop() for _ in range(2)], [None, None])
+    # The third failure in the session gives the directory up, and
+    # `outside/inner`, which its watch covered, gets a watch of its own.
+    broken[outside] = True
     _eq("given up: a rescan", session.try_pop().rescan, True)
     _eq("reported", len([m for m in reported if "gave up" in m and outside in m]), 1)
     _eq("inner watched on its own", tmp + "/outside/inner" in started, True)
     started[tmp + "/outside/inner"].queue.append(_batch("v.txt"))
     _eq("named", [c.path for c in session.try_pop().external_changes], ["external/inner+/v.txt"])
+    old = started[outside].serial
+    session.update_repositories(output_base, bazel_dirs)
+    _eq("not watched again", started[outside].serial, old)
 
-    # Once no repository links to `outside/inner`, its watch is drained
-    # unread, failing or not, and not reported.
-    for name in ["outside+", "also_outside+", "inner+"]:
-        ctx.std.fs.remove_file(tmp + "/output_base/external/" + name)
-    session.update_repositories(tmp + "/output_base", [tmp + "/user_root", tmp + "/disk_cache"])
-    reports = len(reported)
-    started[tmp + "/outside/inner"].queue.append(_batch("w.txt"))
+    # Once no repository links to `outside/inner`, its changes are discarded;
+    # when it fails it is dropped too, and a later listing that needs it
+    # starts a fresh watch.
+    inner = tmp + "/outside/inner"
+    ctx.std.fs.remove_file(output_base + "/external/inner+")
+    session.update_repositories(output_base, bazel_dirs)
+    started[inner].queue.append(_batch("w.txt"))
     _eq("an orphaned watch's changes do not count", session.try_pop(), None)
-    broken[tmp + "/outside/inner"] = "always"
-    _eq("nor its failures", [session.try_pop() for _ in range(_POP_TRIES)], [None] * _POP_TRIES)
-    _eq("nor are they reported", len(reported), reports)
+    old = started[inner].serial
+    broken[inner] = True
+    _eq("an orphaned watch's failure asks for a rescan", session.try_pop().rescan, True)
+    broken.pop(inner)
+    _sh(ctx, output_base + "/external", ["ln", "-s", inner, "inner+"])
+    session.update_repositories(output_base, bazel_dirs)
+    _eq("a fresh watch for it", started[inner].serial > old, True)
+    _eq("never drained", drained, [])
     _eq("on_batch runs for a workspace batch only", batches, [True])
     _remove_fixture(ctx, tmp)
 
@@ -426,7 +433,7 @@ def _test_nested_watches_that_cannot_start_are_planned_around_in_one_update(ctx)
     ctx.std.fs.create_dir_all(tmp + "/output_base/external")
     for name, target in [("a+", "a"), ("b+", "a/b"), ("c+", "a/b/c"), ("d+", "a/b/c/d")]:
         _sh(ctx, tmp + "/output_base/external", ["ln", "-s", tmp + "/" + target, name])
-    started, watch_directory, _broken = _fake_watches(fail_on = [tmp + "/a", tmp + "/a/b", tmp + "/a/b/c"])
+    started, watch_directory, _broken, _drained = _fake_watches(fail_on = [tmp + "/a", tmp + "/a/b", tmp + "/a/b/c"])
     reported = []
     repositories = watch.local_repository_watch(ctx.std.fs, tmp + "/ws", lambda _directory: False, watch_directory, reported.append)
 
