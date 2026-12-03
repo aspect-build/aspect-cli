@@ -393,6 +393,28 @@ rust_test(
     ],
 )
 
+# `aspect lint` and `aspect format` without a change set, against basil: a run
+# that needs one fails before the build and ends its Buildkite annotation with
+# the reason; `lint --strategy=hard` and `format --scope=all` build.
+rust_test(
+    name = "no_change_set_test",
+    size = "medium",
+    srcs = ["tests/no_change_set.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/no_change_set.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = [
+        "//crates/axl-runtime",
+        "@crates//:tempfile",
+    ],
+)
+
 rust_test(
     name = "interrupt_test",
     srcs = ["tests/interrupt.rs"] + INTEGRATION_TEST_COMMON_SRCS,

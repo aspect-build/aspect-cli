@@ -114,7 +114,7 @@ Strategies (`--strategy=`):
 | `hard`          | any error or linter-process failure                                                   |
 | `soft`          | nothing (diagnostics still rendered)                                                  |
 
-Per-linter strategy — `--linter-strategy=<linter>=<strategy>` overrides `--strategy` for one linter; repeat it for more. Linter names are the rules_lint names listed under 🧹 Linters (`ruff` matches `AspectRulesLintRuff`), case-insensitively, and the override applies to that linter's findings, patches, suggestions, and process failures. A malformed entry, an unknown strategy name, or two entries naming one linter fails before the build, and a linter that produced no output this run is noted under 🧹 Linters. When change detection fails, `hold-the-line` and `hold-the-file` overrides fall back to `hard` along with the run. The Strategy row shows the overrides that differ from `--strategy`, e.g. `hold-the-line (ruff: hard)`.
+Per-linter strategy — `--linter-strategy=<linter>=<strategy>` overrides `--strategy` for one linter; repeat it for more. Linter names are the rules_lint names listed under 🧹 Linters (`ruff` matches `AspectRulesLintRuff`), case-insensitively, and the override applies to that linter's findings, patches, suggestions, and process failures. A malformed entry, an unknown strategy name, or two entries naming one linter fails before the build, and a linter that produced no output this run is noted under 🧹 Linters. When change detection fails, a run whose `--strategy` or any override is `hold-the-line` or `hold-the-file` fails before the build; `hard` and `soft` don't need the changed files. The Strategy row shows the overrides that differ from `--strategy`, e.g. `hold-the-line (ruff: hard)`.
 
 ```python
 def config(ctx: ConfigContext):
@@ -150,6 +150,8 @@ aspect format --upload-format-diff                                   # upload `f
 ```
 
 Verdict comes from a `git diff` between the pre-format and post-format working tree (after applying `--include-pattern` and `--exclude-pattern`). Under `--scope=git` an untracked file the formatter rewrote counts too, found by comparing git object ids; it has no hunks in `format.patch`. Non-empty diff + `--severity=fail` → exit 1; `--severity=warn` → exit 0 with status=warning; `--severity=info` → exit 0 with status=passed. The formatter binary's own non-zero exit fails the task regardless of `--severity`.
+
+`--scope=changed` fails, before building the formatter, when the changed files can't be determined, for example in a shallow clone without the base commit: pass `--merge-base=<sha>` (or fetch the one you passed), make `--base-ref` available locally, or choose `--scope=git` or `--scope=all`. `--scope=git` fails outside a git work tree, also before the build, and a run with nothing to format never builds. The check run and annotation give the reason.
 
 Renderer: `format_results`. The check-run / annotation summary shows the formatter-target label in the title (e.g. `Format //tools/format · 3 files need formatting`); the body lists affected files with a `aspect format` repro command and (when `--upload-format-diff`) a download link to the captured patch.
 

@@ -83,6 +83,11 @@ _ABORT_NOTICE = """{% if aborted %}> ⚠️ **Task aborted**{% if abort_reason %
 
 {% endif %}"""
 
+# Why a lint or format run stopped before it linted or formatted anything.
+_FAILURE_NOTICE = """{% if failure_message %}> ⚠️ {{ failure_message }}
+
+{% endif %}"""
+
 # `state_detail` is the count-complete clause, set only for build/test, whose
 # `state` names one bucket out of however many applied. Every other kind already
 # counts everything it found, so `state` is correct there.
@@ -154,7 +159,7 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 # disclosure: at `hold-the-line` they are not blocking, so the count belongs in
 # the summary and the rows one click away. The auto-fix list and the per-linter
 # breakdown stay inline; the Build Results UI has no view of either.
-_LINT_DETAILS = _ABORT_NOTICE + """{% if build_failed %}> ⚠️ The underlying Bazel invocation failed, so these findings may be incomplete.
+_LINT_DETAILS = _ABORT_NOTICE + _FAILURE_NOTICE + """{% if build_failed %}> ⚠️ The underlying Bazel invocation failed, so these findings may be incomplete.
 
 {% endif %}""" + _COMMANDS + """{% for group in groups %}{% if group.severity == "error" %}### {{ group.icon }} {{ group.count }} {{ group.label }}
 
@@ -183,7 +188,7 @@ No findings from {% for t in clean_linters %}**{{ t }}**{% if not loop.last %}, 
 # format / gazelle. One template: they differ only in `noun`, the error keys and
 # the patch flag, all already variables. An undefined variable is falsy here, so
 # each kind's branches simply do not fire for the other.
-_FILES_DETAILS = _ABORT_NOTICE + """{% if formatter_error %}> ⚠️ The formatter failed{% if formatter_error_code %} (exit {{ formatter_error_code }}){% endif %}.
+_FILES_DETAILS = _ABORT_NOTICE + _FAILURE_NOTICE + """{% if formatter_error %}> ⚠️ The formatter failed{% if formatter_error_code %} (exit {{ formatter_error_code }}){% endif %}.
 
 {% endif %}{% if gazelle_error %}> ⚠️ Gazelle failed{% if gazelle_error_code %} (exit {{ gazelle_error_code }}){% endif %}.
 
