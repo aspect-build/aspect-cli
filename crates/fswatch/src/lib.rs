@@ -75,7 +75,11 @@ pub trait Subscription: Send {
     fn try_recv(&mut self) -> Result<Option<ChangeBatch>, WatchError>;
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
-    /// build).
+    /// build). With inotify and watchman that is every change made before
+    /// the call. With FSEvents it is every change delivered by then: one
+    /// made just before the call that FSEvents delivers after it is reported
+    /// later, as a spurious change. Either way no change made after the call
+    /// returns is lost to it.
     fn drain(&mut self);
 }
 
@@ -83,7 +87,7 @@ pub trait Subscription: Send {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Backend {
     /// Watchman when the watched root carries a `.watchmanconfig` itself
-    /// (no ancestor discovery — an enclosing monorepo's marker must not
+    /// (no ancestor discovery: an enclosing monorepo's marker must not
     /// switch backends for a nested workspace), falling back to notify when
     /// watchman fails to start. Otherwise notify.
     #[default]
@@ -95,6 +99,10 @@ pub enum Backend {
 }
 
 /// Start watching. The returned [`Subscription`] owns the backend resources.
+/// With inotify and watchman it reports every change made after this
+/// returns, where the OS delivers it. An FSEvents stream starts
+/// asynchronously, so a change made in the first moments after this returns
+/// can be missed.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {
@@ -114,7 +122,7 @@ pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscripti
 }
 
 /// Whether `root` opts into watchman: a `.watchmanconfig` file in the watched
-/// root itself. Deliberately no ancestor walk — a marker above the root (e.g.
+/// root itself. Deliberately no ancestor walk: a marker above the root (e.g.
 /// an enclosing monorepo) must not switch backends for a nested workspace
 /// that didn't ask for it. Canonicalized so relative/symlinked roots resolve.
 fn in_watchman_project(root: &Path) -> bool {
@@ -129,7 +137,7 @@ pub(crate) fn ignored(path: &Path, ignore_prefixes: &[PathBuf]) -> bool {
 }
 
 /// A batch whose changes were entirely filtered away (and which carries no
-/// rescan) is no batch at all — returning it would trigger consumers'
+/// rescan) is no batch at all; returning it would trigger consumers'
 /// rebuild cycles for nothing.
 pub(crate) fn non_empty(batch: ChangeBatch) -> Option<ChangeBatch> {
     if batch.changes.is_empty() && !batch.rescan {
