@@ -1,0 +1,9 @@
+--- /dev/null
++++ b/terser/private/naïve/helper/BUILD.bazel
+@@ -0,0 +1,6 @@
++load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
++
++ts_project(
++    name = "helper",
++    srcs = ["api2.ts"],
++)

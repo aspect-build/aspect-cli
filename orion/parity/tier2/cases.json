@@ -327,6 +327,15 @@
           "expected": "baselines/aspect-build-rules_terser/fuzz/s101-1.patch",
           "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:gazelle:index",
           "origin": "orion-parity fuzz --seed 101 --repo aspect-build-rules_terser --step 1"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s102-3133",
+          "mutation": "fuzz",
+          "path": "s102-3133",
+          "input": "8ff1cec873599c17",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s102-3133.patch",
+          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-package:js:with-build",
+          "origin": "orion-parity fuzz --seed 102 --repo aspect-build-rules_terser --step 3133 at 76605cd2b"
         }
       ]
     },
@@ -493,6 +502,15 @@
           "path": "tools/BUILD.bazel",
           "input": "146c54e6ef359c2b",
           "expected": "baselines/aspect-starters-js/remove-rules/tools/BUILD.bazel.patch"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s102-2224",
+          "mutation": "fuzz",
+          "path": "s102-2224",
+          "input": "eec6ede2eab543dc",
+          "expected": "baselines/aspect-starters-js/fuzz/s102-2224.patch",
+          "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:aspect:resolve",
+          "origin": "orion-parity fuzz --seed 102 --repo aspect-starters-js --step 2224 at 76605cd2b"
         }
       ]
     },

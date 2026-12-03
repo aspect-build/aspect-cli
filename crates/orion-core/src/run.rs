@@ -1113,12 +1113,14 @@ impl Host for RuleHost {
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
-        let l = Label::parse(label).map_err(|e| format!("ctx.relative({label:?}): {e}"))?;
+        let l =
+            Label::parse_unchecked(label).map_err(|e| format!("ctx.relative({label:?}): {e}"))?;
         Ok(l.rel(&self.from.repo, &self.from.pkg).to_string())
     }
 
     fn is_self(&self, label: &str) -> Result<bool, String> {
-        let l = Label::parse(label).map_err(|e| format!("ctx.is_self({label:?}): {e}"))?;
+        let l =
+            Label::parse_unchecked(label).map_err(|e| format!("ctx.is_self({label:?}): {e}"))?;
         Ok(self.from.same(&l))
     }
 
@@ -1633,7 +1635,9 @@ impl Session {
     /// own core directives, with its errors and what to log. A directive no
     /// reader knows is an error, except under `fail_on_walk_errors` without
     /// `strict`: aspect-gazelle's Gazelle v1 core logs it and goes on, failing
-    /// only under `-strict`. Under `fail_on_walk_errors`, the directive
+    /// only under `-strict`. A malformed `resolve` or `resolve_regexp`
+    /// directive is an error too, except under `fail_on_walk_errors`, where
+    /// v1 only logs it. Under `fail_on_walk_errors`, the directive
     /// [`REMOVED_GITIGNORE`] stops the run, as aspect-gazelle's runner does.
     fn configure_core(
         &self,
@@ -1661,7 +1665,13 @@ impl Session {
             } else {
                 errs.extend(unknown);
             }
-            errs.extend(configure_core(&mut c, rel, &f.directives));
+            let (core, resolve) = configure_core(&mut c, rel, &f.directives);
+            errs.extend(core);
+            if self.options.fail_on_walk_errors {
+                log.extend(resolve);
+            } else {
+                errs.extend(resolve);
+            }
         }
         Ok((c, errs, log))
     }

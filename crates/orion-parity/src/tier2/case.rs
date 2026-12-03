@@ -405,4 +405,66 @@ mod tests {
         );
         assert!(tree.mutate(Mutation::Noop, Some("a/BUILD.bazel")).is_err());
     }
+
+    #[test]
+    fn a_fuzz_case_applies_its_recorded_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pristine = tmp.path().join("src");
+        fs::create_dir_all(pristine.join("a")).unwrap();
+        fs::write(pristine.join("a/a.go"), "package a\n").unwrap();
+        fs::write(pristine.join("a/gone.go"), "package a\n").unwrap();
+        let tree = RepoTree::load(
+            pristine,
+            "https://github.com/o/name",
+            BTreeMap::new(),
+            BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        let from = Files::from([
+            ("a/a.go".to_string(), b"package a\n".to_vec()),
+            ("a/gone.go".to_string(), b"package a\n".to_vec()),
+        ]);
+        let to = Files::from([
+            (
+                "a/a.go".to_string(),
+                b"package a\n\nimport \"x\"\n".to_vec(),
+            ),
+            ("naïve/b.go".to_string(), b"package b\n".to_vec()),
+        ]);
+        let input = patch::diff(&from, &to);
+        let parity = tmp.path().join("parity");
+        let rel = fuzz_input_path("r", "s1-2");
+        fs::create_dir_all(parity.join(&rel).parent().unwrap()).unwrap();
+        fs::write(parity.join(&rel), &input).unwrap();
+        let cr = CaseRecipe {
+            id: "r/fuzz/s1-2".into(),
+            mutation: Mutation::Fuzz,
+            path: Some("s1-2".into()),
+            input: String::new(),
+            expected: None,
+            exit_code: 0,
+            signature: None,
+            origin: None,
+            accepted: None,
+            note: None,
+        };
+        let changes = tree.recipe_changes(&parity, "r", &cr).unwrap();
+        assert_eq!(
+            changes,
+            BTreeMap::from([
+                (
+                    "a/a.go".to_string(),
+                    Some("package a\n\nimport \"x\"\n".to_string())
+                ),
+                ("a/gone.go".to_string(), None),
+                ("naïve/b.go".to_string(), Some("package b\n".to_string())),
+            ])
+        );
+        assert_eq!(changes, tree.apply_input(&input).unwrap());
+        assert!(tree.mutate(Mutation::Fuzz, Some("s1-2")).is_err());
+        let m = materialize(&tree, &changes).unwrap();
+        assert!(m.root.join("naïve/b.go").is_file());
+        assert!(!m.root.join("a/gone.go").exists());
+    }
 }

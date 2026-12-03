@@ -1432,7 +1432,7 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   in the PR job, with no reference run, under the tier-2 scoreboard and ratchet.
   Its `signature` is the finding's key, so later sessions count it as known, and
   `origin` is its replay command, which replays the step with the mutation generator
-  of the commit that recorded the case. `--record-from <findings.json>` records the
+  of the commit that recorded the case, or of the commit it names. `--record-from <findings.json>` records the
   findings of an earlier session the same way, for a finding Orion no longer shows
   once it is fixed.
 - **Accepted differences.** A recorded case whose difference is deliberate (Orion is

@@ -54,6 +54,19 @@ impl Label {
 
     /// Parses `s`, as Gazelle's `label.Parse`.
     pub fn parse(s: &str) -> Result<Label, ParseError> {
+        Label::parse_as(s, true)
+    }
+
+    /// Parses `s` as [`Label::parse`] does, but accepts any character in the
+    /// repository, package and name: for a label of a rule Orion itself
+    /// names, which Gazelle holds as a `label.Label` it never parses, so a
+    /// directory or file named with characters `label.Parse` refuses (such as
+    /// non-ASCII ones) still makes a label.
+    pub fn parse_unchecked(s: &str) -> Result<Label, ParseError> {
+        Label::parse_as(s, false)
+    }
+
+    fn parse_as(s: &str, check: bool) -> Result<Label, ParseError> {
         let orig = s;
         let err = |what: &str| Err(ParseError(format!("label parse error: {what}: {orig:?}")));
         let mut s = s;
@@ -82,7 +95,7 @@ impl Label {
                     s = &owned;
                 }
             }
-            if repo != "@" && !repo.chars().all(is_repo_char) {
+            if check && repo != "@" && !repo.chars().all(is_repo_char) {
                 return err("repository has invalid characters");
             }
         }
@@ -99,7 +112,7 @@ impl Label {
                     s = &rest[end..];
                 }
             }
-            if !pkg.chars().all(is_pkg_char) {
+            if check && !pkg.chars().all(is_pkg_char) {
                 return err("package has invalid characters");
             }
         }
@@ -107,7 +120,7 @@ impl Label {
             return err("empty name");
         }
         let mut name = s.strip_prefix(':').unwrap_or(s).to_owned();
-        if !name.chars().all(is_pkg_char) {
+        if check && !name.chars().all(is_pkg_char) {
             return err("name has invalid characters");
         }
         if pkg.is_empty() && name.is_empty() {
@@ -222,6 +235,14 @@ mod tests {
         assert!(Label::parse(":").is_err());
         assert!(Label::parse("//a:b\\c").is_err());
         assert!(Label::parse("@a b//x").is_err());
+        assert!(Label::parse("@r//naïve/x").is_err());
+        let l = Label::parse_unchecked("@r//naïve/x").unwrap();
+        assert_eq!(
+            (l.repo.as_str(), l.pkg.as_str(), l.name.as_str()),
+            ("r", "naïve/x", "x")
+        );
+        assert_eq!(l.rel("r", "naïve/x").to_string(), ":x");
+        assert!(Label::parse_unchecked(":").is_err());
     }
 
     #[test]

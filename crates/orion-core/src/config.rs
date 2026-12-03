@@ -343,16 +343,22 @@ pub const FORMAT_PROFILE: &str = "format_profile";
 /// Applies the core's directives of a directory to `c`, as Gazelle's
 /// `CommonConfigurer` and `resolve.Configurer`. Returns the errors, among
 /// them a [`FORMAT_PROFILE`] directive outside the root, which pins the
-/// profile of the whole run.
-pub fn configure_core(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec<String> {
+/// profile of the whole run, and apart from them the malformed `resolve`
+/// and `resolve_regexp` directives, which Gazelle v1's `resolve.Configurer`
+/// only logs.
+pub fn configure_core(
+    c: &mut Config,
+    rel: &str,
+    directives: &[Directive],
+) -> (Vec<String>, Vec<String>) {
     let mut errs = configure_common(c, directives);
-    errs.extend(configure_resolve(c, rel, directives));
+    let resolve = configure_resolve(c, rel, directives);
     if !rel.is_empty() && directives.iter().any(|d| d.key == FORMAT_PROFILE) {
         errs.push(format!(
             "{rel}: the {FORMAT_PROFILE} directive formats the whole repository; set it in the root BUILD file"
         ));
     }
-    errs
+    (errs, resolve)
 }
 
 /// The formatting profile a run over the repository at `root` formats its
@@ -834,7 +840,7 @@ mod tests {
     fn core_directives() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = root_config_for_tests(dir.path());
-        let errs = configure_core(
+        let (errs, resolve) = configure_core(
             &mut c,
             "pkg",
             &[
@@ -845,7 +851,10 @@ mod tests {
                 d("resolve_regexp", "go ^example.com/(.*)$ //third_party/$1"),
             ],
         );
-        assert!(errs.is_empty(), "{errs:?}");
+        assert!(
+            errs.is_empty() && resolve.is_empty(),
+            "{errs:?} {resolve:?}"
+        );
         assert_eq!(c.kind_map["go_library"].kind_name, "my_library");
         assert_eq!(c.alias_map["my_macro"], "go_library");
         assert_eq!(c.langs, vec!["go", "proto"]);
@@ -863,11 +872,20 @@ mod tests {
                 .to_string(),
             "//third_party/y/z"
         );
-        let errs = configure_core(&mut c, "", &[d("map_kind", "a b")]);
+        let (errs, resolve) = configure_core(&mut c, "", &[d("map_kind", "a b")]);
         assert_eq!(
             errs,
             vec![
                 "expected three arguments (gazelle:map_kind from_kind to_kind load_file), got [a b]"
+            ]
+        );
+        assert!(resolve.is_empty());
+        let (errs, resolve) = configure_core(&mut c, "", &[d("resolve", "fuzz!")]);
+        assert!(errs.is_empty());
+        assert_eq!(
+            resolve,
+            vec![
+                "could not parse directive: fuzz!\n\texpected gazelle:resolve source-language [import-language] import-string label"
             ]
         );
     }
