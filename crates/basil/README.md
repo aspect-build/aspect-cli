@@ -9,8 +9,9 @@ A fake `bazel` binary used to drive integration tests of `ctx.bazel.build`.
 It supports:
 
 - `basil --version` — prints `bazel <release>` (`BASIL_RELEASE`, default 9.0.0); like Bazel, only as the sole argument.
-- `basil info <key>...` — prints the small set of `key: value` lines the runtime parses (`server_pid`, `release`, `output_base`).
+- `basil info <key>...` — prints the small set of `key: value` lines the runtime parses (`server_pid`, `release`, `output_base`, `install_base`).
 - `basil build` / `basil test` — writes a canned sequence of Build Event Protocol messages to the path passed in `--build_event_binary_file`, then exits.
+- `ctx.bazel.run` and `ctx.bazel.run_all` builds are answered from the JSON fixture `BASIL_RUNNABLES` names. Each target's executable, `args`, env and runfiles are written under `BASIL_OUTPUT_BASE` and reported as Bazel reports a build with the `runinfo` aspect. The fixture format is documented in `src/runnables.rs`.
 
 ## Selecting behavior
 

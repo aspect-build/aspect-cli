@@ -5,7 +5,8 @@ repository's file index (`lib/git_files.axl`, git-root-relative, the whole
 repository) and returns a handle whose `format(formatter, paths)` runs one
 formatter, and `lint(linter, paths)` one linter, over the given subset of it.
 Tools run with the git root as their working directory
-and git-root-relative paths, in batches of the module's `batch_size` (and
+and git-root-relative paths (absolute for a Bazel target, whose findings
+are placed by `place`), in batches of the module's `batch_size` (and
 under the OS argument limit), `ctx.std.env.available_parallelism()` at a time.
 
 A batch whose exit code the module declares is recorded in the result cache
@@ -23,7 +24,7 @@ work tree that is exactly HEAD's uploads HEAD's manifest. `cache = "verify"`
 runs every file and reports where a recorded result differs.
 """
 
-load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF")
+load("@aspect//engine.axl", "ENGINE_VERSION", "SARIF", "tool_name")
 load("@aspect//tools.axl", "tools")
 load("@std//time.axl", "sleep_iter")
 load("./remote_cache.axl", "remote_cache")
@@ -132,9 +133,11 @@ def batches(paths: list[str], size: int) -> list[list[str]]:
         out.extend(chunk_args(paths[i:i + size]))
     return out
 
-def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism: int) -> list[ProcessResult]:
-    """Run each argv in `commands` with `cwd` as working directory, at most
-    `parallelism` at once, and return their results in order.
+def _run_pool(ctx: TaskContext, commands: list, cwd: str, parallelism: int) -> list[ProcessResult]:
+    """Run each of `commands` at most `parallelism` at once, and return
+    their results in order. A command is an argv, run with `cwd` as working
+    directory, or a function returning an unspawned `std.process.Command`
+    (a Bazel target's, from `Runnable.command`).
 
     Output goes through files in a temporary directory, so a child never
     blocks on a full pipe while the others are polled. Once the task is
@@ -154,8 +157,12 @@ def _run_pool(ctx: TaskContext, commands: list[list[str]], cwd: str, parallelism
         for i in start:
             out = "%s/%d.out" % (tmp, i)
             err = "%s/%d.err" % (tmp, i)
-            child = ctx.std.process.command(commands[i][0]).args(commands[i][1:]) \
-                .current_dir(cwd) \
+            c = commands[i]
+            if type(c) == "list":
+                cmd = ctx.std.process.command(c[0]).args(c[1:]).current_dir(cwd)
+            else:
+                cmd = c()
+            child = cmd \
                 .stdin("null") \
                 .stdout(ctx.std.fs.create(out)) \
                 .stderr(ctx.std.fs.create(err)) \
@@ -209,6 +216,34 @@ def parse_findings(linter, stdout: str, stderr: str, git_root: str) -> list[dict
         out.append(d)
     return out
 
+def place(file: str, group: list[str]) -> str | None:
+    """The file of `group` (git-root-relative) a finding's `file` names:
+    itself, or for a path `relative_path` left starting with `../` (a tool
+    whose launcher changed directory reports paths from there) or `/` (the
+    git root spelled another way), the longest file it ends with at a `/`.
+    Such a path holds the whole git-root-relative path, so with both `a.rb`
+    and `lib/a.rb` in the batch, `.../lib/a.rb` is the latter. Any other
+    path is relative to the git root, and names a file of the batch only
+    exactly. None when no file matches."""
+    if file in group:
+        return file
+    if not file.startswith("/") and not file.startswith("../"):
+        return None
+    for _ in range(len(file)):
+        if file.startswith("./"):
+            file = file[2:]
+        elif file.startswith("../"):
+            file = file[3:]
+        else:
+            break
+    if not file:
+        return None
+    found = None
+    for p in group:
+        if (p == file or file.endswith("/" + p)) and (found == None or len(p) > len(found)):
+            found = p
+    return found
+
 def _formatted(value) -> bool:
     """Whether `value` is a formatter's result: the file is formatted."""
     return value == 1
@@ -217,7 +252,7 @@ def _findings(value) -> bool:
     """Whether `value` is a linter's result: a list of findings."""
     return type(value) == "list" and all([type(d) == "dict" and type(d.get("file")) == "string" for d in value])
 
-def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = []):
+def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote = None, bases: list[str] = [], built = {}):
     """A runner over `files` (`git_files.File`s for the whole repository).
 
     `cache` is "on" (results come from the cache where recorded), "off"
@@ -226,7 +261,9 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
     `remote` is a `remote_cache.open(...)` handle, or None for the local
     cache alone. `bases` are commits whose manifests are tried after HEAD's
     first parents: the merge-base a change set was taken against, which a
-    long branch's first parents don't reach."""
+    long branch's first parents don't reach. `built` maps the label of each
+    `engine.target` tool to `struct(runnable, identity)`; a target tool
+    whose identity is None runs without the cache."""
     oids = {f.path: f.oid for f in files}
     resolver = tools.new(ctx)
     parallelism = max(ctx.std.env.available_parallelism(), 1)
@@ -236,14 +273,41 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         remote = None
     state = {"commits": None, "clean": None, "manifests": {}}
 
-    def tool_key(kind: str, module, argv_template: list[str]) -> str:
+    def _tool_digest(tool) -> str | None:
+        if hasattr(tool, "label"):
+            return built[tool.label].identity
+        return resolver.digest(tool.name)
+
+    def _command(tool, argv: list[str]):
+        """What the pool runs for `argv` (the module's arguments). A target
+        starts in the git root with `bazel run`'s environment, its working
+        directory variables also the git root, so what it does never depends
+        on where the task was invoked from, which no cache key holds."""
+        if hasattr(tool, "label"):
+            r = built[tool.label].runnable
+            env = {"BUILD_WORKING_DIRECTORY": git_root, "ASPECT_WORKING_DIRECTORY": git_root}
+            return lambda: r.command(args = argv, env = env, cwd = git_root)
+        return [resolver.path(tool.name)] + argv
+
+    def _tool_files(tool, group: list[str]) -> list[str]:
+        """`group` as the tool is given it: absolute for a target, whose
+        launcher may change directory."""
+        if hasattr(tool, "label"):
+            return [git_root + "/" + p for p in group]
+        return group
+
+    def tool_key(kind: str, module, argv_template: list[str]) -> str | None:
+        """The module's tool key, or None when its tool has no identity."""
+        digest = _tool_digest(module.tool)
+        if digest == None:
+            return None
         return result_cache.tool_key({
             "engine": ENGINE_VERSION,
             "kind": kind,
             "name": module.name,
             "version": module.version,
-            "tool": module.tool.name,
-            "tool_digest": resolver.digest(module.tool.name),
+            "tool": tool_name(module.tool),
+            "tool_digest": digest,
             "os": ctx.std.env.os(),
             "arch": ctx.std.env.arch(),
             "argv": argv_template,
@@ -335,14 +399,15 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         if not matched:
             return FormatRun(name = formatter.name, matched = 0, cached = 0, failures = [])
         key = tool_key("format", formatter, formatter.format([_FILES_PLACEHOLDER]))
-        store = result_cache.open(ctx, key, enabled = enabled)
-        recorded = _recorded(key, store, matched, _formatted) if enabled else {}
+        cached = enabled and key != None
+        store = result_cache.open(ctx, key or "", enabled = cached)
+        recorded = _recorded(key, store, matched, _formatted) if cached else {}
         before = {p: oids[p] for p in matched}
         todo = matched if verify else [p for p in matched if p not in recorded]
         groups = batches(todo, formatter.batch_size)
         if groups:
-            exe = resolver.path(formatter.tool.name)
-            results = _run_pool(ctx, [[exe] + formatter.format(g) for g in groups], git_root, parallelism)
+            commands = [_command(formatter.tool, formatter.format(_tool_files(formatter.tool, g))) for g in groups]
+            results = _run_pool(ctx, commands, git_root, parallelism)
         else:
             results = []
         failures = []
@@ -368,7 +433,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 store.put(path, oid, 1)
                 computed.append([path, oid, 1])
         store.flush()
-        _publish(key, store, formatter.srcs, computed)
+        if cached:
+            _publish(key, store, formatter.srcs, computed)
         return FormatRun(
             name = formatter.name,
             matched = len(matched),
@@ -385,8 +451,9 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
         if not matched:
             return LintRun(name = linter.name, matched = 0, cached = 0, diagnostics = [], failures = [])
         key = tool_key("lint", linter, linter.check([_FILES_PLACEHOLDER]))
-        store = result_cache.open(ctx, key, enabled = enabled)
-        recorded = _recorded(key, store, matched, _findings) if enabled else {}
+        cached = enabled and key != None
+        store = result_cache.open(ctx, key or "", enabled = cached)
+        recorded = _recorded(key, store, matched, _findings) if cached else {}
         diagnostics = []
         if verify:
             todo = matched
@@ -397,8 +464,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                     diagnostics.extend(recorded[p])
         groups = batches(todo, linter.batch_size)
         if groups:
-            exe = resolver.path(linter.tool.name)
-            results = _run_pool(ctx, [[exe] + linter.check(g) for g in groups], git_root, parallelism)
+            commands = [_command(linter.tool, linter.check(_tool_files(linter.tool, g))) for g in groups]
+            results = _run_pool(ctx, commands, git_root, parallelism)
         else:
             results = []
         failures = []
@@ -416,8 +483,10 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
             found = parse_findings(linter, result.stdout, result.stderr, git_root)
             by_file = {p: [] for p in group}
             for d in found:
-                if d.get("file") in by_file:
-                    by_file[d["file"]].append(d)
+                placed = place(d.get("file") or "", group)
+                if placed:
+                    d["file"] = placed
+                    by_file[placed].append(d)
                 else:
                     # Outside the batch: the per-file contract can't place
                     # it, so it is reported but never cached.
@@ -429,7 +498,8 @@ def _new(ctx: TaskContext, git_root: str, files: list, cache: str = "on", remote
                 computed.append([p, oids[p], by_file[p]])
                 diagnostics.extend(by_file[p])
         store.flush()
-        _publish(key, store, linter.srcs, computed)
+        if cached:
+            _publish(key, store, linter.srcs, computed)
         return LintRun(
             name = linter.name,
             matched = len(matched),

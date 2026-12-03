@@ -2,8 +2,11 @@
 
 A module describes one tool with `engine.linter(...)` or
 `engine.formatter(...)`; `config.axl` selects modules through the tasks'
-`linters` and `formatters` args. The engine owns everything else: listing
-files, batching, running processes in parallel and caching results per file.
+`linters` and `formatters` args. A module's tool is `engine.binary(name)`, a
+standalone binary pinned in the tools lockfiles, or `engine.target(label)`, a
+Bazel target built the way `bazel run` builds it. The engine owns everything
+else: listing files, batching, running processes in parallel and caching
+results per file.
 See docs/lint-format-engine.md for the contract a module makes.
 """
 
@@ -18,9 +21,14 @@ Binary = record(
     name = str,
 )
 
+Target = record(
+    # The Bazel target to build and run, e.g. `//tools/lint:eslint`.
+    label = str,
+)
+
 Linter = record(
     name = str,
-    tool = Binary,
+    tool = Binary | Target,
     srcs = list[str],
     inputs = list[str],
     check = typing.Callable[[list[str]], list[str]],
@@ -32,7 +40,7 @@ Linter = record(
 
 Formatter = record(
     name = str,
-    tool = Binary,
+    tool = Binary | Target,
     srcs = list[str],
     inputs = list[str],
     format = typing.Callable[[list[str]], list[str]],
@@ -51,6 +59,23 @@ def _binary(name: str) -> Binary:
     """A tool pinned in the tools lockfiles, downloaded on first use."""
     return Binary(name = name)
 
+def _target(label: str) -> Target:
+    """A tool that is a Bazel target, built for running before the engine
+    starts (`ctx.bazel.run_all`). It starts in the git root, like a binary
+    tool, with the environment `bazel run` gives it and the target's `args`
+    before the module's; `BUILD_WORKING_DIRECTORY` is the git root too. A
+    launcher that expects `bazel run`'s working directory needs telling
+    otherwise: a rules_js `js_binary` takes `env = {"BAZEL_BINDIR": "."}`.
+    It is given absolute file paths, since its launcher may change
+    directory. Its identity in the result cache is the content of its
+    executable and every file in its runfiles, with its `args` and
+    environment."""
+    return Target(label = label)
+
+def tool_name(tool: Binary | Target) -> str:
+    """What a module's tool is called in messages and cache keys."""
+    return tool.label if hasattr(tool, "label") else tool.name
+
 def _check_exit_codes(name: str, exit_codes: dict[int, str]) -> None:
     for code, outcome in exit_codes.items():
         if outcome not in _OUTCOMES:
@@ -58,7 +83,7 @@ def _check_exit_codes(name: str, exit_codes: dict[int, str]) -> None:
 
 def _linter(
         name: str,
-        tool: Binary,
+        tool: Binary | Target,
         srcs: list[str],
         check: typing.Callable[[list[str]], list[str]],
         parse: str | typing.Callable[[str, str], list[dict]] = SARIF,
@@ -92,7 +117,7 @@ def _linter(
 
 def _formatter(
         name: str,
-        tool: Binary,
+        tool: Binary | Target,
         srcs: list[str],
         format: typing.Callable[[list[str]], list[str]],
         inputs: list[str] = [],
@@ -122,7 +147,9 @@ engine = namespace(
     Formatter = Formatter,
     Linter = Linter,
     SARIF = SARIF,
+    Target = Target,
     binary = _binary,
     formatter = _formatter,
     linter = _linter,
+    target = _target,
 )

@@ -1,0 +1,173 @@
+"""Tools that are Bazel targets (`engine.target(label)`): built for running
+and fingerprinted for the result cache.
+
+`targets.build(ctx, labels, rc)` builds every label in one
+`ctx.bazel.run_all` and returns a `targets.Built`: the `Runnable` of each
+target that built, and a message for each that didn't.
+
+`targets.prepare(ctx, git_root, modules)` does both for the target tools of
+`modules` (`engine.linter` / `engine.formatter` values) under the task's
+bazelrc, returning `(built, errors)`: `built` maps each label that built to
+`struct(runnable, identity)`, the shape `runner.new(built = ...)` takes.
+
+`targets.identity(ctx, git_root, runnable)` is the target's identity in the
+result cache: a digest of its label, `args`, environment (the values of the
+variables it inherits too), and the git object id of its executable and of
+every file in its runfiles, read from the runfiles manifest Bazel wrote. A
+runfile that is a directory (a tree artifact) counts by the files under it
+and by the text of the symlinks in it; an unresolved symlink
+(`declare_symlink`, which rules_js uses for `node_modules`) counts by its
+text, as the manifest gives it. Hashing goes through
+`git hash-object --no-filters`, which reads any path, so a large runfiles
+tree costs one git process per few thousand files. A file that is missing
+or can't be read leaves no identity (None), and the caller doesn't cache
+that tool.
+"""
+
+load("@aspect//bazel.axl", "bazel_flags", "bazel_rc")
+load("@std//hash.axl", "sha256")
+load("../argv.axl", "chunk_args")
+
+Built = record(
+    # Label as given -> `Runnable`.
+    runnables = dict,
+    # Label as given -> why it can't run.
+    errors = dict,
+)
+
+def _build(ctx: TaskContext, labels: list[str], rc) -> Built:
+    """Build `labels` for running under `rc` from the Bazel workspace root."""
+    runs = ctx.bazel.run_all(labels, rc = rc, directory = ctx.std.env.bazel_root_dir())
+    status = runs.wait()
+    runnables = {}
+    errors = {}
+    for label in labels:
+        err, r = runs.get(label).catch(bazel.run.BuildError, bazel.run.NotBuilt, bazel.run.NotRunnable).block()
+        if err:
+            errors[label] = err.message
+        else:
+            runnables[label] = r
+    if not status.success:
+        for label in labels:
+            if label not in runnables and label not in errors:
+                errors[label] = "the build failed"
+    return Built(runnables = runnables, errors = errors)
+
+def _unescape(s: str) -> str:
+    """Undo a runfiles manifest's escaping: `\\s` space, `\\n` newline,
+    `\\b` backslash."""
+    out = []
+    i = 0
+    for _ in range(len(s)):
+        if i >= len(s):
+            break
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            nxt = s[i + 1]
+            out.append({"s": " ", "n": "\n", "b": "\\"}.get(nxt, "\\" + nxt))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+def parse_manifest(text: str) -> list:
+    """`[runfile path, target path]` for each line of a runfiles manifest.
+    A line starting with a space is escaped; the target of an empty file is
+    ""."""
+    out = []
+    for line in text.split("\n"):
+        if not line:
+            continue
+        if line.startswith(" "):
+            rloc, _, target = line[1:].partition(" ")
+            out.append([_unescape(rloc), _unescape(target)])
+        else:
+            rloc, _, target = line.partition(" ")
+            out.append([rloc, target])
+    return out
+
+def _hash_chunk(ctx: TaskContext, cwd: str, paths: list[str]) -> list[str] | None:
+    out = ctx.std.process.command("git").args(["hash-object", "--no-filters", "--"] + paths) \
+        .current_dir(cwd).stdout("piped").stderr("piped").spawn().wait_with_output()
+    if not out.status.success:
+        return None
+    oids = [l for l in out.stdout.split("\n") if l]
+    return oids if len(oids) == len(paths) else None
+
+def _absolute(path: str) -> bool:
+    return path.startswith("/") or path[1:3] in (":/", ":\\")
+
+def _tree(ctx: TaskContext, root: str, rel: str, files: list, links: list) -> None:
+    """Add every file under the directory `root` to `files` and every
+    symlink to `links`, each named from `rel`."""
+    pending = [(rel, root)]
+    for _ in range(1000000):
+        if not pending:
+            break
+        r, d = pending.pop()
+        for e in ctx.std.fs.read_dir(d):
+            name = e.path.rpartition("/")[2]
+            if e.is_symlink:
+                links.append([r + "/" + name, ctx.std.fs.read_link(d + "/" + name)])
+            elif e.is_dir:
+                pending.append((r + "/" + name, d + "/" + name))
+            else:
+                files.append([r + "/" + name, d + "/" + name])
+
+def _identity(ctx: TaskContext, cwd: str, runnable) -> str | None:
+    files = [["<executable>", runnable.path]]
+    links = []
+    if runnable.runfiles_manifest:
+        for rloc, target in parse_manifest(ctx.std.fs.read_to_string(runnable.runfiles_manifest)):
+            if not target or not _absolute(target):
+                # An empty file, or an unresolved symlink (`declare_symlink`),
+                # which the manifest gives as its relative target.
+                links.append([rloc, target])
+            elif not ctx.std.fs.exists(target):
+                return None
+            elif ctx.std.fs.is_dir(target):
+                _tree(ctx, target, rloc, files, links)
+            else:
+                files.append([rloc, target])
+    hashed = []
+    start = 0
+    for paths in chunk_args([f[1] for f in files]):
+        oids = _hash_chunk(ctx, cwd, paths)
+        if oids == None:
+            return None
+        hashed.extend([[f[0], oid] for f, oid in zip(files[start:start + len(paths)], oids)])
+        start += len(paths)
+    inherited = [[k, ctx.std.env.var(k)] for k in runnable.inherited_env]
+    h = sha256()
+    h.update(json.encode({
+        "label": runnable.label,
+        "args": runnable.args,
+        "env": sorted([list(kv) for kv in runnable.env]),
+        "inherited_env": sorted(inherited),
+        "files": sorted(hashed),
+        "links": sorted(links),
+    }))
+    return h.hexdigest()
+
+def _prepare(ctx: TaskContext, git_root: str, modules: list) -> tuple:
+    labels = []
+    for m in modules:
+        label = getattr(m.tool, "label", None)
+        if label and label not in labels:
+            labels.append(label)
+    if not labels:
+        return ({}, {})
+    rc, _ = bazel_rc.parse(ctx, bazel_flags.resolve_startup(ctx), [])
+    result = _build(ctx, labels, rc)
+    built = {}
+    for label, r in result.runnables.items():
+        built[label] = struct(runnable = r, identity = _identity(ctx, git_root, r))
+    return (built, result.errors)
+
+targets = namespace(
+    Built = Built,
+    build = _build,
+    identity = _identity,
+    prepare = _prepare,
+)

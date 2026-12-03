@@ -543,6 +543,8 @@ dependencies = [
  "axl-proto",
  "bazel",
  "prost",
+ "serde",
+ "serde_json",
  "zstd",
 ]
 

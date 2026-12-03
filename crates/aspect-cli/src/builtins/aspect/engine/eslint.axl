@@ -1,0 +1,80 @@
+"""ESLint (https://eslint.org) as an `aspect lint` linter, run from a Bazel
+target such as a rules_js `js_binary` or `eslint_bin.eslint_binary`.
+
+```python
+load("@aspect//engine/eslint.axl", "eslint")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [eslint.linter("//tools/lint:eslint")]
+```
+
+The target starts in the git root (see `engine.target`), so a `js_binary`
+needs `env = {"BAZEL_BINDIR": "."}`: without it the launcher exits 1 before
+ESLint starts, which reads as findings with none reported.
+
+ESLint runs with `--format=json`. Its configuration files are inputs, and so
+are `package.json` files, which can carry configuration and decide module
+types. Rules that read other files (type-aware `typescript-eslint` rules,
+`import/no-unresolved`) break the per-file contract: a file's findings then
+depend on files that aren't among its inputs, and a cached result can go
+stale. Leave those rules out, or list what they read in `inputs`.
+"""
+
+load("@aspect//engine.axl", "engine")
+
+SRCS = ["**/*.js", "**/*.cjs", "**/*.mjs", "**/*.jsx", "**/*.ts", "**/*.cts", "**/*.mts", "**/*.tsx"]
+
+INPUTS = [
+    "**/eslint.config.js",
+    "**/eslint.config.cjs",
+    "**/eslint.config.mjs",
+    "**/eslint.config.ts",
+    "**/eslint.config.cts",
+    "**/eslint.config.mts",
+    "**/.eslintrc",
+    "**/.eslintrc.js",
+    "**/.eslintrc.cjs",
+    "**/.eslintrc.json",
+    "**/.eslintrc.yaml",
+    "**/.eslintrc.yml",
+    "**/.eslintignore",
+    "**/package.json",
+]
+
+_SEVERITY = {1: "warning", 2: "error"}
+
+def parse(stdout: str, _stderr: str) -> list[dict]:
+    """Findings from ESLint's `json` formatter."""
+    out = []
+    for f in json.try_decode(stdout or "[]", []) or []:
+        for m in f.get("messages") or []:
+            out.append({
+                "tool": "eslint",
+                "file": f.get("filePath", ""),
+                "line": m.get("line") or 0,
+                "end_line": m.get("endLine") or m.get("line") or 0,
+                "rule_id": m.get("ruleId") or "",
+                "severity": "error" if m.get("fatal") else _SEVERITY.get(m.get("severity"), "warning"),
+                "message": m.get("message", ""),
+                "has_fix": m.get("fix") != None,
+                "related_files": [],
+            })
+    return out
+
+def _linter(target: str, srcs: list[str] = SRCS, inputs: list[str] = INPUTS) -> engine.Linter:
+    """ESLint from `target`, over `srcs`."""
+    return engine.linter(
+        name = "eslint",
+        tool = engine.target(target),
+        srcs = srcs,
+        inputs = inputs,
+        check = lambda files: ["--format=json", "--no-warn-ignored", "--"] + files,
+        parse = parse,
+        exit_codes = {0: "clean", 1: "findings"},
+    )
+
+eslint = namespace(
+    INPUTS = INPUTS,
+    SRCS = SRCS,
+    linter = _linter,
+)

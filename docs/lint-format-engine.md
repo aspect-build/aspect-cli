@@ -1,8 +1,8 @@
 # Native lint and format engine
 
 `aspect lint` and `aspect format` can run linters and formatters directly, as
-standalone binaries, instead of through rules_lint's Bazel aspects and
-`format_multirun` targets. Results are cached per file, so an unchanged file
+standalone binaries or as Bazel targets built for running, instead of through
+rules_lint's Bazel aspects and `format_multirun` targets. Results are cached per file, so an unchanged file
 is never linted or formatted twice.
 
 The Bazel paths stay: `aspect lint --aspect=...` and
@@ -26,6 +26,51 @@ def config(ctx):
     ctx.tasks["lint"].args.linters = [ruff.linter, shellcheck.linter, buildifier.linter]
     ctx.tasks["format"].args.formatters = [ruff.formatter, shfmt.formatter, buildifier.formatter]
 ```
+
+### Tools that are Bazel targets
+
+Tools that need a runtime and a dependency tree (ESLint and Prettier from
+`node_modules`, ktlint and PMD on a JVM, RuboCop with its gems) come from a
+Bazel target the repository already has, through `engine.target(label)`. The
+modules for them take the label:
+
+```python
+load("@aspect//engine/eslint.axl", "eslint")
+load("@aspect//engine/ktlint.axl", "ktlint")
+load("@aspect//engine/pmd.axl", "pmd")
+load("@aspect//engine/prettier.axl", "prettier")
+load("@aspect//engine/rubocop.axl", "rubocop")
+
+def config(ctx):
+    ctx.tasks["lint"].args.linters = [
+        eslint.linter("//tools/lint:eslint"),
+        ktlint.linter("//tools/lint:ktlint"),
+        pmd.linter("//tools/lint:pmd", rulesets = ["tools/lint/pmd.xml"]),
+        rubocop.linter("//tools/lint:rubocop"),
+    ]
+    ctx.tasks["format"].args.formatters = [prettier.formatter("//tools/format:prettier")]
+```
+
+Before any file runs, the targets of the modules that have files to work on
+are built in one Bazel build, the way `bazel run` builds them, under the
+task's bazelrc. Each batch then starts the target in the git root, as a
+binary tool starts, with the environment `bazel run` gives it, the target's
+`args` first and the module's after, and absolute file paths, since a
+launcher may change directory. `BUILD_WORKING_DIRECTORY` is the git root
+too, wherever the task was invoked from. A launcher that expects `bazel
+run`'s working directory needs telling otherwise: a rules_js `js_binary`
+takes `env = {"BAZEL_BINDIR": "."}`, as rules_lint's formatter setup has it.
+A finding whose path is relative to another directory is matched to the
+longest file of its batch it ends with. A target that fails to build fails
+the run.
+
+A target tool's identity in the result cache is the git object id of its
+executable and of every file in its runfiles, with its `args` and
+environment, so a change to the tool, its plugins or its runtime starts a
+fresh set of results. Hashing its runfiles costs about a quarter of a second
+per 5,000 files. Configuration the tool reads from the repository rather
+than from its runfiles (`eslint.config.mjs`, `.editorconfig`, `.rubocop.yml`)
+has to be among the module's `inputs`, which the built-in modules list.
 
 ## Which files run, and when Bazel runs
 

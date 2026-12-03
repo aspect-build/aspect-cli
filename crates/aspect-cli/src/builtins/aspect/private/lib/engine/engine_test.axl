@@ -7,11 +7,17 @@ Run with: aspect dev test-engine
 """
 
 load("@aspect//engine/buildifier.axl", "buildifier")
+load("@aspect//engine/eslint.axl", "eslint", eslint_parse = "parse")
+load("@aspect//engine/ktlint.axl", ktlint_parse = "parse")
+load("@aspect//engine/pmd.axl", "pmd", pmd_parse = "parse")
+load("@aspect//engine/prettier.axl", "prettier")
+load("@aspect//engine/rubocop.axl", "rubocop", rubocop_parse = "parse")
 load("@aspect//engine/shellcheck.axl", "shellcheck")
-load("@aspect//engine.axl", "engine")
+load("@aspect//engine.axl", "engine", "tool_name")
 load("./remote_cache.axl", "remote_cache", "testonly_headers")
 load("./result_cache.axl", "encode_line", "parse_log", "result_cache")
-load("./runner.axl", "batches", "inputs_digest", "parse_findings", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
+load("./runner.axl", "batches", "inputs_digest", "parse_findings", "place", "relative_path", "select", "testonly_findings", "testonly_formatted", "testonly_run_pool")
+load("./targets.axl", "parse_manifest", "targets")
 
 def _eq(label, got, want):
     if got != want:
@@ -161,6 +167,122 @@ def _test_remote_result_shapes(_ctx):
     _eq("formatted", testonly_formatted(1), True)
     _eq("not formatted", testonly_formatted([]), False)
 
+# Real output of ESLint 9, ktlint 1.5, RuboCop 1.50 and PMD 7.9, trimmed.
+_ESLINT_OUT = "[{\"filePath\": \"/repo/ws-js/src/a.js\", \"messages\": [{\"ruleId\": \"no-unused-vars\", \"severity\": 1, \"message\": \"'a' is assigned a value but never used.\", \"line\": 1, \"column\": 7, \"endLine\": 1, \"endColumn\": 8}, {\"ruleId\": \"no-undef\", \"severity\": 2, \"message\": \"'b' is not defined.\", \"line\": 2, \"column\": 5, \"endLine\": 2, \"endColumn\": 6}]}, {\"filePath\": \"/repo/ws-js/src/bad.js\", \"messages\": [{\"ruleId\": null, \"fatal\": true, \"severity\": 2, \"message\": \"Parsing error: The keyword 'let' is reserved\", \"line\": 1, \"column\": 1}]}]"
+_KTLINT_OUT = "[{\"file\": \"/repo/ws-kt/A.kt\", \"errors\": [{\"line\": 2, \"column\": 10, \"message\": \"Missing spacing around \\\"=\\\"\", \"rule\": \"standard:op-spacing\"}, {\"line\": 3, \"column\": 1, \"message\": \"Unexpected indentation (2) (should be 4)\", \"rule\": \"standard:indent\"}]}, {\"file\": \"/repo/ws-kt/Bad.kt\", \"errors\": [{\"line\": 1, \"column\": 12, \"message\": \"Not a valid Kotlin file (1:12 expecting ')')\", \"rule\": \"\"}]}]"
+_RUBOCOP_OUT = "{\"files\": [{\"path\": \"a.rb\", \"offenses\": [{\"severity\": \"convention\", \"message\": \"Missing frozen string literal comment.\", \"cop_name\": \"Style/FrozenStringLiteralComment\", \"corrected\": false, \"correctable\": true, \"location\": {\"start_line\": 1, \"start_column\": 1, \"last_line\": 1, \"last_column\": 1, \"length\": 1, \"line\": 1, \"column\": 1}}, {\"severity\": \"convention\", \"message\": \"Space inside parentheses detected.\", \"cop_name\": \"Layout/SpaceInsideParens\", \"corrected\": false, \"correctable\": true, \"location\": {\"start_line\": 1, \"start_column\": 7, \"last_line\": 1, \"last_column\": 7, \"length\": 1, \"line\": 1, \"column\": 7}}]}, {\"path\": \"bad.rb\", \"offenses\": [{\"severity\": \"fatal\", \"message\": \"unexpected token $end\\n(Using Ruby 2.6 parser; configure using `TargetRubyVersion` parameter, under `AllCops`)\", \"cop_name\": \"Lint/Syntax\", \"corrected\": false, \"correctable\": false, \"location\": {\"start_line\": 2, \"start_column\": 1, \"last_line\": 2, \"last_column\": 1, \"length\": 0, \"line\": 2, \"column\": 1}}]}]}"
+_PMD_OUT = "{\"version\": \"2.1.0\", \"runs\": [{\"tool\": {\"driver\": {\"name\": \"PMD\"}}, \"results\": [{\"ruleId\": \"EmptyCatchBlock\", \"ruleIndex\": 0, \"message\": {\"text\": \"Avoid empty catch blocks\"}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"file:///repo/ws-java/A.java\"}, \"region\": {\"startLine\": 2, \"startColumn\": 45, \"endLine\": 2, \"endColumn\": 68}}}]}], \"invocations\": [{\"executionSuccessful\": false, \"toolConfigurationNotifications\": [], \"toolExecutionNotifications\": [{\"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"file:///repo/ws-java/Bad.java\"}}}], \"message\": {\"text\": \"ParseException: Parse exception in file '/repo/ws-java/Bad.java' at line 2, column 1: Encountered <EOF>.\\nWas expecting:\\n    \\\"}\\\" ...\"}}]}]}]}"
+
+def _brief(found):
+    return [(d["file"], d["line"], d["rule_id"], d["severity"]) for d in found]
+
+def _test_eslint_parse(_ctx):
+    _eq("eslint", _brief(eslint_parse(_ESLINT_OUT, "")), [
+        ("/repo/ws-js/src/a.js", 1, "no-unused-vars", "warning"),
+        ("/repo/ws-js/src/a.js", 2, "no-undef", "error"),
+        ("/repo/ws-js/src/bad.js", 1, "", "error"),
+    ])
+
+def _test_ktlint_parse(_ctx):
+    _eq("ktlint", _brief(ktlint_parse(_KTLINT_OUT, "")), [
+        ("/repo/ws-kt/A.kt", 2, "standard:op-spacing", "error"),
+        ("/repo/ws-kt/A.kt", 3, "standard:indent", "error"),
+        ("/repo/ws-kt/Bad.kt", 1, "", "error"),
+    ])
+
+def _test_rubocop_parse(_ctx):
+    found = rubocop_parse(_RUBOCOP_OUT, "")
+    _eq("rubocop", _brief(found), [
+        ("a.rb", 1, "Style/FrozenStringLiteralComment", "warning"),
+        ("a.rb", 1, "Layout/SpaceInsideParens", "warning"),
+        ("bad.rb", 2, "Lint/Syntax", "error"),
+    ])
+    _eq("correctable", [d["has_fix"] for d in found], [True, True, False])
+
+def _test_pmd_parse(_ctx):
+    _eq("pmd", _brief(pmd_parse(_PMD_OUT, "")), [
+        ("file:///repo/ws-java/A.java", 2, "EmptyCatchBlock", "warning"),
+        ("file:///repo/ws-java/Bad.java", 0, "ProcessingError", "error"),
+    ])
+    lint = pmd.linter("//tools:pmd", rulesets = ["tools/pmd.xml", "category/java/errorprone.xml"])
+    _eq("ruleset files are inputs", lint.inputs, ["tools/pmd.xml"])
+    _eq("argv", lint.check(["/r/A.java"]), ["check", "--no-progress", "--no-cache", "--format=sarif", "--rulesets=tools/pmd.xml,category/java/errorprone.xml", "--dir", "/r/A.java"])
+
+def _test_place(_ctx):
+    group = ["src/a.rb", "lib/a.rb", "b.rb"]
+    _eq("as is", place("b.rb", group), "b.rb")
+    _eq("from elsewhere", place("../../repo/src/a.rb", group), "src/a.rb")
+    _eq("another spelling of the root", place("/x/y/lib/a.rb", group), "lib/a.rb")
+    _eq("no directory", place("a.rb", group), None)
+    _eq("another file under the root", place("pkg/b.rb", group), None)
+    _eq("longest wins", place("/Users/me/repo/lib/a.rb", ["a.rb", "lib/a.rb"]), "lib/a.rb")
+    _eq("shorter kept", place("/Users/me/repo/a.rb", ["a.rb", "lib/a.rb"]), "a.rb")
+    _eq("unknown", place("c.rb", group), None)
+
+def _test_target_tools(_ctx):
+    t = eslint.linter("//tools/lint:eslint")
+    _eq("target", t.tool, engine.target("//tools/lint:eslint"))
+    _eq("name", tool_name(t.tool), "//tools/lint:eslint")
+    _eq("binary name", tool_name(engine.binary("ruff")), "ruff")
+    _eq("prettier inputs", select([".gitignore", "a/.gitignore", "a/prettier.config.mts", "a/b.ts"], prettier.INPUTS), [".gitignore", "a/prettier.config.mts"])
+    _eq("rubocop inputs", select([".rubocop", ".ruby-version", "x.gemspec", "a.rb"], rubocop.INPUTS), [".rubocop", ".ruby-version", "x.gemspec"])
+
+def _test_parse_manifest(_ctx):
+    text = "\n".join([
+        "_main/a /abs/a",
+        "_main/empty ",
+        " _main/sp\\sace /abs/x\\by\\nz",
+        "",
+    ])
+    _eq("manifest", parse_manifest(text), [
+        ["_main/a", "/abs/a"],
+        ["_main/empty", ""],
+        ["_main/sp ace", "/abs/x\\y\nz"],
+    ])
+
+def _test_identity(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-engine-identity-")
+    bin = root + "/bin"
+    ctx.std.fs.create_dir_all(bin + "/tree/sub")
+    ctx.std.fs.write(bin + "/tool", "#!/bin/sh\n")
+    ctx.std.fs.write(bin + "/tree/sub/a.txt", "a")
+    ctx.std.fs.write(bin + "/plain.txt", "p")
+
+    def ident(manifest, inherited = []):
+        ctx.std.fs.write(bin + "/tool.runfiles_manifest", "\n".join(manifest) + "\n")
+        r = struct(
+            label = "//:tool",
+            path = bin + "/tool",
+            runfiles_manifest = bin + "/tool.runfiles_manifest",
+            args = [],
+            env = [],
+            inherited_env = inherited,
+        )
+        return targets.identity(ctx, root, r)
+
+    base = [
+        "_main/tool %s/tool" % bin,
+        "_main/plain.txt %s/plain.txt" % bin,
+        "_main/tree %s/tree" % bin,
+        "_main/link tree",
+    ]
+    first = ident(base)
+    if first == None:
+        fail("identity: none for a tree and an unresolved symlink")
+    _eq("stable", ident(base), first)
+    ctx.std.fs.write(bin + "/tree/sub/a.txt", "b")
+    changed = ident(base)
+    if changed == first:
+        fail("identity: a file in a tree artifact changed, the identity didn't")
+    if ident(base[:3] + ["_main/link tree/sub"]) == changed:
+        fail("identity: an unresolved symlink's target changed, the identity didn't")
+    ctx.std.env.set_var("ASPECT_ENGINE_TEST_INHERITED", "1")
+    one = ident(base, ["ASPECT_ENGINE_TEST_INHERITED"])
+    ctx.std.env.set_var("ASPECT_ENGINE_TEST_INHERITED", "2")
+    if ident(base, ["ASPECT_ENGINE_TEST_INHERITED"]) == one:
+        fail("identity: an inherited variable changed, the identity didn't")
+    _eq("missing file", ident(base + ["_main/gone %s/gone" % bin]), None)
+
 _UNIT_TESTS = [
     _test_select,
     _test_inputs_digest,
@@ -178,6 +300,14 @@ _UNIT_TESTS = [
     _test_remote_keys,
     _test_remote_uri_and_headers,
     _test_remote_result_shapes,
+    _test_eslint_parse,
+    _test_ktlint_parse,
+    _test_rubocop_parse,
+    _test_pmd_parse,
+    _test_place,
+    _test_target_tools,
+    _test_parse_manifest,
+    _test_identity,
 ]
 
 def _test_impl(ctx):
