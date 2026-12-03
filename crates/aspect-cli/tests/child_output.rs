@@ -715,10 +715,8 @@ fn on_a_pty_with(
     let mut screen = std::fs::File::from(master);
     let pid = child.id();
     let seq = MASTER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    MASTERS
-        .lock()
-        .unwrap()
-        .insert(pid, (seq, screen.try_clone().expect("dup master")));
+    let kept = screen.try_clone().expect("dup master");
+    MASTERS.lock().unwrap().insert(pid, (seq, kept));
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = screen.read(&mut buf) {
@@ -753,14 +751,14 @@ static MASTER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// closed the pty, as there is nothing left to type to.
 #[cfg(unix)]
 fn pty_master(child: &std::process::Child) -> std::fs::File {
-    // Cloned under the lock, which is released before any panic, so a
-    // failing test does not poison `MASTERS` for every later one.
+    // Cloned under the lock and checked after it is released, so a failing
+    // test does not poison `MASTERS` for every later one.
     let master = MASTERS
         .lock()
         .unwrap()
         .get(&child.id())
-        .map(|(_, master)| master.try_clone().expect("dup master"));
-    master.unwrap_or_else(|| {
+        .map(|(_, master)| master.try_clone());
+    master.map(|m| m.expect("dup master")).unwrap_or_else(|| {
         panic!(
             "the CLI (pid {}) has already closed its terminal",
             child.id()
