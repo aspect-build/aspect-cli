@@ -162,14 +162,22 @@ fn resolve_stdio(
             build::writable_to_stdio(&s.stderr)?,
         ));
     }
-    let to_stdio = |spec: Option<NoneOr<Writable>>| -> anyhow::Result<Stdio> {
+    // A captured console takes Bazel's stderr through the CLI in place of
+    // this inherit, and Bazel says next to nothing on stdout then, so only an
+    // uncaptured Bazel is an untracked writer.
+    let to_stdio = |spec: Option<NoneOr<Writable>>, fd: i32| -> anyhow::Result<Stdio> {
         match spec {
-            None => Ok(Stdio::inherit()),
+            None => {
+                if !capturing {
+                    axl_types::terminal::note_untracked_writer(fd);
+                }
+                Ok(Stdio::inherit())
+            }
             Some(NoneOr::None) => Ok(Stdio::null()),
             Some(NoneOr::Other(w)) => Ok(build::writable_to_stdio(&w)?),
         }
     };
-    Ok((to_stdio(stdout)?, to_stdio(stderr)?))
+    Ok((to_stdio(stdout, 1)?, to_stdio(stderr, 2)?))
 }
 
 fn partition_build_events(

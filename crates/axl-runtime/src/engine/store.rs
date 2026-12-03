@@ -69,6 +69,10 @@ pub struct Env {
     /// once when the `Env` is built. The process's own unless a test harness
     /// sets a snapshot.
     pub buildkite: bool,
+    /// Whether the run is on GitHub Actions
+    /// ([`crate::ci::github_actions_from`]), read once when the `Env` is
+    /// built. The process's own unless a test harness sets a snapshot.
+    pub github_actions: bool,
     /// Whether a coding agent runs the process ([`crate::agent::detected`]),
     /// read once when the `Env` is built. The process's own unless a test
     /// harness sets a snapshot.
@@ -117,6 +121,7 @@ impl Env {
             theme_inputs: Arc::new(crate::theme::Inputs::of_process()),
             theme_config: Arc::default(),
             buildkite: crate::ci::buildkite_from(|name| std::env::var_os(name)),
+            github_actions: crate::ci::github_actions_from(|name| std::env::var_os(name)),
             coding_agent: crate::agent::detected(|name| std::env::var_os(name)),
             verbose: crate::diag::Verbose::from_env(|name| std::env::var_os(name)),
             config_editor: crate::out::config_link_format,

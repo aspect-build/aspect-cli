@@ -768,6 +768,9 @@ mod write_count_tests {
     /// one as `write` reports it, and one shown with bytes taken out whole.
     #[test]
     fn a_write_counts_in_the_bytes_it_was_given() {
+        // `write_shown` notes where it left stdout's target, which the
+        // terminal tests read.
+        let _serial = crate::terminal::tests::serial();
         let (mut sink, mut copied) = (vec![], vec![]);
         let n = write_shown(
             1,

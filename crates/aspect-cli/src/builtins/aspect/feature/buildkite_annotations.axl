@@ -18,8 +18,6 @@ Usage in `.aspect/config.axl`:
 
     def config(ctx):
         ctx.features[BuildkiteAnnotations].args.enabled = True
-        # Open the build + test phase log sections by default (else collapsed).
-        ctx.features[BuildkiteAnnotations].args.expand_phases = ["build", "test"]
 
 ## Suppressing, restyling or rewriting an annotation
 
@@ -122,7 +120,6 @@ load(
     "Phases",
     "StatusSurfaceAction",
     "TaskUpdate",
-    "phases",
     "resolve_surface_update",
 )
 load("../private/lib/rate_limit.axl", "usage_footer")
@@ -341,13 +338,6 @@ def _buildkite_annotations(ctx: FeatureContext):
 
     # mode == "always" falls through
 
-    # Publish which phases should render as expanded (`+++`) BK sections.
-    # Independent of the `buildkite-agent annotate` probe below — phase section
-    # headers are printed by the task lifecycle, not by this feature — so set it
-    # before the probe can early-return. No-op off Buildkite (the section
-    # emitter is itself BK-gated), so it's safe under any `mode`.
-    phases.publish_expanded_phases(ctx, ctx.args.expand_phases)
-
     # Probe buildkite-agent — on a Workflows runner it always exists,
     # so this is a clean rc check; elsewhere `.spawn()` raises before
     # we ever get the rc.
@@ -516,18 +506,6 @@ BuildkiteAnnotations = feature(
                           "reduce `buildkite-agent annotate` invocations on chatty tasks at the cost of " +
                           "less-responsive live annotations. The task's terminal result and phase " +
                           "boundaries always land immediately regardless of this setting.",
-        ),
-        "expand_phases": args.string_list(
-            default = [],
-            long = "buildkite-annotations:expand-phase",
-            description = "Phase id (e.g. \"build\", \"test\") whose Buildkite log section is open by " +
-                          "default; repeat the flag to name several " +
-                          "(--buildkite-annotations:expand-phase=build --buildkite-annotations:expand-phase=test). " +
-                          "A named phase's `--- ` collapsed header is emitted as an expanded `+++` header " +
-                          "instead, regardless of the task's own `Phase.expanded`. Note BK auto-expands " +
-                          "only the last collapsed section when none is explicitly expanded, so expanding " +
-                          "an earlier phase suppresses that auto-expansion of the closing timing-summary " +
-                          "section. Empty (default) leaves each phase's own `Phase.expanded`.",
         ),
         "templates": args.custom(
             dict,

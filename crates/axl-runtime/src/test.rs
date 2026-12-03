@@ -123,6 +123,7 @@ pub struct EvalBuilder {
         StreamColor,
         bool,
         bool,
+        bool,
         Result<Option<crate::diag::Verbose>, String>,
         Arc<crate::theme::Inputs>,
     )>,
@@ -181,9 +182,8 @@ impl EvalBuilder {
     /// and the only environment variables set. It decides color (the
     /// console's, and `std.io.stdout.color` / `std.io.stderr.color`), the
     /// theme (`ctx.std.theme`, resolved with no `HOME` and no system
-    /// appearance), whether the console runs as on Buildkite, whether it runs
-    /// under a coding agent, and the verbose level `ASPECT_VERBOSE` /
-    /// `ASPECT_DEBUG` set.
+    /// appearance), whether the console runs as on Buildkite or GitHub
+    /// Actions, whether it runs under a coding agent, and the verbose level `ASPECT_VERBOSE` / `ASPECT_DEBUG` set.
     pub fn with_host_env(
         mut self,
         stdout_tty: bool,
@@ -195,6 +195,7 @@ impl EvalBuilder {
         self.host_env = Some((
             color,
             crate::ci::buildkite_from(var),
+            crate::ci::github_actions_from(var),
             crate::agent::detected(var),
             crate::diag::Verbose::from_env(var),
             Arc::new(crate::theme::Inputs::snapshot(color, var, None, || None)),
@@ -378,13 +379,16 @@ impl EvalBuilder {
             ));
             loader.env.signals = signals.clone();
             loader.env.config_editor = || None;
-            if let Some((color, buildkite, coding_agent, verbose, inputs)) = self.host_env.clone() {
+            if let Some((color, buildkite, github_actions, coding_agent, verbose, inputs)) =
+                self.host_env.clone()
+            {
                 loader.env.stream_color = color;
                 let (theme, _) =
                     crate::theme::resolve_with(&inputs, &crate::theme::AxlLayers::default());
                 loader.env.theme = crate::theme::ThemeSlot::new(Arc::new(theme));
                 loader.env.theme_inputs = inputs;
                 loader.env.buildkite = buildkite;
+                loader.env.github_actions = github_actions;
                 loader.env.coding_agent = coding_agent;
                 loader.env.verbose = verbose;
             }

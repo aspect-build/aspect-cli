@@ -1,18 +1,15 @@
 """Tests for `lib/lifecycle.axl`.
 
-Buildkite phase-section expansion — `bk_phase_section_marker` +
-`publish_expanded_phases`, the logic deciding whether a phase's BK section
-header is emitted expanded (`+++`) or collapsed (`---`):
+Log group folding - `phase_folded`, whether a phase's log group is folded
+(a `---` Buildkite section, a GitHub Actions group) or shown (`+++`, no
+group), against a stub console whose `expand_groups` / `collapse_groups`
+stand in for the Console feature's:
 
-  - `Phase.expanded = True` → `+++`.
-  - A `--buildkite-annotations:expand-phase` entry (published via
-    `publish_expanded_phases`) → `+++`, matched on the phase id.
-  - Neither → `---`.
-  - The two are a union: config can force a phase open, but cannot force one
-    that the producer marked `expanded = True` back to collapsed.
-
-These exercise real `ctx.std.env` (no env-mocking layer in AXL), so the
-subtest snapshots and restores the channel env var it touches.
+  - `Phase.expanded = True` → shown, else folded.
+  - An `expand_groups` entry → shown, matched on the phase id.
+  - A `collapse_groups` entry → folded, over both of those.
+  - Either list matches a retry (`Phase.retry_of`) of the phase it names,
+    and not a phase whose id merely looks like a retry's.
 
 Surface auto-close — the post-task hook `phases.new` registers, run against a
 fake `ctx` whose `Phases` handler records every update and whose `hooks`
@@ -25,45 +22,30 @@ Run with:
 
 load("./lifecycle.axl", "Phase", "Phases", "phases")
 
-_ENV_KEY = "ASPECT_BK_EXPANDED_PHASES"
-
 def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _test_marker(ctx):
-    prior = ctx.std.env.var(_ENV_KEY)
-    ctx.std.env.remove_var(_ENV_KEY)
+def _test_marker(_ctx):
+    def marker(phase, expand = [], collapse = []):
+        stub = struct(console = struct(expand_groups = expand, collapse_groups = collapse))
+        return "---" if phases.phase_folded(stub, phase) else "+++"
 
     build = Phase(name = "build")
     test = Phase(name = "test")
     build_expanded = Phase(name = "build", expanded = True)
 
-    # No config, no Phase.expanded → collapsed.
-    _eq("default collapsed", phases.bk_phase_section_marker(ctx, build), "---")
-
-    # Phase.expanded wins on its own.
-    _eq("Phase.expanded → expanded", phases.bk_phase_section_marker(ctx, build_expanded), "+++")
-
-    # Config names the phase → expanded; an unnamed phase stays collapsed.
-    phases.publish_expanded_phases(ctx, ["build"])
-    _eq("config match → expanded", phases.bk_phase_section_marker(ctx, build), "+++")
-    _eq("config miss → collapsed", phases.bk_phase_section_marker(ctx, test), "---")
-
-    # Whitespace around configured ids is tolerated.
-    phases.publish_expanded_phases(ctx, [" build ", "test"])
-    _eq("config whitespace tolerated", phases.bk_phase_section_marker(ctx, build), "+++")
-    _eq("config second entry matches", phases.bk_phase_section_marker(ctx, test), "+++")
-
-    # Empty list clears the channel → back to Phase.expanded only.
-    phases.publish_expanded_phases(ctx, [])
-    _eq("cleared config → collapsed", phases.bk_phase_section_marker(ctx, build), "---")
-    _eq("cleared config, Phase.expanded still wins", phases.bk_phase_section_marker(ctx, build_expanded), "+++")
-
-    if prior == None:
-        ctx.std.env.remove_var(_ENV_KEY)
-    else:
-        ctx.std.env.set_var(_ENV_KEY, prior)
+    _eq("default collapsed", marker(build), "---")
+    _eq("Phase.expanded → expanded", marker(build_expanded), "+++")
+    _eq("expand_groups match → expanded", marker(build, expand = ["build"]), "+++")
+    _eq("expand_groups miss → collapsed", marker(test, expand = ["build"]), "---")
+    _eq("collapse_groups over Phase.expanded", marker(build_expanded, collapse = ["build"]), "---")
+    _eq("collapse_groups over expand_groups", marker(build, expand = ["build"], collapse = ["build"]), "---")
+    _eq("collapse_groups miss leaves Phase.expanded", marker(build_expanded, collapse = ["test"]), "+++")
+    retry = Phase(name = phases.retry_phase_name("build", 2), expanded = True, retry_of = "build")
+    _eq("a retry is collapsed with its phase", marker(retry, collapse = ["build"]), "---")
+    _eq("a retry is expanded with its phase", marker(Phase(name = "build_retry_3", retry_of = "build"), expand = ["build"]), "+++")
+    _eq("a name merely like a retry's", marker(Phase(name = "upload_retry_1", expanded = True), collapse = ["upload"]), "+++")
 
 def _fake_task_ctx(cancelled = False, updates = None):
     """A `ctx` with only what `phases.new` and an update without a phase or

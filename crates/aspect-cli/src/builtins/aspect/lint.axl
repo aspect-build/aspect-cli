@@ -1141,7 +1141,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             ),
             kind = "lint_results",
             data = data,
-            phase = phases.Phase(name = "apply", description = "Apply auto-fix patches", emoji = "📦"),
+            phase = phases.Phase(name = "apply", description = "Apply auto-fix patches", emoji = "📦", expanded = True),
         )
         applied = []
         for patch in scoped_patches:
@@ -1161,7 +1161,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
             ),
             kind = "lint_results",
             data = data,
-            phase = phases.Phase(name = "filter", description = "Filter diagnostics", emoji = "🔎"),
+            phase = phases.Phase(name = "filter", description = "Filter diagnostics", emoji = "🔎", expanded = True),
         )
 
     # diagnostics were already filtered per-batch as SARIF streamed in, so the

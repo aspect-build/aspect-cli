@@ -1,8 +1,11 @@
 //! The Starlark side of [`crate::console`]: reading the `Console` feature's
 //! args into a resolved surface for a given [`Host`], and `ctx.console`,
 //! through which AXL renders the `phase`, `progress`, `section` and `tip`
-//! lines and asks whether the run opens Buildkite log sections.
+//! lines; asks which CI host the run is on, whether it opens Buildkite log
+//! sections or GitHub Actions log groups, and which phases the feature shows
+//! expanded or collapsed; and opens and ends GitHub Actions groups.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -10,6 +13,7 @@ use derive_more::Display;
 use starlark::collections::SmallMap;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::values::dict::DictRef;
+use starlark::values::list::ListRef;
 use starlark::values::{
     NoSerialize, ProvidesStaticType, StarlarkValue, Value, ValueLike, starlark_value,
 };
@@ -49,15 +53,22 @@ const BUILTIN_TASK_PRESETS: &[(&str, &str)] = &[
 /// else the arg from a `config.axl`, else the preset's. `auto` leaves it to
 /// the next, except that `auto` on the command line replaces the arg a
 /// `config.axl` set, so it skips to the preset when the environment sets
-/// none. A disabled feature gives the `full` layout and the environment's
-/// level. It also sets what links to files open, for the process
+/// none. `buildkite_groups = False` turns off the log sections Buildkite
+/// gets, and `github_groups = True` turns on the log groups GitHub Actions
+/// gets; off, the console lays out as in a plain log there, and the surface
+/// still knows its host. `expand_groups` and `collapse_groups` name phases to
+/// show expanded or collapsed whatever their `Phase.expanded` says. A
+/// disabled feature gives the `full` layout, the environment's level,
+/// Buildkite's sections and no GitHub Actions groups, as the defaults are. It
+/// also sets what links to files open, for the process
 /// (`file_hyperlink_format`, see `crate::out::set_link_format`), whether or not
 /// the feature is enabled; `config_editor` is the `editor` of the user's
 /// `~/.aspect/config.json`, else of the repository's `.aspect/config.json`
 /// (`crate::out::config_link_format`), which beats a `config.axl`'s arg and
 /// loses to the command line and the environment.
 /// Fails on a malformed `templates`, `task_presets`, `task_templates`,
-/// `verbose` or `file_hyperlink_format` value and on everything
+/// `verbose`, `file_hyperlink_format`, `buildkite_groups`, `github_groups`,
+/// `expand_groups` or `collapse_groups` value and on everything
 /// [`Surface::resolve`] refuses. The surface carries a
 /// warning for each `task_presets` / `task_templates` key that is a near miss
 /// of one of `task_paths`, the command paths of the repo's tasks.
@@ -141,7 +152,16 @@ pub fn from_feature_args(
         }
     }
     Ok(Surface::resolve(preset, &overrides, task, host)?
-        .with_warnings(overrides.near_miss_warnings(task_paths)))
+        .with_warnings(overrides.near_miss_warnings(task_paths))
+        .with_log_groups(
+            log_groups(args, "buildkite_groups", true)?,
+            log_groups(args, "github_groups", false)?,
+        )
+        .with_group_overrides(
+            phase_ids(args, "expand_groups")?,
+            phase_ids(args, "collapse_groups")?,
+        )
+        .with_expand_last_phase_group_on_failure(expand_last_phase_group_on_failure(args)?))
 }
 
 /// What a link to a file opens, `None` for `auto` (`LinkFormat::auto`):
@@ -174,6 +194,69 @@ fn file_hyperlink_format(
     match config {
         Some(chosen) => Ok(chosen),
         None => arg(),
+    }
+}
+
+/// The boolean arg `key` (`buildkite_groups` or `github_groups`), `default`
+/// when unset. Fails on a value that is not a bool, such as the string
+/// `"false"`.
+fn log_groups(args: &Arguments<'_>, key: &str, default: bool) -> Result<bool, String> {
+    let Some(value) = args.get(key).filter(|v| !v.is_none()) else {
+        return Ok(default);
+    };
+    value.unpack_bool().ok_or_else(|| {
+        format!(
+            "Console {key} must be True or False, got {}",
+            value.to_repr()
+        )
+    })
+}
+
+/// The list arg `key` (`expand_groups` or `collapse_groups`): phase ids, an
+/// item's comma-separated ids each on its own, trimmed, blanks left out.
+/// Fails on a value that is not a list of strings.
+fn phase_ids(args: &Arguments<'_>, key: &str) -> Result<BTreeSet<String>, String> {
+    let Some(value) = args.get(key).filter(|v| !v.is_none()) else {
+        return Ok(BTreeSet::new());
+    };
+    let wrong = |got: String| format!("Console {key} must be a list of phase ids, got {got}");
+    let list = ListRef::from_value(value).ok_or_else(|| wrong(value.get_type().to_owned()))?;
+    let mut ids = BTreeSet::new();
+    for item in list.iter() {
+        let text = item.unpack_str().ok_or_else(|| wrong(item.to_repr()))?;
+        ids.extend(
+            text.split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    Ok(ids)
+}
+
+/// The `expand_last_phase_group_on_failure` arg: `None` for `auto` or unset, so the
+/// host decides ([`crate::console::Console::expand_last_phase_group_on_failure`]).
+/// The CLI and `config.axl` give `"auto"`, `"true"` or `"false"`; a bool is
+/// accepted for callers that insert into `Arguments` directly.
+fn expand_last_phase_group_on_failure(args: &Arguments<'_>) -> Result<Option<bool>, String> {
+    let key = "expand_last_phase_group_on_failure";
+    let Some(value) = args.get(key).filter(|v| !v.is_none()) else {
+        return Ok(None);
+    };
+    if let Some(on) = value.unpack_bool() {
+        return Ok(Some(on));
+    }
+    match value.unpack_str() {
+        Some("auto") => Ok(None),
+        Some("true") => Ok(Some(true)),
+        Some("false") => Ok(Some(false)),
+        given => Err(format!(
+            "Console {key} must be \"auto\", \"true\", \"false\" or a bool, got {}{}",
+            value.to_repr(),
+            given
+                .map(|g| crate::suggest::did_you_mean(g, ["auto", "true", "false"]))
+                .unwrap_or_default()
+        )),
     }
 }
 
@@ -309,19 +392,93 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(downcast(this)?.0.preset())
     }
 
-    /// Whether this run is on Buildkite, where the console opens log sections
-    /// (`--- <title>`): the value the templates see as `buildkite`, resolved
-    /// once for the run. Ask it before printing a section header of your own.
+    /// Whether this run is on Buildkite (`BUILDKITE` set), resolved once for
+    /// the run, whether or not the console opens log sections there.
     #[starlark(attribute)]
     fn buildkite<'v>(this: Value<'v>) -> anyhow::Result<bool> {
         Ok(downcast(this)?.0.buildkite())
     }
 
+    /// Whether the console opens Buildkite log sections (`--- <title>`): on
+    /// Buildkite, unless the `Console` feature's `buildkite_groups` is
+    /// `False`. The value the templates see as `buildkite`. Ask it, not `buildkite`, before printing
+    /// a section header of your own.
+    #[starlark(attribute)]
+    fn buildkite_groups<'v>(this: Value<'v>) -> anyhow::Result<bool> {
+        Ok(downcast(this)?.0.buildkite_groups())
+    }
+
+    /// Whether this run is on GitHub Actions (`GITHUB_ACTIONS` set),
+    /// resolved once for the run, whether or not the console opens log groups
+    /// there.
+    #[starlark(attribute)]
+    fn github_actions<'v>(this: Value<'v>) -> anyhow::Result<bool> {
+        Ok(downcast(this)?.0.github_actions())
+    }
+
+    /// Whether a task's phases that show collapsed each open a GitHub Actions
+    /// log group (`::group::<title>`): on GitHub Actions where the `Console`
+    /// feature's `github_groups` is `True`.
+    #[starlark(attribute)]
+    fn github_groups<'v>(this: Value<'v>) -> anyhow::Result<bool> {
+        Ok(downcast(this)?.0.github_groups())
+    }
+
+    /// The phase ids the `Console` feature's `expand_groups` names, shown
+    /// expanded whatever their `Phase.expanded` says: an expanded section on
+    /// Buildkite, no group on GitHub Actions.
+    #[starlark(attribute)]
+    fn expand_groups<'v>(this: Value<'v>) -> anyhow::Result<Vec<String>> {
+        Ok(downcast(this)?.0.expand_groups().iter().cloned().collect())
+    }
+
+    /// The phase ids the `Console` feature's `collapse_groups` names, shown
+    /// collapsed whatever their `Phase.expanded` or `expand_groups` says: a
+    /// collapsed section on Buildkite, a group on GitHub Actions.
+    #[starlark(attribute)]
+    fn collapse_groups<'v>(this: Value<'v>) -> anyhow::Result<Vec<String>> {
+        Ok(downcast(this)?
+            .0
+            .collapse_groups()
+            .iter()
+            .cloned()
+            .collect())
+    }
+
+    /// Open a log group, folded unless `folded = False`, titled by the
+    /// `phase` or `section` slot rendered with the kwargs, and return whether
+    /// a title printed for it (print the text it carries only when not). On
+    /// Buildkite a `---` or `+++` section; on GitHub Actions, where
+    /// `github_groups` is on, a folded group opens `::group::<title> ·
+    /// <text>` and a shown one ends the open group, printing nothing. One
+    /// group is open at a time, each running to the next; a group of the same
+    /// `id` (a phase's name), `title` and `text` still open is kept. Nothing
+    /// opens elsewhere, or once the task's own code has ended: what prints
+    /// after it is in the runtime's outcome group.
+    fn open_group<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] slot: &str,
+        #[starlark(require = named, default = true)] folded: bool,
+        #[starlark(require = named, default = "")] id: &str,
+        #[starlark(kwargs)] context: SmallMap<String, Value<'v>>,
+    ) -> anyhow::Result<bool> {
+        let console = downcast(this)?;
+        let slot = match slot {
+            "phase" => Slot::Phase,
+            "section" => Slot::Section,
+            _ => anyhow::bail!(
+                "console.open_group: a group is titled by the `phase` or `section` slot, not {slot:?}"
+            ),
+        };
+        let context = kwargs_context(context)?;
+        Ok(console.0.open_group(slot, folded, id, context))
+    }
+
     /// Render one slot (`banner`, `header`, `phase`, `progress`, `verdict`,
-    /// `section` or `tip`) with the kwargs as its context. Returns `""` when the
-    /// layout leaves the slot blank; print nothing then. On Buildkite the
-    /// section slots (`header`, `phase`, `verdict`, `section`) never render
-    /// blank.
+    /// `outcome`, `section` or `tip`) with the kwargs as its context. Returns
+    /// `""` when the layout leaves the slot blank; print nothing then. Where
+    /// Buildkite sections open (`buildkite_groups`) the section slots
+    /// (`header`, `phase`, `outcome`, `section`) never render blank.
     fn render<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] slot: &str,
@@ -334,13 +491,17 @@ fn console_methods(registry: &mut MethodsBuilder) {
                 crate::suggest::did_you_mean(slot, Slot::ALL.map(Slot::name))
             )
         })?;
-        let mut json = serde_json::Map::new();
-        for (k, v) in context {
-            json.insert(k, v.to_json_value()?);
-        }
-        let context = json_to_minijinja(&serde_json::Value::Object(json));
-        Ok(console.0.render(slot, context))
+        Ok(console.0.render(slot, kwargs_context(context)?))
     }
+}
+
+/// A slot's template context from Starlark kwargs.
+fn kwargs_context(context: SmallMap<String, Value<'_>>) -> anyhow::Result<minijinja::Value> {
+    let mut json = serde_json::Map::new();
+    for (k, v) in context {
+        json.insert(k, v.to_json_value()?);
+    }
+    Ok(json_to_minijinja(&serde_json::Value::Object(json)))
 }
 
 fn downcast(this: Value<'_>) -> anyhow::Result<&Console> {
@@ -472,7 +633,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
             ),
             (
                 r#"templates = {"lint": {"verdict": "v", "header": "h"}, "verdict": "V", "check": {"progress": "x"}}"#,
-                "Console templates takes slot keys only (banner, header, phase, progress, verdict, section, tip); \
+                "Console templates takes slot keys only (banner, header, phase, progress, verdict, outcome, section, tip); \
                  a block keyed by a task goes in `task_templates`, keyed by task. For this config:\n    \
                  templates = {\"verdict\": ...}\n    task_templates = {\n        \
                  \"check\": {\"progress\": ...},\n        \"lint\": {\"header\": ..., \"verdict\": ...},\n    }",
@@ -512,6 +673,115 @@ task_templates = {"check": {"progress": "mine"}}"#;
         ] {
             let err = render(code, Slot::Progress).unwrap_err();
             assert!(err.contains(expected), "{code}: {err}");
+        }
+    }
+
+    /// `buildkite_groups = False` turns Buildkite's sections off; GitHub's
+    /// groups are off until `github_groups = True`. Either way the surface
+    /// still knows its host, and Buildkite's log never gets GitHub's groups.
+    /// `expand_groups` / `collapse_groups` keep their phase ids, an item's
+    /// comma-separated ones each on its own, trimmed and without blanks. A
+    /// value of the wrong kind fails.
+    #[test]
+    fn log_groups_follow_the_host_and_the_feature() {
+        let buildkite = Host {
+            buildkite: true,
+            ..Host::default()
+        };
+        let github = Host {
+            github_actions: true,
+            ..Host::default()
+        };
+        let both = Host {
+            buildkite: true,
+            github_actions: true,
+            ..Host::default()
+        };
+        let surface = |host: Host, code: &str| {
+            crate::test::eval(&format!("args = {{{code}}}")).with_value("args", |bound| {
+                let args = Arguments::new();
+                for (name, value) in DictRef::from_value(bound).unwrap().iter() {
+                    args.insert(name.unpack_str().unwrap().into(), value);
+                }
+                from_feature_args(&args, task(), host, &[], None)
+            })
+        };
+        assert!(surface(buildkite, "").unwrap().buildkite_groups());
+        let off = surface(buildkite, r#""buildkite_groups": False"#).unwrap();
+        assert!(!off.buildkite_groups() && off.buildkite());
+        let unset = surface(github, "").unwrap();
+        assert!(
+            !unset.github_groups() && unset.github_actions(),
+            "off by default"
+        );
+        assert!(
+            surface(github, r#""github_groups": True"#)
+                .unwrap()
+                .github_groups()
+        );
+        let s = surface(both, r#""github_groups": True"#).unwrap();
+        assert!(
+            !s.github_groups() && s.github_actions(),
+            "never on Buildkite"
+        );
+        let s = surface(
+            github,
+            r#""expand_groups": [" setup ", "", "diff, apply"], "collapse_groups": ["build"]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.expand_groups().iter().collect::<Vec<_>>(),
+            ["apply", "diff", "setup"]
+        );
+        assert_eq!(s.collapse_groups().iter().collect::<Vec<_>>(), ["build"]);
+        // `auto` expands the last group on failure on Buildkite only; `true`
+        // and `false` set both hosts.
+        assert!(
+            surface(buildkite, "")
+                .unwrap()
+                .expand_last_phase_group_on_failure()
+        );
+        assert!(
+            !surface(github, "")
+                .unwrap()
+                .expand_last_phase_group_on_failure()
+        );
+        let key = r#""expand_last_phase_group_on_failure""#;
+        for (host, value, want) in [
+            (buildkite, r#""auto""#, true),
+            (github, r#""auto""#, false),
+            (github, r#""true""#, true),
+            (buildkite, r#""false""#, false),
+            (github, "True", true),
+        ] {
+            let s = surface(host, &format!("{key}: {value}")).unwrap();
+            assert_eq!(s.expand_last_phase_group_on_failure(), want, "{value}");
+        }
+        let wrong = surface(github, &format!(r#"{key}: "yes""#)).unwrap_err();
+        assert!(
+            wrong.contains(r#"expand_last_phase_group_on_failure must be "auto", "true", "false""#),
+            "{wrong}"
+        );
+        for (code, want) in [
+            (
+                r#""github_groups": "on""#,
+                "github_groups must be True or False",
+            ),
+            (
+                r#""buildkite_groups": "false""#,
+                "buildkite_groups must be True or False",
+            ),
+            (
+                r#""expand_groups": "build""#,
+                "expand_groups must be a list of phase ids",
+            ),
+            (
+                r#""collapse_groups": [1]"#,
+                "collapse_groups must be a list of phase ids",
+            ),
+        ] {
+            let err = surface(github, code).unwrap_err();
+            assert!(err.contains(want), "{code}: {err}");
         }
     }
 
@@ -818,6 +1088,41 @@ check = task(implementation = _impl)
         };
         assert_eq!(on(&[("BUILDKITE", "true")]), Some(3), "Buildkite");
         assert_eq!(on(&[("BUILDKITE", "")]), Some(0), "an empty BUILDKITE");
+        assert_eq!(on(&[]), Some(0), "elsewhere");
+    }
+
+    /// `ctx.console.github_actions` follows the host snapshot: any non-empty
+    /// `GITHUB_ACTIONS` (the runner sets `true`) is GitHub Actions.
+    /// `buildkite_groups` follows its host; `github_groups` stays off until
+    /// the `Console` feature turns it on.
+    #[test]
+    fn a_github_actions_snapshot_is_detected_with_groups_off() {
+        let code = r#"
+def _impl(ctx):
+    c = ctx.console
+    return (2 if c.github_actions else 0) + (1 if c.github_groups else 0) + (4 if c.buildkite_groups else 0)
+
+check = task(implementation = _impl)
+"#;
+        let on = |vars: &[(&str, &str)]| {
+            crate::test::eval(code)
+                .with_host_env(false, false, vars)
+                .run_task(0)
+                .unwrap()
+        };
+        assert_eq!(on(&[("GITHUB_ACTIONS", "true")]), Some(2), "GitHub Actions");
+        assert_eq!(on(&[("GITHUB_ACTIONS", "")]), Some(0), "an empty value");
+        assert_eq!(on(&[("BUILDKITE", "true")]), Some(4), "Buildkite");
+        assert_eq!(
+            on(&[("GITHUB_ACTIONS", "1")]),
+            Some(2),
+            "any non-empty value"
+        );
+        assert_eq!(
+            on(&[("BUILDKITE", "true"), ("GITHUB_ACTIONS", "true")]),
+            Some(6),
+            "Buildkite with a GITHUB_ACTIONS in its environment"
+        );
         assert_eq!(on(&[]), Some(0), "elsewhere");
     }
 
