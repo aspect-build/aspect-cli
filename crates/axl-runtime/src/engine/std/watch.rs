@@ -92,7 +92,8 @@ impl Drop for Watch {
     /// A process that exits before that thread has run leaves the stop
     /// undone: the OS ends an in-process watcher with the process, but the
     /// watchman backend's `watchman --persistent` client is a child process
-    /// of its own, killed by that stop, and may outlive the CLI.
+    /// of its own, killed by that stop, and may outlive the CLI. Its stdin
+    /// and stdout are pipes to the CLI, which the CLI's exit closes under it.
     fn drop(&mut self) {
         let inner = std::mem::replace(self.inner.get_mut(), Box::new(Stopped));
         let stopping = std::thread::Builder::new()

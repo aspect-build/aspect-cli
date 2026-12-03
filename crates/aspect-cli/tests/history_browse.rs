@@ -11,6 +11,8 @@
 //! task's dropped builds as one line, the rest by their numbers, lined up.
 
 mod common;
+#[cfg(unix)]
+mod pty;
 
 use common::{aspect_cli, base_env};
 use std::process::{Command, Output, Stdio};
@@ -659,35 +661,10 @@ fn on_a_pty_in(
     tempfile::TempDir,
 ) {
     use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
-    let (mut master, mut slave) = (0, 0);
-    // SAFETY: openpty fills the two descriptors it returns.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty");
-    // SAFETY: both are ours from openpty.
-    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    // openpty's descriptors are inherited across exec: a CLI another test
-    // thread spawns before `slave` is dropped would hold the terminal open,
-    // and the master would see no end of file until that CLI exits. The
-    // spawn below gets its own copies, dup2'ed into place.
-    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-        // SAFETY: F_SETFD on a descriptor this function owns.
-        assert_eq!(
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
-            0,
-            "FD_CLOEXEC"
-        );
-    }
+    let (master, slave) = pty::openpty_cloexec();
     let tty = slave.as_raw_fd();
     let size = libc::winsize {
         ws_row: 30,
