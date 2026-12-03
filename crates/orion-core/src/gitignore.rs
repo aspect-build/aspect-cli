@@ -41,8 +41,10 @@ enum Match {
 }
 
 impl Pattern {
-    /// go-git's `ParsePattern`, which aspect-gazelle's own `simplePattern`
-    /// matches the same way for a pattern without `/`.
+    /// go-git's `ParsePattern`. A pattern without `/` matches the entry's name
+    /// alone, as aspect-gazelle's own `simplePattern` does; go-git tries every
+    /// component of the path, which comes to the same in a walk that does not
+    /// list what an excluded directory holds.
     fn parse(line: &str, domain: &[String]) -> Pattern {
         let mut p = line;
         let inclusion = p.starts_with('!');
