@@ -38,17 +38,19 @@ def _execution_outputs(ctx: TaskContext, path: str) -> list[str]:
             outputs[path] = True
     return outputs.keys()
 
-def _take_execution_outputs(ctx: TaskContext, path: str, successful: bool) -> list[str] | None:
-    """Read and remove one build's execution log when Bazel created it.
+def _take_execution_outputs(ctx: TaskContext, path: str) -> list[str] | None:
+    """Read and remove one build's execution log, or None when Bazel left
+    none or reading it fails, so the build's changes are unknown.
 
-    A failed build may exit before its file sink exists. A successful build
-    without a log returns None so restart filtering remains conservative.
+    A failed build's log lists the actions it did run, including those that
+    succeeded before the failure, whose outputs the next build will not
+    rebuild. Bazel writes the log even when the build fails in analysis.
     """
     if not ctx.std.fs.exists(path):
-        return None if successful else []
-    outputs = _execution_outputs(ctx, path) if successful else []
+        return None
+    err, outputs = catch(_execution_outputs, ctx, path)
     ctx.std.fs.remove_file(path)
-    return outputs
+    return list(outputs) if err == None else None
 
 def _manifest_unescape(value: str) -> str:
     """Decode Bazel's escaped runfiles-manifest field representation."""
@@ -175,132 +177,6 @@ def _runfile_changes(previous, current, source_paths: list[str], removed_paths: 
         return None
     return _runfile_delta(current, changed, removed_paths, root)
 
-# Stamps for origins that are directories, whose own stamp does not reflect
-# their children, and for origins that could not be read.
-_DIRECTORY_STAMP = "directory"
-_MISSING_STAMP = "missing"
-
-def _file_stamp(metadata) -> tuple:
-    return (metadata.size, metadata.modified, metadata.ctime, metadata.dev, metadata.ino)
-
-def _stamp(ctx: TaskContext, path: str):
-    """The stamp of `path`, following symlinks: for a file its size,
-    modification time, status-change time, device and inode; for a
-    directory the stamps of the files under it, by relative path, since a
-    directory's own metadata says nothing about their contents.
-
-    A changed stamp means a file changed or was replaced. An unchanged stamp
-    means none was, on Unix: Bazel deletes an action's outputs before running
-    it, a re-extracted archive entry is a new file, and either way, or on an
-    in-place write, the status-change time moves even where modification
-    times are fixed (pkg_tar's portable mtime, npm tarballs) or reported as
-    one constant (bb_clientd), and even if the filesystem reuses the inode.
-    No tool can set the status-change time. Off Unix it, the device and the
-    inode are None, so only size and modification time count there, and a
-    same-size rewrite with a pinned modification time is missed."""
-    err, metadata = catch(ctx.std.fs.metadata, path)
-    if err != None:
-        return _MISSING_STAMP
-    if metadata.is_dir:
-        return (_DIRECTORY_STAMP, _children_stamps(ctx, path))
-    return _file_stamp(metadata)
-
-def _children_stamps(ctx: TaskContext, directory: str) -> dict:
-    """Stamps of the files under `directory`, by path relative to it. A
-    symlink to a directory is stamped as a directory without descending,
-    which also keeps a symlink cycle from recursing."""
-    stamps = {}
-    pending = [directory]
-    for _ in range(1000000):
-        if not pending:
-            break
-        current = pending.pop()
-        err, entries = catch(ctx.std.fs.read_dir, current)
-        if err != None:
-            stamps[current[len(directory) + 1:]] = _MISSING_STAMP
-            continue
-        for entry in entries:
-            # Entries carry their name; `relative` is from `directory`.
-            path = current + "/" + entry.path
-            relative = path[len(directory) + 1:]
-            if entry.is_dir:
-                pending.append(path)
-                continue
-            err, metadata = catch(ctx.std.fs.metadata, path)
-            if err != None:
-                stamps[relative] = _MISSING_STAMP
-            elif metadata.is_dir:
-                stamps[relative] = _DIRECTORY_STAMP
-            else:
-                stamps[relative] = _file_stamp(metadata)
-    return stamps
-
-def _kept_modification_time(previous_stamps, current_stamps) -> bool:
-    """Whether a file under a directory origin changed but kept its
-    modification time. IBP clients copy a resync's file entries outright,
-    but every released rules_js client skips a file inside a directory entry
-    whose modification time matches the one it last copied, so such a change
-    would not reach the client."""
-    for origin, after in (current_stamps or {}).items():
-        before = (previous_stamps or {}).get(origin)
-        if type(before) != "tuple" or type(after) != "tuple" or before[0] != _DIRECTORY_STAMP or after[0] != _DIRECTORY_STAMP:
-            continue
-        for relative, child in after[1].items():
-            old = before[1].get(relative)
-            if type(old) == "tuple" and type(child) == "tuple" and old != child and old[1] == child[1]:
-                return True
-    return False
-
-def _origin_stamps(ctx: TaskContext, manifest, previous = None, logical_paths = None) -> dict | None:
-    """Stamps of the manifest's absolute origins, keyed by origin. With
-    `logical_paths` (a precise delta), only those entries' origins are
-    stamped and the others keep their `previous` stamps, since the delta
-    says they did not change; that keeps stat calls off precise builds."""
-    if manifest == None:
-        return None
-    if logical_paths == None:
-        return {origin: _stamp(ctx, origin) for origin in manifest.entries.values() if path_utils.is_absolute(origin)}
-    previous = previous or {}
-    stamps = {origin: previous.get(origin) for origin in manifest.entries.values() if path_utils.is_absolute(origin)}
-    for logical in logical_paths:
-        origin = manifest.entries.get(logical)
-        if origin == None:
-            # A changed child names the directory entry above it.
-            for parent in path_utils.parents(logical, nearest_first = True):
-                origin = manifest.entries.get(parent)
-                if origin != None:
-                    break
-        if origin != None and path_utils.is_absolute(origin):
-            stamps[origin] = _stamp(ctx, origin)
-    return stamps
-
-def _runfile_resync(previous, current, previous_stamps, current_stamps, removed_paths: list[str], root: str) -> dict | None:
-    """The runfiles to resend when a precise delta is unknown: entries the
-    two manifests disagree on, entries whose origin's stamp changed or was
-    never taken (a directory's stamp covers the files under it), and the
-    runfiles under `removed_paths`. Without
-    previous stamps, every current entry. Entries that left the manifest, or
-    whose origin is in `removed_paths`, are deletions, as is a child of a
-    directory runfile that `removed_paths` names; a child deleted under a
-    directory runfile while no batch reported it stays in a client's copy.
-    None without both manifests."""
-    if previous == None or current == None:
-        return None
-    changed = {}
-    for logical, origin in previous.entries.items():
-        if current.entries.get(logical) != origin:
-            changed[logical] = True
-    for logical, origin in current.entries.items():
-        if previous.entries.get(logical) != origin or previous_stamps == None:
-            changed[logical] = True
-        elif path_utils.is_absolute(origin):
-            before = previous_stamps.get(origin)
-            if before == None or before != (current_stamps or {}).get(origin):
-                changed[logical] = True
-    for logical in _runfiles_for_paths(removed_paths, current.origins):
-        changed[logical] = True
-    return _runfile_delta(current, sorted(changed.keys()), removed_paths, root)
-
 def _read_manifest(ctx: TaskContext, path: str | None, root: str):
     if path == None or not ctx.std.fs.exists(path):
         return None
@@ -372,17 +248,6 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
             origins[key] = True
     return _paths_changed(output_paths, origins)
 
-def _output_stamps(ctx: TaskContext, r, previous = None) -> dict:
-    """Stamps of the runnable's default outputs (see `_stamp`). With
-    `previous`, an output stamped before keeps that stamp, for builds whose
-    execution log shows the default outputs unchanged; that keeps directory
-    walks off precise builds."""
-    previous = previous or {}
-    stamps = {}
-    for path in (list(r.default_outputs) if r != None else []):
-        stamps[path] = previous[path] if path in previous else _stamp(ctx, path)
-    return stamps
-
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
     writes args and environment with ctx.actions.write). `r` is the target's
@@ -411,12 +276,14 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "entrypoint_before_build": None,
         "runnable": None,
         "manifest": None,
-        "origin_stamps": None,
-        "output_stamps": {},
+        # Set when a build since the last successful one left its changes
+        # unknown: a failed build without an execution log, or a rescan.
         "restart_pending": False,
-        # Paths file events reported removed during failed builds since the
-        # last successful one, for the resync after it.
-        "pending_removed": [],
+        # What the failed builds since the last successful one changed, keyed
+        # by path, for the next successful build's delta.
+        "pending_sources": {},
+        "pending_removed": {},
+        "pending_outputs": {},
     }
 
     def read_manifest(r):
@@ -433,87 +300,78 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     def capture_baseline(r):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
-        state["origin_stamps"] = _origin_stamps(ctx, state["manifest"])
-        state["output_stamps"] = _output_stamps(ctx, r)
-        state["pending_removed"] = []
-        state["restart_pending"] = False
+        reset_pending()
 
     def current_runfiles():
         return _runfiles(state["manifest"], root)
 
-    def record_build_failure(removed_paths: list[str] = []):
-        state["restart_pending"] = True
-        state["pending_removed"] = state["pending_removed"] + removed_paths
+    def reset_pending():
+        state["restart_pending"] = False
+        state["pending_sources"] = {}
+        state["pending_removed"] = {}
+        state["pending_outputs"] = {}
+
+    def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, rescan: bool = False):
+        """Keep what a failed build changed for the next successful build's
+        delta: its file events and the outputs of the actions it ran. Without
+        its execution log, or after a rescan, those changes are unknown."""
+        if execution_outputs == None or rescan:
+            state["restart_pending"] = True
+        for path in source_paths:
+            state["pending_sources"][path] = True
+        for path in execution_outputs or []:
+            state["pending_outputs"][path] = True
+
+        # Only removals of runfile origins matter for the delta.
+        origins = state["manifest"].origins if state["manifest"] != None else None
+        for path in removed_paths:
+            if origins == None or _runfiles_for_paths([path], origins):
+                state["pending_removed"][path] = True
 
     def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False) -> struct:
         """Return changes relevant to each watch-update strategy.
 
-        When a precise runfiles delta is unknown (a failed build since the
-        last successful one, a watcher rescan, or no execution log), the
-        runfiles are resynced from their origins' stamps instead (see
-        `_runfile_resync`), and `runfiles_resync` says so;
-        `resync_kept_modification_time` says a changed file under a
-        directory origin kept its modification time, so a client copying by
-        modification time would miss it (see `_kept_modification_time`). The
-        default
-        outputs are compared by stamp after a failed build or without an
-        execution log, which cannot show what those rewrote; after a rescan
-        the execution log still decides."""
+        The delta covers the failed builds since the last successful one too
+        (see `record_build_failure`), so it stays precise across them. It is
+        unknown (`changes_unknown`, or None runfiles) only when a build since
+        then left no execution log or the watcher rescanned."""
         state["runnable"] = r
         after = _entrypoint_state(r)
         previous_manifest = state["manifest"]
         next_manifest = read_manifest(r)
         changes_unknown = state["restart_pending"]
+        all_sources = list(state["pending_sources"].keys()) + source_paths
+
+        # A path removed and then restored is not a removal.
+        all_removed = [
+            path
+            for path in {path: True for path in list(state["pending_removed"].keys()) + removed_paths}.keys()
+            if not ctx.std.fs.exists(path if path_utils.is_absolute(path) else root + "/" + path)
+        ]
+        all_outputs = None if execution_outputs == None else list(state["pending_outputs"].keys()) + execution_outputs
         changed_runfiles = None
-        runfiles_resync = False
         if not changes_unknown:
             changed_runfiles = _runfile_changes(
                 previous_manifest,
                 next_manifest,
-                source_paths,
-                removed_paths,
-                execution_outputs,
+                all_sources + all_removed,
+                all_removed,
+                all_outputs,
                 root,
                 rescan = rescan,
             )
-        kept_modification_time = False
-        if changed_runfiles != None:
-            origin_stamps = _origin_stamps(ctx, next_manifest, state["origin_stamps"], changed_runfiles.keys())
-        else:
-            origin_stamps = _origin_stamps(ctx, next_manifest)
-            runfiles_resync = True
-
-            # Removals reported while builds failed count too, unless the
-            # path has since come back.
-            removed = [
-                path
-                for path in state["pending_removed"] + removed_paths
-                if not ctx.std.fs.exists(path if path_utils.is_absolute(path) else root + "/" + path)
-            ]
-            changed_runfiles = _runfile_resync(previous_manifest, next_manifest, state["origin_stamps"], origin_stamps, removed, root)
-            kept_modification_time = _kept_modification_time(state["origin_stamps"], origin_stamps)
-        if changes_unknown or execution_outputs == None:
-            stamps = _output_stamps(ctx, r)
-            default_outputs_changed = stamps != state["output_stamps"]
-        else:
-            default_outputs_changed = _outputs_changed(
-                execution_outputs,
-                list(r.default_outputs) if r != None else [],
-                root,
-            )
-            stamps = _output_stamps(ctx, r, None if default_outputs_changed else state["output_stamps"])
+        default_outputs_changed = _outputs_changed(
+            all_outputs,
+            list(r.default_outputs) if r != None else [],
+            root,
+        )
         state["manifest"] = next_manifest
-        state["origin_stamps"] = origin_stamps
-        state["output_stamps"] = stamps
-        state["pending_removed"] = []
-        state["restart_pending"] = False
+        reset_pending()
         return struct(
             changes_unknown = changes_unknown,
             outputs_changed = default_outputs_changed,
             restart_required = state["entrypoint_before_build"] != after,
             runfiles = changed_runfiles,
-            runfiles_resync = runfiles_resync,
-            resync_kept_modification_time = kept_modification_time,
         )
 
     return struct(
@@ -532,9 +390,6 @@ changedetector = namespace(
     outputs_changed = _outputs_changed,
     parse_manifest = _parse_manifest,
     runfile_changes = _runfile_changes,
-    runfile_resync = _runfile_resync,
-    kept_modification_time = _kept_modification_time,
     runfiles = _runfiles,
-    stamp = _stamp,
     take_execution_outputs = _take_execution_outputs,
 )

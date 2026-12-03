@@ -298,13 +298,11 @@ def _test_restart_mode_waits_for_a_successful_build(ctx):
     _eq("successful build restarts without a protocol", spawner.calls, [candidate.environment, {}])
     _eq("protocol stays disabled", len(factory_calls), 1)
 
-def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
-    root = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-resync-test-")
+def _test_protocol_child_kept_across_failed_builds(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-watch-supervisor-failed-build-test-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(root) if ctx.std.fs.exists(root) else None)
     manifest_path = root + "/app.runfiles_manifest"
     ctx.std.fs.write(manifest_path, "_main/app.js %s/app.js\n_main/lib.js %s/lib.js\n" % (root, root))
-    ctx.std.fs.write(root + "/app.js", "v1")
-    ctx.std.fs.write(root + "/lib.js", "v1")
     runnable = struct(
         path = "/out/bin/app",
         args = [],
@@ -327,31 +325,29 @@ def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
     supervisor, spawner, _ = _supervisor(ctx, [[candidate]])
     supervisor.restart()
 
-    def finish(version, rescan = False, execution_outputs = [], failed_before = False):
+    def succeed(source_paths = [], execution_outputs = [], rescan = False):
         detector.begin_build()
-        if failed_before:
-            detector.record_build_failure()
-            _eq("failed build keeps child", supervisor.build_finished(watch_result.result(False)), None)
-            detector.begin_build()
-        ctx.std.fs.write(root + "/app.js", version)
-        detected = detector.changes(runnable, [], [], execution_outputs, rescan = rescan)
+        detected = detector.changes(runnable, source_paths, [], execution_outputs, rescan = rescan)
         return supervisor.build_finished(watch_result.result(
             True,
             changes_unknown = detected.changes_unknown,
             outputs_changed = detected.outputs_changed,
             restart_required = detected.restart_required,
             runfiles = detected.runfiles,
-            runfiles_resync = detected.runfiles_resync,
-            resync_kept_modification_time = detected.resync_kept_modification_time,
             sources = {},
         ))
 
-    _eq("success after a failed build resyncs", finish("version 2", failed_before = True), "updated")
-    _eq("rescan resyncs", finish("version three", rescan = True), "updated")
-    _eq("missing execution log resyncs", finish("version four", execution_outputs = None), "updated")
-    changed = {"_main/app.js": {"is_source": True}}
-    _eq("each resync sends only the changed file", cycles, [changed, changed, changed])
-    _eq("child never restarted", (len(spawner.calls), spawner.children[0].state["kill_count"]), (1, 0))
+    # "Save a type error, then fix it": the edit lands in a failed build.
+    detector.begin_build()
+    detector.record_build_failure(["app.js"], [], [])
+    _eq("failed build keeps child", supervisor.build_finished(watch_result.result(False)), None)
+    _eq("fix sends the edit made while broken", succeed(), "updated")
+    _eq("exact entries only", cycles, [{"_main/app.js": {"is_source": True}}])
+    _eq("same process", (len(spawner.calls), spawner.children[0].state["kill_count"]), (1, 0))
+
+    # A rescan lost events, so the changes are unknown.
+    succeed(rescan = True)
+    _eq("rescan restarts", (len(spawner.calls), spawner.children[0].state["kill_count"]), (2, 1))
 
 def _test_build_lifecycle_is_delegated(ctx):
     candidate = _candidate([(True, None)])
@@ -566,7 +562,7 @@ def _test_restart_mode_build_results(ctx):
     _eq("unknown delta restarts", spawner.children[0].state["kill_count"], 1)
 
 def _test_restart_mode_honors_non_delta_changes(ctx):
-    supervisor, spawner, _ = _supervisor(ctx, [[], [], [], []])
+    supervisor, spawner, _ = _supervisor(ctx, [[], [], []])
     supervisor.restart()
 
     supervisor.build_finished(watch_result.result(True, outputs_changed = True, runfiles = {}, sources = {}))
@@ -574,10 +570,6 @@ def _test_restart_mode_honors_non_delta_changes(ctx):
 
     supervisor.build_finished(watch_result.result(True, restart_required = True, runfiles = {}, sources = {}))
     _eq("launch change restarts", spawner.children[1].state["kill_count"], 1)
-
-    # A resync judged from stamps is not proof that nothing changed.
-    supervisor.build_finished(watch_result.result(True, runfiles = {}, runfiles_resync = True, sources = {}))
-    _eq("stamp-based resync restarts", spawner.children[2].state["kill_count"], 1)
 
 def _test_first_connected_candidate_wins(ctx):
     first = _candidate([(False, None)], socket = "/tmp/first.sock")
@@ -625,7 +617,7 @@ _UNIT_TESTS = [
     _test_fallback_waits_for_a_successful_build,
     _test_fallback_after_a_successful_build_restarts_once,
     _test_restart_mode_waits_for_a_successful_build,
-    _test_protocol_resyncs_unknown_deltas_without_restart,
+    _test_protocol_child_kept_across_failed_builds,
     _test_build_lifecycle_is_delegated,
     _test_candidate_stdin_and_child_are_attached,
     _test_attachment_failure_falls_back_to_restart_mode,

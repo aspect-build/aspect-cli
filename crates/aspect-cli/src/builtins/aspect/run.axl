@@ -36,7 +36,8 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
     Returns `struct(status, runnable, error, execution_outputs)`: the build's
     status, the target's `Runnable` (None when it did not build, with `error`
     saying why), and, when `execution_log_path` is set, the paths output by
-    executed actions."""
+    the actions it ran, whether or not the build failed (None without a
+    readable log)."""
     bazel_trait = ctx.traits[BazelTrait]
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     ph.data.update(bes_link_data(bazel_trait, rc, bes_sinks))
@@ -96,7 +97,7 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
     dispatch_bazel_build_end(ctx, bazel_trait, exit_code_of(build_status))
     execution_outputs = []
     if execution_log_path != None:
-        execution_outputs = changedetector.take_execution_outputs(ctx, execution_log_path, build_status.success)
+        execution_outputs = changedetector.take_execution_outputs(ctx, execution_log_path)
     resolved = _resolve(runs, target)
     return struct(
         execution_outputs = execution_outputs,
@@ -234,7 +235,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
         if not build_status.success or build_result.runnable == None:
             if build_status.success:
                 error(ctx.std, str(build_result.error))
-            detector.record_build_failure(removed_paths)
+            detector.record_build_failure(source_paths, removed_paths, build_result.execution_outputs, rescan = batch.rescan)
             supervisor.build_finished(watch_result.result(False, sources = source_changes))
             ph.update(
                 "running",
@@ -256,8 +257,6 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
             restart_required = detected.restart_required,
             outputs_changed = detected.outputs_changed,
             runfiles = detected.runfiles,
-            runfiles_resync = detected.runfiles_resync,
-            resync_kept_modification_time = detected.resync_kept_modification_time,
             sources = source_changes,
         ))
         if result != None:

@@ -63,14 +63,8 @@ def _build_finished(scope: str, result: struct, run_cycle) -> struct:
     else:
         if not result.success:
             return watch_result.outcome(watch_result.KEEP)
-        if result.restart_required or result.outputs_changed or result.resync_kept_modification_time:
+        if result.restart_required or result.outputs_changed or result.changes_unknown:
             return watch_result.outcome(watch_result.RESTART)
-
-        # When the precise delta is unknown, `runfiles` is a resync judged
-        # from file stamps, so the cycle updates the client in place. Clients
-        # copy a resync's file entries outright, but skip a file inside a
-        # directory entry whose modification time they have seen, so a
-        # change that kept it restarts the client with a fresh copy instead.
         changes = result.runfiles
 
     if changes == {}:

@@ -108,7 +108,7 @@ def _test_build_finished_handles_lifecycle_results(_ctx):
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, runfiles = {}, sources = {}), cycle)
     _eq("empty delta unchanged", (outcome.action, outcome.status), (watch_result.KEEP, "unchanged"))
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, changes_unknown = True), cycle)
-    _eq("unknown delta without manifests restarts", outcome.action, watch_result.RESTART)
+    _eq("unknown changes restart", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, outputs_changed = True), cycle)
     _eq("output change restarts", outcome.action, watch_result.RESTART)
     outcome = incremental_build_protocol_host.build_finished("runfiles", watch_result.result(True, restart_required = True), cycle)
@@ -116,29 +116,6 @@ def _test_build_finished_handles_lifecycle_results(_ctx):
     outcome = incremental_build_protocol_host.build_finished("sources", watch_result.result(True, changes_unknown = True, sources = {}), cycle)
     _eq("unknown prior changes restart sources", outcome.action, watch_result.RESTART)
     _eq("non-update results send no additional cycles", cycle_calls, [])
-
-def _test_build_finished_resyncs_unknown_runfile_deltas(_ctx):
-    # After a failed build, a watcher rescan, or a build without its execution
-    # log, the detector lists every runfile; the cycle resyncs the client.
-    resync = {"_main/app.js": {"is_source": True}, "_main/gone.js": None}
-    for label, result in [
-        ("failed build then success", watch_result.result(True, changes_unknown = True, runfiles = resync, sources = {})),
-        ("rescan or missing log", watch_result.result(True, runfiles = resync, sources = {})),
-    ]:
-        cycles = []
-        outcome = incremental_build_protocol_host.build_finished("runfiles", result, lambda changes: cycles.append(changes))
-        _eq(label + " keeps the process", (outcome.action, outcome.status), (watch_result.KEEP, "updated"))
-        _eq(label + " cycle", cycles, [resync])
-
-    # A file under a directory entry that kept its modification time would be
-    # skipped by the client, so it gets a fresh copy instead.
-    cycles = []
-    outcome = incremental_build_protocol_host.build_finished(
-        "runfiles",
-        watch_result.result(True, runfiles = resync, runfiles_resync = True, resync_kept_modification_time = True, sources = {}),
-        lambda changes: cycles.append(changes),
-    )
-    _eq("kept modification time restarts", (outcome.action, cycles), (watch_result.RESTART, []))
 
 def _test_initialize_pauses_before_first_cycle(_ctx):
     events = []
@@ -265,7 +242,6 @@ _UNIT_TESTS = [
     _test_cycle_terminal_responses,
     _test_build_finished_selects_negotiated_scope,
     _test_build_finished_handles_lifecycle_results,
-    _test_build_finished_resyncs_unknown_runfile_deltas,
     _test_initialize_pauses_before_first_cycle,
     _test_mode_follows_tags_and_platform,
     _test_build_finished_reports_cycle_error,

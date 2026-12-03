@@ -15,10 +15,7 @@ def _stop_child(child) -> None:
 def _restart_outcome(result: struct) -> struct:
     if not result.success:
         return watch_result.outcome(watch_result.KEEP)
-
-    # A resync judged from stamps is not proof that nothing changed, so a
-    # process without a protocol restarts on it.
-    if result.restart_required or result.outputs_changed or result.changes_unknown or result.runfiles_resync or result.runfiles != {}:
+    if result.restart_required or result.outputs_changed or result.changes_unknown or result.runfiles != {}:
         return watch_result.outcome(watch_result.RESTART)
     return watch_result.outcome(watch_result.KEEP, status = "unchanged")
 
