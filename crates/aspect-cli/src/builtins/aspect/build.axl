@@ -30,12 +30,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.watch:
         watch.refuse_in_ci(ctx)
 
-    # High-level invocation handle: resolves targets, the flag → rc pipeline,
-    # BES sinks, the trait's rc_flags hooks, and the retry budget once into an
-    # immutable record. Deployment endpoints/auth are injected by the Deployment
-    # feature through the trait (see `feature/deployment.axl`). The whole flow is
-    # visible below as thin verbs over the handle.
-    bz = bazel_invocation.build(ctx)
+    # First, so the bazelrc the invocation prints lands in its Setup group.
     rs = results.build(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
         ctx,
         data,
@@ -43,6 +38,13 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         command = command,
         targets = targets,
     ))
+
+    # High-level invocation handle: resolves targets, the flag → rc pipeline,
+    # BES sinks, the trait's rc_flags hooks, and the retry budget once into an
+    # immutable record. Deployment endpoints/auth are injected by the Deployment
+    # feature through the trait (see `feature/deployment.axl`). The whole flow is
+    # visible below as thin verbs over the handle.
+    bz = bazel_invocation.build(ctx)
 
     # Surface init + health checks (rc already active); also seeds the resolved
     # BES facts the Aspect Web UI link is keyed on.

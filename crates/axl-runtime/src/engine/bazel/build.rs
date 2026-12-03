@@ -110,18 +110,22 @@ fn subscriber<T: Send + Clone>(
 /// Parent stdio handles (`Writable::Stdout`/`Stderr`/`ChildStdin`) get their
 /// underlying fd duplicated so cross-wiring (e.g. `stdout = ctx.std.io.stderr`)
 /// works and the original handle stays usable from Starlark. `Writable::File`
-/// is `try_clone`d for the same reason.
+/// is `try_clone`d for the same reason. A duplicated stdout or stderr is
+/// noted as an untracked writer (`axl_types::terminal::note_untracked_writer`):
+/// the child writes to the CLI's own stream unseen.
 pub fn writable_to_stdio(w: &Writable) -> io::Result<Stdio> {
     let closed = || io::Error::other("writable stream is closed");
     match w {
         Writable::Stdout(arc, _) => {
             let guard = arc.lock().unwrap();
             let s = guard.as_ref().ok_or_else(closed)?;
+            axl_types::terminal::note_untracked_writer(1);
             dup_fd(s)
         }
         Writable::Stderr(arc, _) => {
             let guard = arc.lock().unwrap();
             let s = guard.as_ref().ok_or_else(closed)?;
+            axl_types::terminal::note_untracked_writer(2);
             dup_fd(s)
         }
         Writable::ChildStdin(arc) => {

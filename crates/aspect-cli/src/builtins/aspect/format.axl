@@ -626,7 +626,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         ),
         kind = "format_results",
         data = data,
-        phase = phases.Phase(name = "diff", description = "Detect formatter-induced changes", emoji = "📋"),
+        phase = phases.Phase(name = "diff", description = "Detect formatter-induced changes", emoji = "📋", expanded = True),
     )
     formatter_diff = _diff_against(ctx, pre_snap)
     rewritten = _rewritten_since(ctx, pre_listing)

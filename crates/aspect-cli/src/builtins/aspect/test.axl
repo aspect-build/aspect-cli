@@ -117,7 +117,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         bazel_trait.extra_flags.append("--collect_code_coverage")
         bazel_trait.extra_flags.append("--combined_report=lcov")
 
-    bz = bazel_invocation.test(ctx)
+    # First, so the bazelrc the invocation prints lands in its Setup group.
     rs = results.test(ctx, report_uploader = lambda data, status, command, targets: artifacts.upload_report(
         ctx,
         data,
@@ -125,6 +125,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         command = command,
         targets = targets,
     ))
+    bz = bazel_invocation.test(ctx)
 
     rs.setup(bz.targets, bz.rc, bz.bazel_streams_bes, bz.results_url)
 

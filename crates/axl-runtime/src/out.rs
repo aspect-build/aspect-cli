@@ -54,6 +54,21 @@ pub fn write_std(fd: i32, bytes: &[u8]) -> std::io::Result<()> {
     write_std_copying(fd, &bazel::console::links::strip_unlinked(bytes), bytes)
 }
 
+/// Write the CI log command `command` to `fd` at a line's start, a newline
+/// first where the target may be mid-line, decided under the write's own
+/// turn ([`axl_types::terminal::write_std_at_line_start`]). The task's output
+/// gets `recorded` in the command's place, after that newline where it ends
+/// a line of the CLI's own (a line an untracked child left was never copied):
+/// the command is for the CI log, and a history replayed in a later step
+/// (`aspect history show`) must not repeat it.
+pub fn write_ci_command(fd: i32, command: &[u8], recorded: &[u8]) -> std::io::Result<()> {
+    axl_types::terminal::write_std_at_line_start(fd, command, |_, own| {
+        let mut copied = if own { b"\n".to_vec() } else { Vec::new() };
+        copied.extend_from_slice(recorded);
+        copy_std(fd, &copied)
+    })
+}
+
 /// [`write_std`] of `shown`, with `copied` copied in its place.
 fn write_std_copying(fd: i32, shown: &[u8], copied: &[u8]) -> std::io::Result<()> {
     axl_types::terminal::write_std(fd, shown, || copy_std(fd, copied))

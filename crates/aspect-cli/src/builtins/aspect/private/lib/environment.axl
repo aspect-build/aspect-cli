@@ -179,8 +179,9 @@ def error(std, msg):
 def buildkite_section(ctx: TaskContext, icon: str, title: str) -> None:
     """Open a collapsed Buildkite log section, titled by the console's
     `section` slot so a layout can drop the `icon` shortcode. Prints nothing
-    off Buildkite (`ctx.console.buildkite`)."""
-    if ctx.console.buildkite:
+    without Buildkite groups (`ctx.console.buildkite_groups`): its callers
+    print a heading of their own under it."""
+    if ctx.console.buildkite_groups:
         print("--- " + ctx.console.render("section", icon = icon, title = title))
 
 def feature_logger(feature):

@@ -618,7 +618,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
         ),
         kind = "gazelle_results",
         data = data,
-        phase = phases.Phase(name = "diff", description = "Compute BUILD-file diff", emoji = "📋"),
+        phase = phases.Phase(name = "diff", description = "Compute BUILD-file diff", emoji = "📋", expanded = True),
     )
     diff_proc = ep.command(args = diff_args).stdout("piped").stderr("piped").spawn()
     diff_stdout = diff_proc.stdout().read_to_string()
@@ -663,7 +663,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
             ),
             kind = "gazelle_results",
             data = data,
-            phase = phases.Phase(name = "apply", description = "Apply gazelle patch", emoji = "📦"),
+            phase = phases.Phase(name = "apply", description = "Apply gazelle patch", emoji = "📦", expanded = True),
         )
         tmp = ctx.std.env.temp_dir()
         patch_path = tmp + "/gazelle-" + ctx.task.name + ".patch"

@@ -302,7 +302,7 @@ jobs:
           launcher-install: false
           aspect-api-token: ${{ secrets.ASPECT_CLOUD_API_TOKEN }}
       - name: Build Task
-        run: bazel build --task:name build-gha
+        run: bazel build --task:name build-gha --console:github-groups
   test-task:
     runs-on: ubuntu-latest
     needs: [pre-build]
@@ -314,8 +314,10 @@ jobs:
         with:
           launcher-install: false
           aspect-api-token: ${{ secrets.ASPECT_CLOUD_API_TOKEN }}
+      # The Test phase folds on a pass and shows on a failure, as on Buildkite:
+      # this command must end its step, and its failure fail the step.
       - name: Test Task
-        run: aspect test --task:name test-gha
+        run: aspect test --task:name test-gha --console:github-groups --console:collapse-group=test --console:expand-last-group-on-failure
   # Render each template preset with the freshly-built `aspect init` and build
   # the generated workspace. Catches CLI-side breakage of the init renderer
   # against the live template. `--template-ref=main` tests the current template

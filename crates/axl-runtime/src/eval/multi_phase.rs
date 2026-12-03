@@ -776,8 +776,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// `ASPECT_FILE_HYPERLINK_FORMAT` or the `config.json` files' `editor` says
     /// (`crate::out::set_unconfigured_link_format`); see
     /// [`console_value::from_feature_args`] for the rest, including the
-    /// `agent` layout a coding agent gets. Color, Buildkite and coding-agent
-    /// detection and the environment's verbose level come from the run's
+    /// `agent` layout a coding agent gets. Color, Buildkite, GitHub Actions
+    /// and coding-agent detection and the environment's verbose level come
+    /// from the run's
     /// `Env` ([`Host::of`], which fails on an invalid `ASPECT_VERBOSE`), the
     /// console's only view of its host; the `editor` of the `config.json`
     /// files comes from the `Env` too (`config_editor`). Also
@@ -1097,6 +1098,26 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         // must block normally so cleanup can wait on things.
         eval.set_check_cancelled(Box::new(|| false));
         self.loader.env.signals.enter_unwind();
+        // Whether the task failed on its own (a hard error or a non-zero
+        // exit) and the Console feature shows the last group it opened
+        // expanded ([`Console::expand_last_group_on_failure`]): `^^^ +++` on
+        // Buildkite, the group left open on GitHub Actions. A failure from
+        // unclaimed flags, judged below, belongs to no phase.
+        let expand_last = console.expand_last_group_on_failure()
+            && (matches!(ending, Ending::Failed(_))
+                || matches!(outcome.exit_code, Some(code) if code != 0));
+        // The last GitHub Actions log group ends before anything else prints
+        // (the exit message, the post-task hooks', the verdict or error), so
+        // nothing the step runs next lands in it; or, to expand it, stays open
+        // to the step's end, which GitHub shows expanded as the step fails.
+        let kept_group = if expand_last && console.github_groups() {
+            console.github_group_title()
+        } else {
+            None
+        };
+        if kept_group.is_none() {
+            console.end_github_group();
+        }
         // A hard error prints itself, traceback and all, once it propagates
         // below; an exit or return is reported here like a conclusion.
         if !matches!(ending, Ending::Failed(_)) {
@@ -1111,6 +1132,12 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         let conclusion = heap.alloc(outcome.to_conclusion(root_cancelled));
         hooks.run_post(context, conclusion, &mut eval);
         run_deferred(context, &mut eval);
+        // And again, for a group a post-task hook or defer opened. GitHub's
+        // groups do not nest, so one opened after the kept group ended it:
+        // what may stay open is the kept group itself, or nothing.
+        if console.github_group_title() != kept_group {
+            console.end_github_group();
+        }
 
         // How long the task ran, for its record and its closing line alike:
         // to here, its post-task hooks and defers in, but for the time a
@@ -1129,6 +1156,11 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             )
         };
         if let Ending::Failed(e) = ending {
+            // The error prints once it propagates: re-open the Buildkite
+            // section the task failed in first, so it prints in view.
+            if expand_last && console.buildkite_groups() {
+                errln!("^^^ +++");
+            }
             let error = e.to_string();
             self.loader.env.history.end_task(
                 elapsed,
@@ -1195,28 +1227,19 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             plain_breakdown => plain_breakdown,
             phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
         };
-        if console.buildkite() && (failed || flagged) {
-            // On a non-clean verdict, retroactively expand the section that is
-            // still open — the last phase the task emitted, i.e. the one that
-            // failed or got flagged. BK's `^^^ +++` expands the currently-open
-            // section regardless of how its `---` header declared it; emitting
-            // it here (before the closing bookend opens its own section) targets
-            // that phase. We can't know a phase will fail/flag when its `---`
-            // header is printed, so this is the only point where the verdict is
-            // known and the offending section is still current.
-            //
-            // `^^^ +++` counts as an explicit expansion, which defeats BK's
-            // "auto-expand the last collapsed `---` group when nothing is
-            // explicitly expanded" rule — so the timing-summary bookend below
-            // would collapse. Open it with `+++` on this path so both the
-            // failing phase and the summary stay expanded. On a clean run
-            // `emit` keeps `---` and BK's auto-expand handles the summary.
-            errln!("^^^ +++");
-            console.emit_section("+++", Slot::Verdict, context);
-        } else if console.buildkite() {
-            // Expanded on a clean run too: a phase that runs Bazel opens its
-            // section `+++`, which keeps BK from auto-expanding the last
-            // collapsed one, so a `---` summary would stay shut.
+        // On Buildkite the verdict opens expanded (`+++`) whatever the
+        // outcome: an explicit expansion (`^^^ +++`, or a Bazel phase's `+++`)
+        // defeats BK's rule of auto-expanding the last collapsed section when
+        // nothing is expanded, so a `---` verdict could stay shut.
+        if console.buildkite_groups() {
+            if expand_last {
+                // Re-open the section still open, the last phase the task
+                // emitted and so the one it failed in: `^^^ +++` expands the
+                // current section whatever its `---` header declared. A phase
+                // cannot know it will fail when its header prints, so this is
+                // where the verdict is known and that section still current.
+                errln!("^^^ +++");
+            }
             console.emit_section("+++", Slot::Verdict, context);
         } else {
             console.emit(Slot::Verdict, context);

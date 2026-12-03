@@ -67,6 +67,62 @@ section = task(implementation = _section, summary = "Open a task-owned Buildkite
 def _conclude(ctx):
     return TaskConclusion(exit_code = 0, message = "nothing to do")
 
+def _groups(ctx):
+    if ctx.args.hook_group:
+        ctx.hooks.post_task(lambda c, _o: c.console.open_github_group("Late"))
+    ph = phases.new(ctx, {})
+    ph.open_setup_group()
+    info(ctx.std, "before setup")
+    if ctx.args.end_early:
+        ctx.console.end_github_group()
+    ph.update("running", "Running setup", phase = Phase(name = "setup", display_name = "Prepare" if ctx.args.prepare else ""))
+    ph.update("running", "bazel progress", phase = Phase(name = "bazel", expanded = True))
+    ph.update(
+        "running",
+        phases.ProgressStyles(body = "Working...", stream = "50% of work"),
+        phase = Phase(name = "work"),
+    )
+    ph.update("running", "heartbeat progress")
+    if ctx.args.partial:
+        ctx.std.io.stderr.write("partial")
+    if ctx.args.child_partial:
+        ctx.std.process.command("sh").args(["-c", "printf child-partial >&2"]).stderr("inherit").spawn().wait()
+    if ctx.args.early:
+        return TaskConclusion(exit_code = ctx.args.code, message = "the reason it stopped") if ctx.args.code else ctx.args.code
+    ph.update("running", "wrap progress", phase = Phase(name = "wrap", display_name = "Wrap up", expanded = True))
+    if ctx.args.boom:
+        fail("boom")
+    return ph.update(
+        "failed" if ctx.args.code else ("warning" if ctx.args.flag else "passed"),
+        "final progress",
+        final = True,
+        exit_code = ctx.args.code,
+    )
+
+def _report(ctx):
+    ph = phases.new(ctx, {})
+    info(ctx.std, "working")
+    return ph.update("passed", "done", final = True)
+
+report = task(implementation = _report, summary = "Report through a handle, with no phases.")
+
+groups = task(
+    implementation = _groups,
+    summary = "Exercise GitHub Actions groups.",
+    keep_history = True,
+    args = {
+        "code": args.int(default = 0),
+        "early": args.boolean(default = False),
+        "flag": args.boolean(default = False),
+        "partial": args.boolean(default = False),
+        "child_partial": args.boolean(default = False),
+        "hook_group": args.boolean(default = False),
+        "end_early": args.boolean(default = False),
+        "prepare": args.boolean(default = False),
+        "boom": args.boolean(default = False),
+    },
+)
+
 conclude = task(implementation = _conclude, summary = "End with an exit message.")
 "#;
 
@@ -183,11 +239,16 @@ fn without_colour(text: &str) -> String {
 }
 
 /// `full`, the default, gives each phase a heading and its updates `▹` lines
-/// under it, with no emoji. A plain log and GitHub Actions, which only adds
-/// colour (and a label from the CI run), read the same.
+/// under it, with no emoji, and opens no log groups: an empty
+/// `GITHUB_ACTIONS` is not GitHub Actions, and on GitHub Actions groups are
+/// off until asked for.
 #[test]
-fn full_lays_out_headings_and_updates_alike_in_a_plain_log_and_on_github_actions() {
-    for env in [&[][..], &[("GITHUB_ACTIONS", "true")][..]] {
+fn full_lays_out_headings_and_updates_in_a_plain_log() {
+    for env in [
+        &[][..],
+        &[("GITHUB_ACTIONS", "")][..],
+        &[("GITHUB_ACTIONS", "true")][..],
+    ] {
         let output = run_with_env("", &["check", "--code", "3"], false, env);
         assert_task_behaviour(&output, "full", 3);
         let err = without_colour(&stderr(&output));
@@ -204,9 +265,463 @@ fn full_lays_out_headings_and_updates_alike_in_a_plain_log_and_on_github_actions
             assert!(err.contains(block), "{env:?}: {block:?} in\n{err}");
         }
         assert!(err.contains(" · task conclusion"), "{env:?}: {err}");
-        for gone in ["→", "🎬", "❌", "✅", ":aspect:"] {
+        for gone in [
+            "→",
+            "🎬",
+            "❌",
+            "✅",
+            ":aspect:",
+            "::group::",
+            "::endgroup::",
+        ] {
             assert!(!err.contains(gone), "{env:?}: {gone} in\n{err}");
         }
+    }
+}
+
+/// The console lines of a `groups` run with `env`: its group commands,
+/// headings, updates and verdict, the verdict cut before its timing and the
+/// task's generated label (`groups-<words> [groups]`) left out.
+fn github_groups(args: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
+    let output = run_with_env("", args, false, env);
+    let err = without_colour(&stderr(&output));
+    let lines = err
+        .lines()
+        .filter(|l| {
+            ["::", "▸ ", "▹ ", "✓ ", "✗ "]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .map(|l| {
+            let l = l.split(" in ").next().unwrap_or(l);
+            if l.starts_with("▹ ") {
+                return l.to_owned();
+            }
+            l.split(' ')
+                .filter(|w| !w.starts_with("groups") && *w != "[groups]")
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    (output.status.code().expect("an exit code"), lines)
+}
+
+/// On GitHub Actions with `github_groups` each phase that shows collapsed
+/// opens a log group, titled by its heading and first update (its terminal
+/// text, as on Buildkite), escaped as a workflow command value; a phase that
+/// shows expanded (`Phase.expanded`) ends the open group and prints in view,
+/// as Buildkite's `+++` section is. The Setup group opens as the task asks
+/// (`ph.open_setup_group()`), so what prints before the `setup` phase lands
+/// in it. The runtime ends the last group as the task ends (passed, flagged
+/// or failed, with a final update or without one), so nothing the step runs
+/// next lands in it.
+#[test]
+fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    let output = run_with_env("", &["groups", "--console:github-groups"], false, github);
+    let err = without_colour(&stderr(&output));
+    let setup = err.find("::group::Setup").expect("a Setup group");
+    assert!(err[setup..].contains(": before setup"), "{err}");
+    let lead = [
+        "▸ Running",
+        "::group::Setup · Running setup",
+        "::endgroup::",
+        "▸ Bazel",
+        "▹ bazel progress",
+        "::group::Work · 50%25 of work",
+        "▹ heartbeat progress",
+    ];
+    let finished = [
+        "::endgroup::",
+        "▸ Wrap up",
+        "▹ wrap progress",
+        "▹ final progress",
+    ];
+    let cases: &[(&[&str], i32, &[&str], &[&str])] = &[
+        (&[], 0, &finished, &["✓ Passed"]),
+        (&["--code", "3"], 3, &finished, &["✗ Failed (exit 3)"]),
+        (&["--flag"], 0, &finished, &["✓ Flagged"]),
+        (&["--early"], 0, &["::endgroup::"], &["✓ Passed"]),
+        (
+            &["--early", "--code", "3"],
+            3,
+            &["::endgroup::"],
+            &["✗ Failed (exit 3)"],
+        ),
+    ];
+    for (args, code, middle, verdict) in cases {
+        let args = [&["groups", "--console:github-groups"][..], args].concat();
+        let want: Vec<String> = lead
+            .iter()
+            .chain(middle.iter())
+            .chain(verdict.iter())
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(github_groups(&args, github), (*code, want), "{args:?}");
+    }
+}
+
+/// `expand_groups` and `collapse_groups` override a phase's own
+/// `Phase.expanded` by id, on both hosts, `collapse_groups` winning: an
+/// expanded or collapsed Buildkite section, no group or a group on GitHub.
+#[test]
+fn expand_and_collapse_groups_override_a_phases_own_choice() {
+    let flags = [
+        "--console:expand-group=work",
+        "--console:collapse-group=bazel",
+    ];
+    let output = run("", &[&["groups"][..], &flags].concat(), true);
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.lines().any(|l| l == "--- Bazel · bazel progress"),
+        "{err}"
+    );
+    assert!(err.lines().any(|l| l == "+++ Work · 50% of work"), "{err}");
+    let args = [&["groups", "--console:github-groups"][..], &flags].concat();
+    let (_, lines) = github_groups(&args, &[("GITHUB_ACTIONS", "true")]);
+    assert!(
+        lines.iter().any(|l| l == "::group::Bazel · bazel progress"),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|l| l == "▸ Work"), "{lines:?}");
+    assert!(
+        !lines.iter().any(|l| l.starts_with("::group::Work")),
+        "{lines:?}"
+    );
+    let both = run(
+        "",
+        &[
+            "groups",
+            "--console:expand-group=bazel",
+            "--console:collapse-group=bazel",
+        ],
+        true,
+    );
+    let err = without_colour(&stderr(&both));
+    assert!(
+        err.lines().any(|l| l == "--- Bazel · bazel progress"),
+        "{err}"
+    );
+}
+
+/// A failed task (a hard error or a non-zero exit) shows the last group it
+/// opened expanded where `expand_last_group_on_failure` asks, by default on
+/// Buildkite only: `^^^ +++` re-opens a collapsed Buildkite section, and
+/// GitHub Actions' last group is left unclosed, which GitHub shows expanded as
+/// the step fails, with the exit message and verdict in it. A flagged or
+/// passing task ends its group as ever, and so does a group a post-task hook
+/// opens after the kept one, so nothing the step runs next lands in it.
+#[test]
+fn a_failed_task_expands_its_last_group_where_asked() {
+    let collapse = "--console:collapse-group=wrap";
+    let buildkite = |args: &[&str]| {
+        let output = run("", &[&["groups", collapse][..], args].concat(), true);
+        without_colour(&stderr(&output))
+    };
+    // `^^^ +++` re-opens the collapsed Wrap up section: the marker is the
+    // next section line after it.
+    let reopened = |err: &str| {
+        let sections: Vec<&str> = err
+            .lines()
+            .filter(|l| l.starts_with("--- ") || l.starts_with("+++ ") || *l == "^^^ +++")
+            .collect();
+        let wrap = sections.iter().position(|l| l.starts_with("--- Wrap up"));
+        wrap.is_some_and(|i| sections.get(i + 1) == Some(&"^^^ +++"))
+    };
+    let marked = |err: &str| err.lines().any(|l| l == "^^^ +++");
+    let err = buildkite(&["--code", "3"]);
+    assert!(reopened(&err), "on by default on Buildkite: {err}");
+    let err = buildkite(&["--boom"]);
+    assert!(reopened(&err), "a hard error is a failure too: {err}");
+    let marker = err.find("^^^ +++").unwrap();
+    assert!(
+        err[marker..].contains("boom"),
+        "the error prints in view: {err}"
+    );
+    let err = buildkite(&[
+        "--code",
+        "3",
+        "--console:expand-last-group-on-failure=false",
+    ]);
+    assert!(!marked(&err), "{err}");
+    let err = buildkite(&["--flag"]);
+    assert!(!marked(&err), "a flagged task did not fail: {err}");
+    assert!(!marked(&buildkite(&[])));
+    let err = buildkite(&["--code", "3", "--console:buildkite-groups=false"]);
+    assert!(
+        !marked(&err) && !err.contains("--- "),
+        "no groups, no marker: {err}"
+    );
+
+    // The group a run leaves open, if any: the last group command's.
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    let left_open = |args: &[&str]| -> Option<String> {
+        let args = [&["groups", "--console:github-groups", collapse][..], args].concat();
+        let (_, lines) = github_groups(&args, github);
+        let last = lines
+            .iter()
+            .rev()
+            .find(|l| l.starts_with("::group::") || *l == "::endgroup::")
+            .unwrap_or_else(|| panic!("a group command: {lines:?}"));
+        last.strip_prefix("::group::")
+            .map(|t| t.split(" · ").next().unwrap().to_owned())
+    };
+    let on = "--console:expand-last-group-on-failure";
+    assert_eq!(left_open(&["--code", "3", on]).as_deref(), Some("Wrap up"));
+    assert_eq!(left_open(&["--boom", on]).as_deref(), Some("Wrap up"));
+    assert_eq!(
+        left_open(&["--early", "--code", "3", on]).as_deref(),
+        Some("Work"),
+        "an exit message prints in the group it exited in"
+    );
+    assert_eq!(
+        left_open(&["--code", "3"]),
+        None,
+        "off by default on GitHub Actions"
+    );
+    assert_eq!(
+        left_open(&["--flag", on]),
+        None,
+        "a flagged task's step passes"
+    );
+    assert_eq!(left_open(&[on]), None);
+    assert_eq!(
+        left_open(&["--hook-group", "--code", "3", on]),
+        None,
+        "a hook's group after the kept one ends"
+    );
+}
+
+/// Phase expansion is the Console feature's (`expand_groups`): the
+/// BuildkiteAnnotations feature takes no expand-phase flag, and the command
+/// line refuses one.
+#[test]
+fn buildkite_annotations_takes_no_expand_phase_flag() {
+    let output = run(
+        "",
+        &["check", "--buildkite-annotations:expand-phase=work"],
+        true,
+    );
+    assert!(!output.status.success(), "{}", stderr(&output));
+}
+
+/// A task without phases opens no groups, whether it makes a handle or not,
+/// so a caller can wrap it in a group of its own.
+#[test]
+fn a_task_without_phases_opens_no_github_groups() {
+    for task in ["conclude", "report"] {
+        let output = run_with_env(
+            "",
+            &[task, "--console:github-groups"],
+            false,
+            &[("GITHUB_ACTIONS", "true")],
+        );
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(
+            !stderr(&output).contains("::"),
+            "{task}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+/// A setup phase titled otherwise than the early Setup group reopens it with
+/// its own title, so a task's `display_name` and first update show.
+#[test]
+fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
+    let output = run_with_env(
+        "",
+        &["groups", "--prepare", "--console:github-groups"],
+        false,
+        &[("GITHUB_ACTIONS", "true")],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains("::endgroup::\n::group::Prepare · Running setup\n"),
+        "{err}"
+    );
+    let early = err
+        .find("::group::Setup · Running setup\n")
+        .expect("the early group");
+    let own = err
+        .find("::group::Prepare · Running setup\n")
+        .expect("its own group");
+    assert!(early < own, "{err}");
+}
+
+/// A group command goes to the CI log only: the task's recorded output keeps
+/// the task's lines, and a group's title as a plain line for the heading it
+/// stands in for, but no `::group::` or `::endgroup::`, so a history replayed
+/// in a later step (`aspect history show`) does not fold its log.
+#[test]
+fn group_commands_stay_out_of_the_tasks_history() {
+    let history = tempfile::tempdir().expect("history dir");
+    let dir = history.path().to_str().expect("a UTF-8 path");
+    let env = [("GITHUB_ACTIONS", "true"), ("ASPECT_HISTORY_DIR", dir)];
+    let output = run_with_env("", &["groups", "--console:github-groups"], false, &env);
+    assert!(
+        stderr(&output).contains("::group::Work"),
+        "{}",
+        stderr(&output)
+    );
+    let mut recorded = String::new();
+    let mut read = 0;
+    for run in common::history_entries(history.path()) {
+        for name in ["output.log", "output.ansi"] {
+            if let Ok(text) = std::fs::read_to_string(run.join(name)) {
+                recorded.push_str(&text);
+                read += 1;
+            }
+        }
+    }
+    assert_eq!(read, 2, "the run's output.log and output.ansi");
+    assert!(recorded.contains("heartbeat progress"), "{recorded}");
+    assert!(
+        recorded.contains("Work · 50% of work\n"),
+        "a group's title stands in for its heading: {recorded}"
+    );
+    assert!(!recorded.contains("::group::"), "{recorded}");
+    assert!(!recorded.contains("::endgroup::"), "{recorded}");
+}
+
+/// A workflow command starts a line of its own, as GitHub reads one only at
+/// a line's start: a group a task, or a child given stderr itself, leaves
+/// mid-line still ends.
+#[test]
+fn a_group_ends_on_a_line_of_its_own() {
+    let output = run_with_env(
+        "",
+        &["groups", "--early", "--partial", "--console:github-groups"],
+        false,
+        &[("GITHUB_ACTIONS", "true")],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(err.contains("partial\n::endgroup::\n"), "{err}");
+
+    // A child given stderr itself leaves its line where the CLI cannot see.
+    let output = run_with_env(
+        "",
+        &[
+            "groups",
+            "--early",
+            "--child-partial",
+            "--console:github-groups",
+        ],
+        false,
+        &[("GITHUB_ACTIONS", "true")],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(err.contains("child-partial\n::endgroup::\n"), "{err}");
+}
+
+/// The `setup` phase continues the Setup group opened for it ahead of time,
+/// or, where something ended that group meanwhile, opens it again.
+#[test]
+fn the_setup_phase_reopens_an_early_group_something_ended() {
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    let (_, kept) = github_groups(&["groups", "--console:github-groups"], github);
+    assert_eq!(
+        kept[1..3],
+        ["::group::Setup · Running setup", "::endgroup::"],
+        "{kept:?}"
+    );
+    let args = ["groups", "--end-early", "--console:github-groups"];
+    let (_, reopened) = github_groups(&args, github);
+    assert_eq!(
+        reopened[1..4],
+        [
+            "::group::Setup · Running setup",
+            "::endgroup::",
+            "::group::Setup · Running setup"
+        ],
+        "{reopened:?}"
+    );
+}
+
+/// A group a post-task hook opens ends before the verdict too.
+#[test]
+fn a_group_a_post_task_hook_opens_ends_before_the_verdict() {
+    let args = ["groups", "--hook-group", "--console:github-groups"];
+    let (code, lines) = github_groups(&args, &[("GITHUB_ACTIONS", "true")]);
+    assert_eq!(code, 0);
+    let n = lines.len();
+    assert_eq!(
+        lines[n - 3..],
+        ["::group::Late", "::endgroup::", "✓ Passed"],
+        "{lines:?}"
+    );
+}
+
+/// A task that exits while a group is open has its exit message printed
+/// after the runtime ends that group, where GitHub shows it.
+#[test]
+fn an_exit_message_prints_outside_the_github_group() {
+    let output = run_with_env(
+        "",
+        &[
+            "groups",
+            "--early",
+            "--code",
+            "3",
+            "--console:github-groups",
+        ],
+        false,
+        &[("GITHUB_ACTIONS", "true")],
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    let end = err.rfind("::endgroup::").expect("the last group ends");
+    let message = err.find("the reason it stopped").expect("the exit message");
+    assert!(end < message, "{err}");
+}
+
+/// GitHub's groups off (the default, or false on the command line or in
+/// `config.axl`) and `buildkite_groups` set to false lay the task out as in a
+/// plain log, headings and all.
+#[test]
+fn log_groups_turn_off_on_either_host() {
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    for (config, flag) in [
+        ("", ""),
+        ("", "--console:github-groups=false"),
+        ("ctx.features[Console].args.github_groups = False", ""),
+    ] {
+        let args: Vec<&str> = ["groups", flag]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect();
+        let output = run_with_env(config, &args, false, github);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let err = without_colour(&stderr(&output));
+        assert!(!err.contains("::group::"), "{config}{flag}: {err}");
+        assert!(
+            err.contains("\n\n▸ Work\n▹ 50% of work\n"),
+            "{config}{flag}: {err}"
+        );
+    }
+    for (config, flag) in [
+        ("", "--console:buildkite-groups=false"),
+        ("ctx.features[Console].args.buildkite_groups = False", ""),
+    ] {
+        let args: Vec<&str> = ["check", flag]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect();
+        let output = run(config, &args, true);
+        assert_task_behaviour(&output, "full", 0);
+        let err = without_colour(&stderr(&output));
+        assert!(
+            !err.lines()
+                .any(|l| l.starts_with("--- ") || l.starts_with("+++ ")),
+            "{config}{flag}: {err}"
+        );
+        assert!(
+            err.contains("\n\n▸ Work\n▹ phase progress\n"),
+            "{config}{flag}: {err}"
+        );
     }
 }
 
@@ -231,6 +746,10 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     assert_eq!(sections[2], "--- Finish · final progress", "{err}");
     assert!(sections[3].starts_with("+++ ✓ Passed check"), "{err}");
     assert!(err.lines().any(|l| l == "▹ heartbeat progress"), "{err}");
+    assert!(
+        !err.contains("::group::"),
+        "no GitHub Actions groups: {err}"
+    );
     let task = &err[err.find(sections[0]).expect("the task's section")..];
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
@@ -657,8 +1176,8 @@ ctx.features[Console].args.template_preset = "silent""#,
 }
 
 /// The Workflows runner sections open through `buildkite_section`, so a
-/// preset without emojis reaches them too, and off Buildkite they print
-/// nothing.
+/// preset without emojis reaches them too; off Buildkite, or with its
+/// sections off, they print nothing, as their callers head them already.
 #[test]
 fn a_task_owned_buildkite_section_follows_the_preset() {
     for (preset, title) in [
@@ -676,6 +1195,11 @@ fn a_task_owned_buildkite_section_follows_the_preset() {
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(!err.contains("Runner metadata"), "off Buildkite: {err}");
+
+    let output = run("", &["section", "--console:buildkite-groups=false"], true);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(!err.contains("Runner metadata"), "sections off: {err}");
 }
 
 /// `task_presets` picks one task's preset, and a command-path entry tells a

@@ -31,6 +31,11 @@ use std::time::{Duration, Instant};
 
 static LOCKS: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
 static MID_LINE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Whether a writer the CLI does not see may write to each target
+/// ([`note_untracked_writer`]), for the rest of the run: such a child may
+/// outlive any one write.
+static UNTRACKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 static SHARED: OnceLock<bool> = OnceLock::new();
 static ROUTE: OnceLock<fn(i32, &[u8]) -> bool> = OnceLock::new();
 
@@ -163,6 +168,16 @@ pub fn wrote(fd: i32, bytes: &[u8]) {
     }
 }
 
+/// Note that a writer the CLI does not see, a child given `fd` itself, may
+/// write to `fd`'s target (stdout's and stderr's alike where they are one),
+/// so it may be left mid-line whatever the CLI's own writes say: every
+/// [`write_std_at_line_start`] there from now on starts a line.
+pub fn note_untracked_writer(fd: i32) {
+    if let Some(t) = target(fd) {
+        UNTRACKED[t].store(true, Ordering::SeqCst);
+    }
+}
+
 /// Whether `fd`'s target was left mid-line by its last write.
 pub fn mid_line(fd: i32) -> bool {
     target(fd).is_some_and(|t| MID_LINE[t].load(Ordering::SeqCst))
@@ -229,15 +244,51 @@ pub fn write_std(fd: i32, bytes: &[u8], copy: impl FnOnce()) -> std::io::Result<
     r
 }
 
+/// [`write_std`] of `bytes` at a line's start: a newline first where `fd`'s
+/// target was left mid-line, or a writer the CLI does not see may have
+/// written there since ([`note_untracked_writer`]), decided under the same
+/// turn as the write, so no other writer comes between. For a line read by
+/// its start, such as a CI log command. `copy` gets what was written, newline
+/// included, and whether that newline ends a line of the CLI's own (rather
+/// than only an untracked writer's, which the CLI's copies never held).
+pub fn write_std_at_line_start(
+    fd: i32,
+    bytes: &[u8],
+    copy: impl FnOnce(&[u8], bool),
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let _turn = turn(fd);
+    let mut line = Vec::with_capacity(bytes.len() + 1);
+    let own = mid_line(fd);
+    let untracked = target(fd).is_some_and(|t| UNTRACKED[t].load(Ordering::SeqCst));
+    if own || untracked {
+        line.push(b'\n');
+    }
+    line.extend_from_slice(bytes);
+    if routed(fd, &line) {
+        copy(&line, own);
+        return Ok(());
+    }
+    let r = if fd == 1 {
+        std::io::stdout().write_all(&line)
+    } else {
+        std::io::stderr().write_all(&line)
+    };
+    wrote(fd, &line);
+    copy(&line, own);
+    r
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One test at a time over the targets' locks and mid-line flags,
-    /// which stdout and stderr share where they are one target.
+    /// which stdout and stderr share where they are one target: every test
+    /// in the crate that writes through them (`stream`'s too) holds it.
     static SERIAL: Mutex<()> = Mutex::new(());
 
-    fn serial() -> MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> MutexGuard<'static, ()> {
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -250,6 +301,53 @@ mod tests {
         assert!(!mid_line(1));
         wrote(1, b"");
         assert!(!mid_line(1), "an empty write changes nothing");
+    }
+
+    /// A line-start write starts a line where the target was left mid-line,
+    /// and, once an untracked writer is noted, every time, even after the
+    /// CLI's own newline, saying which kind of newline it added.
+    #[test]
+    fn a_line_start_write_ends_a_line_left_open_or_an_untracked_writers() {
+        let _serial = serial();
+        // The note is process-wide: cleared however the test ends.
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                if let Some(t) = target(1) {
+                    UNTRACKED[t].store(false, Ordering::SeqCst);
+                }
+            }
+        }
+        let _clear = Clear;
+        let written = |bytes: &[u8]| {
+            let mut got = (Vec::new(), false);
+            write_std_at_line_start(1, bytes, |line, own| got = (line.to_vec(), own)).unwrap();
+            got
+        };
+        wrote(1, b"done\n");
+        assert_eq!(
+            written(b"::x\n"),
+            (b"::x\n".to_vec(), false),
+            "at a line's start"
+        );
+        wrote(1, b"partial");
+        assert_eq!(
+            written(b"::x\n"),
+            (b"\n::x\n".to_vec(), true),
+            "left mid-line"
+        );
+        note_untracked_writer(1);
+        wrote(1, b"own\n");
+        assert_eq!(
+            written(b"::x\n"),
+            (b"\n::x\n".to_vec(), false),
+            "an untracked writer"
+        );
+        assert_eq!(
+            written(b"::x\n"),
+            (b"\n::x\n".to_vec(), false),
+            "it may still be writing"
+        );
     }
 
     #[test]

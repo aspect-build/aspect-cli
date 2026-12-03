@@ -33,7 +33,8 @@
 //!
 //! - An override that fails to render falls back to the selected preset's
 //!   template for that slot, with one warning per slot.
-//! - On Buildkite, `header`, `phase`, `verdict` and `section` open log
+//! - Where Buildkite sections open ([`Console::buildkite_groups`]: on
+//!   Buildkite, unless the `Console` feature turned them off), `header`, `phase`, `verdict` and `section` open log
 //!   sections. The section marker is printed for them, leading whitespace is
 //!   dropped so it is never untitled, and a blank render is replaced by the
 //!   preset's text (or `emoji`'s for a preset with emojis, `full`'s for one
@@ -57,11 +58,12 @@
 //! Overrides are compiled when the console is resolved, so a syntax error fails
 //! the run before the task starts rather than mid-task.
 //!
-//! A console never reads the process: whether it colors, whether it opens
-//! Buildkite sections, whether a coding agent runs it and the environment's
-//! verbose level come from the
-//! [`Host`] it is built with, which a run takes from its [`Env`]
-//! ([`Host::of`]) and a test spells out.
+//! A console never reads the process: whether it colors, which CI host it is
+//! on, whether a coding agent runs it and the environment's verbose level
+//! come from the [`Host`] it is built with,
+//! which a run takes from its [`Env`] ([`Host::of`]) and a test spells out.
+//! Whether it folds the log into that host's sections or groups also takes
+//! the `Console` feature's switches ([`Console::with_log_groups`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
@@ -74,8 +76,9 @@ use crate::suggest;
 
 /// One line-shaped piece of the terminal surface.
 ///
-/// Every slot's context also carries `buildkite` (bool) and `task`
-/// (`kind`, `group`, `name`, `path`). Where a slot has `highlight_style`, it
+/// Every slot's context also carries `buildkite` (bool: whether Buildkite
+/// sections open, [`Console::buildkite_groups`], so false under
+/// `buildkite_groups = False`) and `task` (`kind`, `group`, `name`, `path`). Where a slot has `highlight_style`, it
 /// is the ANSI escape that opens the line's highlight and `highlight_reset`
 /// the one that closes it; both are empty when color is off. Every slot also
 /// gets a `<role>_style` key for each of [`LAYOUT_ROLES`], a `.` in the role
@@ -90,7 +93,8 @@ pub enum Slot {
     Banner,
     /// Opening line. Context: `label`, `highlight_style`, `highlight_reset`.
     Header,
-    /// A phase entry (off Buildkite) or a phase's section (on Buildkite).
+    /// A phase entry, or a phase's section where Buildkite sections open
+    /// ([`Console::buildkite_groups`]).
     /// Context: `title`, `emoji`, `highlight_style`, `highlight_reset`,
     /// `text`, `continued` (an update to the phase already shown, rather
     /// than its start).
@@ -633,8 +637,12 @@ pub struct Host {
     /// renders it, agrees with AXL's own stderr lines.
     pub color: bool,
     /// Whether the run is on Buildkite, where the section slots open log
-    /// sections.
+    /// sections unless [`Console::with_log_groups`] turns them off.
     pub buildkite: bool,
+    /// Whether the run is on GitHub Actions ([`crate::ci::github_actions_from`]),
+    /// where each phase not shown expanded opens a log group once
+    /// [`Console::with_log_groups`] turns them on.
+    pub github_actions: bool,
     /// Whether a coding agent runs the process ([`crate::agent`]), so the
     /// base preset is [`AGENT_PRESET`] when nothing chooses one.
     pub coding_agent: bool,
@@ -645,13 +653,14 @@ pub struct Host {
 
 impl Host {
     /// The host of the run `env` describes: its stderr color, its Buildkite
-    /// snapshot, whether a coding agent runs it and the verbose level its
-    /// environment sets, all resolved once for the run (the process's own, or
-    /// a test harness's). Fails on an invalid `ASPECT_VERBOSE`.
+    /// and GitHub Actions snapshots, whether a coding agent runs it and the
+    /// verbose level its environment sets, all resolved once for the run (the process's own, or a test
+    /// harness's). Fails on an invalid `ASPECT_VERBOSE`.
     pub fn of(env: &Env) -> Result<Host, String> {
         Ok(Host {
             color: env.stream_color.stderr,
             buildkite: env.buildkite,
+            github_actions: env.github_actions,
             coding_agent: env.coding_agent,
             verbose: env.verbose.clone()?,
         })
@@ -673,6 +682,29 @@ pub struct Console {
     /// The `<role>_style` keys and `reset` every slot's context gets; see
     /// [`Console::with_palette`].
     styles: BTreeMap<String, String>,
+    /// The title of the GitHub Actions log group that is open, if any; see
+    /// [`Console::open_github_group`].
+    github_group: Mutex<Option<String>>,
+    /// The phase ids shown expanded and collapsed whatever their
+    /// `Phase.expanded` says; see [`Console::with_group_overrides`].
+    expand_groups: BTreeSet<String>,
+    collapse_groups: BTreeSet<String>,
+    /// Whether Buildkite sections and GitHub Actions groups open on their
+    /// host; see [`Console::with_log_groups`].
+    log_groups: LogGroups,
+    /// The `Console` feature's `expand_last_group_on_failure`: `None` for
+    /// `auto`; see [`Console::expand_last_group_on_failure`].
+    expand_last_group_on_failure: Option<bool>,
+}
+
+/// Which hosts' log folding a console keeps: Buildkite's sections unless the
+/// `Console` feature turns them off, GitHub Actions' groups only when it
+/// turns them on, since GitHub shows every closed group collapsed and has no
+/// way to open one.
+#[derive(Debug, Clone, Copy)]
+struct LogGroups {
+    buildkite: bool,
+    github: bool,
 }
 
 impl std::fmt::Debug for Preset {
@@ -740,7 +772,73 @@ impl Console {
             warned: Mutex::new(HashSet::new()),
             warnings: Vec::new(),
             styles: layout_styles(None),
+            github_group: Mutex::new(None),
+            log_groups: LogGroups {
+                buildkite: true,
+                github: false,
+            },
+            expand_groups: BTreeSet::new(),
+            collapse_groups: BTreeSet::new(),
+            expand_last_group_on_failure: None,
         }
+    }
+
+    /// This console with Buildkite's log sections and GitHub Actions' log
+    /// groups each on or off for its own host. Off, the console lays out as in
+    /// a plain log there; [`Console::buildkite`] and [`Console::github_actions`]
+    /// still say which host the run is on.
+    pub fn with_log_groups(mut self, buildkite: bool, github: bool) -> Console {
+        self.log_groups = LogGroups { buildkite, github };
+        self
+    }
+
+    /// This console with the `Console` feature's
+    /// `expand_last_group_on_failure`: `Some` for `true` or `false`, `None` for
+    /// `auto` ([`Console::expand_last_group_on_failure`]).
+    pub fn with_expand_last_group_on_failure(mut self, expand: Option<bool>) -> Console {
+        self.expand_last_group_on_failure = expand;
+        self
+    }
+
+    /// Whether a failed task (a hard error or a non-zero exit) shows the last
+    /// log group it opened expanded: on Buildkite, `^^^ +++` re-opens the
+    /// section the task ended in; on GitHub Actions the last group is left
+    /// unclosed, which GitHub shows expanded when the step fails. `auto` is on
+    /// for Buildkite, whose marker only changes the display, and off for
+    /// GitHub Actions, where an unclosed group takes in whatever the step runs
+    /// next, so the task must end its step and its failure fail the step.
+    /// Asked only where that host's groups are on
+    /// ([`Console::buildkite_groups`], [`Console::github_groups`]).
+    pub fn expand_last_group_on_failure(&self) -> bool {
+        self.expand_last_group_on_failure
+            .unwrap_or(self.host.buildkite)
+    }
+
+    /// This console with the phase ids the `Console` feature's
+    /// `expand_groups` and `collapse_groups` name, which override a phase's
+    /// own `Phase.expanded` ([`Console::expand_groups`],
+    /// [`Console::collapse_groups`]).
+    pub fn with_group_overrides(
+        mut self,
+        expand: BTreeSet<String>,
+        collapse: BTreeSet<String>,
+    ) -> Console {
+        self.expand_groups = expand;
+        self.collapse_groups = collapse;
+        self
+    }
+
+    /// The phase ids shown expanded whatever their `Phase.expanded` says: an
+    /// expanded section on Buildkite, no group on GitHub Actions.
+    pub fn expand_groups(&self) -> &BTreeSet<String> {
+        &self.expand_groups
+    }
+
+    /// The phase ids shown collapsed whatever their `Phase.expanded` says,
+    /// over [`Console::expand_groups`] too: a collapsed section on Buildkite,
+    /// a group on GitHub Actions.
+    pub fn collapse_groups(&self) -> &BTreeSet<String> {
+        &self.collapse_groups
     }
 
     /// This console with [`LAYOUT_ROLES`] styled from `palette`, when the
@@ -770,9 +868,73 @@ impl Console {
         self.preset.name
     }
 
-    /// Whether the section slots open Buildkite log sections ([`Host::buildkite`]).
+    /// Whether the run is on Buildkite ([`Host::buildkite`]).
     pub fn buildkite(&self) -> bool {
         self.host.buildkite
+    }
+
+    /// Whether the section slots open Buildkite log sections: on Buildkite,
+    /// unless [`Console::with_log_groups`] turned them off.
+    pub fn buildkite_groups(&self) -> bool {
+        self.host.buildkite && self.log_groups.buildkite
+    }
+
+    /// Whether the run is on GitHub Actions ([`Host::github_actions`]).
+    pub fn github_actions(&self) -> bool {
+        self.host.github_actions
+    }
+
+    /// Whether a task's phases that are not shown expanded open GitHub Actions
+    /// log groups: on GitHub Actions, where [`Console::with_log_groups`]
+    /// turned them on. Never on Buildkite: a `GITHUB_ACTIONS` an agent's
+    /// environment carries does not make its log GitHub's.
+    pub fn github_groups(&self) -> bool {
+        self.host.github_actions && self.log_groups.github && !self.host.buildkite
+    }
+
+    /// On GitHub Actions, end the open log group and open one titled `title`,
+    /// escaped as a workflow command value so a `%` or a line break cannot end
+    /// the command early. GitHub's groups do not nest, so one is open at a
+    /// time; it runs to the next group or to [`Console::end_github_group`].
+    /// A group of that title still open is kept, so a phase continues the
+    /// group opened for it ahead of time (`ph.open_setup_group()`). Does
+    /// nothing where groups are off ([`Console::github_groups`]).
+    pub fn open_github_group(&self, title: &str) {
+        if !self.github_groups() {
+            return;
+        }
+        let mut open = self.github_group.lock().expect("github group");
+        if open.as_deref() == Some(title) {
+            return;
+        }
+        let escaped = title
+            .replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        // Ending the open group and opening this one are one write, so no
+        // other writer's line lands between them, outside both.
+        let end = if open.take().is_some() {
+            "::endgroup::\n"
+        } else {
+            ""
+        };
+        github_command(&format!("{end}::group::{escaped}"), title);
+        *open = Some(title.to_owned());
+    }
+
+    /// The title of the GitHub Actions log group that is open, if any.
+    pub fn github_group_title(&self) -> Option<String> {
+        self.github_group.lock().expect("github group").clone()
+    }
+
+    /// End the GitHub Actions log group [`Console::open_github_group`] left
+    /// open, if any, writing under the same lock as the opening, so the two
+    /// keep their order.
+    pub fn end_github_group(&self) {
+        let mut open = self.github_group.lock().expect("github group");
+        if open.take().is_some() {
+            github_command("::endgroup::", "");
+        }
     }
 
     /// Whether the console lines carry ANSI color ([`Host::color`]).
@@ -792,12 +954,14 @@ impl Console {
     }
 
     /// Render `slot` with `context`, plus the shared `buildkite` and `task`
-    /// keys. Returns `""` for a slot the layout leaves blank, except where
-    /// Buildkite needs the line to open a section.
+    /// keys; `buildkite` is whether the section slots open Buildkite sections
+    /// ([`Console::buildkite_groups`]), which is what picks their layout.
+    /// Returns `""` for a slot the layout leaves blank, except where Buildkite
+    /// needs the line to open a section.
     pub fn render(&self, slot: Slot, context: JinjaValue) -> String {
         let context = minijinja::value::merge_maps([
             minijinja::context! {
-                buildkite => self.host.buildkite,
+                buildkite => self.buildkite_groups(),
                 task => JinjaValue::from_serialize(&self.task),
                 ..context
             },
@@ -810,7 +974,7 @@ impl Console {
                 render_builtin(self.preset, slot, &context)
             }),
         };
-        if self.host.buildkite && slot.opens_buildkite_section() {
+        if self.buildkite_groups() && slot.opens_buildkite_section() {
             return self.section_title(slot, &rendered, &context);
         }
         rendered
@@ -850,11 +1014,12 @@ impl Console {
     }
 
     /// Print `slot` to stderr, unless it renders blank, its URLs and paths
-    /// linked as `print()`'s are (the banner's docs URL). On Buildkite a
-    /// section slot opens a collapsed (`---`) section; see
+    /// linked as `print()`'s are (the banner's docs URL). Where Buildkite
+    /// sections open ([`Console::buildkite_groups`]) a section slot opens a
+    /// collapsed (`---`) section; see
     /// [`Console::emit_section`] for another marker.
     pub fn emit(&self, slot: Slot, context: JinjaValue) {
-        if self.host.buildkite && slot.opens_buildkite_section() {
+        if self.buildkite_groups() && slot.opens_buildkite_section() {
             return self.emit_section("---", slot, context);
         }
         let text = self.render(slot, context);
@@ -868,6 +1033,21 @@ impl Console {
         let text = self.render(slot, context);
         crate::errln!("{marker} {text}");
     }
+}
+
+/// Write the GitHub Actions workflow command `command` to stderr on a line of
+/// its own: GitHub reads a command only at the start of a line, so the line
+/// is ended first where stderr may be mid-line (a partial write of the CLI's,
+/// or a child given stderr itself), under the same turn as the write. The
+/// task's recorded output gets `recorded` as a line instead (a group's
+/// title, which stands in for its phase's heading), or nothing when empty.
+fn github_command(command: &str, recorded: &str) {
+    let recorded = if recorded.is_empty() {
+        String::new()
+    } else {
+        format!("{recorded}\n")
+    };
+    let _ = crate::out::write_ci_command(2, format!("{command}\n").as_bytes(), recorded.as_bytes());
 }
 
 /// The `<role>_style` key of each of [`LAYOUT_ROLES`] and `reset`, from

@@ -118,7 +118,7 @@ def _spawn_target(ctx: TaskContext, ph, runnable, target: str, forward_args: lis
             stream = "Running %s" % target,
         ),
         kind = "bazel_results",
-        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀"),
+        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
 
     # The user's own program, run as Bazel would: the CLI's stdin, stdout
@@ -427,7 +427,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
             stream = "Running %s" % target,
         ),
         kind = "bazel_results",
-        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀"),
+        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
 
     # The user's own program, run as Bazel would: the CLI's stdin, stdout

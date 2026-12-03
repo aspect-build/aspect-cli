@@ -48,17 +48,70 @@ The default, `full`, reads the same on a terminal and in a plain CI log:
 
     ✓ Passed build task in 1m 12s · Setup 0.4s · Build 1m 11s
 
-On Buildkite each phase opens a log section, its heading and first update on
-the section's line. Under every preset a phase that runs Bazel opens expanded
-(`+++`), so its errors are never in a collapsed group, and so does the verdict,
-which opens the last:
+On Buildkite, and on GitHub Actions with `github_groups`, a task folds its log
+into groups by phase; elsewhere nothing is grouped. A phase shows expanded or
+collapsed. One that runs Bazel, so its errors are, or one where the task
+reports its result (`format`'s diff, `lint`'s findings, what `run` runs) sets
+`Phase.expanded`; `expand_groups` and `collapse_groups` override it by phase
+id, `collapse_groups` winning.
 
-    --- :aspect: Running build task
+On Buildkite each phase opens a log group, its heading and first update on
+the group's line: expanded (`+++`) where it shows expanded, else collapsed
+(`---`). The verdict opens expanded too, as the last, and a failed task (a
+hard error or a non-zero exit) re-expands the group it ends in
+(`expand_last_group_on_failure`, on by default here):
+
+    --- :aspect: Running format task
     --- Setup · Running setup
-    +++ Build · Spawning bazel build
-    INFO: Bazel 9.3.3
-    ▹ Uploading results
-    +++ ✓ Passed build task in 1m 12s · Setup 0.4s · Build 1m 11s
+    +++ Build · Building formatter (//tools/format)
+    --- Detect · Detecting changed files
+    --- Format · Formatting 3 files in scope
+    +++ Diff · Computing format diff
+    3 files were modified:
+    ^^^ +++
+    +++ ✗ Failed format task (exit 1) in 8.6s
+
+`buildkite_groups = False` turns the groups off, for a log laid out as
+anywhere else.
+
+On GitHub Actions, with `github_groups`, a phase that shows collapsed opens a
+log group, titled `<Title> · <first update>` as its Buildkite group is (the
+`phase` template does not change it), under every preset. GitHub shows every
+group collapsed and has no way to open one, so a phase that shows expanded
+opens none and prints in view. A Bazel task opens its Setup group before it
+resolves the bazelrc, so that folds into it. The last group ends as the task
+ends, before its exit message and verdict, so nothing the step runs next
+lands in it. A failure in a collapsed phase (a Setup health check, say) leaves
+its detail in that group, one click away; the exit message and verdict print
+after it. With `expand_last_group_on_failure = "true"`, a failed task leaves
+its last group open instead, with the exit message and verdict in it, and
+GitHub shows it expanded as the step fails; the task must then end its step,
+and its failure fail the step. In a `run:` script, a pipe without `pipefail`,
+`|| …`, `&& …` or `set +e` lets the step go on, and what it prints next lands
+in the group. With `collapse_groups = ["build"]` too, Bazel's output folds on
+a pass and shows on a failure, as on Buildkite. Group commands go to stderr,
+which GitHub reads apart from stdout, so a collapsed phase's stdout may land
+outside its group. A task without phases opens no group, and a Buildkite log
+never gets GitHub's. Groups are off by default: a workflow's own `::group::`
+around an `aspect` command ends at Aspect's first, as GitHub's groups do not
+nest.
+
+    ▸ Running format task
+    ::group::Setup · Running setup
+    ::endgroup::
+
+    ▸ Build
+    ▹ Building formatter (//tools/format)
+    ::group::Detect · Detecting changed files
+    ::endgroup::
+    ::group::Format · Formatting 3 files in scope
+    ::endgroup::
+
+    ▸ Diff
+    ▹ Computing format diff
+    3 files were modified:
+
+    ✗ Failed format task (exit 1) in 8.6s
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
@@ -371,10 +424,13 @@ Console = feature(
                           "emojis; the default under a coding agent unless this is set on the " +
                           "command line or in config.axl), or 'silent' (nothing; the exit " +
                           "code, the task's own output and Bazel's console carry the result). 'compact', " +
-                          "'agent' and 'silent' also hide detail lines; see `verbose`. On Buildkite the " +
-                          "header, phase and verdict lines, and sections a task opens itself, " +
-                          "start log sections, so they print under every preset; a phase that " +
-                          "runs Bazel and the verdict open expanded (+++). " + TASK_PRESET_PRECEDENCE,
+                          "'agent' and 'silent' also hide detail lines; see `verbose`. On Buildkite, unless " +
+                          "`buildkite_groups` is False, the " +
+                          "header, phase and verdict lines, and groups a task opens itself, " +
+                          "start log groups, so they print under every preset; a phase that " +
+                          "shows expanded and the verdict open expanded (+++). On GitHub Actions with " +
+                          "`github_groups`, the phases' log groups likewise print under every " +
+                          "preset. " + TASK_PRESET_PRECEDENCE,
         ),
         "templates": args.custom(
             dict,
@@ -391,7 +447,8 @@ Console = feature(
                           "a Buildkite section a task opens itself, such as the Workflows runner " +
                           "metadata, and \"tip\" (`id`, `severity`, `emoji`, `title`, `tip_style`, " +
                           "`id_style`), a tip's first line, its body printed under it; a blank " +
-                          "render hides the tip. Every slot also gets `buildkite` and `task` (`kind`, `group`, " +
+                          "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
+                          "under `buildkite_groups = False`) and `task` (`kind`, `group`, " +
                           "`name`, `path`); all but \"section\", and a \"progress\" update that " +
                           "names no phase, get `highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +
@@ -399,8 +456,8 @@ Console = feature(
                           "`phase.update`, `phase.text` and `verdict.*` roles as `<role>_style`, a `.` read as " +
                           "`_` (`phase_title_style`), and `reset`, which closes them. They apply to every task that renders with " +
                           "`template_preset` (not one with its own `task_presets` entry); one task's own go in " +
-                          "`task_templates`. An empty template prints nothing, except on Buildkite, " +
-                          "where a line that opens a log section takes the preset's text (or " +
+                          "`task_templates`. An empty template prints nothing, except where Buildkite " +
+                          "groups open, where a line that opens a log group takes the preset's text (or " +
                           "`emoji`'s, or `full`'s for a preset without emojis). A template that " +
                           "fails to render falls back to the preset's template for that slot.",
         ),
@@ -441,6 +498,57 @@ Console = feature(
                           "Control+click, but in a progress row Bazel redraws. URLs are links " +
                           "whatever it says.",
         ),
+        "buildkite_groups": args.boolean(
+            default = True,
+            description = "Whether a task on Buildkite folds its log into groups, as it does by " +
+                          "default: the header, each phase, the verdict, and groups a task opens " +
+                          "itself (the Workflows runner metadata and health check). False lays the " +
+                          "log out as in a plain log, headings and all, and the templates' `buildkite` " +
+                          "is false too. Applies while this feature is enabled (the default).",
+        ),
+        "github_groups": args.boolean(
+            default = False,
+            description = "Whether a task on GitHub Actions folds its log into a group per phase, " +
+                          "as it does on Buildkite. A phase that shows expanded (one " +
+                          "that runs Bazel, one where the task reports its result, or one " +
+                          "`expand_groups` names) opens no group, since GitHub shows every group " +
+                          "collapsed and cannot open one, so it stays in view. Off by default. Applies while this feature is enabled (the default).",
+        ),
+        "expand_groups": args.string_list(
+            long = "console:expand-group",
+            description = "Buildkite and GitHub Actions only: a phase id (e.g. \"setup\", \"build\", " +
+                          "\"detect\") whose log group shows expanded whatever the task's own " +
+                          "`Phase.expanded` says: an expanded group (+++) on Buildkite, no group on " +
+                          "GitHub Actions, which cannot open one. No effect elsewhere. It covers the phase's " +
+                          "retries (`build_retry_2`, ...) too, not a `run --watch` rebuild, whose id " +
+                          "is `rebuild_<n>`. Repeat, or separate ids with commas, for several. Applies while this feature is enabled (the default).",
+        ),
+        "collapse_groups": args.string_list(
+            long = "console:collapse-group",
+            description = "Buildkite and GitHub Actions only: a phase id whose log group shows " +
+                          "collapsed whatever the task's own `Phase.expanded` or `expand_groups` " +
+                          "says: a collapsed group (---) on Buildkite, a group on GitHub Actions " +
+                          "(with `github_groups`). No effect elsewhere. It covers the phase's retries " +
+                          "too, as `expand_groups` does. Repeat, or separate ids with commas, for " +
+                          "several. Unlike `collapse_matches`, it " +
+                          "names phases, not Bazel messages. Applies while this feature is enabled (the default).",
+        ),
+        "expand_last_group_on_failure": args.string(
+            default = "auto",
+            values = ["auto", "true", "false"],
+            bare = "true",
+            description = "Buildkite and GitHub Actions only: whether a failed task (a hard error " +
+                          "or a non-zero exit) shows the last log group it opened expanded. On Buildkite, " +
+                          "`^^^ +++` re-opens the group the task ended in; on GitHub Actions " +
+                          "(with `github_groups`) the last group is left unclosed, which GitHub " +
+                          "shows expanded as the step fails, so the task must end its step and " +
+                          "its failure fail the step: whatever the step runs next lands in the " +
+                          "group. 'auto' (default) is on for Buildkite and off for GitHub " +
+                          "Actions; 'true' (or a bare --console:expand-last-group-on-failure) " +
+                          "and 'false' set both. With `collapse_groups` naming a Bazel phase, " +
+                          "its output folds on a pass and shows on a failure. Applies while " +
+                          "this feature is enabled (the default).",
+        ),
         "bazel_view": args.string(
             default = "auto",
             values = ["auto"] + VIEWS,
@@ -454,7 +562,7 @@ Console = feature(
             description = "How many failures the end-of-build summary lists, and of Bazel's other errors, 1 or more; the rest are counted (`aspect history show` has all, for a task that keeps a history).",
         ),
         "collapse_matches": args.string_list(
-            description = "A regex; Bazel messages whose first line it matches collapse into the first of them, whatever their severity. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",
+            description = "A regex; Bazel messages whose first line it matches collapse into the first of them, whatever their severity. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several. To collapse a phase's log group on CI, see `collapse_groups`.",
         ),
         "drop_matches": args.string_list(
             description = "A regex; Bazel messages whose first line it matches are hidden, with the indented lines under them. Never matches action or test output, nor the `INFO: From …` header above it. Repeat for several.",

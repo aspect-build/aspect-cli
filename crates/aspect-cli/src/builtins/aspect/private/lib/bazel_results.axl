@@ -5258,12 +5258,19 @@ def _results_new(ctx, command, report_uploader = None):
     The handle's own post-task hook closes the surface if the task ends before
     `conclude()` runs.
 
+    On GitHub Actions the handle opens the Setup log group as it is made
+    (`ph.open_setup_group()`), for the bazelrc the task resolves before
+    `setup()`; make it only in a task that then sends its `setup` phase. What
+    resolving the invocation prints lands in that group; an error it raises
+    prints after the runtime ends the group.
+
     `report_uploader(data, status, command, targets)` uploads the structured
     report; the task layer supplies it, because `artifacts.axl` imports this
     module and calling it from here would be a cycle. `conclude()` invokes it
     before the terminal dispatch so the rendered body can link the artifact.
     """
     ph = phases.new(ctx, init_data())
+    ph.open_setup_group()
     data = ph.data
     bb_root = usable_bb_clientd_root(ctx.std)
 
@@ -5341,7 +5348,7 @@ def _results_new(ctx, command, report_uploader = None):
             prior_attempts = archive_bazel_attempt(data, index, prior_code)
             _fresh_data()
             data["bazel_attempts"] = prior_attempts
-            phase_id = run_phase + "_retry_" + str(index + 1)
+            phase_id = phases.retry_phase_name(run_phase, index + 1)
             m["label"] = "Retrying bazel " + command + "... (attempt " + str(index + 1) + ")"
             phase_cli = "Retrying bazel " + command + " (attempt " + str(index + 1) + ")"
             phase_desc = "Retry attempt — " + ("Run bazel tests" if command == "test" else "Build bazel targets")
@@ -5355,6 +5362,7 @@ def _results_new(ctx, command, report_uploader = None):
                 description = phase_desc,
                 emoji = "🧪" if command == "test" else "🔨",
                 expanded = True,
+                retry_of = run_phase if index > 0 else "",
             ),
         )
 
