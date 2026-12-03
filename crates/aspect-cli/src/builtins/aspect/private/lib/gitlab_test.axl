@@ -234,10 +234,10 @@ def _test_impl(ctx):
     # validation. HTTP-status paths (401/403/404/5xx) are out of
     # scope here — they're covered by the feature-level tests once
     # they wire `gitlab.authenticate` for real.
-    def _ctx_no_creds(env_vars):
+    def _ctx_no_creds(env_vars, keychain_refused = False):
         return struct(
             std = struct(env = struct(var = lambda name: env_vars.get(name, ""))),
-            aspect = struct(auth = fake_auth()),
+            aspect = struct(auth = fake_auth(keychain_refused = keychain_refused)),
         )
 
     # Missing project_path short-circuits before touching creds.
@@ -257,6 +257,18 @@ def _test_impl(ctx):
     _eq("authenticate / GHA no-creds kind", reason.get("kind"), "no-credentials")
     if "setup-aspect" not in (reason.get("reason") or ""):
         fail("authenticate / GHA reason should mention setup-aspect action: %r" % reason.get("reason"))
+
+    # A macOS runner whose Keychain the run cannot open skips the feature with
+    # the Keychain's fix, rather than failing the build.
+    reason = {}
+    tok = gitlab.authenticate(
+        _ctx_no_creds({"CI": "true", "GITLAB_CI": "true"}, keychain_refused = True),
+        project_path = "group/project",
+        _reason = reason,
+    )
+    _eq("authenticate / keychain refused returns None", tok, None)
+    _eq("authenticate / keychain refused kind", reason.get("kind"), "keychain-refused")
+    _eq("authenticate / keychain refused names the fix", "ASPECT_CREDENTIALS_FILE" in reason.get("reason", ""), True)
 
     # Buildkite + missing creds → kind="no-credentials" via BK branch.
     reason = {}

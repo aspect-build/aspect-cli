@@ -6,6 +6,7 @@ load("@aspect//bazel/console_tips_test.axl", "console_tips_tests")
 load("@aspect//bazel/exec_log_test.axl", "exec_log_tests")
 load("@aspect//bazel/invocation_test.axl", "invocation_tests")
 load("@aspect//bazel_test.axl", "bazel_facade_tests")
+load("@aspect//bazelrc_test.axl", "bazelrc_tests")
 load("@aspect//delivery_state.axl", "DeliveryState", "delivery_api", "deliveryd")
 load("@aspect//feature/artifacts.axl", "ArtifactUpload")
 load("@aspect//feature/buildkite_annotations.axl", "BuildkiteAnnotations")
@@ -704,6 +705,10 @@ def config(ctx: ConfigContext):
     # auth.axl: status/configure detail string builders.
     # Run with: aspect dev test-auth
     ctx.tasks.add(auth_tests)
+
+    # bazelrc.axl: whether `--remote=auto` declines the default deployment.
+    # Run with: aspect dev test-bazelrc
+    ctx.tasks.add(bazelrc_tests)
 
     # delivery_results template snapshots.
     # Run with: aspect dev test-delivery-template-snapshots

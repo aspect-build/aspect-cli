@@ -21,20 +21,35 @@ that the fake does not have to be revisited the next time a caller changes.
 FAKE_ASPECT_CLOUD_DEPLOYMENT = "aspect-cloud"
 FAKE_ASPECT_CLOUD_API_URL = "https://api.aspect.build"
 
-def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False):
+# What a `required` read fails with where the fake's Keychain is refused; the
+# real error says how to let the CLI in.
+FAKE_KEYCHAIN_REFUSED_ERROR = "the macOS Keychain needs a dialog answered (fake)"
+
+def fake_auth(credentials = None, owned_hosts = None, keychain_refused = False, rows = None):
     """`ctx.aspect.auth` returning `credentials` from every lookup.
 
     `owned_hosts` maps a host to the deployment that owns it, for the endpoint
     auth path; an unlisted host resolves to `None`, the "no configured deployment
-    claims it" answer. `keychain_refused` is what `keychain_refused()` reports:
-    whether a best-effort read went on logged out of a macOS Keychain no one
-    could let the CLI into."""
+    claims it" answer. `rows` is what `list()` returns. `keychain_refused`
+    models a macOS Keychain no one can let the CLI into: a best-effort read
+    (`credentials` or `list` with `required = False`) reads as logged out and
+    `keychain_refused()` reports it, while a `required` one fails with
+    `FAKE_KEYCHAIN_REFUSED_ERROR`."""
     owned = owned_hosts or {}
+
+    def read(required, value, logged_out):
+        if not keychain_refused:
+            return value
+        if required:
+            fail(FAKE_KEYCHAIN_REFUSED_ERROR)
+        return logged_out
+
     return struct(
         aspect_cloud_deployment = FAKE_ASPECT_CLOUD_DEPLOYMENT,
         aspect_cloud_api_url = FAKE_ASPECT_CLOUD_API_URL,
         deployment_for_host = lambda host: owned.get(host),
-        credentials = lambda deployment = None, profile = None, required = True: credentials,
+        credentials = lambda deployment = None, profile = None, required = True: read(required, credentials, None),
+        list = lambda required = True: read(required, rows or [], []),
         login_profile = lambda deployment = None: deployment or FAKE_ASPECT_CLOUD_DEPLOYMENT,
         keychain_refused = lambda: keychain_refused,
     )

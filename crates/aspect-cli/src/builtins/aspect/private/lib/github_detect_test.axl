@@ -950,12 +950,12 @@ def _test_aspect_api_token_tip_gate(ctx):
     supporting-call path through `preferred_token_pair`.
     """
 
-    def _ctx_no_creds(env_vars):
+    def _ctx_no_creds(env_vars, keychain_refused = False):
         # Stub ctx where `aspect.auth.credentials(...)` returns None so
         # `_authenticate` short-circuits before any HTTP call.
         return struct(
             std = struct(env = struct(var = lambda name: env_vars.get(name, "")), process = _fake_process(_github_checkout(env_vars))),
-            aspect = struct(auth = fake_auth()),
+            aspect = struct(auth = fake_auth(keychain_refused = keychain_refused)),
             traits = ctx.traits,
         )
 
@@ -1067,6 +1067,22 @@ def _test_aspect_api_token_tip_gate(ctx):
     )
     _eq("direct authenticate (GitLab): kind", reason.get("kind"), "no-credentials")
     _eq("direct authenticate (GitLab): tip skipped", len(tips._inspect_for_test(ctx)), 0)
+
+    # A macOS CI runner whose Keychain the run cannot open: the feature skips
+    # with the Keychain's fix rather than failing the build, and no API-token
+    # tip fires, since the read never got as far as asking for a credential.
+    _reset_tips()
+    reason = {}
+    refused = _ctx_no_creds({"CI": "true", "GITHUB_ACTIONS": "true"}, keychain_refused = True)
+    token = github.authenticate(refused, owner = "o", repo = "r", _reason = reason)
+    _eq("keychain refused: returns None", token, None)
+    _eq("keychain refused: kind", reason.get("kind"), "keychain-refused")
+    _eq("keychain refused: names ASPECT_CREDENTIALS_FILE", "ASPECT_CREDENTIALS_FILE" in reason.get("reason", ""), True)
+    _eq("keychain refused: no login hint", "auth login" in reason.get("reason", ""), False)
+    _eq("keychain refused: tip skipped", len(tips._inspect_for_test(ctx)), 0)
+    contributed = github.status_comment_contribute(refused, {})
+    _eq("keychain refused: contribute declines", (contributed["success"], contributed["error"]), (False, reason["reason"]))
+    _eq("keychain refused: register declines", github.status_check_register(refused, {}), {"success": False, "status": 0})
 
 def _test_pr_files_4xx_auth_fallback(ctx):
     # Reset the per-task tip storage so we can assert what this test emits.

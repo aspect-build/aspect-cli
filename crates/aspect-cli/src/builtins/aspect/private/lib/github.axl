@@ -31,7 +31,7 @@ Token and host:
 load("@std//base64.axl", "base64")
 load("@std//time.axl", "time")
 load("./ansi.axl", "ansi")
-load("./aspect_cloud_api.axl", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
+load("./aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_url")
 load("./environment.axl", "detail", "info", "warn")
 load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff")
 load("./gitlab_detect.axl", "detect_gitlab_mr_base_sha", "is_gitlab_synthesized_merge_pipeline")
@@ -298,6 +298,7 @@ def with_job_link_role(env, base_roles):
 _AUTH_KIND_NO_OWNER_REPO = "no-owner-repo"
 _AUTH_KIND_NO_CREDENTIALS = "no-credentials"  # CI without ASPECT_API_TOKEN
 _AUTH_KIND_NOT_LOGGED_IN = "not-logged-in"  # local without `aspect auth login`
+_AUTH_KIND_KEYCHAIN_REFUSED = "keychain-refused"  # a macOS Keychain this run cannot open
 _AUTH_KIND_TRANSPORT_ERROR = "aspect-api-transport-error"
 _AUTH_KIND_BAD_RESPONSE = "aspect-api-bad-response"
 _AUTH_KIND_EXPIRED = "credentials-expired"
@@ -322,12 +323,15 @@ def _set_auth_reason(_reason, kind, msg):
 
 def _classify_missing_credentials(ctx):
     """`(kind, msg)` for missing credentials. The kind discriminates CI
-    (fix: `ASPECT_API_TOKEN`) from local (`aspect auth login`).
+    (fix: `ASPECT_API_TOKEN`) from local (`aspect auth login`), and both from
+    a macOS Keychain this run cannot open, where logging in would not help.
 
     GHA fix is the aspect-build/setup-aspect action (pipes the token via
     stdin so the secret never lands in `GITHUB_ENV`); other CIs use raw
     `ASPECT_API_TOKEN` (no equivalent action yet).
     """
+    if ctx.aspect.auth.keychain_refused():
+        return _AUTH_KIND_KEYCHAIN_REFUSED, KEYCHAIN_REFUSED_REASON
     setup_url = CI_API_TOKEN_URL
     if ctx.std.env.var("GITHUB_ACTIONS"):
         msg = "no Aspect credentials — use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
@@ -513,7 +517,7 @@ def _authenticate(ctx, owner, repo, profile = None, roles = None, _reason = None
         ))
         return None
 
-    creds = aspect_cloud_credentials(ctx, profile = profile)
+    creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
         kind, msg = _classify_missing_credentials(ctx)
         _set_auth_reason(_reason, kind, msg)
@@ -633,7 +637,7 @@ def _status_comment_contribute(ctx, request, profile = None):
     raises — transport errors and non-2xx responses come back as
     `success=False` so the caller can fall back to local coordination.
     """
-    creds = aspect_cloud_credentials(ctx, profile = profile)
+    creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
         _, msg = _classify_missing_credentials(ctx)
         return {"success": False, "error": msg, "status": 0}
@@ -684,7 +688,7 @@ def _status_check_register(ctx, request, profile = None):
     `{"success": bool, "status": int}`. A miss just widens the sweep's job; the
     caller never blocks on it.
     """
-    creds = aspect_cloud_credentials(ctx, profile = profile)
+    creds = aspect_cloud_credentials(ctx, profile = profile, required = False)
     if not creds:
         return {"success": False, "status": 0}
 
@@ -773,7 +777,7 @@ def _post_budget(ctx, request):
     installation_proof, remaining, reset}` + optional `limit` (the proof comes
     from the token mint; see the server's RequestSchema). Never raises — a
     failure just leaves the prior budget/cadence in place."""
-    creds = aspect_cloud_credentials(ctx)
+    creds = aspect_cloud_credentials(ctx, required = False)
     if not creds:
         return
 
