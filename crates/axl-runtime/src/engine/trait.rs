@@ -1012,9 +1012,10 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///
     /// ## Naming
     ///
-    /// Traits must be exported as **CamelCase** (`MyConfig`, `BazelTrait`). This is
-    /// enforced at definition time. A trait is named after the first variable it
-    /// is assigned to; an alias (`Alias = MyConfig`) keeps that name.
+    /// The first variable a trait is assigned to names it, and must be
+    /// **CamelCase** (`MyConfig`), optionally with a leading `_` for a
+    /// module-private trait. An alias (`Alias = MyConfig`) keeps that name and
+    /// may use any variable name.
     ///
     /// ## Fields
     ///
@@ -1171,13 +1172,22 @@ if repr(MyTrait(count = 1)) != "trait[MyTrait](count=1)":
         ok(r#"
 MyTrait = trait(count = attr(int, default = 0))
 Alias = MyTrait
-lower_alias = MyTrait
 
-for t in [MyTrait, Alias, lower_alias]:
-    if repr(t) != "trait[MyTrait]":
-        fail("alias repr: " + repr(t))
+if repr(Alias) != "trait[MyTrait]":
+    fail("alias repr: " + repr(Alias))
 if Alias != MyTrait:
     fail("an alias is the same trait type")
+"#);
+    }
+
+    #[test]
+    fn alias_may_use_any_name() {
+        ok(r#"
+MyTrait = trait(count = attr(int, default = 0))
+lower_alias = MyTrait
+
+if repr(lower_alias) != "trait[MyTrait]":
+    fail("alias repr: " + repr(lower_alias))
 "#);
     }
 
@@ -1214,7 +1224,9 @@ take(OtherTrait(count = 7))
             r#"
 load("@m//traits.axl", "Alias", "MyTrait")
 
-repr(MyTrait) + " " + repr(Alias) + " " + repr(Alias(count = 2))
+Reexport = MyTrait
+
+repr(MyTrait) + " " + repr(Alias) + " " + repr(Reexport) + " " + repr(Alias(count = 2))
 "#,
         )
         .with_loader()
@@ -1229,7 +1241,7 @@ repr(MyTrait) + " " + repr(Alias) + " " + repr(Alias(count = 2))
         .expect("eval");
         assert_eq!(
             repr,
-            r#""trait[MyTrait] trait[MyTrait] trait[MyTrait](count=2)""#
+            r#""trait[MyTrait] trait[MyTrait] trait[MyTrait] trait[MyTrait](count=2)""#
         );
     }
 }
