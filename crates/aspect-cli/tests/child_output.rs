@@ -789,6 +789,28 @@ fn wait_bounded(
     }
 }
 
+/// What is left of the terminal's output once the CLI on it has exited and
+/// nothing else holds the pty: every chunk up to the reader's end of file,
+/// at which [`on_a_pty`]'s reader thread ends and `chunks` disconnects. A
+/// loaded host can leave that thread unscheduled for long after the exit,
+/// so no fixed wait is enough; fails after 60s.
+#[cfg(unix)]
+fn rest_of_output(chunks: &std::sync::mpsc::Receiver<(std::time::Duration, Vec<u8>)>) -> Vec<u8> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut rest = Vec::new();
+    loop {
+        match chunks.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok((_, bytes)) => rest.extend(bytes),
+            Err(RecvTimeoutError::Disconnected) => return rest,
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "the terminal's output did not end within 60s of the exit:\n{}",
+                String::from_utf8_lossy(&rest)
+            ),
+        }
+    }
+}
+
 /// A FIFO in `dir`: its read end (not read until the caller does) and its
 /// write end, for a CLI's stdout nobody reads yet.
 #[cfg(unix)]
@@ -951,15 +973,10 @@ fn a_stdout_nobody_reads_stalls_no_take_nor_stderr() {
 #[cfg(unix)]
 #[test]
 fn a_dump_is_never_spliced_with_a_childs_stderr() {
-    use std::time::Duration;
     for stdout in [None, Some(Stdio::null())] {
         let (mut child, chunks, _dir) = on_a_pty("dumpsplice", stdout);
         let status = wait_bounded(&mut child, 60, &chunks);
-        std::thread::sleep(Duration::from_millis(300));
-        let mut text = String::new();
-        for (_, bytes) in chunks.try_iter() {
-            text.push_str(&String::from_utf8_lossy(&bytes));
-        }
+        let text = String::from_utf8_lossy(&rest_of_output(&chunks)).into_owned();
         assert!(status.success(), "{status:?}");
         let torn = torn_lines(&text);
         assert!(
@@ -1096,10 +1113,7 @@ fn a_ctrl_z_dump_is_never_spliced_with_the_clis_lines() {
         std::thread::sleep(Duration::from_millis(300));
     }
     let status = wait_bounded(&mut child, 60, &chunks);
-    std::thread::sleep(Duration::from_millis(300));
-    for (_, bytes) in chunks.try_iter() {
-        text.push_str(&String::from_utf8_lossy(&bytes));
-    }
+    text.push_str(&String::from_utf8_lossy(&rest_of_output(&chunks)));
     assert!(status.success(), "{status:?}");
     let torn = torn_lines(&text);
     assert!(
