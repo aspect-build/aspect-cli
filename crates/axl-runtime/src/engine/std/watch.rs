@@ -17,6 +17,7 @@ use starlark::values::NoSerialize;
 use starlark::values::ProvidesStaticType;
 use starlark::values::Trace;
 use starlark::values::ValueLike;
+use starlark::values::none::NoneOr;
 use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
 
@@ -29,7 +30,8 @@ pub(crate) fn duration_ms(value: i32, what: &str) -> anyhow::Result<u64> {
 }
 
 /// A live recursive file watch. Poll with `try_pop()`; drop pending noise
-/// (e.g. changes caused by our own build) with `drain()`.
+/// (e.g. changes caused by our own build) with `drain()`; `notice()` says
+/// once whether the watcher could not confirm it is running.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<fs.Watch>")]
 pub struct Watch {
@@ -149,6 +151,14 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
                 })
             }
         })
+    }
+
+    /// What the user should know about the watch, once, or None: that the
+    /// watcher could not confirm it is running, so a change made right
+    /// after it started may be reported late or missed.
+    fn notice<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
+        Ok(NoneOr::from_option(watch.inner.borrow_mut().notice()))
     }
 
     /// Discard every pending change accumulated so far.

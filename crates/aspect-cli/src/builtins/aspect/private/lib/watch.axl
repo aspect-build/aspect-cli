@@ -91,6 +91,9 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
         extra_ignores
     )
     w = ctx.std.fs.watch(root, ignore = ignored_paths)
+    notice = w.notice()
+    if notice:
+        warn(ctx.std, notice)
     rc_files = [p for p in rc.sources() if not p.startswith("<") and not p.startswith("/dev/")] if rc != None else []
     rc_read = {p: ctx.std.fs.try_read_to_string(p) for p in rc_files}
 

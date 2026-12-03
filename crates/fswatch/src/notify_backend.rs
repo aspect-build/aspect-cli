@@ -1,46 +1,80 @@
 //! [`crate::Backend::Notify`]: in-process watcher via the `notify` crate.
 //!
-//! A subscription is live when [`subscribe`] returns: every change made after
-//! it returns is reported. inotify watches are live once added. An FSEvents
-//! stream is not: fseventsd registers it asynchronously, so a change made just
-//! after `FSEventStreamStart` can predate the stream's start and never be
+//! A subscription is live when [`subscribe`] returns, when the backend can
+//! confirm it: every change made after it returns is reported. inotify
+//! watches are live once added. An FSEvents stream is not: fseventsd
+//! registers it asynchronously, so a change made just after
+//! `FSEventStreamStart` can predate the stream's start and never be
 //! delivered, and every further path added to the stream stops it and starts
-//! a new one, which loses what the old one had not delivered yet. So on macOS
-//! the root is watched recursively by one stream (FSEvents does not traverse
-//! symlinks, so the per-directory registration inotify needs is not), which
-//! also watches a private [`Sentinel`] directory. FSEvents delivers a stream's
-//! events in event-id order, so once a probe written there comes back, the
-//! stream has delivered every change made before the probe and will deliver
-//! every change made after it: [`subscribe`] returns after one round trip,
-//! and a drain is one round trip, keeping the stream.
+//! a new one, which loses what the old one had not delivered yet. So with
+//! FSEvents the root is watched recursively by one stream (FSEvents does not
+//! traverse symlinks, so the per-directory registration inotify needs is not
+//! needed), which also watches a private [`Sentinel`] directory. FSEvents
+//! delivers a stream's events in event-id order, so when a probe written
+//! there comes back, the stream has delivered every change made before the
+//! probe and will deliver every change made after it. [`subscribe`] waits
+//! for one round trip, and a drain is one round trip that keeps the stream;
+//! the event callback clears pending changes at the probe itself.
+//!
+//! A round trip that does not complete within [`PROBE_TIMEOUT`], or a
+//! sentinel that cannot be made, leaves the watch unconfirmed rather than
+//! failed: it goes on, and [`Subscription::notice`] says so once.
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{
-    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _,
+    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    WatcherKind,
 };
 
 use crate::debounce::Pending;
 use crate::{ChangeBatch, ChangeKind, Subscription, WatchConfig, WatchError, ignored, non_empty};
 
 pub(crate) fn subscribe(config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
+    subscribe_with(config, &std::env::temp_dir())
+}
+
+/// [`subscribe`], making the sentinel under `sentinel_base`.
+fn subscribe_with(
+    config: WatchConfig,
+    sentinel_base: &Path,
+) -> Result<Box<dyn Subscription>, WatchError> {
     let pending = Arc::new(Mutex::new(Pending::default()));
     let error = Arc::new(Mutex::new(None));
     let new_dirs = Arc::new(Mutex::new(Vec::new()));
-    let sentinel = if cfg!(target_os = "macos") {
-        Some(Sentinel::new()?)
-    } else {
-        None
-    };
-    let watcher = create_watcher(&config, &pending, &error, &new_dirs, sentinel.as_ref())?;
-    if sentinel.is_some() {
-        // What arrived before the probe predates the subscription, such as
+    let fsevents = <RecommendedWatcher as Watcher>::kind() == WatcherKind::Fsevent;
+    let mut notice = None;
+    let mut sentinel = None;
+    if fsevents {
+        match Sentinel::new_in(sentinel_base) {
+            Ok(s) => sentinel = Some(s),
+            Err(e) => notice = Some(unconfirmed(&format!("no sentinel directory ({e})"))),
+        }
+    }
+    let watcher = create_watcher(
+        &config,
+        &pending,
+        &error,
+        &new_dirs,
+        fsevents,
+        sentinel.as_ref(),
+    )?;
+    if let Some(s) = &mut sentinel {
+        // What arrives before the probe predates the subscription, such as
         // FSEvents replaying the creation of a just-made root.
-        pending.lock().unwrap().clear();
+        match s.round_trip(&pending) {
+            Ok(true) => {}
+            Ok(false) => {
+                notice = Some(unconfirmed(&format!(
+                    "no probe came back within {PROBE_TIMEOUT:?}"
+                )))
+            }
+            Err(e) => notice = Some(unconfirmed(&format!("cannot write a probe ({e})"))),
+        }
     }
     Ok(Box::new(NotifySubscription {
         watcher: Some(watcher),
@@ -48,74 +82,204 @@ pub(crate) fn subscribe(config: WatchConfig) -> Result<Box<dyn Subscription>, Wa
         error,
         new_dirs,
         config,
+        fsevents,
         sentinel,
+        notice,
     }))
 }
 
-/// How long [`Sentinel::round_trip`] waits for the stream to deliver its
-/// probe. A busy fseventsd delivers seconds late; past this the watch goes
-/// on unconfirmed rather than failing, as it did before the probe existed.
-const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The notice of a watch that could not confirm it is live, for `why`.
+fn unconfirmed(why: &str) -> String {
+    format!(
+        "the file watcher has not confirmed it is running ({why}): a change made in the next moments may be reported late or missed"
+    )
+}
 
-/// A directory of the subscription's own, outside the watched root, that the
-/// FSEvents stream also watches; a probe written there shows when the stream
-/// has delivered every change before it. Removed on drop.
+/// How long a probe's round trip ([`Sentinel::round_trip`]) may take, when
+/// subscribing and when draining. A busy fseventsd delivers seconds late;
+/// past this the watch goes on unconfirmed.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A directory of the subscription's own that the FSEvents stream also
+/// watches; a probe written there shows when the stream has delivered every
+/// change before it.
+///
+/// It lives in `aspect-fswatch-<uid>` under the temporary directory, a
+/// directory only its user may enter (mode 0700, checked on every use), as
+/// `<pid>-<n>`, made with a plain `create_dir`, so no one else can plant an
+/// entry in the way or make removal follow one. Removed on drop; making one
+/// removes those of processes that are gone.
 struct Sentinel {
-    /// Canonical, as FSEvents reports paths (`/var` is `/private/var`).
-    dir: PathBuf,
-    /// The highest probe number the event callback has seen ([`probe_number`]).
-    seen: Arc<AtomicUsize>,
+    /// The per-user directory, as FSEvents reports it (`/var` is
+    /// `/private/var`).
+    parent: PathBuf,
+    /// The directory, what its probes are, and where the event callback is
+    /// with them, shared with the callback.
+    state: Arc<Mutex<ProbeState>>,
     /// The number of the last probe written; each round trip writes the next.
-    last: AtomicUsize,
+    last: usize,
+}
+
+/// What the event callback knows of a [`Sentinel`]'s probes.
+struct ProbeState {
+    /// The sentinel directory now; events under the per-user directory
+    /// elsewhere are dropped.
+    dir: PathBuf,
+    /// The highest probe number seen.
+    seen: usize,
+    /// When not 0, the probe number at which to clear pending changes.
+    clear_at: usize,
 }
 
 impl Sentinel {
-    fn new() -> Result<Sentinel, WatchError> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "aspect-fswatch-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let fail = |e: std::io::Error| {
-            WatchError::Backend(format!("cannot create {}: {e}", dir.display()))
-        };
-        std::fs::create_dir_all(&dir).map_err(fail)?;
-        let dir = dir.canonicalize().map_err(fail)?;
+    fn new_in(base: &Path) -> io::Result<Sentinel> {
+        let parent = private_dir(base)?;
+        sweep(&parent);
+        let dir = make_sentinel_dir(&parent)?;
         Ok(Sentinel {
-            dir,
-            seen: Arc::new(AtomicUsize::new(0)),
-            last: AtomicUsize::new(0),
+            parent,
+            state: Arc::new(Mutex::new(ProbeState {
+                dir,
+                seen: 0,
+                clear_at: 0,
+            })),
+            last: 0,
         })
     }
 
-    /// Writes probe `probe-<n>`, a number no probe had, and returns once the
-    /// stream reports it or a later one: every change made before the call
-    /// has been delivered then. Polls every 5 ms and writes the probe again
-    /// every 200 ms in case an event is lost. Gives up with a warning after
-    /// [`LIVE_TIMEOUT`]; fails only when the probe cannot be written.
-    fn round_trip(&self) -> Result<(), WatchError> {
-        let n = self.last.fetch_add(1, Ordering::SeqCst) + 1;
-        let probe = self.dir.join(format!("probe-{n}"));
+    fn dir(&self) -> PathBuf {
+        self.state.lock().unwrap().dir.clone()
+    }
+
+    /// Replaces a sentinel directory that is gone with a new one, which the
+    /// caller adds to the stream.
+    fn renew(&mut self) -> io::Result<PathBuf> {
+        let dir = make_sentinel_dir(&private_dir(self.parent.parent().unwrap_or(&self.parent))?)?;
+        self.state.lock().unwrap().dir = dir.clone();
+        Ok(dir)
+    }
+
+    /// Writes probe `probe-<n>`, a number no probe had, and waits up to
+    /// [`PROBE_TIMEOUT`] for the stream to report it or a later one, writing
+    /// it again every 200 ms in case an event is lost. The event callback
+    /// clears `pending` when the probe arrives, so every change made before
+    /// the call is discarded and none after it. Returns whether the probe
+    /// came back; when it did not, `pending` is cleared now instead. Fails
+    /// when the probe cannot be written.
+    fn round_trip(&mut self, pending: &Mutex<Pending>) -> io::Result<bool> {
+        self.last += 1;
+        let n = self.last;
+        let probe = {
+            let mut st = self.state.lock().unwrap();
+            st.clear_at = n;
+            st.dir.join(format!("probe-{n}"))
+        };
         let start = Instant::now();
         let mut written: Option<Instant> = None;
-        while self.seen.load(Ordering::SeqCst) < n {
-            if start.elapsed() > LIVE_TIMEOUT {
-                tracing::warn!(
-                    "the file watcher delivered nothing within {LIVE_TIMEOUT:?}; changes made now may be reported late or not at all"
-                );
+        let mut result = Ok(false);
+        while start.elapsed() <= PROBE_TIMEOUT {
+            if self.state.lock().unwrap().seen >= n {
+                result = Ok(true);
                 break;
             }
             if written.is_none_or(|w| w.elapsed() > Duration::from_millis(200)) {
-                std::fs::write(&probe, "")
-                    .map_err(|e| WatchError::Backend(format!("cannot write the probe: {e}")))?;
+                if let Err(e) = std::fs::write(&probe, "") {
+                    result = Err(e);
+                    break;
+                }
                 written = Some(Instant::now());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        if !matches!(result, Ok(true)) {
+            self.state.lock().unwrap().clear_at = 0;
+            pending.lock().unwrap().clear();
+        }
         let _ = std::fs::remove_file(&probe);
-        Ok(())
+        result
     }
+}
+
+impl Drop for Sentinel {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.dir());
+    }
+}
+
+/// The per-user directory `aspect-fswatch-<uid>` under `base`, made if need
+/// be, as FSEvents spells it. Fails unless it is a real directory (not a
+/// symbolic link) owned by this user that no one else may enter.
+fn private_dir(base: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let dir = base.canonicalize()?.join(format!("aspect-fswatch-{uid}"));
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(&dir)?;
+    if !m.file_type().is_dir() || m.uid() != uid || m.mode() & 0o077 != 0 {
+        return Err(io::Error::other(format!(
+            "{} is not a directory only this user may enter",
+            dir.display()
+        )));
+    }
+    Ok(dir)
+}
+
+/// A new sentinel directory `<pid>-<n>` in the private directory `parent`.
+fn make_sentinel_dir(parent: &Path) -> io::Result<PathBuf> {
+    let pid = std::process::id();
+    for n in 0..1000 {
+        let dir = parent.join(format!("{pid}-{n}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!(
+        "no free sentinel name in {}",
+        parent.display()
+    )))
+}
+
+/// Removes the sentinel directories in the private directory `parent` of
+/// processes that are gone, left by a process that was killed. Only real
+/// directories are removed; nothing is followed.
+fn sweep(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == own || process_alive(pid) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Whether process `pid` exists.
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 checks for the process without sending anything.
+    let sent = unsafe { libc::kill(pid, 0) } == 0;
+    sent || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// The number of probe file `path` (`probe-<n>`), or 0 for any other path.
@@ -127,25 +291,19 @@ fn probe_number(path: &Path) -> usize {
         .unwrap_or(0)
 }
 
-impl Drop for Sentinel {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// A watcher over `config.root` feeding `pending`, live when it returns (see
-/// the module docs): with `sentinel` (macOS), one recursive stream over the
-/// root and the sentinel, after a probe's round trip; without, the
-/// per-directory watches of [`watch_root`].
+/// A watcher over `config.root` feeding `pending`: with `fsevents`, one
+/// recursive stream over the root and, when there is one, the sentinel's
+/// directory (see the module docs); without, the per-directory watches of
+/// [`watch_root`].
 fn create_watcher(
     config: &WatchConfig,
     pending: &Arc<Mutex<Pending>>,
     error: &Arc<Mutex<Option<String>>>,
     new_dirs: &Arc<Mutex<Vec<PathBuf>>>,
+    fsevents: bool,
     sentinel: Option<&Sentinel>,
 ) -> Result<RecommendedWatcher, WatchError> {
-    let sentinel_dir = sentinel.map(|s| s.dir.clone());
-    let seen = sentinel.map(|s| Arc::clone(&s.seen));
+    let probes = sentinel.map(|s| (s.parent.clone(), Arc::clone(&s.state)));
     let ignore_prefixes = config.ignore_prefixes.clone();
     let root = config.root.clone();
     let canonical_root = root
@@ -157,13 +315,21 @@ fn create_watcher(
     let mut watcher = RecommendedWatcher::new(
         move |res: Result<Event, notify::Error>| match res {
             Ok(event)
-                if sentinel_dir
-                    .as_ref()
-                    .is_some_and(|d| event.paths.iter().any(|p| p.starts_with(d))) =>
+                if probes.as_ref().is_some_and(|(parent, _)| {
+                    event.paths.iter().any(|p| p.starts_with(parent))
+                }) =>
             {
-                if let Some(seen) = &seen {
-                    for p in &event.paths {
-                        seen.fetch_max(probe_number(p), Ordering::SeqCst);
+                let (_, state) = probes.as_ref().expect("matched above");
+                let mut st = state.lock().unwrap();
+                for p in &event.paths {
+                    if p.parent() != Some(st.dir.as_path()) {
+                        continue;
+                    }
+                    let n = probe_number(p);
+                    st.seen = st.seen.max(n);
+                    if st.clear_at != 0 && n >= st.clear_at {
+                        st.clear_at = 0;
+                        sink.lock().unwrap().clear();
                     }
                 }
             }
@@ -177,12 +343,12 @@ fn create_watcher(
                         *path = root.join(relative);
                     }
                 }
-                // A directory appearing directly under the root — created or
-                // renamed in — needs its own recursive watch where the root
+                // A directory appearing directly under the root (created or
+                // renamed in) needs its own recursive watch where the root
                 // itself is watched non-recursively (see watch_root);
                 // registration happens on the next try_recv, which owns the
                 // watcher.
-                if sentinel_dir.is_none()
+                if !fsevents
                     && matches!(
                         event.kind,
                         EventKind::Create(_)
@@ -210,19 +376,17 @@ fn create_watcher(
         NotifyConfig::default().with_follow_symlinks(false),
     )
     .map_err(|e| WatchError::Backend(e.to_string()))?;
-    match sentinel {
-        Some(sentinel) => {
-            for (path, mode) in [
-                (config.root.as_path(), RecursiveMode::Recursive),
-                (sentinel.dir.as_path(), RecursiveMode::NonRecursive),
-            ] {
-                watcher
-                    .watch(path, mode)
-                    .map_err(|e| WatchError::Backend(e.to_string()))?;
-            }
-            sentinel.round_trip()?;
+    if fsevents {
+        watcher
+            .watch(&config.root, RecursiveMode::Recursive)
+            .map_err(|e| WatchError::Backend(e.to_string()))?;
+        if let Some(s) = sentinel {
+            watcher
+                .watch(&s.dir(), RecursiveMode::NonRecursive)
+                .map_err(|e| WatchError::Backend(e.to_string()))?;
         }
-        None => watch_root(&mut watcher, &config.root, &config.ignore_prefixes)?,
+    } else {
+        watch_root(&mut watcher, &config.root, &config.ignore_prefixes)?;
     }
     Ok(watcher)
 }
@@ -231,8 +395,8 @@ fn create_watcher(
 /// inotify and the other backends that register a watch per directory.
 ///
 /// A blanket recursive watch would traverse the bazel convenience symlinks
-/// into the execroot on backends that follow symlinks while walking (inotify)
-/// — `ignore_prefixes` filter events, not watch registrations, so that would
+/// into the execroot on backends that follow symlinks while walking (inotify):
+/// `ignore_prefixes` filter events, not watch registrations, so that would
 /// exhaust watch descriptors on large outputs. Instead: the root itself is
 /// watched non-recursively (top-level files and new entries), and each
 /// non-ignored, non-symlink top-level directory gets its own recursive watch.
@@ -263,9 +427,15 @@ fn watch_root(
     Ok(())
 }
 
+/// Records what `event` changed in `pending`, leaving out paths under
+/// `ignore_prefixes`. A rescan, which says events were lost under its paths,
+/// is left out too when every path it names is ignored: a single recursive
+/// stream also reports overflow in ignored trees such as `.git`.
 fn ingest(pending: &mut Pending, event: &Event, ignore_prefixes: &[PathBuf]) {
     if event.need_rescan() {
-        pending.record_rescan();
+        if event.paths.is_empty() || !event.paths.iter().all(|p| ignored(p, ignore_prefixes)) {
+            pending.record_rescan();
+        }
         return;
     }
     let kinds: &[ChangeKind] = match event.kind {
@@ -327,8 +497,12 @@ struct NotifySubscription {
     error: Arc<Mutex<Option<String>>>,
     new_dirs: Arc<Mutex<Vec<PathBuf>>>,
     config: WatchConfig,
-    /// On macOS, the stream's sentinel (see the module docs).
+    /// Whether the watcher is an FSEvents stream (see the module docs).
+    fsevents: bool,
+    /// The stream's sentinel, when it could be made.
     sentinel: Option<Sentinel>,
+    /// What the user should know about the watch, until taken.
+    notice: Option<String>,
 }
 
 impl Subscription for NotifySubscription {
@@ -359,7 +533,7 @@ impl Subscription for NotifySubscription {
                 .watch(&dir, RecursiveMode::Recursive)
             {
                 // A vanished path is a benign race; anything else leaves the
-                // subscription silently incomplete — surface it.
+                // subscription silently incomplete, so surface it.
                 if dir.exists() {
                     self.error.lock().unwrap().get_or_insert(e.to_string());
                 }
@@ -373,15 +547,35 @@ impl Subscription for NotifySubscription {
         Ok(batch.map(reconcile).and_then(non_empty))
     }
 
+    fn notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
     fn drain(&mut self) {
-        if let Some(sentinel) = &self.sentinel {
-            // The stream has delivered every change made before the probe
-            // comes back, so clearing then discards them all, and the stream
-            // goes on unbroken.
-            if let Err(WatchError::Backend(message)) = sentinel.round_trip() {
-                self.error.lock().unwrap().get_or_insert(message);
+        if self.fsevents {
+            // A probe's round trip clears at the probe, keeping the stream.
+            // A sentinel directory that is gone (a cleaned temporary
+            // directory) is made again and added to the stream first.
+            let Some(sentinel) = &mut self.sentinel else {
+                self.pending.lock().unwrap().clear();
+                return;
+            };
+            match sentinel.round_trip(&self.pending) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let old = sentinel.dir();
+                    let renewed = sentinel.renew().and_then(|dir| {
+                        let watcher = self.watcher.as_mut().expect("watcher is present");
+                        let _ = watcher.unwatch(&old);
+                        watcher
+                            .watch(&dir, RecursiveMode::NonRecursive)
+                            .map_err(io::Error::other)
+                    });
+                    if renewed.is_err() || !matches!(sentinel.round_trip(&self.pending), Ok(true)) {
+                        self.pending.lock().unwrap().clear();
+                    }
+                }
+                _ => {}
             }
-            self.pending.lock().unwrap().clear();
             return;
         }
         // notify's inotify backend requests shutdown on drop without waiting
@@ -396,6 +590,7 @@ impl Subscription for NotifySubscription {
             &self.pending,
             &self.error,
             &self.new_dirs,
+            false,
             None,
         ) {
             Ok(watcher) => {
@@ -408,5 +603,129 @@ impl Subscription for NotifySubscription {
                 self.error.lock().unwrap().replace(message);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_numbers_come_from_probe_file_names() {
+        assert_eq!(probe_number(Path::new("/s/probe-7")), 7);
+        assert_eq!(probe_number(Path::new("/s/probe-12345")), 12345);
+        assert_eq!(probe_number(Path::new("/s/probe-")), 0);
+        assert_eq!(probe_number(Path::new("/s/probe-x")), 0);
+        assert_eq!(probe_number(Path::new("/s/other")), 0);
+        assert_eq!(probe_number(Path::new("/s")), 0);
+    }
+
+    #[test]
+    fn a_sentinel_is_a_private_directory_removed_on_drop() {
+        use std::os::unix::fs::MetadataExt;
+        let base = tempfile::tempdir().unwrap();
+        let s = Sentinel::new_in(base.path()).unwrap();
+        let dir = s.dir();
+        assert!(dir.is_dir());
+        assert_eq!(dir.parent(), Some(s.parent.as_path()));
+        assert_eq!(fs_mode(&s.parent) & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&s.parent).unwrap().uid(),
+            // SAFETY: getuid has no preconditions and cannot fail.
+            unsafe { libc::getuid() }
+        );
+        let parent = s.parent.clone();
+        drop(s);
+        assert!(!dir.exists());
+        assert!(parent.is_dir(), "the per-user directory stays");
+    }
+
+    fn fs_mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(p).unwrap().permissions().mode()
+    }
+
+    /// A symbolic link planted where the per-user directory goes is refused,
+    /// and nothing it points at is touched, then or on drop.
+    #[test]
+    fn a_planted_symlink_is_refused_and_its_target_left_alone() {
+        let base = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        std::fs::write(victim.path().join("keep.txt"), "x").unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        std::os::unix::fs::symlink(
+            victim.path(),
+            base.path().join(format!("aspect-fswatch-{uid}")),
+        )
+        .unwrap();
+        let err = Sentinel::new_in(base.path()).err().expect("refused");
+        assert!(
+            err.to_string().contains("only this user may enter"),
+            "{err}"
+        );
+        assert!(victim.path().join("keep.txt").is_file());
+        assert_eq!(std::fs::read_dir(victim.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_per_user_directory_others_may_enter_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let dir = base.path().join(format!("aspect-fswatch-{uid}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Sentinel::new_in(base.path()).is_err());
+    }
+
+    /// Making a sentinel removes those of processes that are gone, and only
+    /// real directories: a symbolic link of that name is left, as is what it
+    /// points at.
+    #[test]
+    fn sentinels_of_gone_processes_are_swept() {
+        let base = tempfile::tempdir().unwrap();
+        let first = Sentinel::new_in(base.path()).unwrap();
+        let parent = first.parent.clone();
+        let gone = parent.join("999999999-0");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::write(gone.join("probe-1"), "").unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        std::fs::write(victim.path().join("keep.txt"), "x").unwrap();
+        let link = parent.join("999999998-0");
+        std::os::unix::fs::symlink(victim.path(), &link).unwrap();
+        let second = Sentinel::new_in(base.path()).unwrap();
+        assert!(!gone.exists(), "a gone process's sentinel is swept");
+        assert!(first.dir().is_dir(), "this process's sentinels stay");
+        assert!(second.dir().is_dir());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert!(victim.path().join("keep.txt").is_file());
+    }
+
+    fn rescan(path: &Path) -> Event {
+        Event::new(EventKind::Other)
+            .set_flag(notify::event::Flag::Rescan)
+            .add_path(path.to_path_buf())
+    }
+
+    /// A rescan under an ignored tree (`.git` overflowing) reaches no one; a
+    /// rescan of the root, of a kept path, or of no path does.
+    #[test]
+    fn a_rescan_of_an_ignored_tree_is_left_out() {
+        let ignore = [PathBuf::from("/r/.git")];
+        let take = |event: Event| {
+            let mut pending = Pending::default();
+            ingest(&mut pending, &event, &ignore);
+            pending
+                .try_take(Duration::ZERO, Duration::ZERO)
+                .is_some_and(|b| b.rescan)
+        };
+        assert!(!take(rescan(Path::new("/r/.git/objects"))));
+        assert!(take(rescan(Path::new("/r"))));
+        assert!(take(rescan(Path::new("/r/src"))));
+        assert!(take(
+            Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+        ));
     }
 }

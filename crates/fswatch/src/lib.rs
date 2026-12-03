@@ -75,9 +75,17 @@ pub trait Subscription: Send {
     fn try_recv(&mut self) -> Result<Option<ChangeBatch>, WatchError>;
 
     /// Discard everything accumulated so far (e.g. writes caused by our own
-    /// build): every change made before the call, delivered or not, and
-    /// none made after it returns.
+    /// build): every change made before the call, delivered or not, and,
+    /// when the backend can confirm its delivery, none made after it
+    /// returns.
     fn drain(&mut self);
+
+    /// What the user should know about the watch, once: that the backend
+    /// could not confirm it is live, so a change made right after
+    /// [`watch`] returned may be reported late or missed. None otherwise.
+    fn notice(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Watch backend selector.
@@ -96,7 +104,8 @@ pub enum Backend {
 }
 
 /// Start watching. The returned [`Subscription`] owns the backend resources
-/// and reports every change made after this returns.
+/// and reports every change made after this returns, unless
+/// [`Subscription::notice`] says the backend could not confirm it is live.
 pub fn watch(backend: Backend, config: WatchConfig) -> Result<Box<dyn Subscription>, WatchError> {
     match backend {
         Backend::Auto => {
