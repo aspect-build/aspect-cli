@@ -232,7 +232,13 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
         if not build_status.success or build_result.runnable == None:
             if build_status.success:
                 error(ctx.std, str(build_result.error))
-            detector.record_build_failure(source_paths, removed_paths, build_result.execution_outputs, rescan = batch.rescan)
+            detector.record_build_failure(
+                source_paths,
+                removed_paths,
+                build_result.execution_outputs,
+                exit_code = exit_code_of(build_status),
+                rescan = batch.rescan,
+            )
             supervisor.build_finished(watch_result.result(False, sources = source_changes))
             ph.update(
                 "running",

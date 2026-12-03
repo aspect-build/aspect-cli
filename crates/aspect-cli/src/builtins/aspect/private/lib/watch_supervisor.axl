@@ -57,8 +57,10 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         "pending_started_at": None,
         "protocol": None,
         "protocol_disabled": False,
-        # A required candidate's `fallback`, once its connection has failed.
+        # A required candidate's `fallback`, once its connection has failed,
+        # and the replacement it made for the next spawn.
         "fallback": None,
+        "fallback_next": None,
         # Set by build-start or update failures, or by a switch to process
         # restarts or a fallback noticed after a failed build; acted on after a
         # successful build.
@@ -72,6 +74,10 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     def new_candidates():
         if state["protocol_disabled"]:
             return []
+        if state["fallback_next"] != None:
+            replacement = state["fallback_next"]
+            state["fallback_next"] = None
+            return [replacement]
         if state["fallback"] != None:
             return [state["fallback"]()]
         return candidate_factory() if candidate_factory != None else []
@@ -118,13 +124,16 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     def fail_required_candidate(candidate, phase: str, detail) -> None:
         fallback = getattr(candidate, "fallback", None)
         if fallback != None:
+            # The first replacement is made now, so the warning can name it
+            # before it is spawned; later restarts make their own.
             state["fallback"] = fallback
-            if restart_or_defer(detail):
-                replacement = state["protocol"] or (state["pending"][0] if state["pending"] else None)
-                using = replacement.name if replacement != None else "the fallback"
+            state["fallback_next"] = fallback()
+            using = state["fallback_next"].name
+            if can_spawn == None or can_spawn():
                 warn(ctx.std, "%s %s failed; using %s for the rest of the watch: %s" % (candidate.name, phase, using, detail))
             else:
-                warn(ctx.std, "%s %s failed; switching to its fallback after the next successful build: %s" % (candidate.name, phase, detail))
+                warn(ctx.std, "%s %s failed; using %s after the next successful build: %s" % (candidate.name, phase, using, detail))
+            restart_or_defer(detail)
             return
         message = "target requires %s, but %s failed: %s" % (candidate.name, phase, detail)
         stop()

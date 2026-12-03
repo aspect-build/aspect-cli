@@ -283,6 +283,30 @@ def _test_fallback_after_a_successful_build_restarts_once(ctx):
     _eq("next build reaches the fallback", len(replacements[0].state["build_results"]), 1)
     _eq("and its launch change restarts", spawner.stdins, [None, "piped", "piped"])
 
+def _test_deferred_fallback_restart_stops_an_exited_childs_group(ctx):
+    buildable = [True]
+
+    def fallback():
+        return _candidate([(True, None)], socket = "/tmp/ibazel", stdin = "piped", name = "ibazel")
+
+    required = _candidate([(False, None), (True, "bad negotiation")], connection_required = True, fallback = fallback)
+    supervisor, spawner, _ = _supervisor(ctx, [[required]], can_spawn = lambda: buildable[0])
+    supervisor.restart()
+    buildable[0] = False
+    supervisor.poll()
+    _eq("switch deferred, child kept", spawner.children[0].state["kill_count"], 0)
+
+    # The kept child exits while the build is broken; its group may still
+    # hold processes it started.
+    spawner.children[0].state["status"] = struct(code = 0, signal = None)
+    supervisor.poll()
+    _eq("exited child not yet stopped", spawner.children[0].state["kill_count"], 0)
+
+    buildable[0] = True
+    supervisor.build_finished(watch_result.result(True, runfiles = {}, sources = {}))
+    _eq("deferred restart stops the exited child's group", spawner.children[0].state["kill_count"], 1)
+    _eq("and starts the fallback", spawner.stdins, [None, "piped"])
+
 def _test_restart_mode_waits_for_a_successful_build(ctx):
     buildable = [True]
     candidate = _candidate([(False, None), (True, "bad negotiation")])
@@ -340,7 +364,7 @@ def _test_protocol_child_kept_across_failed_builds(ctx):
 
     # "Save a type error, then fix it": the edit lands in a failed build.
     detector.begin_build()
-    detector.record_build_failure(["app.js"], [], [])
+    detector.record_build_failure(["app.js"], [], [], exit_code = 1)
     _eq("failed build keeps child", supervisor.build_finished(watch_result.result(False)), None)
     _eq("fix sends the edit made while broken", succeed(), "updated")
     _eq("exact entries only", cycles, [{"_main/app.js": {"is_source": True}}])
@@ -729,6 +753,7 @@ _UNIT_TESTS = [
     _test_required_candidate_with_fallback_switches_strategy,
     _test_fallback_waits_for_a_successful_build,
     _test_fallback_after_a_successful_build_restarts_once,
+    _test_deferred_fallback_restart_stops_an_exited_childs_group,
     _test_restart_mode_waits_for_a_successful_build,
     _test_protocol_child_kept_across_failed_builds,
     _test_build_lifecycle_is_delegated,

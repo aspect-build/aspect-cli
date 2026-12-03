@@ -254,14 +254,28 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
             origins[key] = True
     return _paths_changed(output_paths, origins)
 
-# Files whose edits change analysis. An edit can change outputs Bazel writes
-# without a spawn (`ctx.actions.write`, `expand_template`, such as launchers
-# and generated configs), which execution logs do not list.
-_ANALYSIS_FILE_NAMES = ["BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelrc"]
+# Files whose edits change loading or analysis. Such an edit can change outputs
+# Bazel writes without a spawn (`ctx.actions.write`, `expand_template`, such as
+# launchers and generated configs), which execution logs do not list. Bazel rc
+# files are absent: a watch build ignores them and keeps the flags it started
+# with. Repository-rule inputs, such as lockfiles, are absent too: what they
+# change reaches the build through repositories, not through this target's
+# analysis-time writes.
+_ANALYSIS_FILE_NAMES = ["BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelignore"]
+_ANALYSIS_FILE_SUFFIXES = [".bzl", ".scl", ".MODULE.bazel"]
+
+# Bazel's exit code for a build that failed normally. Others (a crash, an
+# interrupted or killed server) can leave an execution log cut short.
+_BUILD_FAILED_EXIT_CODE = 1
 
 def _affects_analysis(path: str) -> bool:
     name = path_utils.normalize_separators(path).rpartition("/")[2]
-    return name in _ANALYSIS_FILE_NAMES or name.endswith(".bzl")
+    if name in _ANALYSIS_FILE_NAMES:
+        return True
+    for suffix in _ANALYSIS_FILE_SUFFIXES:
+        if name.endswith(suffix):
+            return True
+    return False
 
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
@@ -293,7 +307,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "runnable": None,
         "manifest": None,
         # Set when a build since the last successful one left its changes
-        # unknown: a failed build without an execution log, or a rescan.
+        # unknown (see `record_build_failure`).
         "restart_pending": False,
         # What the failed builds since the last successful one changed, keyed
         # by path, for the next successful build's delta.
@@ -327,17 +341,19 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         state["pending_removed"] = {}
         state["pending_outputs"] = {}
 
-    def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, rescan: bool = False):
+    def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, exit_code: int | None = None, rescan: bool = False):
         """Keep what a failed build changed for the next successful build's
         delta: its file events and the outputs of the actions it ran.
 
-        Those changes are unknown without its execution log, after a rescan,
-        or when an event touched a file that affects analysis (see
+        Those changes are unknown without its execution log, when Bazel did
+        not exit as a normal build failure (`exit_code` other than 1: a
+        crash or a killed server can cut the log short), after a rescan, or
+        when an event touched a file that affects analysis (see
         `_ANALYSIS_FILE_NAMES`): the failed build may have rewritten outputs
         its execution log does not list. A successful build's delta has the
         same blind spot for such outputs; only failed builds are covered
         here."""
-        if execution_outputs == None or rescan:
+        if execution_outputs == None or exit_code != _BUILD_FAILED_EXIT_CODE or rescan:
             state["restart_pending"] = True
         for path in source_paths + removed_paths:
             if _affects_analysis(path):

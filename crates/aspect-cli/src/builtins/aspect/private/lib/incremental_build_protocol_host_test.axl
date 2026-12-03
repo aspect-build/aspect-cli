@@ -124,12 +124,42 @@ def _test_initialize_pauses_before_first_cycle(_ctx):
         events.append(("cycle", changes))
         return None
 
-    err = incremental_build_protocol_host.initialize("runfiles", lambda: {"_main/app.js": {}}, None, run_cycle, lambda: events.append("pause"))
+    def initialize(baseline):
+        return incremental_build_protocol_host.initialize(
+            "runfiles",
+            baseline,
+            None,
+            run_cycle,
+            lambda: events.append("pause"),
+            lambda timeout_ms: events.append(("read timeout", timeout_ms)),
+            30000,
+        )
+
+    err = initialize(lambda: {"_main/app.js": {}})
     _eq("initialized", err, None)
-    _eq("pause precedes the first cycle", events, ["pause", ("cycle", {"_main/app.js": {}})])
+    _eq("pause, then the first cycle under a short read timeout", events, [
+        "pause",
+        ("read timeout", 30000),
+        ("cycle", {"_main/app.js": {}}),
+        ("read timeout", 5 * 60 * 1000),
+    ])
+
+    # A client that dropped the CYCLE fails the initial timeout, and the
+    # longer timeout still comes back for later cycles.
+    events.clear()
+    err = incremental_build_protocol_host.initialize(
+        "runfiles",
+        lambda: {"_main/app.js": {}},
+        None,
+        lambda _changes: error("timed out"),
+        lambda: None,
+        lambda timeout_ms: events.append(timeout_ms),
+        30000,
+    )
+    _eq("initial cycle failure reported", (err != None and "timed out" in str(err), events), (True, [30000, 5 * 60 * 1000]))
 
     events.clear()
-    err = incremental_build_protocol_host.initialize("runfiles", None, None, run_cycle, lambda: events.append("pause"))
+    err = initialize(None)
     _eq("missing baseline", _error_message(err), "no baseline for the negotiated scope")
     _eq("no pause or cycle without a baseline", events, [])
 

@@ -17,6 +17,14 @@ _NEGOTIATION_TIMEOUT_MS = 1000
 # it narrows that race rather than closing it.
 _INITIAL_CYCLE_DELAY_MS = 100
 _CYCLE_TIMEOUT_MS = 5 * 60 * 1000
+
+# How long the first cycle may take. It is the client's initial sync of the
+# whole sandbox (js_run_devserver copies first-party files and links the rest:
+# tens of entries in milliseconds, thousands in seconds), so 30 seconds is
+# ample, while a client that dropped the CYCLE (see `_INITIAL_CYCLE_DELAY_MS`)
+# fails within it instead of blocking the watch for `_CYCLE_TIMEOUT_MS`. A
+# longer required-connection timeout raises it.
+_INITIAL_CYCLE_TIMEOUT_MS = 30 * 1000
 _READ_SIZE = 64 * 1024
 
 # How `run --watch` updates a target, from `_mode`.
@@ -77,14 +85,18 @@ def _build_finished(scope: str, result: struct, run_cycle) -> struct:
         return watch_result.outcome(watch_result.RESTART, error = err)
     return watch_result.outcome(watch_result.KEEP, status = "updated")
 
-def _initialize(scope: str, runfiles_baseline, sources, run_cycle, pause) -> error | None:
+def _initialize(scope: str, runfiles_baseline, sources, run_cycle, pause, set_read_timeout, initial_timeout_ms: int) -> error | None:
     """Send the negotiated scope's baseline as the first cycle, after `pause`
-    (see `_INITIAL_CYCLE_DELAY_MS`)."""
+    (see `_INITIAL_CYCLE_DELAY_MS`), waiting at most `initial_timeout_ms`
+    for its response (see `_INITIAL_CYCLE_TIMEOUT_MS`)."""
     baseline = _baseline_for_scope(scope, runfiles_baseline, sources)
     if baseline == None:
         return protocol.Error("no baseline for the negotiated scope")
     pause()
-    return run_cycle(baseline)
+    set_read_timeout(initial_timeout_ms)
+    err = run_cycle(baseline)
+    set_read_timeout(_CYCLE_TIMEOUT_MS)
+    return err
 
 def _baseline_for_scope(scope: str, runfiles_baseline, sources):
     if scope == "sources":
@@ -276,7 +288,15 @@ def _try_new(ctx: TaskContext, runfiles_baseline = None, sources = None, connect
         return err if err != None else _await_cycle(state, cycle_id)
 
     def initialize() -> error | None:
-        return _initialize(state["scope"], runfiles_baseline, sources, run_cycle, lambda: sleep(_INITIAL_CYCLE_DELAY_MS))
+        return _initialize(
+            state["scope"],
+            runfiles_baseline,
+            sources,
+            run_cycle,
+            lambda: sleep(_INITIAL_CYCLE_DELAY_MS),
+            lambda timeout_ms: state["stream"].set_read_timeout(timeout_ms),
+            max(_INITIAL_CYCLE_TIMEOUT_MS, connection_timeout_ms or 0),
+        )
 
     candidate = struct(
         attach = lambda _child: None,
