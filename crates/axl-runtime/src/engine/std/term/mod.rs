@@ -18,7 +18,8 @@
 //! scrollback (the newest 8 MiB of each stream, or the task's `output.ansi`
 //! dumped), so what was printed while the screen was up is not lost.
 //!
-//! One screen at a time, process-wide. [`release_all`] restores a screen
+//! One screen at a time, process-wide: a take waits for a release still
+//! writing its screen's output to end. [`release_all`] restores a screen
 //! still held when the CLI's run returns and on its forced exit; a panic
 //! that ends the process releases it too (`install_panic_hook`), as does
 //! a crash (`restore_terminal_after_crash`), and a build with frame hooks
@@ -51,8 +52,8 @@ mod width;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, TryLockError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use allocative::Allocative;
@@ -90,7 +91,58 @@ pub use crash::restore_terminal_after_crash;
 pub(crate) use fd::pipe_readable;
 
 /// The screen held now, if any.
+///
+/// Lock order: [`capture::OUTPUT_ORDER`] before this. Under it, code also
+/// takes the output targets' turns ([`axl_types::terminal`]), the crash
+/// state's writers' lock, the router's, the output files' (the crash note,
+/// `copy_std`), a feed's and a capture's `written` lock, and joins the
+/// capture readers, which take only the last three. None of those is held
+/// while this is waited on.
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+/// [`HELD`] locked, recovering a poisoned lock: a panic under it leaves a
+/// screen a later step can use, or none. A release that unwinds between
+/// taking its screen out and restoring the modes leaves none held with the
+/// terminal still in the screen's modes; its crash state, not yet
+/// withdrawn, still restores them on a crash.
+fn lock_held() -> MutexGuard<'static, Option<Held>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many releases have given their screen's terminal back and are still
+/// writing what the screen captured, its dump and replays, with [`HELD`]
+/// let go: a take waits for none to be ([`claim`]).
+static RELEASING: AtomicUsize = AtomicUsize::new(0);
+
+/// Signalled when the last release in progress ends ([`RELEASING`]);
+/// waited on with [`HELD`].
+static RELEASES_ENDED: Condvar = Condvar::new();
+
+/// A release in progress ([`RELEASING`]), until dropped, however it ends.
+struct Releasing;
+
+impl Releasing {
+    /// Begun under [`HELD`], once the screen is out of it and its terminal
+    /// given back: a take sees the screen held or the release in progress.
+    fn begin() -> Releasing {
+        RELEASING.fetch_add(1, Ordering::SeqCst);
+        Releasing
+    }
+}
+
+impl Drop for Releasing {
+    /// The last one signals [`RELEASES_ENDED`] once it has had [`HELD`]: a
+    /// take that saw a release in progress is waiting by then, not about
+    /// to. Waited on briefly, as this may run unwinding, or in the panic
+    /// hook, with other locks held: a take that misses the signal looks
+    /// again within its own [`LOCK_RETRY`].
+    fn drop(&mut self) {
+        if RELEASING.fetch_sub(1, Ordering::SeqCst) == 1 {
+            drop(lock_until(&HELD, Instant::now() + LOCK_RETRY));
+            RELEASES_ENDED.notify_all();
+        }
+    }
+}
 
 /// How long a wait for a lock held elsewhere sleeps between tries.
 const LOCK_RETRY: Duration = Duration::from_millis(10);
@@ -172,7 +224,7 @@ const FALLBACK_SIZE: (i32, i32) = (80, 24);
 /// The controlling terminal's size, held or not; None without one, or,
 /// unheld, while this process is in the background.
 fn terminal_size() -> Option<(i32, i32)> {
-    if let Some(h) = HELD.lock().unwrap().as_ref() {
+    if let Some(h) = lock_held().as_ref() {
         return size_of(h.tty.as_raw_fd());
     }
     File::open("/dev/tty")
@@ -190,6 +242,40 @@ fn gone_is_fine(done: std::io::Result<()>) -> anyhow::Result<NoneType> {
     }
 }
 
+/// `HELD` locked for a take, with `tty`'s modes as they are then, which the
+/// screen restores on leaving. Fails while a screen is held, or when
+/// `in_foreground` says this process is not the terminal's foreground job
+/// (another job has the terminal). A release in progress is waited out
+/// ([`RELEASING`]): the modes read are the terminal's own, not a screen's,
+/// and the take captures fds 1 and 2 only once the last screen's dump and
+/// replays are written. The job is asked whether it is in the foreground
+/// right before the modes are read, after any wait: Ctrl+Z and `bg`, or
+/// `fg`, may come meanwhile.
+fn claim(
+    tty: &File,
+    in_foreground: impl FnOnce() -> bool,
+) -> anyhow::Result<(MutexGuard<'static, Option<Held>>, Termios)> {
+    let mut held = lock_held();
+    // The end is signalled under the lock where it can be, so a wake-up is
+    // rarely missed; the timeout looks again in case.
+    while RELEASING.load(Ordering::SeqCst) > 0 {
+        held = RELEASES_ENDED
+            .wait_timeout(held, LOCK_RETRY)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+    if held.is_some() {
+        anyhow::bail!("the terminal is already taken");
+    }
+    // From a background job, changing the terminal's modes would stop this
+    // process (SIGTTOU), and its modes are the foreground job's.
+    if !in_foreground() {
+        anyhow::bail!("the terminal belongs to another job: this one runs in the background");
+    }
+    let saved_termios = termios::tcgetattr(tty)?;
+    Ok((held, saved_termios))
+}
+
 /// Take the terminal; see the module docs. Its generation. Refused while
 /// this process runs in the background (another job has the terminal).
 fn take() -> anyhow::Result<u64> {
@@ -200,21 +286,12 @@ fn take() -> anyhow::Result<u64> {
     // stdout is the terminal; to a stdout that isn't, it goes out with the
     // next write through std, after the release.
     axl_types::terminal::settle();
-    let mut held = HELD.lock().unwrap();
-    if held.is_some() {
-        anyhow::bail!("the terminal is already taken");
-    }
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
         .map_err(|e| anyhow::anyhow!("no terminal to take: {e}"))?;
-    // From a background job, changing the terminal's modes would stop this
-    // process (SIGTTOU): the terminal is the foreground job's.
-    if !in_foreground(tty.as_raw_fd()) {
-        anyhow::bail!("the terminal belongs to another job: this one runs in the background");
-    }
-    let saved_termios = termios::tcgetattr(&tty)?;
+    let (mut held, saved_termios) = claim(&tty, || in_foreground(tty.as_raw_fd()))?;
     let mut cbreak = saved_termios.clone();
     // Keys as they are typed, unechoed; ISIG stays, so Ctrl+C interrupts.
     // No flow control: Ctrl+S would stop the screen's writes.
@@ -329,25 +406,28 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 /// process's stdout and stderr, and then what was captured from each,
 /// written to it. A no-op when none is held. Whether one was.
 ///
-/// Bounded unless the terminal itself stops taking output (the leave sequence
-/// and the mode restore wait on it), so the forced exit ends: the locks are
-/// waited on for `LOCK_WAIT`, and the crash state's writers' lock for another
-/// at most (about 1 s in all), and the replay, run without them, gives up on
-/// a destination that takes nothing for `STALL_LIMIT`. A frame still holding the lock after that (stuck
-/// in a write) gets the crash path's restore instead, with nothing replayed.
+/// Returns in bounded time unless it gets the screen's lock and the terminal
+/// itself then stops taking output (the leave sequence and the mode restore
+/// wait on it): the locks are waited on for `LOCK_WAIT`, and the crash
+/// state's writers' lock for another at most (about 1 s in all), and the
+/// replay, run without them, gives up on a destination that takes nothing
+/// for `STALL_LIMIT`. A frame, or another release giving the terminal back,
+/// still holding the screen's lock after that (stuck in a write to a
+/// terminal that takes nothing) gets the crash path's restore instead, with
+/// nothing replayed, which waits a moment at most for the terminal to be
+/// ready for each write ([`restore_terminal_after_crash`]). Only this call is
+/// bounded: that release still holds stdout's and stderr's turns, so a later
+/// write to them waits for it.
 pub fn release_all() -> bool {
     let deadline = Instant::now() + LOCK_WAIT;
     // No forwarder writes into the replay (see [`OUTPUT_ORDER`]), unless one
     // holds a lock past the deadline.
     let mut order = Order::lock_until(deadline);
-    let Some(mut held) = lock_until(&HELD, deadline) else {
+    let Some(held) = lock_until(&HELD, deadline) else {
         restore_terminal_after_crash();
         return true;
     };
-    // The replay runs with the lock let go.
-    let mine = held.take();
-    drop(held);
-    release_dumping(mine, &mut order)
+    release_dumping(held, &mut order)
 }
 
 /// Give a held screen back for a while, for something that needs
@@ -367,7 +447,7 @@ pub(crate) fn suspend() -> bool {
         // Bounded, as a release's: one replaying to a stalled stdout holds
         // these, and Ctrl+Z must not wait it out.
         let _order = Order::lock_until(Instant::now() + LOCK_WAIT);
-        let mut held = HELD.lock().unwrap();
+        let mut held = lock_held();
         let Some(h) = held.as_mut() else {
             return false;
         };
@@ -488,9 +568,7 @@ fn stop_with_the_screen() {
 /// Whether a screen holds the terminal now, not given back: a child spawned
 /// meanwhile has no terminal of its own.
 pub(crate) fn screen_holds_terminal() -> bool {
-    HELD.lock()
-        .ok()
-        .is_some_and(|h| h.as_ref().is_some_and(|h| !h.suspended))
+    lock_held().as_ref().is_some_and(|h| !h.suspended)
 }
 
 /// Take a screen [`suspend`] gave back again: its modes, the alternate
@@ -500,7 +578,7 @@ pub(crate) fn screen_holds_terminal() -> bool {
 /// leaving from here on. A no-op unless one
 /// is suspended.
 pub(crate) fn resume() {
-    let mut held = HELD.lock().unwrap();
+    let mut held = lock_held();
     let Some(h) = held.as_mut().filter(|h| h.suspended) else {
         return;
     };
@@ -567,10 +645,10 @@ pub(crate) fn resume() {
     h.suspended = false;
 }
 
-/// [`release_all`] for `held`: the task's output since the screen was
-/// taken written from `output.ansi` ([`dump_output`]) when there is one to
-/// write, else what was captured replayed. Whether one was held.
-fn release_dumping(held: Option<Held>, order: &mut Order) -> bool {
+/// [`release_all`] for the screen in `held`: the task's output since the
+/// screen was taken written from `output.ansi` ([`dump_output`]) when there
+/// is one to write, else what was captured replayed. Whether one was held.
+fn release_dumping(held: MutexGuard<'_, Option<Held>>, order: &mut Order) -> bool {
     let was = held.is_some();
     let dumping = was && dump_ready();
     let older = older_lines_note();
@@ -583,10 +661,10 @@ fn release_dumping(held: Option<Held>, order: &mut Order) -> bool {
     was
 }
 
-/// [`release_all`] for `held`, stderr's capture written to it only with
-/// `replay_stderr`. Without it, stdout's is written only where stdout is
-/// not the terminal (a screen that shows what it captured has shown that
-/// too), and what the captures still held, read as they stopped, is
+/// [`release_all`] for the screen in `slot`, stderr's capture written to it
+/// only with `replay_stderr`. Without it, stdout's is written only where
+/// stdout is not the terminal (a screen that shows what it captured has
+/// shown that too), and what the captures still held, read as they stopped, is
 /// returned as lines for the screen to write itself. Stderr's capture goes
 /// first, and its lock in `order` is let go before stdout's replay when the
 /// two are different files: a stdout nobody reads holds up stdout alone.
@@ -598,13 +676,19 @@ fn release_dumping(held: Option<Held>, order: &mut Order) -> bool {
 /// still held: no line written meanwhile shows both live and in the dump,
 /// nor before it. A target given up on there (a writer stalled on it) is
 /// not held; the dump takes stderr's turn itself if it is that one.
+///
+/// The terminal is given back whole (the main screen, its modes, fds 1 and
+/// 2, the crash state withdrawn) with `slot` still locked, so no take reads
+/// a screen's modes as the terminal's, nor does anything else see the screen
+/// gone before that. The dump and the replays, which wait on a slow
+/// destination, run with it let go, and a take waits for them ([`claim`]).
 fn release(
-    held: Option<Held>,
+    mut slot: MutexGuard<'_, Option<Held>>,
     replay_stderr: bool,
     dump: Option<(usize, &str)>,
     order: &mut Order,
 ) -> Vec<String> {
-    let Some(mut held) = held else {
+    let Some(mut held) = slot.take() else {
         return vec![];
     };
     // SAFETY: isatty on a descriptor the redirect owns.
@@ -623,6 +707,11 @@ fn release(
     let _ = termios::tcsetattr(&held.tty, SetArg::TCSAFLUSH, &held.saved_termios);
     forget_for_crash(held.generation);
     mark_captured(None);
+    let _releasing = Releasing::begin();
+    drop(slot);
+    // Let go before `_releasing` however this ends, unwinding too: its drop
+    // takes `HELD`, which comes before the targets.
+    let moving = moving;
     let all_held = moving.holds(2);
     if let Some((max_lines, older)) = dump
         && dump_output_turned(max_lines, older, all_held)
@@ -708,13 +797,32 @@ fn lines_linked_and_coloured(got: Drained) -> serde_json::Value {
     )
 }
 
+/// `Screen.release()` for the screen of `generation`: a no-op, returning
+/// none, unless it holds the terminal.
+fn release_screen(
+    generation: u64,
+    replay_stderr: bool,
+    dump_lines: i32,
+    older: &str,
+) -> Vec<String> {
+    // No forwarder writes while the screen goes and its capture is
+    // replayed: its lines would land inside the replay's.
+    let mut order = Order::lock();
+    let held = lock_held();
+    if held.as_ref().is_some_and(|h| h.generation == generation) {
+        let dump = (dump_lines > 0 && dump_ready()).then_some((dump_lines as usize, older));
+        return release(held, replay_stderr, dump, &mut order);
+    }
+    vec![]
+}
+
 /// Run `f` on the screen `this` took, when it still holds the terminal.
 fn with_held<T>(
     this: values::Value,
     f: impl FnOnce(&mut Held) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let generation = generation_of(this)?;
-    let mut held = HELD.lock().unwrap();
+    let mut held = lock_held();
     match held.as_mut() {
         Some(h) if h.generation == generation => f(h),
         _ => anyhow::bail!("the screen was released"),
@@ -836,13 +944,14 @@ fn term_methods(registry: &mut MethodsBuilder) {
     /// Whether a screen is held now, by any feature.
     #[starlark(attribute)]
     fn taken<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<bool> {
-        Ok(HELD.lock().unwrap().is_some())
+        Ok(lock_held().is_some())
     }
 
     /// Take the terminal for a screen of your own, drawn on the terminal's
     /// alternate screen, leaving the scrollback as it was; see `std.term`.
     /// Fails when there is no terminal, another screen holds it, or this
-    /// process runs in the background (another job has the terminal).
+    /// process runs in the background (another job has the terminal). While
+    /// another screen is being released, waits until its output is written.
     fn take<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<Screen> {
         Ok(Screen {
             generation: take()?,
@@ -1013,18 +1122,12 @@ fn screen_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = 0)] dump_lines: i32,
         #[starlark(require = named, default = "")] older: &str,
     ) -> anyhow::Result<Vec<String>> {
-        let generation = generation_of(this)?;
-        // No forwarder writes while the screen goes and its capture is
-        // replayed: its lines would land inside the replay's.
-        let mut order = Order::lock();
-        let mut held = HELD.lock().unwrap();
-        if held.as_ref().is_some_and(|h| h.generation == generation) {
-            let mine = held.take();
-            drop(held);
-            let dump = (dump_lines > 0 && dump_ready()).then_some((dump_lines as usize, older));
-            return Ok(release(mine, replay_stderr, dump, &mut order));
-        }
-        Ok(vec![])
+        Ok(release_screen(
+            generation_of(this)?,
+            replay_stderr,
+            dump_lines,
+            older,
+        ))
     }
 
     /// Interrupt as Ctrl+C does: SIGINT to this process's group, this
@@ -1127,9 +1230,7 @@ fn screen_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn held<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
         let generation = generation_of(this)?;
-        Ok(HELD
-            .lock()
-            .unwrap()
+        Ok(lock_held()
             .as_ref()
             .is_some_and(|h| h.generation == generation))
     }
@@ -1137,6 +1238,8 @@ fn screen_methods(registry: &mut MethodsBuilder) {
 
 #[cfg(test)]
 mod tests {
+    use std::thread::JoinHandle;
+
     use super::fd::tests::private_pty;
     use super::*;
 
@@ -1203,6 +1306,346 @@ mod tests {
         assert_eq!(
             crate::axl_eval!("std.term.fit('ab', width = -1)").unwrap(),
             "\"\""
+        );
+    }
+
+    /// The tests that put a screen in [`HELD`], or set what its release
+    /// resets ([`WHEEL`]), one at a time.
+    pub(super) static SCREEN_TESTS: Mutex<()> = Mutex::new(());
+
+    /// A test's screen, put in [`HELD`] as a take would, and the threads
+    /// reading what its release writes, cleaned up however the test ends.
+    /// The cleanup reads every destination the release could still be stuck
+    /// writing to and the test has not read, waits (5 s at most) for the
+    /// release to end, releases the screen itself if no release took it,
+    /// and stops and joins the readers. Each read end has one reader at
+    /// most: two on one end could each see it readable, one take the bytes
+    /// and the other block for good.
+    struct ScreenTest {
+        generation: u64,
+        /// The destinations' read ends (a pty's master, a pipe's) not read
+        /// yet, by their place in `hold`'s `stuck_on`.
+        stuck_on: Vec<Option<OwnedFd>>,
+        readers: Vec<(Arc<std::sync::atomic::AtomicBool>, JoinHandle<()>)>,
+        _one: MutexGuard<'static, ()>,
+    }
+
+    impl ScreenTest {
+        /// A screen of `generation` on `tty`: its modes set, `before` kept
+        /// to restore, and stdout's capture `stdout`, if any (stderr is not
+        /// captured). A release may get stuck writing to the read ends in
+        /// `stuck_on` until the test reads them ([`Self::read`]).
+        fn hold(
+            generation: u64,
+            tty: &File,
+            before: &Termios,
+            stdout: Option<Redirect>,
+            stuck_on: Vec<OwnedFd>,
+        ) -> ScreenTest {
+            let one = SCREEN_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+            let test = ScreenTest {
+                generation,
+                stuck_on: stuck_on.into_iter().map(Some).collect(),
+                readers: vec![],
+                _one: one,
+            };
+            let mut cbreak = before.clone();
+            cbreak
+                .local_flags
+                .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::IEXTEN);
+            termios::tcsetattr(tty, SetArg::TCSANOW, &cbreak).unwrap();
+            let mut held = lock_held();
+            assert!(held.is_none(), "a screen is held already");
+            *held = Some(Held {
+                generation,
+                tty: tty.try_clone().unwrap(),
+                saved_termios: before.clone(),
+                cbreak,
+                stdout,
+                stderr: None,
+                last_frame: vec![],
+                frame_size: None,
+                mouse_on: false,
+                suspended: false,
+                suspends: 0,
+                capture: Arc::new(Feed::default()),
+                earlier: vec![],
+                keys: Keys::default(),
+            });
+            test
+        }
+
+        /// Read `hold`'s `stuck_on[which]` from now until the cleanup; a
+        /// no-op once it is read.
+        fn read(&mut self, which: usize) {
+            let Some(from) = self.stuck_on[which].take() else {
+                return;
+            };
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reading = {
+                let stop = stop.clone();
+                let mut from = File::from(from);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while !stop.load(Ordering::SeqCst) {
+                        if pipe_readable(from.as_raw_fd(), Duration::from_millis(10))
+                            && !matches!(std::io::Read::read(&mut from, &mut buf), Ok(n) if n > 0)
+                        {
+                            break;
+                        }
+                    }
+                })
+            };
+            self.readers.push((stop, reading));
+        }
+    }
+
+    impl Drop for ScreenTest {
+        fn drop(&mut self) {
+            for which in 0..self.stuck_on.len() {
+                self.read(which);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while let Some(held) = lock_until(&HELD, deadline) {
+                if held
+                    .as_ref()
+                    .is_some_and(|h| h.generation == self.generation)
+                {
+                    let _ = release(held, true, None, &mut Order::none());
+                    break;
+                }
+                if RELEASING.load(Ordering::SeqCst) == 0 || Instant::now() >= deadline {
+                    break;
+                }
+                drop(held);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for (stop, _) in &self.readers {
+                stop.store(true, Ordering::SeqCst);
+            }
+            for (_, reading) in self.readers.drain(..) {
+                let _ = reading.join();
+            }
+        }
+    }
+
+    /// `file` (a pipe's write end, a pty's slave) written to until it takes
+    /// no more: a write that blocks on it waits for its reader.
+    fn fill(file: &File) {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let flags = OFlag::from_bits_truncate(fcntl(file, FcntlArg::F_GETFL).unwrap());
+        fcntl(file, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK)).unwrap();
+        let mut filler = file;
+        while filler.write(&[b'x'; 256]).is_ok() {}
+        fcntl(file, FcntlArg::F_SETFL(flags)).unwrap();
+    }
+
+    /// Until a release on another thread has begun: [`HELD`] holds no
+    /// screen, or has been locked throughout the last 20 ms, which is the
+    /// release stuck giving the terminal back: what else locks it (a spawn
+    /// asking whether a screen holds the terminal, a forwarder) lets go at
+    /// once.
+    fn wait_for_the_release() {
+        const STUCK: Duration = Duration::from_millis(20);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut locked_since = None;
+        loop {
+            match HELD.try_lock() {
+                Ok(h) if h.is_none() => return,
+                Err(TryLockError::Poisoned(p)) if p.get_ref().is_none() => return,
+                Err(TryLockError::WouldBlock) => {
+                    if locked_since.get_or_insert_with(Instant::now).elapsed() >= STUCK {
+                        return;
+                    }
+                }
+                _ => locked_since = None,
+            }
+            assert!(Instant::now() < deadline, "the release never began");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A thread claiming `tty` as a take does ([`claim`]), sending on the
+    /// returned channel once it has, and returning the modes it saved.
+    fn claiming(tty: &File) -> (std::sync::mpsc::Receiver<()>, JoinHandle<Termios>) {
+        let (claimed, was_claimed) = std::sync::mpsc::channel();
+        let tty = tty.try_clone().unwrap();
+        let taking = std::thread::spawn(move || {
+            let (held, saved) = claim(&tty, || true).unwrap();
+            drop(held);
+            let _ = claimed.send(());
+            saved
+        });
+        (was_claimed, taking)
+    }
+
+    /// A take on another thread while a release gives the terminal back
+    /// saves the terminal's own modes, not the screen's, and so leaves them
+    /// on its own release. The release is stopped as it begins writing to
+    /// the terminal, which takes no output (a pty nobody reads), and the pty
+    /// is read once the take has claimed the terminal, or waited for it.
+    #[test]
+    fn a_take_during_a_release_saves_the_terminals_own_modes() {
+        let pty = private_pty();
+        let tty = File::from(pty.slave);
+        let before = termios::tcgetattr(&tty).unwrap();
+        assert!(before.local_flags.contains(LocalFlags::ECHO));
+        fill(&tty);
+        // Apart from every take's and the crash tests' generations.
+        let generation = u64::MAX - 1;
+        let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+
+        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        wait_for_the_release();
+        let (was_claimed, taking) = claiming(&tty);
+        // A take that does not wait for the release claims the terminal in
+        // this time, with the release stuck before its mode restore.
+        let _ = was_claimed.recv_timeout(Duration::from_millis(500));
+        test.read(0);
+        let released = releasing.join();
+        let saved = taking.join();
+
+        assert!(released.is_ok(), "the release panicked");
+        let saved = saved.expect("the take panicked");
+        assert_eq!(
+            saved.local_flags, before.local_flags,
+            "the take saved the screen's modes as the terminal's"
+        );
+        assert_eq!(
+            termios::tcgetattr(&tty).unwrap().local_flags,
+            before.local_flags
+        );
+    }
+
+    /// Nothing sees the screen gone (a panic's release, a child spawned
+    /// with the terminal) before its release has given the terminal back:
+    /// [`HELD`], taken during a release stuck before its mode restore, is
+    /// had only once the modes are back.
+    #[test]
+    fn the_screen_is_seen_gone_only_with_the_terminal_given_back() {
+        let pty = private_pty();
+        let tty = File::from(pty.slave);
+        let before = termios::tcgetattr(&tty).unwrap();
+        fill(&tty);
+        let generation = u64::MAX - 3;
+        let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+
+        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        wait_for_the_release();
+        let observing = {
+            let tty = tty.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let held = lock_held();
+                (
+                    held.is_none(),
+                    termios::tcgetattr(&tty).unwrap().local_flags,
+                )
+            })
+        };
+        // An observer not held off sees the screen gone in this time.
+        std::thread::sleep(Duration::from_millis(300));
+        test.read(0);
+        let released = releasing.join();
+        let observed = observing.join();
+
+        assert!(released.is_ok(), "the release panicked");
+        let (gone, modes) = observed.expect("the observer panicked");
+        assert!(gone, "the screen is still held after its release");
+        assert_eq!(
+            modes, before.local_flags,
+            "the screen was seen gone before its modes were restored"
+        );
+    }
+
+    /// A take waits for a release to write what its screen captured: the
+    /// release's replay to a stdout nobody reads holds the take off until
+    /// the test reads it, so no new screen captures stdout under the replay.
+    #[test]
+    fn a_take_waits_for_a_release_to_replay() {
+        let pty = private_pty();
+        let tty = File::from(pty.slave);
+        let before = termios::tcgetattr(&tty).unwrap();
+        let (read, write) = super::fd::tests::private_pipe();
+        let write = File::from(write);
+        fill(&write);
+        let capture = Arc::new(Feed::default());
+        let stdout =
+            Redirect::new(write.as_raw_fd(), capture.clone(), Source::Stdout, false).unwrap();
+        (&write).write_all(b"captured\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while capture.drain().lines.is_empty() {
+            assert!(Instant::now() < deadline, "nothing was captured");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let generation = u64::MAX - 2;
+        let mut test = ScreenTest::hold(
+            generation,
+            &tty,
+            &before,
+            Some(stdout),
+            vec![pty.master, read],
+        );
+        test.read(0);
+
+        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        wait_for_the_release();
+        let (was_claimed, taking) = claiming(&tty);
+        assert!(
+            was_claimed
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "the take claimed the terminal during the release's replay"
+        );
+        test.read(1);
+        let released = releasing.join();
+        let saved = taking.join();
+
+        assert!(released.is_ok(), "the release panicked");
+        assert_eq!(
+            saved.expect("the take panicked").local_flags,
+            before.local_flags
+        );
+    }
+
+    /// `release_all` returns while a release is stuck giving back a
+    /// terminal that takes no output: it gives up on the screen's lock and
+    /// restores the terminal as the crash path does, writing only when the
+    /// terminal is ready.
+    #[test]
+    fn release_all_returns_while_a_release_is_stuck_on_the_terminal() {
+        let pty = private_pty();
+        let tty = File::from(pty.slave);
+        let before = termios::tcgetattr(&tty).unwrap();
+        fill(&tty);
+        let generation = u64::MAX - 4;
+        let mut test = ScreenTest::hold(generation, &tty, &before, None, vec![pty.master]);
+        let _crash = super::crash::tests::CRASH_TESTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // As the take publishes it.
+        super::crash::remember_for_crash(generation, tty.as_raw_fd(), &before, 1, 2);
+
+        let releasing = std::thread::spawn(move || release_screen(generation, true, 0, ""));
+        wait_for_the_release();
+        let (ended, has_ended) = std::sync::mpsc::channel();
+        let exiting = std::thread::spawn(move || {
+            let _ = ended.send(release_all());
+        });
+        let got = has_ended.recv_timeout(Duration::from_secs(3));
+        let modes = termios::tcgetattr(&tty).unwrap().local_flags;
+        test.read(0);
+        let released = releasing.join();
+        let exited = exiting.join();
+
+        let got = got.expect("release_all did not return within 3 s");
+        assert!(got, "release_all found no screen to give back");
+        assert!(released.is_ok() && exited.is_ok(), "a release panicked");
+        // The kernel may add PENDIN on the switch back to canonical input.
+        let set = LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::IEXTEN;
+        assert_eq!(
+            modes & set,
+            before.local_flags & set,
+            "the fallback restored no modes"
         );
     }
 

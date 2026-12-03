@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use bazel::console::feed::{Feed, Source};
 
 use super::fd::{STALL_LIMIT, dup, dup2, pipe_readable, write_patiently, write_when_writable};
-use super::{HELD, lock_until};
+use super::{lock_held, lock_until};
 
 /// Captured output kept for the replay; past it the oldest bytes go.
 pub(super) const MAX_CAPTURED_BYTES: usize = 8 << 20;
@@ -342,9 +342,7 @@ pub(crate) fn forwarding<T>(stderr: bool, f: impl FnOnce() -> T) -> T {
 /// only that. Its first `shown` bytes, a line's start written before the
 /// screen was taken, are on the main screen already: not kept to replay.
 pub(crate) fn feed_screen(stderr: bool, bytes: &[u8], shown: usize) -> bool {
-    let Ok(held) = HELD.lock() else {
-        return false;
-    };
+    let held = lock_held();
     let Some(h) = held.as_ref().filter(|h| !h.suspended) else {
         return false;
     };
