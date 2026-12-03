@@ -234,7 +234,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
         if not build_status.success or build_result.runnable == None:
             if build_status.success:
                 error(ctx.std, str(build_result.error))
-            detector.record_build_failure()
+            detector.record_build_failure(removed_paths)
             supervisor.build_finished(watch_result.result(False, sources = source_changes))
             ph.update(
                 "running",
@@ -257,6 +257,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
             outputs_changed = detected.outputs_changed,
             runfiles = detected.runfiles,
             runfiles_resync = detected.runfiles_resync,
+            resync_kept_modification_time = detected.resync_kept_modification_time,
             sources = source_changes,
         ))
         if result != None:

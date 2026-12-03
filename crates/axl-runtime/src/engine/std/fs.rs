@@ -101,6 +101,10 @@ starlark_simple_value!(FrozenDirEntry);
 /// Unicode normalization, a hard link). `mode` is its permission bits, such
 /// as `0o644` (None off Unix), what `set_permissions` takes. `uid` is its
 /// owner's user ID (None off Unix), to compare with `std.env.uid()`.
+/// `ctime` is its status-change time in nanoseconds since the Unix epoch
+/// (None off Unix): it moves whenever the file's data or metadata changes,
+/// and unlike `modified` no tool can set it, so a file rewritten with its
+/// modification time restored still reads as changed.
 pub struct Metadata<'v> {
     is_dir: values::Value<'v>,
     is_file: values::Value<'v>,
@@ -115,6 +119,7 @@ pub struct Metadata<'v> {
     ino: values::Value<'v>,
     mode: values::Value<'v>,
     uid: values::Value<'v>,
+    ctime: values::Value<'v>,
 }
 
 #[starlark_value(type = "fs.Metadata")]
@@ -134,6 +139,7 @@ impl<'v> values::StarlarkValue<'v> for Metadata<'v> {
             "ino" => Some(self.ino),
             "mode" => Some(self.mode),
             "uid" => Some(self.uid),
+            "ctime" => Some(self.ctime),
             _ => None,
         }
     }
@@ -152,6 +158,7 @@ impl<'v> values::StarlarkValue<'v> for Metadata<'v> {
             "ino".into(),
             "mode".into(),
             "uid".into(),
+            "ctime".into(),
         ]
     }
 }
@@ -178,6 +185,7 @@ pub struct FrozenMetadata {
     ino: values::FrozenValue,
     mode: values::FrozenValue,
     uid: values::FrozenValue,
+    ctime: values::FrozenValue,
 }
 
 #[starlark_value(type = "fs.Metadata")]
@@ -202,6 +210,7 @@ impl<'v> values::Freeze for Metadata<'v> {
             ino: freezer.freeze(self.ino)?,
             mode: freezer.freeze(self.mode)?,
             uid: freezer.freeze(self.uid)?,
+            ctime: freezer.freeze(self.ctime)?,
         })
     }
 }
@@ -1161,16 +1170,18 @@ fn marshal_metadata<'v>(m: &fs::Metadata, heap: Heap<'v>) -> Metadata<'v> {
     #[cfg(not(unix))]
     let mode = heap.alloc(NoneType);
     #[cfg(unix)]
-    let (dev, ino, uid) = {
+    let (dev, ino, uid, ctime) = {
         use std::os::unix::fs::MetadataExt;
         (
             heap.alloc(m.dev()),
             heap.alloc(m.ino()),
             heap.alloc(m.uid()),
+            heap.alloc(m.ctime() * 1_000_000_000 + m.ctime_nsec()),
         )
     };
     #[cfg(not(unix))]
-    let (dev, ino, uid) = (
+    let (dev, ino, uid, ctime) = (
+        heap.alloc(NoneType),
         heap.alloc(NoneType),
         heap.alloc(NoneType),
         heap.alloc(NoneType),
@@ -1189,6 +1200,7 @@ fn marshal_metadata<'v>(m: &fs::Metadata, heap: Heap<'v>) -> Metadata<'v> {
         ino,
         mode,
         uid,
+        ctime,
     }
 }
 
@@ -1385,6 +1397,48 @@ def _impl(ctx):
 
 Test = task(implementation = _impl)
 "#,
+        ))
+        .run_task(0)
+        .expect("run_task");
+        assert_eq!(exit, Some(0));
+    }
+
+    /// `ctime` moves when a file's data changes, even when its modification
+    /// time is put back.
+    #[cfg(unix)]
+    #[test]
+    fn metadata_ctime_sees_a_rewrite_behind_a_restored_mtime() {
+        use std::os::unix::fs::MetadataExt;
+        let ctime_ns = |m: &fs::Metadata| m.ctime() * 1_000_000_000 + m.ctime_nsec();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, "x").unwrap();
+        let original = fs::metadata(&path).unwrap();
+        // Status-change times are coarse on some filesystems.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let rewrite = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut &rewrite, b"y").unwrap();
+        rewrite.set_modified(original.modified().unwrap()).unwrap();
+        drop(rewrite);
+        let rewritten = fs::metadata(&path).unwrap();
+        assert_eq!(rewritten.modified().unwrap(), original.modified().unwrap());
+        assert_eq!(rewritten.len(), original.len());
+
+        let exit = crate::test::eval(&format!(
+            r#"
+def _impl(ctx):
+    m = ctx.std.fs.metadata({at})
+    if m.ctime != {rewritten}:
+        fail("ctime: got %r, want {rewritten}" % m.ctime)
+    if m.ctime == {original}:
+        fail("ctime missed the rewrite")
+    return 0
+
+Test = task(implementation = _impl)
+"#,
+            at = serde_json::to_string(path.to_str().unwrap()).unwrap(),
+            original = ctime_ns(&original),
+            rewritten = ctime_ns(&rewritten),
         ))
         .run_task(0)
         .expect("run_task");

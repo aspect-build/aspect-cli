@@ -130,6 +130,16 @@ def _test_build_finished_resyncs_unknown_runfile_deltas(_ctx):
         _eq(label + " keeps the process", (outcome.action, outcome.status), (watch_result.KEEP, "updated"))
         _eq(label + " cycle", cycles, [resync])
 
+    # A file under a directory entry that kept its modification time would be
+    # skipped by the client, so it gets a fresh copy instead.
+    cycles = []
+    outcome = incremental_build_protocol_host.build_finished(
+        "runfiles",
+        watch_result.result(True, runfiles = resync, runfiles_resync = True, resync_kept_modification_time = True, sources = {}),
+        lambda changes: cycles.append(changes),
+    )
+    _eq("kept modification time restarts", (outcome.action, cycles), (watch_result.RESTART, []))
+
 def _test_initialize_pauses_before_first_cycle(_ctx):
     events = []
 

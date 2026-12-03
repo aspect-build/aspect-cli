@@ -253,8 +253,12 @@ def _test_fallback_after_a_successful_build_restarts_once(ctx):
     now = [0.0]
     replacements = []
 
+    def ibazel_build_finished(result):
+        # Like the ibazel strategy: a launch change restarts.
+        return watch_result.outcome(watch_result.RESTART if result.restart_required else watch_result.KEEP, status = "updated")
+
     def fallback():
-        replacement = _candidate([(True, None)], socket = "/tmp/ibazel", stdin = "piped", name = "ibazel")
+        replacement = _candidate([(True, None)], socket = "/tmp/ibazel", stdin = "piped", name = "ibazel", on_build = ibazel_build_finished)
         replacements.append(replacement)
         return replacement
 
@@ -276,6 +280,7 @@ def _test_fallback_after_a_successful_build_restarts_once(ctx):
     supervisor.build_started()
     supervisor.build_finished(watch_result.result(True, restart_required = True, runfiles = {}, sources = {}))
     _eq("next build reaches the fallback", len(replacements[0].state["build_results"]), 1)
+    _eq("and its launch change restarts", spawner.stdins, [None, "piped", "piped"])
 
 def _test_restart_mode_waits_for_a_successful_build(ctx):
     buildable = [True]
@@ -337,6 +342,7 @@ def _test_protocol_resyncs_unknown_deltas_without_restart(ctx):
             restart_required = detected.restart_required,
             runfiles = detected.runfiles,
             runfiles_resync = detected.runfiles_resync,
+            resync_kept_modification_time = detected.resync_kept_modification_time,
             sources = {},
         ))
 
