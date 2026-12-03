@@ -3,7 +3,7 @@
 Each case runs against a scratch repo whose local config rewrites porcelain
 `git diff` output (`OUTPUT_REWRITING_DIFF_CONFIG`), from a subdirectory, and
 checks the output shapes callers rely on: a plain unified patch with `a/` /
-`b/` headers and no ANSI, and git-root-relative `--name-only` paths, which
+`b/` headers, three lines of context and no ANSI, and git-root-relative `--name-only` paths, which
 `git_diff_names` gives unquoted, and patch headers that `patch_header_path`
 reads as the same names. Pathspecs match literally whatever the
 environment's pathspec settings, and a git that predates
@@ -41,7 +41,7 @@ def _diff_ok(ctx, cwd, *args):
 def _test_patch(ctx):
     repo = _scratch_repo(ctx)
     out = _diff_ok(ctx, repo + "/sub", "HEAD")
-    for want in ["--- a/sub/f.txt\n", "+++ b/sub/f.txt\n", "\n+b\n", "--- a/top.txt\n", "+++ b/top.txt\n", "\n+y\n"]:
+    for want in ["--- a/sub/f.txt\n", "+++ b/sub/f.txt\n", "\n a\n+b\n", "--- a/top.txt\n", "+++ b/top.txt\n", "\n+y\n"]:
         if want not in out:
             fail("patch — missing %r in:\n%s" % (want, out))
     if "\x1b" in out:

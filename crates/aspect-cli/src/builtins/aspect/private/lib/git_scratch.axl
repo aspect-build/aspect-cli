@@ -31,6 +31,7 @@ OUTPUT_REWRITING_DIFF_CONFIG = [
     ("diff.srcPrefix", "x/"),
     ("diff.dstPrefix", "y/"),
     ("diff.relative", "true"),
+    ("diff.context", "0"),
     ("diff.interHunkContext", "5"),
     ("diff.scratch.textconv", "true"),
     ("diff.algorithm", "histogram"),

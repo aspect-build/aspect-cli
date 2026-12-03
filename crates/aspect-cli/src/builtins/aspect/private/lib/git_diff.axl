@@ -11,6 +11,8 @@ Porcelain `git diff` honors config that rewrites its output:
   - `diff.relative` limits the diff to the cwd and makes paths relative to it.
   - `core.quotePath`, on by default, writes each non-ASCII byte of a path as
     an octal escape.
+  - `diff.context` changes the context lines of a patch, and with none
+    `git apply` refuses it.
   - `diff.interHunkContext` joins hunks up to that many lines apart into
     one, whose header counts the unchanged lines between them, even under
     `--unified=0`.
@@ -76,6 +78,7 @@ _DIFF_FLAGS = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
+    "--unified=3",
     "--inter-hunk-context=0",
     "--diff-algorithm=myers",
     "--submodule=short",
@@ -89,8 +92,9 @@ _UNSET_ENV = ["GIT_DIFF_OPTS", "GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
 
 def run_git_diff(ctx, cwd, *args):
     """Run `git diff <args>` in `cwd` → the process output (`.status`,
-    `.stdout`, `.stderr`). A pathspec in `args` is literal and relative to
-    `cwd`."""
+    `.stdout`, `.stderr`). A patch has git's default three lines of
+    context unless `args` passes `--unified`. A pathspec in `args` is
+    literal and relative to `cwd`."""
     cmd = ctx.std.process.command("git").args(_CONFIG_OVERRIDES + ["diff"] + _DIFF_FLAGS + list(args))
     for name in _UNSET_ENV:
         cmd = cmd.env(name, None)
