@@ -5,8 +5,9 @@
 //! an archive's lockfile `type` stands in for a URL without an extension, and
 //! the error without one asks for it; a cache entry missing its executable is
 //! made again; runs racing on an empty cache all succeed and leave one
-//! entry per tool; and under a umask of 0, nothing in an entry is writable by
-//! another user.
+//! entry per tool; under a umask of 0, nothing in an entry is writable by
+//! another user; and a version table serves its default and an explicit
+//! version side by side in the cache, while a repository pin refuses one.
 
 mod common;
 
@@ -135,14 +136,23 @@ struct Workspace {
 
 impl Workspace {
     fn new(lock: &str) -> Self {
+        Self::with_task(lock, TASK)
+    }
+
+    /// [`Workspace::new`] with `task` as the `tooltest` task's file.
+    fn with_task(lock: &str, task: &str) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path().join("repo");
         std::fs::create_dir_all(root.join(".aspect")).unwrap();
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
         std::fs::write(root.join("MODULE.aspect"), "").unwrap();
-        std::fs::write(root.join(".aspect/tasks.axl"), TASK).unwrap();
+        std::fs::write(root.join(".aspect/tasks.axl"), task).unwrap();
         std::fs::write(root.join(".aspect/tools.lock.json"), lock).unwrap();
         Workspace { dir }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("repo")
     }
 
     fn cache(&self) -> PathBuf {
@@ -167,7 +177,7 @@ impl Workspace {
     /// home and no credentials.
     fn command(&self, command: &mut Command) -> Output {
         command
-            .current_dir(self.dir.path().join("repo"))
+            .current_dir(self.root())
             .env_clear()
             .envs(base_env())
             .env("ASPECT_CLI_CACHE", self.cache())
@@ -428,6 +438,75 @@ fn racing_runs_share_one_entry() {
         );
     }
     let mut want = vec![archive_sha, plain_sha];
+    want.sort();
+    assert_eq!(entries(&ws.cache().join("tools")), want);
+}
+
+const V1: &[u8] = b"#!/bin/sh\necho \"v1 $1\"\n";
+const V2: &[u8] = b"#!/bin/sh\necho \"v2 $1\"\n";
+
+/// Runs `mytool` from the version table in the workspace's `table.json` with
+/// no version, `v1.0.0` and `2.0.0`, then asks for `plain`, which the
+/// repository pins, at `1.0.0`, and prints that error.
+const VERSIONS_TASK: &str = r#"
+load("@aspect//tools.axl", "testonly_open", "tools")
+
+def _impl(ctx):
+    table = json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/table.json"))
+    t = testonly_open(ctx, table, None)
+    for version in [None, "v1.0.0", "2.0.0"]:
+        out = ctx.std.process.command(t.path("mytool", version = version)).args(["hi"]).stdout("piped").spawn().wait_with_output()
+        if out.status.code != 0:
+            return out.status.code
+        ctx.std.io.stdout.write(out.stdout)
+    err, _ = catch(t.path, "plain", version = "1.0.0", types = [tools.Error])
+    ctx.std.io.stdout.write((err.message if err else "no error") + "\n")
+    return 0
+
+tooltest = task(implementation = _impl, summary = "Run the tools of a version table.")
+"#;
+
+/// A version table's default and an explicit version (`v` prefix or not) are
+/// each downloaded once and cached side by side by sha256, and an explicit
+/// version of a tool the repository pins fails naming the tool, the version
+/// and the lockfile.
+#[test]
+fn a_version_table_serves_each_version() {
+    let (v1_sha, v2_sha, plain_sha) = (sha256(V1), sha256(V2), sha256(PLAIN));
+    let (base, seen) = serve(vec![
+        ("/mytool-1", V1.to_vec()),
+        ("/mytool-2", V2.to_vec()),
+        ("/plain", PLAIN.to_vec()),
+    ]);
+    let (os, cpu) = host();
+    let pin = |url: &str, sha: &str| serde_json::json!([{"kind": "file", "url": format!("{base}{url}"), "sha256": sha, "os": os, "cpu": cpu}]);
+    let lock = serde_json::json!({"plain": {"binaries": pin("/plain", &plain_sha)}});
+    let ws = Workspace::with_task(&lock.to_string(), VERSIONS_TASK);
+    let table = serde_json::json!({
+        "mytool": {"default": "2.0.0", "versions": {
+            "1.0.0": pin("/mytool-1", &v1_sha),
+            "2.0.0": pin("/mytool-2", &v2_sha),
+        }},
+    });
+    std::fs::write(ws.root().join("table.json"), table.to_string()).unwrap();
+
+    let out = ws.run();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    let (runs, error) = stdout.split_at(stdout.find("tool ").unwrap_or(0));
+    assert_eq!(runs, "v2 hi\nv1 hi\nv2 hi\n", "{stderr}");
+    assert!(
+        error.starts_with("tool \"plain\" is pinned in ")
+            && error.contains(".aspect/tools.lock.json, which cannot serve version \"1.0.0\""),
+        "{error}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["/mytool-2", "/mytool-1"],
+        "one request per version"
+    );
+    let mut want = vec![v1_sha, v2_sha];
     want.sort();
     assert_eq!(entries(&ws.cache().join("tools")), want);
 }

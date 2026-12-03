@@ -1,6 +1,8 @@
-"""Unit tests for tools.axl: lockfile parsing and merging, host selection, the
-cache layout, the built-in pins, a cached tool resolving without a download,
-and the errors of a lockfile or cache that cannot be used.
+"""Unit tests for tools.axl: lockfile and version table parsing, merging,
+version selection (the default, an explicit version with or without its `v`,
+an unknown one, and a repository pin against an explicit version), host
+selection, the cache layout, the built-in table, a cached tool resolving
+without a download, and the errors of a lockfile or cache that cannot be used.
 
 Run with:
   aspect dev test-tools
@@ -9,11 +11,12 @@ Downloading and unpacking against a server is covered by
 crates/aspect-cli/tests/tools.rs.
 """
 
-load("@aspect//tools.axl", "testonly_binary_kind", "testonly_download_name", "testonly_entry_dir", "testonly_executable", "testonly_host", "testonly_merge", "testonly_parse", "testonly_parse_text", "testonly_select", "tools")
+load("@aspect//tools.axl", "testonly_binary_kind", "testonly_download_name", "testonly_entry_dir", "testonly_executable", "testonly_host", "testonly_merge", "testonly_open", "testonly_parse", "testonly_parse_table", "testonly_parse_text", "testonly_select", "testonly_version", "tools")
 load("./private/lib/tools_lock.axl", "TOOLS_LOCK")
 
 _SHA_A = "a" * 64
 _SHA_B = "b" * 64
+_SHA_C = "c" * 64
 
 def _eq(label, got, want):
     if got != want:
@@ -40,12 +43,14 @@ def _test_parse_reads_each_kind(ctx):
         "shfmt": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64")]},
     }, "x.json")
     _eq("tools, $schema skipped", sorted(lock.keys()), ["ruff", "shfmt"])
-    ruff = lock["ruff"][0]
+    _eq("source", lock["ruff"].source, "x.json")
+    _eq("a repo pin has no versions", (lock["ruff"].default, lock["ruff"].versions), (None, None))
+    ruff = lock["ruff"].binaries[0]
     _eq("archive kind", ruff.kind, testonly_binary_kind("archive"))
     _eq("archive file", ruff.file, "ruff-x/ruff")
     _eq("sha256 lower-cased", ruff.sha256, "a" * 64)
-    _eq("platforms", [(b.os, b.cpu) for b in lock["shfmt"]], [("linux", "x86_64"), ("macos", "arm64")])
-    _eq("a plain file has no file", lock["shfmt"][0].file, None)
+    _eq("platforms", [(b.os, b.cpu) for b in lock["shfmt"].binaries], [("linux", "x86_64"), ("macos", "arm64")])
+    _eq("a plain file has no file", lock["shfmt"].binaries[0].file, None)
     _eq("no type, the URL says", ruff.format, None)
 
 def _test_parse_reads_an_archive_type(ctx):
@@ -55,8 +60,8 @@ def _test_parse_reads_an_archive_type(ctx):
     plain = _bin()
     plain["type"] = "zip"
     lock = testonly_parse({"a": {"binaries": [typed]}, "f": {"binaries": [plain]}}, "x.json")
-    _eq("archive type", lock["a"][0].format, "tar.gz")
-    _eq("a plain file ignores it", lock["f"][0].format, None)
+    _eq("archive type", lock["a"].binaries[0].format, "tar.gz")
+    _eq("a plain file ignores it", lock["f"].binaries[0].format, None)
     typed["type"] = 3
     _refused("type not a string", {"a": {"binaries": [typed]}}, "not a string")
 
@@ -74,17 +79,54 @@ def _test_parse_refuses_a_malformed_lock(ctx):
     err, _ = catch(testonly_parse_text, "{not json", "x.json", types = [tools.Error])
     _eq("bad JSON", err.message if err else None, "x.json: not valid JSON")
 
+def _table(default = "2.0.0") -> dict:
+    """A version table pinning `mytool` 1.0.0 (`_SHA_A`) and 2.0.0
+    (`_SHA_B`) for every host, `default` its default, and `other` 1.0.0
+    (`_SHA_C`)."""
+
+    def every_host(sha256):
+        return [_bin(sha256 = sha256, os = os, cpu = cpu) for os in ["linux", "macos", "windows"] for cpu in ["x86_64", "arm64"]]
+
+    return {
+        "mytool": {"default": default, "versions": {"1.0.0": every_host(_SHA_A), "2.0.0": every_host(_SHA_B)}},
+        "other": {"default": "1.0.0", "versions": {"1.0.0": every_host(_SHA_C)}},
+    }
+
+def _test_parse_table_reads_every_version(ctx):
+    lock = testonly_parse_table(_table(), "built-in")
+    mytool = lock["mytool"]
+    _eq("default", mytool.default, "2.0.0")
+    _eq("versions, in table order", list(mytool.versions.keys()), ["1.0.0", "2.0.0"])
+    _eq("a table entry has no repo binaries", mytool.binaries, None)
+    _eq("binaries parsed", mytool.versions["1.0.0"][0].sha256, _SHA_A)
+
+def _test_parse_table_refuses_a_malformed_table(ctx):
+    def refused(label, table, want):
+        err, _ = catch(testonly_parse_table, table, "built-in", types = [tools.Error])
+        if err == None or want not in err.message or "built-in" not in err.message:
+            fail("%s: %r lacks %r or the source" % (label, err, want))
+
+    refused("not an object", [], "not a version table")
+    refused("no versions", {"t": {"default": "1"}}, "has no versions")
+    refused("empty versions", {"t": {"default": "1", "versions": {}}}, "has no versions")
+    refused("v-prefixed version", {"t": {"default": "v1", "versions": {"v1": [_bin()]}}}, "without its leading v")
+    refused("default not listed", {"t": {"default": "2", "versions": {"1": [_bin()]}}}, "default \"2\" is not one of its versions")
+    refused("bad binary", {"t": {"default": "1", "versions": {"1": [_bin(sha256 = "x")]}}}, "version 1: sha256")
+
+def _test_version_drops_a_leading_v(ctx):
+    _eq("v", testonly_version("v3.15.0"), "3.15.0")
+    _eq("bare", testonly_version("1.0.0"), "1.0.0")
+    _eq("one v only", testonly_version("vv1"), "v1")
+
 def _test_a_repo_pin_replaces_the_whole_tool(ctx):
-    """An override replaces every platform of a tool it pins, and leaves the
-    tools it does not pin alone."""
-    base = testonly_parse({
-        "ruff": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64")]},
-        "shfmt": {"binaries": [_bin()]},
-    }, "base")
-    over = testonly_parse({"ruff": {"binaries": [_bin(sha256 = _SHA_B)]}}, "over")
+    """An override replaces every version and platform of a tool it pins, and
+    leaves the tools it does not pin alone."""
+    base = testonly_parse_table(_table(), "base")
+    over = testonly_parse({"mytool": {"binaries": [_bin(sha256 = _SHA_C)]}}, "over")
     merged = testonly_merge(base, over)
-    _eq("ruff replaced", [b.sha256 for b in merged["ruff"]], [_SHA_B])
-    _eq("shfmt kept", merged["shfmt"], base["shfmt"])
+    _eq("mytool replaced", [b.sha256 for b in merged["mytool"].binaries], [_SHA_C])
+    _eq("mytool has no versions", merged["mytool"].versions, None)
+    _eq("other kept", merged["other"], base["other"])
 
 def _test_host_names_follow_multitool(ctx):
     _eq("mac arm", testonly_host("macos", "aarch64"), ("macos", "arm64"))
@@ -93,7 +135,7 @@ def _test_host_names_follow_multitool(ctx):
     _eq("unknown", testonly_host("freebsd", "riscv64"), (None, None))
 
 def _test_select_picks_the_host_binary(ctx):
-    binaries = testonly_parse({"t": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64", sha256 = _SHA_B)]}}, "x")["t"]
+    binaries = testonly_parse({"t": {"binaries": [_bin(), _bin(os = "macos", cpu = "arm64", sha256 = _SHA_B)]}}, "x")["t"].binaries
     _eq("match", testonly_select(binaries, "macos", "arm64").sha256, _SHA_B)
     _eq("no match", testonly_select(binaries, "linux", "arm64"), None)
     _eq("unknown host", testonly_select(binaries, None, None), None)
@@ -105,22 +147,53 @@ def _test_cache_layout(ctx):
     }, "x")
     entry = testonly_entry_dir("/c", _SHA_A)
     _eq("entry", entry, "/c/tools/" + _SHA_A)
-    _eq("archive", testonly_executable(entry, "ruff", lock["ruff"][0]), entry + "/ruff-x/ruff")
-    _eq("file is saved as the tool", testonly_executable(entry, "shfmt", lock["shfmt"][0]), entry + "/shfmt")
-    _eq("windows file", testonly_executable(entry, "shfmt", lock["shfmt"][1]), entry + "/shfmt.exe")
+    _eq("archive", testonly_executable(entry, "ruff", lock["ruff"].binaries[0]), entry + "/ruff-x/ruff")
+    _eq("file is saved as the tool", testonly_executable(entry, "shfmt", lock["shfmt"].binaries[0]), entry + "/shfmt")
+    _eq("windows file", testonly_executable(entry, "shfmt", lock["shfmt"].binaries[1]), entry + "/shfmt.exe")
     _eq("download name", testonly_download_name("https://e/r/ruff-x.tar.gz?token=1#f"), "ruff-x.tar.gz")
     _eq("download name, bare", testonly_download_name("https://e/"), "e")
 
 def _test_built_in_pins_cover_every_host(ctx):
-    """Every built-in tool parses and has a binary for each Linux and macOS
-    host the CLI ships for."""
-    lock = testonly_parse(TOOLS_LOCK, "built-in")
+    """Every version of every built-in tool parses and has a binary for each
+    Linux and macOS host the CLI ships for, and for Windows x86_64."""
+    lock = testonly_parse_table(TOOLS_LOCK, "built-in")
     _eq("tools", sorted(lock.keys()), ["buildifier", "gofumpt", "ruff", "shellcheck", "shfmt", "ty"])
-    for name, binaries in lock.items():
-        for os in ["linux", "macos"]:
-            for cpu in ["x86_64", "arm64"]:
+    for name, tool in lock.items():
+        for version, binaries in tool.versions.items():
+            for os, cpu in [("linux", "x86_64"), ("linux", "arm64"), ("macos", "x86_64"), ("macos", "arm64"), ("windows", "x86_64")]:
                 if testonly_select(binaries, os, cpu) == None:
-                    fail("%s has no %s/%s binary" % (name, os, cpu))
+                    fail("%s %s has no %s/%s binary" % (name, version, os, cpu))
+
+def _test_a_version_picks_its_binaries(ctx):
+    """With no version a tool is its default; an explicit one, with or
+    without its `v`, is that version; an unknown one names the tool and every
+    version the table has."""
+    t = testonly_open(ctx, _table(), _scratch_dir(ctx) + "/missing.json")
+    _eq("default", t.digest("mytool"), _SHA_B)
+    _eq("explicit", t.digest("mytool", version = "1.0.0"), _SHA_A)
+    _eq("v prefix", t.digest("mytool", version = "v1.0.0"), _SHA_A)
+    _eq("default named", t.digest("mytool", version = "2.0.0"), _SHA_B)
+    t = testonly_open(ctx, _table(default = "1.0.0"), _scratch_dir(ctx) + "/missing.json")
+    _eq("another default", t.digest("mytool"), _SHA_A)
+    for get in [t.digest, t.path]:
+        err, _ = catch(get, "mytool", version = "3.0", types = [tools.Error])
+        if err == None or "\"mytool\" has no version \"3.0\"" not in err.message or "known versions: 1.0.0, 2.0.0" not in err.message:
+            fail("unknown version: %r" % err)
+
+def _test_a_repo_pin_refuses_an_explicit_version(ctx):
+    """A tool the repository pins serves its pin when no version is asked
+    for, and fails naming the tool, the version and the lockfile when one
+    is, even one the built-in table lists; the tools it does not pin keep
+    their versions."""
+    os, cpu = testonly_host(ctx.std.env.os(), ctx.std.env.arch())
+    path = _scratch_lock(ctx, {"mytool": {"binaries": [_bin(sha256 = _SHA_C, os = os or "none", cpu = cpu or "none")]}})
+    t = testonly_open(ctx, _table(), path)
+    _eq("repo pin", t.digest("mytool"), _SHA_C)
+    _eq("other, explicit", t.digest("other", version = "v1.0.0"), _SHA_C)
+    for get in [t.digest, t.path]:
+        err, _ = catch(get, "mytool", version = "1.0.0", types = [tools.Error])
+        if err == None or "\"mytool\" is pinned in " + path not in err.message or "cannot serve version \"1.0.0\"" not in err.message:
+            fail("explicit version of a repo pin: %r" % err)
 
 def _scratch_dir(ctx: TaskContext) -> str:
     """A temp folder removed when the task ends."""
@@ -138,9 +211,9 @@ def _host_bin(ctx: TaskContext, sha256: str) -> dict:
     return _bin(sha256 = sha256, os = os or "none", cpu = cpu or "none")
 
 def _test_new_reads_the_repo_lockfile(ctx):
-    """A repo pin wins over the built-in one, `digest` needs no download, and
-    an unknown tool or a host without a binary names the tool, the host and
-    the lockfiles read."""
+    """A repo pin wins over the built-in one, `digest` needs no download, an
+    unknown tool names the tool and the lockfiles read, and a host without a
+    binary names the tool, the host and the lockfile that pins it."""
     path = _scratch_lock(ctx, {
         "ruff": {"binaries": [_host_bin(ctx, _SHA_B)]},
         "elsewhere": {"binaries": [_bin(os = "plan9", cpu = "mips")]},
@@ -247,11 +320,16 @@ _UNIT_TESTS = [
     _test_parse_reads_each_kind,
     _test_parse_reads_an_archive_type,
     _test_parse_refuses_a_malformed_lock,
+    _test_parse_table_reads_every_version,
+    _test_parse_table_refuses_a_malformed_table,
+    _test_version_drops_a_leading_v,
     _test_a_repo_pin_replaces_the_whole_tool,
     _test_host_names_follow_multitool,
     _test_select_picks_the_host_binary,
     _test_cache_layout,
     _test_built_in_pins_cover_every_host,
+    _test_a_version_picks_its_binaries,
+    _test_a_repo_pin_refuses_an_explicit_version,
     _test_new_reads_the_repo_lockfile,
     _test_new_without_a_repo_lockfile,
     _test_new_refuses_a_malformed_repo_lockfile,

@@ -1,17 +1,32 @@
 """Pinned tool binaries (linters, formatters), downloaded once and cached by digest.
 
-Pins are rules_multitool lockfile entries: per tool, a `binaries` list with one
-entry per platform, `{"kind": "file" | "archive", "url", "sha256", "os", "cpu"}`
+A pin is a rules_multitool lockfile entry: a `binaries` list with one entry
+per platform, `{"kind": "file" | "archive", "url", "sha256", "os", "cpu"}`
 plus, for an archive, `"file"`, the executable's path inside it, and optionally
 `"type"`, its format (`"tar.gz"`, `"zip"`, ...) when the URL's name does not
-end in one. The CLI ships pins (`private/lib/tools_lock.axl`); a repository's
-`.aspect/tools.lock.json`, in the same format, replaces them tool by tool.
+end in one.
+
+The CLI ships a version table (`private/lib/tools_lock.axl`, written by
+`tools/gen_tools_lock.py`): per tool, `{"default": version, "versions":
+{version: binaries}}`, where `default` is the newest version listed. A version
+is the release's tag without a leading `v` (`3.15.0` for shfmt's `v3.15.0`),
+and a `version` a caller passes is read the same way, so `"v3.15.0"` and
+`"3.15.0"` name one release. The table only grows: a version once listed
+keeps its binaries, so a task that asks for it gets the same bytes for good.
+
+A repository's `.aspect/tools.lock.json` is a plain multitool lockfile, one
+version per tool, so an existing one can be dropped in. A tool it pins replaces
+the built-in table's entry for that tool: `path(name)` and `digest(name)`
+serve the repository's pin, and asking for an explicit `version` of that tool
+is a `tools.Error` naming the tool, the version and the lockfile, since the
+lockfile does not say which version it pins.
 
 ```python
 load("@aspect//tools.axl", "tools")
 
 t = tools.new(ctx)
 ctx.std.process.command(t.path("shellcheck")).args(["--version"]).spawn().wait()
+ctx.std.process.command(t.path("ty", version = "0.0.115")).args(["--version"]).spawn().wait()
 ```
 
 `path(name)` resolves the host's binary on first use: it downloads it, checks
@@ -22,7 +37,8 @@ of a race uses the winner's. An entry that lacks its executable is damaged and
 is made again. A plain file is saved as the tool's name. Each
 run that uses an entry touches it, and `aspect gc` removes entries unused for
 its `--download-cache-max-idle-days`. `digest(name)` is the pinned sha256, for
-a cache key, and downloads nothing.
+a cache key, and downloads nothing. The cache is keyed by sha256 alone, so the
+versions of a tool sit side by side in it.
 """
 
 load("./private/lib/tools_lock.axl", "TOOLS_LOCK")
@@ -43,8 +59,22 @@ _Binary = record(
     format = field(str | None, default = None),
 )
 
-# A tool that cannot be resolved: not pinned, no binary for the host, a bad
-# lockfile, or a download that failed or did not match its sha256.
+# A tool's pins: the built-in table's versions, or the one set of binaries a
+# repository lockfile pins.
+_Tool = record(
+    # Where the tool is pinned, for an error.
+    source = field(str),
+    # The built-in table's default version; None for a repository pin.
+    default = field(str | None),
+    # version -> [_Binary], the built-in table's; None for a repository pin.
+    versions = field(dict | None),
+    # A repository pin's binaries; None for the built-in table.
+    binaries = field(list | None),
+)
+
+# A tool that cannot be resolved: not pinned, an unknown version, no binary for
+# the host, a bad lockfile, or a download that failed or did not match its
+# sha256.
 ToolError = error.type(traceback = False)
 
 # What the built-in pins are called in an error.
@@ -91,11 +121,17 @@ def _binary(b, where: str) -> _Binary:
         format = format,
     )
 
+def _binaries(binaries, where: str) -> list:
+    """`binaries`, a decoded `binaries` list, as `_Binary`s; a `ToolError`
+    naming `where` when it is malformed."""
+    if type(binaries) != "list":
+        fail(ToolError("%s has no binaries list" % where))
+    return [_binary(b, where) for b in binaries]
+
 def _parse(lock, source: str) -> dict:
-    """`{tool: [_Binary, ...]}` from `lock`, a multitool lockfile as decoded
-    JSON (or the same shape in AXL) read from `source`. Keys starting with `$`
-    (`$schema`) are not tools. A malformed one raises `ToolError` naming
-    `source`."""
+    """`{tool: _Tool}` from `lock`, a multitool lockfile as decoded JSON read
+    from `source`. Keys starting with `$` (`$schema`) are not tools. A
+    malformed one raises `ToolError` naming `source`."""
     if type(lock) != "dict":
         fail(ToolError("%s: not a lockfile object" % source))
     tools = {}
@@ -103,9 +139,33 @@ def _parse(lock, source: str) -> dict:
         if name.startswith("$"):
             continue
         where = "%s: tool %r" % (source, name)
-        if type(tool) != "dict" or type(tool.get("binaries")) != "list":
+        if type(tool) != "dict":
             fail(ToolError("%s has no binaries list" % where))
-        tools[name] = [_binary(b, where) for b in tool["binaries"]]
+        tools[name] = _Tool(source = source, default = None, versions = None, binaries = _binaries(tool.get("binaries"), where))
+    return tools
+
+def _parse_table(table, source: str) -> dict:
+    """`{tool: _Tool}` from `table`, a version table in `TOOLS_LOCK`'s shape:
+    per tool, `{"default": version, "versions": {version: binaries}}`. A
+    malformed one raises `ToolError` naming `source`: a version with a
+    leading `v`, which no caller's request can name, or a `default` the table
+    does not list."""
+    if type(table) != "dict":
+        fail(ToolError("%s: not a version table" % source))
+    tools = {}
+    for name, tool in table.items():
+        where = "%s: tool %r" % (source, name)
+        if type(tool) != "dict" or type(tool.get("versions")) != "dict" or not tool["versions"]:
+            fail(ToolError("%s has no versions" % where))
+        versions = {}
+        for version, binaries in tool["versions"].items():
+            if type(version) != "string" or not version or _version(version) != version:
+                fail(ToolError("%s: version %r is not a tag without its leading v" % (where, version)))
+            versions[version] = _binaries(binaries, "%s version %s" % (where, version))
+        default = tool.get("default")
+        if default not in versions:
+            fail(ToolError("%s: default %r is not one of its versions" % (where, default)))
+        tools[name] = _Tool(source = source, default = default, versions = versions, binaries = None)
     return tools
 
 def _parse_text(text: str, source: str) -> dict:
@@ -116,9 +176,32 @@ def _parse_text(text: str, source: str) -> dict:
     return _parse(lock, source)
 
 def _merge(base: dict, override: dict) -> dict:
-    """`base` with each tool `override` pins replaced, all its binaries at
-    once: a repository that pins a tool pins every platform it wants."""
+    """`base` with each tool `override` pins replaced, every version and
+    binary of it at once: a repository that pins a tool pins every platform it
+    wants."""
     return base | override
+
+def _version(version: str) -> str:
+    """`version` without a leading `v`, as the version table names it."""
+    return version[1:] if version.startswith("v") else version
+
+def _pinned(name: str, tool: _Tool, version: str | None) -> tuple:
+    """`(binaries, label)` for `version` of `tool`, pinned as `name`: its
+    default when None. `label` names what was picked for an error, `name 1.2`
+    or, for a repository pin, `name`.
+
+    A `ToolError` when the table has no such version, naming the versions it
+    has, or when `tool` is a repository pin and `version` is given, since the
+    lockfile does not say which version it pins."""
+    if tool.binaries != None:
+        if version != None:
+            fail(ToolError("tool %r is pinned in %s, which cannot serve version %r: ask for no version, or drop the tool from that lockfile for the built-in versions" % (name, tool.source, version)))
+        return tool.binaries, name
+    want = tool.default if version == None else _version(version)
+    binaries = tool.versions.get(want)
+    if binaries == None:
+        fail(ToolError("tool %r has no version %r in %s; known versions: %s" % (name, version, tool.source, ", ".join(tool.versions.keys()))))
+    return binaries, "%s %s" % (name, want)
 
 def _host(os_name: str, arch: str) -> tuple:
     """`(os, cpu)` in multitool's names for `std.env.os()` and `arch()`
@@ -243,16 +326,21 @@ def _install(ctx: TaskContext, cache_dir: str, name: str, binary: _Binary) -> st
     return exe
 
 def _new(ctx: TaskContext, lockfile: str | None = None):
-    """The tools pinned for this repository: `path(name)`, `digest(name)` and
-    `names()`.
+    """The tools pinned for this repository: `path(name, version = None)`,
+    `digest(name, version = None)` and `names()`.
 
     `lockfile` is the repository's lockfile, `<aspect root>/.aspect/tools.lock.json`
-    when None; a missing one pins nothing, and the built-in pins stand. It is
-    read now, so a malformed or unreadable one fails here.
+    when None; a missing one pins nothing, and the built-in table stands. It
+    is read now, so a malformed or unreadable one fails here.
     """
+    return _open(ctx, TOOLS_LOCK, lockfile)
+
+def _open(ctx: TaskContext, table: dict, lockfile: str | None):
+    """`_new` with `table`, a version table in `TOOLS_LOCK`'s shape, as the
+    built-in pins."""
     path = lockfile or _repo_lockfile(ctx)
     sources = [_BUILTIN]
-    lock = _parse(TOOLS_LOCK, _BUILTIN)
+    lock = _parse_table(table, _BUILTIN)
     err, text = catch(ctx.std.fs.read_to_string, path, types = [std.io.Error])
     if err and err.kind != "not_found":
         fail(ToolError("%s: %s" % (path, err.message), cause = err))
@@ -264,28 +352,36 @@ def _new(ctx: TaskContext, lockfile: str | None = None):
     cache_dir = ctx.std.env.aspect_cache_dir()
     resolved = {}
 
-    def binary(name: str) -> _Binary:
-        """`name`'s binary for this host; a `ToolError` naming the host and
-        the lockfiles read when there is none."""
-        binaries = lock.get(name)
-        if binaries == None:
+    def binary(name: str, version: str | None) -> _Binary:
+        """`name`'s binary for this host at `version` (`_pinned`); a
+        `ToolError` naming the host and the lockfiles read when there is
+        none."""
+        tool = lock.get(name)
+        if tool == None:
             fail(ToolError("no tool %r is pinned in %s; pinned tools: %s" % (name, " or ".join(sources), ", ".join(sorted(lock.keys())))))
+        binaries, label = _pinned(name, tool, version)
         b = _select(binaries, os, cpu)
         if b == None:
-            fail(ToolError("tool %r has no binary for this host (%s) in %s" % (name, host, " or ".join(sources))))
+            fail(ToolError("tool %r has no binary for this host (%s) in %s" % (label, host, tool.source)))
         return b
 
-    def tool_path(name: str) -> str:
+    def tool_path(name: str, version: str | None = None) -> str:
         """The path of `name`'s executable in the CLI's cache, downloaded,
-        checked and unpacked on first use."""
-        if name not in resolved:
-            resolved[name] = _install(ctx, cache_dir, name, binary(name))
-        return resolved[name]
+        checked and unpacked on first use: `version` of it (`v` prefix or
+        not), else the built-in table's default, else the repository's pin.
+        A `ToolError` for a version the table does not list, or any version
+        of a tool the repository pins."""
+        b = binary(name, version)
+        key = (name, b.sha256)
+        if key not in resolved:
+            resolved[key] = _install(ctx, cache_dir, name, b)
+        return resolved[key]
 
-    def digest(name: str) -> str:
-        """The sha256 of `name`'s pinned binary for this host: what the tool
-        is, for a cache key, without downloading it."""
-        return binary(name).sha256
+    def digest(name: str, version: str | None = None) -> str:
+        """The sha256 of `name`'s binary for this host, picked as `path`
+        picks it: what the tool is, for a cache key, without downloading
+        it."""
+        return binary(name, version).sha256
 
     def names() -> list[str]:
         """Every pinned tool, built-in and the repository's, by name."""
@@ -300,6 +396,9 @@ tools = namespace(
 
 testonly_binary_kind = _BinaryKind
 testonly_parse = _parse
+testonly_parse_table = _parse_table
+testonly_version = _version
+testonly_open = _open
 testonly_parse_text = _parse_text
 testonly_merge = _merge
 testonly_host = _host
