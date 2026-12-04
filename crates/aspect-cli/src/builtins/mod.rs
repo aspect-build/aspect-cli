@@ -11,10 +11,16 @@
 //! (see `bazel/rust/defs.bzl`) and must embed regardless of assertion
 //! flags — the source-tree path only exists on the build machine.
 //!
-//! The extraction directory is named by [`content_hash`] of the embedded
-//! tree, which is taken on every start. A debug build takes the same hash of
-//! the source tree, so either way [`Builtins::tree`] changes with any file of
-//! it; the task index ([`task_index_path`]) is named by it.
+//! The extraction directory is named by [`tree_hashes`] of the embedded
+//! tree, which is taken on every start. A debug build hashes the source tree
+//! the same way, so either way [`Builtins::tree`] changes with any AXL file
+//! of it.
+//!
+//! The task catalog (`task_catalog.json`, beside this file) records the tasks
+//! of the builtin task files, so a run can evaluate only those it needs. It
+//! is generated (`tools/gen_task_catalog.sh`), embedded, and checked by a
+//! test that evaluates every builtin task file; [`task_catalog`] hands it out
+//! only for the tree it was generated from.
 //!
 //! Extraction is crash-safe: writes go to a temp directory and are
 //! published with an atomic `rename`, gated by a `.complete` marker
@@ -22,7 +28,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+
+use axl_runtime::eval::TaskCatalog;
 
 #[cfg(any(not(debug_assertions), feature = "bazel"))]
 use include_dir::{Dir, DirEntry, include_dir};
@@ -34,7 +41,8 @@ static ASPECT_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/builtins/aspe
 pub struct Builtins {
     /// Each builtin module's name and root.
     pub roots: Vec<(String, PathBuf)>,
-    /// The [`content_hash`] of the tree they were taken from.
+    /// The hash of the AXL files of the tree they were taken from
+    /// ([`TreeHashes::axl`]).
     pub tree: String,
 }
 
@@ -44,14 +52,13 @@ pub fn expand_builtins(_root_dir: PathBuf, _broot: PathBuf) -> std::io::Result<B
     let root = manifest_dir.join("src/builtins/aspect");
     let mut files = vec![];
     read_tree(&root, Path::new(""), &mut files)?;
-    files.sort();
     let files: Vec<(PathBuf, &[u8])> = files.iter().map(|(p, c)| (p.clone(), &c[..])).collect();
     Ok(Builtins {
         roots: vec![(
             axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
             root,
         )],
-        tree: content_hash(&files),
+        tree: tree_hashes(&files).axl,
     })
 }
 
@@ -81,72 +88,50 @@ pub fn expand_builtins(_root_dir: PathBuf, broot: PathBuf) -> std::io::Result<Bu
             DirEntry::Dir(_) => None,
         })
         .collect();
-    let tree = content_hash(&files);
-    let aspect_dir = extract_aspect_builtins(&broot, &tree, &files)?;
+    let hashes = tree_hashes(&files);
+    let aspect_dir = extract_aspect_builtins(&broot, &hashes.all, &files)?;
     Ok(Builtins {
         roots: vec![(
             axl_runtime::module::AXL_BUILTIN_MODULE_NAME.to_string(),
             aspect_dir,
         )],
-        tree,
+        tree: hashes.axl,
     })
 }
 
-/// How long a task index nobody rewrote is kept: indexes of other CLI
-/// versions and builds pile up otherwise.
-const TASK_INDEX_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The task catalog generated from the builtin tree; see the module docs.
+const TASK_CATALOG: &[u8] = include_bytes!("task_catalog.json");
 
-/// Where the task index ([`axl_runtime::eval::TaskIndex`]) of the builtin
-/// tree `tree` is kept, under `broot`. The index records what this binary's
-/// runtime made of the tree, so its name changes with the tree, the CLI
-/// `version` and the running executable (its path, size and modification
-/// time), and nothing else: a repository's or a user's files are not in it.
-/// `None` when the executable cannot be inspected, which leaves every run
-/// without an index.
-pub fn task_index_path(broot: &Path, tree: &str, version: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let meta = std::fs::metadata(&exe).ok()?;
-    let exe = Executable {
-        path: &exe,
-        len: meta.len(),
-        modified: meta.modified().ok()?,
-    };
-    Some(
-        broot
-            .join("task-index")
-            .join(task_index_name(tree, version, &exe)),
-    )
+/// Where `tools/gen_task_catalog.sh` regenerates [`TASK_CATALOG`].
+#[cfg(test)]
+const TASK_CATALOG_PATH: &str = "src/builtins/task_catalog.json";
+
+/// The embedded task catalog, when it describes the builtin tree `tree`
+/// ([`Builtins::tree`]); `None` otherwise, as in a debug build whose AXL
+/// was edited since, and when `ASPECT_TASK_CATALOG=off` asks every builtin
+/// task file to be evaluated in phase 1.
+pub fn task_catalog(tree: &str) -> Option<TaskCatalog> {
+    if std::env::var_os("ASPECT_TASK_CATALOG").is_some_and(|v| v == "off") {
+        return None;
+    }
+    TaskCatalog::from_json(TASK_CATALOG)
+        .ok()
+        .filter(|catalog| catalog.tree() == tree)
 }
 
-/// What names the running executable to [`task_index_name`].
-struct Executable<'a> {
-    path: &'a Path,
-    len: u64,
-    modified: SystemTime,
-}
-
-/// The file name of the task index of `tree` as CLI `version` built as
-/// `exe` evaluates it; see [`task_index_path`].
-fn task_index_name(tree: &str, version: &str, exe: &Executable<'_>) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    (tree, version, exe.path, exe.len, exe.modified).hash(&mut hasher);
-    format!("{:016x}.idx", hasher.finish())
-}
-
-/// The builtin task files a repository's configs needed last time, by
-/// `use_task` label: for its next run to evaluate in phase 1, where their
-/// parse runs ahead on other threads, rather than defer
+/// The builtin task files a repository's configs evaluated last time that
+/// phase 1 had not, by `use_task` label: for its next run to evaluate in
+/// phase 1, where their parse runs ahead on other threads, rather than defer
 /// (`MultiPhaseEval::defer_tasks`). Kept at `path`, in the repository's part
-/// of the CLI cache, for the task index `index` names; a list kept for
-/// another index is no list. Only ever a hint: whichever way a file is
-/// evaluated, a run sees the same tasks.
-pub fn read_eager_task_files(path: &Path, index: &str) -> HashSet<String> {
+/// of the CLI cache, for the builtin tree `tree`; a list kept for another
+/// tree is no list. Only ever a hint: whichever way a file is evaluated, a
+/// run sees the same tasks.
+pub fn read_eager_task_files(path: &Path, tree: &str) -> HashSet<String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return HashSet::new();
     };
     let mut lines = text.lines();
-    if lines.next() != Some(index) {
+    if lines.next() != Some(tree) {
         return HashSet::new();
     }
     lines.map(str::to_owned).collect()
@@ -154,10 +139,10 @@ pub fn read_eager_task_files(path: &Path, index: &str) -> HashSet<String> {
 
 /// Keep `labels` at `path` for [`read_eager_task_files`], by a rename.
 /// Best-effort: without it a run only defers more.
-pub fn write_eager_task_files(path: &Path, index: &str, labels: &HashSet<String>) {
+pub fn write_eager_task_files(path: &Path, tree: &str, labels: &HashSet<String>) {
     let mut sorted: Vec<&str> = labels.iter().map(String::as_str).collect();
     sorted.sort();
-    let mut text = format!("{index}\n");
+    let mut text = format!("{tree}\n");
     for label in sorted {
         text.push_str(label);
         text.push('\n');
@@ -168,49 +153,52 @@ pub fn write_eager_task_files(path: &Path, index: &str, labels: &HashSet<String>
     }
 }
 
-/// Remove the task indexes beside `kept` older than [`TASK_INDEX_KEEP`].
-/// Best-effort: another CLI may be removing them too.
-pub fn prune_task_indexes(kept: &Path) {
-    let Some(dir) = kept.parent() else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > TASK_INDEX_KEEP);
-        if path != kept && old {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+/// The hashes [`tree_hashes`] takes of a builtin tree.
+struct TreeHashes {
+    /// Of its AXL files (`.axl` and `MODULE.aspect`, what evaluation reads
+    /// and every build embeds): what the task catalog is keyed by.
+    axl: String,
+    /// Of every file: what the extraction directory is named by.
+    #[cfg_attr(all(debug_assertions, not(feature = "bazel")), allow(dead_code))]
+    all: String,
 }
 
-/// A name for the tree `files` that changes whenever a path or its contents
-/// does.
+/// Names for the tree `files` that change whenever a path or its contents
+/// does: its AXL files' and all of its ([`TreeHashes`]), in one pass, the
+/// files taken in path order so how they were listed does not matter.
 ///
 /// std's SipHash rather than a cryptographic digest: this runs on every
 /// start over a ~5 MB tree, where SHA-256 cost ~10ms. Nothing adversarial
-/// picks the input, and a different rustc hashing the same tree differently
-/// costs one re-extraction. Each field is hashed with its length, so moving
-/// bytes between a path and the contents beside it changes the name.
-fn content_hash(files: &[(PathBuf, &[u8])]) -> String {
+/// picks the input. A different rustc hashing the same tree differently
+/// costs one re-extraction, and the task catalog's test fails until it is
+/// regenerated. Each field is hashed with its length, so moving bytes
+/// between a path and the contents beside it changes the name.
+fn tree_hashes(files: &[(PathBuf, &[u8])]) -> TreeHashes {
     use std::hash::{Hash, Hasher};
+    let axl = |path: &Path| {
+        path.extension()
+            .is_some_and(|ext| ext == "axl" || ext == "aspect")
+    };
+    let mut sorted: Vec<&(PathBuf, &[u8])> = files.iter().collect();
+    sorted.sort_by(|a, b| (!axl(&a.0), &a.0).cmp(&(!axl(&b.0), &b.0)));
     let mut hasher = std::hash::DefaultHasher::new();
-    for (path, contents) in files {
+    let mut axl_hash = None;
+    for (path, contents) in sorted {
+        if !axl(path) && axl_hash.is_none() {
+            axl_hash = Some(hasher.finish());
+        }
         path.as_os_str().as_encoded_bytes().hash(&mut hasher);
         contents.hash(&mut hasher);
     }
-    format!("{:016x}", hasher.finish())
+    let all = hasher.finish();
+    TreeHashes {
+        axl: format!("{:016x}", axl_hash.unwrap_or(all)),
+        all: format!("{all:016x}"),
+    }
 }
 
-/// Marker written into `{content_hash}/` after every file is flushed.
+/// Marker written into `{content_hash}/` after every file is flushed, the
+/// hash being [`TreeHashes::all`].
 /// Its presence is the sole signal that extraction is complete.
 #[cfg(any(not(debug_assertions), feature = "bazel", test))]
 const COMPLETE_MARKER: &str = ".complete";
@@ -338,81 +326,55 @@ mod tests {
     }
 
     #[test]
-    fn content_hash_is_stable_and_follows_the_tree() {
+    fn tree_hashes_are_stable_and_follow_the_tree() {
         let files = sample_files();
-        assert_eq!(content_hash(&files), content_hash(&sample_files()));
-        assert_eq!(content_hash(&files).len(), 16);
+        let hashes = tree_hashes(&files);
+        assert_eq!(hashes.axl, tree_hashes(&sample_files()).axl);
+        assert_eq!(hashes.all, tree_hashes(&sample_files()).all);
+        assert_eq!(hashes.axl.len(), 16);
+
+        let mut reordered = sample_files();
+        reordered.reverse();
+        assert_eq!(tree_hashes(&reordered).axl, hashes.axl, "listing order");
+        assert_eq!(tree_hashes(&reordered).all, hashes.all, "listing order");
 
         let mut edited = sample_files();
         edited[2].1 = b"format = task(summary = \"x\")\n";
-        assert_ne!(content_hash(&files), content_hash(&edited));
+        assert_ne!(tree_hashes(&edited).axl, hashes.axl);
+        assert_ne!(tree_hashes(&edited).all, hashes.all);
 
         let mut renamed = sample_files();
         renamed[2].0 = PathBuf::from("fmt.axl");
-        assert_ne!(content_hash(&files), content_hash(&renamed));
+        assert_ne!(tree_hashes(&renamed).axl, hashes.axl);
+
+        let mut documented = sample_files();
+        documented.push((PathBuf::from("DEVELOPMENT.md"), b"# notes\n"));
+        assert_eq!(tree_hashes(&documented).axl, hashes.axl, "not AXL");
+        assert_ne!(
+            tree_hashes(&documented).all,
+            hashes.all,
+            "extracted all the same"
+        );
     }
 
     #[test]
-    fn the_task_index_is_named_by_the_tree_the_version_and_the_executable() {
-        let path = PathBuf::from("/bin/aspect-cli");
-        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let exe = Executable {
-            path: &path,
-            len: 10,
-            modified,
-        };
-        let name = task_index_name("tree", "1.0", &exe);
-        assert_eq!(name, task_index_name("tree", "1.0", &exe), "stable");
-        assert!(name.ends_with(".idx"), "{name}");
-        let other_path = PathBuf::from("/other/aspect-cli");
-        for (what, other) in [
-            ("tree", task_index_name("tree2", "1.0", &exe)),
-            ("version", task_index_name("tree", "1.1", &exe)),
-            (
-                "path",
-                task_index_name(
-                    "tree",
-                    "1.0",
-                    &Executable {
-                        path: &other_path,
-                        ..exe
-                    },
-                ),
-            ),
-            (
-                "size",
-                task_index_name("tree", "1.0", &Executable { len: 11, ..exe }),
-            ),
-            (
-                "modification time",
-                task_index_name(
-                    "tree",
-                    "1.0",
-                    &Executable {
-                        modified: modified + Duration::from_secs(1),
-                        ..exe
-                    },
-                ),
-            ),
-        ] {
-            assert_ne!(name, other, "a new {what} names a new index");
-        }
+    fn tree_hashes_separate_a_path_from_its_contents() {
+        let a = [(PathBuf::from("ab.axl"), b"c" as &[u8])];
+        let b = [(PathBuf::from("a"), b"b.axlc" as &[u8])];
+        assert_ne!(tree_hashes(&a).all, tree_hashes(&b).all);
     }
 
     #[test]
-    fn eager_task_files_read_back_only_for_their_index() {
+    fn eager_task_files_read_back_only_for_their_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(".eager-task-files");
-        assert!(
-            read_eager_task_files(&path, "a.idx").is_empty(),
-            "none kept"
-        );
+        assert!(read_eager_task_files(&path, "tree").is_empty(), "none kept");
         let labels: HashSet<String> = ["lint.axl", "build.axl"].map(str::to_owned).into();
-        write_eager_task_files(&path, "a.idx", &labels);
-        assert_eq!(read_eager_task_files(&path, "a.idx"), labels);
+        write_eager_task_files(&path, "tree", &labels);
+        assert_eq!(read_eager_task_files(&path, "tree"), labels);
         assert!(
-            read_eager_task_files(&path, "b.idx").is_empty(),
-            "kept for another index"
+            read_eager_task_files(&path, "other").is_empty(),
+            "kept for another tree"
         );
         assert_eq!(
             fs::read_dir(tmp.path()).unwrap().count(),
@@ -421,35 +383,76 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_old_task_indexes_are_pruned() {
+    /// The catalog of the builtin tree, from evaluating every builtin task
+    /// file as a run that defers nothing does.
+    fn evaluated_catalog() -> TaskCatalog {
+        use axl_runtime::eval::{Loader, ModuleEnv, MultiPhaseEval};
+        use axl_runtime::module::{AXL_ROOT_MODULE_NAME, Mod, ModEvaluator};
         let tmp = tempfile::tempdir().unwrap();
-        let kept = tmp.path().join("kept.idx");
-        let fresh = tmp.path().join("fresh.idx");
-        let old = tmp.path().join("old.idx");
-        let old_kept = tmp.path().join("old-kept.idx");
-        for path in [&kept, &fresh, &old, &old_kept] {
-            fs::write(path, "").unwrap();
+        let builtins = expand_builtins(tmp.path().to_path_buf(), tmp.path().join("builtins"))
+            .expect("builtins");
+        let modules: Vec<Mod> = builtins
+            .roots
+            .iter()
+            .map(|(name, root)| {
+                ModEvaluator::new(root.clone())
+                    .evaluate(name.clone(), root.clone())
+                    .expect("builtin MODULE.aspect")
+            })
+            .collect();
+        let root = Mod::new(
+            tmp.path().to_path_buf(),
+            AXL_ROOT_MODULE_NAME.to_string(),
+            tmp.path().to_path_buf(),
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        ModuleEnv::with(|env| -> anyhow::Result<TaskCatalog> {
+            let loader = Loader::new(
+                "test".to_string(),
+                tmp.path().to_path_buf(),
+                tmp.path().to_path_buf(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            mpe.load_internal_tasks(false);
+            let failures = mpe.eval(&[], &root, &modules);
+            assert!(failures.is_empty(), "{failures:?}");
+            Ok(mpe.task_catalog(builtins.tree.clone()))
+        })
+        .unwrap()
+    }
+
+    /// The embedded catalog is the one evaluating the builtin tree makes,
+    /// tree hash included, so a run defers only against a catalog that
+    /// shows the CLI what the files define. `UPDATE_GOLDEN=1` (what
+    /// `tools/gen_task_catalog.sh` sets) writes it instead.
+    #[test]
+    fn the_task_catalog_is_what_the_builtin_tree_evaluates_to() {
+        let evaluated = evaluated_catalog();
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(TASK_CATALOG_PATH);
+            fs::write(&path, evaluated.to_json()).expect("write the task catalog");
+            return;
         }
-        let long_ago = SystemTime::now() - TASK_INDEX_KEEP - Duration::from_secs(60);
-        for path in [&old, &old_kept] {
-            fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(long_ago)
-                .unwrap();
-        }
-        prune_task_indexes(&old_kept);
-        assert!(kept.exists() && fresh.exists() && old_kept.exists());
-        assert!(!old.exists());
+        let embedded = TaskCatalog::from_json(TASK_CATALOG).expect("the embedded catalog reads");
+        assert!(
+            embedded == evaluated,
+            "{TASK_CATALOG_PATH} is out of date with the builtin tree; \
+             regenerate it with tools/gen_task_catalog.sh"
+        );
+        assert_eq!(
+            embedded.to_json().as_bytes(),
+            TASK_CATALOG,
+            "stored as generated"
+        );
+        assert!(task_catalog(evaluated.tree()).is_some());
     }
 
     #[test]
-    fn content_hash_separates_a_path_from_its_contents() {
-        let a = [(PathBuf::from("ab"), b"c" as &[u8])];
-        let b = [(PathBuf::from("a"), b"bc" as &[u8])];
-        assert_ne!(content_hash(&a), content_hash(&b));
+    fn another_tree_gets_no_catalog() {
+        assert!(task_catalog("0000000000000000").is_none());
     }
 
     fn assert_full_tree(aspect_dir: &Path) {

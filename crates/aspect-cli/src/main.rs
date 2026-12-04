@@ -94,9 +94,7 @@ use std::time::Duration;
 use aspect_telemetry::{
     cargo_pkg_display_version, cargo_pkg_short_version, do_not_track, send_telemetry,
 };
-use axl_runtime::eval::{
-    AxlFileFailure, AxlFileRole, Loader, ModuleEnv, MultiPhaseEval, TaskIndex,
-};
+use axl_runtime::eval::{AxlFileFailure, AxlFileRole, Loader, ModuleEnv, MultiPhaseEval};
 use axl_runtime::module::{AXL_ROOT_MODULE_NAME, Mod};
 use axl_runtime::module::{DiskStore, ModEvaluator};
 use axl_runtime::{SignalKind, SignalOrigin, Signals};
@@ -190,27 +188,19 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     let builtins = step("builtins", || {
         builtins::expand_builtins(aspect_root.clone(), disk_store.builtins_path())
     })?;
-    // The builtin task files the task index records are left out of phase
-    // 1 and evaluated only when needed (`MultiPhaseEval::defer_tasks`),
+    // The builtin task files the embedded task catalog records are left out
+    // of phase 1 and evaluated only when needed (`MultiPhaseEval::defer_tasks`),
     // except those the repository's configs needed last time.
-    let (task_index_path, task_index, eager_task_files) = step("task_index", || {
-        let path = builtins::task_index_path(
-            &disk_store.builtins_path(),
-            &builtins.tree,
-            &cargo_pkg_short_version(),
-        );
-        let index = path.as_deref().and_then(TaskIndex::read);
-        let eager = path.as_deref().and_then(Path::file_name).map(|name| {
-            let name = name.to_string_lossy().into_owned();
-            let at = disk_store.deps_path().join(".eager-task-files");
-            let labels = match &index {
-                Some(_) => builtins::read_eager_task_files(&at, &name),
-                None => Default::default(),
-            };
-            (at, name, labels)
-        });
-        (path, index, eager)
+    let (task_catalog, eager_task_files) = step("read_task_catalog", || {
+        let catalog = builtins::task_catalog(&builtins.tree);
+        let path = disk_store.deps_path().join(".eager-task-files");
+        let eager = match &catalog {
+            Some(_) => builtins::read_eager_task_files(&path, &builtins.tree),
+            None => Default::default(),
+        };
+        (catalog, (path, eager))
     });
+    let tree = builtins.tree;
     let module_roots =
         step_async("store", disk_store.expand_store(&root_mod, builtins.roots)).await?;
 
@@ -276,26 +266,12 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
         ModuleEnv::with(|env| -> Result<ExitCode, anyhow::Error> {
             let mut mpe = MultiPhaseEval::new(env, loader);
             mpe.load_internal_tasks(tui_may_open());
-            let index_read = task_index.is_some();
-            if let (Some(index), Some((_, _, eager))) = (task_index, &eager_task_files) {
-                step("defer", || mpe.defer_tasks(index, eager));
+            let deferring = task_catalog.is_some();
+            if let Some(catalog) = task_catalog {
+                step("defer_task_files", || {
+                    mpe.defer_tasks(catalog, &eager_task_files.1)
+                });
             }
-            // No index for the next run once a deferred file turned out to
-            // define other tasks than the index said.
-            let forget_stale_index = |mpe: &MultiPhaseEval| {
-                if mpe.deferred_stale()
-                    && let Some(path) = &task_index_path
-                {
-                    let _ = std::fs::remove_file(path);
-                }
-            };
-            // Every task as phase 1 would have made it without deferring
-            // any, from a stale index.
-            let fall_back = |mpe: &MultiPhaseEval| -> Result<(), anyhow::Error> {
-                axl_runtime::trace!("the task index is stale; loading every task file");
-                forget_stale_index(mpe);
-                Ok(mpe.materialize_all()?)
-            };
 
             // What the two phases could not load, and what that costs the
             // command the user typed — see `Unloadable` for the policy it
@@ -309,17 +285,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             if let Some(error) = phase1.ended {
                 return Err(unloadable.reporting(error.into()));
             }
-            if !index_read && let Some(path) = &task_index_path {
-                let index = mpe.task_index();
-                if !index.is_empty() {
-                    step("task_index_write", || {
-                        if let Err(err) = index.write(path) {
-                            axl_runtime::trace!("could not write the task index: {err}");
-                        }
-                        builtins::prune_task_indexes(path);
-                    });
-                }
-            }
+            let evaluated_in_phase1 = mpe.evaluated_deferred_files();
 
             // Phase 2: run config files.
             let config_entries: Vec<(&Path, &Mod)> = configs
@@ -338,242 +304,220 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                     .reporting(anyhow::Error::from(error))
                     .context(ConfigError));
             }
-            if mpe.deferred_stale() {
-                fall_back(&mpe)?;
-            } else if let Some((path, index, eager)) = &eager_task_files {
-                step("eager_hint", || {
-                    let wanted = mpe.evaluated_deferred_files();
+            if deferring {
+                step("keep_eager_task_files", || {
+                    let (path, eager) = &eager_task_files;
+                    let wanted: Vec<String> = mpe
+                        .evaluated_deferred_files()
+                        .into_iter()
+                        .filter(|label| !evaluated_in_phase1.contains(label))
+                        .collect();
                     if wanted.iter().any(|label| !eager.contains(label)) {
                         let mut eager = eager.clone();
                         eager.extend(wanted);
-                        builtins::write_eager_task_files(path, index, &eager);
+                        builtins::write_eager_task_files(path, &tree, &eager);
                     }
                 });
             }
 
             let typed_internal = typed_internal_command(args());
             let opening = args().len() == 1 && opens_tui_bare(unloadable.is_empty());
-            let mut warned = false;
-            // Parsed and dispatched again, from every task file, only when
-            // the dispatched task's file defined other tasks than the task
-            // index said.
-            let (cmd, mut dispatch) = loop {
-                // Build the CLI surface from current eval state.
-                let cmd = Cmd {
-                    tasks: mpe.tasks(),
-                    features: mpe.features(),
-                    groups: mpe.task_groups(),
-                    layout: command_list::Layout::of_process(),
-                    aspect_root: &aspect_root,
-                    modules,
-                };
-                // A name conflict or a reserved name is judged here, on the
-                // finished surface, so it is one of the raise paths that has to
-                // report what did not load on its way out.
-                let cli_step = StepTimer::start("cli");
-                let argv: Vec<std::ffi::OsString> = args().to_vec();
-                if !std::mem::replace(&mut warned, true) {
-                    for warning in cmd.group_warnings() {
-                        axl_runtime::diag::warn(&warning);
-                    }
-                }
-                let mut root_cmd = cmd
-                    .build_with(&cli_version, opening, cmd::Surface::Parse)
-                    .map_err(|err| unloadable.reporting(err.into()))?;
-                // Finalize the surface (this is what injects `--help`) so routing
-                // sees every flag Clap knows, then let the selected task collect the
-                // flags Clap would reject (see `Cmd::route_unrecognized_flags`).
-                // Nothing to route means argv comes back verbatim, so a task that
-                // forwards nothing still gets Clap's parse error. Building it in
-                // full here means the parse only recomputes names `build()`
-                // already set, so `feature_flag_conflict` below, which reports on
-                // this surface, sees it as parsed. That relies on `Cmd::build`
-                // giving the root `.bin_name("aspect")`: without one, the parse
-                // would take it from argv[0]. The help and error paths render the
-                // help surface instead (`help_surface`).
-                root_cmd.build();
-                // Help is rendered from the help surface, the same layout with
-                // `--tui` listed, which the parse surface does not declare.
-                // Built only where help or a parse error is printed: building
-                // it costs every other command tens of milliseconds.
-                let help_surface = || -> Result<clap::Command, anyhow::Error> {
-                    let mut help = cmd.build_with(&cli_version, opening, cmd::Surface::Help)?;
-                    help.build();
-                    Ok(help)
-                };
-                let mut argv = argv;
-                if let Some(id) = TUI_OPEN.get().filter(|_| argv.len() == 1) {
-                    if !opening {
-                        // `aspect history open` checked the run is kept; whether
-                        // the TUI opens here is what it could not tell.
-                        errln!("{}", open_refused(id, unloadable.is_empty()));
-                        return Ok(ExitCode::from(2));
-                    }
-                    argv.push(TUI_COMMAND.into());
-                    argv.push(tui_command_words_arg(&cmd, &cli_version));
-                    argv.push(format!("--open={id}").into());
-                } else if opening {
-                    argv.push(TUI_COMMAND.into());
-                    argv.push(tui_command_words_arg(&cmd, &cli_version));
-                }
-                if let Some(name) = &typed_internal {
-                    // The internal tasks are the CLI's to run, not a user's to
-                    // name.
-                    errln!(
-                        "error: unrecognized subcommand '{name}'\n\nFor more information, try '--help'."
-                    );
+            // Build the CLI surface from current eval state.
+            let cmd = Cmd {
+                tasks: mpe.tasks(),
+                features: mpe.features(),
+                groups: mpe.task_groups(),
+                layout: command_list::Layout::of_process(),
+                aspect_root: &aspect_root,
+                modules,
+            };
+            // A name conflict or a reserved name is judged here, on the
+            // finished surface, so it is one of the raise paths that has to
+            // report what did not load on its way out.
+            let cli_step = StepTimer::start("cli");
+            let argv: Vec<std::ffi::OsString> = args().to_vec();
+            for warning in cmd.group_warnings() {
+                axl_runtime::diag::warn(&warning);
+            }
+            let mut root_cmd = cmd
+                .build_with(&cli_version, opening, cmd::Surface::Parse)
+                .map_err(|err| unloadable.reporting(err.into()))?;
+            // Finalize the surface (this is what injects `--help`) so routing
+            // sees every flag Clap knows, then let the selected task collect the
+            // flags Clap would reject (see `Cmd::route_unrecognized_flags`).
+            // Nothing to route means argv comes back verbatim, so a task that
+            // forwards nothing still gets Clap's parse error. Building it in
+            // full here means the parse only recomputes names `build()`
+            // already set, so `feature_flag_conflict` below, which reports on
+            // this surface, sees it as parsed. That relies on `Cmd::build`
+            // giving the root `.bin_name("aspect")`: without one, the parse
+            // would take it from argv[0]. The help and error paths render the
+            // help surface instead (`help_surface`).
+            root_cmd.build();
+            // Help is rendered from the help surface, the same layout with
+            // `--tui` listed, which the parse surface does not declare.
+            // Built only where help or a parse error is printed: building
+            // it costs every other command tens of milliseconds.
+            let help_surface = || -> Result<clap::Command, anyhow::Error> {
+                let mut help = cmd.build_with(&cli_version, opening, cmd::Surface::Help)?;
+                help.build();
+                Ok(help)
+            };
+            let mut argv = argv;
+            if let Some(id) = TUI_OPEN.get().filter(|_| argv.len() == 1) {
+                if !opening {
+                    // `aspect history open` checked the run is kept; whether
+                    // the TUI opens here is what it could not tell.
+                    errln!("{}", open_refused(id, unloadable.is_empty()));
                     return Ok(ExitCode::from(2));
                 }
-                let argv = cmd.route_unrecognized_flags(&root_cmd, argv);
-                let typed: Vec<String> = argv
-                    .iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect();
+                argv.push(TUI_COMMAND.into());
+                argv.push(tui_command_words_arg(&cmd, &cli_version));
+                argv.push(format!("--open={id}").into());
+            } else if opening {
+                argv.push(TUI_COMMAND.into());
+                argv.push(tui_command_words_arg(&cmd, &cli_version));
+            }
+            if let Some(name) = &typed_internal {
+                // The internal tasks are the CLI's to run, not a user's to
+                // name.
+                errln!(
+                    "error: unrecognized subcommand '{name}'\n\nFor more information, try '--help'."
+                );
+                return Ok(ExitCode::from(2));
+            }
+            let argv = cmd.route_unrecognized_flags(&root_cmd, argv);
+            let typed: Vec<String> = argv
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
 
-                let parsed = root_cmd.try_get_matches_from_mut(argv.clone());
-                cli_step.finish();
-                let matches = match parsed {
-                    Ok(m) => m,
-                    Err(err) => {
-                        // `--help`, `--version` and a bare `aspect` all land here:
-                        // Clap renders them itself rather than failing, and none
-                        // needs a task definition, so they still run degraded.
-                        if is_display_only(&err) {
-                            unloadable.warn();
-                            let cmd_for_help = help_surface()?;
-                            // `--help` rendered by the help surface, `--tui`
-                            // listed (`with_tui_listed`).
-                            let err = with_tui_listed(&cmd_for_help, argv.clone(), err);
-                            // A bare `aspect` or `aspect <group>` is help asked
-                            // for implicitly: print it to stdout, the stream the
-                            // help layout is measured on, rather than where Clap
-                            // sends it, keeping Clap's exit code.
-                            if err.kind()
-                                == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-                                && let cmd::HelpFor::Show(help) = cmd::help_for(
-                                    &cmd_for_help,
-                                    &cmd::typed_command_path(&cmd_for_help, &typed),
-                                )
-                            {
-                                print_clap_error(&help);
-                            } else {
-                                print_clap_error(&err);
-                            }
-                            return Ok(ExitCode::from(err.exit_code() as u8));
+            let parsed = root_cmd.try_get_matches_from_mut(argv.clone());
+            cli_step.finish();
+            let matches = match parsed {
+                Ok(m) => m,
+                Err(err) => {
+                    // `--help`, `--version` and a bare `aspect` all land here:
+                    // Clap renders them itself rather than failing, and none
+                    // needs a task definition, so they still run degraded.
+                    if is_display_only(&err) {
+                        unloadable.warn();
+                        let cmd_for_help = help_surface()?;
+                        // `--help` rendered by the help surface, `--tui`
+                        // listed (`with_tui_listed`).
+                        let err = with_tui_listed(&cmd_for_help, argv.clone(), err);
+                        // A bare `aspect` or `aspect <group>` is help asked
+                        // for implicitly: print it to stdout, the stream the
+                        // help layout is measured on, rather than where Clap
+                        // sends it, keeping Clap's exit code.
+                        if err.kind()
+                            == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            && let cmd::HelpFor::Show(help) = cmd::help_for(
+                                &cmd_for_help,
+                                &cmd::typed_command_path(&cmd_for_help, &typed),
+                            )
+                        {
+                            print_clap_error(&help);
+                        } else {
+                            print_clap_error(&err);
                         }
-                        // Any other parse error was judged against a surface built
-                        // from a workspace that did not fully load, so the command
-                        // the user typed may be one of the tasks that went missing.
-                        // The load failure explains that; Clap's does not.
-                        if let Some(err) = unloadable.into_error() {
-                            return Err(err);
-                        }
-                        let err = cmd::reword_unrecognized_command(err, &help_surface()?);
-                        print_clap_error(&err);
                         return Ok(ExitCode::from(err.exit_code() as u8));
                     }
-                };
-
-                // Everything past here either reports the CLI's own surface or
-                // dispatches a task; see `Unloadable` for which may run degraded.
-                if !unloadable.is_empty() {
-                    if runs_without_tasks(matches.subcommand_name()) {
-                        unloadable.warn();
-                    } else if let Some(err) = unloadable.into_error() {
+                    // Any other parse error was judged against a surface built
+                    // from a workspace that did not fully load, so the command
+                    // the user typed may be one of the tasks that went missing.
+                    // The load failure explains that; Clap's does not.
+                    if let Some(err) = unloadable.into_error() {
                         return Err(err);
                     }
-                }
-
-                match matches.subcommand_name() {
-                    Some(cmd::VERSION_COMMAND) => {
-                        outln!("{}", cargo_pkg_display_version());
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    Some(cmd::HELP_COMMAND) => {
-                        let path: Vec<String> = matches
-                            .subcommand_matches(cmd::HELP_COMMAND)
-                            .and_then(|m| m.get_many::<String>(cmd::HELP_PATH_ARG))
-                            .map(|names| names.cloned().collect())
-                            .unwrap_or_default();
-                        let mut cmd_for_help = help_surface()?;
-                        if path.is_empty() {
-                            print_clap_output(&cmd_for_help.render_help(), ClapStream::Stdout);
-                            return Ok(ExitCode::SUCCESS);
-                        }
-                        match cmd::help_for(&cmd_for_help, &path) {
-                            cmd::HelpFor::Show(err) => {
-                                print_clap_error(&err);
-                                return Ok(ExitCode::from(err.exit_code() as u8));
-                            }
-                            cmd::HelpFor::Routed(routed) => {
-                                if let Some(feature) =
-                                    routed.subcommand_matches(cmd::FEATURE_COMMAND)
-                                {
-                                    let name =
-                                        feature.get_one::<String>("name").map(String::as_str);
-                                    return Ok(cmd.print_feature_help(&cli_version, name));
-                                }
-                                print_clap_output(&cmd_for_help.render_help(), ClapStream::Stdout);
-                                return Ok(ExitCode::SUCCESS);
-                            }
-                        }
-                    }
-                    Some(cmd::DESCRIBE_COMMAND) => {
-                        let task = matches
-                            .subcommand_matches(cmd::DESCRIBE_COMMAND)
-                            .and_then(|m| m.get_one::<String>("task"))
-                            .map(String::as_str);
-                        return Ok(cmd.print_describe(&cli_version, task));
-                    }
-                    Some(cmd::FEATURE_COMMAND) => {
-                        let name = matches
-                            .subcommand_matches(cmd::FEATURE_COMMAND)
-                            .and_then(|m| m.get_one::<String>("name"))
-                            .map(String::as_str);
-                        return Ok(cmd.print_feature_help(&cli_version, name));
-                    }
-                    _ => {}
-                }
-
-                // A group, or the root, given only the CLI's own options prints
-                // its help, as a bare group or a bare `aspect` does, with Clap's
-                // exit code for that.
-                if let Some(path) = cmd::group_without_task(&matches) {
-                    if let cmd::HelpFor::Show(help) = cmd::help_for(&help_surface()?, &path) {
-                        print_clap_error(&help);
-                    }
-                    return Ok(ExitCode::from(2));
-                }
-
-                // The parse surface draws the same usage line as the help one.
-                if let Err(err) = cmd.feature_flag_conflict(&mut root_cmd, &matches) {
+                    let err = cmd::reword_unrecognized_command(err, &help_surface()?);
                     print_clap_error(&err);
                     return Ok(ExitCode::from(err.exit_code() as u8));
                 }
-                let dispatch = step("dispatch", || cmd.dispatch(matches))?;
-                // The task runs from its file, which is evaluated now if it was
-                // deferred. Only that can find the index stale here: a stale
-                // index found before has every file evaluated already.
-                let stale = mpe.deferred_stale();
-                mpe.materialize_task(dispatch.task_id)
-                    .map_err(anyhow::Error::from)?;
-                if !stale && mpe.deferred_stale() {
-                    fall_back(&mpe)?;
-                    continue;
-                }
-                break (
-                    Cmd {
-                        tasks: mpe.tasks(),
-                        ..cmd
-                    },
-                    dispatch,
-                );
             };
-            // The task is selected by its place in `mpe.tasks()`. A deferred
-            // file a feature or hook evaluates from here on, through a
-            // config's `ctx.tasks`, fails that lookup if the index is stale
-            // rather than move a task (`forget_stale_index` below).
-            mpe.seal_tasks();
+
+            // Everything past here either reports the CLI's own surface or
+            // dispatches a task; see `Unloadable` for which may run degraded.
+            if !unloadable.is_empty() {
+                if runs_without_tasks(matches.subcommand_name()) {
+                    unloadable.warn();
+                } else if let Some(err) = unloadable.into_error() {
+                    return Err(err);
+                }
+            }
+
+            match matches.subcommand_name() {
+                Some(cmd::VERSION_COMMAND) => {
+                    outln!("{}", cargo_pkg_display_version());
+                    return Ok(ExitCode::SUCCESS);
+                }
+                Some(cmd::HELP_COMMAND) => {
+                    let path: Vec<String> = matches
+                        .subcommand_matches(cmd::HELP_COMMAND)
+                        .and_then(|m| m.get_many::<String>(cmd::HELP_PATH_ARG))
+                        .map(|names| names.cloned().collect())
+                        .unwrap_or_default();
+                    let mut cmd_for_help = help_surface()?;
+                    if path.is_empty() {
+                        print_clap_output(&cmd_for_help.render_help(), ClapStream::Stdout);
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    match cmd::help_for(&cmd_for_help, &path) {
+                        cmd::HelpFor::Show(err) => {
+                            print_clap_error(&err);
+                            return Ok(ExitCode::from(err.exit_code() as u8));
+                        }
+                        cmd::HelpFor::Routed(routed) => {
+                            if let Some(feature) = routed.subcommand_matches(cmd::FEATURE_COMMAND) {
+                                let name = feature.get_one::<String>("name").map(String::as_str);
+                                return Ok(cmd.print_feature_help(&cli_version, name));
+                            }
+                            print_clap_output(&cmd_for_help.render_help(), ClapStream::Stdout);
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                    }
+                }
+                Some(cmd::DESCRIBE_COMMAND) => {
+                    let task = matches
+                        .subcommand_matches(cmd::DESCRIBE_COMMAND)
+                        .and_then(|m| m.get_one::<String>("task"))
+                        .map(String::as_str);
+                    return Ok(cmd.print_describe(&cli_version, task));
+                }
+                Some(cmd::FEATURE_COMMAND) => {
+                    let name = matches
+                        .subcommand_matches(cmd::FEATURE_COMMAND)
+                        .and_then(|m| m.get_one::<String>("name"))
+                        .map(String::as_str);
+                    return Ok(cmd.print_feature_help(&cli_version, name));
+                }
+                _ => {}
+            }
+
+            // A group, or the root, given only the CLI's own options prints
+            // its help, as a bare group or a bare `aspect` does, with Clap's
+            // exit code for that.
+            if let Some(path) = cmd::group_without_task(&matches) {
+                if let cmd::HelpFor::Show(help) = cmd::help_for(&help_surface()?, &path) {
+                    print_clap_error(&help);
+                }
+                return Ok(ExitCode::from(2));
+            }
+
+            // The parse surface draws the same usage line as the help one.
+            if let Err(err) = cmd.feature_flag_conflict(&mut root_cmd, &matches) {
+                print_clap_error(&err);
+                return Ok(ExitCode::from(err.exit_code() as u8));
+            }
+            let mut dispatch = step("dispatch", || cmd.dispatch(matches))?;
+            // The task runs from its file, which is evaluated now if it was
+            // deferred, in its stand-in's place.
+            mpe.evaluate_deferred_task(dispatch.task_id)
+                .map_err(anyhow::Error::from)?;
+            let cmd = Cmd {
+                tasks: mpe.tasks(),
+                ..cmd
+            };
 
             // A bridged child asked to run a task that needs the terminal
             // (`task(display = "terminal")`) runs nothing: the TUI gives the
@@ -683,11 +627,10 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             if internal_task {
                 mpe.drop_task_hooks();
             } else {
-                let features = time("features", || {
+                time("features", || {
                     mpe.execute_features_with_args(|f, h| dispatch.feature_args(f, h))
-                });
-                forget_stale_index(&mpe);
-                features.map_err(anyhow::Error::from)?;
+                })
+                .map_err(anyhow::Error::from)?;
             }
 
             // Phase 3.5: install exporters from any registered via
@@ -740,7 +683,6 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 cli_metrics::task_exit_code(&exit),
                 task_start.elapsed(),
             );
-            forget_stale_index(&mpe);
             let exit = exit.map_err(anyhow::Error::from)?;
 
             mpe.finish();

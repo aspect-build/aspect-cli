@@ -50,7 +50,7 @@ SRCS = glob(["src/**/*.rs"])
 COMPILE_DATA = glob([
     "src/builtins/**/*.axl",
     "src/builtins/**/*.aspect",
-])
+]) + ["src/builtins/task_catalog.json"]
 
 rust_binary(
     name = "aspect-cli",
@@ -72,7 +72,7 @@ rust_test(
         "src/builtins/**/*.aspect",
         # `print_macro_guard` embeds the crate's own sources.
         "src/**/*.rs",
-    ]),
+    ]) + ["src/builtins/task_catalog.json"],
     crate = ":aspect-cli",
     deps = [
         "@crates//tempfile",
@@ -267,15 +267,14 @@ rust_test(
 )
 
 rust_test(
-    name = "task_index_test",
-    srcs = ["tests/task_index.rs"] + INTEGRATION_TEST_COMMON_SRCS,
-    crate_root = "tests/task_index.rs",
+    name = "task_catalog_test",
+    srcs = ["tests/task_catalog.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/task_catalog.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
     deps = INTEGRATION_TEST_DEPS + [
-        "@crates//serde_json",
         "@crates//tempfile",
     ],
 )

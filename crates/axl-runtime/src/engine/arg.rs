@@ -56,7 +56,9 @@ impl PassthroughPosition {
 
 /// Serializable but for [`Arg::Custom`], whose type and default are Starlark
 /// values: serializing one fails.
-#[derive(Clone, Debug, ProvidesStaticType, Allocative, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, ProvidesStaticType, Allocative, serde::Serialize, serde::Deserialize,
+)]
 pub enum Arg {
     String {
         required: bool,
