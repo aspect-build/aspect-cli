@@ -632,6 +632,14 @@ impl Rule {
         self.st.updated = true;
     }
 
+    /// Marks attribute `key` `# keep`, at the end of its line.
+    pub fn keep_attr(&mut self, key: &str) {
+        if let Some(a) = self.attrs.get_mut(key) {
+            a.comments.suffix.push(Comment::new("# keep"));
+            self.st.updated = true;
+        }
+    }
+
     /// The positional arguments.
     pub fn args(&self) -> &[Expr] {
         &self.args

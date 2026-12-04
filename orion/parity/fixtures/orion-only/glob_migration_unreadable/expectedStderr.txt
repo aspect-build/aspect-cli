@@ -1,0 +1,2 @@
+gazelle: %WORKSPACEPATH%/excluded/broken/BUILD.bazel:3:1: syntax error near EOF
+gazelle: not writing # aspect:glob_ownership generator: the run could not read every BUILD file; the globs marked # keep stay the user's, and the next run over the whole repository finishes the switch

@@ -29,6 +29,10 @@
 //! belongs to its parent's package: it gets no visit, and its files and
 //! subdirectories are listed in the parent's, with their paths.
 //!
+//! [`bazel_build_files`] lists the BUILD files Bazel itself reads, whatever
+//! the walk leaves out, for the run that switches a repository's globs to
+//! the generator.
+//!
 //! A [`Walker`] keeps what it visited, so after the walk it can visit the
 //! directories lazy indexing asks for ([`Walker::visit_rels`]), as Gazelle
 //! v2's walk visits `RelsToVisit`: each with the unvisited directories above
@@ -95,6 +99,69 @@ impl IgnoreFilter {
     fn is_file_ignored(&self, p: &str) -> bool {
         self.paths.contains(p)
     }
+}
+
+/// The BUILD files Bazel reads in the repository at `root`, each as its
+/// directory relative to the root and its name, sorted: in each directory
+/// `ignored` does not leave out (`.bazelignore` and `REPO.bazel`), its
+/// `BUILD.bazel`, else its `BUILD`, whichever is a regular file or a link
+/// to one. A link to a directory is not entered: a package inside the
+/// repository is reached by its own path, and one outside it, such as
+/// Bazel's convenience links into its output base, is not the
+/// repository's. Why a directory could not be listed goes to `errors`.
+pub fn bazel_build_files(
+    root: &Path,
+    ignored: &dyn Fn(&str) -> bool,
+    errors: &mut Vec<String>,
+) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    let mut pending = vec![String::new()];
+    while let Some(rel) = pending.pop() {
+        let dir = root.join(&rel);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
+        let mut build_files = BTreeSet::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    errors.push(format!("{}: {e}", dir.display()));
+                    continue;
+                }
+            };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let sub = join(&rel, &name);
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if !ignored(&sub) {
+                        pending.push(sub);
+                    }
+                }
+                Ok(_) if name == "BUILD.bazel" || name == "BUILD" => {
+                    if entry.path().is_file() {
+                        build_files.insert(name);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => errors.push(format!("{}: {e}", entry.path().display())),
+            }
+        }
+        if let Some(name) = ["BUILD.bazel", "BUILD"]
+            .into_iter()
+            .find(|n| build_files.contains(*n))
+        {
+            out.push((rel, name));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// The patterns of the first `ignore_directories([...])` in `REPO.bazel`.

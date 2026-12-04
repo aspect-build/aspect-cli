@@ -29,7 +29,9 @@
 //! 8. **Resolve**: the index is finished, each generated rule's language
 //!    resolves it (its `resolve` callback, or the AXL library's default chain
 //!    for `orion.Import` placeholders), and the resolve attributes merge.
-//! 9. **Emit**: loads are fixed and each file is written, printed or diffed.
+//! 9. **Emit**: loads are fixed and each file is written, printed or diffed,
+//!    the root's last, so that a run switching the repository's globs to the
+//!    generator writes the root's directive only after every other file.
 //!
 //! The lifecycle callbacks `on_start`, `on_resolve` and `on_finish` are
 //! stages too.
@@ -89,11 +91,11 @@ use crate::kind_change;
 use crate::label::Label;
 use crate::language::{Languages, apply_kind_mappings, lookup_map_kind, resolve_alias_map};
 use crate::lookup;
-use crate::merge::{GlobMode, Globs, MergeOptions};
+use crate::merge::{self, GlobMode, Globs, MergeOptions};
 use crate::merger::{GenRule, LoadFixer, MergeArgs, Phase, find_match, merge_file};
 use crate::pool;
 use crate::provides;
-use crate::rule::{File, KindInfo, Load, Rule, expr_from_value, generic_kind};
+use crate::rule::{File, KindInfo, Load, LoadError, Rule, expr_from_value, generic_kind};
 use crate::walk::{self, DirCache, Visit, WalkConfig, WalkMode, Walker};
 
 mod memo;
@@ -1538,6 +1540,45 @@ impl Base {
         &self.extract_cache
     }
 
+    /// The BUILD files Bazel reads, other than `regenerated`, in which
+    /// [`merge::keep_globs`] marks a glob value in an attribute of `attrs`,
+    /// each by path from the root with the file marked, and why a file
+    /// could not be read.
+    fn unregenerated_globs(
+        &self,
+        regenerated: &HashSet<&Path>,
+        attrs: &BTreeSet<String>,
+    ) -> (Vec<(String, File)>, Vec<String>) {
+        let mut errors = Vec::new();
+        let ignored = |p: &str| self.root_config.walk.bazel_ignores_dir(p);
+        let mut out = Vec::new();
+        for (rel, name) in walk::bazel_build_files(&self.run.root, &ignored, &mut errors) {
+            let path = self.run.root.join(&rel).join(name);
+            if regenerated.contains(path.as_path()) {
+                continue;
+            }
+            let mut f = match File::load(&path, &rel, &self.run.profile) {
+                Ok(f) => f,
+                Err(LoadError::Io(e)) => {
+                    errors.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+                Err(e) => {
+                    errors.push(e.to_string());
+                    continue;
+                }
+            };
+            let mut marked = false;
+            for r in &mut f.rules {
+                marked |= merge::keep_globs(r, attrs);
+            }
+            if marked {
+                out.push((walk::join(&rel, name), f));
+            }
+        }
+        (out, errors)
+    }
+
     /// Whether a change of `rel`, relative to the root, changes the setup
     /// itself: `rel` is `MODULE.bazel`, `REPO.bazel`, `.bazelignore`, a
     /// WORKSPACE file or a file the repository configuration was read from,
@@ -2695,6 +2736,18 @@ impl Pipeline for Session {
         Ok(())
     }
 
+    /// Writes, prints or diffs the BUILD files of `dirs`, the root's last.
+    ///
+    /// A migration run ([`GlobMode::Migrate`]) also gives the user, with
+    /// `# keep`, every glob value no merge decided ([`merge::keep_globs`]),
+    /// in an attribute a loaded language's kinds merge: in the rules of
+    /// these files the merge did not merge into, and in every other BUILD
+    /// file Bazel reads ([`walk::bazel_build_files`]), which the walk left
+    /// out or the run does not update. It then writes the `glob_ownership`
+    /// directive into the root BUILD file, creating it when there is none,
+    /// only when the walk and that scan read every BUILD file and every
+    /// other file was written; otherwise it says why, and the next run over
+    /// the whole repository finishes the switch.
     fn emit(&self, dirs: &[usize]) -> Result<(), String> {
         let _timed = orion_axl::timing::stage("emit");
         let mut st = self.state();
@@ -2705,15 +2758,57 @@ impl Pipeline for Session {
         let loads = self.run.langs.loads(&self.root_config);
         let fixer = LoadFixer::new(&loads);
         let st = &mut *st;
-        let mut switch_globs = self.root_config.globs == GlobMode::Migrate && !st.walk_failed;
-        let mut root_emitted = false;
-        for &i in dirs {
+        let migrating = self.root_config.globs == GlobMode::Migrate;
+        let mut withheld: Option<&str> = st
+            .walk_failed
+            .then_some("the walk could not read every BUILD file");
+        let mut order = dirs.to_vec();
+        order.sort_by_key(|&i| st.dirs[i].visit.rel.is_empty());
+        let mut glob_attrs = BTreeSet::new();
+        let mut wrote_all = true;
+        if migrating {
+            glob_attrs = self
+                .run
+                .langs
+                .langs
+                .iter()
+                .flat_map(|l| &l.kinds)
+                .flat_map(|k| k.mergeable.iter().chain(&k.resolve))
+                .cloned()
+                .collect();
+            for &i in dirs {
+                Session::materialize(&mut st.dirs[i]);
+            }
+            let regenerated: HashSet<&Path> = dirs
+                .iter()
+                .filter_map(|&i| st.dirs[i].visited.as_ref())
+                .map(|v| v.file.path.as_path())
+                .collect();
+            let (files, errors) = self.unregenerated_globs(&regenerated, &glob_attrs);
+            if !errors.is_empty() {
+                for e in errors {
+                    st.rep.report(Event::Log(e));
+                }
+                withheld = withheld.or(Some("the run could not read every BUILD file"));
+            }
+            for (rel, mut f) in files {
+                let emitted = emit(&self.options, &self.run.root, &mut f);
+                wrote_all &= emitted.is_ok();
+                if let Ok(Emission {
+                    wrote: Some(content),
+                    ..
+                }) = &emitted
+                {
+                    st.written.push((rel, content.clone()));
+                }
+                st.apply(emitted);
+            }
+        }
+        let (mut root_emitted, mut root_file) = (false, false);
+        for i in order {
             let d = &mut st.dirs[i];
             let root = d.visit.rel.is_empty();
             root_emitted |= root;
-            if switch_globs && root {
-                Session::materialize(d);
-            }
             if d.entries.carried {
                 let memo = self.memo.as_ref().expect("carried in a watch cycle");
                 let emitted = d
@@ -2733,17 +2828,30 @@ impl Pipeline for Session {
             let Some(v) = d.visited.as_mut() else {
                 continue;
             };
+            root_file |= root;
             if v.mapped_kinds.is_empty() {
                 fixer.fix(&mut v.file);
             } else {
                 LoadFixer::new(&apply_kind_mappings(&v.mapped_kinds, &loads)).fix(&mut v.file);
             }
-            if switch_globs && root {
-                v.file
-                    .add_directive(config::GLOB_OWNERSHIP, config::GLOB_OWNERSHIP_GENERATOR);
-                switch_globs = false;
+            if migrating {
+                for r in v.file.rules.iter_mut().filter(|r| r.private.lang.is_none()) {
+                    merge::keep_globs(r, &glob_attrs);
+                }
+                if root {
+                    if !wrote_all {
+                        withheld = withheld.or(Some("the run could not write every file"));
+                    }
+                    if withheld.is_none() {
+                        v.file.add_directive(
+                            config::GLOB_OWNERSHIP,
+                            config::GLOB_OWNERSHIP_GENERATOR,
+                        );
+                    }
+                }
             }
             let emitted = emit(&self.options, &self.run.root, &mut v.file);
+            wrote_all &= emitted.is_ok();
             if let Some(memo) = &self.memo
                 && let Some(r) = &d.entries.resolved
                 && emitted.as_ref().is_ok_and(|e| e.wrote.is_none())
@@ -2769,22 +2877,34 @@ impl Pipeline for Session {
             self.root_config
                 .valid_build_file_names
                 .iter()
-                .all(|n| !self.run.root.join(n).exists())
+                .all(|n| !self.run.root.join(n).is_file())
         };
-        if switch_globs && root_emitted && no_root_file() {
-            let name = self.root_config.default_build_file_name();
-            let mut f = File::empty(self.run.root.join(name), "");
-            f.profile = self.run.profile.clone();
-            f.add_directive(config::GLOB_OWNERSHIP, config::GLOB_OWNERSHIP_GENERATOR);
-            let emitted = emit(&self.options, &self.run.root, &mut f);
-            if let Ok(Emission {
-                wrote: Some(content),
-                ..
-            }) = &emitted
-            {
-                st.written.push((name.to_owned(), content.clone()));
+        if migrating && root_emitted && !root_file && no_root_file() {
+            if !wrote_all {
+                withheld = withheld.or(Some("the run could not write every file"));
             }
-            st.apply(emitted);
+            if withheld.is_none() {
+                let name = self.root_config.default_build_file_name();
+                let mut f = File::empty(self.run.root.join(name), "");
+                f.profile = self.run.profile.clone();
+                f.add_directive(config::GLOB_OWNERSHIP, config::GLOB_OWNERSHIP_GENERATOR);
+                let emitted = emit(&self.options, &self.run.root, &mut f);
+                if let Ok(Emission {
+                    wrote: Some(content),
+                    ..
+                }) = &emitted
+                {
+                    st.written.push((name.to_owned(), content.clone()));
+                }
+                st.apply(emitted);
+            }
+        }
+        if migrating && let Some(why) = withheld {
+            st.rep.report(Event::Log(format!(
+                "not writing # aspect:{} {}: {why}; the globs marked # keep stay the user's, and the next run over the whole repository finishes the switch",
+                config::GLOB_OWNERSHIP,
+                config::GLOB_OWNERSHIP_GENERATOR
+            )));
         }
         if let Some(p) = &self.options.patch
             && let Err(e) = std::fs::write(self.work_dir.join(p), st.patch.as_bytes())

@@ -78,10 +78,10 @@ pub enum GlobMode {
     Generator,
     /// The one run that switches a repository to the generator: a run over
     /// the whole repository, without the directive, with a language that
-    /// generates globs. A value the generator would change is marked
-    /// `# keep` and otherwise left as written; a value whose glob is the
-    /// same as the generated one merges as under [`GlobMode::Generator`].
-    /// The run then writes the directive.
+    /// generates globs. A value the merge would change at all is marked
+    /// `# keep` and otherwise left as written, and so is one no merge
+    /// decides ([`keep_globs`]); a value the merge leaves as it is gets no
+    /// mark. The run then writes the directive.
     Migrate,
 }
 
@@ -259,6 +259,32 @@ struct GlobParts<'a> {
     glob: &'a CallExpr,
     list: Option<&'a ListExpr>,
     glob_first: bool,
+}
+
+/// Marks `# keep` each attribute of `rule` named in `attrs` whose value
+/// holds a glob the merge takes apart ([`GlobParts`]), unless the rule, the
+/// attribute or the value is marked already; returns whether it marked
+/// one. A migration run ([`GlobMode::Migrate`]) gives such a value no
+/// merge decides to the user this way, as the merge gives it each value it
+/// would change.
+pub fn keep_globs(rule: &mut Rule, attrs: &BTreeSet<String>) -> bool {
+    if rule.should_keep() {
+        return false;
+    }
+    let keys: Vec<String> = rule
+        .attr_names()
+        .into_iter()
+        .filter(|k| attrs.contains(k))
+        .filter(|k| {
+            rule.attr_assign(k).is_some_and(|a| {
+                !is_kept(&a.comments) && !is_kept(a.rhs.comments()) && glob_parts(&a.rhs).is_some()
+            })
+        })
+        .collect();
+    for k in &keys {
+        rule.keep_attr(k);
+    }
+    !keys.is_empty()
 }
 
 /// `e` as a [`GlobParts`], or `None` for any other shape.

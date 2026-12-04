@@ -280,6 +280,75 @@ fn a_run_that_could_not_read_every_build_file_writes_no_directive() {
 }
 
 #[test]
+fn a_migration_that_could_not_write_every_file_writes_no_directive() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@orion//orion.axl", "orion")
+
+def _generate(ctx):
+    ctx.targets.add("glob_lib", "lib", attrs = {"srcs": orion.Glob(["*.txt"])})
+
+lang = orion.language(
+    name = "lang",
+    api = 0,
+    kinds = [orion.kind(name = "glob_lib", mergeable = ["srcs"])],
+    generate = _generate,
+    generates_globs = True,
+)
+"#,
+    );
+    let root_file = "glob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.md\"]),\n)\n";
+    // A directory where `sub`'s new BUILD file would go fails its write.
+    let (_tmp, root) = repo(&[
+        ("BUILD.bazel", root_file),
+        ("sub/a.txt", ""),
+        ("sub/BUILD.bazel/x", ""),
+    ]);
+    let out = run(&specs, &options(&root));
+    assert!(
+        out.stderr.contains("sub/BUILD.bazel: Is a directory"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains(
+            "not writing # aspect:glob_ownership generator: the run could not write every file"
+        ),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("BUILD.bazel")).unwrap(),
+        root_file.replace("]),\n)", "]),  # keep\n)"),
+        "the root's glob is marked, and the directive withheld"
+    );
+}
+
+#[test]
+fn a_migration_keeps_the_globs_of_build_files_it_does_not_regenerate() {
+    let specs = test_glob();
+    let lib = "glob_lib(\n    name = \"lib\",\n    srcs = glob([\"*.txt\"]),\n)\n";
+    let (_tmp, root) = repo(&[
+        ("BUILD.bazel", "# gazelle:exclude excluded\n"),
+        (".bazelignore", "ignored\n"),
+        ("excluded/BUILD.bazel", lib),
+        ("excluded/deep/BUILD", lib),
+        ("ignored/BUILD.bazel", lib),
+    ]);
+    let out = fix(&specs, &root, &[]);
+    assert_eq!(out.stderr, "");
+    let kept = lib.replace("]),\n)", "]),  # keep\n)");
+    let tree = read_tree(&root);
+    assert_eq!(tree["excluded/BUILD.bazel"], kept);
+    assert_eq!(tree["excluded/deep/BUILD"], kept);
+    assert_eq!(tree["ignored/BUILD.bazel"], lib, "Bazel never reads it");
+    assert_eq!(
+        tree["BUILD.bazel"],
+        format!("# gazelle:exclude excluded\n\n{DIRECTIVE}")
+    );
+}
+
+#[test]
 fn with_the_directive_the_generator_owns_globs() {
     let specs = test_glob();
     let mut files = PACKAGES.to_vec();
@@ -349,6 +418,15 @@ lang = orion.language(
         out.stderr, "a kept value\nb kept value\n",
         "a migration answers as the user's"
     );
+    assert!(
+        std::fs::read_to_string(root.join("a/BUILD.bazel"))
+            .unwrap()
+            .contains("# keep"),
+        "a glob no merge decided is the user's"
+    );
+    for (p, c) in files {
+        std::fs::write(root.join(p), c).unwrap();
+    }
     std::fs::write(root.join("BUILD.bazel"), DIRECTIVE).unwrap();
     let out = run(&specs, &options(&root));
     assert_eq!(out.stderr, "a owned None\nb partial None\n");
