@@ -1981,6 +1981,9 @@ finding that shows one of the differences below.
   the reference, is the same tree without the keeps,
   `orion-regressions/js_kind_change_unkept_rule_kind`, where both change the kinds.
   Upstream: none filed yet.
+  Tier-3 case of it, settled with Orion's output (`reference_skew`
+  `orion-regressions/js_kind_change_kept_rule_keeps_kind`):
+  `elide-dev-vscode/fuzz/s9103-25`.
 - **Attributes a `js_library` lacks are removed or refused, as `assets` is.** When a
   `ts_project` becomes a `js_library`, aspect-gazelle deletes its tsconfig attributes
   (`tsconfig`, `declaration` and the rest it reflects) whatever their `# keep` or
@@ -2115,6 +2118,19 @@ finding that shows one of the differences below.
   `orion-regressions/js_package_import_types`, a `node` package importing the bare
   `node:fs` and `jquery`, which depends on `jquery`, `@types/jquery` and
   `@types/node`. Upstream: none filed yet.
+  Tier-3 cases of it, fuzzing findings whose imports name an npm package or builtin by
+  their first segment, from `js-import-spec` and from sources the fuzzer adds below a
+  directory named like a package (`terser/private`), each settled with Orion's output
+  (`reference_skew` `orion-regressions/js_file_import_not_package`):
+  `aspect-build-rules_terser/fuzz/s9101-54`,
+  `aspect-build-rules_terser/fuzz/s9102-158`,
+  `aspect-build-rules_terser/fuzz/s9103-231`,
+  `aspect-build-rules_terser/fuzz/s9104-96`, `aspect-starters-js/fuzz/s9101-48`,
+  `aspect-starters-js/fuzz/s9101-5`, `aspect-starters-js/fuzz/s9101-68`,
+  `aspect-starters-js/fuzz/s9102-229`, `aspect-starters-js/fuzz/s9102-23`,
+  `aspect-starters-js/fuzz/s9103-170`, `bazel-contrib-publish-to-bcr/fuzz/s9101-36`,
+  `bazel-contrib-publish-to-bcr/fuzz/s9102-22`, `elide-dev-vscode/fuzz/s9102-219`,
+  `elide-dev-vscode/fuzz/s9103-158`.
 - **A relative import never resolves to an ambient module.** When an import
   resolves to nothing, aspect-gazelle's `resolveImportTypes` looks its workspace path
   up among the names of `declare module` statements, so a root-level `./lib/thing`,
@@ -2235,6 +2251,16 @@ finding that shows one of the differences below.
   (a Go rule is found by its `importpath` whatever `srcs` holds) and
   `orion-regressions/python_index_pinned_srcs` (Gazelle indexes the merged
   `srcs`). Upstream: none filed yet.
+  Tier-3 cases of it, fuzzing findings from `js-pin-srcs` and `js-attr-value`, where a
+  pinned `srcs` or a glob `assets` lacks a file the rule's own source imports, each
+  settled with Orion's output (`reference_skew`
+  `orion-regressions/js_index_pinned_srcs_data_file` or, for a glob,
+  `orion-regressions/js_index_glob_srcs_data_file`):
+  `aspect-build-rules_terser/fuzz/s9103-101`,
+  `aspect-build-rules_terser/fuzz/s9103-200`, `aspect-starters-js/fuzz/s9101-2`,
+  `aspect-starters-js/fuzz/s9103-245`, `bazel-contrib-publish-to-bcr/fuzz/s9102-74`,
+  `bazel-contrib-publish-to-bcr/fuzz/s9103-17`,
+  `bazel-contrib-publish-to-bcr/fuzz/s9104-128`, `elide-dev-vscode/fuzz/s9102-20`.
 - **Reference output that varies between runs.** In proto package mode, when an
   empty `.proto` file forms a second proto package in a directory and its rule would
   take the existing package's rule name, Gazelle builds the package list by Go map

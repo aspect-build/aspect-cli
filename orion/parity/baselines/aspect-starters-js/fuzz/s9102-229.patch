@@ -1,0 +1,10 @@
+--- /dev/null
++++ b/fuzz_app3/BUILD.bazel
+@@ -0,0 +1,7 @@
++load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
++
++ts_project(
++    name = "fuzz_app3",
++    srcs = ["main.ts"],
++    deps = ["//@eslint/js:l10n.json"],
++)

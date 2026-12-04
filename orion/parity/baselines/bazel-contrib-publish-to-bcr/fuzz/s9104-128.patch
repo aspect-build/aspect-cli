@@ -1,0 +1,11 @@
+--- a/src/infrastructure/xzdec/BUILD.bazel
++++ b/src/infrastructure/xzdec/BUILD.bazel
+@@ -33,7 +33,7 @@
+ 
+ ts_project(
+     name = "xzdec",
+-    srcs = ["xzdec.ts"],
++    srcs = ["xzdec.ts"],  # keep
+     allow_js = True,
+     data = [":xzdec_wasm_gz"],
+     source_map = True,

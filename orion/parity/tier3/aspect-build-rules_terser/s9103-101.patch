@@ -1,0 +1,13 @@
+--- /dev/null
++++ b/examples/minify/model1js/BUILD.bazel
+@@ -0,0 +1,4 @@
++ts_project(
++    name = "model1js",
++    assets = glob(["**/*.svg"]),
++)
+--- /dev/null
++++ b/examples/minify/model1js/a1.ts
+@@ -0,0 +1,1 @@
++import "./styles.css";
+--- /dev/null
++++ b/examples/minify/model1js/styles.css

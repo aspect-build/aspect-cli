@@ -1,0 +1,17 @@
+--- /dev/null
++++ b/dist/cli/lib1js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "lib1js",
++    srcs = [
++        "index.ts",
++    ],  # keep
++)
+--- /dev/null
++++ b/dist/cli/lib1js/data.json
+--- /dev/null
++++ b/dist/cli/lib1js/index.ts
+@@ -0,0 +1,1 @@
++import "./data.json";
+--- /dev/null
++++ b/dist/cli/lib1js/types.d.ts

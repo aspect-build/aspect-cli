@@ -346,6 +346,72 @@
           "exit_code": 1,
           "signature": "aspect-gazelle: exit-code 1->0 <- add-directive:gazelle:js_visibility",
           "origin": "orion-parity fuzz --seed 7103 --repo aspect-build-rules_terser --step 3947"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s9101-54",
+          "mutation": "fuzz",
+          "path": "s9101-54",
+          "input": "6e975d84410f0205",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s9101-54.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:*.ts",
+          "origin": "orion-parity fuzz --seed 9101 --repo aspect-build-rules_terser --step 54",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s9102-158",
+          "mutation": "fuzz",
+          "path": "s9102-158",
+          "input": "fdf717a6d77d33e0",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s9102-158.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_js//js:defs.bzl; rule-missing js_library <- js-pin-srcs:imported",
+          "origin": "orion-parity fuzz --seed 9102 --repo aspect-build-rules_terser --step 158",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s9103-101",
+          "mutation": "fuzz",
+          "path": "s9103-101",
+          "input": "c5d113e4ef967354",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s9103-101.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-missing ts_project srcs; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-attr-value:assets:glob, js-attr-value:srcs:glob-exclude-var",
+          "origin": "orion-parity fuzz --seed 9103 --repo aspect-build-rules_terser --step 101",
+          "reference_skew": "orion-regressions/js_index_glob_srcs_data_file"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s9103-200",
+          "mutation": "fuzz",
+          "path": "s9103-200",
+          "input": "a9991373b37f69f5",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s9103-200.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:imported:importer",
+          "origin": "orion-parity fuzz --seed 9103 --repo aspect-build-rules_terser --step 200",
+          "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s9103-231",
+          "mutation": "fuzz",
+          "path": "s9103-231",
+          "input": "1f6c925e9b7b8187",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s9103-231.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-package:js",
+          "origin": "orion-parity fuzz --seed 9103 --repo aspect-build-rules_terser --step 231",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-build-rules_terser/fuzz/s9104-96",
+          "mutation": "fuzz",
+          "path": "s9104-96",
+          "input": "7af06066f6af089b",
+          "expected": "baselines/aspect-build-rules_terser/fuzz/s9104-96.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- add-file:js:index.ts",
+          "origin": "orion-parity fuzz --seed 9104 --repo aspect-build-rules_terser --step 96",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
         }
       ]
     },
@@ -530,6 +596,93 @@
           "expected": "baselines/aspect-starters-js/fuzz/s7103-2543.patch",
           "signature": "aspect-gazelle: exit-code 0->1 <- add-directive:gazelle:alias_kind",
           "origin": "orion-parity fuzz --seed 7103 --repo aspect-starters-js --step 2543"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9101-2",
+          "mutation": "fuzz",
+          "path": "s9101-2",
+          "input": "1009a45f1dfdc6d1",
+          "expected": "baselines/aspect-starters-js/fuzz/s9101-2.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_js//js:defs.bzl; rule-extra ts_project; rule-missing js_library <- js-pin-srcs:imported",
+          "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 2",
+          "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9101-5",
+          "mutation": "fuzz",
+          "path": "s9101-5",
+          "input": "9df4182ebe90cf43",
+          "expected": "baselines/aspect-starters-js/fuzz/s9101-5.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1 <- js-import-spec:npm-dir:missing",
+          "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 5",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9101-48",
+          "mutation": "fuzz",
+          "path": "s9101-48",
+          "input": "b1777dcbf85e7158",
+          "expected": "baselines/aspect-starters-js/fuzz/s9101-48.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:root-name:missing",
+          "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 48",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9101-68",
+          "mutation": "fuzz",
+          "path": "s9101-68",
+          "input": "2a582052a6ee0b97",
+          "expected": "baselines/aspect-starters-js/fuzz/s9101-68.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1 <- js-import-spec:npm-dir:missing",
+          "origin": "orion-parity fuzz --seed 9101 --repo aspect-starters-js --step 68",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9102-23",
+          "mutation": "fuzz",
+          "path": "s9102-23",
+          "input": "2c9b9d86a54bd073",
+          "expected": "baselines/aspect-starters-js/fuzz/s9102-23.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; file-missing; load-missing @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:missing",
+          "origin": "orion-parity fuzz --seed 9102 --repo aspect-starters-js --step 23",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9102-229",
+          "mutation": "fuzz",
+          "path": "s9102-229",
+          "input": "79974eff120ae1fc",
+          "expected": "baselines/aspect-starters-js/fuzz/s9102-229.patch",
+          "signature": "aspect-gazelle: attr-differs ts_project deps <- js-import-spec:npm-dir:data",
+          "origin": "orion-parity fuzz --seed 9102 --repo aspect-starters-js --step 229",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9103-170",
+          "mutation": "fuzz",
+          "path": "s9103-170",
+          "input": "2aa0a7f44b6623b8",
+          "expected": "baselines/aspect-starters-js/fuzz/s9103-170.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-missing ts_project deps; exit-code 0->1 <- js-import-spec:root-name:missing",
+          "origin": "orion-parity fuzz --seed 9103 --repo aspect-starters-js --step 170",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "aspect-starters-js/fuzz/s9103-245",
+          "mutation": "fuzz",
+          "path": "s9103-245",
+          "input": "6fcb84220340efeb",
+          "expected": "baselines/aspect-starters-js/fuzz/s9103-245.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-extra ts_project assets; attr-missing ts_project declaration; attr-missing ts_project tsconfig; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:asset-files:importer",
+          "origin": "orion-parity fuzz --seed 9103 --repo aspect-starters-js --step 245",
+          "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         }
       ]
     },
@@ -945,6 +1098,61 @@
           "path": "src/infrastructure/zstdec/BUILD.bazel",
           "input": "83a21d4c91bc35d5",
           "expected": "baselines/bazel-contrib-publish-to-bcr/remove-build-file/src/infrastructure/zstdec/BUILD.bazel.patch"
+        },
+        {
+          "id": "bazel-contrib-publish-to-bcr/fuzz/s9101-36",
+          "mutation": "fuzz",
+          "path": "s9101-36",
+          "input": "148cba9380f41bdf",
+          "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9101-36.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1 <- js-import-spec:root-name:missing",
+          "origin": "orion-parity fuzz --seed 9101 --repo bazel-contrib-publish-to-bcr --step 36",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "bazel-contrib-publish-to-bcr/fuzz/s9102-22",
+          "mutation": "fuzz",
+          "path": "s9102-22",
+          "input": "85ff7345e38f4bdf",
+          "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9102-22.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-differs ts_project deps; exit-code 0->1 <- js-import-spec:root-name:missing",
+          "origin": "orion-parity fuzz --seed 9102 --repo bazel-contrib-publish-to-bcr --step 22",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "bazel-contrib-publish-to-bcr/fuzz/s9102-74",
+          "mutation": "fuzz",
+          "path": "s9102-74",
+          "input": "51f9a1f9dbe86c2b",
+          "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9102-74.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-missing ts_project allow_js; attr-missing ts_project source_map; attr-missing ts_project tsconfig; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-pin-srcs:imported",
+          "origin": "orion-parity fuzz --seed 9102 --repo bazel-contrib-publish-to-bcr --step 74",
+          "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
+        },
+        {
+          "id": "bazel-contrib-publish-to-bcr/fuzz/s9103-17",
+          "mutation": "fuzz",
+          "path": "s9103-17",
+          "input": "bc6cbe7797ed57f3",
+          "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9103-17.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-differs ts_project srcs; attr-missing ts_project allow_js; attr-missing ts_project source_map; attr-missing ts_project tsconfig; exit-code 0->1; load-missing @aspect_rules_ts//ts:defs.bzl <- js-attr-value:assets:glob-dotfiles",
+          "origin": "orion-parity fuzz --seed 9103 --repo bazel-contrib-publish-to-bcr --step 17",
+          "reference_skew": "orion-regressions/js_index_glob_srcs_data_file"
+        },
+        {
+          "id": "bazel-contrib-publish-to-bcr/fuzz/s9104-128",
+          "mutation": "fuzz",
+          "path": "s9104-128",
+          "input": "8d2e2991f9ed3876",
+          "expected": "baselines/bazel-contrib-publish-to-bcr/fuzz/s9104-128.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1 <- js-pin-srcs:imported",
+          "origin": "orion-parity fuzz --seed 9104 --repo bazel-contrib-publish-to-bcr --step 128",
+          "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
         }
       ]
     },
@@ -3220,6 +3428,49 @@
           "path": "packages/vscode/BUILD.bazel",
           "input": "077370b58f439fe1",
           "expected": "baselines/elide-dev-vscode/remove-rules/packages/vscode/BUILD.bazel.patch"
+        },
+        {
+          "id": "elide-dev-vscode/fuzz/s9102-20",
+          "mutation": "fuzz",
+          "path": "s9102-20",
+          "input": "d0ee55245b9833ed",
+          "expected": "baselines/elide-dev-vscode/fuzz/s9102-20.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-missing @aspect_rules_js//js:defs.bzl; rule-extra ts_project; rule-missing js_library <- js-pin-srcs:imported:importer",
+          "origin": "orion-parity fuzz --seed 9102 --repo elide-dev-vscode --step 20",
+          "reference_skew": "orion-regressions/js_index_pinned_srcs_data_file"
+        },
+        {
+          "id": "elide-dev-vscode/fuzz/s9102-219",
+          "mutation": "fuzz",
+          "path": "s9102-219",
+          "input": "3acc0d8f15cc2571",
+          "expected": "baselines/elide-dev-vscode/fuzz/s9102-219.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-differs @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:npm-dir:missing",
+          "origin": "orion-parity fuzz --seed 9102 --repo elide-dev-vscode --step 219",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
+        },
+        {
+          "id": "elide-dev-vscode/fuzz/s9103-25",
+          "mutation": "fuzz",
+          "path": "s9103-25",
+          "input": "a5196f83a0dfe48d",
+          "expected": "baselines/elide-dev-vscode/fuzz/s9103-25.patch",
+          "signature": "aspect-gazelle: load-extra @aspect_rules_js//js:defs.bzl; load-missing @aspect_rules_ts//ts:defs.bzl; rule-extra js_library; rule-missing ts_project <- add-file:js:index.ts, js-keep:rule:rule-above",
+          "origin": "orion-parity fuzz --seed 9103 --repo elide-dev-vscode --step 25",
+          "reference_skew": "orion-regressions/js_kind_change_kept_rule_keeps_kind"
+        },
+        {
+          "id": "elide-dev-vscode/fuzz/s9103-158",
+          "mutation": "fuzz",
+          "path": "s9103-158",
+          "input": "21699c6dca4593b8",
+          "expected": "baselines/elide-dev-vscode/fuzz/s9103-158.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; load-differs @aspect_rules_ts//ts:defs.bzl; rule-missing ts_project <- js-import-spec:root-name:missing",
+          "origin": "orion-parity fuzz --seed 9103 --repo elide-dev-vscode --step 158",
+          "reference_skew": "orion-regressions/js_file_import_not_package"
         }
       ]
     },

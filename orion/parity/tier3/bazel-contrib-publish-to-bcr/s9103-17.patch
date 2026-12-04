@@ -1,0 +1,15 @@
+--- /dev/null
++++ b/e2e/fixtures/multi-module/beta1js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "beta1js",
++    srcs = [
++    ],
++    assets = glob([".*.svg", "*.svg"]),
++)
+--- /dev/null
++++ b/e2e/fixtures/multi-module/beta1js/index.ts
+@@ -0,0 +1,1 @@
++import "./l10n.yml";
+--- /dev/null
++++ b/e2e/fixtures/multi-module/beta1js/l10n.yml

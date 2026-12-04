@@ -1,0 +1,9 @@
+--- /dev/null
++++ b/samples/workspace/cli/src/main/kotlin/config0js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "config0js",
++    srcs = [
++        "types.d.ts",
++    ],  # keep
++)

@@ -1,0 +1,10 @@
+--- /dev/null
++++ b/.github/alpha0js/alpha1js/BUILD.bazel
+@@ -0,0 +1,7 @@
++ts_project(
++    name = "alpha1js",
++    # keep
++    srcs = [
++        "index.ts",
++    ],
++)
