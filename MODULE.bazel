@@ -66,8 +66,9 @@ crate.from_cargo(
     ],
 )
 
-# heapless 0.7's build script only reads TARGET and rustc's version, so it is
-# hermetic without the patch rules_rs suggests, which is for a later heapless.
+# Acknowledges rules_rs's suggested heapless annotation without its patch,
+# which is for a later heapless. 0.7's build script, which "auto" already runs,
+# only reads the target and rustc's version, so it is hermetic as it is.
 crate.annotation(
     crate = "heapless",
     gen_build_script = "on",
